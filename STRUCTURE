@@ -1,0 +1,25 @@
+OpenCpH/
+│
+├── OpenCpH/                  # Core Python module
+│   ├── __init__.py
+│   ├── protonation.py        # Titration state setup & switching
+│   ├── ncmc.py               # NCMC protocol implementation
+│   ├── integrator.py         # Wrapper for the custom solvent relaxation integrator
+│   ├── control.py            # CpHMD control loop
+│   ├── system.py             # System/topology modifications
+│   ├── io.py                 # Reading, writing, state logging
+│   └── utils/                # Math, constants, data validation
+│
+├── tests/                    # Unit tests
+│   ├── test_protonation.py
+│   ├── test_ncmc.py
+│   ├── test_control.py
+│   ├── test_system.py
+│   └── ...
+│
+├── CITATION
+├── CONTRIBUTORS
+├── meta.yaml                 # For Conda packaging
+├── setup.py                  # Instalation with PIP
+├── STRUCTURE                 # Project structure
+
