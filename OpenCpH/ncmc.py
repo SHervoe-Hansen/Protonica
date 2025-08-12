@@ -1,10 +1,8 @@
 """
 ncmc.py: NCMC switching engine for protonation-state transitions in CpHMD.
 
-This software is part of the pyERmod project, which provides a Python-based
-implementation of the ERmod analysis for molecular simulations.
-
-Original ERmod (Fortran version) developed by: Nobuyuki Matubayasi
+This software is part of the [project name] project, which provides a Python-based
+implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
 
 Authors:
     Stefan Hervø-Hansen
