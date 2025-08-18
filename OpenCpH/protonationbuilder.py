@@ -43,7 +43,23 @@ __author__ = "Stefan Hervø-Hansen"
 
 import importlib.resources as pkg_resources
 from openmm import app
+from dataclasses import dataclass
+from typing import List, Dict
 
+@dataclass
+class ProtonationState:
+    name: str
+    charges: Dict[int, float]           # atom_index -> charge
+    lj_params: Dict[int, tuple] = None  # optional atom_index -> (sigma, epsilon)
+    reference_energy: float = 0.0       # kJ/mol
+
+@dataclass
+class TitrationSite:
+    residue_index: int
+    residue_name: str
+    atom_indices: List[int]
+    states: List[ProtonationState]
+    current_state: str = None
 
 class ProtonationBuilder:
     def __init__(self, pdb, forcefield, hydrodef_xml=None):
@@ -64,11 +80,10 @@ class ProtonationBuilder:
         self.modeller = app.Modeller(pdb.topology, pdb.positions)
 
         if hydrodef_xml is None:
-            # Load default XML from package data
             with pkg_resources.path("package_name.data", "carboxyprotons.xml") as xml_path:
                 hydrodef_xml = str(xml_path)
 
-        # Storage for titratable residues
+        app.Modeller.loadHydrogenDefinitions(hydrodef_xml)
         self.titratable_residues = self.find_titratable_residues()
 
     def find_titratable_residues(self):
@@ -85,14 +100,22 @@ class ProtonationBuilder:
                 titratables.append((res.index, res.name))
         return titratables
 
-    def activate_titratable_residues(self, indices):
+    def activate_titratable_residues(self, indices: List[int], cph_ff):
         """
-        Activate selected residues for titration by renaming to fully protonated forms.
+        Activate selected residues for titration by renaming to fully protonated forms
+        and build titration site metadata.
 
         Parameters
         ----------
         indices : list of int
             Residue indices to activate (from topology order).
+        cph_ff : CpHForceField
+            Force field object with protonation state definitions.
+
+        Returns
+        -------
+        list of TitrationSite
+            Metadata for all activated titratable residues.
 
         Raises
         ------
@@ -103,23 +126,42 @@ class ProtonationBuilder:
         titratable_dict = dict(self.titratable_residues)
 
         # Find invalid indices
-        invalid = [(i, residues[i].name)
-                   for i in indices if i not in titratable_dict]
+        invalid = [(i, residues[i].name) for i in indices if i not in titratable_dict]
         if invalid:
             raise ValueError(
                 f"Cannot activate non-titratable residues: {invalid}. "
                 f"Valid residues: {self.titratable_residues}"
             )
 
-        # Apply fully protonated renaming
+        titration_sites = []
         for i in indices:
             res = residues[i]
+
+            # Rename to fully protonated
             if res.name == 'ASP':
                 res.name = 'AS4'
             elif res.name == 'GLU':
                 res.name = 'GL4'
             elif res.name == 'HIS':
                 res.name = 'HIP'
+
+            # Get titration states from CpH forcefield
+            states_data = cph_ff.get_residue_states(res.name)
+            states = [ProtonationState(**s) for s in states_data]
+
+            # Collect atom indices for this residue
+            atom_indices = [atom.index for atom in res.atoms()]
+
+            site = TitrationSite(
+                residue_index=res.index,
+                residue_name=res.name,
+                atom_indices=atom_indices,
+                states=states,
+                current_state=states[0].name if states else None
+            )
+            titration_sites.append(site)
+
+        return titration_sites
 
     def load_custom_hydrogens(self, xml_file):
         """
@@ -134,7 +176,7 @@ class ProtonationBuilder:
 
     def add_hydrogens(self):
         """
-        Add hydrogens according to loaded definitions and activate residue names.
+        Add hydrogens according to loaded definitions
         """
         self.modeller.addHydrogens(self.forcefield)
 
