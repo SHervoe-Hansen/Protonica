@@ -1,0 +1,37 @@
+<Residues>
+  <Residue name="AS4">
+    <!-- Backbone hydrogens -->
+    <H name="H" parent="N" terminal="-C"/>
+    <H name="H1" parent="N" terminal="N"/>
+    <H name="H2" parent="N" terminal="N"/>
+    <H name="H3" parent="N" terminal="N"/>
+    <H name="HA" parent="CA"/>
+    <H name="HB2" parent="CB"/>
+    <H name="HB3" parent="CB"/>
+
+    <!-- Sidechain hydrogens (two per oxygen) -->
+    <H name="HD11" parent="OD1"/>
+    <H name="HD12" parent="OD1"/>
+    <H name="HD21" parent="OD2"/>
+    <H name="HD22" parent="OD2"/>
+  </Residue>
+
+  <Residue name="GL4">
+    <!-- Backbone hydrogens -->
+    <H name="H" parent="N" terminal="-C"/>
+    <H name="H1" parent="N" terminal="N"/>
+    <H name="H2" parent="N" terminal="N"/>
+    <H name="H3" parent="N" terminal="N"/>
+    <H name="HA" parent="CA"/>
+    <H name="HB2" parent="CB"/>
+    <H name="HB3" parent="CB"/>
+    <H name="HG2" parent="CG"/>
+    <H name="HG3" parent="CG"/>
+
+    <!-- Sidechain hydrogens (two per oxygen) -->
+    <H name="HE11" parent="OE1"/>
+    <H name="HE12" parent="OE1"/>
+    <H name="HE21" parent="OE2"/>
+    <H name="HE22" parent="OE2"/>
+  </Residue>
+</Residues>
