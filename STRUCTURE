@@ -1,25 +1,34 @@
-OpenCpH/
-│
-├── OpenCpH/                  # Core Python module
-│   ├── __init__.py
-│   ├── protonation.py        # Titration state setup & switching
-│   ├── ncmc.py               # NCMC protocol implementation
-│   ├── integrator.py         # Wrapper for the custom solvent relaxation integrator
-│   ├── control.py            # CpHMD control loop
-│   ├── system.py             # System/topology modifications
-│   ├── io.py                 # Reading, writing, state logging
-│   └── utils/                # Math, constants, data validation
-│
-├── tests/                    # Unit tests
-│   ├── test_protonation.py
-│   ├── test_ncmc.py
-│   ├── test_control.py
-│   ├── test_system.py
-│   └── ...
-│
-├── CITATION
-├── CONTRIBUTORS
-├── meta.yaml                 # For Conda packaging
-├── setup.py                  # Instalation with PIP
-├── STRUCTURE                 # Project structure
+~/OpenCpH/
+├── CITATION                             # Citation info for the project
+├── CONTRIBUTORS                         # List of contributors
+├── meta.yaml                            # Conda or package metadata
+├── setup.py                             # Python package installer
+├── STRUCTURE/                           # Folder structure
+├── data/
+│   ├── amber10-constph.xml              # Amber-based CpHMD FF
+│   ├── carboxyprotons.xml               # Additional protonation info
+│   └── pdbs/                            # Reference PDBs for parameterization
+│       ├── ACE-GLU-NME.pdb              # ACE-X-NME for non-terminal residues
+│       ├── NASP-???.pdb                 # Terminal residues remains to be figured out
+│       └── ...                          
+├── literature/
+│   ├── Chen2015.pdf                     # Supporting literature
+│   └── Stern07.pdf
+├── OpenCpH/                             # Main Python package
+│   ├── __init__.py                      # Makes OpenCpH importable
+│   ├── cphsimulation.py                 # CpHSimulation class; simulation orchestration
+│   ├── titration_data.py                # TitrationData class; metadata for titratable sites
+│   ├── cphforcefield.py                 # CpHForceField class; force field parser & accessor
+│   ├── protonationbuilder.py            # Builds TitrationSite and ProtonationState objects
+│   └── unused/
+├── tests/                               # Testing suite
+│   ├── pdbs/                            # PDB files used specifically for tests
+│   │   └── ACE-ASP-NME_noH_testing.pdb  # Small peptide with removed hydrogens for testing
+│   ├── unit/                            # Micro tests for individual components
+│   │   ├── test_titration_data.py
+│   │   ├── test_cphforcefield.py
+│   │   ├── test_cphsimulation.py
+│   │   └── test_protonationbuilder.py
+│   └── integration/                    # Macro/end-to-end tests
+│       └── test_cphmd_workflow.py      # Integration tests using the small test PDB
 
