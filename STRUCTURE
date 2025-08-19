@@ -13,7 +13,7 @@
 │       └── ...                          
 ├── literature/
 │   ├── Chen2015.pdf                     # Supporting literature
-│   └── Stern07.pdf
+│   └── Stern2007.pdf
 ├── OpenCpH/                             # Main Python package
 │   ├── __init__.py                      # Makes OpenCpH importable
 │   ├── cphsimulation.py                 # CpHSimulation class; simulation orchestration
@@ -29,6 +29,5 @@
 │   │   ├── test_cphforcefield.py
 │   │   ├── test_cphsimulation.py
 │   │   └── test_protonationbuilder.py
-│   └── integration/                    # Macro/end-to-end tests
-│       └── test_cphmd_workflow.py      # Integration tests using the small test PDB
-
+│   └── integration/                     # Macro/end-to-end tests
+│       └── test_cphmd_workflow.py       # Integration tests using the small test PDB
