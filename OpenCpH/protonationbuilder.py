@@ -43,26 +43,12 @@ __author__ = "Stefan Hervø-Hansen"
 
 import importlib.resources as pkg_resources
 from openmm import app
-from dataclasses import dataclass
-from typing import List, Dict
+from titration_data import ProtonationState, TitrationSite
+from typing import List
 
-@dataclass
-class ProtonationState:
-    name: str
-    charges: Dict[int, float]           # atom_index -> charge
-    lj_params: Dict[int, tuple] = None  # optional atom_index -> (sigma, epsilon)
-    reference_energy: float = 0.0       # kJ/mol
-
-@dataclass
-class TitrationSite:
-    residue_index: int
-    residue_name: str
-    atom_indices: List[int]
-    states: List[ProtonationState]
-    current_state: str = None
 
 class ProtonationBuilder:
-    def __init__(self, pdb, forcefield, hydrodef_xml=None):
+    def __init__(self, pdb, cph_ff, hydrodef_xml=None):
         """
         Initialize a ProtonationBuilder.
 
@@ -70,17 +56,17 @@ class ProtonationBuilder:
         ----------
         pdb : app.PDBFile
             Input PDB file object.
-        forcefield : app.ForceField
+        forcefield : CpHForceField
             ForceField object that includes definitions for titratable residues.
         hydrodef_xml : str, optional
             Path to an XML file with hydrogen definitions. 
-            If None (default), the built-in `carboxyprotons.xml` from the package data is used.
+            If None (default), the built-in `carboxylprotons.xml` from the package data is used.
         """
-        self.forcefield = forcefield
+        self.forcefield = cph_ff
         self.modeller = app.Modeller(pdb.topology, pdb.positions)
 
         if hydrodef_xml is None:
-            with pkg_resources.path("package_name.data", "carboxyprotons.xml") as xml_path:
+            with pkg_resources.path("package_name.data", "carboxylprotons.xml") as xml_path:
                 hydrodef_xml = str(xml_path)
 
         app.Modeller.loadHydrogenDefinitions(hydrodef_xml)
@@ -100,68 +86,121 @@ class ProtonationBuilder:
                 titratables.append((res.index, res.name))
         return titratables
 
-    def activate_titratable_residues(self, indices: List[int], cph_ff):
+    def initialize_titration_sites(self, indices: List[int], add_hydrogens: bool = True, verbose: bool = False):
         """
-        Activate selected residues for titration by renaming to fully protonated forms
-        and build titration site metadata.
+        Initialize selected titratable residues for constant pH simulations.
+
+        This method renames specified residues to their fully protonated forms,
+        builds titration-site metadata, and (optionally) adds missing hydrogens.
 
         Parameters
         ----------
-        indices : list of int
-            Residue indices to activate (from topology order).
-        cph_ff : CpHForceField
-            Force field object with protonation state definitions.
+        indices : List[int]
+            Residue indices to activate as titratable sites.
+        add_hydrogens : bool, optional, default=True
+            If True, hydrogens are added automatically using the loaded force field.
+            If False, hydrogens are assumed to have been added manually and are left unchanged.
+        verbose : bool, optional, default=False
+            If True, print detailed information about activated titratable sites.
 
         Returns
         -------
-        list of TitrationSite
-            Metadata for all activated titratable residues.
+        List[TitrationSite]
+            Metadata for all activated titratable residues, including atom indices, 
+            protonation states, and the initial state.
 
         Raises
         ------
         ValueError
-            If any indices do not correspond to titratable residues.
+            If any of the specified residues are not recognized as titratable.
         """
         residues = list(self.modeller.topology.residues())
         titratable_dict = dict(self.titratable_residues)
 
-        # Find invalid indices
-        invalid = [(i, residues[i].name) for i in indices if i not in titratable_dict]
+        invalid = [(i, residues[i].name)
+                   for i in indices if i not in titratable_dict]
         if invalid:
             raise ValueError(
                 f"Cannot activate non-titratable residues: {invalid}. "
                 f"Valid residues: {self.titratable_residues}"
             )
 
-        titration_sites = []
+        # 1) Rename to fully protonated forms
+        rename_map = {'ASP': 'AS4', 'GLU': 'GL4', 'HIS': 'HIP'}
+        renamed_residues = []
         for i in indices:
-            res = residues[i]
+            r = residues[i]
+            old_name = r.name
+            new_name = rename_map.get(r.name, r.name)
+            if new_name != old_name:
+                r.name = new_name
+            renamed_residues.append((old_name, r.name, r.index))
 
-            # Rename to fully protonated
-            if res.name == 'ASP':
-                res.name = 'AS4'
-            elif res.name == 'GLU':
-                res.name = 'GL4'
-            elif res.name == 'HIS':
-                res.name = 'HIP'
+        # 2) Add hydrogens BEFORE building sites
+        h_before = sum(1 for a in self.modeller.topology.atoms()
+                    if a.element.symbol == 'H')
+        if add_hydrogens:
+            self.modeller.addHydrogens(self.forcefield)
+        h_after = sum(1 for a in self.modeller.topology.atoms()
+                    if a.element.symbol == 'H')
+        n_h_added = h_after - h_before
 
-            # Get titration states from CpH forcefield
-            states_data = cph_ff.get_residue_states(res.name)
-            states = [ProtonationState(**s) for s in states_data]
+        # 3) Refresh residue list and BUILD titration sites
+        residues = list(self.modeller.topology.residues())
+        titration_sites = [self._build_titration_site(residues[i]) for i in indices]
 
-            # Collect atom indices for this residue
-            atom_indices = [atom.index for atom in res.atoms()]
-
-            site = TitrationSite(
-                residue_index=res.index,
-                residue_name=res.name,
-                atom_indices=atom_indices,
-                states=states,
-                current_state=states[0].name if states else None
-            )
-            titration_sites.append(site)
+        # 4) Verbose output
+        if verbose:
+            print("Activated titratable residues:")
+            for old, new, idx in renamed_residues:
+                print(f"  Residue {idx}: {old} -> {new}")
+            if add_hydrogens:
+                print(f"Added {n_h_added} hydrogen atoms.")
 
         return titration_sites
+
+    def _build_titration_site(self, residue):
+        """
+        Construct a TitrationSite object from residue + FF definitions.
+        """
+        # Get FF states
+        states_data = self.forcefield.get_residue_states(residue.name)
+
+        atom_indices = [atom.index for atom in residue.atoms()]
+        atom_names = [atom.name for atom in residue.atoms()]
+
+        states = []
+        for s in states_data:
+            # Map charges
+            try:
+                charges = [s['atom_charges'][name] for name in atom_names]
+            except KeyError as e:
+                missing = str(e).strip("'")
+                raise KeyError(
+                    f"Missing charge for atom '{missing}' in residue '{residue.name}' "
+                    f"(state {s.get('index')}). Check your XML <Protons> Atom entries."
+                )
+
+            # Map LJ %TODO add support for smarter LJ handling using same scheme as charges!
+            lj_params = [{'sigma': None, 'epsilon': None}
+                         for _ in atom_indices]
+
+            states.append(ProtonationState(
+                name=f"{residue.name}_state{s['index']}",
+                charges=charges,
+                lj_params=lj_params,
+                reference_energy=s.get('g_k', None),
+                proton_count=s.get('proton_count', None)
+            ))
+
+        return TitrationSite(
+            residue_index=residue.index,
+            residue_name=residue.name,
+            atom_indices=atom_indices,
+            atom_names=atom_names,
+            states=states,
+            current_state=0
+        )
 
     def load_custom_hydrogens(self, xml_file):
         """
@@ -180,8 +219,8 @@ class ProtonationBuilder:
         """
         self.modeller.addHydrogens(self.forcefield)
 
-    def get_topology(self):
+    def getTopology(self):
         return self.modeller.topology
 
-    def get_positions(self):
+    def getPositions(self):
         return self.modeller.positions

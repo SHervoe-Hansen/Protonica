@@ -42,10 +42,17 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 from openmm.app import Simulation
-from openmm import Context
-import numpy as np
+import openmm as mm
+from titration_data import TitrationData
+
 
 class CpHSimulation(Simulation):
+    """
+    Constant-pH molecular dynamics simulation class extending OpenMM Simulation.
+
+    Holds all titration-related data in a separate `titration` object for clarity.
+    """
+
     def __init__(self, topology, system, integrator, titration_sites, platform=None, platform_properties=None):
         """
         Initialize a constant-pH MD simulation.
@@ -53,50 +60,76 @@ class CpHSimulation(Simulation):
         Parameters
         ----------
         topology : app.Topology
-            The OpenMM Topology object of the system.
+            OpenMM Topology object of the system.
         system : openmm.System
-            The OpenMM System object with forces and parameters.
+            OpenMM System object with forces and parameters.
         integrator : openmm.Integrator
-            The integrator to use for MD.
+            Integrator to use for MD.
         titration_sites : list of TitrationSite
             List of titratable residues with metadata for protonation states.
         platform : openmm.Platform, optional
-            Platform to run simulation on (CPU, CUDA, etc.)
+            Platform to run simulation on (CPU, CUDA, etc.).
         platform_properties : dict, optional
             Properties to pass to platform.
         """
         super().__init__(topology, system, integrator, platform, platform_properties)
-        
-        self.titration_sites = titration_sites
-        
-        # Create fast-access arrays for atom indices, charges, and LJ parameters
-        self._initialize_titration_metadata()
-    
-    def _initialize_titration_metadata(self):
-        """
-        Build internal data structures for quick access to titratable atoms,
-        their charge states, and Lennard-Jones (LJ) parameters for MC protonation moves.
-        """
-        self.atom_indices = []      # Flattened atom indices for each site
-        self.state_charges = []     # List of arrays of charges per state
-        self.state_LJ = []          # Placeholder for LJ parameters (epsilon, sigma) per state
 
-        for site in self.titration_sites:
-            # Flatten all atom indices for this site
-            indices = [atom.index for state in site.states for atom in state.atom_list]
-            self.atom_indices.append(indices)
-            
-            # Store charge arrays for all states
-            charges = [np.array([atom.charge for atom in state.atom_list]) for state in site.states]
-            self.state_charges.append(charges)
+        # Store titration metadata in a dedicated object
+        self.titration = TitrationData(titration_sites)
+        self.titration.build_metadata()
 
-            # Placeholder for LJ parameters; currently zeros
-            lj_params = [
-                {
-                    "epsilon": np.zeros(len(state.atom_list)),
-                    "sigma": np.zeros(len(state.atom_list))
-                }
-                for state in site.states
-            ]
-            self.state_LJ.append(lj_params)
+        # Search for NonbondedForce
+        for i in range(system.getNumForces()):
+            f = system.getForce(i)
+            if isinstance(f, mm.NonbondedForce):
+                self.nonbonded_force = f
+                break
+        else:
+            raise ValueError("No NonbondedForce found in system!")
+
+    def setProtonationStateVector(self, state_vector: list):
+        """
+        Set the protonation states for all titration sites.
+
+        Parameters
+        ----------
+        state_vector : list of int
+            Active state index for each TitrationSite in self.titration.sites
+        """
+        if len(state_vector) != len(self.titration.titration_sites):
+            raise ValueError(
+                "Length of state_vector must match number of titration sites.")
+
+        for site, state_idx in zip(self.titration.titration_sites, state_vector):
+            site.current_state = state_idx
+
+        self._updateContextParameters()
+
+    def getProtonationStateVector(self) -> list:
+        """
+        Get the current protonation states as a list of indices.
+
+        Returns
+        -------
+        list of int
+            Index of active state for each TitrationSite
+        """
+        return [site.current_state for site in self.titration.titration_sites]
+
+    def _updateContextParameters(self):
+        """
+        Update charges (and LJ placeholders) in the NonbondedForce based on current protonation states.
+        """
+        for site in self.titration.titration_sites:
+            state = site.states[site.current_state]
+            for atom_idx, charge, lj in zip(site.atom_indices, state.charges, state.lj_params or []):
+                old_charge, old_sig, old_eps = self.nonbonded_force.getParticleParameters(atom_idx)
+
+                # Keep existing values if LJ parameters are None
+                sig = lj["sigma"] if lj["sigma"] is not None else old_sig
+                eps = lj["epsilon"] if lj["epsilon"] is not None else old_eps
+                self.nonbonded_force.setParticleParameters(atom_idx, charge, sig, eps)
+        
+        self.nonbonded_force.updateParametersInContext(self.context)
+
 
