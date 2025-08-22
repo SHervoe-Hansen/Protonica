@@ -41,9 +41,13 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+from typing import Optional
 from openmm.app import Simulation
 import openmm as mm
+from openmm import unit as u
 from titration_data import TitrationData
+import math
+from ncmc import NCMCMove, LinearProtocol, _cache_state, _restore_state
 
 
 class CpHSimulation(Simulation):
@@ -129,7 +133,5 @@ class CpHSimulation(Simulation):
                 sig = lj["sigma"] if lj["sigma"] is not None else old_sig
                 eps = lj["epsilon"] if lj["epsilon"] is not None else old_eps
                 self.nonbonded_force.setParticleParameters(atom_idx, charge, sig, eps)
-        
+
         self.nonbonded_force.updateParametersInContext(self.context)
-
-
