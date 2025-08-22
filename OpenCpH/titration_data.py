@@ -142,6 +142,8 @@ class TitrationData:
         self.state_charges: List[List[np.ndarray]] = []
         # one dict per atom: {"epsilon": ..., "sigma": ...}
         self.state_LJ: List[List[Dict[str, np.ndarray]]] = []
+        self.state_reference_energies: List[List[float]] = []
+        self.state_proton_counts: List[List[int]] = []
 
     def build_metadata(self):
         """
@@ -164,3 +166,13 @@ class TitrationData:
             # LJ parameters per state per atom
             lj_per_state = [state.lj_params for state in site.states]
             self.state_LJ.append(lj_per_state)
+
+            # Reference energy per state
+            refE_per_state = [float(state.reference_energy) if (state.reference_energy is not None) else 0.0
+                              for state in site.states]
+            self.state_reference_energies.append(refE_per_state)
+
+            # Number of protons per state
+            nH_per_state = [int(state.proton_count) if (state.proton_count is not None) else 0
+                            for state in site.states]
+            self.state_proton_counts.append(nH_per_state)
