@@ -91,6 +91,12 @@ class CpHSimulation(Simulation):
         else:
             raise ValueError("No NonbondedForce found in system!")
 
+        # Search for temperature
+        try:
+            self.temperature = self.integrator.getTemperature()
+        except Exception:
+            raise RuntimeError('Integrator must expose getTemperature() to set temperature of system!')
+
     def setProtonationStateVector(self, state_vector: list):
         """
         Set the protonation states for all titration sites.
@@ -135,3 +141,17 @@ class CpHSimulation(Simulation):
                 self.nonbonded_force.setParticleParameters(atom_idx, charge, sig, eps)
 
         self.nonbonded_force.updateParametersInContext(self.context)
+
+    def set_pH(self, pH: float):
+        """Set solution pH used in acceptance bias."""
+        self.pH = float(pH)
+
+    def get_pH(self) -> float:
+        """Get solution pH used in acceptance bias."""
+        return self.pH
+
+    def _kT(self) -> u.Quantity:
+        """Return kT in energy units from the system temperature."""
+        raise NotImplementedError('Temperature determination not implemented.')
+
+
