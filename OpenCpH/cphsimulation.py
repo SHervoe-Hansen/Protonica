@@ -142,11 +142,11 @@ class CpHSimulation(Simulation):
 
         self.nonbonded_force.updateParametersInContext(self.context)
 
-    def set_pH(self, pH: float):
+    def setpH(self, pH: float):
         """Set solution pH used in acceptance bias."""
         self.pH = float(pH)
 
-    def get_pH(self) -> float:
+    def getpH(self) -> float:
         """Get solution pH used in acceptance bias."""
         return self.pH
 
