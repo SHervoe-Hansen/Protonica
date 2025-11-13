@@ -67,13 +67,11 @@ class ProtonationState:
     proton_count : int, default=None
         Number of protons present in this state.
     """
-    name: str                                # e.g. "ASP_state0", "HIS_Delta"
-    # Charges aligned with parent TitrationSite.atom_indices
-    charges: List[float]
-    # Placeholder until LJ is implemented
+    name: str
+    charges: Dict[str, float]
     lj_params: Optional[List[Dict[str, float]]] = None
-    reference_energy: float = None  # g_k or ΔG_ref
-    proton_count: int = None        # number of protons in this state
+    reference_energy: float = None
+    proton_count: int = None
 
 
 @dataclass
@@ -153,26 +151,25 @@ class TitrationData:
         self.atom_indices.clear()
         self.state_charges.clear()
         self.state_LJ.clear()
+        self.state_reference_energies.clear()
+        self.state_proton_counts.clear()
 
         for site in self.titration_sites:
-            # Atom indices for this site
             self.atom_indices.append(site.atom_indices)
 
-            # Charges per state (already aligned with atom_indices)
-            charges_per_state = [np.array(state.charges)
-                                 for state in site.states]
+            # site.atom_names is canonical order you built earlier
+            names = site.atom_names
+
+            charges_per_state = []
+            for state in site.states:
+                qarr = np.array([state.charges[name] for name in names], dtype=float)
+                charges_per_state.append(qarr)
             self.state_charges.append(charges_per_state)
 
-            # LJ parameters per state per atom
+            # LJ placeholders
             lj_per_state = [state.lj_params for state in site.states]
             self.state_LJ.append(lj_per_state)
 
-            # Reference energy per state
-            refE_per_state = [float(state.reference_energy) if (state.reference_energy is not None) else 0.0
-                              for state in site.states]
-            self.state_reference_energies.append(refE_per_state)
-
-            # Number of protons per state
-            nH_per_state = [int(state.proton_count) if (state.proton_count is not None) else 0
-                            for state in site.states]
-            self.state_proton_counts.append(nH_per_state)
+            # reference energies / proton counts
+            self.state_reference_energies.append([float(state.reference_energy or 0.0) for state in site.states])
+            self.state_proton_counts.append([int(state.proton_count or 0) for state in site.states])

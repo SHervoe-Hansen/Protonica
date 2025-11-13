@@ -45,9 +45,9 @@ from typing import Optional
 from openmm.app import Simulation
 import openmm as mm
 from openmm import unit as u
-from titration_data import TitrationData
+from .titration_data import TitrationData
 import math
-from ncmc import NCMCMove, LinearProtocol, _cache_state, _restore_state
+#from ncmc import NCMCMove, LinearProtocol, _cache_state, _restore_state
 
 
 class CpHSimulation(Simulation):
@@ -128,18 +128,37 @@ class CpHSimulation(Simulation):
 
     def _updateContextParameters(self):
         """
-        Update charges (and LJ placeholders) in the NonbondedForce based on current protonation states.
+        Push updated charges and LJ parameters to the OpenMM Context.
         """
         for site in self.titration.titration_sites:
             state = site.states[site.current_state]
-            for atom_idx, charge, lj in zip(site.atom_indices, state.charges, state.lj_params or []):
-                old_charge, old_sig, old_eps = self.nonbonded_force.getParticleParameters(atom_idx)
+            qarr = state.charges  # now a dict: {atom_name: charge}
+            ljarr = state.lj_params
 
-                # Keep existing values if LJ parameters are None
-                sig = lj["sigma"] if lj["sigma"] is not None else old_sig
-                eps = lj["epsilon"] if lj["epsilon"] is not None else old_eps
-                self.nonbonded_force.setParticleParameters(atom_idx, charge, sig, eps)
+            for local_i, atom_idx in enumerate(site.atom_indices):
+                atom_name = site.atom_names[local_i]
 
+                # Get current parameters from NonbondedForce
+                old_q, old_sig, old_eps = self.nonbonded_force.getParticleParameters(atom_idx)
+
+                # Lookup new charge
+                try:
+                    q = qarr[atom_name]
+                except KeyError:
+                    raise KeyError(f"Missing charge for atom '{atom_name}' in protonation state '{state.name}'")
+
+                # Handle LJ safely
+                lj = ljarr[local_i]
+                sig = lj.get('sigma', old_sig)
+                eps = lj.get('epsilon', old_eps)
+                if sig is None:
+                    sig = old_sig
+                if eps is None:
+                    eps = old_eps
+
+                self.nonbonded_force.setParticleParameters(atom_idx, q, sig, eps)
+
+        # Commit to Context
         self.nonbonded_force.updateParametersInContext(self.context)
 
     def setpH(self, pH: float):
