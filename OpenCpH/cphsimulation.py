@@ -167,10 +167,11 @@ class CpHSimulation(Simulation):
 
     def getpH(self) -> float:
         """Get solution pH used in acceptance bias."""
-        return self.pH
+        try:
+            return self.pH
+        except AttributeError:
+            raise AttributeError('pH is not set! Use setpH() to set the pH of the simulation!')
 
     def _kT(self) -> u.Quantity:
         """Return kT in energy units from the system temperature."""
         raise NotImplementedError('Temperature determination not implemented.')
-
-

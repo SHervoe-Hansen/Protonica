@@ -42,12 +42,13 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+from typing import Dict, List, Any
 import xml.etree.cElementTree as ET
 from openmm.app import ForceField
 
 
 class CpHForceField(ForceField):
-    def __init__(self, xml_file):
+    def __init__(self, xml_file: str) -> None:
         """
         Initialize the ForceField and parse titratable residues.
 
@@ -61,9 +62,38 @@ class CpHForceField(ForceField):
 
         # Dictionary: residue_name -> list of states
         self.protonation_states = {}
-        self._parse_protons(xml_file)
+        self._parseProtons(xml_file)
 
-    def _parse_protons(self, xml_file):
+    # -----------------------
+    # Public API (camelCase)
+    # -----------------------
+    def getResidueStates(self, res_name: str) -> List[Dict[str, Any]]:
+        """
+        Return the list of protonation states for a given residue
+
+        Parameters
+        ----------
+        res_name : str
+            Name of the titratable residue (e.g, "GL4", "HIP")
+
+        Returns
+        -------
+        list of dict
+            Each dict contains: index, g_k, proton_count, atom_charges.
+            Returns an empty list of the residue is not titratable.
+        """
+        return self.protonation_states.get(res_name, [])
+
+    def listTitratableResidues(self) -> List[str]:
+        """
+        Return a list of all residues that have protonation states defined.
+        """
+        return list(self.protonation_states.keys())
+
+    # -----------------------
+    # Internal API (_camelCase)
+    # -----------------------
+    def _parseProtons(self, xml_file: str) -> None:
         """
         Parse the <Protons> blocks and store states for each titratable residue.
         Each state contains: index, g_k, proton_count, and atom charges.
@@ -92,26 +122,3 @@ class CpHForceField(ForceField):
                 }
                 states.append(state_data)
             self.protonation_states[res_name] = states
-
-    def get_residue_states(self, res_name):
-        """
-        Return the list of protonation states for a given residue
-
-        Parameters
-        ----------
-        res_name : str
-            Name of the titratable residue (e.g, "GL4", "HIP")
-
-        Returns
-        -------
-        list of dict
-            Each dict contains: index, g_k, proton_count, atom_charges.
-            Returns an empty list of the residue is not titratable.
-        """
-        return self.protonation_states.get(res_name, [])
-
-    def list_titratable_residues(self):
-        """
-        Return a list of all residues that have protonation states defined.
-        """
-        return list(self.protonation_states.keys())

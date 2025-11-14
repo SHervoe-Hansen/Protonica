@@ -131,7 +131,7 @@ class TitrationData:
         arrays for quick access during simulation.
     """
 
-    def __init__(self, titration_sites: List[TitrationSite]):
+    def __init__(self, titration_sites: List[TitrationSite]) -> None:
         self.titration_sites = titration_sites
 
         # Will be populated in build_metadata
@@ -143,7 +143,7 @@ class TitrationData:
         self.state_reference_energies: List[List[float]] = []
         self.state_proton_counts: List[List[int]] = []
 
-    def build_metadata(self):
+    def build_metadata(self) -> None:
         """
         Build internal fast-access arrays for titratable atoms, their charges, 
         and Lennard-Jones (LJ) parameters for Monte Carlo protonation moves.
