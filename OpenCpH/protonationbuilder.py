@@ -57,7 +57,6 @@ from openmm import app, Vec3
 from math import degrees, atan2
 from .cphforcefield import CpHForceField
 from .titration_data import ProtonationState, TitrationSite
-from copy import deepcopy
 
 
 # -------------------------
