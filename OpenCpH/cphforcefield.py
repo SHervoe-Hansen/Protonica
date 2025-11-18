@@ -48,15 +48,50 @@ from openmm.app import ForceField
 
 
 class CpHForceField(ForceField):
-    def __init__(self, xml_file: str) -> None:
-        """
-        Initialize the ForceField and parse titratable residues.
+    """
+    Extension of OpenMM's ``ForceField`` to support constant-pH molecular dynamics (CpHMD).
 
-        Parameters
-        ----------
-        xml_file : str
-            Path to the XML force field file containing <Protons> blocks.
-        """
+    This class parses additional protonation-state information encoded in
+    custom XML blocks of the form::
+
+        <Residue name="ASP">
+            <Protons>
+                <State index="0" g_k="0.0" proton_count="0">
+                    <Atom name="OD1" charge="-0.8"/>
+                    <Atom name="OD2" charge="-0.8"/>
+                </State>
+                <State index="1" g_k="4.0" proton_count="1">
+                    <Atom name="OD1" charge="-0.2"/>
+                    <Atom name="OD2" charge="-0.5"/>
+                </State>
+            </Protons>
+        </Residue>
+
+    These blocks declare *all protonation microstates* for a titratable residue.
+    The data are stored in ``self.protonation_states`` and can be queried by
+    other parts of the CpHMD machinery (builders, titration sites, NCMC kernels).
+
+    Parameters
+    ----------
+    xml_file : str
+        Path to an OpenMM XML force-field file containing one or more ``<Protons>`` blocks.
+
+    Attributes
+    ----------
+    protonation_states : dict
+        Mapping ``residue_name -> list of state dicts``.
+        Each state dict contains:
+
+        - ``index`` : int
+        - ``g_k`` : float
+          Free-energy offset for this state (dimensionless, typically ΔG/kT).
+        - ``proton_count`` : int
+          Number of protons in the state.
+        - ``atom_charges`` : dict
+          Mapping ``atom_name -> charge``.
+    """
+
+    def __init__(self, xml_file: str) -> None:
         # Initialize the parent ForceField
         super().__init__(xml_file)
 
@@ -69,24 +104,37 @@ class CpHForceField(ForceField):
     # -----------------------
     def getResidueStates(self, res_name: str) -> List[Dict[str, Any]]:
         """
-        Return the list of protonation states for a given residue
+        Retrieve protonation states for a given residue type.
 
         Parameters
         ----------
         res_name : str
-            Name of the titratable residue (e.g, "GL4", "HIP")
+            Name of the titratable residue (e.g., ``"ASP"``, ``"GL4"``, ``"HIP"``).
 
         Returns
         -------
         list of dict
-            Each dict contains: index, g_k, proton_count, atom_charges.
-            Returns an empty list of the residue is not titratable.
+            A list of protonation-state dictionaries, each containing::
+
+                {
+                    "index": int,
+                    "g_k": float,
+                    "proton_count": int,
+                    "atom_charges": { atom_name: charge, ... }
+                }
+
+            If the residue is not titratable, an empty list is returned.
         """
         return self.protonation_states.get(res_name, [])
 
     def listTitratableResidues(self) -> List[str]:
         """
-        Return a list of all residues that have protonation states defined.
+        List all residue names for which protonation states are defined.
+
+        Returns
+        -------
+        list of str
+            Sorted list of residue identifiers that contain ``<Protons>`` blocks.
         """
         return list(self.protonation_states.keys())
 
@@ -95,8 +143,33 @@ class CpHForceField(ForceField):
     # -----------------------
     def _parseProtons(self, xml_file: str) -> None:
         """
-        Parse the <Protons> blocks and store states for each titratable residue.
-        Each state contains: index, g_k, proton_count, and atom charges.
+        Parse titration-state data from the ``<Protons>`` blocks in the XML file.
+
+        This internal method does not modify OpenMM forces; it only reads and
+        stores protonation metadata that will later be used by:
+
+        - ``ProtonationStateBuilder``
+        - ``TitrationSite`` construction
+        - the NCMC / proposal machinery
+
+        Parameters
+        ----------
+        xml_file : str
+            Path to the XML force-field file being parsed.
+
+        Notes
+        -----
+        XML structure expected::
+
+            <Residue name="XXX">
+                <Protons>
+                    <State index="0" g_k="1.23" proton_count="1">
+                        <Atom name="CA" charge="0.14"/>
+                        ...
+                    </State>
+                    ...
+                </Protons>
+            </Residue>
         """
         tree = ET.parse(xml_file)
         root = tree.getroot()
