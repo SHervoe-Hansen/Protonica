@@ -76,20 +76,15 @@ def createCpHMDIntegrator(
     ----------
     langevin_temperature : openmm.unit.Quantity, optional
         Target temperature of the Langevin thermostat. Default is 298.15 K.
-
     langevin_friction_coeff : openmm.unit.Quantity, optional
         Friction coefficient :math:`γ` for the Langevin integrator.
         Default is 1/ps.
-
     langevin_stepsize : openmm.unit.Quantity, optional
         Time step for the Langevin integrator. Default is 2 fs.
-
     vv_stepsize : openmm.unit.Quantity, optional
         Time step for the NCMC velocity-Verlet integrator. Default is 2 fs.
-
     langevin_constraint_tolerance : float, optional
         Constraint tolerance applied to the Langevin integrator. Default is 1e-5.
-
     vv_constraint_tolerance : float, optional
         Constraint tolerance applied to the NCMC velocity-Verlet integrator. Default is 1e-5.
 
