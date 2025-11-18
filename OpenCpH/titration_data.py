@@ -50,22 +50,29 @@ import numpy as np
 @dataclass
 class ProtonationState:
     """
-    Represents a single protonation state of a titratable residue.
+    Representation of a single protonation microstate of a titratable residue.
+
+    This class stores all parameters that may change when switching between
+    protonation states: partial charges, Lennard–Jones terms (if used), reference
+    free energies, and proton counts.
 
     Attributes
     ----------
     name : str
-        Unique name for the protonation state (e.g., "ASP_state0", "HIS_Delta").
-    charges : List[float]
-        Partial charges for all atoms in this state, aligned with the parent
-        TitrationSite.atom_indices.
-    lj_params : Optional[List[Dict[str, float]]], default=None
-        Lennard-Jones parameters (epsilon and sigma) for each atom in this state.
-        Currently a placeholder until LJ variations are implemented.
-    reference_energy : float, default=None
-        Reference free energy (g_k or ΔG_ref) associated with this protonation state.
-    proton_count : int, default=None
-        Number of protons present in this state.
+        Unique, human-readable name for the protonation state
+        (e.g., ``"ASP_state0"``, ``"HIS_state1"``).
+    charges : dict of {str: float}
+        Mapping from atom name -> partial charge for this protonation state.
+        Keys must match the ``TitrationSite.atom_names`` list.
+    lj_params : list of dict, optional
+        Lennard–Jones parameters for each atom in this state.
+        Each entry is a dict with keys ``"epsilon"`` and ``"sigma"``.
+        If ``None`` (default), LJ variations are not applied.
+    reference_energy : float, optional
+        Dimensionless reference free energy for this state (e.g., ``g_k`` from the
+        XML force field). Defaults to 0.0 if ``None``.
+    proton_count : int, optional
+        Number of formal protons in this protonation state. Defaults to 0 if ``None``.
     """
     name: str
     charges: Dict[str, float]
@@ -77,65 +84,80 @@ class ProtonationState:
 @dataclass
 class TitrationSite:
     """
-    Represents a titratable residue and all its possible protonation states.
+    Container for all protonation states of a titratable residue in a system.
+
+    This class links topology information (atom names and atom indices) to the
+    protonation-state data from the force field. It provides a structured,
+    easily accessible representation for use by the CpHMD proposal and NCMC
+    kernels.
 
     Attributes
     ----------
     residue_index : int
-        Index of the residue in the system topology.
+        Index of the residue in the OpenMM topology.
     residue_name : str
-        Name of the residue (e.g., "ASP", "HIS").
-    atom_indices : List[int]
-        List of atom indices corresponding to this residue in the topology.
-    atom_names : List[str]
-        Names of the atoms in this residue, used to map charges from the force field.
-    states : List[ProtonationState]
-        All possible protonation states for this residue.
+        Residue name (e.g., ``"ASP"``, ``"HIS"``, ``"LYN"``).
+    atom_indices : list of int
+        Atom indices for this residue in the order they appear in the topology.
+    atom_names : list of str
+        Atom names in the same canonical order, used to map charges and LJ params
+        from the force-field protonation data.
+    states : list of ProtonationState
+        List of all enumerated protonation states for this residue.
     current_state : int, default=0
-        Index of the currently active protonation state in the `states` list.
+        Index of the currently active protonation state.
     """
-    residue_index: int                       # index in topology
-    residue_name: str                        # e.g. "ASP", "HIS"
-    atom_indices: List[int]                  # atom indices in the topology
+    residue_index: int  # index in topology
+    residue_name: str  # e.g. "ASP", "HIS"
+    atom_indices: List[int]  # atom indices in the topology
     # names for mapping charges from FF
     atom_names: List[str]
-    states: List[ProtonationState]           # possible protonation states
-    current_state: int = 0                   # index of active state
+    states: List[ProtonationState]  # possible protonation states
+    current_state: int = 0  # index of active state
 
 
 class TitrationData:
     """
-    Encapsulates all titration metadata required for constant-pH molecular dynamics simulations.
+    Processed titration metadata used by constant-pH MD simulations.
 
-    This class stores the processed information for all titratable residues in a system,
-    allowing fast access during Monte Carlo protonation moves. It separates titration-specific
-    data from the standard OpenMM Simulation, keeping the CpHSimulation class cleaner.
+    ``TitrationData`` transforms a list of :class:`TitrationSite` objects into
+    internal array structures optimized for per-step Monte Carlo protonation
+    attempts and NCMC propagation. It acts as a fast-access database for:
+
+    - per-atom charges for each protonation state
+    - per-atom Lennard–Jones parameters (if implemented)
+    - reference energies (g_k values)
+    - proton counts
+    - atom-index lists identifying the titratable atoms
+
+    Nothing in this class modifies the underlying OpenMM ``System``; it only
+    organizes metadata so that higher-level CpHMD components (proposers,
+    integrators, samplers) can operate efficiently.
 
     Attributes
     ----------
     titration_sites : list of TitrationSite
-        List of all titratable residues in the system, including protonation states.
+        All titratable residues and their protonation states.
     atom_indices : list of list of int
-        Flattened atom indices for each titration site.
+        ``atom_indices[i]`` contains all atom indices belonging to titration site ``i``.
     state_charges : list of list of np.ndarray
-        Charges of all atoms for each protonation state in each site, stored in the same
-        order as atom_indices.
+        ``state_charges[i][k]`` is a NumPy array of charges for titration site ``i``
+        in protonation state ``k``. Array order matches ``atom_indices[i]``.
     state_LJ : list of list of dict
-        Lennard-Jones parameters (epsilon, sigma) per protonation state and atom. Currently
-        serves as a placeholder with zeros, to be filled when LJ variations are implemented.
-
-    Methods
-    -------
-    build_metadata()
-        Process the titration_sites to populate atom_indices, state_charges, and state_LJ
-        arrays for quick access during simulation.
+        ``state_LJ[i][k][j]`` is a dict (epsilon, sigma) for atom ``j`` in
+        site ``i``, state ``k``. Typically a placeholder until LJ variations are enabled.
+    state_reference_energies : list of list of float
+        ``state_reference_energies[i][k]`` gives the dimensionless reference energy
+        (g_k) for state ``k`` of site ``i``.
+    state_proton_counts : list of list of int
+        ``state_proton_counts[i][k]`` gives the integer proton count of state ``k`` for site ``i``.
     """
 
     def __init__(self, titration_sites: List[TitrationSite]) -> None:
         self.titration_sites = titration_sites
 
         # Will be populated in build_metadata
-        self.atom_indices: List[List[int]] = []       # list per site
+        self.atom_indices: List[List[int]] = []  # list per site
         # list per site per state
         self.state_charges: List[List[np.ndarray]] = []
         # one dict per atom: {"epsilon": ..., "sigma": ...}
@@ -145,8 +167,23 @@ class TitrationData:
 
     def build_metadata(self) -> None:
         """
-        Build internal fast-access arrays for titratable atoms, their charges, 
-        and Lennard-Jones (LJ) parameters for Monte Carlo protonation moves.
+        Build internal fast-access arrays for charges, Lennard–Jones parameters,
+        reference energies, and proton counts.
+
+        This method iterates over all ``TitrationSite`` objects and converts their
+        charge dictionaries and LJ definitions into NumPy arrays or structured
+        lists that can be consumed efficiently by Monte Carlo protonation
+        routines and NCMC kernels.
+
+        Notes
+        -----
+        - Charge ordering strictly follows ``site.atom_names``.
+        - LJ parameters are stored as-is; functionality can be extended later.
+        - Missing values (``None``) for reference energies or proton counts
+          are automatically converted to ``0.0`` and ``0``, respectively.
+
+        After this call, all metadata arrays are aligned, contiguous, and ready
+        for fast lookup during CpHMD simulation steps.
         """
         self.atom_indices.clear()
         self.state_charges.clear()
