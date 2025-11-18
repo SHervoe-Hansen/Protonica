@@ -11,23 +11,16 @@
 │       ├── ACE-GLU-NME.pdb              # ACE-X-NME for non-terminal residues
 │       ├── NASP-???.pdb                 # Terminal residues remains to be figured out
 │       └── ...                          
-├── literature/
-│   ├── Chen2015.pdf                     # Supporting literature
-│   └── Stern2007.pdf
+├── literature/                          # Supporting literature                          
 ├── OpenCpH/                             # Main Python package
 │   ├── __init__.py                      # Makes OpenCpH importable
-│   ├── cphsimulation.py                 # CpHSimulation class; simulation orchestration
-│   ├── titration_data.py                # TitrationData class; metadata for titratable sites
 │   ├── cphforcefield.py                 # CpHForceField class; force field parser & accessor
+│   ├── cphsimulation.py                 # CpHSimulation class; simulation orchestration
+│   ├── integrator.py                    # Contains function to build CompoundIntegrators for CpHMD simulations
+│   ├── ncmc.py                          # Non-equilibrium candidate Monte Carlo (NCMC) utilities
 │   ├── protonationbuilder.py            # Builds TitrationSite and ProtonationState objects
+│   ├── titration_data.py                # TitrationData class; metadata for titratable sites
 │   └── unused/
 ├── tests/                               # Testing suite
-│   ├── pdbs/                            # PDB files used specifically for tests
-│   │   └── ACE-ASP-NME_noH_testing.pdb  # Small peptide with removed hydrogens for testing
-│   ├── unit/                            # Micro tests for individual components
-│   │   ├── test_titration_data.py
-│   │   ├── test_cphforcefield.py
-│   │   ├── test_cphsimulation.py
-│   │   └── test_protonationbuilder.py
-│   └── integration/                     # Macro/end-to-end tests
-│       └── test_cphmd_workflow.py       # Integration tests using the small test PDB
+│   └── pdbs/                            # PDB files used specifically for tests
+│       └── ACE-ASP-NME_noH_testing.pdb  # Small peptide with removed hydrogens for testing
