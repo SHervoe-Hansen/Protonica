@@ -48,32 +48,41 @@ from openmm import unit as u
 from .titration_data import TitrationData
 from OpenCpH.ncmc import NCMCDriver, LinearPerturbationKernel, PropagationKernel
 
+
 class CpHSimulation(Simulation):
     """
-    Constant-pH molecular dynamics simulation class extending OpenMM Simulation.
+    Constant-pH molecular dynamics simulation class extending `openmm.app.Simulation`.
 
-    Holds all titration-related data in a separate `titration` object for clarity.
+    This class wraps:
+        • a standard MD simulation (via Simulation)
+        • titration metadata and protonation-state bookkeeping
+        • an NCMC driver for nonequilibrium protonation switching
+
+    The `titration` attribute stores all residue-specific information
+    (charges, LJ parameters, atom indices, names, …) via `TitrationData`.
     """
 
     def __init__(self, topology, system, compound_integrator, titration_sites, platform=None,
                  platform_properties=None) -> None:
         """
-        Initialize a constant-pH MD simulation.
+        Construct a CpH simulation object.
 
         Parameters
         ----------
         topology : app.Topology
-            OpenMM Topology object of the system.
+            System topology.
         system : openmm.System
-            OpenMM System object with forces and parameters.
+            System containing forces, parameters, and constraints.
         compound_integrator : openmm.CompoundIntegrator
-            Compound integrator containing exactly two integrators; first meant for structural sampling, second meant for non-equilibrium sampling.
+            Must contain **exactly two integrators**:
+                index 0 → structural sampling MD
+                index 1 → propagation integrator for NCMC segments
         titration_sites : list of TitrationSite
-            List of titratable residues with metadata for protonation states.
+            Metadata for each titratable residue.
         platform : openmm.Platform, optional
-            Platform to run simulation on (CPU, CUDA, etc.).
+            Compute platform (CUDA, OpenCL, CPU).
         platform_properties : dict, optional
-            Properties to pass to platform.
+            Platform-specific configuration.
         """
         super().__init__(topology, system, compound_integrator, platform, platform_properties)
 
@@ -119,14 +128,17 @@ class CpHSimulation(Simulation):
     def titrationSites(self):
         return self.titration.titration_sites
 
+    # ----------------------------------------------------------------------
+    # Protonation state management
+    # ----------------------------------------------------------------------
     def setProtonationStateVector(self, state_vector: list) -> None:
         """
-        Set the protonation states for all titration sites.
+        Set the protonation state of every titration site.
 
         Parameters
         ----------
         state_vector : list of int
-            Active state index for each TitrationSite in self.titration.sites
+            The active state index for each TitrationSite.
         """
         if len(state_vector) != len(self.titration.titration_sites):
             raise ValueError(
@@ -139,30 +151,38 @@ class CpHSimulation(Simulation):
 
     def getProtonationStateVector(self) -> List[int]:
         """
-        Get the current protonation states as a list of indices.
+        Return the current protonation state index of each titration site.
 
         Returns
         -------
         list of int
-            Index of active state for each TitrationSite
         """
         return [site.current_state for site in self.titration.titration_sites]
 
     def getProtonationState(self, titratable_residue_idx: int) -> int:
         """
-        Get the current protonation state for a titration site.
+        Return the protonation state index for a single titration site.
+
         Parameters
         ----------
-        titratable_residue_idx
+        titratable_residue_idx : int
+            Index into self.titrationSites.
 
         Returns
         -------
+        int
+            Active state index.
         """
         return self.getProtonationStateVector()[titratable_residue_idx]
 
+    # ----------------------------------------------------------------------
+    # Applying protonation parameters to the Context
+    # ----------------------------------------------------------------------
     def _updateContextParameters(self) -> None:
         """
-        Push updated charges and LJ parameters to the OpenMM Context.
+        Push the currently selected protonation-state parameters into the OpenMM Context.
+
+        This updates particle charges and (if provided) σ/ε values in the NonbondedForce.
         """
         for site in self.titration.titration_sites:
             state = site.states[site.current_state]
@@ -195,53 +215,59 @@ class CpHSimulation(Simulation):
         # Commit to Context
         self.nonbonded_force.updateParametersInContext(self.context)
 
+    # ----------------------------------------------------------------------
+    # pH handling
+    # ----------------------------------------------------------------------
     def setpH(self, pH: float) -> None:
-        """Set solution pH used in acceptance bias."""
+        """Set the solution pH used for acceptance bias evaluation."""
         self.pH = float(pH)
 
     def getpH(self) -> float:
-        """Get solution pH used in acceptance bias."""
+        """Return the solution pH."""
         try:
             return self.pH
         except AttributeError:
-            raise AttributeError('pH is not set! Use setpH() to set the pH of the simulation!')
+            raise AttributeError("pH has not been set. Call setpH().")
 
     def _kT(self) -> u.Quantity:
-        """Return kT in energy units from the integrator temperature."""
-        # TODO: assert we are checking compound integrator
+        """Return the thermal energy of the system in kT units."""
         return u.AVOGADRO_CONSTANT_NA * self.temperature
 
     def _RT(self) -> u.Quantity:
-        """Return RT in energy units from the integrator temperature."""
-        # TODO: assert we are checking compound integrator
+        """Return the thermal energy of the system in RT units."""
         return u.MOLAR_GAS_CONSTANT_R * self.temperature
 
-    # ============================================================
-    # NCMC SWITCHING FOR PROTONATION STATES
-    # ============================================================
+    # ----------------------------------------------------------------------
+    # NCMC switching
+    # ----------------------------------------------------------------------
     def run_ncmc_switch(
-        self,
-        site_index: int,
-        new_state: int,
-        n_segments: int = 4,
-        steps_per_segment: int = 0,
+            self,
+            site_index: int,
+            new_state: int,
+            n_segments: int = 4,
+            steps_per_segment: int = 0,
     ):
         """
-        Run an NCMC switching protocol on a titration site.
-        Returns reversible work in kT units.
+        Perform an NCMC switching protocol for a single titration site.
+
+        The reversible work is returned in simulation energy units (typically kJ/mol).
 
         Parameters
         ----------
-        site_index: int
-            Index into self.titrationSites list.
-        new_state: int
-            Target protonation state (0 or 1).
-        n_segments: int
-            Number of lambda segments.
-        steps_per_segment: int
-            MD propagation per segment.
-        """
+        site_index : int
+            Index of the titration site to switch.
+        new_state : int
+            Target protonation state index.
+        n_segments : int
+            Number of λ segments used for switching.
+        steps_per_segment : int
+            MD propagation steps per segment.
 
+        Returns
+        -------
+        Quantity
+            Reversible work W (energy units).
+        """
         site = self.titrationSites[site_index]
         old_state = self.getProtonationState(site_index)
         if new_state == old_state:
@@ -261,9 +287,6 @@ class CpHSimulation(Simulation):
         # Configure driver
         self.ncmc_driver.n_segments = n_segments
         self.ncmc_driver.propagation_kernel.steps_per_segment = steps_per_segment
-
-        # Temperature
-        temperature = self.temperature  # you hard-coded this earlier
 
         # Run NCMC
         W_kT = self.ncmc_driver.run(
