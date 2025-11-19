@@ -63,14 +63,46 @@ from .titration_data import ProtonationState, TitrationSite
 # Internal helper functions
 # -------------------------
 def _vec(a: Vec3, b: Vec3) -> np.ndarray:
-    """Return numpy vector from point a to b."""
+    """
+    Return the vector from point `a` to point `b` as a NumPy array.
+
+    Parameters
+    ----------
+    a : openmm.Vec3
+        Starting point.
+    b : openmm.Vec3
+        Ending point.
+
+    Returns
+    -------
+    numpy.ndarray, shape (3,)
+        The Cartesian vector `b - a` in nanometers.
+    """
     return np.array([b.x - a.x, b.y - a.y, b.z - a.z])
 
 
 def _dihedral_deg(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> float:
     """
-    Compute dihedral angle (degrees) for points p1-p2-p3-p4 using standard formula.
-    Returns angle in degrees in range (-180, 180).
+    Compute a dihedral angle in degrees defined by four points.
+
+    The angle is computed using the standard geometric definition of the
+    torsion around the bond connecting points `p2`–`p3`.
+
+    Parameters
+    ----------
+    p1, p2, p3, p4 : openmm.Vec3
+        Four points defining the dihedral angle.
+
+    Returns
+    -------
+    float
+        Dihedral angle in degrees within the range (-180°, 180°).
+
+    Notes
+    -----
+    The implementation normalizes the central bond vector and projects the
+    adjacent bond vectors into the perpendicular plane. The angle is computed
+    via `atan2` to preserve the correct sign convention.
     """
     b0 = _vec(p2, p1)
     b1 = _vec(p2, p3)
@@ -91,22 +123,45 @@ def _dihedral_deg(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> float:
 
 class ProtonationBuilder:
     """
-    Builder/validator for titratable residues and hydrogen.
-    """
+     Builder utility for preparing structures for constant-pH molecular dynamics (CpHMD).
+
+     This class inspects a PDB structure, identifies titratable residues,
+     validates hydrogen placement, corrects orientations (e.g., carboxylate flips),
+     and constructs `TitrationSite` objects with the metadata required for CpHMD.
+
+     The builder operates directly on an internal ``Modeller`` instance and
+     updates its topology and coordinates as corrections are applied.
+
+     Parameters
+     ----------
+     pdb : openmm.app.PDBFile
+         Input structure to be processed.
+     cph_ff : CpHForceField
+         Constant-pH force field that defines available protonation states
+         and atom-level charge/LJ parameters.
+     hydrodef_xml : str, optional
+         XML file providing hydrogen-addition definitions.
+         If omitted, a bundled default (``carboxylprotons.xml``) is used.
+     """
 
     def __init__(self, pdb: app.PDBFile, cph_ff: CpHForceField, hydrodef_xml: Optional[str] = None) -> None:
         """
-        Initialize a ProtonationBuilder.
+        Initialize a ProtonationBuilder for constant-pH preparation.
 
         Parameters
         ----------
-        pdb : app.PDBFile
-            Input PDB file object with topology and positions.
+        pdb : openmm.app.PDBFile
+            Input structure containing a Topology and coordinate set.
         cph_ff : CpHForceField
-            ForceField object that includes definitions for titratable residues.
-        hydrodef_xml : str, optional, default=False
-            Path to an XML file with hydrogen definitions. If None,
-            the package's `carboxylprotons.xml` will be used.
+            Constant-pH force field providing residue-specific protonation data.
+        hydrodef_xml : str, optional
+            Path to an XML file containing hydrogen-addition rules.
+            If omitted, the package-bundled `carboxylprotons.xml` is used.
+
+        Notes
+        -----
+        The Modeller instance is internally stored and will be modified as
+        residues are renamed, hydrogen atoms are added, and orientations are fixed.
         """
         self.forcefield = cph_ff
         self.modeller = app.Modeller(pdb.topology, pdb.positions)
@@ -125,11 +180,20 @@ class ProtonationBuilder:
     # -----------------------
     def findTitratableResidues(self) -> List[Tuple[int, str]]:
         """
-        Scan topology for titratable residues.
+        Identify all residues in the topology that can be titrated.
 
         Returns
         -------
-        list of (index, residue_name)
+        list of (int, str)
+            List of (residue_index, residue_name) pairs for residues that
+            the CpH workflow recognizes as titratable.
+
+        Notes
+        -----
+        Currently supports:
+        - ASP, GLU   (carboxylates)
+        - HIS        (histidine)
+        - CYS, TYR   (thiol/phenol)
         """
         titratables = []
         for res in self.modeller.topology.residues():
@@ -139,45 +203,64 @@ class ProtonationBuilder:
 
     def loadCustomHydrogen(self, xml_file: str) -> None:
         """
-        Load additional hydrogen definitions for non-standard residues/ligands.
+        Load additional hydrogen definitions for Modeller.
 
         Parameters
         ----------
         xml_file : str
-            Path to the XML file containing hydrogen definitions.
+            Path to a hydrogen-definition XML file.
+
+        Notes
+        -----
+        This allows support for non-standard residues or ligands containing
+        pH-dependent hydrogens.
         """
         app.Modeller.loadHydrogenDefinitions(xml_file)
 
     def addHydrogen(self) -> None:
         """
-        Add hydrogen according to loaded definitions
+        Add hydrogens using the currently loaded hydrogen-definition set.
+
+        Notes
+        -----
+        This method delegates to OpenMM's `Modeller.addHydrogens()` using the
+        CpH force field associated with the builder.
         """
         self.modeller.addHydrogens(self.forcefield)
 
     def checkMissingHydrogen(self, verbose: bool = True) -> Dict[int, Dict[str, Any]]:
         """
-        Check for missing hydrogen atoms on all titratable residues.
+        Detect missing hydrogen atoms on titratable residues.
 
-        This method compares the current topology to the hydrogen definitions
-        in the loaded CpH force field and reports any missing hydrogen per residue.
+        This routine cross-references the residue definitions in the CpH force
+        field with the actual atoms present in the topology. Any hydrogen atoms
+        expected in at least one protonation state but missing in the structure
+        are reported.
 
         Parameters
         ----------
-        verbose : bool, optional, default=True
-            If True, print a report of all missing hydrogen.
+        verbose : bool, optional
+            If True, print a human-readable summary.
 
         Returns
         -------
         dict
-            Dictionary of form:
-            {
-                residue_index: {
-                    'name': str,
-                    'missing_hydrogen': [list of atom names]
-                },
-                ...
-            }
-            Empty if no hydrogen are missing.
+            Mapping from residue index to a report of missing hydrogens::
+
+                {
+                    residue_index: {
+                        'name': str,
+                        'missing_hydrogen': [str, ...]
+                    },
+                    ...
+                }
+
+            Returns an empty dictionary if all hydrogens are present.
+
+        Notes
+        -----
+        The check is conservative: if any protonation state defines a hydrogen
+        with a given name, the residue is expected to contain it.
         """
         residues = list(self.modeller.topology.residues())
         missing_report = {}
@@ -453,11 +536,22 @@ class ProtonationBuilder:
     # -----------------------
     def _buildTitrationSite(self, residue) -> TitrationSite:
         """
-        Internal: Construct a TitrationSite object from a residue and force field states.
+        Construct a single `TitrationSite` from a residue in the modeller topology.
 
-        Returns a TitrationSite whose `atom_names` and `atom_indices` are in the
-        canonical order derived from the first state entry in the force field.
-        ProtonationState.charges are stored as name->charge dicts (robust mapping).
+        Parameters
+        ----------
+        res_idx : int
+            Index of the residue in the Modeller topology.
+        res_name : str
+            Name of the residue (e.g., "ASP", "HIS") that must exist in the CpH force field.
+
+        Returns
+        -------
+        TitrationSite
+            Fully populated titration site containing:
+            - atom indices and names
+            - protonation states from the CpH force field
+            - per-state charges and LJ parameters
         """
 
         # Get the residue-specific protonation state definitions from the FF

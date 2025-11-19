@@ -246,7 +246,7 @@ class CpHSimulation(Simulation):
             new_state: int,
             n_segments: int = 4,
             steps_per_segment: int = 0,
-    ):
+    ) -> u.Quantity:
         """
         Perform an NCMC switching protocol for a single titration site.
 
@@ -289,7 +289,7 @@ class CpHSimulation(Simulation):
         self.ncmc_driver.propagation_kernel.steps_per_segment = steps_per_segment
 
         # Run NCMC
-        W_kT = self.ncmc_driver.run(
+        W = self.ncmc_driver.run(
             context=self.context,
             compound_integrator=self.compoundIntegrator,
             nonbonded=self.nonbonded_force,
@@ -303,4 +303,4 @@ class CpHSimulation(Simulation):
         # Update internal state AFTER successful NCMC
         site.state = new_state
 
-        return W_kT
+        return W
