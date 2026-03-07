@@ -126,16 +126,20 @@ def createCpHMDIntegrator(
     ncmc_integrator = CustomIntegrator(vv_stepsize)
     ncmc_integrator.setConstraintTolerance(vv_constraint_tolerance)
 
-    ncmc_integrator.addPerDofVariable('x1', 0)
-    # half-step velocity
+    # half-step velocity update
     ncmc_integrator.addComputePerDof('v', 'v + 0.5*dt*f/m')
-    # full-step position
+
+    # full-step position update
     ncmc_integrator.addComputePerDof('x', 'x + dt*v')
-    # save unconstrainted positions and adjust to satisfy constraints
-    ncmc_integrator.addComputePerDof('x1', 'x')
+
+    # enforce SHAKE position constraints
     ncmc_integrator.addConstrainPositions()
-    # second half-step velocity using forces at new positions, plus RATTLE correction
-    ncmc_integrator.addComputePerDof('v', 'v+0.5*dt*f/m+(x-x1)/dt')
+
+    # second half-step velocity update (forces automatically recomputed)
+    ncmc_integrator.addComputePerDof('v', 'v + 0.5*dt*f/m')
+
+    # enforce RATTLE velocity constraints
+    ncmc_integrator.addConstrainVelocities()
 
     cphmd_compound = CompoundIntegrator()
     cphmd_compound.addIntegrator(md_integrator)  # index 0
