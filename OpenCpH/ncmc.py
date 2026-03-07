@@ -47,6 +47,7 @@ __author__ = "Stefan Hervø-Hansen"
 
 from dataclasses import dataclass, field
 from typing import List, Tuple, Optional
+from titration_data import TitrationSite
 import numpy as np
 import openmm as mm
 from openmm import unit as u
@@ -339,3 +340,61 @@ class NCMCDriver:
 
         # Return the non-equilibrium work
         return W.value()
+
+
+# input: random titration site | random protation state that's differ from its current one | atom positions
+# output: atom positions | protation state | accept or reject
+
+class NCMCInstance:
+    """
+    Lightweight container for executing a single NCMC proposal attempt.
+
+    This class bundles the OpenMM objects needed to run a protonation-state
+    proposal for one titration site and exposes a simple ``run()`` entry point.
+
+    Parameters
+    ----------
+    context : mm.Context, optional
+        Active OpenMM simulation context used for energy evaluations and
+        parameter updates.
+    compound_integrator : mm.CompoundIntegrator, optional
+        Compound integrator containing MD and NCMC propagation integrators.
+    nonbonded_force : mm.NonbondedForce, optional
+        Nonbonded force object whose per-particle parameters are perturbed.
+    titration_site : TitrationSite, optional
+        Titration-site object providing current/proposed protonation states.
+
+    Notes
+    -----
+    All dependencies are optional at construction time but required before
+    ``run()`` is called.
+    """
+    def __init__(
+        self,
+        context: Optional[mm.Context] = None,
+        compound_integrator: Optional[mm.CompoundIntegrator] = None,
+        nonbonded_force: Optional[mm.NonbondedForce] = None,
+        titration_site: Optional[TitrationSite] = None,
+    ):
+        self.context = context
+        self.compound_integrator = compound_integrator
+        self.nonbonded_force = nonbonded_force
+        self.titration_site = titration_site
+
+    def _checkContext(self):
+        if self.context is None or self.compound_integrator is None or self.nonbonded_force is None or self.titration_site is None:
+            raise ValueError("NCMCInstance.__init__(): Arguments are missing. Double check your init call!")
+    
+    def run(self):
+        self._checkContext()
+        current_state = self.titration_site.getCurrentState()
+        proposed_state = self.titration_site.getRandomState()
+
+        perturbation_kernel = LinearPerturbationKernel()
+        propagation_kernel = field(default_factory=PropagationKernel())
+        n_segments = 4  # number of lambda segments
+        
+        # Generate lambda schedule
+        if self.n_segments <= 0:  # instantaneous change
+            return [0.0, 1.0]
+        return [i / self.n_segments for i in range(self.n_segments + 1)]

@@ -597,7 +597,8 @@ class ProtonationBuilder:
 
             states.append(
                 ProtonationState(
-                    name=f"{residue.name}_state{s['index']}",
+                    index=s.get('index'),
+                    name=residue.name,
                     charges=atom_charge_map,
                     lj_params=lj_params,
                     reference_energy=s.get('g_k', None),

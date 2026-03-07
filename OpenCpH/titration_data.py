@@ -58,6 +58,8 @@ class ProtonationState:
 
     Attributes
     ----------
+    index: int
+        The Corresponding index number defined in the forcefield file.
     name : str
         Unique, human-readable name for the protonation state
         (e.g., ``"ASP_state0"``, ``"HIS_state1"``).
@@ -74,6 +76,7 @@ class ProtonationState:
     proton_count : int, optional
         Number of formal protons in this protonation state. Defaults to 0 if ``None``.
     """
+    index: int
     name: str
     charges: Dict[str, float]
     lj_params: Optional[List[Dict[str, float]]] = None
@@ -115,7 +118,44 @@ class TitrationSite:
     states: List[ProtonationState]  # possible protonation states
     current_state: int = 0  # index of active state
 
+    def getCurrentState(self) -> ProtonationState:
+        """Get the current protonation state."""
+        return self.states[self.current_state]
+    
+    def getRandomState(self, rng: np.random.Generator = None) -> ProtonationState:
+        """Get a random protonation state different from the current one."""
+        if len(self.states) <= 1:
+            raise ValueError("Need at least 2 states to get an alternative")
+        
+        if rng is None:
+            rng = np.random.default_rng()
+        
+        # Get all indices except current
+        alternative_indices = np.array([i for i in range(len(self.states)) if i != self.current_state])
+        random_index = rng.choice(alternative_indices)
+        return self.states[random_index]
 
+class TitrationManager:
+    def __init__(self):
+        self.titration_sites = []
+        
+    def addTitrationSite(self,titrantion_site):
+        self.titration_sites.append(self.titration_sites)
+    
+    def getNumTitrationSite(self):
+        return self.titration_sites.count()
+    
+    def getTitrationSite(self,index):
+        if index >= 0 and index < self.titration_sites.count():
+            return self.titration_sites[index]
+        else:
+            raise IndexError("getTitrationSite() out of bounds")
+    
+    def getRandomTitrationSite(self):
+        return self.getTitrationSite(np.random.randint(0,self.getNumTitrationSite()))
+    
+    
+        
 class TitrationData:
     """
     Processed titration metadata used by constant-pH MD simulations.
@@ -133,6 +173,24 @@ class TitrationData:
     Nothing in this class modifies the underlying OpenMM ``System``; it only
     organizes metadata so that higher-level CpHMD components (proposers,
     integrators, samplers) can operate efficiently.
+
+    Build internal fast-access arrays for charges, Lennard–Jones parameters,
+    reference energies, and proton counts.
+
+    This method iterates over all ``TitrationSite`` objects and converts their
+    charge dictionaries and LJ definitions into NumPy arrays or structured
+    lists that can be consumed efficiently by Monte Carlo protonation
+    routines and NCMC kernels.
+
+    Notes
+    -----
+    - Charge ordering strictly follows ``site.atom_names``.
+    - LJ parameters are stored as-is; functionality can be extended later.
+    - Missing values (``None``) for reference energies or proton counts
+        are automatically converted to ``0.0`` and ``0``, respectively.
+
+    After this call, all metadata arrays are aligned, contiguous, and ready
+    for fast lookup during CpHMD simulation steps.
 
     Attributes
     ----------
@@ -155,41 +213,6 @@ class TitrationData:
 
     def __init__(self, titration_sites: List[TitrationSite]) -> None:
         self.titration_sites = titration_sites
-
-        # Will be populated in build_metadata
-        self.atom_indices: List[List[int]] = []  # list per site
-        # list per site per state
-        self.state_charges: List[List[np.ndarray]] = []
-        # one dict per atom: {"epsilon": ..., "sigma": ...}
-        self.state_LJ: List[List[Dict[str, np.ndarray]]] = []
-        self.state_reference_energies: List[List[float]] = []
-        self.state_proton_counts: List[List[int]] = []
-
-    def build_metadata(self) -> None:
-        """
-        Build internal fast-access arrays for charges, Lennard–Jones parameters,
-        reference energies, and proton counts.
-
-        This method iterates over all ``TitrationSite`` objects and converts their
-        charge dictionaries and LJ definitions into NumPy arrays or structured
-        lists that can be consumed efficiently by Monte Carlo protonation
-        routines and NCMC kernels.
-
-        Notes
-        -----
-        - Charge ordering strictly follows ``site.atom_names``.
-        - LJ parameters are stored as-is; functionality can be extended later.
-        - Missing values (``None``) for reference energies or proton counts
-          are automatically converted to ``0.0`` and ``0``, respectively.
-
-        After this call, all metadata arrays are aligned, contiguous, and ready
-        for fast lookup during CpHMD simulation steps.
-        """
-        self.atom_indices.clear()
-        self.state_charges.clear()
-        self.state_LJ.clear()
-        self.state_reference_energies.clear()
-        self.state_proton_counts.clear()
 
         for site in self.titration_sites:
             self.atom_indices.append(site.atom_indices)

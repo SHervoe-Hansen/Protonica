@@ -88,7 +88,6 @@ class CpHSimulation(Simulation):
 
         # Store titration metadata in a dedicated object
         self.titration = TitrationData(titration_sites)
-        self.titration.build_metadata()
 
         # Add Non-equilibrium Candidate Monte Carlo (NCMC) driver
         self.ncmc_driver = NCMCDriver(
