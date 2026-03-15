@@ -46,8 +46,8 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 from dataclasses import dataclass, field
-from typing import List, Tuple, Optional
-from titration_data import TitrationSite
+from typing import List, Optional, Tuple
+
 import numpy as np
 import openmm as mm
 from openmm import unit as u
@@ -57,344 +57,376 @@ from openmm import unit as u
 # Utility helpers
 # ============================================================
 
-@dataclass
-class WorkAccumulator:
-    """Track accumulated protocol work in OpenMM energy units."""
-    W: u.Quantity = field(default_factory=lambda: 0.0 * u.kilojoule_per_mole)
+def cache_state(context: mm.Context) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Cache positions and velocities from an OpenMM context.
 
-    def add(self, dW: u.Quantity) -> None:
-        self.W += dW
+    This snapshot is used to restore the system if an NCMC proposal
+    is rejected.
 
-    def reset(self) -> None:
-        self.W = 0.0 * u.kilojoule_per_mole
+    Parameters
+    ----------
+    context : openmm.Context
+        Active OpenMM simulation context.
 
-    def value(self) -> u.Quantity:
-        return self.W
+    Returns
+    -------
+    cached_state : tuple
+        Tuple containing
 
+        - positions : numpy.ndarray
+        - velocities : numpy.ndarray
+    """
 
-def _cache_state(context: mm.Context) -> Tuple[np.ndarray, np.ndarray]:
-    """Cache positions and velocities for rejection"""
     state = context.getState(getPositions=True, getVelocities=True)
-    return (state.getPositions(asNumpy=True),
-            state.getVelocities(asNumpy=True)
-            )
+
+    return (
+        state.getPositions(asNumpy=True),
+        state.getVelocities(asNumpy=True),
+    )
 
 
-def _restore_state(context: mm.Context, cached: Tuple[np.ndarray, np.ndarray]) -> None:
-    """Restore state from cached positions and velocities."""
-    pos, vel = cached
+def restore_state(context: mm.Context, cached_state: Tuple[np.ndarray, np.ndarray]) -> None:
+    """
+    Restore cached positions and velocities to an OpenMM context.
+
+    Parameters
+    ----------
+    context : openmm.Context
+        OpenMM context to modify.
+
+    cached_state : tuple
+        Cached positions and velocities returned by ``cache_state``.
+    """
+
+    pos, vel = cached_state
+
     context.setPositions(pos)
     context.setVelocities(vel)
 
 
 # ============================================================
-# Perturbation Kernels
+# Work accumulator
 # ============================================================
-class PerturbationKernel:
-    """
-    Abstract base class for defining how protonation-state parameters are
-    perturbed during an NCMC (Nonequilibrium Candidate Monte Carlo) switch.
 
-    A perturbation kernel defines how particle parameters (charges, Lennard-Jones)
-    are interpolated between the 'from' and 'to' protonation states at a given
-    λ-value.
+@dataclass
+class WorkAccumulator:
+    """
+    Accumulate nonequilibrium protocol work.
+
+    The accumulated work is stored in OpenMM energy units
+    (kilojoules per mole).
+    """
+
+    W: u.Quantity = field(default_factory=lambda: 0.0 * u.kilojoule_per_mole)
+
+    def add(self, dW: u.Quantity) -> None:
+        """
+        Add a work contribution.
+
+        Parameters
+        ----------
+        dW : openmm.unit.Quantity
+            Incremental work contribution.
+        """
+        self.W += dW
+
+    def value(self) -> u.Quantity:
+        """
+        Return accumulated work.
+
+        Returns
+        -------
+        work : openmm.unit.Quantity
+        """
+        return self.W
+
+    def reset(self) -> None:
+        """Reset accumulated work to zero."""
+        self.W = 0.0 * u.kilojoule_per_mole
+
+
+# ============================================================
+# Perturbation implementation
+# ============================================================
+
+class LinearPerturbation:
+    """
+    Apply linear interpolation of particle parameters.
+
+    This class implements the standard alchemical interpolation
+
+        q(λ) = (1 − λ) q₀ + λ q₁
+
+    and optionally performs linear interpolation of Lennard-Jones
+    parameters.
 
     Notes
     -----
-    - Currently only linear parameter interpolation is supported, implemented in
-      `LinearPerturbationKernel`.
-    - Topologies are not modified; only particle parameters in a preexisting
-      NonbondedForce are changed.
-    """
+    - Only particle parameters are modified.
+    - The OpenMM ``NonbondedForce`` must be updated with
 
-    def apply(
-            self,
-            nonbonded: mm.NonbondedForce,
-            atom_indices: List[int],
-            q_from: List[float],
-            q_to: List[float],
-            lj_from: Optional[List[dict]],
-            lj_to: Optional[List[dict]],
-            lam: float
-    ) -> None:
-        raise NotImplementedError("Only LinearPerturbationKernel is implemented.")
-
-
-class LinearPerturbationKernel(PerturbationKernel):
-    """
-    Apply linearly interpolated particle parameters at a given λ value.
-
-    Parameters
-    ----------
-    nonbonded : mm.NonbondedForce
-        The force object whose particle parameters will be modified.
-    atom_indices : list of int
-        Atom indices corresponding to the titration site.
-    q_from : list of float
-        Partial charges of the initial protonation state.
-    q_to : list of float
-        Partial charges of the proposed protonation state.
-    lj_from : list of dict or None
-        LJ parameters for the initial state.
-        Each dict has keys: {"sigma": float, "epsilon": float}.
-    lj_to : list of dict or None
-        LJ parameters for the proposed state. Same format as lj_from.
-    lam : float
-        The interpolation value (0 ≤ λ ≤ 1).
-
-    Notes
-    -----
-    - If both `lj_from` and `lj_to` are None, only charges are interpolated.
-    - The force must be updated with
           nonbonded.updateParametersInContext(context)
-      after calling this method.
+
+      after applying the perturbation.
     """
 
-    def apply(
-            self,
-            nonbonded: mm.NonbondedForce,
-            atom_indices: List[int],
-            q_from: List[float],
-            q_to: List[float],
-            lj_from: Optional[List[dict]],
-            lj_to: Optional[List[dict]],
-            lam: float
-    ) -> None:
+    def apply(self, nonbonded, atom_indices, q_from, q_to, lj_from=None, lj_to=None, lam=0.0, atom_names=None):
+        """
+        Apply interpolated parameters for a given λ.
+
+        Works with dicts (atom_name -> value) or lists.
+
+        Parameters
+        ----------
+        nonbonded : openmm.NonbondedForce
+        atom_indices : list[int]
+            List of atom indices to update
+        q_from, q_to : list[float] or dict[str,float]
+        lj_from, lj_to : list[dict] or dict[str,dict], optional
+        lam : float
+            Interpolation parameter (0 ≤ λ ≤ 1)
+        atom_names : list[str], optional
+            Required if q_from/q_to or lj_from/lj_to are dicts.
+        """
 
         for i, atom_idx in enumerate(atom_indices):
-            # Charge interpolation
-            q0 = q_from[i]
-            q1 = q_to[i]
-            q_interp = (1 - lam) * q0 + lam * q1
 
-            # Fetch existing parameters (sigma, epsilon)
-            old_q, sigma_old, eps_old = nonbonded.getParticleParameters(atom_idx)
-            sigma, eps = sigma_old, eps_old
+            # --- charges ---
+            if isinstance(q_from, dict):
+                if atom_names is None:
+                    raise ValueError("atom_names must be provided for dict charges")
+                atom_name = atom_names[i]
+                qf = q_from[atom_name]
+                qt = q_to[atom_name]
+            else:
+                qf = q_from[i]
+                qt = q_to[i]
 
-            # Optional LJ interpolation
+            q_interp = (1 - lam) * qf + lam * qt
+
+            # --- Lennard-Jones ---
+            sigma = epsilon = None
             if lj_from is not None and lj_to is not None:
-                s0 = lj_from[i]["sigma"]
-                e0 = lj_from[i]["epsilon"]
-                s1 = lj_to[i]["sigma"]
-                e1 = lj_to[i]["epsilon"]
+                if isinstance(lj_from, dict):
+                    if atom_names is None:
+                        raise ValueError("atom_names must be provided for dict lj_params")
+                    atom_name = atom_names[i]
+                    ljf = lj_from[atom_name]
+                    ljt = lj_to[atom_name]
+                else:
+                    ljf = lj_from[i]
+                    ljt = lj_to[i]
 
-                if s0 is not None and s1 is not None:
-                    sigma = (1 - lam) * s0 + lam * s1
-                if e0 is not None and e1 is not None:
-                    eps = (1 - lam) * e0 + lam * e1
+                sigma = (1 - lam) * ljf["sigma"] + lam * ljt["sigma"]
+                epsilon = (1 - lam) * ljf["epsilon"] + lam * ljt["epsilon"]
 
-            nonbonded.setParticleParameters(atom_idx, q_interp, sigma, eps)
+            # get existing sigma/eps if not using LJ interpolation
+            old_q, old_sigma, old_eps = nonbonded.getParticleParameters(atom_idx)
+
+            nonbonded.setParticleParameters(
+                atom_idx,
+                q_interp,
+                sigma if sigma is not None else old_sigma,
+                epsilon if epsilon is not None else old_eps,
+            )
 
 
 # ============================================================
-# Propagation Kernel
+# Propagation kernel
 # ============================================================
+
 @dataclass
 class PropagationKernel:
     """
-    Specifies how much molecular dynamics propagation is performed between
-    perturbation steps of the NCMC protocol.
+    Control MD propagation between NCMC perturbation steps.
 
     Attributes
     ----------
-    steps_per_segment : int, default=0
-        Number of integrator steps to run at each λ during the switching protocol.
-        A value of 0 corresponds to a purely instantaneous protocol (no dynamics).
+    steps_per_segment : int, default=10
+        Number of MD integration steps performed after each λ update.
     """
-    steps_per_segment: int = 0
+
+    steps_per_segment: int = 10
 
 
 # ============================================================
 # NCMC Driver
 # ============================================================
+
 @dataclass
 class NCMCDriver:
     """
-    Driver for performing Nonequilibrium Candidate Monte Carlo (NCMC) switching
-    for a protonation-state change in constant-pH molecular dynamics.
+    Execute a nonequilibrium switching protocol.
 
-    This implementation is specialized for CpHMD:
-        - Only particle parameters (charge, LJ) are interpolated.
-        - No bonded terms or topology changes occur.
-        - Switching is performed using a user-specified lambda schedule and
-          propagation kernel.
+    The protocol performs a sequence of λ updates while accumulating
+    nonequilibrium work:
 
-    Attributes
-    ----------
-    perturbation_kernel : PerturbationKernel
-        Object that defines how parameters are interpolated as a function of λ.
-        Defaults to linear charge/LJ interpolation.
-    propagation_kernel : PropagationKernel
-        Defines how many MD steps to run at each λ-point.
-    n_segments : int, default=4
-        Number of segments in the λ schedule. A value of N produces N+1 λ-points.
+        propagate dynamics
+        compute U_old
+        update parameters
+        compute U_new
+        W += U_new − U_old
     """
-    perturbation_kernel: PerturbationKernel = LinearPerturbationKernel()
-    propagation_kernel: PropagationKernel = field(default_factory=PropagationKernel())
-    n_segments: int = 4  # number of lambda segments
 
-    def _lambda_schedule(self) -> List[float]:
-        """Linear lambda schedule."""
-        if self.n_segments <= 0:  # instantaneous change
-            return [0.0, 1.0]
+    propagation_kernel: PropagationKernel = field(default_factory=PropagationKernel)
+
+    n_segments: int = 14
+
+    perturbation: LinearPerturbation = field(default_factory=LinearPerturbation)
+
+    def lambda_schedule(self) -> List[float]:
+        """
+        Generate a linear λ schedule.
+
+        Returns
+        -------
+        schedule : list[float]
+            λ values from 0 → 1 inclusive.
+        """
+
         return [i / self.n_segments for i in range(self.n_segments + 1)]
 
-    # -----------------------------------------------------
-    # Main entry point
-    # -----------------------------------------------------
-    def run(self, context: mm.Context, compound_integrator: mm.CompoundIntegrator, nonbonded: mm.NonbondedForce,
-            atom_indices: List[int], q_from: List[float], q_to: List[float],
-            lj_from: Optional[List[dict]], lj_to: Optional[List[dict]], ) -> u.Quantity:
+    def run(
+        self,
+        context: mm.Context,
+        compound_integrator: mm.CompoundIntegrator,
+        nonbonded: mm.NonbondedForce,
+        atom_indices: List[int],
+        q_from: List[float],
+        q_to: List[float],
+        lj_from: Optional[List[dict]] = None,
+        lj_to: Optional[List[dict]] = None,
+    ) -> u.Quantity:
         """
-        Execute an NCMC switching protocol to compute the nonequilibrium
-        work associated with transforming a titration site from an initial
-        protonation state to a trial protonation state.
-
-        The protocol proceeds by:
-            1. Caching the initial positions and velocities for possible rejection.
-            2. Looping over a λ-schedule (0 → 1).
-            3. At each λ_i:
-                 - Optionally propagate dynamics using the NCMC integrator.
-                 - Record the potential energy U_old.
-                 - Apply an instantaneous parameter update to λ_{i+1}.
-                 - Record U_new.
-                 - Accumulate work W += U_new - U_old.
-            4. Restoring the MD integrator index.
-            5. Returning the total protocol work.
-
-        Parameters
-        ----------
-        context : mm.Context
-            The OpenMM context on which dynamics and parameter updates are performed.
-        compound_integrator : mm.CompoundIntegrator
-            Must contain two integrators:
-                index 0 : the production MD integrator
-                index 1 : the NCMC integrator
-            The driver automatically switches between them.
-        nonbonded : mm.NonbondedForce
-            The NonbondedForce whose particle parameters will be interpolated.
-        atom_indices : list of int
-            Indices of the atoms belonging to the titration site.
-        q_from, q_to : list of float
-            Partial charges for the initial and final protonation states.
-        lj_from, lj_to : list of dict or None
-            LJ parameter sets for each atom. May be None if LJ interpolation is disabled.
+        Execute the NCMC switching protocol.
 
         Returns
         -------
         work : openmm.unit.Quantity
-            Nonequilibrium work accumulated over the protocol, with units of
-            kilojoules per mole.
-
-        Raises
-        ------
-        RuntimeError
-            If the protocol fails mid-way. In this case:
-              - Integrator index is restored to MD
-              - Positions & velocities are restored from cache
-              - The exception is propagated upward
+            Total accumulated protocol work.
         """
 
-        # cache system state
-        cached = _cache_state(context)
+        lambdas = self.lambda_schedule()
 
-        W = WorkAccumulator()
-        lambdas = self._lambda_schedule()
+        MD = 0
+        NCMC = 1
 
-        # Compound integrator indices
-        MD_integrator = 0
-        NCMC_integrator = 1
+        compound_integrator.setCurrentIntegrator(NCMC)
 
-        # Switch to NCMC integrator:
-        compound_integrator.setCurrentIntegrator(NCMC_integrator)
-
-        # Initial parameters (lambda = 0)
-        self.perturbation_kernel.apply(
-            nonbonded, atom_indices, q_from, q_to, lj_from, lj_to, lam=0.0)
-        nonbonded.updateParametersInContext(context)
+        work = WorkAccumulator()
 
         try:
+
             for lam_i, lam_j in zip(lambdas[:-1], lambdas[1:]):
 
-                # Propagate under current lambda
                 if self.propagation_kernel.steps_per_segment > 0:
-                    compound_integrator.step(self.propagation_kernel.steps_per_segment)
 
-                U_old = context.getState(getEnergy=True).getPotentialEnergy()
+                    compound_integrator.step(
+                        self.propagation_kernel.steps_per_segment
+                    )
 
-                # Instantaneous update to lambda_j
-                self.perturbation_kernel.apply(nonbonded, atom_indices, q_from, q_to, lj_from, lj_to, lam=lam_j)
+                U_old = context.getState(
+                    getEnergy=True
+                ).getPotentialEnergy()
+
+                self.perturbation.apply(
+                    nonbonded,
+                    atom_indices,
+                    q_from,
+                    q_to,
+                    lj_from,
+                    lj_to,
+                    lam_j,
+                )
+
                 nonbonded.updateParametersInContext(context)
 
-                U_new = context.getState(getEnergy=True).getPotentialEnergy()
-                W.add(U_new - U_old)
-        except Exception:
-            # Restore original positions/velocities in case of failure to keep caller safe
-            _restore_state(context, cached)
-            # Always switch back integrator index before propagating the exception
-            compound_integrator.setCurrentIntegrator(MD_integrator)
-            raise RuntimeError
+                U_new = context.getState(
+                    getEnergy=True
+                ).getPotentialEnergy()
+
+                work.add(U_new - U_old)
+
         finally:
-            # Restore back to MD integrator
-            compound_integrator.setCurrentIntegrator(MD_integrator)
 
-        # Return the non-equilibrium work
-        return W.value()
+            compound_integrator.setCurrentIntegrator(MD)
+
+        return work.value()
 
 
-# input: random titration site | random protation state that's differ from its current one | atom positions
-# output: atom positions | protation state | accept or reject
+# ============================================================
+# NCMC Move
+# ============================================================
 
-class NCMCInstance:
+class NCMCMove:
     """
-    Lightweight container for executing a single NCMC proposal attempt.
+    Execute a single NCMC protonation-state proposal.
 
-    This class bundles the OpenMM objects needed to run a protonation-state
-    proposal for one titration site and exposes a simple ``run()`` entry point.
-
-    Parameters
-    ----------
-    context : mm.Context, optional
-        Active OpenMM simulation context used for energy evaluations and
-        parameter updates.
-    compound_integrator : mm.CompoundIntegrator, optional
-        Compound integrator containing MD and NCMC propagation integrators.
-    nonbonded_force : mm.NonbondedForce, optional
-        Nonbonded force object whose per-particle parameters are perturbed.
-    titration_site : TitrationSite, optional
-        Titration-site object providing current/proposed protonation states.
-
-    Notes
-    -----
-    All dependencies are optional at construction time but required before
-    ``run()`` is called.
+    This class acts as the interface between the titration module
+    and the NCMC switching protocol.
     """
+
     def __init__(
         self,
-        context: Optional[mm.Context] = None,
-        compound_integrator: Optional[mm.CompoundIntegrator] = None,
-        nonbonded_force: Optional[mm.NonbondedForce] = None,
-        titration_site: Optional[TitrationSite] = None,
+        context: mm.Context,
+        compound_integrator: mm.CompoundIntegrator,
+        nonbonded_force: mm.NonbondedForce,
+        driver: Optional[NCMCDriver] = None,
     ):
         self.context = context
         self.compound_integrator = compound_integrator
-        self.nonbonded_force = nonbonded_force
-        self.titration_site = titration_site
+        self.nonbonded = nonbonded_force
+        self.driver = driver or NCMCDriver()
 
-    def _checkContext(self):
-        if self.context is None or self.compound_integrator is None or self.nonbonded_force is None or self.titration_site is None:
-            raise ValueError("NCMCInstance.__init__(): Arguments are missing. Double check your init call!")
-    
-    def run(self):
-        self._checkContext()
-        current_state = self.titration_site.getCurrentState()
-        proposed_state = self.titration_site.getRandomState()
+    def run(self, site, state_from, state_to, q_from=None, q_to=None, lj_from=None, lj_to=None):
+        """
+        Run NCMC switching for a single site.
 
-        perturbation_kernel = LinearPerturbationKernel()
-        propagation_kernel = field(default_factory=PropagationKernel())
-        n_segments = 4  # number of lambda segments
-        
-        # Generate lambda schedule
-        if self.n_segments <= 0:  # instantaneous change
-            return [0.0, 1.0]
-        return [i / self.n_segments for i in range(self.n_segments + 1)]
+        Parameters
+        ----------
+        site : TitrationSite
+        state_from, state_to : ProtonationState
+        q_from, q_to : optional, list or dict
+        lj_from, lj_to : optional, list or dict
+        """
+
+        # default to the charges in the states
+        if q_from is None:
+            q_from = state_from.charges
+        if q_to is None:
+            q_to = state_to.charges
+
+        if lj_from is None:
+            lj_from = state_from.lj_params
+        if lj_to is None:
+            lj_to = state_to.lj_params
+
+        atom_names = site.atom_names  # needed if dicts
+
+        cached = cache_state(self.context)
+
+        try:
+            work = self.driver.run(
+                context=self.context,
+                compound_integrator=self.compound_integrator,
+                nonbonded=self.nonbonded,
+                atom_indices=site.atom_indices,
+                q_from=q_from,
+                q_to=q_to,
+                lj_from=lj_from,
+                lj_to=lj_to,
+                atom_names=atom_names,  # pass atom_names for dicts
+            )
+        except Exception:
+            restore_state(self.context, cached)
+            raise
+
+        return work, cached
+
+    def reject(self, cached_state):
+        """
+        Restore cached system state after a rejected move.
+        """
+
+        restore_state(self.context, cached_state)

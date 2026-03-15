@@ -24,3 +24,39 @@
 ├── tests/                               # Testing suite
 │   └── pdbs/                            # PDB files used specifically for tests
 │       └── ACE-ASP-NME_noH_testing.pdb  # Small peptide with removed hydrogens for testing
+
+
+
+
+
+
+# Program Architecture
+CpHSimulation
+    ├── protonation : ProtonationController
+    └── titration : TitrationManager
+
+TitrationManager
+    └── ncmc_move : NCMCMove
+
+NCMCMove
+    └── driver : NCMCDriver
+
+#####
+ProtonationController → apply discrete states
+TitrationManager      → MC logic
+NCMCMove              → nonequilibrium protocol
+TitrationData         → site definitions
+CpHSimulation         → wires components together
+#####
+
+# API Example
+sim = CpHSimulation(...)
+
+sim.step(n)
+
+sim.protonation.getStates()
+sim.protonation.setState(site, state)
+
+sim.titration.setPH(pH)
+sim.titration.attemptMove()
+
