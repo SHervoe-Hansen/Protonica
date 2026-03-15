@@ -30,7 +30,7 @@ def xml_file(tmp_path):
 def test_parse_protons(xml_file):
     """Test that CpHForceField correctly parses protonation states."""
     ff = CpHForceField(xml_file)
-    states = ff.get_residue_states("ASP")
+    states = ff.getResidueStates("ASP")
     assert len(states) == 2
     assert states[0]['proton_count'] == 0
     assert states[1]['proton_count'] == 1
@@ -40,5 +40,5 @@ def test_parse_protons(xml_file):
 def test_list_titratable_residues(xml_file):
     """Test that titratable residues are correctly listed."""
     ff = CpHForceField(xml_file)
-    residues = ff.list_titratable_residues()
+    residues = ff.listTitratableResidues()
     assert "ASP" in residues

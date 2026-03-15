@@ -1,6 +1,6 @@
 """
 protonationbuilder.py: Provides the ProtonationBuilder class to add missing
-hydrogens for titratable residues in peptides, proteins, and other molecules. 
+hydrogen for titratable residues in peptides, proteins, and other molecules.
 
 This software is part of the [project name] project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -213,17 +213,17 @@ class ProtonationBuilder:
         Notes
         -----
         This allows support for non-standard residues or ligands containing
-        pH-dependent hydrogens.
+        pH-dependent hydrogen.
         """
         app.Modeller.loadHydrogenDefinitions(xml_file)
 
     def addHydrogen(self) -> None:
         """
-        Add hydrogens using the currently loaded hydrogen-definition set.
+        Add hydrogen using the currently loaded hydrogen-definition set.
 
         Notes
         -----
-        This method delegates to OpenMM's `Modeller.addHydrogens()` using the
+        This method delegates to OpenMM's `Modeller.addHydrogen()` using the
         CpH force field associated with the builder.
         """
         self.modeller.addHydrogens(self.forcefield)
@@ -245,7 +245,7 @@ class ProtonationBuilder:
         Returns
         -------
         dict
-            Mapping from residue index to a report of missing hydrogens::
+            Mapping from residue index to a report of missing hydrogen::
 
                 {
                     residue_index: {
@@ -255,7 +255,7 @@ class ProtonationBuilder:
                     ...
                 }
 
-            Returns an empty dictionary if all hydrogens are present.
+            Returns an empty dictionary if all hydrogen are present.
 
         Notes
         -----
