@@ -144,7 +144,7 @@ class CpHSimulation(Simulation):
 
     def _kT(self) -> u.Quantity:
         """Return the thermal energy of the system in kT units."""
-        return u.AVOGADRO_CONSTANT_NA * self.temperature
+        return u.BOLTZMANN_CONSTANT_kB * self.temperature
 
     def _RT(self) -> u.Quantity:
         """Return the thermal energy of the system in RT units."""

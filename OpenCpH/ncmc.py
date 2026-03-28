@@ -171,7 +171,17 @@ class LinearPerturbation:
       after applying the perturbation.
     """
 
-    def apply(self, nonbonded, atom_indices, q_from, q_to, lj_from=None, lj_to=None, lam=0.0, atom_names=None):
+    def apply(
+            self,
+            nonbonded,
+            atom_indices,
+            q_from,
+            q_to,
+            lj_from=None,
+            lj_to=None,
+            lam=0.0,
+            atom_names=None,
+    ):
         """
         Apply interpolated parameters for a given λ.
 
@@ -182,8 +192,8 @@ class LinearPerturbation:
         nonbonded : openmm.NonbondedForce
         atom_indices : list[int]
             List of atom indices to update
-        q_from, q_to : list[float] or dict[str,float]
-        lj_from, lj_to : list[dict] or dict[str,dict], optional
+        q_from, q_to : list[float] or dict[str, float]
+        lj_from, lj_to : list[dict] or dict[str, dict], optional
         lam : float
             Interpolation parameter (0 ≤ λ ≤ 1)
         atom_names : list[str], optional
@@ -192,43 +202,90 @@ class LinearPerturbation:
 
         for i, atom_idx in enumerate(atom_indices):
 
-            # --- charges ---
+            # --------------------------
+            # Charges
+            # --------------------------
             if isinstance(q_from, dict):
                 if atom_names is None:
                     raise ValueError("atom_names must be provided for dict charges")
+
                 atom_name = atom_names[i]
-                qf = q_from[atom_name]
-                qt = q_to[atom_name]
+
+                try:
+                    qf = q_from[atom_name]
+                    qt = q_to[atom_name]
+                except KeyError:
+                    raise KeyError(f"Missing charge for atom '{atom_name}'")
+
             else:
                 qf = q_from[i]
                 qt = q_to[i]
 
             q_interp = (1 - lam) * qf + lam * qt
 
-            # --- Lennard-Jones ---
-            sigma = epsilon = None
+            # --------------------------
+            # Get existing parameters
+            # --------------------------
+            old_q, old_sigma, old_eps = nonbonded.getParticleParameters(atom_idx)
+
+            sigma = old_sigma
+            epsilon = old_eps
+
+            # --------------------------
+            # Lennard-Jones (robust)
+            # --------------------------
             if lj_from is not None and lj_to is not None:
+
                 if isinstance(lj_from, dict):
                     if atom_names is None:
                         raise ValueError("atom_names must be provided for dict lj_params")
+
                     atom_name = atom_names[i]
-                    ljf = lj_from[atom_name]
-                    ljt = lj_to[atom_name]
+
+                    ljf = lj_from.get(atom_name)
+                    ljt = lj_to.get(atom_name)
+
+                    if ljf is None or ljt is None:
+                        # skip LJ if missing
+                        pass
+                    else:
+                        s0 = ljf.get("sigma")
+                        s1 = ljt.get("sigma")
+
+                        e0 = ljf.get("epsilon")
+                        e1 = ljt.get("epsilon")
+
+                        # Only interpolate if BOTH endpoints exist
+                        if s0 is not None and s1 is not None:
+                            sigma = (1 - lam) * s0 + lam * s1
+
+                        if e0 is not None and e1 is not None:
+                            epsilon = (1 - lam) * e0 + lam * e1
+
                 else:
                     ljf = lj_from[i]
                     ljt = lj_to[i]
 
-                sigma = (1 - lam) * ljf["sigma"] + lam * ljt["sigma"]
-                epsilon = (1 - lam) * ljf["epsilon"] + lam * ljt["epsilon"]
+                    s0 = ljf.get("sigma")
+                    s1 = ljt.get("sigma")
 
-            # get existing sigma/eps if not using LJ interpolation
-            old_q, old_sigma, old_eps = nonbonded.getParticleParameters(atom_idx)
+                    e0 = ljf.get("epsilon")
+                    e1 = ljt.get("epsilon")
 
+                    if s0 is not None and s1 is not None:
+                        sigma = (1 - lam) * s0 + lam * s1
+
+                    if e0 is not None and e1 is not None:
+                        epsilon = (1 - lam) * e0 + lam * e1
+
+            # --------------------------
+            # Apply parameters
+            # --------------------------
             nonbonded.setParticleParameters(
                 atom_idx,
                 q_interp,
-                sigma if sigma is not None else old_sigma,
-                epsilon if epsilon is not None else old_eps,
+                sigma,
+                epsilon,
             )
 
 
@@ -297,6 +354,7 @@ class NCMCDriver:
         q_to: List[float],
         lj_from: Optional[List[dict]] = None,
         lj_to: Optional[List[dict]] = None,
+        atom_names=None,
     ) -> u.Quantity:
         """
         Execute the NCMC switching protocol.
@@ -338,6 +396,7 @@ class NCMCDriver:
                     lj_from,
                     lj_to,
                     lam_j,
+                    atom_names=atom_names
                 )
 
                 nonbonded.updateParametersInContext(context)

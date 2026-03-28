@@ -1,0 +1,51 @@
+CpHForceField
+    └── provides protonation-state definitions
+        └── consumed by ProtonationBuilder
+
+ProtonationBuilder
+    ├── reads structure/topology
+    ├── uses CpHForceField metadata
+    └── builds List[TitrationSite]
+            └── each TitrationSite contains List[ProtonationState]
+
+createCpHMDIntegrator()
+    └── builds CompoundIntegrator
+        ├── integrator 0: MD
+        └── integrator 1: NCMC propagation
+
+CpHSimulation
+    ├── extends openmm.app.Simulation
+    ├── owns NonbondedForce
+    ├── owns CompoundIntegrator
+    ├── owns ProtonationController
+    ├── owns TitrationData
+    └── owns TitrationManager   <-- runtime MC driver
+
+ProtonationController
+    ├── uses Simulation.context
+    ├── uses Simulation.system
+    ├── uses NonbondedForce
+    └── applies discrete protonation states
+
+TitrationData
+    └── stores fast-access metadata derived from List[TitrationSite]
+
+TitrationManager  (runtime MC driver)
+    ├── uses ProtonationController
+    ├── uses TitrationData
+    ├── owns NCMCMove
+    └── performs proposal + accept/reject
+
+NCMCMove
+    ├── uses Context
+    ├── uses CompoundIntegrator
+    ├── uses NonbondedForce
+    └── owns NCMCDriver
+
+NCMCDriver
+    ├── owns LinearPerturbation
+    ├── owns PropagationKernel
+    └── runs switching protocol
+
+LinearPerturbation
+    └── updates particle parameters during λ switching

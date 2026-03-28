@@ -59,14 +59,15 @@ class ProtonationController:
     # State modification
     # ------------------------------------------------------------------
 
-    def setState(self, site_index, new_state_index):
+    def setState(self, site_index, new_state_index, strict=True):
 
         site = self.titration_sites[site_index]
 
         old_state_index = site.current_state
 
         if old_state_index == new_state_index:
-            warnings.warn("Current state and new state are the same.", UserWarning)
+            if strict:
+                warnings.warn("Current state and new state are the same.", UserWarning)
             return
 
         old_state = site.states[old_state_index]
@@ -107,7 +108,7 @@ class ProtonationController:
             )
 
         for i, state in enumerate(state_vector):
-            self.setState(i, state)
+            self.setState(i, state, strict=False)
 
     # ------------------------------------------------------------------
     # Convenience utilities

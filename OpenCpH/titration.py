@@ -8,6 +8,7 @@ import random
 import numpy as np
 
 from .ncmc import NCMCMove
+from .moves import SingleSiteMove
 
 
 class TitrationManager:
@@ -25,7 +26,7 @@ class TitrationManager:
         """
 
         self.simulation = simulation
-
+        self.move = SingleSiteMove()
         self.protonation = simulation.protonation
         self.titration_data = simulation._titration_data
 
@@ -46,17 +47,24 @@ class TitrationManager:
 
         return random.randrange(n_sites)
 
-    def _chooseRandomState(self, site_index):
-
+    def _proposeState(self, site_index):
         site = self.titration_data.titration_sites[site_index]
 
         current_state = site.current_state
+        all_states = list(range(len(site.states)))
 
-        states = list(range(len(site.states)))
+        proposal_states = [s for s in all_states if s != current_state]
 
-        states.remove(current_state)
+        new_state = random.choice(proposal_states)
 
-        return random.choice(states)
+        # forward probability
+        q_fwd = 1.0 / len(proposal_states)
+
+        # reverse probability
+        reverse_states = [s for s in all_states if s != new_state]
+        q_rev = 1.0 / len(reverse_states)
+
+        return new_state, np.log(q_fwd), np.log(q_rev)
 
     # ------------------------------------------------------------------
     # Main MC move
@@ -67,45 +75,45 @@ class TitrationManager:
         Attempt a protonation-state Monte Carlo move.
         """
 
-        site_index = self._chooseRandomSite()
-        new_state_index = self._chooseRandomState(site_index)
+        proposal = self.move.propose(self.titration_data)
+
+        site_index = proposal["site_index"]
+        old_state_index = proposal["old_state"]
+        new_state_index = proposal["new_state"]
+        log_q_fwd = proposal["log_q_fwd"]
+        log_q_rev = proposal["log_q_rev"]
 
         site = self.titration_data.titration_sites[site_index]
-
-        old_state_index = site.current_state
 
         state_old = site.states[old_state_index]
         state_new = site.states[new_state_index]
 
-        # snapshot current protonation state vector
+        # snapshot protonation states
         state_vector_snapshot = self.protonation.getStateVector()
 
-        # run NCMC switching
+        # run NCMC
         work, cached_context = self.ncmc_move.run(
             site,
             state_old,
             state_new
         )
 
-        # evaluate acceptance
+        # acceptance
         accepted = self._acceptMove(
             site_index,
             old_state_index,
             new_state_index,
-            work
+            work,
+            log_q_fwd,
+            log_q_rev
         )
 
         if accepted:
-
-            # commit new protonation state
             self.protonation.setState(site_index, new_state_index)
-
             return True
 
-        # rejection → restore protonation state
+        # reject
         self.protonation.setStateVector(state_vector_snapshot)
-
-        # restore cached OpenMM context
         self.ncmc_move.reject(cached_context)
 
         return False
@@ -114,34 +122,34 @@ class TitrationManager:
     # Acceptance rule
     # ------------------------------------------------------------------
 
-    def _acceptMove(self, site_index, old_state, new_state, work):
+    def _acceptMove(self, site_index, old_state, new_state, work, log_q_fwd, log_q_rev):
+
+        RT = self.simulation._RT()
+        pH = self.simulation.getpH()
 
         site_data = self.titration_data.titration_sites[site_index]
 
         state_old = site_data.states[old_state]
         state_new = site_data.states[new_state]
 
-        try:
-            delta_n = state_new.n_protons - state_old.n_protons
-        except AttributeError:
-            delta_n = 0
+        # proton count difference
+        delta_n = (state_new.proton_count or 0) - (state_old.proton_count or 0)
 
-        pH = self.simulation.getpH()
+        pKa = getattr(site_data, "pKa", 0.0)
 
-        kT = self.simulation._kT()
+        # pH contribution (energy units)
+        deltaG_pH = np.log(10.0) * RT * (pH - pKa) * delta_n
 
-        try:
-            pKa = site_data.pKa
-        except AttributeError:
-            pKa = 0.0
+        # dimensionless terms
+        work_dimless = work / RT
+        deltaG_dimless = deltaG_pH / RT
 
-        deltaG_pH = np.log(10.0) * kT * (pH - pKa) * delta_n
+        log_accept = -work_dimless - deltaG_dimless + (log_q_rev - log_q_fwd)
 
-        total_work = work + deltaG_pH
+        #log_accept += np.log(g_old) - np.log(g_new)
 
-        if total_work <= 0:
+        if log_accept >= 0:
             return True
 
-        prob = np.exp(-total_work / kT)
+        return np.log(random.random()) < log_accept
 
-        return random.random() < prob
