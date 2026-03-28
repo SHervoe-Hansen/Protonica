@@ -8,7 +8,7 @@ import random
 import numpy as np
 
 from .ncmc import NCMCMove
-from .moves import SingleSiteMove
+from .moves import MoveKernel, SingleSiteMove, TautomerMove
 
 
 class TitrationManager:
@@ -26,7 +26,10 @@ class TitrationManager:
         """
 
         self.simulation = simulation
-        self.move = SingleSiteMove()
+        self.move = MoveKernel(
+            moves=[SingleSiteMove(), TautomerMove()],
+            weights=[1.0, 0.0]
+        )
         self.protonation = simulation.protonation
         self.titration_data = simulation._titration_data
 
