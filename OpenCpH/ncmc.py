@@ -438,45 +438,81 @@ class NCMCMove:
         self.nonbonded = nonbonded_force
         self.driver = driver or NCMCDriver()
 
-    def run(self, site, state_from, state_to, q_from=None, q_to=None, lj_from=None, lj_to=None):
+    def run(self, proposal, titration_data):
         """
-        Run NCMC switching for a single site.
+        Run NCMC switching for a general move proposal.
+
+        Supports:
+            • single-site moves
+            • multi-site moves (pair, cluster, etc.)
 
         Parameters
         ----------
-        site : TitrationSite
-        state_from, state_to : ProtonationState
-        q_from, q_to : optional, list or dict
-        lj_from, lj_to : optional, list or dict
+        proposal : dict
+            Move proposal dictionary
+        titration_data : TitrationData
+
+        Returns
+        -------
+        work : Quantity
+        cached_state
         """
-
-        # default to the charges in the states
-        if q_from is None:
-            q_from = state_from.charges
-        if q_to is None:
-            q_to = state_to.charges
-
-        if lj_from is None:
-            lj_from = state_from.lj_params
-        if lj_to is None:
-            lj_to = state_to.lj_params
-
-        atom_names = site.atom_names  # needed if dicts
 
         cached = cache_state(self.context)
 
         try:
+            # ----------------------------------------
+            # Collect all atoms and parameters
+            # ----------------------------------------
+            atom_indices = []
+            atom_names = []
+
+            q_from = {}
+            q_to = {}
+
+            lj_from = {}
+            lj_to = {}
+
+            sites = proposal.get("sites", [proposal["site_index"]])
+            old_states = proposal.get("old_states", [proposal["old_state"]])
+            new_states = proposal.get("new_states", [proposal["new_state"]])
+
+            for site_idx, old_idx, new_idx in zip(sites, old_states, new_states):
+
+                site = titration_data.titration_sites[site_idx]
+
+                state_old = site.states[old_idx]
+                state_new = site.states[new_idx]
+
+                for name, atom_idx in zip(site.atom_names, site.atom_indices):
+
+                    atom_indices.append(atom_idx)
+                    atom_names.append(name)
+
+                    # charges
+                    q_from[name] = state_old.charges[name]
+                    q_to[name] = state_new.charges[name]
+
+                    # LJ (optional)
+                    if state_old.lj_params and state_new.lj_params:
+                        lj_from[name] = state_old.lj_params.get(name)
+                        lj_to[name] = state_new.lj_params.get(name)
+
+            # ----------------------------------------
+            # Run NCMC
+            # ----------------------------------------
             work = self.driver.run(
                 context=self.context,
                 compound_integrator=self.compound_integrator,
                 nonbonded=self.nonbonded,
-                atom_indices=site.atom_indices,
+                atom_indices=atom_indices,
                 q_from=q_from,
                 q_to=q_to,
-                lj_from=lj_from,
-                lj_to=lj_to,
-                atom_names=atom_names,  # pass atom_names for dicts
+                lj_from=lj_from if lj_from else None,
+                lj_to=lj_to if lj_to else None,
+                atom_names=atom_names,
             )
+
         except Exception:
             restore_state(self.context, cached)
             raise

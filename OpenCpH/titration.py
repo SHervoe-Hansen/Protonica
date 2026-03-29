@@ -74,85 +74,79 @@ class TitrationManager:
     # ------------------------------------------------------------------
 
     def attemptMove(self):
-        """
-        Attempt a protonation-state Monte Carlo move.
-        """
 
-        proposal = self.move.propose(self.titration_data)
+        proposal = self.move_kernel.propose(self.titration_data)
 
-        site_index = proposal["site_index"]
-        old_state_index = proposal["old_state"]
-        new_state_index = proposal["new_state"]
-        log_q_fwd = proposal["log_q_fwd"]
-        log_q_rev = proposal["log_q_rev"]
-
-        site = self.titration_data.titration_sites[site_index]
-
-        state_old = site.states[old_state_index]
-        state_new = site.states[new_state_index]
-
-        # snapshot protonation states
+        # snapshot
         state_vector_snapshot = self.protonation.getStateVector()
 
         # run NCMC
-        work, cached_context = self.ncmc_move.run(
-            site,
-            state_old,
-            state_new
+        work, cached = self.ncmc_move.run(
+            proposal,
+            self.titration_data
         )
 
-        # acceptance
         accepted = self._acceptMove(
-            site_index,
-            old_state_index,
-            new_state_index,
-            work,
-            log_q_fwd,
-            log_q_rev
+            proposal,
+            work
         )
 
         if accepted:
-            self.protonation.setState(site_index, new_state_index)
+            self._applyProposal(proposal)
             return True
 
         # reject
         self.protonation.setStateVector(state_vector_snapshot)
-        self.ncmc_move.reject(cached_context)
+        self.ncmc_move.reject(cached)
 
         return False
+
+    def _applyProposal(self, proposal):
+
+        sites = proposal.get("sites", [proposal["site_index"]])
+        new_states = proposal.get("new_states", [proposal["new_state"]])
+
+        for site_idx, state_idx in zip(sites, new_states):
+            self.protonation.setState(site_idx, state_idx)
 
     # ------------------------------------------------------------------
     # Acceptance rule
     # ------------------------------------------------------------------
 
-    def _acceptMove(self, site_index, old_state, new_state, work, log_q_fwd, log_q_rev):
+    def _acceptMove(self, proposal, work):
 
         RT = self.simulation._RT()
         pH = self.simulation.getpH()
 
-        site_data = self.titration_data.titration_sites[site_index]
+        site_indices = proposal["site_indices"]
+        old_states = proposal["old_states"]
+        new_states = proposal["new_states"]
+        log_q_fwd = proposal["log_q_fwd"]
+        log_q_rev = proposal["log_q_rev"]
 
-        state_old = site_data.states[old_state]
-        state_new = site_data.states[new_state]
+        deltaG_pH = 0.0 * RT
 
-        # proton count difference
-        delta_n = (state_new.proton_count or 0) - (state_old.proton_count or 0)
+        for site_idx, old, new in zip(site_indices, old_states, new_states):
+            site = self.titration_data.titration_sites[site_idx]
 
-        pKa = getattr(site_data, "pKa", 0.0)
+            state_old = site.states[old]
+            state_new = site.states[new]
 
-        # pH contribution (energy units)
-        deltaG_pH = np.log(10.0) * RT * (pH - pKa) * delta_n
+            delta_n = (state_new.proton_count or 0) - (state_old.proton_count or 0)
 
-        # dimensionless terms
+            pKa = getattr(site, "pKa", 0.0)
+
+            deltaG_pH += np.log(10.0) * RT * (pH - pKa) * delta_n
+
+        # dimensionless
         work_dimless = work / RT
         deltaG_dimless = deltaG_pH / RT
 
         log_accept = -work_dimless - deltaG_dimless + (log_q_rev - log_q_fwd)
 
-        #log_accept += np.log(g_old) - np.log(g_new)
-
         if log_accept >= 0:
             return True
 
         return np.log(random.random()) < log_accept
+
 
