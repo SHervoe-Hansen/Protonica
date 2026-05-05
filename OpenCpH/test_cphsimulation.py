@@ -32,8 +32,8 @@ def dummy_system():
 def dummy_titration_sites():
     # 2 atoms per site, 2 states each
     states = [
-        ProtonationState(name="state0", charges=[-0.5, 0.5], lj_params=[{"sigma": None, "epsilon": None}]*2, reference_energy=0.0, proton_count=0),
-        ProtonationState(name="state1", charges=[0.0, 0.0], lj_params=[{"sigma": None, "epsilon": None}]*2, reference_energy=0.0, proton_count=1)
+        ProtonationState(charges=[-0.5, 0.5], nonbonded_params=[{"sigma": None, "epsilon": None}]*2, reference_energy=0.0, proton_count=0),
+        ProtonationState(charges=[0.0, 0.0], nonbonded_params=[{"sigma": None, "epsilon": None}]*2, reference_energy=0.0, proton_count=1)
     ]
     site = TitrationSite(residue_index=0, residue_name="ASP", atom_indices=[0,1], atom_names=["N","CA"], states=states, current_state=0)
     return [site]

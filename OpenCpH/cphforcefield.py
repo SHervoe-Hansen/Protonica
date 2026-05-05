@@ -42,9 +42,11 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 import xml.etree.cElementTree as ET
 from openmm.app import ForceField
+
+from OpenCpH.titration_data import ProtonationState, Atom, NonBondedParams, TitrationSite
 
 
 class CpHForceField(ForceField):
@@ -143,55 +145,78 @@ class CpHForceField(ForceField):
     # -----------------------
     def _parseProtons(self, xml_file: str) -> None:
         """
-        Parse titration-state data from the ``<Protons>`` blocks in the XML file.
+        Parse titration-state data from the ``<Protons>`` blocks in the XML file
+        and populate the ``TitrationSite`` data structure.
 
-        This internal method does not modify OpenMM forces; it only reads and
-        stores protonation metadata that will later be used by:
-
-        - ``ProtonationStateBuilder``
-        - ``TitrationSite`` construction
-        - the NCMC / proposal machinery
+        Falls back to ``<ForceField><NonbondedForce><Atom ...>`` for missing
+        sigma/epsilon values.
 
         Parameters
         ----------
         xml_file : str
             Path to the XML force-field file being parsed.
-
-        Notes
-        -----
-        XML structure expected::
-
-            <Residue name="XXX">
-                <Protons>
-                    <State index="0" g_k="1.23" proton_count="1">
-                        <Atom name="CA" charge="0.14"/>
-                        ...
-                    </State>
-                    ...
-                </Protons>
-            </Residue>
         """
         tree = ET.parse(xml_file)
         root = tree.getroot()
 
-        # Recursively search for Residue elements with Protons
+        # Extract default sigma/epsilon from <NonbondedForce> atoms
+        default_params: Dict[str, dict] = {}
+        for nb_force in root.iter('NonbondedForce'):
+            for nb_atom in nb_force.findall('Atom'):
+                atom_type = nb_atom.get('type')
+                sigma = nb_atom.get('sigma')
+                epsilon = nb_atom.get('epsilon')
+                if atom_type and sigma is not None and epsilon is not None:
+                    default_params[atom_type] = {
+                        'sigma': float(sigma),
+                        'epsilon': float(epsilon)
+                    }
+
+        # Parse <Protons> blocks for each residue
         for residue in root.iter('Residue'):
             protons = residue.find('Protons')
             if protons is None:
                 continue  # Skip non-titratable residues
 
             res_name = residue.get('name')
-            states = []
-            for state in protons.findall('State'):
-                state_data = {
-                    'index': int(state.get('index')),
-                    'g_k': float(state.get('g_k')),
-                    'proton_count': int(state.get('proton_count')),
-                    'atom_charges': {
-                        atom.get('name'): float(atom.get('charge'))
-                        for atom in state.findall('Atom')
-                    }
+            protonation_states: List[ProtonationState] = []
 
-                }
-                states.append(state_data)
-            self.protonation_states[res_name] = states
+            for state in protons.findall('State'):
+                atoms_list: List[Atom] = []
+                for atom_elem in state.findall('Atom'):
+                    name = atom_elem.get('name')
+                    atom_type = atom_elem.get('type')
+                    charge = float(atom_elem.get('charge'))
+
+                    # Resolve sigma & epsilon: explicit values first, then defaults
+                    sigma_str = atom_elem.get('sigma')
+                    epsilon_str = atom_elem.get('epsilon')
+
+                    if sigma_str is not None and epsilon_str is not None:
+                        sigma = float(sigma_str)
+                        epsilon = float(epsilon_str)
+                    elif atom_type and atom_type in default_params:
+                        sigma = default_params[atom_type]['sigma']
+                        epsilon = default_params[atom_type]['epsilon']
+                    else:
+                        raise ValueError(
+                            f"Missing sigma/epsilon for atom '{name}' (type: '{atom_type}') "
+                            f"in residue '{res_name}'. No explicit values and no default in <NonbondedForce>."
+                        )
+
+                    nb_params = NonBondedParams(charge=charge, sigma=sigma, epsilon=epsilon)
+                    atoms_list.append(Atom(name=name, nonbonded_params=nb_params))
+
+                # g_k -> reference_energy mapping
+                p_state = ProtonationState(
+                    atoms=atoms_list,
+                    reference_energy=float(state.get('g_k')),
+                    proton_count=int(state.get('proton_count'))
+                )
+                protonation_states.append(p_state)
+
+            if not protonation_states:
+                continue
+
+
+            self.protonation_states[res_name] = protonation_states

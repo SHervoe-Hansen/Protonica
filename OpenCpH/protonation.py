@@ -70,27 +70,21 @@ class ProtonationController:
                 warnings.warn("Current state and new state are the same.", UserWarning)
             return
 
-        old_state = site.states[old_state_index]
-        new_state = site.states[new_state_index]
+        old_state = site.protonation_states[old_state_index]
+        new_state = site.protonation_states[new_state_index]
 
-        atom_names = site.atom_names
-        atom_indices = site.atom_indices
 
-        for atom_name, atom_index in zip(atom_names, atom_indices):
-
-            q_old = old_state.charges[atom_name]
-            q_new = new_state.charges[atom_name]
-
-            if q_old != q_new:
-
-                charge, sigma, epsilon = self.nonbonded_force.getParticleParameters(atom_index)
-
-                self.nonbonded_force.setParticleParameters(
-                    atom_index,
-                    q_new,
-                    sigma,
-                    epsilon
-                )
+        for atom in new_state.atoms:
+            index = atom.index
+            charge = atom.nonbonded_params.charge
+            sigma = atom.nonbonded_params.sigma
+            epsilon = atom.nonbonded_params.epsilon
+            self.nonbonded_force.setParticleParameters(
+                index,
+                charge,
+                sigma,
+                epsilon
+            )
 
         self.nonbonded_force.updateParametersInContext(self.context)
 

@@ -48,6 +48,21 @@ import numpy as np
 
 
 @dataclass
+class NonBondedParams:
+    charge: float = None
+    sigma: float = None
+    epsilon: float = None
+
+
+@dataclass
+class Atom:
+    name: str = None
+    index: int = None
+    nonbonded_params: NonBondedParams = None
+
+
+
+@dataclass
 class ProtonationState:
     """
     Representation of a single protonation microstate of a titratable residue.
@@ -58,28 +73,15 @@ class ProtonationState:
 
     Attributes
     ----------
-    index: int
-        The Corresponding index number defined in the forcefield file.
-    name : str
-        Unique, human-readable name for the protonation state
-        (e.g., ``"ASP_state0"``, ``"HIS_state1"``).
-    charges : dict of {str: float}
-        Mapping from atom name -> partial charge for this protonation state.
-        Keys must match the ``TitrationSite.atom_names`` list.
-    lj_params : list of dict, optional
-        Lennard–Jones parameters for each atom in this state.
-        Each entry is a dict with keys ``"epsilon"`` and ``"sigma"``.
-        If ``None`` (default), LJ variations are not applied.
+    atoms: Atoms
     reference_energy : float, optional
         Dimensionless reference free energy for this state (e.g., ``g_k`` from the
         XML force field). Defaults to 0.0 if ``None``.
     proton_count : int, optional
         Number of formal protons in this protonation state. Defaults to 0 if ``None``.
     """
-    index: int
-    name: str
-    charges: Dict[str, float]
-    lj_params: Optional[List[Dict[str, float]]] = None
+
+    atoms: Optional[list[Atom]] = None
     reference_energy: Optional[float] = None
     proton_count: Optional[int] = None
 
@@ -100,11 +102,6 @@ class TitrationSite:
         Index of the residue in the OpenMM topology.
     residue_name : str
         Residue name (e.g., ``"ASP"``, ``"HIS"``, ``"LYN"``).
-    atom_indices : list of int
-        Atom indices for this residue in the order they appear in the topology.
-    atom_names : list of str
-        Atom names in the same canonical order, used to map charges and LJ params
-        from the force-field protonation data.
     states : list of ProtonationState
         List of all enumerated protonation states for this residue.
     current_state : int, default=0
@@ -112,37 +109,46 @@ class TitrationSite:
     """
     residue_index: int  # index in topology
     residue_name: str  # e.g. "ASP", "HIS"
-    atom_indices: List[int]  # atom indices in the topology
-    # names for mapping charges from FF
-    atom_names: List[str]
-    states: List[ProtonationState]  # possible protonation states
+    protonation_states: List[ProtonationState]  # possible protonation states
     current_state: int = 0  # index of active state
 
     def __repr__(self):
         return (
             f"TitrationSite(residue_index={self.residue_name}, "
             f"index={self.residue_index}, "
-            f"states={self.states}, "
+            f"protonation_states={self.protonation_states}, "
             f"current_state={self.current_state})"
         )
 
+    def getAtomNames(self):
+        """Return the list of atom names for this titration site."""
+        if not self.protonation_states:
+            return []
+        return [atom.name for atom in self.protonation_states[0].atoms]
+    
+    def getAtomIndices(self):
+        """Return the list of atom indices for this titration site."""
+        if not self.protonation_states:
+            return []
+        return [atom.index for atom in self.protonation_states[0].atoms]
+    
     def getCurrentState(self) -> ProtonationState:
         """Get the current protonation state."""
-        return self.states[self.current_state]
+        return self.protonation_states[self.current_state]
     
     def getRandomState(self, rng: np.random.Generator = None) -> ProtonationState:
         """Get a random protonation state different from the current one."""
-        if len(self.states) <= 1:
+        if len(self.protonation_states) <= 1:
             raise ValueError("Need at least 2 states to get an alternative")
         
         if rng is None:
             rng = np.random.default_rng()
 
-        indices = list(range(len(self.states)))
+        indices = list(range(len(self.protonation_states)))
         indices.remove(self.current_state)
 
         random_index = rng.choice(indices)
-        return self.states[random_index]
+        return self.protonation_states[random_index]
 
     def getCurrentStateIndex(self):
         """return the index of the currently active protonation state."""
@@ -150,11 +156,11 @@ class TitrationSite:
 
     def getState(self, index: int) -> ProtonationState:
         """Return protonation state by index."""
-        return self.states[index]
+        return self.protonation_states[index]
 
     def getNumStates(self) -> int:
         """Return the number of protonation states."""
-        return len(self.states)
+        return len(self.protonation_states)
 
 
 class TitrationManager:
@@ -249,55 +255,24 @@ class TitrationData:
         self.titration_sites = titration_sites
 
         # initialize storage
-        self.atom_indices = []
-        self.state_charges = []
-        self.state_LJ = []
-        self.state_reference_energies = []
-        self.state_proton_counts = []
         self.current_states = []
-
-        for site in self.titration_sites:
-
-            self.current_states.append(site.current_state)
-            self.atom_indices.append(site.atom_indices)
-
-            names = site.atom_names
-
-            charges_per_state = []
-            for state in site.states:
-                qarr = np.array(
-                    [state.charges[name] for name in names],
-                    dtype=float
-                )
-                charges_per_state.append(qarr)
-
-            self.state_charges.append(charges_per_state)
-
-            lj_per_state = [state.lj_params for state in site.states]
-            self.state_LJ.append(lj_per_state)
-
-            self.state_reference_energies.append(
-                [float(state.reference_energy or 0.0) for state in site.states]
-            )
-
-            self.state_proton_counts.append(
-                [int(state.proton_count or 0) for state in site.states]
-            )
+        
+        
 
     def getNumSites(self):
         return len(self.titration_sites)
 
     def getAtomIndices(self, site_index):
-        return self.atom_indices[site_index]
+        return self.titration_sites[site_index].getAtomIndices()
 
     def getCharges(self, site_index, state_index):
-        return self.state_charges[site_index][state_index]
+        return self.titration_sites[site_index].protonation_states[state_index].charges
 
     def getReferenceEnergy(self, site_index, state_index):
-        return self.state_reference_energies[site_index][state_index]
+        return self.titration_sites[site_index].protonation_states[state_index].reference_energy
 
     def getProtonCount(self, site_index, state_index):
-        return self.state_proton_counts[site_index][state_index]
+        return self.titration_sites[site_index].protonation_states[state_index].proton_count
 
 """
 ARCHITECTURE

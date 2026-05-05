@@ -56,8 +56,7 @@ import numpy as np
 from openmm import app, Vec3
 from math import degrees, atan2
 from .cphforcefield import CpHForceField
-from .titration_data import ProtonationState, TitrationSite
-
+from .titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 
 # -------------------------
 # Internal helper functions
@@ -534,7 +533,7 @@ class ProtonationBuilder:
     # -----------------------
     # Internal API (_camelCase)
     # -----------------------
-    def _buildTitrationSite(self, residue) -> TitrationSite:
+    def _buildTitrationSite(self, residue: app.Residue) -> TitrationSite:
         """
         Construct a single `TitrationSite` from a residue in the modeller topology.
 
@@ -551,67 +550,33 @@ class ProtonationBuilder:
             Fully populated titration site containing:
             - atom indices and names
             - protonation states from the CpH force field
-            - per-state charges and LJ parameters
+            - per-state atoms with embedded charges and LJ parameters
         """
 
         # Get the residue-specific protonation state definitions from the FF
-        states_data = self.forcefield.getResidueStates(residue.name)
-        if len(states_data) == 0:
+        states: ProtonationState = self.forcefield.getResidueStates(residue.name)
+        if len(states) == 0:
             raise ValueError(f"No protonation states found for residue '{residue.name}'.")
+       
+        # Map atom name -> Atom
+        residue_atoms = {a.name: a for a in residue.atoms()}
 
-        # Build a mapping from atom name -> MDTraj/OpenMM Atom object
-        residue_atoms = {atom.name: atom for atom in residue.atoms()}
+        # Assign index for each atom in the states based on the current topology
+        for state in states:
+            # Build the per-state atom list in canonical order
+            for atom in state.atoms:
+                if atom.name not in residue_atoms:
+                    raise KeyError(
+                        f"State definition for residue '{residue.name}' references atom '{atom.name}' "
+                        "which is not present in the Modeller topology. Check your XML <Protons> entries."
+                    )
+                atom.index = residue_atoms[atom.name].index
 
-        # Determine canonical atom order from the first state definition
-        # (this guarantees consistent name ordering across states)
-        canonical_atom_names = list(states_data[0]['atom_charges'].keys())
-
-        # Verify that all expected atoms are present in the residue
-        missing_atoms = [name for name in canonical_atom_names if name not in residue_atoms]
-        if missing_atoms:
-            raise KeyError(
-                f"Residue '{residue.name}' is missing expected atoms: {missing_atoms}. "
-                "Check your PDB topology and XML <Protons> entries."
-            )
-
-        # Build aligned lists of atom indices and names (canonical order)
-        atom_names = canonical_atom_names.copy()
-        atom_indices = [residue_atoms[name].index for name in canonical_atom_names]
-
-        # Construct ProtonationState objects (store charges as dicts!)
-        states = []
-        for s in states_data:
-            # Validate that all canonical names have charges defined
-            missing_q = [n for n in canonical_atom_names if n not in s['atom_charges']]
-            if missing_q:
-                raise KeyError(
-                    f"Force field state {s.get('index')} for residue '{residue.name}' "
-                    f"missing charges for atoms: {missing_q}"
-                )
-
-            # Create a name->charge dictionary for this protonation state
-            atom_charge_map = {name: s['atom_charges'][name] for name in canonical_atom_names}
-
-            # Placeholder for LJ parameters (kept None until implemented)
-            lj_params = [{'sigma': None, 'epsilon': None} for _ in atom_indices]
-
-            states.append(
-                ProtonationState(
-                    index=s.get('index'),
-                    name=residue.name,
-                    charges=atom_charge_map,
-                    lj_params=lj_params,
-                    reference_energy=s.get('g_k', None),
-                    proton_count=s.get('proton_count', None)
-                )
-            )
 
         # Return TitrationSite metadata
         return TitrationSite(
             residue_index=residue.index,
             residue_name=residue.name,
-            atom_indices=atom_indices,
-            atom_names=atom_names,
-            states=states,
+            protonation_states=states,
             current_state=0
         )

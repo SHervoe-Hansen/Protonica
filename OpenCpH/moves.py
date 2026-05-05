@@ -37,7 +37,7 @@ class SingleSiteMove:
         site_index = random.randrange(len(sites))
         site = sites[site_index]
 
-        states = site.states
+        states = site.protonation_states
         old_state_idx = site.current_state
         old_state = states[old_state_idx]
 

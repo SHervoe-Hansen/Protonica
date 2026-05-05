@@ -11,6 +11,7 @@ from .ncmc import NCMCMove
 from .moves import MoveKernel, SingleSiteMove, TautomerMove
 
 
+
 class TitrationManager:
     """
     Constant-pH Monte Carlo driver.
@@ -54,7 +55,7 @@ class TitrationManager:
         site = self.titration_data.titration_sites[site_index]
 
         current_state = site.current_state
-        all_states = list(range(len(site.states)))
+        all_states = list(range(len(site.protonation_states)))
 
         proposal_states = [s for s in all_states if s != current_state]
 
@@ -75,7 +76,7 @@ class TitrationManager:
 
     def attemptMove(self):
 
-        proposal = self.move_kernel.propose(self.titration_data)
+        proposal = self.move.propose(self.titration_data)
 
         # snapshot
         state_vector_snapshot = self.protonation.getStateVector()
@@ -118,25 +119,22 @@ class TitrationManager:
         RT = self.simulation._RT()
         pH = self.simulation.getpH()
 
-        site_indices = proposal["site_indices"]
-        old_states = proposal["old_states"]
-        new_states = proposal["new_states"]
         log_q_fwd = proposal["log_q_fwd"]
         log_q_rev = proposal["log_q_rev"]
 
         deltaG_pH = 0.0 * RT
 
-        for site_idx, old, new in zip(site_indices, old_states, new_states):
-            site = self.titration_data.titration_sites[site_idx]
+        
+        site = self.titration_data.titration_sites[proposal["site_index"]]
 
-            state_old = site.states[old]
-            state_new = site.states[new]
+        state_old = site.protonation_states[proposal["old_state"]]
+        state_new = site.protonation_states[proposal["new_state"]]
 
-            delta_n = (state_new.proton_count or 0) - (state_old.proton_count or 0)
+        delta_n = (state_new.proton_count or 0) - (state_old.proton_count or 0)
 
-            pKa = getattr(site, "pKa", 0.0)
+        pKa = getattr(site, "pKa", 0.0)
 
-            deltaG_pH += np.log(10.0) * RT * (pH - pKa) * delta_n
+        deltaG_pH += np.log(10.0) * RT * (pH - pKa) * delta_n
 
         # dimensionless
         work_dimless = work / RT

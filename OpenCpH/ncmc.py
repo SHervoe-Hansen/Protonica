@@ -52,7 +52,7 @@ import numpy as np
 import openmm as mm
 from openmm import unit as u
 
-
+from .titration_data import ProtonationState
 # ============================================================
 # Utility helpers
 # ============================================================
@@ -174,13 +174,9 @@ class LinearPerturbation:
     def apply(
             self,
             nonbonded,
-            atom_indices,
-            q_from,
-            q_to,
-            lj_from=None,
-            lj_to=None,
+            state_from: ProtonationState,
+            state_to: ProtonationState,
             lam=0.0,
-            atom_names=None,
     ):
         """
         Apply interpolated parameters for a given λ.
@@ -200,90 +196,37 @@ class LinearPerturbation:
             Required if q_from/q_to or lj_from/lj_to are dicts.
         """
 
-        for i, atom_idx in enumerate(atom_indices):
+        for atom_from,atom_to in zip(state_from.atoms, state_to.atoms):
 
             # --------------------------
             # Charges
             # --------------------------
-            if isinstance(q_from, dict):
-                if atom_names is None:
-                    raise ValueError("atom_names must be provided for dict charges")
-
-                atom_name = atom_names[i]
-
-                try:
-                    qf = q_from[atom_name]
-                    qt = q_to[atom_name]
-                except KeyError:
-                    raise KeyError(f"Missing charge for atom '{atom_name}'")
-
-            else:
-                qf = q_from[i]
-                qt = q_to[i]
-
-            q_interp = (1 - lam) * qf + lam * qt
+            charge_from = atom_from.nonbonded_params.charge
+            charge_to = atom_to.nonbonded_params.charge
+            charge_interp = (1 - lam) * charge_from + lam * charge_to
 
             # --------------------------
             # Get existing parameters
             # --------------------------
-            old_q, old_sigma, old_eps = nonbonded.getParticleParameters(atom_idx)
+            sigma_from = atom_from.nonbonded_params.sigma
+            epsilon_from = atom_from.nonbonded_params.epsilon
 
-            sigma = old_sigma
-            epsilon = old_eps
-
+            sigma_to = atom_to.nonbonded_params.sigma
+            epsilon_to = atom_to.nonbonded_params.epsilon
             # --------------------------
             # Lennard-Jones (robust)
             # --------------------------
-            if lj_from is not None and lj_to is not None:
 
-                if isinstance(lj_from, dict):
-                    if atom_names is None:
-                        raise ValueError("atom_names must be provided for dict lj_params")
+            # Only interpolate if BOTH endpoints exist
+            sigma = (1 - lam) * sigma_from + lam * sigma_to
 
-                    atom_name = atom_names[i]
-
-                    ljf = lj_from.get(atom_name)
-                    ljt = lj_to.get(atom_name)
-
-                    if ljf is None or ljt is None:
-                        # skip LJ if missing
-                        pass
-                    else:
-                        s0 = ljf.get("sigma")
-                        s1 = ljt.get("sigma")
-
-                        e0 = ljf.get("epsilon")
-                        e1 = ljt.get("epsilon")
-
-                        # Only interpolate if BOTH endpoints exist
-                        if s0 is not None and s1 is not None:
-                            sigma = (1 - lam) * s0 + lam * s1
-
-                        if e0 is not None and e1 is not None:
-                            epsilon = (1 - lam) * e0 + lam * e1
-
-                else:
-                    ljf = lj_from[i]
-                    ljt = lj_to[i]
-
-                    s0 = ljf.get("sigma")
-                    s1 = ljt.get("sigma")
-
-                    e0 = ljf.get("epsilon")
-                    e1 = ljt.get("epsilon")
-
-                    if s0 is not None and s1 is not None:
-                        sigma = (1 - lam) * s0 + lam * s1
-
-                    if e0 is not None and e1 is not None:
-                        epsilon = (1 - lam) * e0 + lam * e1
-
+            epsilon = (1 - lam) * epsilon_from + lam * epsilon_to
             # --------------------------
             # Apply parameters
             # --------------------------
             nonbonded.setParticleParameters(
-                atom_idx,
-                q_interp,
+                atom_from.index,
+                charge_interp,
                 sigma,
                 epsilon,
             )
@@ -349,12 +292,8 @@ class NCMCDriver:
         context: mm.Context,
         compound_integrator: mm.CompoundIntegrator,
         nonbonded: mm.NonbondedForce,
-        atom_indices: List[int],
-        q_from: List[float],
-        q_to: List[float],
-        lj_from: Optional[List[dict]] = None,
-        lj_to: Optional[List[dict]] = None,
-        atom_names=None,
+        state_from: ProtonationState,
+        state_to: ProtonationState,
     ) -> u.Quantity:
         """
         Execute the NCMC switching protocol.
@@ -374,6 +313,7 @@ class NCMCDriver:
 
         work = WorkAccumulator()
 
+
         try:
 
             for lam_i, lam_j in zip(lambdas[:-1], lambdas[1:]):
@@ -390,13 +330,9 @@ class NCMCDriver:
 
                 self.perturbation.apply(
                     nonbonded,
-                    atom_indices,
-                    q_from,
-                    q_to,
-                    lj_from,
-                    lj_to,
+                    state_from,
+                    state_to,
                     lam_j,
-                    atom_names=atom_names
                 )
 
                 nonbonded.updateParametersInContext(context)
@@ -464,53 +400,22 @@ class NCMCMove:
             # ----------------------------------------
             # Collect all atoms and parameters
             # ----------------------------------------
-            atom_indices = []
-            atom_names = []
 
-            q_from = {}
-            q_to = {}
 
-            lj_from = {}
-            lj_to = {}
-
-            sites = proposal.get("sites", [proposal["site_index"]])
-            old_states = proposal.get("old_states", [proposal["old_state"]])
-            new_states = proposal.get("new_states", [proposal["new_state"]])
-
-            for site_idx, old_idx, new_idx in zip(sites, old_states, new_states):
-
-                site = titration_data.titration_sites[site_idx]
-
-                state_old = site.states[old_idx]
-                state_new = site.states[new_idx]
-
-                for name, atom_idx in zip(site.atom_names, site.atom_indices):
-
-                    atom_indices.append(atom_idx)
-                    atom_names.append(name)
-
-                    # charges
-                    q_from[name] = state_old.charges[name]
-                    q_to[name] = state_new.charges[name]
-
-                    # LJ (optional)
-                    if state_old.lj_params and state_new.lj_params:
-                        lj_from[name] = state_old.lj_params.get(name)
-                        lj_to[name] = state_new.lj_params.get(name)
+            old_state = titration_data.titration_sites[proposal["site_index"]].protonation_states[proposal["old_state"]]
+            new_state = titration_data.titration_sites[proposal["site_index"]].protonation_states[proposal["new_state"]]
 
             # ----------------------------------------
             # Run NCMC
             # ----------------------------------------
+            
+            # TODO: support multi-site moves by passing lists of states to the perturbation and driver
             work = self.driver.run(
                 context=self.context,
                 compound_integrator=self.compound_integrator,
                 nonbonded=self.nonbonded,
-                atom_indices=atom_indices,
-                q_from=q_from,
-                q_to=q_to,
-                lj_from=lj_from if lj_from else None,
-                lj_to=lj_to if lj_to else None,
-                atom_names=atom_names,
+                state_from=old_state,
+                state_to=new_state,
             )
 
         except Exception:
