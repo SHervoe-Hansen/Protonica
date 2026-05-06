@@ -1,0 +1,91 @@
+{
+  "metadata": {
+  "model": "charge_accumulation",
+  "neutralizing_ion": null,
+  "forcefield": "amber10",
+  "water_model": "tip3p",
+  "description": "Reference free energies (g_ref) aligned with amber10-constph.xml. State index 0 is always the reference state.",
+  "conditions": {
+      "temperature": 298.15,
+      "ionic_strength": 0.0,
+      "units": {
+        "temperature": "K",
+        "ionic_strength": "mol/L"
+      }
+    }
+  },
+
+  "residues": {
+
+    "ASP": {
+      "states": [
+        { "index": 0, "g_ref": 0.0, "proton_count": 0 },
+        { "index": 1, "g_ref": 1.2, "proton_count": 1 },
+        { "index": 2, "g_ref": 1.2, "proton_count": 1 },
+        { "index": 3, "g_ref": 1.2, "proton_count": 1 },
+        { "index": 4, "g_ref": 1.2, "proton_count": 1 }
+      ]
+    },
+
+    "GLU": {
+      "states": [
+        { "index": 0, "g_ref": 0.0, "proton_count": 0 },
+        { "index": 1, "g_ref": 1.4, "proton_count": 1 },
+        { "index": 2, "g_ref": 1.4, "proton_count": 1 },
+        { "index": 3, "g_ref": 1.4, "proton_count": 1 },
+        { "index": 4, "g_ref": 1.4, "proton_count": 1 }
+      ]
+    },
+
+    "HIS": {
+      "states": [
+        { "index": 0, "g_ref": 0.0, "proton_count": 1 },
+        { "index": 1, "g_ref": 0.2, "proton_count": 1 },
+        { "index": 2, "g_ref": 6.0, "proton_count": 2 }
+      ]
+    },
+
+    "LYS": {
+      "states": [
+        { "index": 0, "g_ref": 0.0, "proton_count": 1 },
+        { "index": 1, "g_ref": 10.5, "proton_count": 0 }
+      ]
+    },
+
+    "ARG": {
+      "states": [
+        { "index": 0, "g_ref": 0.0, "proton_count": 1 },
+        { "index": 1, "g_ref": 12.5, "proton_count": 0 }
+      ]
+    },
+
+    "TYR": {
+      "states": [
+        { "index": 0, "g_ref": 0.0, "proton_count": 1 },
+        { "index": 1, "g_ref": 10.1, "proton_count": 0 }
+      ]
+    },
+
+    "CYS": {
+      "states": [
+        { "index": 0, "g_ref": 0.0, "proton_count": 1 },
+        { "index": 1, "g_ref": 8.3, "proton_count": 0 }
+      ]
+    },
+
+    "NTER": {
+      "states": [
+        { "index": 0, "g_ref": 0.0, "proton_count": 1 },
+        { "index": 1, "g_ref": 8.0, "proton_count": 0 }
+      ]
+    },
+
+    "CTER": {
+      "states": [
+        { "index": 0, "g_ref": 0.0, "proton_count": 0 },
+        { "index": 1, "g_ref": 3.1, "proton_count": 1 }
+      ]
+    }
+
+  }
+}
