@@ -52,7 +52,7 @@ import numpy as np
 import openmm as mm
 from openmm import unit as u
 
-from .titration_data import ProtonationState
+from .titration_data import ProtonationState, Atom
 # ============================================================
 # Utility helpers
 # ============================================================
@@ -174,8 +174,8 @@ class LinearPerturbation:
     def apply(
             self,
             nonbonded,
-            state_from: ProtonationState,
-            state_to: ProtonationState,
+            atoms_from: List[Atom],
+            atoms_to: List[Atom],
             lam=0.0,
     ):
         """
@@ -196,40 +196,46 @@ class LinearPerturbation:
             Required if q_from/q_to or lj_from/lj_to are dicts.
         """
 
-        for atom_from,atom_to in zip(state_from.atoms, state_to.atoms):
+        def apply(self, nonbonded, atoms_from, atoms_to, lam=0.0):
 
             # --------------------------
-            # Charges
+            # Sanity checks
             # --------------------------
-            charge_from = atom_from.nonbonded_params.charge
-            charge_to = atom_to.nonbonded_params.charge
-            charge_interp = (1 - lam) * charge_from + lam * charge_to
+            if len(atoms_from) != len(atoms_to):
+                raise ValueError(
+                    f"atoms_from ({len(atoms_from)}) and atoms_to ({len(atoms_to)}) size mismatch"
+                )
+
+            for a, b in zip(atoms_from, atoms_to):
+                if a.index != b.index:
+                    raise ValueError(
+                        f"Atom index mismatch: {a.index} != {b.index}"
+                    )
 
             # --------------------------
-            # Get existing parameters
+            # Apply interpolation
             # --------------------------
-            sigma_from = atom_from.nonbonded_params.sigma
-            epsilon_from = atom_from.nonbonded_params.epsilon
+            for atom_from, atom_to in zip(atoms_from, atoms_to):
+                charge_from = atom_from.nonbonded_params.charge
+                charge_to = atom_to.nonbonded_params.charge
 
-            sigma_to = atom_to.nonbonded_params.sigma
-            epsilon_to = atom_to.nonbonded_params.epsilon
-            # --------------------------
-            # Lennard-Jones (robust)
-            # --------------------------
+                charge = (1 - lam) * charge_from + lam * charge_to
 
-            # Only interpolate if BOTH endpoints exist
-            sigma = (1 - lam) * sigma_from + lam * sigma_to
+                sigma_from = atom_from.nonbonded_params.sigma
+                sigma_to = atom_to.nonbonded_params.sigma
 
-            epsilon = (1 - lam) * epsilon_from + lam * epsilon_to
-            # --------------------------
-            # Apply parameters
-            # --------------------------
-            nonbonded.setParticleParameters(
-                atom_from.index,
-                charge_interp,
-                sigma,
-                epsilon,
-            )
+                epsilon_from = atom_from.nonbonded_params.epsilon
+                epsilon_to = atom_to.nonbonded_params.epsilon
+
+                sigma = (1 - lam) * sigma_from + lam * sigma_to
+                epsilon = (1 - lam) * epsilon_from + lam * epsilon_to
+
+                nonbonded.setParticleParameters(
+                    atom_from.index,
+                    charge,
+                    sigma,
+                    epsilon,
+                )
 
 
 # ============================================================
@@ -287,14 +293,7 @@ class NCMCDriver:
 
         return [i / self.n_segments for i in range(self.n_segments + 1)]
 
-    def run(
-        self,
-        context: mm.Context,
-        compound_integrator: mm.CompoundIntegrator,
-        nonbonded: mm.NonbondedForce,
-        state_from: ProtonationState,
-        state_to: ProtonationState,
-    ) -> u.Quantity:
+    def run(self, context, compound_integrator, nonbonded, atoms_from, atoms_to):
         """
         Execute the NCMC switching protocol.
 
@@ -328,12 +327,7 @@ class NCMCDriver:
                     getEnergy=True
                 ).getPotentialEnergy()
 
-                self.perturbation.apply(
-                    nonbonded,
-                    state_from,
-                    state_to,
-                    lam_j,
-                )
+                self.perturbation.apply(nonbonded, atoms_from, atoms_to, lam_j)
 
                 nonbonded.updateParametersInContext(context)
 
@@ -375,47 +369,32 @@ class NCMCMove:
         self.driver = driver or NCMCDriver()
 
     def run(self, proposal, titration_data):
-        """
-        Run NCMC switching for a general move proposal.
-
-        Supports:
-            • single-site moves
-            • multi-site moves (pair, cluster, etc.)
-
-        Parameters
-        ----------
-        proposal : dict
-            Move proposal dictionary
-        titration_data : TitrationData
-
-        Returns
-        -------
-        work : Quantity
-        cached_state
-        """
 
         cached = cache_state(self.context)
 
         try:
-            # ----------------------------------------
-            # Collect all atoms and parameters
-            # ----------------------------------------
+            sites = proposal["sites"]
+            old_states = proposal["old_states"]
+            new_states = proposal["new_states"]
 
+            atoms_from = []
+            atoms_to = []
 
-            old_state = titration_data.titration_sites[proposal["site_index"]].protonation_states[proposal["old_state"]]
-            new_state = titration_data.titration_sites[proposal["site_index"]].protonation_states[proposal["new_state"]]
+            for site_idx, old_idx, new_idx in zip(sites, old_states, new_states):
+                site = titration_data.titration_sites[site_idx]
 
-            # ----------------------------------------
-            # Run NCMC
-            # ----------------------------------------
-            
-            # TODO: support multi-site moves by passing lists of states to the perturbation and driver
+                s_from = site.protonation_states[old_idx]
+                s_to = site.protonation_states[new_idx]
+
+                atoms_from.extend(s_from.atoms)
+                atoms_to.extend(s_to.atoms)
+
             work = self.driver.run(
                 context=self.context,
                 compound_integrator=self.compound_integrator,
                 nonbonded=self.nonbonded,
-                state_from=old_state,
-                state_to=new_state,
+                atoms_from=atoms_from,
+                atoms_to=atoms_to,
             )
 
         except Exception:

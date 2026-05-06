@@ -48,29 +48,27 @@ class SingleSiteMove:
             macro_groups.setdefault(macro, []).append(i)
 
         current_macro = old_state.proton_count or 0
-
         macro_options = [m for m in macro_groups if m != current_macro]
 
         if not macro_options:
             return None
 
-        # --- weight by degeneracy ---
+        # degeneracy-weighted macro selection
         weights = [len(macro_groups[m]) for m in macro_options]
         probs = np.array(weights) / sum(weights)
 
         new_macro = np.random.choice(macro_options, p=probs)
 
-        # pick microstate uniformly
+        # uniform microstate
         new_state_idx = random.choice(macro_groups[new_macro])
 
         return {
-            "site_index": site_index,
-            "old_state": old_state_idx,
-            "new_state": new_state_idx,
+            "sites": [site_index],
+            "old_states": [old_state_idx],
+            "new_states": [new_state_idx],
             "log_q_fwd": 0.0,
             "log_q_rev": 0.0,
         }
-
 
 class TautomerMove:
 
@@ -80,14 +78,12 @@ class TautomerMove:
 
         candidates = []
         for i, site in enumerate(sites):
-            states = site.states
+            states = site.protonation_states
             current = states[site.current_state]
 
-            # same proton count
             same_macro = [
                 j for j, s in enumerate(states)
-                if s.proton_count == current.proton_count
-                   and j != site.current_state
+                if s.proton_count == current.proton_count and j != site.current_state
             ]
 
             if same_macro:
@@ -102,46 +98,30 @@ class TautomerMove:
         new_state = random.choice(options)
 
         return {
-            "site_index": site_index,
-            "old_state": old_state,
-            "new_state": new_state,
+            "sites": [site_index],
+            "old_states": [old_state],
+            "new_states": [new_state],
             "log_q_fwd": 0.0,
             "log_q_rev": 0.0,
         }
 
 
-class PairMove:
+class TransferMove:
     """
-    Distance-weighted pair proton transfer move.
+    Distance-weighted proton transfer between two titration sites.
 
     This move:
-        1. Selects a pair of titration sites based on distance-dependent weights
-        2. Applies a proton transfer mapping between macrostates
-        3. Selects microstates within the new macrostates
-        4. Computes forward and reverse proposal probabilities
-
-    Ensures detailed balance via explicit log_q terms.
+        - selects a pair of sites based on distance
+        - transfers one proton from donor to acceptor
+        - samples microstates within resulting macrostates
     """
-
     def __init__(self, simulation, weight_func, distance_func):
-        """
-        Parameters
-        ----------
-        simulation : CpHSimulation
-        weight_func : callable
-            w(r) -> weight
-        distance_func : callable
-            distance(site_i, site_j, simulation) -> float
-        """
         self.simulation = simulation
         self.weight_func = weight_func
         self.distance_func = distance_func
 
-    # -----------------------------------------------------
-    # Helper: compute pair probabilities
-    # -----------------------------------------------------
-
     def _compute_pair_probs(self, sites):
+
         pairs = []
         weights = []
 
@@ -155,108 +135,71 @@ class PairMove:
                     pairs.append((i, j))
                     weights.append(w)
 
+        if not weights:
+            return None, None
+
         weights = np.array(weights)
 
         if weights.sum() == 0:
-            raise RuntimeError("All pair weights are zero.")
+            return None, None
 
         probs = weights / weights.sum()
 
         return pairs, probs
 
-    # -----------------------------------------------------
-    # Proposal
-    # -----------------------------------------------------
-
     def propose(self, titration_data):
 
         sites = titration_data.titration_sites
 
-        # ---------- forward selection ----------
+        # ---------- forward ----------
         pairs, probs = self._compute_pair_probs(sites)
+        if pairs is None:
+            return None
 
         idx = np.random.choice(len(pairs), p=probs)
         i, j = pairs[idx]
 
         log_p_fwd = math.log(probs[idx])
+        log_p_rev = log_p_fwd  # symmetric (important insight)
 
         site_i = sites[i]
         site_j = sites[j]
 
-        state_i = site_i.states[site_i.current_state]
-        state_j = site_j.states[site_j.current_state]
+        old_i = site_i.current_state
+        old_j = site_j.current_state
 
-        # ---------- macrostate ----------
+        state_i = site_i.protonation_states[old_i]
+        state_j = site_j.protonation_states[old_j]
+
         Ci_old = state_i.proton_count or 0
         Cj_old = state_j.proton_count or 0
 
-        # Example: simple proton transfer rule
-        # (You will replace this with your proper chemistry mapping)
+        # simple proton transfer
         Ci_new = Ci_old - 1
         Cj_new = Cj_old + 1
 
-        # Validate allowed states
-        macro_groups_i = {}
-        for idx_s, s in enumerate(site_i.states):
-            macro_groups_i.setdefault(s.proton_count or 0, []).append(idx_s)
+        def group(site):
+            d = {}
+            for k, s in enumerate(site.protonation_states):
+                d.setdefault(s.proton_count or 0, []).append(k)
+            return d
 
-        macro_groups_j = {}
-        for idx_s, s in enumerate(site_j.states):
-            macro_groups_j.setdefault(s.proton_count or 0, []).append(idx_s)
+        g_i = group(site_i)
+        g_j = group(site_j)
 
-        if Ci_new not in macro_groups_i or Cj_new not in macro_groups_j:
-            return None  # invalid move
+        if Ci_new not in g_i or Cj_new not in g_j:
+            return None
 
-        # ---------- choose microstates ----------
-        new_i = random.choice(macro_groups_i[Ci_new])
-        new_j = random.choice(macro_groups_j[Cj_new])
+        new_i = random.choice(g_i[Ci_new])
+        new_j = random.choice(g_j[Cj_new])
 
-        # ---------- reverse probability ----------
-        # recompute probabilities in proposed state
-        # (IMPORTANT: must use new state configuration)
-
-        # temporarily update states for reverse probability
-        old_i_state = site_i.current_state
-        old_j_state = site_j.current_state
-
-        site_i.current_state = new_i
-        site_j.current_state = new_j
-
-        pairs_rev, probs_rev = self._compute_pair_probs(sites)
-
-        # find same pair
-        idx_rev = pairs_rev.index((i, j))
-        log_p_rev = math.log(probs_rev[idx_rev])
-
-        # restore original state
-        site_i.current_state = old_i_state
-        site_j.current_state = old_j_state
-
-        # ---------- microstate probabilities ----------
-        g_i_old = len(macro_groups_i[Ci_old])
-        g_j_old = len(macro_groups_j[Cj_old])
-        g_i_new = len(macro_groups_i[Ci_new])
-        g_j_new = len(macro_groups_j[Cj_new])
-
-        log_q_fwd = log_p_fwd - math.log(g_i_new) - math.log(g_j_new)
-        log_q_rev = log_p_rev - math.log(g_i_old) - math.log(g_j_old)
+        log_q_fwd = log_p_fwd - math.log(len(g_i[Ci_new])) - math.log(len(g_j[Cj_new]))
+        log_q_rev = log_p_rev - math.log(len(g_i[Ci_old])) - math.log(len(g_j[Cj_old]))
 
         return {
-            "site_index": (i, j),
-            "old_state": (old_i_state, old_j_state),
-            "new_state": (new_i, new_j),
+            "sites": [i, j],
+            "old_states": [old_i, old_j],
+            "new_states": [new_i, new_j],
             "log_q_fwd": log_q_fwd,
             "log_q_rev": log_q_rev,
         }
-
-def exp_weight(r, lam=0.5):
-    return np.exp(-r / lam)
-
-def switching_weight(r, r0=0.3, r1=0.6):
-    if r < r0:
-        return 1.0
-    elif r > r1:
-        return 0.0
-    else:
-        x = (r - r0) / (r1 - r0)
-        return 1 - 3*x**2 + 2*x**3

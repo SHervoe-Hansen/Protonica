@@ -8,7 +8,7 @@ import random
 import numpy as np
 
 from .ncmc import NCMCMove
-from .moves import MoveKernel, SingleSiteMove, TautomerMove
+from .moves import MoveKernel, SingleSiteMove, TautomerMove, TransferMove
 
 
 
@@ -102,49 +102,39 @@ class TitrationManager:
 
         return False
 
-    def _applyProposal(self, proposal):
-
-        sites = proposal.get("sites", [proposal["site_index"]])
-        new_states = proposal.get("new_states", [proposal["new_state"]])
-
-        for site_idx, state_idx in zip(sites, new_states):
-            self.protonation.setState(site_idx, state_idx)
-
-    # ------------------------------------------------------------------
-    # Acceptance rule
-    # ------------------------------------------------------------------
-
     def _acceptMove(self, proposal, work):
 
         RT = self.simulation._RT()
         pH = self.simulation.getpH()
 
-        log_q_fwd = proposal["log_q_fwd"]
-        log_q_rev = proposal["log_q_rev"]
-
         deltaG_pH = 0.0 * RT
 
-        
-        site = self.titration_data.titration_sites[proposal["site_index"]]
+        for site_idx, old_idx, new_idx in zip(
+                proposal["sites"],
+                proposal["old_states"],
+                proposal["new_states"]
+        ):
+            site = self.titration_data.titration_sites[site_idx]
 
-        state_old = site.protonation_states[proposal["old_state"]]
-        state_new = site.protonation_states[proposal["new_state"]]
+            old = site.protonation_states[old_idx]
+            new = site.protonation_states[new_idx]
 
-        delta_n = (state_new.proton_count or 0) - (state_old.proton_count or 0)
+            delta_n = (new.proton_count or 0) - (old.proton_count or 0)
+            pKa = getattr(site, "pKa", 0.0)
 
-        pKa = getattr(site, "pKa", 0.0)
+            deltaG_pH += np.log(10.0) * RT * (pH - pKa) * delta_n
 
-        deltaG_pH += np.log(10.0) * RT * (pH - pKa) * delta_n
-
-        # dimensionless
         work_dimless = work / RT
         deltaG_dimless = deltaG_pH / RT
 
-        log_accept = -work_dimless - deltaG_dimless + (log_q_rev - log_q_fwd)
+        log_accept = (
+                -work_dimless
+                - deltaG_dimless
+                + (proposal["log_q_rev"] - proposal["log_q_fwd"])
+        )
 
         if log_accept >= 0:
             return True
 
         return np.log(random.random()) < log_accept
-
 
