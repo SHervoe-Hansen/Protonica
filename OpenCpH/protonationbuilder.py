@@ -53,7 +53,7 @@ __author__ = "Stefan Hervø-Hansen"
 import importlib.resources as pkg_resources
 from typing import Dict, List, Optional, Sequence, Tuple, Any
 import numpy as np
-from openmm import app, Vec3
+from openmm import app, Vec3, CustomTorsionForce
 from math import degrees, atan2
 from .cphforcefield import CpHForceField
 from .titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
@@ -304,132 +304,410 @@ class ProtonationBuilder:
 
         return missing_report
 
-    def checkAndFixCarboxylHydrogenOrientation(self, fix: bool = False, threshold_deg: float = 90.0,
-                                               verbose: bool = True) -> Dict[int, Dict[str, Any]]:
+    def checkAndFixCarboxylHydrogenOrientation(
+            self,
+            fix: bool = False,
+            threshold_deg: float = 90.0,
+            verbose: bool = True
+    ) -> Dict[int, Dict[str, Any]]:
         """
-        Check syn/anti orientation for carboxyl hydrogen (ASP/GLU) and optionally fix swapped names.
+        Check syn/anti orientation for carboxyl dummy hydrogens (ASP/GLU)
+        and optionally fix inverted geometries by swapping POSITIONS ONLY.
 
-        Rules expected (example):
-          - On first oxygen: HD1x/HE1x -> syn, HD1y/HE1y -> anti
-          - On second oxygen: HD2x/HE2x -> syn, HD2y/HE2y -> anti
+        Expected naming convention:
+          - first hydrogen on oxygen -> syn
+          - second hydrogen on oxygen -> anti
 
-        The dihedral used: CB/CG - CG/CD - OD/OE - H  (CB->CG for ASP, CG->CD for GLU)
+        Examples
+        --------
+        OD1:
+            HD11 -> syn
+            HD12 -> anti
 
-        Parameters
-        ----------
-        fix : bool, optional, default=False
-            If True, swap atom.name between the two hydrogen on an oxygen if they are inverted.
-        threshold_deg : float, default=90.0
-            Angle threshold (deg) used to classify syn vs anti (default 90°).
-        verbose : bool, optional, default=True
-            If True, print a report of checked hydrogen orientations.
+        OD2:
+            HD21 -> syn
+            HD22 -> anti
+
+        Dihedral definitions
+        --------------------
+        ASP:
+            CB - CG - OD/OE - H
+
+        GLU:
+            CG - CD - OD/OE - H
         """
-        # TODO: Make this tolerant to alternative naming schemes / force fields.
+
         topo = self.modeller.topology
         pos = self.modeller.positions
+
         report = {}
 
-        # Define per-residue mappings
         residue_map = {
+
             "AS4": {
+
                 "C_beta": "CB",
                 "C_gamma": "CG",
-                "Oxygen": [("OD1", "HD11", "HD12"), ("OD2", "HD21", "HD22")]
+
+                "Oxygen": [
+
+                    ("OD1", "HD11", "HD12"),
+                    ("OD2", "HD21", "HD22"),
+                ],
             },
+
             "GL4": {
+
                 "C_beta": "CB",
                 "C_gamma": "CG",
                 "C_delta": "CD",
-                "Oxygen": [("OE1", "HE11", "HE12"), ("OE2", "HE21", "HE22")]
-            }
+
+                "Oxygen": [
+
+                    ("OE1", "HE11", "HE12"),
+                    ("OE2", "HE21", "HE22"),
+                ],
+            },
         }
 
+        def norm(angle: float) -> float:
+
+            return ((angle + 180.0) % 360.0) - 180.0
+
+        def classify(angle: float) -> str:
+
+            return "syn" if abs(angle) > threshold_deg else "anti"
+
         for res in topo.residues():
+
             if res.name not in residue_map:
                 continue
 
-            atoms = {a.name: a for a in res.atoms()}
             mapping = residue_map[res.name]
 
-            # Required backbone and sidechain atoms
-            required = [mapping["C_beta"], mapping["C_gamma"]]
+            atoms = {a.name: a for a in res.atoms()}
+
+            # -------------------------------------------------
+            # Validate required atoms
+            # -------------------------------------------------
+
+            required = [
+
+                mapping["C_beta"],
+                mapping["C_gamma"],
+            ]
+
             if res.name == "GL4":
                 required.append(mapping["C_delta"])
-            for ox in mapping["Oxygen"]:
-                required.extend(ox)
-            miss = [n for n in required if n not in atoms]
-            if miss:
-                report[res.index] = {"name": res.name, "missing": miss}
+
+            for oxygen_group in mapping["Oxygen"]:
+                required.extend(oxygen_group)
+
+            missing = [name for name in required if name not in atoms]
+
+            if missing:
+                report[res.index] = {
+
+                    "name": res.name,
+                    "missing": missing,
+                }
+
                 continue
 
-            # Coordinates
+            # -------------------------------------------------
+            # Backbone coordinates
+            # -------------------------------------------------
+
             CB = pos[atoms[mapping["C_beta"]].index]
             CG = pos[atoms[mapping["C_gamma"]].index]
+
             if res.name == "GL4":
                 CD = pos[atoms[mapping["C_delta"]].index]
+
+            # -------------------------------------------------
+            # Storage
+            # -------------------------------------------------
 
             angles = {}
             classification = {}
             expected = {}
-            # Loop over oxygen
-            for i, (O_name, H_syn, H_anti) in enumerate(mapping["Oxygen"]):
+            swapped = []
+
+            # -------------------------------------------------
+            # Loop over oxygen groups
+            # -------------------------------------------------
+
+            for O_name, H_syn, H_anti in mapping["Oxygen"]:
+
                 O_pos = pos[atoms[O_name].index]
-                H_syn_pos = pos[atoms[H_syn].index]
-                H_anti_pos = pos[atoms[H_anti].index]
 
-                # Dihedral CB-CG-OD-H (ASP) or CG-CD-O-H (GLU)
+                idx_syn = atoms[H_syn].index
+                idx_anti = atoms[H_anti].index
+
+                H_syn_pos = pos[idx_syn]
+                H_anti_pos = pos[idx_anti]
+
+                # ---------------------------------------------
+                # Compute dihedrals
+                # ---------------------------------------------
+
                 if res.name == "AS4":
-                    angle_syn = _dihedral_deg(CB, CG, O_pos, H_syn_pos)
-                    angle_anti = _dihedral_deg(CB, CG, O_pos, H_anti_pos)
-                else:  # GLU
-                    angle_syn = _dihedral_deg(CG, CD, O_pos, H_syn_pos)
-                    angle_anti = _dihedral_deg(CG, CD, O_pos, H_anti_pos)
 
-                def norm(a: float) -> float:
-                    return ((a + 180) % 360) - 180
+                    angle_syn = _dihedral_deg(
+                        CB,
+                        CG,
+                        O_pos,
+                        H_syn_pos,
+                    )
+
+                    angle_anti = _dihedral_deg(
+                        CB,
+                        CG,
+                        O_pos,
+                        H_anti_pos,
+                    )
+
+                else:
+
+                    angle_syn = _dihedral_deg(
+                        CG,
+                        CD,
+                        O_pos,
+                        H_syn_pos,
+                    )
+
+                    angle_anti = _dihedral_deg(
+                        CG,
+                        CD,
+                        O_pos,
+                        H_anti_pos,
+                    )
 
                 angle_syn = norm(angle_syn)
                 angle_anti = norm(angle_anti)
 
+                syn_class = classify(angle_syn)
+                anti_class = classify(angle_anti)
+
                 angles[H_syn] = angle_syn
                 angles[H_anti] = angle_anti
-                classification[H_syn] = "syn" if abs(angle_syn) < threshold_deg else "anti"
-                classification[H_anti] = "syn" if abs(angle_anti) < threshold_deg else "anti"
+
+                classification[H_syn] = syn_class
+                classification[H_anti] = anti_class
+
                 expected[H_syn] = "syn"
                 expected[H_anti] = "anti"
 
-                # Optionally fix swapped hydrogen
-                if fix:
-                    if abs(angle_syn) > abs(angle_anti):  # swap needed
-                        atomA = atoms[H_syn]
-                        atomB = atoms[H_anti]
-                        atomA.name, atomB.name = atomB.name, atomA.name
-                        # Update local atom map
-                        atoms[atomA.name] = atomA
-                        atoms[atomB.name] = atomB
-                        # Recompute angles for reporting
-                        angles[H_syn], angles[H_anti] = angles[H_anti], angles[H_syn]
-                        classification[H_syn], classification[H_anti] = classification[H_anti], classification[H_syn]
+                # ---------------------------------------------
+                # Detect inverted geometry
+                # ---------------------------------------------
 
-            # Save report for this residue
-            incorrect = [k for k in classification if classification[k] != expected[k]]
-            entry = {"orientation": classification, "angles_deg": angles, "incorrect": incorrect}
-            report[res.index] = {"name": res.name, **entry}
+                inverted = (
+                        syn_class != "syn"
+                        and
+                        anti_class != "anti"
+                )
 
-        # Print summary
+                # ---------------------------------------------
+                # Fix by swapping POSITIONS ONLY
+                # ---------------------------------------------
+
+                if fix and inverted:
+
+                    tmp = pos[idx_syn]
+                    pos[idx_syn] = pos[idx_anti]
+                    pos[idx_anti] = tmp
+
+                    swapped.append((H_syn, H_anti))
+
+                    # recompute positions
+                    H_syn_pos = pos[idx_syn]
+                    H_anti_pos = pos[idx_anti]
+
+                    # recompute angles
+
+                    if res.name == "AS4":
+
+                        angle_syn = _dihedral_deg(
+                            CB,
+                            CG,
+                            O_pos,
+                            H_syn_pos,
+                        )
+
+                        angle_anti = _dihedral_deg(
+                            CB,
+                            CG,
+                            O_pos,
+                            H_anti_pos,
+                        )
+
+                    else:
+
+                        angle_syn = _dihedral_deg(
+                            CG,
+                            CD,
+                            O_pos,
+                            H_syn_pos,
+                        )
+
+                        angle_anti = _dihedral_deg(
+                            CG,
+                            CD,
+                            O_pos,
+                            H_anti_pos,
+                        )
+
+                    angle_syn = norm(angle_syn)
+                    angle_anti = norm(angle_anti)
+
+                    syn_class = classify(angle_syn)
+                    anti_class = classify(angle_anti)
+
+                    angles[H_syn] = angle_syn
+                    angles[H_anti] = angle_anti
+
+                    classification[H_syn] = syn_class
+                    classification[H_anti] = anti_class
+
+            # -------------------------------------------------
+            # Final diagnostics
+            # -------------------------------------------------
+
+            incorrect = [
+
+                atom_name
+                for atom_name in classification
+                if classification[atom_name] != expected[atom_name]
+            ]
+
+            report[res.index] = {
+
+                "name": res.name,
+                "angles_deg": angles,
+                "orientation": classification,
+                "incorrect": incorrect,
+                "swapped": swapped,
+            }
+
+        # -----------------------------------------------------
+        # Explicitly write positions back
+        # -----------------------------------------------------
+
+        if fix:
+            self.modeller.positions = pos
+
+        # -----------------------------------------------------
+        # Verbose output
+        # -----------------------------------------------------
+
         if verbose:
+
             if not report:
-                print("No carboxyl geometry issues found.")
+
+                print("No ASP/GLU carboxyl residues found.")
+
             else:
-                print("Carboxyl geometry report (ASP/GLU):")
+
+                print("Carboxyl hydrogen orientation report:")
+
                 for idx, info in report.items():
+
                     print(f" Residue {idx} ({info['name']}):")
+
+                    if "missing" in info:
+                        print(f"   missing atoms: {info['missing']}")
+                        continue
+
                     print(f"   angles (deg): {info['angles_deg']}")
                     print(f"   orientation: {info['orientation']}")
+
+                    if info["swapped"]:
+                        print(f"   swapped: {info['swapped']}")
+
                     if info["incorrect"]:
                         print(f"   incorrect: {info['incorrect']}")
 
         return report
+
+    def addCarboxylSynAntiRestraints(
+            self,
+            system,
+            k: float = 25.0
+    ):
+        """
+        Add periodic torsional restraints that keep
+        dummy carboxyl hydrogens trapped in their
+        assigned syn/anti basins.
+
+        Parameters
+        ----------
+        system : openmm.System
+            System to modify.
+
+        k : float
+            Force constant in kJ/mol.
+        """
+
+        force = CustomTorsionForce(
+            "k*(1 - cos(theta-theta0))"
+        )
+
+        force.addPerTorsionParameter("theta0")
+        force.addPerTorsionParameter("k")
+
+        residues = {
+
+            "AS4": [
+
+                ("CB", "CG", "OD1", "HD11", 0.0),
+                ("CB", "CG", "OD1", "HD12", np.pi),
+
+                ("CB", "CG", "OD2", "HD21", 0.0),
+                ("CB", "CG", "OD2", "HD22", np.pi),
+            ],
+
+            "GL4": [
+
+                ("CG", "CD", "OE1", "HE11", 0.0),
+                ("CG", "CD", "OE1", "HE12", np.pi),
+
+                ("CG", "CD", "OE2", "HE21", 0.0),
+                ("CG", "CD", "OE2", "HE22", np.pi),
+            ],
+        }
+
+        topology = self.modeller.topology
+
+        n_added = 0
+
+        for res in topology.residues():
+
+            if res.name not in residues:
+                continue
+
+            atoms = {a.name: a.index for a in res.atoms()}
+
+            for a1, a2, a3, a4, theta0 in residues[res.name]:
+
+                if not all(a in atoms for a in [a1, a2, a3, a4]):
+                    continue
+
+                force.addTorsion(
+                    atoms[a1],
+                    atoms[a2],
+                    atoms[a3],
+                    atoms[a4],
+                    [theta0, k]
+                )
+
+                n_added += 1
+
+        system.addForce(force)
+
+        print(f"Added {n_added} syn/anti carboxyl torsional restraints.")
+
+        return force
 
     def initializeTitrationSites(
             self,
