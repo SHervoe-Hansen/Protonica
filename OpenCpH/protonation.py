@@ -109,9 +109,7 @@ class ProtonationController:
     # ------------------------------------------------------------------
 
     def getCharges(self, site_index):
-
         site = self.titration_sites[site_index]
+        state = site.protonation_states[site.current_state]
 
-        state = site.states[site.current_state]
-
-        return [state.charges[name] for name in site.atom_names]
+        return [atom.nonbonded_params.charge for atom in state.atoms]

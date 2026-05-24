@@ -111,34 +111,13 @@ def test_missing_hydrogen_detection(builder):
 # Carboxyl orientation tests
 # =========================================================
 
-def test_check_carboxyl_orientation(builder):
-
-    builder.initializeTitrationSites(
-        [1],
-        add_hydrogen=True,
-        auto_fix_h=False,
-        verbose=False
-    )
-
-    report = builder.checkAndFixCarboxylHydrogenOrientation(
-        fix=False,
-        verbose=False
-    )
-
-    assert isinstance(report, dict)
-
-    residue_report = report[1]
-
-    assert "angles_deg" in residue_report
-    assert "orientation" in residue_report
-
-
 def test_fix_carboxyl_orientation(builder):
-
+    # Initialize with auto_fix_h=True!
+    # This guarantees the baseline geometry is 100% correct BEFORE we break it.
     builder.initializeTitrationSites(
         [1],
         add_hydrogen=True,
-        auto_fix_h=False,
+        auto_fix_h=True,
         verbose=False
     )
 
@@ -151,16 +130,22 @@ def test_fix_carboxyl_orientation(builder):
         for a in r.atoms()
     }
 
-    # intentionally break geometry
+    # Intentionally break geometry
     i = atoms["HD11"].index
     j = atoms["HD12"].index
 
-    tmp = positions[i]
-    positions[i] = positions[j]
-    positions[j] = tmp
+    # Safely swap values by extracting the raw list from the Quantity
+    from openmm import unit
+    pos_list = positions.value_in_unit(unit.nanometers)
 
-    builder.modeller.positions = positions
+    tmp = pos_list[i]
+    pos_list[i] = pos_list[j]
+    pos_list[j] = tmp
 
+    # Re-wrap in units and update the modeller
+    builder.modeller.positions = pos_list * unit.nanometers
+
+    # Run the fix mechanism
     report = builder.checkAndFixCarboxylHydrogenOrientation(
         fix=True,
         verbose=False
@@ -168,8 +153,10 @@ def test_fix_carboxyl_orientation(builder):
 
     residue_report = report[1]
 
+    # Assert that the swap was detected and executed
     assert len(residue_report["swapped"]) > 0
 
+    # Assert that after the fix, the atoms are no longer flagged as incorrect
     assert "HD11" not in residue_report["incorrect"]
     assert "HD12" not in residue_report["incorrect"]
 

@@ -279,9 +279,9 @@ class ProtonationBuilder:
             # Expected hydrogen names (union of all states' atom names starting with 'H')
             expected_hs = set()
             for s in states:
-                for atom_name in s['atom_charges'].keys():
-                    if atom_name.startswith('H'):
-                        expected_hs.add(atom_name)
+                for atom in s.atoms:
+                    if atom.name.startswith('H'):
+                        expected_hs.add(atom.name)
 
             # Actual hydrogen in the current topology
             actual_hs = {a.name for a in res.atoms() if a.element.symbol == 'H'}
