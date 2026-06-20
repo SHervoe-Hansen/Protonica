@@ -84,6 +84,12 @@ class ProtonationState:
     atoms: Optional[list[Atom]] = None
     reference_energy: Optional[float] = None
     proton_count: Optional[int] = None
+    def getAtomNames(self):
+        result = []
+        for atom in self.atoms:
+            result.append(atom.name)
+        return result
+
 
 
 @dataclass
@@ -111,6 +117,7 @@ class TitrationSite:
     residue_name: str  # e.g. "ASP", "HIS"
     protonation_states: List[ProtonationState]  # possible protonation states
     current_state: int = 0  # index of active state
+    
 
     def __repr__(self):
         return (
@@ -119,6 +126,28 @@ class TitrationSite:
             f"protonation_states={self.protonation_states}, "
             f"current_state={self.current_state})"
         )
+    
+    def getTitratableHydrogens(self):
+        charge_state = {}
+        result = set()
+
+        for state in self.protonation_states:
+            for atom in state.atoms:
+                name = atom.name
+                charge = atom.nonbonded_params.charge
+
+                if name not in charge_state:
+                    charge_state[name] = {"zero": False, "nonzero": False}
+
+                if charge == 0:
+                    charge_state[name]["zero"] = True
+                else:
+                    charge_state[name]["nonzero"] = True
+
+                if charge_state[name]["zero"] and charge_state[name]["nonzero"]:
+                    result.add(name)
+
+        return list(result)
 
     def getAtomNames(self):
         """Return the list of atom names for this titration site."""

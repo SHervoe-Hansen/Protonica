@@ -23,6 +23,7 @@ from typing import List, Dict, Tuple, Optional, Any, Callable, TypedDict, Set
 # Type Definitions
 # =============================================================================
 
+
 class ProposalDict(TypedDict):
     """Structure of the dictionary returned by a move proposal."""
     sites: List[int]

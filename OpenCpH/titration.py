@@ -8,11 +8,11 @@ It couples the proposal generation (MoveKernel) with the physical state
 transitions (NCMCMove), evaluating the rigorous nonequilibrium Metropolis-Hastings
 acceptance criterion to maintain detailed balance.
 """
-
+import json
 import math
 import random
 from typing import Any
-
+from titration_data import TitrationSite
 from .ncmc import NCMCMove
 from .moves import (
     MoveKernel,
@@ -50,12 +50,19 @@ class TitrationManager:
         # SwendsenWangFlipMove or ClusterWireMove can be added to this list for
         # highly correlated networks.
         self.move = MoveKernel(
-            moves=[SingleSiteMove(), TautomerMove()],
-            weights=[1.0, 0.0]
+            moves=[SingleSiteMove()],
+            weights=[1.0]
         )
-
+        
         self.protonation = simulation.protonation
         self.titration_data = simulation._titration_data
+        
+        # Build pKa map for future reference   TODO: Make this BETTER later
+        with open('../data/pKa.json', 'r', encoding='utf-8') as file:
+            self.pka_map = json.load(file)
+        
+        print(self.pka_map)
+
 
         # NCMC engine responsible for the physical charge-changing work protocol
         self.ncmc_move = NCMCMove(
@@ -148,15 +155,26 @@ class TitrationManager:
                 proposal["old_states"],
                 proposal["new_states"]
         ):
-            site = self.titration_data.titration_sites[site_idx]
+            site : TitrationSite = self.titration_data.titration_sites[site_idx]
 
             old_state = site.protonation_states[old_idx]
             new_state = site.protonation_states[new_idx]
 
             delta_n = float((new_state.proton_count or 0) - (old_state.proton_count or 0))
+            
+           
+            # Fetch target atom from old_state and new_state
+            target_atom = next((name for name in old_state.keys() & new_state.keys() if (old_state[name] == 0) != (new_state[name] == 0)),None)
+            if target_atom == None:
+                raise ValueError("Unable to determine titratable proton")
+            # Fetch reference pKa from pKa_map
+            res = self.pka_map["residues"].get(site.residue_name, {}) # Empty dict here to make the next .get call valid
 
-            # Fetch reference pKa; default to 0.0 if the site does not define one
-            pka = float(getattr(site, "pKa", 0.0))
+            pka = res.get(target_atom, res.get("default"))
+
+            if pka is None:
+                raise ValueError("No pKa value found. Check definition")
+                
 
             # ΔG_pH = ln(10) * RT * (pH - pKa) * Δn
             delta_g_ph += math.log(10.0) * rt_energy * (current_ph - pka) * delta_n
