@@ -10393,8 +10393,17 @@
     <Improper type1="CA" type2="C4" type3="N2" type4="NC" periodicity1="2" phase1="3.141592653589793" k1="4.6024"/>
     <Improper type1="C" type2="CA" type3="CA" type4="OS" periodicity1="2" phase1="3.141592653589793" k1="4.6024"/>
     <Improper type1="NA" type2="CC" type3="CR" type4="P" periodicity1="2" phase1="3.141592653589793" k1="4.6024"/>
-    <Improper type1="OH" type2="" type3="" type4="HO" periodicity1="180" phase1="0.017453292519943295" k1="0.0"/>
-    <Improper type1="C" type2="CT" type3="OH" type4="OH" periodicity1="180" phase1="0.1832595714594046" k1="0.0"/>
+    <!-- Constant-pH carboxyl impropers (AS4/GL4 syn/anti dummy-proton model).
+         The central atom is type1 (OpenMM default improper ordering). These match
+         the protonated-carboxyl topology in which BOTH oxygens are type OH and each
+         carries two dummy protons (type HO), so the carboxyl carbon (type C) is bonded
+         to CT + OH + OH and each oxygen (OH) is bonded to C + HO + HO. They reproduce
+         the AMBER improper terms k=10.5 kcal/mol (43.932 kJ/mol, planar carboxyl) and
+         k=1.0 kcal/mol (4.184 kJ/mol, geminal dummy protons). Standard hydroxyls
+         (SER/THR/TYR) and singly-protonated ASH/GLH are unaffected: their OH oxygen
+         has only two bonds and their carboxyl carbon is bonded to a carbonyl O, not two OH. -->
+    <Improper type1="OH" type2="C" type3="HO" type4="HO" periodicity1="2" phase1="3.141592653589793" k1="4.184"/>
+    <Improper type1="C" type2="CT" type3="OH" type4="OH" periodicity1="2" phase1="3.141592653589793" k1="43.932"/>
   </PeriodicTorsionForce>
   <NonbondedForce coulomb14scale="0.8333333333333334" lj14scale="0.5">
     <UseAttributeFromResidue name="charge"/>
