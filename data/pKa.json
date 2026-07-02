@@ -11,13 +11,13 @@
   },
 
   "residues": {
-    "ASP": {
+    "AS4": {
       "default": 3.9
     },
-    "GLU": {
+    "GL4": {
       "default": 4.2
     },
-    "HIS": {
+    "HIP": {
       "HD1": 6.5,
       "HE2": 7.1
     },
