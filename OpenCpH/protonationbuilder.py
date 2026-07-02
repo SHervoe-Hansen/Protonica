@@ -51,12 +51,84 @@ __author__ = "Stefan Hervø-Hansen"
 # -----------------------------------------------------------------------------
 
 import importlib.resources as pkg_resources
+import warnings
 from typing import Dict, List, Optional, Sequence, Tuple, Any
 import numpy as np
 from openmm import app, Vec3, CustomTorsionForce
 from math import degrees, atan2
 from .cphforcefield import CpHForceField
 from .titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
+
+# ---------------------------------------------------------------------------
+# Canonical residue-name mapping (single source of truth).
+#
+# Maps any recognized residue name -- whether a *standard* name (ASP, GLU, HIS)
+# or a *constant-pH* name (AS4, GL4, HIP) -- to the titratable template name
+# used by the constant-pH force field (the residue that carries the <Protons>
+# block). This makes the builder robust to inputs prepared either from a plain
+# PDB (standard names) or from AMBER/tleap (constant-pH names such as the
+# ``*_leap.pdb`` reference structures).
+#
+# The value is what the residue is renamed to in ``initializeTitrationSites``;
+# entries that map to themselves (e.g. AS4 -> AS4, CYS -> CYS) are therefore
+# idempotent and simply mark the residue as already being in titratable form.
+# ---------------------------------------------------------------------------
+TITRATABLE_NAME_MAP: Dict[str, str] = {
+    # carboxylates (5-state syn/anti dummy-proton model)
+    "ASP": "AS4", "AS4": "AS4",
+    "GLU": "GL4", "GL4": "GL4",
+    # histidine (all tautomer names collapse onto the fully-protonated HIP model)
+    "HIS": "HIP", "HID": "HIP", "HIE": "HIP", "HIP": "HIP",
+    # residues whose constant-pH template shares the standard name
+    "CYS": "CYS",
+    "TYR": "TYR",
+}
+
+
+# ---------------------------------------------------------------------------
+# Carboxyl dummy-proton geometry, per constant-pH residue.
+#
+# For each residue this records the two carbons defining the C-C-O-H dihedral used
+# to classify a carboxyl proton's orientation, plus, for each carboxyl oxygen, its
+# ordered proton pair ``(h_cis, h_trans)`` where ``h_cis`` targets ~0 deg and
+# ``h_trans`` targets ~180 deg (dihedral measured with the standard convention of
+# :func:`_dihedral_deg`, i.e. the same convention as OpenMM's CustomTorsionForce).
+#
+# The assignment follows the AMBER/tleap reference structures
+# (``tests/amber/*_leap.pdb``): there, the SECOND-numbered proton on each oxygen
+# (HD12/HD22, HE12/HE22) sits near 0 deg and the FIRST-numbered (HD11/HD21,
+# HE11/HE21) near 180 deg. checkAndFixCarboxylHydrogenOrientation restores exactly
+# this assignment, so a structure re-protonated by this builder reproduces the AMBER
+# dummy-proton placement. The two positions are energetically degenerate in this
+# model, so the choice is purely a convention -- we adopt AMBER's.
+# ---------------------------------------------------------------------------
+CARBOXYL_GEOMETRY: Dict[str, Dict[str, Any]] = {
+    "AS4": {
+        "carbons": ("CB", "CG"),
+        "oxygens": (
+            ("OD1", ("HD12", "HD11")),   # HD12 ~0 deg (cis), HD11 ~180 deg (trans)
+            ("OD2", ("HD22", "HD21")),
+        ),
+    },
+    "GL4": {
+        "carbons": ("CG", "CD"),
+        "oxygens": (
+            ("OE1", ("HE12", "HE11")),
+            ("OE2", ("HE22", "HE21")),
+        ),
+    },
+}
+
+
+def _norm180(angle: float) -> float:
+    """Wrap an angle in degrees to the half-open interval (-180, 180]."""
+    return ((angle + 180.0) % 360.0) - 180.0
+
+
+def _near_trans(angle: float, threshold_deg: float = 90.0) -> bool:
+    """True if the (wrapped) dihedral is closer to 180 deg than to 0 deg."""
+    return abs(_norm180(angle)) > threshold_deg
+
 
 # -------------------------
 # Internal helper functions
@@ -101,11 +173,14 @@ def _dihedral_deg(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> float:
     -----
     The implementation normalizes the central bond vector and projects the
     adjacent bond vectors into the perpendicular plane. The angle is computed
-    via `atan2` to preserve the correct sign convention.
+    via `atan2` to preserve the correct sign convention, and matches OpenMM's
+    ``CustomTorsionForce`` ``theta`` (IUPAC) convention. (The final bond vector is
+    ``p4 - p3``; using ``p3 - p4`` here would offset every result by 180 deg and
+    silently disagree with OpenMM torsions.)
     """
     b0 = _vec(p2, p1)
     b1 = _vec(p2, p3)
-    b2 = _vec(p4, p3)
+    b2 = _vec(p3, p4)
 
     # normalize b1 for projection
     b1_norm = b1 / np.linalg.norm(b1)
@@ -189,14 +264,17 @@ class ProtonationBuilder:
 
         Notes
         -----
-        Currently supports:
-        - ASP, GLU   (carboxylates)
-        - HIS        (histidine)
-        - CYS, TYR   (thiol/phenol)
+        Recognizes both *standard* and *constant-pH* residue names (see
+        :data:`TITRATABLE_NAME_MAP`), so structures prepared from a plain PDB
+        (ASP/GLU/HIS/CYS/TYR) and structures prepared from AMBER/tleap
+        (AS4/GL4/HIP/CYS/TYR) are both detected. Currently supports:
+        - ASP/AS4, GLU/GL4   (carboxylates)
+        - HIS/HID/HIE/HIP    (histidine)
+        - CYS, TYR           (thiol/phenol)
         """
         titratables = []
         for res in self.modeller.topology.residues():
-            if res.name in ('ASP', 'GLU', 'HIS', 'CYS', 'TYR'):
+            if res.name in TITRATABLE_NAME_MAP:
                 titratables.append((res.index, res.name))
         return titratables
 
@@ -264,15 +342,18 @@ class ProtonationBuilder:
         residues = list(self.modeller.topology.residues())
         missing_report = {}
 
-        # Merge normal and CpH residue mappings
-        titratable_names = {'ASP', 'AS4', 'GLU', 'GL4', 'HIS', 'HIP'}
-
         for res in residues:
-            if res.name not in titratable_names:
+            # Resolve the constant-pH template name (the residue carrying the
+            # <Protons> block) regardless of whether the topology still uses the
+            # standard name (e.g. ASP) or the constant-pH name (e.g. AS4). Without
+            # this, a not-yet-renamed ASP/GLU/HIS would be silently skipped because
+            # the force field only defines states under AS4/GL4/HIP.
+            cph_name = TITRATABLE_NAME_MAP.get(res.name)
+            if cph_name is None:
                 continue  # skip non-titratable residues
 
             # Retrieve all protonation states for this residue from the forcefield
-            states = self.forcefield.getResidueStates(res.name)
+            states = self.forcefield.getResidueStates(cph_name)
             if not states:
                 continue  # no definitions for this residue type
 
@@ -311,320 +392,120 @@ class ProtonationBuilder:
             verbose: bool = True
     ) -> Dict[int, Dict[str, Any]]:
         """
-        Check syn/anti orientation for carboxyl dummy hydrogens (ASP/GLU)
-        and optionally fix inverted geometries by swapping POSITIONS ONLY.
+        Check the orientation of carboxyl dummy hydrogens (AS4/GL4) and, optionally,
+        fix an inverted pair by swapping their POSITIONS ONLY (never their identities).
 
-        Expected naming convention:
-          - first hydrogen on oxygen -> syn
-          - second hydrogen on oxygen -> anti
+        Each carboxyl oxygen carries two dummy protons. Using the
+        ``C-C-O-H`` dihedral (see :data:`CARBOXYL_GEOMETRY`), the AMBER/tleap
+        reference structures place one proton of each pair near ``0`` deg ("cis")
+        and the other near ``180`` deg ("trans"):
 
-        Examples
-        --------
-        OD1:
-            HD11 -> syn
-            HD12 -> anti
+            AS4:  OD1 -> (HD12 ~0deg, HD11 ~180deg),  OD2 -> (HD22 ~0deg, HD21 ~180deg)
+            GL4:  OE1 -> (HE12 ~0deg, HE11 ~180deg),  OE2 -> (HE22 ~0deg, HE21 ~180deg)
 
-        OD2:
-            HD21 -> syn
-            HD22 -> anti
+        Because :meth:`addHydrogens` places the two geminal protons stochastically,
+        their *labels* may come out inverted (the "cis" proton sitting in the trans
+        basin and vice-versa). When ``fix=True`` this method swaps the two positions
+        so each named proton ends up in the AMBER-convention basin. The two positions
+        are energetically degenerate in the dummy-proton model, so this is a pure
+        relabelling that reproduces the AMBER reference placement.
 
-        Dihedral definitions
-        --------------------
-        ASP:
-            CB - CG - OD/OE - H
+        Parameters
+        ----------
+        fix : bool, optional
+            If True, swap inverted proton pairs in place.
+        threshold_deg : float, optional
+            A proton is classified "trans" if ``|dihedral| > threshold_deg``, else "cis".
+        verbose : bool, optional
+            If True, print a per-residue report.
 
-        GLU:
-            CG - CD - OD/OE - H
+        Returns
+        -------
+        dict
+            ``residue_index -> report`` where each report has either ``{'name', 'missing'}``
+            (required atoms absent) or ``{'name', 'angles_deg', 'orientation', 'target',
+            'incorrect', 'swapped'}``.
         """
-
-        topo = self.modeller.topology
         pos = self.modeller.positions
+        report: Dict[int, Dict[str, Any]] = {}
 
-        report = {}
-
-        residue_map = {
-
-            "AS4": {
-
-                "C_beta": "CB",
-                "C_gamma": "CG",
-
-                "Oxygen": [
-
-                    ("OD1", "HD11", "HD12"),
-                    ("OD2", "HD21", "HD22"),
-                ],
-            },
-
-            "GL4": {
-
-                "C_beta": "CB",
-                "C_gamma": "CG",
-                "C_delta": "CD",
-
-                "Oxygen": [
-
-                    ("OE1", "HE11", "HE12"),
-                    ("OE2", "HE21", "HE22"),
-                ],
-            },
-        }
-
-        def norm(angle: float) -> float:
-
-            return ((angle + 180.0) % 360.0) - 180.0
-
-        def classify(angle: float) -> str:
-
-            return "syn" if abs(angle) > threshold_deg else "anti"
-
-        for res in topo.residues():
-
-            if res.name not in residue_map:
+        for res in self.modeller.topology.residues():
+            geom = CARBOXYL_GEOMETRY.get(res.name)
+            if geom is None:
                 continue
-
-            mapping = residue_map[res.name]
 
             atoms = {a.name: a for a in res.atoms()}
+            c1, c2 = geom["carbons"]
 
-            # -------------------------------------------------
-            # Validate required atoms
-            # -------------------------------------------------
-
-            required = [
-
-                mapping["C_beta"],
-                mapping["C_gamma"],
-            ]
-
-            if res.name == "GL4":
-                required.append(mapping["C_delta"])
-
-            for oxygen_group in mapping["Oxygen"]:
-                required.extend(oxygen_group)
-
+            required = [c1, c2]
+            for o_name, protons in geom["oxygens"]:
+                required.append(o_name)
+                required.extend(protons)
             missing = [name for name in required if name not in atoms]
-
             if missing:
-                report[res.index] = {
-
-                    "name": res.name,
-                    "missing": missing,
-                }
-
+                report[res.index] = {"name": res.name, "missing": missing}
                 continue
 
-            # -------------------------------------------------
-            # Backbone coordinates
-            # -------------------------------------------------
+            p1 = pos[atoms[c1].index]
+            p2 = pos[atoms[c2].index]
 
-            CB = pos[atoms[mapping["C_beta"]].index]
-            CG = pos[atoms[mapping["C_gamma"]].index]
+            def dihedral(o_name: str, h_name: str) -> float:
+                return _norm180(_dihedral_deg(
+                    p1, p2, pos[atoms[o_name].index], pos[atoms[h_name].index]))
 
-            if res.name == "GL4":
-                CD = pos[atoms[mapping["C_delta"]].index]
+            angles: Dict[str, float] = {}
+            orientation: Dict[str, str] = {}
+            target: Dict[str, str] = {}
+            swapped: List[Tuple[str, str]] = []
 
-            # -------------------------------------------------
-            # Storage
-            # -------------------------------------------------
+            for o_name, (h_cis, h_trans) in geom["oxygens"]:
+                target[h_cis] = "cis"
+                target[h_trans] = "trans"
 
-            angles = {}
-            classification = {}
-            expected = {}
-            swapped = []
+                a_cis = dihedral(o_name, h_cis)
+                a_trans = dihedral(o_name, h_trans)
 
-            # -------------------------------------------------
-            # Loop over oxygen groups
-            # -------------------------------------------------
-
-            for O_name, H_syn, H_anti in mapping["Oxygen"]:
-
-                O_pos = pos[atoms[O_name].index]
-
-                idx_syn = atoms[H_syn].index
-                idx_anti = atoms[H_anti].index
-
-                H_syn_pos = pos[idx_syn]
-                H_anti_pos = pos[idx_anti]
-
-                # ---------------------------------------------
-                # Compute dihedrals
-                # ---------------------------------------------
-
-                if res.name == "AS4":
-
-                    angle_syn = _dihedral_deg(
-                        CB,
-                        CG,
-                        O_pos,
-                        H_syn_pos,
-                    )
-
-                    angle_anti = _dihedral_deg(
-                        CB,
-                        CG,
-                        O_pos,
-                        H_anti_pos,
-                    )
-
-                else:
-
-                    angle_syn = _dihedral_deg(
-                        CG,
-                        CD,
-                        O_pos,
-                        H_syn_pos,
-                    )
-
-                    angle_anti = _dihedral_deg(
-                        CG,
-                        CD,
-                        O_pos,
-                        H_anti_pos,
-                    )
-
-                angle_syn = norm(angle_syn)
-                angle_anti = norm(angle_anti)
-
-                syn_class = classify(angle_syn)
-                anti_class = classify(angle_anti)
-
-                angles[H_syn] = angle_syn
-                angles[H_anti] = angle_anti
-
-                classification[H_syn] = syn_class
-                classification[H_anti] = anti_class
-
-                expected[H_syn] = "syn"
-                expected[H_anti] = "anti"
-
-                # ---------------------------------------------
-                # Detect inverted geometry
-                # ---------------------------------------------
-
-                inverted = (
-                        syn_class != "syn"
-                        and
-                        anti_class != "anti"
-                )
-
-                # ---------------------------------------------
-                # Fix by swapping POSITIONS ONLY
-                # ---------------------------------------------
-
+                # Inverted := the "cis" proton sits in the trans basin AND the
+                # "trans" proton sits in the cis basin. A position swap then fixes both.
+                inverted = _near_trans(a_cis, threshold_deg) and not _near_trans(a_trans, threshold_deg)
                 if fix and inverted:
+                    i_cis, i_trans = atoms[h_cis].index, atoms[h_trans].index
+                    pos[i_cis], pos[i_trans] = pos[i_trans], pos[i_cis]
+                    swapped.append((h_cis, h_trans))
+                    a_cis = dihedral(o_name, h_cis)
+                    a_trans = dihedral(o_name, h_trans)
 
-                    tmp = pos[idx_syn]
-                    pos[idx_syn] = pos[idx_anti]
-                    pos[idx_anti] = tmp
+                angles[h_cis], angles[h_trans] = a_cis, a_trans
+                orientation[h_cis] = "trans" if _near_trans(a_cis, threshold_deg) else "cis"
+                orientation[h_trans] = "trans" if _near_trans(a_trans, threshold_deg) else "cis"
 
-                    swapped.append((H_syn, H_anti))
-
-                    # recompute positions
-                    H_syn_pos = pos[idx_syn]
-                    H_anti_pos = pos[idx_anti]
-
-                    # recompute angles
-
-                    if res.name == "AS4":
-
-                        angle_syn = _dihedral_deg(
-                            CB,
-                            CG,
-                            O_pos,
-                            H_syn_pos,
-                        )
-
-                        angle_anti = _dihedral_deg(
-                            CB,
-                            CG,
-                            O_pos,
-                            H_anti_pos,
-                        )
-
-                    else:
-
-                        angle_syn = _dihedral_deg(
-                            CG,
-                            CD,
-                            O_pos,
-                            H_syn_pos,
-                        )
-
-                        angle_anti = _dihedral_deg(
-                            CG,
-                            CD,
-                            O_pos,
-                            H_anti_pos,
-                        )
-
-                    angle_syn = norm(angle_syn)
-                    angle_anti = norm(angle_anti)
-
-                    syn_class = classify(angle_syn)
-                    anti_class = classify(angle_anti)
-
-                    angles[H_syn] = angle_syn
-                    angles[H_anti] = angle_anti
-
-                    classification[H_syn] = syn_class
-                    classification[H_anti] = anti_class
-
-            # -------------------------------------------------
-            # Final diagnostics
-            # -------------------------------------------------
-
-            incorrect = [
-
-                atom_name
-                for atom_name in classification
-                if classification[atom_name] != expected[atom_name]
-            ]
-
+            incorrect = [name for name in orientation if orientation[name] != target[name]]
             report[res.index] = {
-
                 "name": res.name,
                 "angles_deg": angles,
-                "orientation": classification,
+                "orientation": orientation,
+                "target": target,
                 "incorrect": incorrect,
                 "swapped": swapped,
             }
 
-        # -----------------------------------------------------
-        # Explicitly write positions back
-        # -----------------------------------------------------
-
         if fix:
             self.modeller.positions = pos
 
-        # -----------------------------------------------------
-        # Verbose output
-        # -----------------------------------------------------
-
         if verbose:
-
             if not report:
-
-                print("No ASP/GLU carboxyl residues found.")
-
+                print("No AS4/GL4 carboxyl residues found.")
             else:
-
                 print("Carboxyl hydrogen orientation report:")
-
                 for idx, info in report.items():
-
                     print(f" Residue {idx} ({info['name']}):")
-
                     if "missing" in info:
                         print(f"   missing atoms: {info['missing']}")
                         continue
-
                     print(f"   angles (deg): {info['angles_deg']}")
                     print(f"   orientation: {info['orientation']}")
-
                     if info["swapped"]:
                         print(f"   swapped: {info['swapped']}")
-
                     if info["incorrect"]:
                         print(f"   incorrect: {info['incorrect']}")
 
@@ -636,9 +517,21 @@ class ProtonationBuilder:
             k: float = 25.0
     ):
         """
-        Add periodic torsional restraints that keep
-        dummy carboxyl hydrogens trapped in their
-        assigned syn/anti basins.
+        Add periodic torsional restraints that keep dummy carboxyl hydrogens
+        trapped in their assigned cis/trans basins.
+
+        .. deprecated::
+            This restraint is no longer required and is **not** part of the AMBER
+            force field. With the constant-pH carboxyl impropers corrected in
+            ``amber10-constph.xml`` (planar-carboxyl and geminal-proton impropers),
+            the native AMBER bonded terms already (a) prevent the two geminal dummy
+            protons from colliding (a stiff H-O-H angle, ~1350 kJ/mol penalty) and
+            (b) localize each proton via the periodicity-2 C-O-H torsion double well
+            (~44 kJ/mol barrier). Adding this extra ``CustomTorsionForce`` makes the
+            potential differ from AMBER without adding anything the native terms do
+            not already provide. Prefer correct initial placement via
+            :meth:`checkAndFixCarboxylHydrogenOrientation`; keep this only for
+            experimentation, not for AMBER-faithful production runs.
 
         Parameters
         ----------
@@ -649,6 +542,15 @@ class ProtonationBuilder:
             Force constant in kJ/mol.
         """
 
+        warnings.warn(
+            "addCarboxylSynAntiRestraints is deprecated: the corrected constant-pH "
+            "impropers plus the native AMBER angle/torsion terms already prevent "
+            "geminal-proton collision and localize the dummy protons. Adding this "
+            "restraint diverges from the AMBER force field. See method docstring.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+
         force = CustomTorsionForce(
             "k*(1 - cos(theta-theta0))"
         )
@@ -656,56 +558,29 @@ class ProtonationBuilder:
         force.addPerTorsionParameter("theta0")
         force.addPerTorsionParameter("k")
 
-        residues = {
-
-            "AS4": [
-
-                ("CB", "CG", "OD1", "HD11", 0.0),
-                ("CB", "CG", "OD1", "HD12", np.pi),
-
-                ("CB", "CG", "OD2", "HD21", 0.0),
-                ("CB", "CG", "OD2", "HD22", np.pi),
-            ],
-
-            "GL4": [
-
-                ("CG", "CD", "OE1", "HE11", 0.0),
-                ("CG", "CD", "OE1", "HE12", np.pi),
-
-                ("CG", "CD", "OE2", "HE21", 0.0),
-                ("CG", "CD", "OE2", "HE22", np.pi),
-            ],
-        }
-
-        topology = self.modeller.topology
-
+        # Targets are derived from the shared CARBOXYL_GEOMETRY so they can never drift
+        # from the placement/orientation convention: the "cis" proton (~0 deg) uses
+        # theta0=0 and the "trans" proton (~180 deg) uses theta0=pi. theta here is
+        # OpenMM's CustomTorsionForce dihedral, which matches _dihedral_deg exactly.
         n_added = 0
-
-        for res in topology.residues():
-
-            if res.name not in residues:
+        for res in self.modeller.topology.residues():
+            geom = CARBOXYL_GEOMETRY.get(res.name)
+            if geom is None:
                 continue
 
             atoms = {a.name: a.index for a in res.atoms()}
-
-            for a1, a2, a3, a4, theta0 in residues[res.name]:
-
-                if not all(a in atoms for a in [a1, a2, a3, a4]):
-                    continue
-
-                force.addTorsion(
-                    atoms[a1],
-                    atoms[a2],
-                    atoms[a3],
-                    atoms[a4],
-                    [theta0, k]
-                )
-
-                n_added += 1
+            c1, c2 = geom["carbons"]
+            for o_name, (h_cis, h_trans) in geom["oxygens"]:
+                for h_name, theta0 in ((h_cis, 0.0), (h_trans, np.pi)):
+                    quartet = (c1, c2, o_name, h_name)
+                    if not all(a in atoms for a in quartet):
+                        continue
+                    force.addTorsion(*[atoms[a] for a in quartet], [theta0, k])
+                    n_added += 1
 
         system.addForce(force)
 
-        print(f"Added {n_added} syn/anti carboxyl torsional restraints.")
+        print(f"Added {n_added} cis/trans carboxyl torsional restraints.")
 
         return force
 
@@ -758,36 +633,66 @@ class ProtonationBuilder:
                 f"Valid residues: {self.titratable_residues}"
             )
 
-        # 1) Rename residues to canonical titratable forms
-        rename_map = {"ASP": "AS4", "GLU": "GL4", "HIS": "HIP"}
+        # 1) Rename residues to canonical titratable forms. Uses the shared
+        #    TITRATABLE_NAME_MAP so this is idempotent: a residue already in
+        #    constant-pH form (AS4/GL4/HIP) maps to itself and is left unchanged.
         renamed_residues = []
         for i in indices:
             r = residues[i]
             old_name = r.name
-            new_name = rename_map.get(r.name, r.name)
+            new_name = TITRATABLE_NAME_MAP.get(r.name, r.name)
             if new_name != old_name:
                 r.name = new_name
             renamed_residues.append((old_name, r.name, r.index))
 
-        # 2) Add hydrogen (if requested)
+        # 2) Add hydrogen (if requested). Modeller.addHydrogens rebuilds the topology,
+        #    so refresh the residue list afterwards.
         h_before = sum(1 for a in self.modeller.topology.atoms() if a.element.symbol == "H")
         if add_hydrogen:
             self.modeller.addHydrogens(self.forcefield)
         h_after = sum(1 for a in self.modeller.topology.atoms() if a.element.symbol == "H")
         n_h_added = h_after - h_before
+        residues = list(self.modeller.topology.residues())
 
-        # 3) Optionally check and fix carboxyl hydrogen orientations
+        # 3) Optionally check and fix carboxyl hydrogen orientations to the AMBER
+        #    cis/trans convention.
         if auto_fix_h:
             if verbose:
-                print("Checking and correcting ASP/GLU hydrogen orientations...")
-            try:
-                # internal worker performs detection and optional fixes
-                self.checkAndFixCarboxylHydrogenOrientation(verbose=verbose, fix=True)
-            except Exception as e:
-                print(f"Warning: hydrogen orientation check failed with error: {e}")
+                print("Checking and correcting AS4/GL4 carboxyl hydrogen orientations...")
+            self.checkAndFixCarboxylHydrogenOrientation(verbose=verbose, fix=True)
+
+        # 3b) Validation guard: each selected residue must now contain every atom its
+        #     protonation states require. This converts the previously cryptic KeyError
+        #     (raised when add_hydrogen=False left the dummy protons absent) into a clear,
+        #     actionable error, so every add_hydrogen/auto_fix_h combination fails safely.
+        for i in indices:
+            missing = self._missingStateAtoms(residues[i])
+            if missing:
+                raise ValueError(
+                    f"Residue {residues[i].index} ({residues[i].name}) is missing atoms "
+                    f"required by its protonation states: {missing}. These are titratable "
+                    f"dummy protons -- call initializeTitrationSites(..., add_hydrogen=True) "
+                    f"(the default) so they are added, or supply a structure that already "
+                    f"contains them."
+                )
+
+        # 3c) If the caller skipped the orientation fix, still *check* orientation and warn
+        #     about any dummy proton left in the wrong cis/trans basin -- the labels from
+        #     stochastic addHydrogens are otherwise non-deterministic.
+        if not auto_fix_h:
+            check = self.checkAndFixCarboxylHydrogenOrientation(verbose=False, fix=False)
+            mislabeled = {idx: info["incorrect"] for idx, info in check.items()
+                          if idx in indices and info.get("incorrect")}
+            if mislabeled:
+                warnings.warn(
+                    f"Carboxyl dummy protons are not in the AMBER cis/trans convention for "
+                    f"residues {mislabeled} (auto_fix_h=False); their orientation labels may "
+                    f"be inconsistent with the reference. Pass auto_fix_h=True to correct them.",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
         # 4) Build TitrationSite metadata aligned to current topology
-        residues = list(self.modeller.topology.residues())
         titration_sites = [self._buildTitrationSite(residues[i]) for i in indices]
 
         # 5) Verbose output
@@ -798,7 +703,7 @@ class ProtonationBuilder:
             if add_hydrogen:
                 print(f"Added {n_h_added} hydrogen atoms.")
             if auto_fix_h:
-                print("ASP/GLU hydrogen orientations checked and corrected where necessary.")
+                print("AS4/GL4 carboxyl hydrogen orientations checked and corrected where necessary.")
 
         return titration_sites
 
@@ -808,9 +713,40 @@ class ProtonationBuilder:
     def getPositions(self) -> Sequence[Vec3]:
         return self.modeller.positions
 
+    def writePDB(self, path: str) -> None:
+        """
+        Write the current prepared structure (topology + positions, including any
+        added/oriented titratable hydrogens) to a PDB file.
+
+        Useful for external structural validation, e.g. loading the constant-pH
+        structure alongside the AMBER/tleap reference in a molecular viewer.
+
+        Parameters
+        ----------
+        path : str
+            Output PDB file path.
+        """
+        with open(path, "w") as handle:
+            app.PDBFile.writeFile(self.modeller.topology, self.modeller.positions, handle)
+
     # -----------------------
     # Internal API (_camelCase)
     # -----------------------
+    def _missingStateAtoms(self, residue: app.Residue) -> List[str]:
+        """
+        Return the atom names required by a residue's protonation states but absent
+        from the current topology.
+
+        Resolves the residue to its constant-pH template name (via
+        :data:`TITRATABLE_NAME_MAP`) so it works whether or not the residue has already
+        been renamed. Returns an empty list for non-titratable residues (no states).
+        """
+        cph_name = TITRATABLE_NAME_MAP.get(residue.name, residue.name)
+        states = self.forcefield.getResidueStates(cph_name)
+        required = {atom.name for state in states for atom in state.atoms}
+        present = {a.name for a in residue.atoms()}
+        return sorted(required - present)
+
     def _buildTitrationSite(self, residue: app.Residue) -> TitrationSite:
         """
         Construct a single `TitrationSite` from a residue in the modeller topology.
@@ -844,9 +780,12 @@ class ProtonationBuilder:
             # Build the per-state atom list in canonical order
             for atom in state.atoms:
                 if atom.name not in residue_atoms:
-                    raise KeyError(
-                        f"State definition for residue '{residue.name}' references atom '{atom.name}' "
-                        "which is not present in the Modeller topology. Check your XML <Protons> entries."
+                    raise ValueError(
+                        f"Residue {residue.index} ('{residue.name}') is missing atom "
+                        f"'{atom.name}' required by its protonation states. If this is a "
+                        f"titratable dummy proton, build the site with add_hydrogen=True "
+                        f"or supply a fully-protonated structure; otherwise the residue "
+                        f"template and the XML <Protons> block are inconsistent."
                     )
                 atom.index = residue_atoms[atom.name].index
 
