@@ -1,0 +1,327 @@
+"""
+Hydrogen-placement correctness tests for ``ProtonationBuilder.initializeTitrationSites``.
+
+These validate that, across the matrix of ``add_hydrogen`` / ``auto_fix_h`` flags, the
+builder produces *safe and correct* structures whose carboxyl dummy-proton geometry
+matches the AMBER/tleap reference structures in ``tests/amber`` (bond lengths, C-O-H
+angles, and cis/trans basin per named proton).
+
+Because ``Modeller.addHydrogens`` places hydrogens stochastically, the stochastic paths
+are repeated several times. Comparison is *geometric* (internal coordinates), not global
+Cartesian: the noH inputs are independent structures, so only the newly placed protons
+are checked against the AMBER reference geometry.
+
+Extending to more residues
+--------------------------
+Add an entry to ``CARBOXYL_RESIDUES`` with the leap reference, a noH input pdb, the two
+dihedral-defining carbons, and each oxygen's (cis_proton, trans_proton) pair. The whole
+matrix below then runs for the new residue automatically.
+"""
+import os
+import math
+import warnings
+
+import numpy as np
+import pytest
+from openmm import Vec3
+from openmm.app import PDBFile, Modeller, AmberPrmtopFile, AmberInpcrdFile
+from openmm.unit import nanometer, angstrom
+
+from OpenCpH.cphforcefield import CpHForceField
+from OpenCpH.protonationbuilder import ProtonationBuilder, _dihedral_deg, _norm180
+
+# --------------------------------------------------------------------------
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
+XML = os.path.join(_ROOT, "data", "amber10-constph.xml")
+HDEF = os.path.join(_ROOT, "data", "carboxylprotons.xml")
+AMBER_DIR = os.path.join(_HERE, "amber")
+PDB_DIR = os.path.join(_HERE, "pdbs")
+
+# Tolerances for "essentially matches AMBER" (see module docstring / measured spread).
+OH_TOL_A = 0.06      # O-H bond length, angstrom
+ANGLE_TOL_DEG = 10.0  # C-O-H angle, degrees
+DIH_TOL_DEG = 25.0   # cis/trans dihedral vs AMBER, degrees
+# Per-atom position tolerance for the round-trip test. Heavy atoms / non-titratable H are
+# untouched (match to <1e-3 A); re-placed carboxyl protons land within ~0.13 A of AMBER
+# (the residual is essentially the O-H bond-length difference: AMBER places some at 1.00 A,
+# the builder at the 0.96 A force-field equilibrium).
+PROTON_POS_TOL_A = 0.25
+
+# Carboxyl titratable residues that have an AMBER reference. Each oxygen's protons are
+# listed (cis_proton ~0deg, trans_proton ~180deg) following the AMBER leap convention:
+# the second-numbered proton (HD12/HD22, HE12/HE22) is cis, the first-numbered is trans.
+CARBOXYL_RESIDUES = {
+    "AS4": {
+        "leap": "ACE-AS4-NME_leap.pdb",
+        "noH": "ACE-ASP-NME_noH_testing.pdb",
+        "carbons": ("CB", "CG"),
+        "oxygens": [("OD1", "HD12", "HD11"), ("OD2", "HD22", "HD21")],
+    },
+    "GL4": {
+        "leap": "ACE-GL4-NME_leap.pdb",
+        "noH": "ACE-GLU-NME_noH_testing.pdb",
+        "carbons": ("CG", "CD"),
+        "oxygens": [("OE1", "HE12", "HE11"), ("OE2", "HE22", "HE21")],
+    },
+}
+
+
+# --------------------------------------------------------------------------
+# Geometry helpers
+# --------------------------------------------------------------------------
+def _res_coords_nm(topology, positions, res_index=1):
+    """name -> Vec3 (nm) for one residue."""
+    out = {}
+    for i, a in enumerate(topology.atoms()):
+        if a.residue.index == res_index:
+            p = positions[i].value_in_unit(nanometer)
+            out[a.name] = Vec3(p[0], p[1], p[2])
+    return out
+
+
+def _oh_len_A(coords, o, h):
+    d = coords[o] - coords[h]
+    return math.sqrt(d.x**2 + d.y**2 + d.z**2) * 10.0  # nm -> angstrom
+
+
+def _coh_angle_deg(coords, c, o, h):
+    u = np.array([coords[c].x - coords[o].x, coords[c].y - coords[o].y, coords[c].z - coords[o].z])
+    w = np.array([coords[h].x - coords[o].x, coords[h].y - coords[o].y, coords[h].z - coords[o].z])
+    cosang = np.dot(u, w) / (np.linalg.norm(u) * np.linalg.norm(w))
+    return math.degrees(math.acos(np.clip(cosang, -1.0, 1.0)))
+
+
+def _proton_geometry(coords, cfg):
+    """Per-proton {dih, oh, coh, basin} for a carboxyl residue given its config."""
+    c1, c2 = cfg["carbons"]
+    out = {}
+    for o, h_cis, h_trans in cfg["oxygens"]:
+        for h in (h_cis, h_trans):
+            dih = _norm180(_dihedral_deg(coords[c1], coords[c2], coords[o], coords[h]))
+            out[h] = {
+                "dih": dih,
+                "oh": _oh_len_A(coords, o, h),
+                "coh": _coh_angle_deg(coords, c2, o, h),
+                "basin": "trans" if abs(dih) > 90.0 else "cis",
+            }
+    return out
+
+
+def _amber_reference_geometry(res):
+    cfg = CARBOXYL_RESIDUES[res]
+    leap = PDBFile(os.path.join(AMBER_DIR, cfg["leap"]))
+    return _proton_geometry(_res_coords_nm(leap.topology, leap.positions), cfg)
+
+
+def _build(res, add_hydrogen, auto_fix_h, from_leap=False):
+    """Run the builder on residue `res`; return (builder, sites)."""
+    cfg = CARBOXYL_RESIDUES[res]
+    src = cfg["leap"] if from_leap else cfg["noH"]
+    directory = AMBER_DIR if from_leap else PDB_DIR
+    pdb = PDBFile(os.path.join(directory, src))
+    ff = CpHForceField(XML)
+    builder = ProtonationBuilder(pdb, ff, hydrodef_xml=HDEF)
+    sites = builder.initializeTitrationSites(
+        [1], add_hydrogen=add_hydrogen, auto_fix_h=auto_fix_h, verbose=False)
+    return builder, sites
+
+
+def _expected_basin(cfg, proton):
+    for _o, h_cis, h_trans in cfg["oxygens"]:
+        if proton == h_cis:
+            return "cis"
+        if proton == h_trans:
+            return "trans"
+    raise KeyError(proton)
+
+
+# ==========================================================================
+# Reference sanity: AMBER leap really does use cis(~0)/trans(~180) as configured
+# ==========================================================================
+@pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
+def test_amber_reference_uses_configured_convention(res):
+    cfg = CARBOXYL_RESIDUES[res]
+    ref = _amber_reference_geometry(res)
+    for _o, h_cis, h_trans in cfg["oxygens"]:
+        assert ref[h_cis]["basin"] == "cis", f"{res} {h_cis} not cis in AMBER leap"
+        assert ref[h_trans]["basin"] == "trans", f"{res} {h_trans} not trans in AMBER leap"
+
+
+# ==========================================================================
+# add_hydrogen=True, auto_fix_h=True  ->  matches AMBER geometry, deterministically
+# ==========================================================================
+@pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
+def test_add_and_fix_matches_amber_geometry(res):
+    cfg = CARBOXYL_RESIDUES[res]
+    ref = _amber_reference_geometry(res)
+    protons = [h for _o, hc, ht in cfg["oxygens"] for h in (hc, ht)]
+
+    seen_basins = []
+    for rep in range(5):  # stochastic placement -> repeat
+        builder, _ = _build(res, add_hydrogen=True, auto_fix_h=True)
+        coords = _res_coords_nm(builder.getTopology(), builder.getPositions())
+        for h in protons:
+            assert h in coords, f"[{res} rep {rep}] missing dummy proton {h}"
+        geo = _proton_geometry(coords, cfg)
+        basins = {h: geo[h]["basin"] for h in protons}
+        seen_basins.append(basins)
+
+        for h in protons:
+            # correct AMBER-convention basin
+            assert geo[h]["basin"] == _expected_basin(cfg, h), (
+                f"[{res} rep {rep}] {h} basin {geo[h]['basin']} != expected")
+            # geometry essentially matches AMBER reference
+            assert geo[h]["oh"] == pytest.approx(ref[h]["oh"], abs=OH_TOL_A), (
+                f"[{res} rep {rep}] {h} O-H length {geo[h]['oh']:.3f} vs AMBER {ref[h]['oh']:.3f}")
+            assert geo[h]["coh"] == pytest.approx(ref[h]["coh"], abs=ANGLE_TOL_DEG), (
+                f"[{res} rep {rep}] {h} C-O-H angle {geo[h]['coh']:.1f} vs AMBER {ref[h]['coh']:.1f}")
+            assert abs(_norm180(geo[h]["dih"] - ref[h]["dih"])) < DIH_TOL_DEG, (
+                f"[{res} rep {rep}] {h} dihedral {geo[h]['dih']:.1f} vs AMBER {ref[h]['dih']:.1f}")
+
+    # deterministic basin assignment across all reps
+    assert all(b == seen_basins[0] for b in seen_basins), (
+        f"[{res}] basin assignment not deterministic with auto_fix_h=True: {seen_basins}")
+
+
+# ==========================================================================
+# add_hydrogen=True, auto_fix_h=False  ->  geometry valid & collision-free,
+# one cis + one trans per oxygen, but labels may be inverted (warns).
+# ==========================================================================
+@pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
+def test_add_without_fix_is_valid_but_may_warn(res):
+    cfg = CARBOXYL_RESIDUES[res]
+    protons = [h for _o, hc, ht in cfg["oxygens"] for h in (hc, ht)]
+
+    warned = 0
+    for rep in range(6):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            builder, _ = _build(res, add_hydrogen=True, auto_fix_h=False)
+            if any(issubclass(x.category, UserWarning) for x in caught):
+                warned += 1
+
+        coords = _res_coords_nm(builder.getTopology(), builder.getPositions())
+        geo = _proton_geometry(coords, cfg)
+        for h in protons:
+            assert h in coords
+            # geometry is physically valid regardless of labelling
+            assert 0.85 < geo[h]["oh"] < 1.10
+            assert 95.0 < geo[h]["coh"] < 130.0
+        # each oxygen holds exactly one cis and one trans proton (no collision)
+        for _o, h_cis, h_trans in cfg["oxygens"]:
+            assert {geo[h_cis]["basin"], geo[h_trans]["basin"]} == {"cis", "trans"}, (
+                f"[{res} rep {rep}] {_o} protons not split cis/trans: "
+                f"{geo[h_cis]['basin']}, {geo[h_trans]['basin']}")
+
+    # at least occasionally the stochastic placement inverts labels and we warn about it
+    assert warned >= 1, "expected at least one mislabel warning across reps"
+
+
+# ==========================================================================
+# add_hydrogen=False on a proton-less input  ->  clear ValueError (not KeyError)
+# ==========================================================================
+@pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
+@pytest.mark.parametrize("auto_fix_h", [True, False])
+def test_no_addH_on_protonless_input_raises_clearly(res, auto_fix_h):
+    with pytest.raises(ValueError, match="missing atoms required by its protonation states"):
+        _build(res, add_hydrogen=False, auto_fix_h=auto_fix_h)
+
+
+# ==========================================================================
+# add_hydrogen=False on the fully-protonated leap structure  ->  coords preserved,
+# already in the AMBER basin (fix is a no-op).
+# ==========================================================================
+@pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
+@pytest.mark.parametrize("auto_fix_h", [True, False])
+def test_no_addH_on_protonated_input_preserves_coords(res, auto_fix_h):
+    cfg = CARBOXYL_RESIDUES[res]
+    pdb = PDBFile(os.path.join(AMBER_DIR, cfg["leap"]))
+    before = np.array(pdb.positions.value_in_unit(angstrom))
+
+    ff = CpHForceField(XML)
+    builder = ProtonationBuilder(pdb, ff, hydrodef_xml=HDEF)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        builder.initializeTitrationSites([1], add_hydrogen=False, auto_fix_h=auto_fix_h, verbose=False)
+    after = np.array(builder.getPositions().value_in_unit(angstrom))
+
+    # No hydrogens added; already in the correct basin so fix must not move anything.
+    assert after.shape == before.shape
+    assert np.max(np.abs(after - before)) < 1e-4, "coordinates changed for already-correct input"
+
+    geo = _proton_geometry(_res_coords_nm(builder.getTopology(), builder.getPositions()), cfg)
+    for _o, h_cis, h_trans in cfg["oxygens"]:
+        assert geo[h_cis]["basin"] == "cis"
+        assert geo[h_trans]["basin"] == "trans"
+
+
+# ==========================================================================
+# Position round-trip: every atom of the re-protonated structure sits on top of
+# its AMBER counterpart (BY NAME). This is the strongest correctness check --
+# it directly compares Cartesian coordinates rather than internal geometry.
+# ==========================================================================
+def _titratable_protons(cfg):
+    return {h for _o, hc, ht in cfg["oxygens"] for h in (hc, ht)}
+
+
+def _coords_by_name(topology, positions):
+    return {a.name: np.array(positions[i].value_in_unit(angstrom))
+            for i, a in enumerate(topology.atoms())}
+
+
+def _amber_stripped_source(res):
+    """
+    Load the AMBER reference for `res` and delete its titratable protons, returning
+    ``(modeller, amber_topology, amber_positions)``.
+
+    The Modeller is a proton-less input whose heavy atoms and non-titratable hydrogens
+    are byte-for-byte the AMBER reference, with the full bond graph intact (loaded via
+    the prmtop, since a bare AS4/GL4 PDB carries no intra-residue bonds). Feeding it back
+    through the builder therefore isolates exactly what the builder *places*.
+    """
+    cfg = CARBOXYL_RESIDUES[res]
+    inp = AmberInpcrdFile(os.path.join(AMBER_DIR, f"ACE-{res}-NME.rst7"))
+    prm = AmberPrmtopFile(os.path.join(AMBER_DIR, f"ACE-{res}-NME.parm7"),
+                          periodicBoxVectors=inp.boxVectors)
+    modeller = Modeller(prm.topology, inp.positions)
+    protons = _titratable_protons(cfg)
+    modeller.delete([a for a in modeller.topology.atoms() if a.name in protons])
+    return modeller, prm.topology, inp.positions
+
+
+@pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
+def test_reprotonation_reproduces_amber_positions(res):
+    """
+    Round-trip: strip the titratable protons from the AMBER reference, re-add them with
+    the builder (add_hydrogen=True, auto_fix_h=True), and confirm EVERY atom lands on top
+    of its AMBER counterpart *by name*:
+
+      * heavy atoms and non-titratable hydrogens are untouched  -> must match to <1e-3 A,
+      * re-placed carboxyl protons must match to within PROTON_POS_TOL_A.
+
+    Repeated because hydrogen placement is stochastic (auto_fix_h makes the basin
+    assignment deterministic, but this guards the within-basin position too).
+    """
+    cfg = CARBOXYL_RESIDUES[res]
+    protons = _titratable_protons(cfg)
+
+    for rep in range(3):
+        stripped, amber_topo, amber_pos = _amber_stripped_source(res)
+        amber_ref = _coords_by_name(amber_topo, amber_pos)
+
+        ff = CpHForceField(XML)
+        builder = ProtonationBuilder(stripped, ff, hydrodef_xml=HDEF)
+        builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=False)
+        produced = _coords_by_name(builder.getTopology(), builder.getPositions())
+
+        for name, ref in amber_ref.items():
+            assert name in produced, f"[{res} rep {rep}] produced structure missing atom {name}"
+            d = float(np.linalg.norm(produced[name] - ref))
+            if name in protons:
+                assert d < PROTON_POS_TOL_A, (
+                    f"[{res} rep {rep}] re-placed proton {name} is {d:.3f} A from AMBER "
+                    f"(tol {PROTON_POS_TOL_A} A)")
+            else:
+                assert d < 1e-3, (
+                    f"[{res} rep {rep}] untouched atom {name} moved {d:.4f} A")
