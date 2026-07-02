@@ -295,7 +295,8 @@ class TitrationData:
         return self.titration_sites[site_index].getAtomIndices()
 
     def getCharges(self, site_index, state_index):
-        return self.titration_sites[site_index].protonation_states[state_index].charges
+        state = self.titration_sites[site_index].protonation_states[state_index]
+        return [atom.nonbonded_params.charge for atom in state.atoms]
 
     def getReferenceEnergy(self, site_index, state_index):
         return self.titration_sites[site_index].protonation_states[state_index].reference_energy

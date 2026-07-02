@@ -11,8 +11,9 @@ acceptance criterion to maintain detailed balance.
 import json
 import math
 import random
+from pathlib import Path
 from typing import Any
-from titration_data import TitrationSite
+from .titration_data import TitrationSite
 from .ncmc import NCMCMove
 from .moves import (
     MoveKernel,
@@ -56,13 +57,11 @@ class TitrationManager:
         
         self.protonation = simulation.protonation
         self.titration_data = simulation._titration_data
-        
-        # Build pKa map for future reference   TODO: Make this BETTER later
-        with open('../data/pKa.json', 'r', encoding='utf-8') as file:
-            self.pka_map = json.load(file)
-        
-        print(self.pka_map)
 
+        # Build pKa map for future reference   TODO: Make this BETTER later
+        pka_json_path = Path(__file__).resolve().parent.parent / "data" / "pKa.json"
+        with open(pka_json_path, 'r', encoding='utf-8') as file:
+            self.pka_map = json.load(file)
 
         # NCMC engine responsible for the physical charge-changing work protocol
         self.ncmc_move = NCMCMove(
@@ -161,11 +160,18 @@ class TitrationManager:
             new_state = site.protonation_states[new_idx]
 
             delta_n = float((new_state.proton_count or 0) - (old_state.proton_count or 0))
-            
-           
-            # Fetch target atom from old_state and new_state
-            target_atom = next((name for name in old_state.keys() & new_state.keys() if (old_state[name] == 0) != (new_state[name] == 0)),None)
-            if target_atom == None:
+
+            # Fetch target atom from old_state and new_state: the atom whose
+            # charge switches between zero and nonzero identifies the proton
+            # that was added/removed by this move.
+            old_charges = {atom.name: atom.nonbonded_params.charge for atom in old_state.atoms}
+            new_charges = {atom.name: atom.nonbonded_params.charge for atom in new_state.atoms}
+            target_atom = next(
+                (name for name in old_charges.keys() & new_charges.keys()
+                 if (old_charges[name] == 0) != (new_charges[name] == 0)),
+                None
+            )
+            if target_atom is None:
                 raise ValueError("Unable to determine titratable proton")
             # Fetch reference pKa from pKa_map
             res = self.pka_map["residues"].get(site.residue_name, {}) # Empty dict here to make the next .get call valid
