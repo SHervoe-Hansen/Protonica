@@ -1,5 +1,12 @@
+import os
+
 import pytest
 from OpenCpH.cphforcefield import CpHForceField
+from OpenCpH.titration_data import ProtonationState
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
+XML = os.path.join(_ROOT, "data", "amber10-constph.xml")
 
 # Minimal XML snippet for testing
 TEST_XML_WITH_NONBONDED = """
@@ -42,3 +49,65 @@ def test_list_titratable_residues(xml_file):
     ff = CpHForceField(xml_file)
     residues = ff.listTitratableResidues()
     assert "ASP" in residues
+
+
+def test_get_states_returns_protonation_state_objects(xml_file):
+    """getResidueStates returns ProtonationState objects (not dicts)."""
+    ff = CpHForceField(xml_file)
+    states = ff.getResidueStates("ASP")
+    assert all(isinstance(s, ProtonationState) for s in states)
+
+
+def test_get_states_unknown_residue_returns_empty(xml_file):
+    ff = CpHForceField(xml_file)
+    assert ff.getResidueStates("NOTARESIDUE") == []
+
+
+# Protons atom with neither explicit sigma/epsilon nor a resolvable type default.
+TEST_XML_MISSING_LJ = """
+<ForceField>
+    <Residue name="ASP">
+        <Protons>
+            <State index="0" g_k="0.0" proton_count="0">
+                <Atom name="OD1" charge="-0.8"/>
+            </State>
+        </Protons>
+    </Residue>
+</ForceField>
+"""
+
+
+def test_missing_lj_parameters_raises(tmp_path):
+    """A Protons atom with no LJ parameters and no default must raise a clear error."""
+    path = tmp_path / "bad_ff.xml"
+    path.write_text(TEST_XML_MISSING_LJ)
+    with pytest.raises(ValueError, match="Missing sigma/epsilon"):
+        CpHForceField(str(path))
+
+
+# =========================================================
+# Parsing of the real constant-pH force field
+# =========================================================
+
+def test_real_forcefield_parses_expected_residues():
+    ff = CpHForceField(XML)
+    titratable = ff.listTitratableResidues()
+    for res in ("AS4", "GL4", "CYS", "LYS", "TYR", "HIP"):
+        assert res in titratable, f"{res} missing from titratable residues"
+
+
+def test_real_forcefield_as4_states_and_lj_resolution():
+    """
+    AS4 parses into 5 states, and every state atom has fully-resolved nonbonded
+    parameters -- exercising the type-default sigma/epsilon fallback (the real XML's
+    <Protons> atoms carry only a type, not explicit sigma/epsilon).
+    """
+    ff = CpHForceField(XML)
+    states = ff.getResidueStates("AS4")
+    assert len(states) == 5
+    for state in states:
+        for atom in state.atoms:
+            nb = atom.nonbonded_params
+            assert nb.charge is not None
+            assert nb.sigma is not None and nb.sigma > 0.0
+            assert nb.epsilon is not None

@@ -292,6 +292,7 @@ def test_lj_and_exceptions_match_amber(res):
 # Tests: stochastic builder path (add hydrogens) -> name-level comparison,
 # repeated to account for random hydrogen placement.
 # ==========================================================================
+@pytest.mark.stochastic
 @pytest.mark.parametrize("res_std,res_cph,pdb", [
     ("ASP", "AS4", "ACE-ASP-NME_noH_testing.pdb"),
     ("GLU", "GL4", "ACE-GLU-NME_noH_testing.pdb"),

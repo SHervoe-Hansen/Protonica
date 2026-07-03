@@ -60,3 +60,70 @@ def test_tiration_site(site: TitrationSite):
 
     assert sigmas_0 == truth_sigma
     assert epsilons_0 == truth_epsilon
+
+
+# =========================================================
+# ProtonationState / TitrationSite accessors
+# =========================================================
+
+def test_protonation_state_get_atom_names(site: TitrationSite):
+    assert site.protonation_states[0].getAtomNames() == ["A", "B", "C"]
+
+
+def test_titration_site_atom_names_and_indices(site: TitrationSite):
+    assert site.getAtomNames() == ["A", "B", "C"]
+    assert site.getAtomIndices() == [0, 1, 2]
+
+
+def test_titration_site_atom_names_empty_when_no_states():
+    empty = TitrationSite(residue_index=0, residue_name="TEST", protonation_states=[])
+    assert empty.getAtomNames() == []
+    assert empty.getAtomIndices() == []
+
+
+def test_get_titratable_hydrogens_flags_toggling_atoms(site: TitrationSite):
+    # Atom "A" is 0.0 in state 0 and 0.1 in state 1 -> it toggles; B and C never do.
+    assert site.getTitratableHydrogens() == ["A"]
+
+
+def test_state_accessors(site: TitrationSite):
+    assert site.getNumStates() == 2
+    assert site.getCurrentStateIndex() == 0
+    assert site.getCurrentState() is site.protonation_states[0]
+    assert site.getState(1) is site.protonation_states[1]
+
+
+def test_get_random_state_returns_a_different_state(site: TitrationSite):
+    # With two states and current_state=0, the only alternative is state 1.
+    chosen = site.getRandomState(np.random.default_rng(0))
+    assert chosen is site.protonation_states[1]
+
+
+def test_get_random_state_requires_two_states():
+    single = TitrationSite(
+        residue_index=0,
+        residue_name="TEST",
+        protonation_states=[ProtonationState(atoms=[], reference_energy=0.0, proton_count=0)],
+    )
+    with pytest.raises(ValueError):
+        single.getRandomState()
+
+
+def test_repr_contains_identity(site: TitrationSite):
+    text = repr(site)
+    assert "residue_name=TEST" in text
+    assert "residue_index=0" in text
+
+
+# =========================================================
+# TitrationData indexed accessors
+# =========================================================
+
+def test_titration_data_accessors(site: TitrationSite):
+    data = TitrationData([site])
+    assert data.getNumSites() == 1
+    assert data.getAtomIndices(0) == [0, 1, 2]
+    assert data.getCharges(0, 0) == [0.0, 0.1, -0.1]
+    assert data.getCharges(0, 1) == [0.1, 0.2, -0.2]
+    assert data.getProtonCount(0, 0) == 0
+    assert data.getProtonCount(0, 1) == 1

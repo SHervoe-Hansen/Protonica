@@ -348,6 +348,7 @@ def _count_basin_flips(builder, cph_ff, temperature, n_blocks=2500, steps_per_bl
 
 
 @pytest.mark.slow
+@pytest.mark.stochastic
 #TODO: replace this vacuum device with a capped amino acid in explicit water at 298.15 K
 def test_native_forcefield_localizes_carboxyl_hydrogens(builder, cph_ff):
     """
@@ -362,6 +363,7 @@ def test_native_forcefield_localizes_carboxyl_hydrogens(builder, cph_ff):
 
 
 @pytest.mark.slow
+@pytest.mark.stochastic
 #TODO: replace this vacuum device with a capped amino acid in explicit water at 298.15 K
 def test_carboxyl_hydrogens_can_flip_at_high_temperature(builder, cph_ff):
     """
@@ -465,3 +467,55 @@ def test_check_missing_hydrogen_reports_carboxyl_protons(pdb, expected, cph_ff):
 def test_check_missing_hydrogen_empty_after_adding(builder):
     builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=False)
     assert builder.checkMissingHydrogen(verbose=False) == {}
+
+
+# =========================================================
+# Builder contract: error handling and PDB export
+# =========================================================
+
+def test_initialize_rejects_non_titratable_index(builder):
+    # Residue 0 is the ACE cap -- not titratable.
+    with pytest.raises(ValueError, match="non-titratable"):
+        builder.initializeTitrationSites([0], add_hydrogen=True, auto_fix_h=True, verbose=False)
+
+
+def test_write_pdb_roundtrips(builder, tmp_path):
+    builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=False)
+    out = tmp_path / "prepared.pdb"
+    builder.writePDB(str(out))
+
+    assert out.exists()
+    reloaded = app.PDBFile(str(out))
+    assert reloaded.topology.getNumAtoms() == builder.getTopology().getNumAtoms()
+    names = {a.name for a in reloaded.topology.atoms()}
+    assert {"HD11", "HD12", "HD21", "HD22"}.issubset(names)
+
+
+def test_relax_hydrogens_fixes_strained_bond(builder):
+    """
+    _relaxHydrogens relaxes a strained proton back to the force-field equilibrium while
+    leaving heavy atoms exactly fixed. This is the deterministic guard for the stochastic
+    strained-hydrogen bug (Modeller occasionally leaves a soft proton over-stretched).
+    """
+    from openmm import Vec3
+    from openmm.unit import nanometer
+
+    builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True,
+                                     relax_hydrogens=False, verbose=False)
+    idx = {a.name: a.index for a in builder.getTopology().atoms() if a.residue.index == 1}
+    pos = np.array(builder.getPositions().value_in_unit(nanometer))
+
+    od1, hd11 = idx["OD1"], idx["HD11"]
+    # Deliberately stretch the O-H bond to a strained 1.5 A.
+    direction = pos[hd11] - pos[od1]
+    direction /= np.linalg.norm(direction)
+    pos[hd11] = pos[od1] + direction * 0.15
+    builder.modeller.positions = [Vec3(*row) for row in pos] * nanometer
+    od1_before = pos[od1].copy()
+
+    builder._relaxHydrogens([hd11])
+
+    relaxed = np.array(builder.getPositions().value_in_unit(nanometer))
+    bond_A = float(np.linalg.norm(relaxed[hd11] - relaxed[od1]) * 10.0)
+    assert 0.90 < bond_A < 1.02, f"O-H bond not relaxed to equilibrium: {bond_A:.3f} A"
+    assert np.linalg.norm(relaxed[od1] - od1_before) < 1e-4, "heavy atom OD1 moved during H relaxation"

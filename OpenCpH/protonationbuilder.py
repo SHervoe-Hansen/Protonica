@@ -1,8 +1,8 @@
 """
 protonationbuilder.py: Provides the ProtonationBuilder class to add missing
-hydrogens for titratable residues in peptides, proteins, and other molecules. 
+hydrogens for titratable residues in peptides, proteins, and other molecules.
 
-This software is part of the [project name] project, which provides a Python-based
+This software is part of the Protonia project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
 
 Authors:
@@ -54,10 +54,13 @@ import importlib.resources as pkg_resources
 import warnings
 from typing import Dict, List, Optional, Sequence, Tuple, Any
 import numpy as np
-from openmm import app, Vec3, CustomTorsionForce
+from openmm import (
+    app, Vec3, System, CustomTorsionForce,
+    Context, VerletIntegrator, Platform, LocalEnergyMinimizer,
+)
 from math import degrees, atan2
 from .cphforcefield import CpHForceField
-from .titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
+from .titration_data import ProtonationState, TitrationSite
 
 # ---------------------------------------------------------------------------
 # Canonical residue-name mapping (single source of truth).
@@ -198,26 +201,37 @@ def _dihedral_deg(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> float:
 
 class ProtonationBuilder:
     """
-     Builder utility for preparing structures for constant-pH molecular dynamics (CpHMD).
+    Builder utility for preparing structures for constant-pH molecular dynamics (CpHMD).
 
-     This class inspects a PDB structure, identifies titratable residues,
-     validates hydrogen placement, corrects orientations (e.g., carboxylate flips),
-     and constructs `TitrationSite` objects with the metadata required for CpHMD.
+    This class inspects a PDB structure, identifies titratable residues, validates
+    hydrogen placement, corrects orientations (e.g. carboxyl syn/anti flips), and
+    constructs :class:`TitrationSite` objects with the metadata required for CpHMD.
 
-     The builder operates directly on an internal ``Modeller`` instance and
-     updates its topology and coordinates as corrections are applied.
+    The builder operates directly on an internal ``Modeller`` instance and updates its
+    topology and coordinates in place as corrections are applied.
 
-     Parameters
-     ----------
-     pdb : openmm.app.PDBFile
-         Input structure to be processed.
-     cph_ff : CpHForceField
-         Constant-pH force field that defines available protonation states
-         and atom-level charge/LJ parameters.
-     hydrodef_xml : str, optional
-         XML file providing hydrogen-addition definitions.
-         If omitted, a bundled default (``carboxylprotons.xml``) is used.
-     """
+    Parameters
+    ----------
+    pdb : openmm.app.PDBFile
+        Input structure to be processed. Any object exposing ``.topology`` and
+        ``.positions`` (e.g. an ``openmm.app.Modeller``) is also accepted.
+    cph_ff : CpHForceField
+        Constant-pH force field that defines available protonation states and
+        atom-level charge/LJ parameters.
+    hydrodef_xml : str, optional
+        XML file providing hydrogen-addition definitions. If omitted, a bundled
+        default (``carboxylprotons.xml``) is used.
+
+    Attributes
+    ----------
+    forcefield : CpHForceField
+        The constant-pH force field supplied at construction.
+    modeller : openmm.app.Modeller
+        The working structure; mutated in place as residues are renamed, hydrogens are
+        added, and orientations are corrected.
+    titratable_residues : list of (int, str)
+        ``(residue_index, residue_name)`` pairs discovered in the input topology.
+    """
 
     def __init__(self, pdb: app.PDBFile, cph_ff: CpHForceField, hydrodef_xml: Optional[str] = None) -> None:
         """
@@ -267,13 +281,15 @@ class ProtonationBuilder:
         -----
         Recognizes both *standard* and *constant-pH* residue names (see
         :data:`TITRATABLE_NAME_MAP`), so structures prepared from a plain PDB
-        (ASP/GLU/HIS/CYS/TYR) and structures prepared from AMBER/tleap
-        (AS4/GL4/HIP/CYS/TYR) are both detected. Currently supports:
+        (ASP/GLU/HIS/CYS/TYR/LYS) and structures prepared from AMBER/tleap
+        (AS4/GL4/HIP/CYS/TYR/LYS) are both detected. Currently supports:
+
         - ASP/AS4, GLU/GL4   (carboxylates)
         - HIS/HID/HIE/HIP    (histidine)
         - CYS, TYR           (thiol/phenol)
+        - LYS/LYN            (lysine ammonium)
         """
-        titratables = []
+        titratables: List[Tuple[int, str]] = []
         for res in self.modeller.topology.residues():
             if res.name in TITRATABLE_NAME_MAP:
                 titratables.append((res.index, res.name))
@@ -349,8 +365,8 @@ class ProtonationBuilder:
             # standard name (e.g. ASP) or the constant-pH name (e.g. AS4). Without
             # this, a not-yet-renamed ASP/GLU/HIS would be silently skipped because
             # the force field only defines states under AS4/GL4/HIP.
-            cph_name = TITRATABLE_NAME_MAP.get(res.name)
-            if cph_name is None:
+            cph_name = TITRATABLE_NAME_MAP.get(res.name, "")
+            if not cph_name:
                 continue  # skip non-titratable residues
 
             # Retrieve all protonation states for this residue from the forcefield
@@ -406,10 +422,10 @@ class ProtonationBuilder:
 
         Because :meth:`addHydrogens` places the two geminal protons stochastically,
         their *labels* may come out inverted (the "cis" proton sitting in the trans
-        basin and vice-versa). When ``fix=True`` this method swaps the two positions
+        basin and vice versa). When ``fix=True`` this method swaps the two positions
         so each named proton ends up in the AMBER-convention basin. The two positions
         are energetically degenerate in the dummy-proton model, so this is a pure
-        relabelling that reproduces the AMBER reference placement.
+        relabeling that reproduces the AMBER reference placement.
 
         Parameters
         ----------
@@ -450,9 +466,12 @@ class ProtonationBuilder:
             p1 = pos[atoms[c1].index]
             p2 = pos[atoms[c2].index]
 
-            def dihedral(o_name: str, h_name: str) -> float:
+            def dihedral(oxygen: str, hydrogen: str) -> float:
+                # modeller.positions elements are Vec3, but the unit-carrying Quantity
+                # type is opaque to static analysis.
+                # noinspection PyTypeChecker
                 return _norm180(_dihedral_deg(
-                    p1, p2, pos[atoms[o_name].index], pos[atoms[h_name].index]))
+                    p1, p2, pos[atoms[oxygen].index], pos[atoms[hydrogen].index]))
 
             angles: Dict[str, float] = {}
             orientation: Dict[str, str] = {}
@@ -514,33 +533,37 @@ class ProtonationBuilder:
 
     def addCarboxylSynAntiRestraints(
             self,
-            system,
+            system: System,
             k: float = 25.0
-    ):
+    ) -> CustomTorsionForce:
         """
         Add periodic torsional restraints that keep dummy carboxyl hydrogens
         trapped in their assigned cis/trans basins.
 
-        .. deprecated::
-            This restraint is no longer required and is **not** part of the AMBER
-            force field. With the constant-pH carboxyl impropers corrected in
-            ``amber10-constph.xml`` (planar-carboxyl and geminal-proton impropers),
-            the native AMBER bonded terms already (a) prevent the two geminal dummy
-            protons from colliding (a stiff H-O-H angle, ~1350 kJ/mol penalty) and
-            (b) localize each proton via the periodicity-2 C-O-H torsion double well
-            (~44 kJ/mol barrier). Adding this extra ``CustomTorsionForce`` makes the
-            potential differ from AMBER without adding anything the native terms do
-            not already provide. Prefer correct initial placement via
-            :meth:`checkAndFixCarboxylHydrogenOrientation`; keep this only for
-            experimentation, not for AMBER-faithful production runs.
+        Deprecated
+        ----------
+        This restraint is no longer required and is **not** part of the AMBER force
+        field. With the constant-pH carboxyl impropers corrected in
+        ``amber10-constph.xml``, the native AMBER bonded terms already
+        (a) prevent the two geminal dummy protons from colliding (a stiff H-O-H angle) and
+        (b) localize each proton via the periodicity-2 C-O-H torsion double well.
+        Adding this extra ``CustomTorsionForce`` makes the potential differ
+        from AMBER without adding anything the native terms do not already provide.
+        Prefer correct initial placement via
+        :meth:`checkAndFixCarboxylHydrogenOrientation`; keep this only for
+        experimentation, not for AMBER-faithful production runs.
 
         Parameters
         ----------
         system : openmm.System
-            System to modify.
-
-        k : float
+            System to modify (a force is added to it in place).
+        k : float, default=25.0
             Force constant in kJ/mol.
+
+        Returns
+        -------
+        openmm.CustomTorsionForce
+            The restraint force that was added to ``system``.
         """
 
         warnings.warn(
@@ -590,6 +613,7 @@ class ProtonationBuilder:
             indices: List[int],
             add_hydrogen: bool = True,
             auto_fix_h: bool = True,
+            relax_hydrogens: bool = True,
             verbose: bool = False
     ) -> List[TitrationSite]:
         """
@@ -600,7 +624,8 @@ class ProtonationBuilder:
           2. Rename canonical residues to CpH titratable names (e.g. ASP->AS4)
           3. Optionally add missing hydrogen
           4. Optionally check & fix carboxyl hydrogen orientations
-          5. Build TitrationSite metadata for each selected residue
+          5. Optionally relax the added hydrogens (heavy atoms frozen)
+          6. Build TitrationSite metadata for each selected residue
 
         Parameters
         ----------
@@ -610,6 +635,13 @@ class ProtonationBuilder:
             If True, hydrogen are added automatically using the loaded force field.
         auto_fix_h : bool, optional, default=True
             If True, automatically check and correct orientations of carboxyl hydrogen.
+        relax_hydrogens : bool, optional, default=True
+            If True (and ``add_hydrogen`` is True), energy-minimize the hydrogen
+            positions with all heavy atoms frozen, to clean up strained bonds
+            occasionally left by ``Modeller.addHydrogens`` (which places hydrogens
+            stochastically and only performs a brief internal minimization -- a soft,
+            freely-rotatable proton such as a thiol S-H can otherwise come out slightly
+            over-stretched). No heavy atom is moved. See :meth:`_relaxHydrogens`.
         verbose : bool, optional, default=False
             If True, print progress and summary.
 
@@ -647,8 +679,10 @@ class ProtonationBuilder:
             renamed_residues.append((old_name, r.name, r.index))
 
         # 2) Add hydrogen (if requested). Modeller.addHydrogens rebuilds the topology,
-        #    so refresh the residue list afterwards.
+        #    so refresh the residue list afterward. Record the atoms present beforehand
+        #    (by residue index + name) so we can identify exactly which atoms were added.
         h_before = sum(1 for a in self.modeller.topology.atoms() if a.element.symbol == "H")
+        atoms_before_add = {(a.residue.index, a.name) for a in self.modeller.topology.atoms()}
         if add_hydrogen:
             self.modeller.addHydrogens(self.forcefield)
         h_after = sum(1 for a in self.modeller.topology.atoms() if a.element.symbol == "H")
@@ -693,6 +727,23 @@ class ProtonationBuilder:
                     stacklevel=2,
                 )
 
+        # 3d) Relax ONLY the hydrogens we just added (everything else frozen) to clean up
+        #     any strained bonds left by Modeller's stochastic placement. Pre-existing,
+        #     user-provided coordinates are left untouched.
+        if add_hydrogen and relax_hydrogens:
+            added_indices = [a.index for a in self.modeller.topology.atoms()
+                             if (a.residue.index, a.name) not in atoms_before_add]
+            if added_indices:
+                try:
+                    self._relaxHydrogens(added_indices)
+                except Exception as exc:  # pragma: no cover - depends on force-field coverage
+                    warnings.warn(
+                        f"Hydrogen relaxation was skipped ({type(exc).__name__}: {exc}); "
+                        f"using Modeller's placement unchanged.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+
         # 4) Build TitrationSite metadata aligned to current topology
         titration_sites = [self._buildTitrationSite(residues[i]) for i in indices]
 
@@ -733,16 +784,63 @@ class ProtonationBuilder:
     # -----------------------
     # Internal API (_camelCase)
     # -----------------------
+    def _relaxHydrogens(
+            self,
+            mobile_indices: Sequence[int],
+            tolerance: float = 0.1,
+            max_iterations: int = 200,
+    ) -> None:
+        """
+        Energy-minimize the positions of ``mobile_indices`` with every other atom frozen.
+
+        ``Modeller.addHydrogens`` places hydrogens at random initial positions and then
+        performs only a brief internal minimization, which occasionally leaves a soft,
+        freely-rotatable proton (e.g. a thiol S-H or phenol O-H) at a slightly strained
+        bond length. This routine builds the constant-pH system, freezes every atom that
+        is *not* in ``mobile_indices`` (by setting its mass to zero), and minimizes --
+        deterministically relaxing just the requested atoms to the force-field geometry
+        without moving anything else. Passing only the freshly added hydrogens leaves all
+        user-provided coordinates (heavy atoms and pre-existing hydrogens) untouched.
+
+        Parameters
+        ----------
+        mobile_indices : sequence of int
+            Topology indices of the atoms allowed to move (typically the added hydrogens).
+        tolerance : float, optional
+            Energy-gradient tolerance (kJ/mol/nm) passed to the local minimizer.
+        max_iterations : int, optional
+            Maximum number of minimization iterations.
+
+        Notes
+        -----
+        Requires that the whole structure be parameterizable by the force field
+        (``createSystem`` must succeed). Callers that cannot guarantee this should catch
+        exceptions and fall back to the un-relaxed placement.
+        """
+        mobile = set(mobile_indices)
+        system = self.forcefield.createSystem(self.modeller.topology)
+        for atom in self.modeller.topology.atoms():
+            if atom.index not in mobile:
+                system.setParticleMass(atom.index, 0.0)  # freeze everything else
+
+        # Timestep is irrelevant (we only minimize, never integrate); 0.001 ps = 1 fs.
+        integrator = VerletIntegrator(0.001)
+        context = Context(system, integrator, Platform.getPlatformByName("Reference"))
+        context.setPositions(self.modeller.positions)
+        LocalEnergyMinimizer.minimize(context, tolerance, max_iterations)
+        self.modeller.positions = context.getState(getPositions=True).getPositions()
+        del context, integrator
+
     def _missingStateAtoms(self, residue: app.Residue) -> List[str]:
         """
         Return the atom names required by a residue's protonation states but absent
         from the current topology.
 
         Resolves the residue to its constant-pH template name (via
-        :data:`TITRATABLE_NAME_MAP`) so it works whether or not the residue has already
-        been renamed. Returns an empty list for non-titratable residues (no states).
+        :data:`TITRATABLE_NAME_MAP`) so it works regardless of whether the residue has
+        already been renamed. Returns an empty list for non-titratable residues.
         """
-        cph_name = TITRATABLE_NAME_MAP.get(residue.name, residue.name)
+        cph_name = TITRATABLE_NAME_MAP.get(residue.name, "")
         states = self.forcefield.getResidueStates(cph_name)
         required = {atom.name for state in states for atom in state.atoms}
         present = {a.name for a in residue.atoms()}
@@ -750,26 +848,33 @@ class ProtonationBuilder:
 
     def _buildTitrationSite(self, residue: app.Residue) -> TitrationSite:
         """
-        Construct a single `TitrationSite` from a residue in the modeller topology.
+        Construct a single :class:`TitrationSite` from a residue in the Modeller topology.
+
+        The residue's protonation states are looked up in the force field and each
+        state atom is bound to its concrete topology index. Note the side effect: this
+        assigns ``atom.index`` on the force field's :class:`ProtonationState` atoms.
 
         Parameters
         ----------
-        res_idx : int
-            Index of the residue in the Modeller topology.
-        res_name : str
-            Name of the residue (e.g., "ASP", "HIS") that must exist in the CpH force field.
+        residue : openmm.app.Residue
+            The (already renamed) titratable residue to build a site for. Its name must
+            match a residue that carries a ``<Protons>`` block in the force field.
 
         Returns
         -------
         TitrationSite
-            Fully populated titration site containing:
-            - atom indices and names
-            - protonation states from the CpH force field
-            - per-state atoms with embedded charges and LJ parameters
-        """
+            Fully populated titration site: the residue index/name, its protonation
+            states, and per-state atoms with topology indices, charges and LJ parameters.
 
-        # Get the residue-specific protonation state definitions from the FF
-        states: ProtonationState = self.forcefield.getResidueStates(residue.name)
+        Raises
+        ------
+        ValueError
+            If the residue has no protonation states in the force field, or if a state
+            references an atom that is absent from the topology (e.g. a dummy proton that
+            was never added).
+        """
+        # Get the residue-specific protonation state definitions from the FF.
+        states: List[ProtonationState] = self.forcefield.getResidueStates(residue.name)
         if len(states) == 0:
             raise ValueError(f"No protonation states found for residue '{residue.name}'.")
        

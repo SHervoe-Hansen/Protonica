@@ -151,6 +151,7 @@ def test_amber_reference_uses_configured_convention(res):
 # ==========================================================================
 # add_hydrogen=True, auto_fix_h=True  ->  matches AMBER geometry, deterministically
 # ==========================================================================
+@pytest.mark.stochastic
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
 def test_add_and_fix_matches_amber_geometry(res):
     cfg = CARBOXYL_RESIDUES[res]
@@ -188,6 +189,7 @@ def test_add_and_fix_matches_amber_geometry(res):
 # add_hydrogen=True, auto_fix_h=False  ->  geometry valid & collision-free,
 # one cis + one trans per oxygen, but labels may be inverted (warns).
 # ==========================================================================
+@pytest.mark.stochastic
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
 def test_add_without_fix_is_valid_but_may_warn(res):
     cfg = CARBOXYL_RESIDUES[res]
@@ -288,6 +290,7 @@ def _amber_stripped_source(res, protons):
     return modeller, prm.topology, inp.positions
 
 
+@pytest.mark.stochastic
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
 def test_reprotonation_reproduces_amber_positions(res):
     """
@@ -352,6 +355,7 @@ POSITION_DETERMINED = {"AS4", "GL4", "LYS"}
 BOND_LEN_TOL_A = 0.05
 
 
+@pytest.mark.stochastic
 @pytest.mark.parametrize("res", list(TITRATABLE_H_PARENT))
 def test_reprotonation_bond_geometry_matches_amber(res):
     parents = TITRATABLE_H_PARENT[res]
