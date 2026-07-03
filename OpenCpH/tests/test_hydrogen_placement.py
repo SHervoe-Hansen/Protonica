@@ -116,13 +116,14 @@ def _amber_reference_geometry(res):
     return _proton_geometry(_res_coords_nm(leap.topology, leap.positions), cfg)
 
 
-def _build(res, add_hydrogen, auto_fix_h, from_leap=False):
+def _build(res, add_hydrogen, auto_fix_h, from_leap=False, platform=None):
     """
     Run the builder on residue `res`; return (builder, sites).
 
     ``from_leap=False`` (default) feeds the proton-less input derived from the AMBER files
     by stripping the residue's titratable protons; ``from_leap=True`` feeds the fully
-    protonated leap structure instead.
+    protonated leap structure instead. ``platform`` is forwarded to the builder (pass a CPU
+    platform in tight loops to avoid exhausting GPU driver resources).
     """
     cfg = CARBOXYL_RESIDUES[res]
     if from_leap:
@@ -134,7 +135,7 @@ def _build(res, add_hydrogen, auto_fix_h, from_leap=False):
     ff = CpHForceField(XML)
     builder = ProtonationBuilder(source, ff, hydrodef_xml=HDEF)
     sites = builder.initializeTitrationSites(
-        [1], add_hydrogen=add_hydrogen, auto_fix_h=auto_fix_h, verbose=False)
+        [1], add_hydrogen=add_hydrogen, auto_fix_h=auto_fix_h, verbose=False, platform=platform)
     return builder, sites
 
 
@@ -165,12 +166,23 @@ def test_amber_reference_uses_configured_convention(res):
 @pytest.mark.stochastic
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
 def test_add_and_fix_matches_amber_geometry(res):
+    """
+    The full add-hydrogens + orientation-fix pipeline must place every carboxyl dummy proton
+    in its AMBER cis/trans basin -- with matching bond length, C-O-H angle and dihedral --
+    deterministically, despite the stochastic ``Modeller.addHydrogens``.
+
+    The fix rotates any wrong-basin proton about the C-O axis, so it corrects BOTH an
+    inverted pair and the (rarer) case where addHydrogens drops both geminal protons in the
+    same basin. The same-basin case is pinned deterministically by
+    ``test_protonationbuilder.test_fix_carboxyl_orientation_same_basin``; a high-repetition
+    statistical sweep lives in ``test_carboxyl_placement_stress`` below.
+    """
     cfg = CARBOXYL_RESIDUES[res]
     ref = _amber_reference_geometry(res)
     protons = [h for _o, hc, ht in cfg["oxygens"] for h in (hc, ht)]
 
     seen_basins = []
-    for rep in range(5):  # stochastic placement -> repeat
+    for rep in range(5):  # a few independent stochastic placements
         builder, _ = _build(res, add_hydrogen=True, auto_fix_h=True)
         coords = _res_coords_nm(builder.getTopology(), builder.getPositions())
         for h in protons:
@@ -194,6 +206,60 @@ def test_add_and_fix_matches_amber_geometry(res):
     # deterministic basin assignment across all reps
     assert all(b == seen_basins[0] for b in seen_basins), (
         f"[{res}] basin assignment not deterministic with auto_fix_h=True: {seen_basins}")
+
+
+# ==========================================================================
+# High-repetition statistical stress of the stochastic placement + fix
+# ==========================================================================
+def _cpu_platform():
+    """
+    A non-GPU OpenMM platform (CPU, else Reference) for tight build loops.
+
+    ``Modeller.addHydrogens`` creates a Context per call; thousands of short-lived GPU
+    (OpenCL) contexts exhaust the driver on some systems (notably macOS, where Apple has
+    deprecated OpenCL). CPU/Reference have no such limit and are plenty fast for these tiny
+    structures.
+    """
+    from openmm import Platform
+    for name in ("CPU", "Reference"):
+        try:
+            return Platform.getPlatformByName(name)
+        except Exception:
+            continue
+    return None
+
+
+@pytest.mark.slow
+@pytest.mark.stochastic
+@pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
+def test_carboxyl_placement_stress(res):
+    """
+    Statistical counterpart to the deterministic same-basin regression: over many
+    independent builds, EVERY carboxyl dummy proton must land in its AMBER cis/trans basin.
+    This exercises the real ``Modeller.addHydrogens`` randomness that produced the ~1/300
+    same-basin placements the orientation fix must correct.
+
+    Runs on a CPU platform (see :func:`_cpu_platform`) so a high ``CPH_STRESS_REPS`` does
+    not exhaust GPU driver resources. Set ``CPH_STRESS_REPS`` for a deep local run, e.g.::
+
+        CPH_STRESS_REPS=5000 pytest OpenCpH/tests/test_hydrogen_placement.py \\
+            -k test_carboxyl_placement_stress -m slow
+    """
+    cfg = CARBOXYL_RESIDUES[res]
+    reps = int(os.environ.get("CPH_STRESS_REPS", "50"))
+    platform = _cpu_platform()
+    protons = [h for _o, hc, ht in cfg["oxygens"] for h in (hc, ht)]
+
+    wrong = []
+    for rep in range(reps):
+        builder, _ = _build(res, add_hydrogen=True, auto_fix_h=True, platform=platform)
+        geo = _proton_geometry(_res_coords_nm(builder.getTopology(), builder.getPositions()), cfg)
+        for h in protons:
+            if geo[h]["basin"] != _expected_basin(cfg, h):
+                wrong.append((rep, h, round(geo[h]["dih"], 1)))
+    assert not wrong, (
+        f"[{res}] {len(wrong)}/{reps * len(protons)} protons landed in the wrong basin over "
+        f"{reps} builds (first few: {wrong[:5]})")
 
 
 # ==========================================================================

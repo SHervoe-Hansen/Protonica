@@ -156,12 +156,56 @@ def test_fix_carboxyl_orientation(builder):
 
     residue_report = report[1]
 
-    # Assert that the swap was detected and executed
-    assert len(residue_report["swapped"]) > 0
+    # Assert that the reorientation was detected and executed
+    assert len(residue_report["reoriented"]) > 0
 
     # Assert that after the fix, the atoms are no longer flagged as incorrect
     assert "HD11" not in residue_report["incorrect"]
     assert "HD12" not in residue_report["incorrect"]
+
+
+def test_fix_carboxyl_orientation_same_basin(builder):
+    """
+    Deterministic regression for the stochastic same-basin bug: ``addHydrogens`` can place
+    BOTH geminal dummy protons of an oxygen in the SAME cis/trans basin. A position swap
+    cannot fix that (swapping two same-basin positions leaves them both in that basin), so
+    the fix must rotate one proton to the other basin. Here we force the same-basin state
+    and confirm the fix splits it correctly while preserving the O-H bond length.
+    """
+    from OpenCpH.protonationbuilder import _rotate_about_axis, _dihedral_deg, _norm180
+    from openmm.unit import nanometer
+
+    builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=False)
+    ix = {a.name: a.index for a in builder.getTopology().atoms() if a.residue.index == 1}
+
+    def snapshot():
+        return list(builder.getPositions().value_in_unit(nanometer))
+
+    def basin(pl, o, h):
+        d = _norm180(_dihedral_deg(pl[ix["CB"]], pl[ix["CG"]], pl[ix[o]], pl[ix[h]]))
+        return "trans" if abs(d) > 90.0 else "cis"
+
+    def bond_A(pl, o, h):
+        d = pl[ix[o]] - pl[ix[h]]
+        return (d.x ** 2 + d.y ** 2 + d.z ** 2) ** 0.5 * 10.0
+
+    # Force HD11 (trans-target) into HD12's cis basin -> both OD1 protons in cis.
+    pl = snapshot()
+    pl[ix["HD11"]] = _rotate_about_axis(pl[ix["HD11"]], pl[ix["CG"]], pl[ix["OD1"]], 180.0)
+    builder.modeller.positions = pl * nanometer
+
+    pl = snapshot()
+    assert basin(pl, "OD1", "HD11") == basin(pl, "OD1", "HD12") == "cis"  # same basin
+    bond_before = bond_A(pl, "OD1", "HD11")
+
+    report = builder.checkAndFixCarboxylHydrogenOrientation(fix=True, verbose=False)
+
+    pl = snapshot()
+    assert basin(pl, "OD1", "HD12") == "cis"
+    assert basin(pl, "OD1", "HD11") == "trans"          # correctly split again
+    assert "HD11" in report[1]["reoriented"]
+    assert report[1]["incorrect"] == []
+    assert abs(bond_A(pl, "OD1", "HD11") - bond_before) < 1e-3  # rotation preserved the bond
 
 
 # =========================================================
@@ -635,18 +679,6 @@ def test_charmm_histidine_names_map_to_hip(charmm_name):
     # CHARMM histidine names must resolve to the HIP constant-pH template. Asserted at the
     # map level -- no AMBER histidine reference ships with the tests for a full build.
     assert TITRATABLE_NAME_MAP[charmm_name] == "HIP"
-
-
-@pytest.mark.parametrize("name,cph_source", [("ASH", "AS4"), ("GLH", "GL4")])
-def test_protonated_acid_names_map_to_themselves(name, cph_source, cph_ff):
-    # ASH/GLH have their OWN 2-state single-proton definitions in the XML, so they map to
-    # themselves (not to AS4/GL4). Recognition-only: the builder must detect an ASH/GLH-named
-    # residue under its own name. (They are not yet wired for hydrogen addition, so a full
-    # build is out of scope; the structure here is a name stand-in for the constant-pH one.)
-    assert TITRATABLE_NAME_MAP[name] == name
-    src = amber_input(cph_source, rename_to=name)
-    builder = ProtonationBuilder(src, cph_ff, hydrodef_xml=HDEF)
-    assert builder.findTitratableResidues() == [(1, name)]
 
 
 def test_cyx_disulfide_name_is_not_titratable():

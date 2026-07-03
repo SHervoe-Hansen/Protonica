@@ -9477,45 +9477,6 @@
       <Bond atomName1="C" atomName2="O"/>
       <ExternalBond atomName="N"/>
       <ExternalBond atomName="C"/>
-      <Protons number_of_states="2">
-        <State index="0" g_k="0.0" proton_count="0">
-          <COOH HO="HE2" OH="OE2" CO="CD" OC="OE1" R="CG"/>
-          <Atom name="N" type="N" charge="-0.4157"/>
-          <Atom name="H" type="H" charge="0.2719"/>
-          <Atom name="CA" type="CX" charge="0.0145"/>
-          <Atom name="HA" type="H1" charge="0.0779"/>
-          <Atom name="CB" type="CT" charge="-0.0398"/>
-          <Atom name="HB2" type="HC" charge="-0.0173"/>
-          <Atom name="HB3" type="HC" charge="-0.0173"/>
-          <Atom name="CG" type="CT" charge="0.0136"/>
-          <Atom name="HG2" type="HC" charge="-0.0425"/>
-          <Atom name="HG3" type="HC" charge="-0.0425"/>
-          <Atom name="CD" type="C" charge="0.8054"/>
-          <Atom name="OE1" type="OH" charge="-0.8188"/>
-          <Atom name="OE2" type="OH" charge="-0.8188"/>
-          <Atom name="HE2" type="HO" charge="0.0"/>
-          <Atom name="C" type="C" charge="0.5973"/>
-          <Atom name="O" type="O" charge="-0.5679"/>
-        </State>
-        <State index="1" g_k="0.0" proton_count="1">
-          <Atom name="N" type="N" charge="-0.4157"/>
-          <Atom name="H" type="H" charge="0.2719"/>
-          <Atom name="CA" type="CX" charge="0.0145"/>
-          <Atom name="HA" type="H1" charge="0.0779"/>
-          <Atom name="CB" type="CT" charge="-0.0071"/>
-          <Atom name="HB2" type="HC" charge="0.0256"/>
-          <Atom name="HB3" type="HC" charge="0.0256"/>
-          <Atom name="CG" type="CT" charge="-0.0174"/>
-          <Atom name="HG2" type="HC" charge="0.043"/>
-          <Atom name="HG3" type="HC" charge="0.043"/>
-          <Atom name="CD" type="C" charge="0.6801"/>
-          <Atom name="OE1" type="OH" charge="-0.5838"/>
-          <Atom name="OE2" type="OH" charge="-0.6511"/>
-          <Atom name="HE2" type="HO" charge="0.4641"/>
-          <Atom name="C" type="C" charge="0.5973"/>
-          <Atom name="O" type="O" charge="-0.5679"/>
-        </State>
-      </Protons>
     </Residue>
     <Residue name="ASH">
       <Atom name="N" type="N" charge="-0.4157"/>
@@ -9545,39 +9506,6 @@
       <Bond atomName1="N" atomName2="CA"/>
       <ExternalBond atomName="N"/>
       <ExternalBond atomName="C"/>
-      <Protons number_of_states="2">
-        <State index="0" g_k="0.0" proton_count="0">
-          <COOH HO="HD2" OH="OD2" CO="CG" OC="OD1" R="CB"/>
-          <Atom name="N" type="N" charge="-0.4157"/>
-          <Atom name="H" type="H" charge="0.2719"/>
-          <Atom name="CA" type="CX" charge="0.0341"/>
-          <Atom name="HA" type="H1" charge="0.0864"/>
-          <Atom name="CB" type="CT" charge="-0.1783"/>
-          <Atom name="HB2" type="HC" charge="-0.0122"/>
-          <Atom name="HB3" type="HC" charge="-0.0122"/>
-          <Atom name="CG" type="C" charge="0.7994"/>
-          <Atom name="OD1" type="OH" charge="-0.8014"/>
-          <Atom name="OD2" type="OH" charge="-0.8014"/>
-          <Atom name="HD2" type="HO" charge="0.0"/>
-          <Atom name="C" type="C" charge="0.5973"/>
-          <Atom name="O" type="O" charge="-0.5679"/>
-        </State>
-        <State index="1" g_k="0.0" proton_count="1">
-          <Atom name="N" type="N" charge="-0.4157"/>
-          <Atom name="H" type="H" charge="0.2719"/>
-          <Atom name="CA" type="CX" charge="0.0341"/>
-          <Atom name="HA" type="H1" charge="0.0864"/>
-          <Atom name="CB" type="CT" charge="-0.0316"/>
-          <Atom name="HB2" type="HC" charge="0.0488"/>
-          <Atom name="HB3" type="HC" charge="0.0488"/>
-          <Atom name="CG" type="C" charge="0.6462"/>
-          <Atom name="OD1" type="OH" charge="-0.5554"/>
-          <Atom name="OD2" type="OH" charge="-0.6376"/>
-          <Atom name="HD2" type="HO" charge="0.4747"/>
-          <Atom name="C" type="C" charge="0.5973"/>
-          <Atom name="O" type="O" charge="-0.5679"/>
-        </State>
-      </Protons>
     </Residue>
   </Residues>
   <HarmonicBondForce>

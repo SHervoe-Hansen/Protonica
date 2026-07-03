@@ -92,7 +92,7 @@ def test_missing_lj_parameters_raises(tmp_path):
 def test_real_forcefield_parses_expected_residues():
     ff = CpHForceField(XML)
     titratable = ff.listTitratableResidues()
-    for res in ("AS4", "GL4", "ASH", "GLH", "CYS", "LYS", "TYR", "HIP"):
+    for res in ("AS4", "GL4", "CYS", "LYS", "TYR", "HIP"):
         assert res in titratable, f"{res} missing from titratable residues"
 
 

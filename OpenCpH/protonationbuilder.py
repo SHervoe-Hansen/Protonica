@@ -59,6 +59,9 @@ from openmm import (
     app, Vec3, System, CustomTorsionForce,
     Context, VerletIntegrator, Platform, LocalEnergyMinimizer,
 )
+# openmm.unit defines its units dynamically, so static analysis cannot see `nanometer`
+# noinspection PyUnresolvedReferences
+from openmm.unit import nanometer
 from math import degrees, atan2
 from .cphforcefield import CpHForceField
 from .titration_data import ProtonationState, TitrationSite
@@ -78,11 +81,14 @@ from .titration_data import ProtonationState, TitrationSite
 # idempotent and simply mark the residue as already being in titratable form.
 # ---------------------------------------------------------------------------
 TITRATABLE_NAME_MAP: Dict[str, str] = {
-    # aspartate / glutamate carboxylates. ASP/GLU (and the constant-pH AS4/GL4) use the
-    # 5-state syn/anti dummy-proton model. ASH/GLH -- the protonated (neutral) acid names --
-    # map to their own 2-state single-real-proton templates defined in the XML.
-    "ASP": "AS4", "AS4": "AS4", "ASH": "ASH",
-    "GLU": "GL4", "GL4": "GL4", "GLH": "GLH",
+    # aspartate / glutamate carboxylates (5-state syn/anti dummy-proton model). The
+    # protonated-acid names ASH/GLH are deliberately NOT titratable: AS4/GL4 already sample
+    # both oxygens x syn/anti, so a single-proton ASH/GLH model offers no advantage and
+    # cannot be validated against AMBER (which only emits AS4/GL4). OpenMM's PDBFile
+    # normalizes ASH->ASP and GLH->GLU on load, so structures carrying those names still
+    # reach AS4/GL4 via ASP/GLU.
+    "ASP": "AS4", "AS4": "AS4",
+    "GLU": "GL4", "GL4": "GL4",
     # histidine: the AMBER tautomer names (HIS/HID/HIE) and the CHARMM names
     # (HSD/HSE/HSP, as written by CHARMM-GUI) all collapse onto the fully-protonated
     # HIP model.
@@ -211,6 +217,45 @@ def _dihedral_deg(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> float:
     return float(degrees(angle))
 
 
+def _rotate_about_axis(point: Vec3, axis_start: Vec3, axis_end: Vec3, angle_deg: float) -> Vec3:
+    """
+    Rotate `point` about the line through `axis_start` -> `axis_end` by `angle_deg` degrees.
+
+    Used to move a carboxyl dummy proton between the cis (~0 deg) and trans (~180 deg)
+    dihedral basins by rotating it 180 deg about the C-O bond axis. Because the oxygen lies
+    on the rotation axis, this changes only the ``C-C-O-H`` dihedral: the O-H bond length
+    and the C-O-H angle (both measured at a point on the axis) are preserved exactly.
+
+    Parameters
+    ----------
+    point : openmm.Vec3
+        The point to rotate; its ``.x/.y/.z`` are read as plain numbers (nanometers).
+    axis_start, axis_end : openmm.Vec3
+        Two points defining the rotation axis. For the carboxyl dihedral flip these are the
+        second carbon and the oxygen (``C(2)`` and ``O``).
+    angle_deg : float
+        Rotation angle in degrees.
+
+    Returns
+    -------
+    openmm.Vec3
+        The rotated point, in the same length units as the inputs.
+    """
+    p = np.array([point.x, point.y, point.z], dtype=float)
+    a = np.array([axis_start.x, axis_start.y, axis_start.z], dtype=float)
+    b = np.array([axis_end.x, axis_end.y, axis_end.z], dtype=float)
+    axis = b - a
+    axis = axis / np.linalg.norm(axis)
+    v = p - a
+    theta = np.radians(angle_deg)
+    # Rodrigues' rotation formula.
+    rotated = (v * np.cos(theta)
+               + np.cross(axis, v) * np.sin(theta)
+               + axis * np.dot(axis, v) * (1.0 - np.cos(theta)))
+    result = a + rotated
+    return Vec3(float(result[0]), float(result[1]), float(result[2]))
+
+
 class ProtonationBuilder:
     """
     Builder utility for preparing structures for constant-pH molecular dynamics (CpHMD).
@@ -295,7 +340,7 @@ class ProtonationBuilder:
         PDB (standard names), AMBER/tleap (constant-pH names) and CHARMM/CHARMM-GUI -- via
         :data:`TITRATABLE_NAME_MAP`. Currently supports:
 
-        - ASP/AS4/ASH, GLU/GL4/GLH      (carboxylates; ASH/GLH keep their own template)
+        - ASP/AS4, GLU/GL4              (carboxylates)
         - HIS/HID/HIE/HIP, HSD/HSE/HSP  (histidine)
         - CYS/CYM, TYR                  (thiol/phenol)
         - LYS/LYN                       (lysine ammonium)
@@ -337,16 +382,24 @@ class ProtonationBuilder:
         """
         app.Modeller.loadHydrogenDefinitions(xml_file)
 
-    def addHydrogen(self) -> None:
+    def addHydrogen(self, platform: Optional[Platform] = None) -> None:
         """
         Add hydrogens using the currently loaded hydrogen-definition set.
+
+        Parameters
+        ----------
+        platform : openmm.Platform, optional
+            Platform for the internal minimization ``Modeller.addHydrogens`` runs. If
+            omitted, OpenMM auto-selects the fastest one. Force a CPU platform when adding
+            hydrogens to many structures in a loop -- thousands of short-lived GPU (OpenCL)
+            contexts can exhaust the driver on some systems.
 
         Notes
         -----
         This method delegates to OpenMM's `Modeller.addHydrogens()` using the
         CpH force field associated with the builder.
         """
-        self.modeller.addHydrogens(self.forcefield)
+        self.modeller.addHydrogens(self.forcefield, platform=platform)
 
     def checkMissingHydrogen(self, verbose: bool = True) -> Dict[int, Dict[str, Any]]:
         """
@@ -436,7 +489,7 @@ class ProtonationBuilder:
     ) -> Dict[int, Dict[str, Any]]:
         """
         Check the orientation of carboxyl dummy hydrogens (AS4/GL4) and, optionally,
-        fix an inverted pair by swapping their POSITIONS ONLY (never their identities).
+        rotate any proton that is in the wrong basin into the AMBER cis/trans convention.
 
         Each carboxyl oxygen carries two dummy protons. Using the
         ``C-C-O-H`` dihedral (see :data:`CARBOXYL_GEOMETRY`), the AMBER/tleap
@@ -446,12 +499,19 @@ class ProtonationBuilder:
             AS4:  OD1 -> (HD12 ~0deg, HD11 ~180deg),  OD2 -> (HD22 ~0deg, HD21 ~180deg)
             GL4:  OE1 -> (HE12 ~0deg, HE11 ~180deg),  OE2 -> (HE22 ~0deg, HE21 ~180deg)
 
-        Because :meth:`addHydrogens` places the two geminal protons stochastically,
-        their *labels* may come out inverted (the "cis" proton sitting in the trans
-        basin and vice versa). When ``fix=True`` this method swaps the two positions
-        so each named proton ends up in the AMBER-convention basin. The two positions
-        are energetically degenerate in the dummy-proton model, so this is a pure
-        relabeling that reproduces the AMBER reference placement.
+        ``Modeller.addHydrogens`` places the two geminal protons stochastically, so a named
+        proton can come out in the wrong basin -- either the pair is *inverted* (cis/trans
+        labels swapped) or, less obviously, BOTH land in the same basin. When ``fix=True``
+        each proton found in the wrong basin is rotated 180 deg about the C-O bond axis,
+        flipping its dihedral to the correct basin while preserving its O-H bond length and
+        C-O-H angle. Handling each proton independently corrects both failure modes -- a
+        plain position swap cannot fix the same-basin case. The two basins are energetically
+        degenerate in the dummy-proton model, so this only reproduces the AMBER reference
+        placement; it does not change the energy.
+
+        Apply this while the protons are still free to be repositioned. The builder runs it
+        before the hydrogen relaxation, which (being a local minimizer) then preserves the
+        corrected opposite-basin arrangement rather than re-splitting a same-basin one.
 
         Parameters
         ----------
@@ -467,7 +527,7 @@ class ProtonationBuilder:
         dict
             ``residue_index -> report`` where each report has either ``{'name', 'missing'}``
             (required atoms absent) or ``{'name', 'angles_deg', 'orientation', 'target',
-            'incorrect', 'swapped'}``.
+            'incorrect', 'reoriented'}`` (``reoriented`` lists the protons flipped basins).
         """
         pos = self.modeller.positions
         report: Dict[int, Dict[str, Any]] = {}
@@ -502,28 +562,35 @@ class ProtonationBuilder:
             angles: Dict[str, float] = {}
             orientation: Dict[str, str] = {}
             target: Dict[str, str] = {}
-            swapped: List[Tuple[str, str]] = []
+            reoriented: List[str] = []
 
             for o_name, (h_cis, h_trans) in geom["oxygens"]:
                 target[h_cis] = "cis"
                 target[h_trans] = "trans"
 
-                a_cis = dihedral(o_name, h_cis)
-                a_trans = dihedral(o_name, h_trans)
-
-                # Inverted := the "cis" proton sits in the trans basin AND the
-                # "trans" proton sits in the cis basin. A position swap then fixes both.
-                inverted = _near_trans(a_cis, threshold_deg) and not _near_trans(a_trans, threshold_deg)
-                if fix and inverted:
-                    i_cis, i_trans = atoms[h_cis].index, atoms[h_trans].index
-                    pos[i_cis], pos[i_trans] = pos[i_trans], pos[i_cis]
-                    swapped.append((h_cis, h_trans))
-                    a_cis = dihedral(o_name, h_cis)
-                    a_trans = dihedral(o_name, h_trans)
-
-                angles[h_cis], angles[h_trans] = a_cis, a_trans
-                orientation[h_cis] = "trans" if _near_trans(a_cis, threshold_deg) else "cis"
-                orientation[h_trans] = "trans" if _near_trans(a_trans, threshold_deg) else "cis"
+                # Place each geminal dummy proton independently into its target basin. If it
+                # is in the wrong basin, rotate it 180 deg about the C(2)-O bond axis: this
+                # flips its C-C-O-H dihedral (cis <-> trans) while leaving the O-H bond
+                # length and C-O-H angle untouched (the oxygen lies on the axis). Treating
+                # each proton on its own is robust to BOTH ways stochastic addHydrogens can
+                # mis-place the pair. An inverted (swapped) pair AND, unlike a position
+                # swap, two protons that land in the SAME basin (a swap of two same-basin
+                # positions leaves them both in that basin, so the mislabel would survive).
+                for h_name, want in ((h_cis, "cis"), (h_trans, "trans")):
+                    a = dihedral(o_name, h_name)
+                    basin = "trans" if _near_trans(a, threshold_deg) else "cis"
+                    if fix and basin != want:
+                        idx = atoms[h_name].index
+                        # noinspection PyTypeChecker
+                        # Re-attach the length unit (nanometers) that the rotation strips.
+                        pos[idx] = _rotate_about_axis(
+                            pos[idx], pos[atoms[c2].index],
+                            pos[atoms[o_name].index], 180.0) * nanometer
+                        reoriented.append(h_name)
+                        a = dihedral(o_name, h_name)
+                        basin = "trans" if _near_trans(a, threshold_deg) else "cis"
+                    angles[h_name] = a
+                    orientation[h_name] = basin
 
             incorrect = [name for name in orientation if orientation[name] != target[name]]
             report[res.index] = {
@@ -532,7 +599,7 @@ class ProtonationBuilder:
                 "orientation": orientation,
                 "target": target,
                 "incorrect": incorrect,
-                "swapped": swapped,
+                "reoriented": reoriented,
             }
 
         if fix:
@@ -550,8 +617,8 @@ class ProtonationBuilder:
                         continue
                     print(f"   angles (deg): {info['angles_deg']}")
                     print(f"   orientation: {info['orientation']}")
-                    if info["swapped"]:
-                        print(f"   swapped: {info['swapped']}")
+                    if info["reoriented"]:
+                        print(f"   reoriented: {info['reoriented']}")
                     if info["incorrect"]:
                         print(f"   incorrect: {info['incorrect']}")
 
@@ -640,7 +707,8 @@ class ProtonationBuilder:
             add_hydrogen: bool = True,
             auto_fix_h: bool = True,
             relax_hydrogens: bool = True,
-            verbose: bool = False
+            verbose: bool = False,
+            platform: Optional[Platform] = None,
     ) -> List[TitrationSite]:
         """
         Initialize selected titratable residues for constant-pH simulations.
@@ -670,6 +738,12 @@ class ProtonationBuilder:
             over-stretched). No heavy atom is moved. See :meth:`_relaxHydrogens`.
         verbose : bool, optional, default=False
             If True, print progress and summary.
+        platform : openmm.Platform, optional
+            Platform for the internal ``addHydrogens`` minimization and the hydrogen
+            relaxation. If omitted, OpenMM auto-selects for ``addHydrogens`` and the
+            relaxation uses the Reference platform. Force a CPU platform when building many
+            structures in a loop -- thousands of short-lived GPU (OpenCL) contexts can
+            exhaust the driver on some systems.
 
         Returns
         -------
@@ -729,7 +803,7 @@ class ProtonationBuilder:
         h_before = sum(1 for a in self.modeller.topology.atoms() if a.element.symbol == "H")
         atoms_before_add = {(a.residue.index, a.name) for a in self.modeller.topology.atoms()}
         if add_hydrogen:
-            self.modeller.addHydrogens(self.forcefield)
+            self.modeller.addHydrogens(self.forcefield, platform=platform)
         h_after = sum(1 for a in self.modeller.topology.atoms() if a.element.symbol == "H")
         n_h_added = h_after - h_before
         residues = list(self.modeller.topology.residues())
@@ -792,7 +866,7 @@ class ProtonationBuilder:
                              if (a.residue.index, a.name) not in atoms_before_add]
             if added_indices:
                 try:
-                    self._relaxHydrogens(added_indices)
+                    self._relaxHydrogens(added_indices, platform=platform)
                 except Exception as exc:  # pragma: no cover - depends on force-field coverage
                     warnings.warn(
                         f"Hydrogen relaxation was skipped ({type(exc).__name__}: {exc}); "
@@ -846,6 +920,7 @@ class ProtonationBuilder:
             mobile_indices: Sequence[int],
             tolerance: float = 0.1,
             max_iterations: int = 200,
+            platform: Optional[Platform] = None,
     ) -> None:
         """
         Energy-minimize the positions of ``mobile_indices`` with every other atom frozen.
@@ -867,6 +942,9 @@ class ProtonationBuilder:
             Energy-gradient tolerance (kJ/mol/nm) passed to the local minimizer.
         max_iterations : int, optional
             Maximum number of minimization iterations.
+        platform : openmm.Platform, optional
+            Platform for the minimization Context. Defaults to the Reference platform,
+            which avoids the GPU entirely (safe for tight build loops).
 
         Notes
         -----
@@ -882,7 +960,8 @@ class ProtonationBuilder:
 
         # Timestep is irrelevant (we only minimize, never integrate); 0.001 ps = 1 fs.
         integrator = VerletIntegrator(0.001)
-        context = Context(system, integrator, Platform.getPlatformByName("Reference"))
+        plat = platform if platform is not None else Platform.getPlatformByName("Reference")
+        context = Context(system, integrator, plat)
         context.setPositions(self.modeller.positions)
         LocalEnergyMinimizer.minimize(context, tolerance, max_iterations)
         self.modeller.positions = context.getState(getPositions=True).getPositions()
@@ -908,14 +987,15 @@ class ProtonationBuilder:
         bool
             True if an SG-SG bond links this residue's SG to another residue's SG.
         """
-        sg = next((a for a in residue.atoms() if a.name == "SG"), None)
-        if sg is None:
+        sg_atoms = [a for a in residue.atoms() if a.name == "SG"]
+        if not sg_atoms:
             return False
+        sg_index = sg_atoms[0].index
         for bond in self.modeller.topology.bonds():
             a1, a2 = bond[0], bond[1]
             if a1.name == "SG" and a2.name == "SG":
-                if (a1.index == sg.index and a2.residue.index != residue.index) or \
-                   (a2.index == sg.index and a1.residue.index != residue.index):
+                if (a1.index == sg_index and a2.residue.index != residue.index) or \
+                   (a2.index == sg_index and a1.residue.index != residue.index):
                     return True
         return False
 
