@@ -52,6 +52,11 @@ HDEF = os.path.join(_ROOT, "data", "carboxylprotons.xml")
 AMBER_DIR = os.path.join(_HERE, "amber")
 PDB_DIR = os.path.join(_HERE, "pdbs")
 
+# All titratable residues with an AMBER reference (parm7/rst7/leap.pdb/cpin) in tests/amber.
+RESIDUES = ["AS4", "GL4", "CYS", "LYS", "TYR"]
+# The subset that uses the carboxyl syn/anti dummy-proton model (specific impropers etc.).
+CARBOXYL = ["AS4", "GL4"]
+
 # Expected non-zero impropers keyed by residue: (atom-name set) -> (periodicity, phase, k)
 # These are the exact terms AMBER assigns and that the XML must reproduce.
 EXPECTED_IMPROPERS = {
@@ -153,7 +158,7 @@ def _bonded_energies(system, positions):
 # ==========================================================================
 # Tests: deterministic path (shared topology -> exact index-level comparison)
 # ==========================================================================
-@pytest.mark.parametrize("res", ["AS4", "GL4"])
+@pytest.mark.parametrize("res", RESIDUES)
 def test_bonds_and_angles_match_amber(res):
     sys_a, topo, _ = _amber(res)
     sys_x = _xml_system(topo)
@@ -177,7 +182,7 @@ def test_bonds_and_angles_match_amber(res):
     assert angles(sys_a) == angles(sys_x)
 
 
-@pytest.mark.parametrize("res", ["AS4", "GL4"])
+@pytest.mark.parametrize("res", RESIDUES)
 def test_no_nonzero_torsion_missing_vs_amber(res):
     """Every non-zero AMBER torsion term must be reproduced by the XML system."""
     sys_a, topo, _ = _amber(res)
@@ -194,7 +199,7 @@ def test_no_nonzero_torsion_missing_vs_amber(res):
     assert not missing, f"Non-zero AMBER torsions missing from XML system: {missing}"
 
 
-@pytest.mark.parametrize("res", ["AS4", "GL4"])
+@pytest.mark.parametrize("res", CARBOXYL)
 def test_carboxyl_impropers_present_with_correct_parameters(res):
     """Direct regression guard for the corrupted-improper bug."""
     sys_a, topo, _ = _amber(res)
@@ -212,13 +217,9 @@ def test_carboxyl_impropers_present_with_correct_parameters(res):
         assert k > 0.0
 
 
-@pytest.mark.parametrize("res", ["AS4", "GL4"])
-def test_bonded_energies_match_amber_at_reference_and_perturbed(res):
-    """
-    Bonded energies must match AMBER both at the reference geometry AND with a
-    carboxyl oxygen kicked out of plane. The perturbed check is what actually
-    exercises the carboxyl improper (it is ~0 at the planar reference geometry).
-    """
+@pytest.mark.parametrize("res", RESIDUES)
+def test_bonded_energies_match_amber_at_reference(res):
+    """Bond, angle and torsion energies must match AMBER at the reference geometry."""
     sys_a, topo, pos = _amber(res)
     sys_x = _xml_system(topo)
 
@@ -228,7 +229,18 @@ def test_bonded_energies_match_amber_at_reference_and_perturbed(res):
         assert ea[fclass] == pytest.approx(ex[fclass], abs=1e-2), (
             f"{fclass} energy mismatch at reference geometry for {res}")
 
-    # Kick a carboxyl oxygen ~0.4 nm out of plane and re-check torsion energy.
+
+@pytest.mark.parametrize("res", CARBOXYL)
+def test_carboxyl_improper_energy_out_of_plane(res):
+    """
+    Kick a carboxyl oxygen out of plane and confirm the torsion energy still matches
+    AMBER. This is what actually exercises the carboxyl improper -- it is ~0 at the
+    planar reference geometry, so this is the check that the improper fix must pass.
+    """
+    sys_a, topo, pos = _amber(res)
+    sys_x = _xml_system(topo)
+    ea = _bonded_energies(sys_a, pos)
+
     o_name = "OD1" if res == "AS4" else "OE1"
     atoms = list(topo.atoms())
     o_idx = next(i for i, a in enumerate(atoms) if a.name == o_name)
@@ -243,6 +255,37 @@ def test_bonded_energies_match_amber_at_reference_and_perturbed(res):
         f"Torsion energy mismatch OUT OF PLANE for {res} -- carboxyl improper is wrong/missing")
     # sanity: the perturbation must actually raise the torsion energy substantially
     assert ea_p["PeriodicTorsionForce"] - ea["PeriodicTorsionForce"] > 50.0
+
+
+@pytest.mark.parametrize("res", RESIDUES)
+def test_lj_and_exceptions_match_amber(res):
+    """
+    Nonbonded Lennard-Jones parameters and the 1-4 exception structure must match AMBER.
+    (Per-atom CHARGES are validated separately, per protonation state, against the cpin
+    in test_charge_states.py -- the createSystem charges here are just template values.)
+    """
+    sys_a, topo, _ = _amber(res)
+    sys_x = _xml_system(topo)
+    nb_a = next(f for f in sys_a.getForces() if isinstance(f, NonbondedForce))
+    nb_x = next(f for f in sys_x.getForces() if isinstance(f, NonbondedForce))
+    atoms = list(topo.atoms())
+
+    assert nb_a.getNumParticles() == nb_x.getNumParticles()
+    for i in range(nb_a.getNumParticles()):
+        _, sa, epa = nb_a.getParticleParameters(i)
+        _, sx, epx = nb_x.getParticleParameters(i)
+        epa = epa.value_in_unit(kilojoule_per_mole)
+        epx = epx.value_in_unit(kilojoule_per_mole)
+        assert epa == pytest.approx(epx, abs=1e-4), f"{res} {atoms[i].name}: epsilon {epa} vs {epx}"
+        # sigma only matters where epsilon != 0 (otherwise the atom does not interact via LJ)
+        if epa > 1e-6:
+            assert sa.value_in_unit(nanometer) == pytest.approx(
+                sx.value_in_unit(nanometer), abs=1e-4), f"{res} {atoms[i].name}: sigma mismatch"
+
+    def exceptions(nb):
+        return {frozenset((nb.getExceptionParameters(i)[0], nb.getExceptionParameters(i)[1]))
+                for i in range(nb.getNumExceptions())}
+    assert exceptions(nb_a) == exceptions(nb_x), f"{res}: 1-4 exception structure differs"
 
 
 # ==========================================================================

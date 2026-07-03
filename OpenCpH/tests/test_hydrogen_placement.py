@@ -270,9 +270,9 @@ def _coords_by_name(topology, positions):
             for i, a in enumerate(topology.atoms())}
 
 
-def _amber_stripped_source(res):
+def _amber_stripped_source(res, protons):
     """
-    Load the AMBER reference for `res` and delete its titratable protons, returning
+    Load the AMBER reference for `res` and delete the named `protons`, returning
     ``(modeller, amber_topology, amber_positions)``.
 
     The Modeller is a proton-less input whose heavy atoms and non-titratable hydrogens
@@ -280,12 +280,10 @@ def _amber_stripped_source(res):
     the prmtop, since a bare AS4/GL4 PDB carries no intra-residue bonds). Feeding it back
     through the builder therefore isolates exactly what the builder *places*.
     """
-    cfg = CARBOXYL_RESIDUES[res]
     inp = AmberInpcrdFile(os.path.join(AMBER_DIR, f"ACE-{res}-NME.rst7"))
     prm = AmberPrmtopFile(os.path.join(AMBER_DIR, f"ACE-{res}-NME.parm7"),
                           periodicBoxVectors=inp.boxVectors)
     modeller = Modeller(prm.topology, inp.positions)
-    protons = _titratable_protons(cfg)
     modeller.delete([a for a in modeller.topology.atoms() if a.name in protons])
     return modeller, prm.topology, inp.positions
 
@@ -307,7 +305,7 @@ def test_reprotonation_reproduces_amber_positions(res):
     protons = _titratable_protons(cfg)
 
     for rep in range(3):
-        stripped, amber_topo, amber_pos = _amber_stripped_source(res)
+        stripped, amber_topo, amber_pos = _amber_stripped_source(res, protons)
         amber_ref = _coords_by_name(amber_topo, amber_pos)
 
         ff = CpHForceField(XML)
@@ -325,3 +323,64 @@ def test_reprotonation_reproduces_amber_positions(res):
             else:
                 assert d < 1e-3, (
                     f"[{res} rep {rep}] untouched atom {name} moved {d:.4f} A")
+
+
+# ==========================================================================
+# General reprotonation round-trip for ALL titratable residues.
+#
+# For every titratable residue: strip its titratable proton(s), re-add via the builder,
+# and confirm heavy atoms / non-titratable H are untouched and each re-placed proton has
+# the correct bond length to its parent heavy atom.
+#
+# NB: a tight Cartesian match is asserted only for protons whose position is *determined*
+# by the local geometry (AS4/GL4 after the syn/anti fix; LYS's ammonium H). CYS's thiol
+# S-H and TYR's phenol O-H are FREELY ROTATABLE, so their absolute position legitimately
+# differs from the leap rotamer -- only their bond length (an FF quantity) is checked.
+# The charges and bonded terms of these residues are validated exhaustively in
+# test_charge_states.py and test_amber_reference.py.
+# ==========================================================================
+# titratable proton -> parent heavy atom (the proton whose charge toggles across states).
+TITRATABLE_H_PARENT = {
+    "AS4": {"HD11": "OD1", "HD12": "OD1", "HD21": "OD2", "HD22": "OD2"},
+    "GL4": {"HE11": "OE1", "HE12": "OE1", "HE21": "OE2", "HE22": "OE2"},
+    "CYS": {"HG": "SG"},
+    "LYS": {"HZ1": "NZ"},
+    "TYR": {"HH": "OH"},
+}
+# Protons whose absolute position is geometry-determined (safe to check Cartesian match).
+POSITION_DETERMINED = {"AS4", "GL4", "LYS"}
+BOND_LEN_TOL_A = 0.05
+
+
+@pytest.mark.parametrize("res", list(TITRATABLE_H_PARENT))
+def test_reprotonation_bond_geometry_matches_amber(res):
+    parents = TITRATABLE_H_PARENT[res]
+    protons = set(parents)
+
+    stripped, amber_topo, amber_pos = _amber_stripped_source(res, protons)
+    amber = _coords_by_name(amber_topo, amber_pos)
+
+    ff = CpHForceField(XML)
+    builder = ProtonationBuilder(stripped, ff, hydrodef_xml=HDEF)
+    builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=False)
+    produced = _coords_by_name(builder.getTopology(), builder.getPositions())
+
+    # heavy atoms and non-titratable hydrogens must be untouched
+    for name, ref in amber.items():
+        if name in protons:
+            continue
+        assert name in produced, f"[{res}] produced missing atom {name}"
+        assert np.linalg.norm(produced[name] - ref) < 1e-3, f"[{res}] {name} moved"
+
+    # each re-placed titratable proton: present, correct bond length to its parent, and
+    # (where the position is determined) close to the AMBER Cartesian position
+    for h, parent in parents.items():
+        assert h in produced, f"[{res}] titratable proton {h} was not placed"
+        l_prod = float(np.linalg.norm(produced[h] - produced[parent]))
+        l_amber = float(np.linalg.norm(amber[h] - amber[parent]))
+        assert l_prod == pytest.approx(l_amber, abs=BOND_LEN_TOL_A), (
+            f"[{res}] {parent}-{h} bond length {l_prod:.3f} vs AMBER {l_amber:.3f} A")
+        if res in POSITION_DETERMINED:
+            d = float(np.linalg.norm(produced[h] - amber[h]))
+            assert d < PROTON_POS_TOL_A, (
+                f"[{res}] geometry-determined proton {h} is {d:.3f} A from AMBER")

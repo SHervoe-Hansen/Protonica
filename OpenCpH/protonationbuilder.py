@@ -82,6 +82,7 @@ TITRATABLE_NAME_MAP: Dict[str, str] = {
     # residues whose constant-pH template shares the standard name
     "CYS": "CYS",
     "TYR": "TYR",
+    "LYS": "LYS", "LYN": "LYS",
 }
 
 
