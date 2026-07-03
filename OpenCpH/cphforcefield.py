@@ -2,8 +2,7 @@
 cphforcefield.py: Provides the CpHForceField class extending OpenMM ForceField to
 support titratable residues with multiple protonation states.
 
-
-This software is part of the [project name] project, which provides a Python-based
+This software is part of the Protonia project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
 
 Authors:
@@ -42,11 +41,40 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-from typing import Dict, List, Any, Optional
-import xml.etree.cElementTree as ET
+import xml.etree.ElementTree as ET
+from typing import Dict, List
 from openmm.app import ForceField
+from OpenCpH.titration_data import ProtonationState, Atom, NonBondedParams
 
-from OpenCpH.titration_data import ProtonationState, Atom, NonBondedParams, TitrationSite
+
+def _require_attr(element: ET.Element, attribute: str) -> str:
+    """
+    Return a required XML attribute value, or raise a clear error if it is absent.
+
+    Parameters
+    ----------
+    element : xml.etree.ElementTree.Element
+        The element to read from.
+    attribute : str
+        Name of the required attribute.
+
+    Returns
+    -------
+    str
+        The attribute's value.
+
+    Raises
+    ------
+    ValueError
+        If the attribute is missing.
+    """
+    value = element.get(attribute)
+    if value is None:
+        raise ValueError(
+            f"Required attribute '{attribute}' is missing from a <{element.tag}> element "
+            f"in the constant-pH force-field XML."
+        )
+    return value
 
 
 class CpHForceField(ForceField):
@@ -56,22 +84,26 @@ class CpHForceField(ForceField):
     This class parses additional protonation-state information encoded in
     custom XML blocks of the form::
 
-        <Residue name="ASP">
-            <Protons>
+        <Residue name="AS4">
+            <Protons number_of_states="2">
                 <State index="0" g_k="0.0" proton_count="0">
-                    <Atom name="OD1" charge="-0.8"/>
-                    <Atom name="OD2" charge="-0.8"/>
+                    <Atom name="OD1" type="OH" charge="-0.8"/>
+                    <Atom name="OD2" type="OH" charge="-0.8"/>
                 </State>
                 <State index="1" g_k="4.0" proton_count="1">
-                    <Atom name="OD1" charge="-0.2"/>
-                    <Atom name="OD2" charge="-0.5"/>
+                    <Atom name="OD1" type="OH" charge="-0.2"/>
+                    <Atom name="OD2" type="OH" charge="-0.5"/>
                 </State>
             </Protons>
         </Residue>
 
     These blocks declare *all protonation microstates* for a titratable residue.
-    The data are stored in ``self.protonation_states`` and can be queried by
+    The parsed data are stored in :attr:`protonation_states` and can be queried by
     other parts of the CpHMD machinery (builders, titration sites, NCMC kernels).
+
+    All standard ``ForceField`` behavior (``createSystem`` etc.) is inherited
+    unchanged; the ``<Protons>`` blocks are additional metadata that OpenMM's own
+    parser ignores.
 
     Parameters
     ----------
@@ -80,52 +112,44 @@ class CpHForceField(ForceField):
 
     Attributes
     ----------
-    protonation_states : dict
-        Mapping ``residue_name -> list of state dicts``.
-        Each state dict contains:
-
-        - ``index`` : int
-        - ``g_k`` : float
-          Free-energy offset for this state (dimensionless, typically ΔG/kT).
-        - ``proton_count`` : int
-          Number of protons in the state.
-        - ``atom_charges`` : dict
-          Mapping ``atom_name -> charge``.
+    protonation_states : dict of {str: list of ProtonationState}
+        Mapping ``residue_name -> [ProtonationState, ...]``. Each
+        :class:`~OpenCpH.titration_data.ProtonationState` holds its atoms (with
+        per-atom :class:`~OpenCpH.titration_data.NonBondedParams`), its reference
+        energy ``g_k``, and its proton count.
     """
 
+    # residue_name -> list of ProtonationState (declared at class level so the type is
+    # unambiguous to static analysis).
+    protonation_states: Dict[str, List[ProtonationState]]
+
     def __init__(self, xml_file: str) -> None:
-        # Initialize the parent ForceField
+        # Initialize the parent ForceField (standard OpenMM parsing). ForceField takes
+        # *files (varargs); the noinspection silences a false positive from OpenMM's
+        # docstring typing that argument as a list.
+        # noinspection PyTypeChecker
         super().__init__(xml_file)
 
-        # Dictionary: residue_name -> list of states
         self.protonation_states = {}
         self._parseProtons(xml_file)
 
     # -----------------------
     # Public API (camelCase)
     # -----------------------
-    def getResidueStates(self, res_name: str) -> List[Dict[str, Any]]:
+    def getResidueStates(self, res_name: str) -> List[ProtonationState]:
         """
-        Retrieve protonation states for a given residue type.
+        Retrieve the protonation states for a given residue type.
 
         Parameters
         ----------
         res_name : str
-            Name of the titratable residue (e.g., ``"ASP"``, ``"GL4"``, ``"HIP"``).
+            Name of the titratable residue (e.g. ``"AS4"``, ``"GL4"``, ``"HIP"``).
 
         Returns
         -------
-        list of dict
-            A list of protonation-state dictionaries, each containing::
-
-                {
-                    "index": int,
-                    "g_k": float,
-                    "proton_count": int,
-                    "atom_charges": { atom_name: charge, ... }
-                }
-
-            If the residue is not titratable, an empty list is returned.
+        list of ProtonationState
+            The residue's protonation states, or an empty list if the residue is not
+            titratable (has no ``<Protons>`` block).
         """
         return self.protonation_states.get(res_name, [])
 
@@ -136,7 +160,7 @@ class CpHForceField(ForceField):
         Returns
         -------
         list of str
-            Sorted list of residue identifiers that contain ``<Protons>`` blocks.
+            Residue identifiers that contain a ``<Protons>`` block, in insertion order.
         """
         return list(self.protonation_states.keys())
 
@@ -145,22 +169,28 @@ class CpHForceField(ForceField):
     # -----------------------
     def _parseProtons(self, xml_file: str) -> None:
         """
-        Parse titration-state data from the ``<Protons>`` blocks in the XML file
-        and populate the ``TitrationSite`` data structure.
+        Parse the ``<Protons>`` blocks of the XML file into :attr:`protonation_states`.
 
-        Falls back to ``<ForceField><NonbondedForce><Atom ...>`` for missing
-        sigma/epsilon values.
+        For each ``<Atom>`` of each ``<State>``, Lennard-Jones parameters are resolved
+        with the following precedence: explicit ``sigma``/``epsilon`` attributes on the
+        atom, otherwise the per-type defaults taken from ``<NonbondedForce><Atom .../>``.
 
         Parameters
         ----------
         xml_file : str
             Path to the XML force-field file being parsed.
+
+        Raises
+        ------
+        ValueError
+            If an atom has neither explicit ``sigma``/``epsilon`` nor a matching default
+            in ``<NonbondedForce>``.
         """
         tree = ET.parse(xml_file)
         root = tree.getroot()
 
-        # Extract default sigma/epsilon from <NonbondedForce> atoms
-        default_params: Dict[str, dict] = {}
+        # Extract default sigma/epsilon (per atom type) from <NonbondedForce>.
+        default_params: Dict[str, Dict[str, float]] = {}
         for nb_force in root.iter('NonbondedForce'):
             for nb_atom in nb_force.findall('Atom'):
                 atom_type = nb_atom.get('type')
@@ -169,26 +199,26 @@ class CpHForceField(ForceField):
                 if atom_type and sigma is not None and epsilon is not None:
                     default_params[atom_type] = {
                         'sigma': float(sigma),
-                        'epsilon': float(epsilon)
+                        'epsilon': float(epsilon),
                     }
 
-        # Parse <Protons> blocks for each residue
+        # Parse <Protons> blocks for each residue.
         for residue in root.iter('Residue'):
             protons = residue.find('Protons')
             if protons is None:
-                continue  # Skip non-titratable residues
+                continue  # Skip non-titratable residues.
 
-            res_name = residue.get('name')
-            protonation_states: List[ProtonationState] = []
+            res_name = _require_attr(residue, 'name')
+            residue_states: List[ProtonationState] = []
 
             for state in protons.findall('State'):
                 atoms_list: List[Atom] = []
                 for atom_elem in state.findall('Atom'):
-                    name = atom_elem.get('name')
-                    atom_type = atom_elem.get('type')
-                    charge = float(atom_elem.get('charge'))
+                    name = _require_attr(atom_elem, 'name')
+                    atom_type = atom_elem.get('type')  # optional; may fall back to defaults
+                    charge = float(_require_attr(atom_elem, 'charge'))
 
-                    # Resolve sigma & epsilon: explicit values first, then defaults
+                    # Resolve sigma & epsilon: explicit values first, then type defaults.
                     sigma_str = atom_elem.get('sigma')
                     epsilon_str = atom_elem.get('epsilon')
 
@@ -207,16 +237,15 @@ class CpHForceField(ForceField):
                     nb_params = NonBondedParams(charge=charge, sigma=sigma, epsilon=epsilon)
                     atoms_list.append(Atom(name=name, nonbonded_params=nb_params))
 
-                # g_k -> reference_energy mapping
+                # g_k -> reference_energy mapping.
                 p_state = ProtonationState(
                     atoms=atoms_list,
-                    reference_energy=float(state.get('g_k')),
-                    proton_count=int(state.get('proton_count'))
+                    reference_energy=float(_require_attr(state, 'g_k')),
+                    proton_count=int(_require_attr(state, 'proton_count')),
                 )
-                protonation_states.append(p_state)
+                residue_states.append(p_state)
 
-            if not protonation_states:
+            if not residue_states:
                 continue
 
-
-            self.protonation_states[res_name] = protonation_states
+            self.protonation_states[res_name] = residue_states
