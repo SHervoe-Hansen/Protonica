@@ -28,7 +28,7 @@ import os
 import numpy as np
 import pytest
 from openmm.app import (
-    PDBFile, AmberPrmtopFile, AmberInpcrdFile, NoCutoff,
+    AmberPrmtopFile, AmberInpcrdFile, NoCutoff,
 )
 from openmm import (
     Context, VerletIntegrator, Platform, Vec3,
@@ -40,6 +40,7 @@ from openmm.unit import (
 
 from OpenCpH.cphforcefield import CpHForceField
 from OpenCpH.protonationbuilder import ProtonationBuilder
+from OpenCpH.tests._amber_inputs import amber_input, TITRATABLE_PROTONS, STANDARD_NAME_CASES
 
 # --------------------------------------------------------------------------
 # Path resolution (robust to the working directory pytest is launched from)
@@ -50,7 +51,6 @@ _ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
 XML = os.path.join(_ROOT, "data", "amber10-constph.xml")
 HDEF = os.path.join(_ROOT, "data", "carboxylprotons.xml")
 AMBER_DIR = os.path.join(_HERE, "amber")
-PDB_DIR = os.path.join(_HERE, "pdbs")
 
 # All titratable residues with an AMBER reference (parm7/rst7/leap.pdb/cpin) in tests/amber.
 RESIDUES = ["AS4", "GL4", "CYS", "LYS", "TYR"]
@@ -293,23 +293,29 @@ def test_lj_and_exceptions_match_amber(res):
 # repeated to account for random hydrogen placement.
 # ==========================================================================
 @pytest.mark.stochastic
-@pytest.mark.parametrize("res_std,res_cph,pdb", [
-    ("ASP", "AS4", "ACE-ASP-NME_noH_testing.pdb"),
-    ("GLU", "GL4", "ACE-GLU-NME_noH_testing.pdb"),
-])
-def test_stochastic_build_matches_amber_torsions(res_std, res_cph, pdb):
+@pytest.mark.parametrize("res_std,res_cph", STANDARD_NAME_CASES)
+def test_stochastic_build_matches_amber_torsions(res_std, res_cph):
     """
-    The full builder pipeline (rename + stochastic addHydrogens) must reproduce every
-    non-zero AMBER torsion, independent of the random hydrogen placement. Repeated
-    several times because Modeller.addHydrogens is stochastic.
+    Genuine end-to-end preparation contract: a PDB carrying a NON-constant-pH residue name
+    (ASP, GLU, LYN, ...), loaded so its connectivity is rebuilt from OpenMM's standard
+    residue templates, run through the builder (rename + stochastic addHydrogens) with the
+    constant-pH XML force field, must reproduce every non-zero AMBER torsion of the
+    corresponding constant-pH residue.
+
+    This is the "PDB + XML == AMBER" contract for the software's actual entry point,
+    exercised for every titratable residue and independent of both the random hydrogen
+    placement and the standard-vs-constant-pH input name. Repeated because
+    Modeller.addHydrogens is stochastic.
     """
     sys_a, topo_a, _ = _amber(res_cph)
     want = _nonzero_torsions_by_name(sys_a, topo_a)
 
     for rep in range(5):
-        pdbfile = PDBFile(os.path.join(PDB_DIR, pdb))
+        # as_pdb=True: connectivity comes from templates, exactly as for a user's PDB.
+        source = amber_input(res_cph, strip=TITRATABLE_PROTONS[res_cph],
+                             rename_to=res_std, as_pdb=True)
         ff = CpHForceField(XML)
-        builder = ProtonationBuilder(pdbfile, ff, hydrodef_xml=HDEF)
+        builder = ProtonationBuilder(source, ff, hydrodef_xml=HDEF)
         builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=False)
         topo = builder.getTopology()
         sys_x = ff.createSystem(topo, nonbondedMethod=NoCutoff, constraints=None)

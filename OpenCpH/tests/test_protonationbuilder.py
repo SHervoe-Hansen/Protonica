@@ -10,6 +10,7 @@ from OpenCpH.protonationbuilder import ProtonationBuilder
 from OpenCpH.integrator import createCpHMDIntegrator
 from OpenCpH.cphsimulation import CpHSimulation
 from OpenCpH.protonationbuilder import _dihedral_deg
+from OpenCpH.tests._amber_inputs import amber_input, TITRATABLE_PROTONS, STANDARD_NAME_CASES
 
 # ---------------------------------------------------------------------------
 # Data-file paths, resolved relative to this file so the tests run from any
@@ -19,8 +20,6 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
 XML = os.path.join(_ROOT, "data", "amber10-constph.xml")
 HDEF = os.path.join(_ROOT, "data", "carboxylprotons.xml")
-AMBER_DIR = os.path.join(_HERE, "amber")
-PDB_DIR = os.path.join(_HERE, "pdbs")
 
 
 # =========================================================
@@ -28,27 +27,18 @@ PDB_DIR = os.path.join(_HERE, "pdbs")
 # =========================================================
 
 @pytest.fixture
-def pdb_path():
-    return os.path.join(PDB_DIR, "ACE-ASP-NME_noH_testing.pdb")
-
-
-@pytest.fixture
 def cph_ff():
     return CpHForceField(XML)
 
 
 @pytest.fixture
-def builder(pdb_path, cph_ff):
-
-    pdb = app.PDBFile(pdb_path)
-
-    builder = ProtonationBuilder(
-        pdb,
-        cph_ff,
-        hydrodef_xml=HDEF
-    )
-
-    return builder
+def builder(cph_ff):
+    # Genuine user entry point: a standard-named (ASP) proton-less PDB. Derived from the
+    # AMBER golden files -- strip the four dummy carboxyl protons from AS4, relabel to ASP,
+    # and load via PDBFile so connectivity is rebuilt from OpenMM's residue templates
+    # (exactly how a user's plain PDB is bonded). Exercises the ASP -> AS4 mapping.
+    source = amber_input("AS4", strip=TITRATABLE_PROTONS["AS4"], rename_to="ASP", as_pdb=True)
+    return ProtonationBuilder(source, cph_ff, hydrodef_xml=HDEF)
 
 
 # =========================================================
@@ -382,47 +372,46 @@ def test_carboxyl_hydrogens_can_flip_at_high_temperature(builder, cph_ff):
 from OpenCpH.protonationbuilder import TITRATABLE_NAME_MAP
 
 
-def _amber_source(res):
-    """
-    PDBFile-like shim exposing ``.topology`` and ``.positions`` for a structure
-    that already uses a constant-pH residue name (AS4/GL4), loaded from the AMBER
-    golden files.
-
-    A bare PDB cannot be used for this case: OpenMM's ``PDBFile`` does not know the
-    internal connectivity of the non-standard AS4/GL4 residues, so it would produce
-    a topology with no intra-residue bonds. Loading through the AMBER prmtop keeps
-    the full bond graph intact, which is how a constant-pH-named structure would
-    realistically be supplied.
-    """
-    inp = app.AmberInpcrdFile(os.path.join(AMBER_DIR, f"ACE-{res}-NME.rst7"))
-    prm = app.AmberPrmtopFile(os.path.join(AMBER_DIR, f"ACE-{res}-NME.parm7"),
-                              periodicBoxVectors=inp.boxVectors)
-
-    class _Src:
-        topology = prm.topology
-        positions = inp.positions
-    return _Src()
-
-
 def test_name_map_standard_and_cph_names():
-    # Standard names map onto the constant-pH template names ...
+    # Standard / alias names map onto the constant-pH template names ...
     assert TITRATABLE_NAME_MAP["ASP"] == "AS4"
     assert TITRATABLE_NAME_MAP["GLU"] == "GL4"
     assert TITRATABLE_NAME_MAP["HIS"] == "HIP"
+    assert TITRATABLE_NAME_MAP["HID"] == "HIP"   # HID/HIE tautomer names collapse to HIP
+    assert TITRATABLE_NAME_MAP["HIE"] == "HIP"
+    assert TITRATABLE_NAME_MAP["LYN"] == "LYS"   # neutral-lysine name -> LYS
     # ... and constant-pH names map onto themselves (idempotent).
     assert TITRATABLE_NAME_MAP["AS4"] == "AS4"
     assert TITRATABLE_NAME_MAP["GL4"] == "GL4"
     assert TITRATABLE_NAME_MAP["HIP"] == "HIP"
+    assert TITRATABLE_NAME_MAP["CYS"] == "CYS"
+    assert TITRATABLE_NAME_MAP["LYS"] == "LYS"
+    assert TITRATABLE_NAME_MAP["TYR"] == "TYR"
+
+
+@pytest.mark.parametrize("res_std,res_cph", STANDARD_NAME_CASES)
+def test_nonstandard_input_name_recognized_and_renamed(res_std, res_cph, cph_ff):
+    # Edge coverage for non-constant-pH input names. A user's PDB may carry ASP, GLU, LYN,
+    # CYS, LYS or TYR; loaded via PDBFile (connectivity from OpenMM's residue templates),
+    # the builder must recognise the residue as titratable under its input name and then
+    # rename it to the constant-pH template that carries the <Protons> block.
+    source = amber_input(res_cph, strip=TITRATABLE_PROTONS[res_cph],
+                         rename_to=res_std, as_pdb=True)
+    builder = ProtonationBuilder(source, cph_ff, hydrodef_xml=HDEF)
+    assert builder.findTitratableResidues() == [(1, res_std)]
+    site = builder.initializeTitrationSites([1], add_hydrogen=True,
+                                            auto_fix_h=True, verbose=False)[0]
+    assert site.residue_name == res_cph
 
 
 def test_find_titratable_detects_standard_name(builder):
-    # The builder fixture is loaded from the ASP (standard-named) noH pdb.
+    # The builder fixture is a standard-named (ASP) proton-less structure.
     assert builder.findTitratableResidues() == [(1, "ASP")]
 
 
 @pytest.mark.parametrize("res", ["AS4", "GL4"])
 def test_find_titratable_detects_cph_name(res, cph_ff):
-    builder = ProtonationBuilder(_amber_source(res), cph_ff,
+    builder = ProtonationBuilder(amber_input(res), cph_ff,
                                  hydrodef_xml=HDEF)
     assert builder.findTitratableResidues() == [(1, res)]
 
@@ -437,7 +426,7 @@ def test_rename_asp_to_as4(builder):
 def test_cph_named_input_is_idempotent(res, cph_ff):
     # A residue already in constant-pH form must be recognised, left unchanged,
     # and still build a proper multi-state titration site.
-    builder = ProtonationBuilder(_amber_source(res), cph_ff,
+    builder = ProtonationBuilder(amber_input(res), cph_ff,
                                  hydrodef_xml=HDEF)
     site = builder.initializeTitrationSites([1], add_hydrogen=False,
                                             auto_fix_h=False, verbose=False)[0]
@@ -446,19 +435,20 @@ def test_cph_named_input_is_idempotent(res, cph_ff):
 
 
 # =========================================================
-# Missing-hydrogen detection on noH structures
+# Missing-hydrogen detection on proton-less structures
 # =========================================================
 
-@pytest.mark.parametrize("pdb,expected", [
-    ("ACE-ASP-NME_noH_testing.pdb", {"HD11", "HD12", "HD21", "HD22"}),
-    ("ACE-GLU-NME_noH_testing.pdb", {"HE11", "HE12", "HE21", "HE22"}),
+@pytest.mark.parametrize("res_cph,res_std,expected", [
+    ("AS4", "ASP", {"HD11", "HD12", "HD21", "HD22"}),
+    ("GL4", "GLU", {"HE11", "HE12", "HE21", "HE22"}),
 ])
-def test_check_missing_hydrogen_reports_carboxyl_protons(pdb, expected, cph_ff):
-    builder = ProtonationBuilder(app.PDBFile(os.path.join(PDB_DIR, pdb)), cph_ff,
-                                 hydrodef_xml=HDEF)
-    # Must work even though the residue is still named ASP/GLU (not yet renamed
-    # to AS4/GL4): this is the regression guard for checkMissingHydrogen silently
-    # skipping standard-named residues.
+def test_check_missing_hydrogen_reports_carboxyl_protons(res_cph, res_std, expected, cph_ff):
+    # Proton-less input still under its STANDARD name (ASP/GLU): derived from the AMBER
+    # golden files by stripping the dummy carboxyl protons and relabeling AS4 -> ASP /
+    # GL4 -> GLU. Regression guard for checkMissingHydrogen silently skipping standard-named
+    # residues -- it must resolve ASP -> AS4 to know which protons to expect.
+    source = amber_input(res_cph, strip=TITRATABLE_PROTONS[res_cph], rename_to=res_std, as_pdb=True)
+    builder = ProtonationBuilder(source, cph_ff, hydrodef_xml=HDEF)
     report = builder.checkMissingHydrogen(verbose=False)
     assert 1 in report, "expected missing carboxyl hydrogens to be reported"
     assert set(report[1]["missing_hydrogen"]) == expected

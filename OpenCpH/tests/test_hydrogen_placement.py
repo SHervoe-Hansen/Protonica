@@ -7,15 +7,17 @@ matches the AMBER/tleap reference structures in ``tests/amber`` (bond lengths, C
 angles, and cis/trans basin per named proton).
 
 Because ``Modeller.addHydrogens`` places hydrogens stochastically, the stochastic paths
-are repeated several times. Comparison is *geometric* (internal coordinates), not global
-Cartesian: the noH inputs are independent structures, so only the newly placed protons
-are checked against the AMBER reference geometry.
+are repeated several times. The proton-less inputs are derived from the AMBER reference by
+stripping the titratable protons, so these checks compare the *internal* geometry (bond
+lengths, C-O-H angles, cis/trans basin) of the newly placed protons against AMBER; the
+exact-position round-trip is covered separately below.
 
 Extending to more residues
 --------------------------
-Add an entry to ``CARBOXYL_RESIDUES`` with the leap reference, a noH input pdb, the two
-dihedral-defining carbons, and each oxygen's (cis_proton, trans_proton) pair. The whole
-matrix below then runs for the new residue automatically.
+Add an entry to ``CARBOXYL_RESIDUES`` with the leap reference, the standard (non-cpH)
+residue name, the two dihedral-defining carbons, and each oxygen's (cis_proton,
+trans_proton) pair; the proton-less input is derived automatically from the AMBER files.
+The whole matrix below then runs for the new residue.
 """
 import os
 import math
@@ -24,11 +26,12 @@ import warnings
 import numpy as np
 import pytest
 from openmm import Vec3
-from openmm.app import PDBFile, Modeller, AmberPrmtopFile, AmberInpcrdFile
+from openmm.app import PDBFile
 from openmm.unit import nanometer, angstrom
 
 from OpenCpH.cphforcefield import CpHForceField
 from OpenCpH.protonationbuilder import ProtonationBuilder, _dihedral_deg, _norm180
+from OpenCpH.tests._amber_inputs import amber_input
 
 # --------------------------------------------------------------------------
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,7 +39,6 @@ _ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
 XML = os.path.join(_ROOT, "data", "amber10-constph.xml")
 HDEF = os.path.join(_ROOT, "data", "carboxylprotons.xml")
 AMBER_DIR = os.path.join(_HERE, "amber")
-PDB_DIR = os.path.join(_HERE, "pdbs")
 
 # Tolerances for "essentially matches AMBER" (see module docstring / measured spread).
 OH_TOL_A = 0.06      # O-H bond length, angstrom
@@ -54,13 +56,13 @@ PROTON_POS_TOL_A = 0.25
 CARBOXYL_RESIDUES = {
     "AS4": {
         "leap": "ACE-AS4-NME_leap.pdb",
-        "noH": "ACE-ASP-NME_noH_testing.pdb",
+        "std": "ASP",
         "carbons": ("CB", "CG"),
         "oxygens": [("OD1", "HD12", "HD11"), ("OD2", "HD22", "HD21")],
     },
     "GL4": {
         "leap": "ACE-GL4-NME_leap.pdb",
-        "noH": "ACE-GLU-NME_noH_testing.pdb",
+        "std": "GLU",
         "carbons": ("CG", "CD"),
         "oxygens": [("OE1", "HE12", "HE11"), ("OE2", "HE22", "HE21")],
     },
@@ -115,13 +117,22 @@ def _amber_reference_geometry(res):
 
 
 def _build(res, add_hydrogen, auto_fix_h, from_leap=False):
-    """Run the builder on residue `res`; return (builder, sites)."""
+    """
+    Run the builder on residue `res`; return (builder, sites).
+
+    ``from_leap=False`` (default) feeds the proton-less input derived from the AMBER files
+    by stripping the residue's titratable protons; ``from_leap=True`` feeds the fully
+    protonated leap structure instead.
+    """
     cfg = CARBOXYL_RESIDUES[res]
-    src = cfg["leap"] if from_leap else cfg["noH"]
-    directory = AMBER_DIR if from_leap else PDB_DIR
-    pdb = PDBFile(os.path.join(directory, src))
+    if from_leap:
+        source = PDBFile(os.path.join(AMBER_DIR, cfg["leap"]))
+    else:
+        # Genuine user path: standard-named (ASP/GLU), connectivity from PDB templates.
+        source = amber_input(res, strip=_titratable_protons(cfg),
+                             rename_to=cfg["std"], as_pdb=True)
     ff = CpHForceField(XML)
-    builder = ProtonationBuilder(pdb, ff, hydrodef_xml=HDEF)
+    builder = ProtonationBuilder(source, ff, hydrodef_xml=HDEF)
     sites = builder.initializeTitrationSites(
         [1], add_hydrogen=add_hydrogen, auto_fix_h=auto_fix_h, verbose=False)
     return builder, sites
@@ -275,19 +286,18 @@ def _coords_by_name(topology, positions):
 def _amber_stripped_source(res, protons):
     """
     Load the AMBER reference for `res` and delete the named `protons`, returning
-    ``(modeller, amber_topology, amber_positions)``.
+    ``(stripped_modeller, amber_topology, amber_positions)``.
 
-    The Modeller is a proton-less input whose heavy atoms and non-titratable hydrogens
-    are byte-for-byte the AMBER reference, with the full bond graph intact (loaded via
-    the prmtop, since a bare AS4/GL4 PDB carries no intra-residue bonds). Feeding it back
-    through the builder therefore isolates exactly what the builder *places*.
+    ``stripped_modeller`` is a proton-less input whose heavy atoms and non-titratable
+    hydrogens are the AMBER reference, with the full bond graph intact (derived via
+    :func:`amber_input`, which loads through the prmtop since a bare AS4/GL4 PDB carries no
+    intra-residue bonds). ``amber_topology``/``amber_positions`` are the untouched
+    reference, so feeding the stripped input back through the builder isolates exactly what
+    the builder *places*.
     """
-    inp = AmberInpcrdFile(os.path.join(AMBER_DIR, f"ACE-{res}-NME.rst7"))
-    prm = AmberPrmtopFile(os.path.join(AMBER_DIR, f"ACE-{res}-NME.parm7"),
-                          periodicBoxVectors=inp.boxVectors)
-    modeller = Modeller(prm.topology, inp.positions)
-    modeller.delete([a for a in modeller.topology.atoms() if a.name in protons])
-    return modeller, prm.topology, inp.positions
+    reference = amber_input(res)
+    stripped = amber_input(res, strip=protons)
+    return stripped, reference.topology, reference.positions
 
 
 @pytest.mark.stochastic
