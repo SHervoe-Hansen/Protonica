@@ -92,7 +92,7 @@ def test_missing_lj_parameters_raises(tmp_path):
 def test_real_forcefield_parses_expected_residues():
     ff = CpHForceField(XML)
     titratable = ff.listTitratableResidues()
-    for res in ("AS4", "GL4", "CYS", "LYS", "TYR", "HIP"):
+    for res in ("AS4", "GL4", "ASH", "GLH", "CYS", "LYS", "TYR", "HIP"):
         assert res in titratable, f"{res} missing from titratable residues"
 
 
@@ -111,3 +111,88 @@ def test_real_forcefield_as4_states_and_lj_resolution():
             assert nb.charge is not None
             assert nb.sigma is not None and nb.sigma > 0.0
             assert nb.epsilon is not None
+
+
+# =========================================================
+# Malformed-XML edge cases: clear errors, not cryptic ones
+# =========================================================
+
+def _one_residue_xml(charge="-0.8", g_k="0.0", proton_count="0", atom_name='name="OD1"'):
+    return f"""
+<ForceField>
+    <Residue name="ASP">
+        <Protons>
+            <State index="0" g_k="{g_k}" proton_count="{proton_count}">
+                <Atom {atom_name} charge="{charge}" sigma="0.1" epsilon="0.1"/>
+            </State>
+        </Protons>
+    </Residue>
+</ForceField>
+"""
+
+
+def _write_ff(tmp_path, text, name="ff.xml"):
+    path = tmp_path / name
+    path.write_text(text)
+    return str(path)
+
+
+def test_non_numeric_charge_raises(tmp_path):
+    path = _write_ff(tmp_path, _one_residue_xml(charge="notanumber"))
+    with pytest.raises(ValueError, match="charge.*not a valid number"):
+        CpHForceField(path)
+
+
+def test_non_numeric_g_k_raises(tmp_path):
+    path = _write_ff(tmp_path, _one_residue_xml(g_k="lots"))
+    with pytest.raises(ValueError, match="g_k.*not a valid number"):
+        CpHForceField(path)
+
+
+def test_non_numeric_proton_count_raises(tmp_path):
+    path = _write_ff(tmp_path, _one_residue_xml(proton_count="two"))
+    with pytest.raises(ValueError, match="proton_count.*not a valid integer"):
+        CpHForceField(path)
+
+
+def test_missing_charge_attribute_raises(tmp_path):
+    # No charge attribute at all -> clear "missing" error, not a None/KeyError crash.
+    xml = _one_residue_xml().replace('charge="-0.8" ', "")
+    path = _write_ff(tmp_path, xml)
+    with pytest.raises(ValueError, match="Required attribute 'charge' is missing"):
+        CpHForceField(path)
+
+
+def test_missing_atom_name_raises(tmp_path):
+    path = _write_ff(tmp_path, _one_residue_xml(atom_name=""))  # <Atom charge=.../> no name
+    with pytest.raises(ValueError, match="Required attribute 'name' is missing"):
+        CpHForceField(path)
+
+
+_DUPLICATE_RESIDUE_XML = """
+<ForceField>
+    <Residue name="ASP">
+        <Protons>
+            <State index="0" g_k="0.0" proton_count="0">
+                <Atom name="OD1" charge="-0.8" sigma="0.1" epsilon="0.1"/>
+            </State>
+        </Protons>
+    </Residue>
+    <Residue name="ASP">
+        <Protons>
+            <State index="0" g_k="9.9" proton_count="1">
+                <Atom name="OD1" charge="-0.2" sigma="0.1" epsilon="0.1"/>
+            </State>
+        </Protons>
+    </Residue>
+</ForceField>
+"""
+
+
+def test_duplicate_residue_definition_warns_and_last_wins(tmp_path):
+    path = _write_ff(tmp_path, _DUPLICATE_RESIDUE_XML)
+    with pytest.warns(UserWarning, match="Duplicate <Protons> definition for residue 'ASP'"):
+        ff = CpHForceField(path)
+    states = ff.getResidueStates("ASP")
+    assert len(states) == 1
+    assert states[0].proton_count == 1  # the later definition overrode the earlier one
