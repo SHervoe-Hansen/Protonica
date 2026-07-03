@@ -50,6 +50,7 @@ __author__ = "Stefan Hervø-Hansen"
 #      * carboxyl hydrogen orientation rules (checkCarboxylHydrogenOrientation)
 # -----------------------------------------------------------------------------
 
+import copy
 import importlib.resources as pkg_resources
 import warnings
 from typing import Dict, List, Optional, Sequence, Tuple, Any
@@ -77,14 +78,25 @@ from .titration_data import ProtonationState, TitrationSite
 # idempotent and simply mark the residue as already being in titratable form.
 # ---------------------------------------------------------------------------
 TITRATABLE_NAME_MAP: Dict[str, str] = {
-    # carboxylates (5-state syn/anti dummy-proton model)
-    "ASP": "AS4", "AS4": "AS4",
-    "GLU": "GL4", "GL4": "GL4",
-    # histidine (all tautomer names collapse onto the fully-protonated HIP model)
+    # aspartate / glutamate carboxylates. ASP/GLU (and the constant-pH AS4/GL4) use the
+    # 5-state syn/anti dummy-proton model. ASH/GLH -- the protonated (neutral) acid names --
+    # map to their own 2-state single-real-proton templates defined in the XML.
+    "ASP": "AS4", "AS4": "AS4", "ASH": "ASH",
+    "GLU": "GL4", "GL4": "GL4", "GLH": "GLH",
+    # histidine: the AMBER tautomer names (HIS/HID/HIE) and the CHARMM names
+    # (HSD/HSE/HSP, as written by CHARMM-GUI) all collapse onto the fully-protonated
+    # HIP model.
     "HIS": "HIP", "HID": "HIP", "HIE": "HIP", "HIP": "HIP",
-    # residues whose constant-pH template shares the standard name
-    "CYS": "CYS",
+    "HSD": "HIP", "HSE": "HIP", "HSP": "HIP",
+    # cysteine: thiol (CYS) and thiolate (CYM). CYX is deliberately EXCLUDED -- a
+    # disulfide-bonded cysteine is covalently locked and cannot titrate. OpenMM's PDBFile
+    # renames CYX -> CYS on load (see pdbNames.xml), so a disulfide can arrive as a plain
+    # CYS; findTitratableResidues therefore also drops any cysteine whose SG is in an S-S
+    # bond (see :meth:`ProtonationBuilder._isDisulfideBonded`).
+    "CYS": "CYS", "CYM": "CYS",
+    # tyrosine
     "TYR": "TYR",
+    # lysine: protonated (LYS) and neutral (LYN)
     "LYS": "LYS", "LYN": "LYS",
 }
 
@@ -279,20 +291,34 @@ class ProtonationBuilder:
 
         Notes
         -----
-        Recognizes both *standard* and *constant-pH* residue names (see
-        :data:`TITRATABLE_NAME_MAP`), so structures prepared from a plain PDB
-        (ASP/GLU/HIS/CYS/TYR/LYS) and structures prepared from AMBER/tleap
-        (AS4/GL4/HIP/CYS/TYR/LYS) are both detected. Currently supports:
+        Recognizes the residue names emitted by the common preparation pipelines -- plain
+        PDB (standard names), AMBER/tleap (constant-pH names) and CHARMM/CHARMM-GUI -- via
+        :data:`TITRATABLE_NAME_MAP`. Currently supports:
 
-        - ASP/AS4, GLU/GL4   (carboxylates)
-        - HIS/HID/HIE/HIP    (histidine)
-        - CYS, TYR           (thiol/phenol)
-        - LYS/LYN            (lysine ammonium)
+        - ASP/AS4/ASH, GLU/GL4/GLH      (carboxylates; ASH/GLH keep their own template)
+        - HIS/HID/HIE/HIP, HSD/HSE/HSP  (histidine)
+        - CYS/CYM, TYR                  (thiol/phenol)
+        - LYS/LYN                       (lysine ammonium)
+
+        A cysteine whose SG participates in a disulfide (S-S) bond is **excluded**: it is
+        covalently locked and cannot titrate. This is detected from the actual bond graph
+        (see :meth:`_isDisulfideBonded`), so it holds even when the residue arrives under a
+        plain ``CYS`` name after OpenMM's ``PDBFile`` renames ``CYX`` -> ``CYS`` on load.
         """
         titratables: List[Tuple[int, str]] = []
         for res in self.modeller.topology.residues():
-            if res.name in TITRATABLE_NAME_MAP:
-                titratables.append((res.index, res.name))
+            if res.name not in TITRATABLE_NAME_MAP:
+                continue
+            # A disulfide-bonded cysteine is covalently locked and cannot titrate; drop it.
+            if TITRATABLE_NAME_MAP[res.name] == "CYS" and self._isDisulfideBonded(res):
+                warnings.warn(
+                    f"Residue {res.index} ({res.name}) has a disulfide (SG-SG) bond and "
+                    f"cannot titrate; excluding it from the titratable set.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                continue
+            titratables.append((res.index, res.name))
         return titratables
 
     def loadCustomHydrogen(self, xml_file: str) -> None:
@@ -653,12 +679,31 @@ class ProtonationBuilder:
         Raises
         ------
         ValueError
-            If any of the specified residues are not recognized as titratable.
+            If any requested index is out of range, negative, non-integer, or duplicated;
+            if it refers to a residue not recognized as titratable; or if a selected
+            residue is still missing atoms its protonation states require after any
+            requested hydrogen addition.
         """
         residues = list(self.modeller.topology.residues())
         titratable_dict = dict(self.titratable_residues)
+        n_res = len(residues)
 
-        # Validate selected residues
+        # Validate the requested indices before using them to subscript `residues`.
+        # (a) integer and in range -- a bad index would otherwise raise a cryptic IndexError
+        #     or, if negative, silently select the wrong residue via Python's wrap-around.
+        bad = [i for i in indices
+               if not isinstance(i, (int, np.integer)) or i < 0 or i >= n_res]
+        if bad:
+            raise ValueError(
+                f"Residue indices out of range for a topology with {n_res} residues: {bad}. "
+                f"Indices must be integers in [0, {n_res - 1}]."
+            )
+        # (b) unique -- duplicates would build duplicate TitrationSites for one residue.
+        duplicates = sorted({i for i in indices if list(indices).count(i) > 1})
+        if duplicates:
+            raise ValueError(f"Duplicate residue indices requested: {duplicates}.")
+
+        # (c) titratable
         invalid = [(i, residues[i].name) for i in indices if i not in titratable_dict]
         if invalid:
             raise ValueError(
@@ -703,12 +748,24 @@ class ProtonationBuilder:
         for i in indices:
             missing = self._missingStateAtoms(residues[i])
             if missing:
+                missing_heavy = [m for m in missing if not m.startswith("H")]
+                missing_h = [m for m in missing if m.startswith("H")]
+                if missing_heavy:
+                    # Heavy atoms are never added by addHydrogens -- this is a genuinely
+                    # incomplete structure, not merely absent titratable protons.
+                    raise ValueError(
+                        f"Residue {residues[i].index} ({residues[i].name}) is missing heavy "
+                        f"atoms required by its protonation states: {missing_heavy}. Heavy "
+                        f"atoms cannot be added by addHydrogens; supply a complete structure "
+                        f"for this residue."
+                        + (f" (Titratable protons are also absent: {missing_h}.)"
+                           if missing_h else "")
+                    )
                 raise ValueError(
-                    f"Residue {residues[i].index} ({residues[i].name}) is missing atoms "
-                    f"required by its protonation states: {missing}. These are titratable "
-                    f"dummy protons -- call initializeTitrationSites(..., add_hydrogen=True) "
-                    f"(the default) so they are added, or supply a structure that already "
-                    f"contains them."
+                    f"Residue {residues[i].index} ({residues[i].name}) is missing titratable "
+                    f"protons required by its protonation states: {missing_h}. Call "
+                    f"initializeTitrationSites(..., add_hydrogen=True) (the default) so they "
+                    f"are added, or supply a structure that already contains them."
                 )
 
         # 3c) If the caller skipped the orientation fix, still *check* orientation and warn
@@ -831,6 +888,37 @@ class ProtonationBuilder:
         self.modeller.positions = context.getState(getPositions=True).getPositions()
         del context, integrator
 
+    def _isDisulfideBonded(self, residue: app.Residue) -> bool:
+        """
+        Return True if `residue` is a cysteine whose SG participates in a disulfide bond.
+
+        The disulfide is detected structurally, from the topology's bond graph: the
+        residue's ``SG`` sulfur being bonded to an ``SG`` in a *different* residue. Such a
+        cysteine is covalently locked and cannot titrate, so :meth:`findTitratableResidues`
+        excludes it -- even when it arrives as a plain ``CYS`` (OpenMM's ``PDBFile`` renames
+        the conventional ``CYX`` disulfide name to ``CYS`` on load).
+
+        Parameters
+        ----------
+        residue : openmm.app.Residue
+            The residue to test.
+
+        Returns
+        -------
+        bool
+            True if an SG-SG bond links this residue's SG to another residue's SG.
+        """
+        sg = next((a for a in residue.atoms() if a.name == "SG"), None)
+        if sg is None:
+            return False
+        for bond in self.modeller.topology.bonds():
+            a1, a2 = bond[0], bond[1]
+            if a1.name == "SG" and a2.name == "SG":
+                if (a1.index == sg.index and a2.residue.index != residue.index) or \
+                   (a2.index == sg.index and a1.residue.index != residue.index):
+                    return True
+        return False
+
     def _missingStateAtoms(self, residue: app.Residue) -> List[str]:
         """
         Return the atom names required by a residue's protonation states but absent
@@ -850,9 +938,11 @@ class ProtonationBuilder:
         """
         Construct a single :class:`TitrationSite` from a residue in the Modeller topology.
 
-        The residue's protonation states are looked up in the force field and each
-        state atom is bound to its concrete topology index. Note the side effect: this
-        assigns ``atom.index`` on the force field's :class:`ProtonationState` atoms.
+        The residue's protonation states are looked up in the force field and deep-copied,
+        then each state atom is bound to its concrete topology index on the copy. The copy
+        matters: the force field hands out the same :class:`ProtonationState` objects for
+        every residue of a given type, so without it two sites of the same type would alias
+        one another's atom indices.
 
         Parameters
         ----------
@@ -873,10 +963,15 @@ class ProtonationBuilder:
             references an atom that is absent from the topology (e.g. a dummy proton that
             was never added).
         """
-        # Get the residue-specific protonation state definitions from the FF.
-        states: List[ProtonationState] = self.forcefield.getResidueStates(residue.name)
-        if len(states) == 0:
+        # Get the residue-specific protonation state definitions from the FF, and DEEP-COPY
+        # them: the force field returns the SAME ProtonationState/Atom objects for every
+        # residue of a given type, so binding topology indices onto the shared objects below
+        # would make two sites of the same type (e.g. two ASP) alias one another -- the
+        # second site built would overwrite the first's indices. Each site owns its states.
+        shared_states = self.forcefield.getResidueStates(residue.name)
+        if len(shared_states) == 0:
             raise ValueError(f"No protonation states found for residue '{residue.name}'.")
+        states: List[ProtonationState] = copy.deepcopy(shared_states)
        
         # Map atom name -> Atom
         residue_atoms = {a.name: a for a in residue.atoms()}

@@ -109,6 +109,18 @@ def test_get_random_state_requires_two_states():
         single.getRandomState()
 
 
+def test_get_random_state_never_returns_current_with_many_states():
+    # With >2 states the alternative is drawn at random; it must never be the current one.
+    states = [ProtonationState(atoms=[], reference_energy=float(i), proton_count=i)
+              for i in range(4)]
+    site = TitrationSite(residue_index=0, residue_name="T",
+                         protonation_states=states, current_state=2)
+    rng = np.random.default_rng(1)
+    drawn = {site.getRandomState(rng).proton_count for _ in range(60)}
+    assert 2 not in drawn                 # current state (proton_count=2) never chosen
+    assert drawn == {0, 1, 3}             # every other state is reachable
+
+
 def test_repr_contains_identity(site: TitrationSite):
     text = repr(site)
     assert "residue_name=TEST" in text

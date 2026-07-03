@@ -3,7 +3,7 @@ import os
 import pytest
 import numpy as np
 import openmm as mm
-from openmm import app, unit
+from openmm import app, unit, Vec3
 
 from OpenCpH.cphforcefield import CpHForceField
 from OpenCpH.protonationbuilder import ProtonationBuilder
@@ -487,7 +487,6 @@ def test_relax_hydrogens_fixes_strained_bond(builder):
     leaving heavy atoms exactly fixed. This is the deterministic guard for the stochastic
     strained-hydrogen bug (Modeller occasionally leaves a soft proton over-stretched).
     """
-    from openmm import Vec3
     from openmm.unit import nanometer
 
     builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True,
@@ -509,3 +508,162 @@ def test_relax_hydrogens_fixes_strained_bond(builder):
     bond_A = float(np.linalg.norm(relaxed[hd11] - relaxed[od1]) * 10.0)
     assert 0.90 < bond_A < 1.02, f"O-H bond not relaxed to equilibrium: {bond_A:.3f} A"
     assert np.linalg.norm(relaxed[od1] - od1_before) < 1e-4, "heavy atom OD1 moved during H relaxation"
+
+
+# =========================================================
+# Multiple titratable sites of the same type (index-aliasing regression)
+# =========================================================
+def _merge_two(res_a, res_b, offset_nm=3.0):
+    """
+    Two ``ACE-<res>-NME`` chains in a single topology, the second translated by
+    ``offset_nm`` along x so the copies do not clash. Returns a Modeller (AMBER bonds).
+    """
+    ma = amber_input(res_a)
+    mb = amber_input(res_b)
+    shifted = [Vec3(p.x + offset_nm, p.y, p.z)
+               for p in mb.positions.value_in_unit(unit.nanometer)] * unit.nanometer
+    merged = app.Modeller(ma.topology, ma.positions)
+    merged.add(mb.topology, shifted)
+    return merged  # residues: ACE AS4 NME ACE AS4 NME -> titratable at indices 1 and 4
+
+
+def test_two_sites_same_type_have_independent_atom_indices(cph_ff):
+    # Regression for the ProtonationState aliasing bug: _buildTitrationSite must deep-copy
+    # the force field's shared state objects. Two AS4 residues (indices 1 and 4) must
+    # reference their OWN atoms -- previously both aliased the last-built residue's indices.
+    builder = ProtonationBuilder(_merge_two("AS4", "AS4"), cph_ff, hydrodef_xml=HDEF)
+    site_a, site_b = builder.initializeTitrationSites([1, 4], verbose=False)
+
+    idx_a, idx_b = site_a.getAtomIndices(), site_b.getAtomIndices()
+    assert None not in idx_a and None not in idx_b
+    assert set(idx_a).isdisjoint(idx_b), "the two same-type sites share atom indices"
+
+    # each site's indices must fall within its own residue
+    res_atoms = {r.index: {a.index for a in r.atoms()} for r in builder.getTopology().residues()}
+    assert set(idx_a) <= res_atoms[1]
+    assert set(idx_b) <= res_atoms[4]
+
+
+def test_building_site_does_not_mutate_force_field_states(cph_ff):
+    # The force field's shared ProtonationState atoms must stay unbound (index None) after
+    # building a site, so a second builder using the same force field is unaffected.
+    builder = ProtonationBuilder(
+        amber_input("AS4", strip=TITRATABLE_PROTONS["AS4"], rename_to="ASP", as_pdb=True),
+        cph_ff, hydrodef_xml=HDEF)
+    builder.initializeTitrationSites([1], verbose=False)
+    assert all(atom.index is None
+               for state in cph_ff.getResidueStates("AS4") for atom in state.atoms)
+
+
+# =========================================================
+# Disulfide cysteines are excluded from titration
+# =========================================================
+
+def _add_disulfide(modeller):
+    """Add an SG-SG bond between the two cysteine SG atoms in the topology."""
+    sgs = [a for a in modeller.topology.atoms() if a.name == "SG"]
+    assert len(sgs) == 2, "expected exactly two SG atoms"
+    modeller.topology.addBond(sgs[0], sgs[1])
+    return modeller
+
+
+def test_disulfide_bonded_cysteines_are_excluded(cph_ff):
+    merged = _add_disulfide(_merge_two("CYS", "CYS"))
+    with pytest.warns(UserWarning, match="disulfide"):
+        builder = ProtonationBuilder(merged, cph_ff, hydrodef_xml=HDEF)
+        found = builder.findTitratableResidues()
+    assert found == [], "disulfide-bonded cysteines must not be titratable"
+
+
+def test_lone_cysteine_remains_titratable(cph_ff):
+    builder = ProtonationBuilder(amber_input("CYS"), cph_ff, hydrodef_xml=HDEF)
+    assert builder.findTitratableResidues() == [(1, "CYS")]
+
+
+def test_disulfide_guard_is_structural_not_name_based(cph_ff):
+    # OpenMM renames CYX -> CYS on PDB load, so the guard must key off the SG-SG bond, not
+    # the residue name. Both residues here are plain CYS but are disulfide-bonded.
+    merged = _add_disulfide(_merge_two("CYS", "CYS"))
+    assert {r.name for r in merged.topology.residues()} == {"ACE", "CYS", "NME"}
+    with pytest.warns(UserWarning, match="disulfide"):
+        builder = ProtonationBuilder(merged, cph_ff, hydrodef_xml=HDEF)
+    # a disulfide cysteine cannot be activated -- it is not in the titratable set
+    with pytest.raises(ValueError, match="non-titratable"):
+        builder.initializeTitrationSites([1], verbose=False)
+
+
+# =========================================================
+# initializeTitrationSites index validation
+# =========================================================
+
+def test_out_of_range_index_raises_clearly(builder):
+    with pytest.raises(ValueError, match="out of range"):
+        builder.initializeTitrationSites([99], verbose=False)
+
+
+def test_negative_index_raises_clearly(builder):
+    # Without validation, -1 would silently select the last residue via Python wrap-around.
+    with pytest.raises(ValueError, match="out of range"):
+        builder.initializeTitrationSites([-1], verbose=False)
+
+
+def test_duplicate_indices_raise(builder):
+    with pytest.raises(ValueError, match="[Dd]uplicate"):
+        builder.initializeTitrationSites([1, 1], verbose=False)
+
+
+def test_empty_index_list_builds_no_sites(builder):
+    assert builder.initializeTitrationSites([], verbose=False) == []
+
+
+# =========================================================
+# Prep-tool / CHARMM residue-name coverage
+# =========================================================
+
+def test_cym_thiolate_name_is_recognized_and_builds_as_cys(cph_ff):
+    # CYM (deprotonated cysteine, emitted by PROPKA/H++/pdb2pqr) must be recognised under
+    # its input name and built as the CYS constant-pH template.
+    source = amber_input("CYS", strip=TITRATABLE_PROTONS["CYS"], rename_to="CYM", as_pdb=True)
+    builder = ProtonationBuilder(source, cph_ff, hydrodef_xml=HDEF)
+    assert builder.findTitratableResidues() == [(1, "CYM")]
+    site = builder.initializeTitrationSites([1], verbose=False)[0]
+    assert site.residue_name == "CYS"
+
+
+@pytest.mark.parametrize("charmm_name", ["HSD", "HSE", "HSP"])
+def test_charmm_histidine_names_map_to_hip(charmm_name):
+    # CHARMM histidine names must resolve to the HIP constant-pH template. Asserted at the
+    # map level -- no AMBER histidine reference ships with the tests for a full build.
+    assert TITRATABLE_NAME_MAP[charmm_name] == "HIP"
+
+
+@pytest.mark.parametrize("name,cph_source", [("ASH", "AS4"), ("GLH", "GL4")])
+def test_protonated_acid_names_map_to_themselves(name, cph_source, cph_ff):
+    # ASH/GLH have their OWN 2-state single-proton definitions in the XML, so they map to
+    # themselves (not to AS4/GL4). Recognition-only: the builder must detect an ASH/GLH-named
+    # residue under its own name. (They are not yet wired for hydrogen addition, so a full
+    # build is out of scope; the structure here is a name stand-in for the constant-pH one.)
+    assert TITRATABLE_NAME_MAP[name] == name
+    src = amber_input(cph_source, rename_to=name)
+    builder = ProtonationBuilder(src, cph_ff, hydrodef_xml=HDEF)
+    assert builder.findTitratableResidues() == [(1, name)]
+
+
+def test_cyx_disulfide_name_is_not_titratable():
+    # The conventional disulfide name CYX must never be treated as titratable.
+    assert "CYX" not in TITRATABLE_NAME_MAP
+
+
+# =========================================================
+# Missing heavy atom vs missing dummy proton (distinct errors)
+# =========================================================
+
+def test_missing_heavy_atom_raises_distinct_error(cph_ff):
+    # Delete a heavy carboxyl oxygen (OD2) but keep the protons. addHydrogens cannot restore
+    # a heavy atom (and with add_hydrogen=True it fails template-matching first), so the
+    # builder's own guard must, on the add_hydrogen=False path, call out a *heavy* atom
+    # rather than misattribute the gap to titratable dummy protons.
+    source = amber_input("AS4", strip=("OD2",))  # AS4-named Modeller, OD2 removed
+    builder = ProtonationBuilder(source, cph_ff, hydrodef_xml=HDEF)
+    with pytest.raises(ValueError, match="missing heavy atoms"):
+        builder.initializeTitrationSites([1], add_hydrogen=False, auto_fix_h=False, verbose=False)

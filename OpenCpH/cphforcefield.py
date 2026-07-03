@@ -41,6 +41,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+import warnings
 import xml.etree.ElementTree as ET
 from typing import Dict, List
 from openmm.app import ForceField
@@ -75,6 +76,68 @@ def _require_attr(element: ET.Element, attribute: str) -> str:
             f"in the constant-pH force-field XML."
         )
     return value
+
+
+def _require_float(element: ET.Element, attribute: str) -> float:
+    """
+    Return a required XML attribute parsed as a float, with a clear error on failure.
+
+    Parameters
+    ----------
+    element : xml.etree.ElementTree.Element
+        The element to read from.
+    attribute : str
+        Name of the required attribute.
+
+    Returns
+    -------
+    float
+        The attribute's value parsed as a float.
+
+    Raises
+    ------
+    ValueError
+        If the attribute is missing, or is present but not a valid floating-point number.
+    """
+    raw = _require_attr(element, attribute)
+    try:
+        return float(raw)
+    except ValueError:
+        raise ValueError(
+            f"Attribute '{attribute}={raw!r}' on a <{element.tag}> element in the "
+            f"constant-pH force-field XML is not a valid number."
+        ) from None
+
+
+def _require_int(element: ET.Element, attribute: str) -> int:
+    """
+    Return a required XML attribute parsed as an int, with a clear error on failure.
+
+    Parameters
+    ----------
+    element : xml.etree.ElementTree.Element
+        The element to read from.
+    attribute : str
+        Name of the required attribute.
+
+    Returns
+    -------
+    int
+        The attribute's value parsed as an int.
+
+    Raises
+    ------
+    ValueError
+        If the attribute is missing, or is present but not a valid integer.
+    """
+    raw = _require_attr(element, attribute)
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(
+            f"Attribute '{attribute}={raw!r}' on a <{element.tag}> element in the "
+            f"constant-pH force-field XML is not a valid integer."
+        ) from None
 
 
 class CpHForceField(ForceField):
@@ -216,15 +279,15 @@ class CpHForceField(ForceField):
                 for atom_elem in state.findall('Atom'):
                     name = _require_attr(atom_elem, 'name')
                     atom_type = atom_elem.get('type')  # optional; may fall back to defaults
-                    charge = float(_require_attr(atom_elem, 'charge'))
+                    charge = _require_float(atom_elem, 'charge')
 
                     # Resolve sigma & epsilon: explicit values first, then type defaults.
                     sigma_str = atom_elem.get('sigma')
                     epsilon_str = atom_elem.get('epsilon')
 
                     if sigma_str is not None and epsilon_str is not None:
-                        sigma = float(sigma_str)
-                        epsilon = float(epsilon_str)
+                        sigma = _require_float(atom_elem, 'sigma')
+                        epsilon = _require_float(atom_elem, 'epsilon')
                     elif atom_type and atom_type in default_params:
                         sigma = default_params[atom_type]['sigma']
                         epsilon = default_params[atom_type]['epsilon']
@@ -240,12 +303,19 @@ class CpHForceField(ForceField):
                 # g_k -> reference_energy mapping.
                 p_state = ProtonationState(
                     atoms=atoms_list,
-                    reference_energy=float(_require_attr(state, 'g_k')),
-                    proton_count=int(_require_attr(state, 'proton_count')),
+                    reference_energy=_require_float(state, 'g_k'),
+                    proton_count=_require_int(state, 'proton_count'),
                 )
                 residue_states.append(p_state)
 
             if not residue_states:
                 continue
 
+            if res_name in self.protonation_states:
+                warnings.warn(
+                    f"Duplicate <Protons> definition for residue '{res_name}' in the "
+                    f"constant-pH force-field XML; the later definition overrides the "
+                    f"earlier one.",
+                    UserWarning,
+                )
             self.protonation_states[res_name] = residue_states

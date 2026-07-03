@@ -237,7 +237,7 @@ def test_add_without_fix_is_valid_but_may_warn(res):
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
 @pytest.mark.parametrize("auto_fix_h", [True, False])
 def test_no_addH_on_protonless_input_raises_clearly(res, auto_fix_h):
-    with pytest.raises(ValueError, match="missing atoms required by its protonation states"):
+    with pytest.raises(ValueError, match="missing titratable protons required by its protonation states"):
         _build(res, add_hydrogen=False, auto_fix_h=auto_fix_h)
 
 
