@@ -2,7 +2,7 @@
 cphforcefield.py: Provides the CpHForceField class extending OpenMM ForceField to
 support titratable residues with multiple protonation states.
 
-This software is part of the Protonia project, which provides a Python-based
+This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
 
 Authors:

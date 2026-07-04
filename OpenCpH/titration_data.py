@@ -3,7 +3,7 @@ titration_data.py: Provides dataclasses and data structures to store and manage
 titration information for constant-pH molecular dynamics (CpHMD) simulations,
 including titration sites, protonation states, charges, and Lennard-Jones parameters.
 
-This software is part of the Protonia project, which provides a Python-based
+This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
 
 Authors:
