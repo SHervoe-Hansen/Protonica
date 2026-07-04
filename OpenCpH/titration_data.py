@@ -262,7 +262,7 @@ class TitrationSite:
         indices = list(range(len(self.protonation_states)))
         indices.remove(self.current_state)
 
-        random_index = rng.choice(indices, size=1)
+        random_index = int(rng.choice(indices))
         return self.protonation_states[random_index]
 
     def getCurrentStateIndex(self) -> int:
