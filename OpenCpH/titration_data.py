@@ -43,7 +43,7 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, cast
 import numpy as np
 
 
@@ -259,11 +259,11 @@ class TitrationSite:
         if rng is None:
             rng = np.random.default_rng()
 
-        indices = list(range(len(self.protonation_states)))
-        indices.remove(self.current_state)
+        # Filter out the current state
+        alternatives = [state for state in self.protonation_states if state != self.current_state]
 
-        random_index = rng.choice(indices, size=1)
-        return self.protonation_states[random_index]
+        chosen_state = cast(ProtonationState, rng.choice(alternatives))
+        return chosen_state
 
     def getCurrentStateIndex(self) -> int:
         """
