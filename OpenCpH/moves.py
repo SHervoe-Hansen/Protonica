@@ -155,8 +155,25 @@ class MoveKernel:
 
 class SingleSiteMove:
     """
-    Selects a single random site and attempts to change its macrostate,
-    selecting uniformly among the available microstates in the new macrostate.
+    Select a random site and propose a new microstate by choosing a macrostate
+    UNIFORMLY (including the current one) and then a microstate within it
+    uniformly.
+
+    Choosing the macrostate uniformly -- P(macro) = 1/K over the K macrostates,
+    *not* weighted by microstate count -- is what makes the macrostate populations
+    degeneracy-free: they follow the energetics/pKa, not the number of microstates
+    used to represent each macrostate. Weighting by count would cancel against the
+    uniform within-macro choice and collapse to uniform-over-microstates, leaking
+    the degeneracy into the macrostate populations. Because the current macrostate
+    is allowed, the move also proposes same-macrostate (tautomer) changes, so it
+    stays ergodic even when one macrostate is energetically inaccessible (e.g. a
+    carboxyl at very low pH, always protonated, where the proton must still hop
+    between oxygens). The proposal is degeneracy-balanced, so log_q_fwd = log_q_rev = 0.
+
+    Landing on the current microstate -- unavoidable roughly half the time from a
+    single-microstate macrostate -- is returned as a NULL proposal (new == old): a
+    deliberate stay. The caller must COUNT it as a step, never retry it away; that
+    self-proposal probability is part of what makes the distribution degeneracy-free.
     """
     requires_positions = False
 
@@ -169,70 +186,24 @@ class SingleSiteMove:
         site_index = random.randrange(len(sites))
         site = sites[site_index]
         states = site.protonation_states
-        old_state_idx = int(site.current_state)
-        old_state = states[old_state_idx]
 
+        # Group microstate indices by macrostate (number of bound protons).
         macro_groups: Dict[int, List[int]] = {}
         for i, s in enumerate(states):
-            macro = int(s.proton_count or 0)
-            macro_groups.setdefault(macro, []).append(i)
+            macro_groups.setdefault(int(s.proton_count or 0), []).append(i)
 
-        current_macro = int(old_state.proton_count or 0)
-        macro_options = [m for m in macro_groups if m != current_macro]
+        # Step 1: macrostate chosen UNIFORMLY over all macrostates (incl. current).
+        chosen_macro = random.choice(list(macro_groups))
 
-        if not macro_options:
-            return None
+        # Step 2: microstate chosen uniformly within that macrostate.
+        new_state_idx = int(random.choice(macro_groups[chosen_macro]))
 
-        weights = [len(macro_groups[m]) for m in macro_options]
-        probs = np.array(weights) / sum(weights)
-
-        # Cast back to standard int for strict typing
-        new_macro = int(np.random.choice(macro_options, p=probs))
-        new_state_idx = int(random.choice(macro_groups[new_macro]))
-
+        # new == old is a valid null move (a stay), returned explicitly so the
+        # caller counts it rather than retrying.
         return ProposalDict(
             sites=[site_index],
-            old_states=[old_state_idx],
+            old_states=[int(site.current_state)],
             new_states=[new_state_idx],
-            log_q_fwd=0.0,
-            log_q_rev=0.0
-        )
-
-
-class TautomerMove:
-    """
-    Shifts a site to a different microstate within its current macrostate.
-    Does not alter the net charge of the system.
-    """
-    requires_positions = False
-
-    @staticmethod
-    def propose(titration_data: Any) -> Optional[ProposalDict]:
-        sites = titration_data.titration_sites
-        candidates: List[Tuple[int, List[int]]] = []
-
-        for i, site in enumerate(sites):
-            states = site.protonation_states
-            current = states[site.current_state]
-
-            same_macro = [
-                j for j, s in enumerate(states)
-                if (s.proton_count or 0) == (current.proton_count or 0) and j != site.current_state
-            ]
-            if same_macro:
-                candidates.append((i, same_macro))
-
-        if not candidates:
-            return None
-
-        site_index, options = random.choice(candidates)
-        old_state = int(sites[site_index].current_state)
-        new_state = int(random.choice(options))
-
-        return ProposalDict(
-            sites=[site_index],
-            old_states=[old_state],
-            new_states=[new_state],
             log_q_fwd=0.0,
             log_q_rev=0.0
         )

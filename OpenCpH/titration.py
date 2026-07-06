@@ -18,7 +18,6 @@ from .ncmc import NCMCMove
 from .moves import (
     MoveKernel,
     SingleSiteMove,
-    TautomerMove,
     TransferMove,
     SwendsenWangFlipMove,
     ClusterWireMove,
@@ -88,12 +87,20 @@ class TitrationManager:
         Returns
         -------
         bool
-            True if the proposed move was accepted, False if rejected or if
-            no valid proposal could be generated.
+            True if the proposed move was accepted, False if rejected, if the
+            proposal was a null "stay" move, or if no valid proposal could be
+            generated.
         """
         proposal: ProposalDict | None = self.move.propose(self.titration_data, self.simulation)
 
         if proposal is None:
+            return False
+
+        # A null proposal (every site stays put) is a deliberate "stay" -- e.g.
+        # SingleSiteMove landing on the current microstate. It needs no NCMC switch
+        # and no acceptance test; count it as a step that leaves the state unchanged.
+        # (Without this guard _acceptMove raises, finding no charge-toggling proton.)
+        if all(old == new for old, new in zip(proposal["old_states"], proposal["new_states"])):
             return False
 
         # Snapshot programmatic state vector to allow easy reversion
