@@ -3,35 +3,28 @@ titration.py
 
 Monte Carlo driver for constant-pH molecular dynamics (CpHMD).
 
-This module acts as the central orchestrator for protonation state sampling.
-It couples the proposal generation (MoveKernel) with the physical state
-transitions (NCMCMove), evaluating the rigorous nonequilibrium Metropolis-Hastings
-acceptance criterion to maintain detailed balance.
+This module acts as the central orchestrator for protonation-state sampling. Each
+NCMC stage is a sweep produced by the Scheduler -- one proposal per titratable site,
+covering every site once -- and each proposal is run as an independent NCMC move
+(NCMCMove) with a rigorous nonequilibrium Metropolis-Hastings accept/reject.
 """
 import json
 import math
 import random
 from pathlib import Path
-from typing import Any
+from typing import Any, List
 from .titration_data import TitrationSite
 from .ncmc import NCMCMove
-from .moves import (
-    MoveKernel,
-    SingleSiteMove,
-    TransferMove,
-    SwendsenWangFlipMove,
-    ClusterWireMove,
-    ProposalDict
-)
+from .moves import Scheduler, Proposal
 
 
 class TitrationManager:
     """
     Constant-pH Monte Carlo driver.
 
-    Coordinates protonation-state sampling during CpHMD simulations by managing
-    the proposal pipeline, triggering NCMC integration, and evaluating the
-    subsequent thermodynamic acceptance probabilities.
+    Coordinates protonation-state sampling during CpHMD simulations: it asks the
+    Scheduler for one NCMC stage's worth of proposals (every site, once), runs each as
+    an NCMC move, and evaluates the thermodynamic acceptance for each.
     """
 
     def __init__(self, simulation: Any) -> None:
@@ -46,14 +39,6 @@ class TitrationManager:
         """
         self.simulation = simulation
 
-        # Initialize standard moves.
-        # SwendsenWangFlipMove or ClusterWireMove can be added to this list for
-        # highly correlated networks.
-        self.move = MoveKernel(
-            moves=[SingleSiteMove()],
-            weights=[1.0]
-        )
-        
         self.protonation = simulation.protonation
         self.titration_data = simulation._titration_data
 
@@ -70,47 +55,67 @@ class TitrationManager:
         )
 
     # ------------------------------------------------------------------
-    # Main MC move
+    # NCMC stage: sweep every site once
     # ------------------------------------------------------------------
 
-    def attemptMove(self) -> bool:
+    def run_ncmc_stage(self) -> List[int]:
         """
-        Attempts a single nonequilibrium candidate Monte Carlo (NCMC) move.
+        Run one NCMC stage: sweep every titratable site once and return the resulting
+        protonation-state vector (one state index per site), which the IO layer records.
+
+        The Scheduler produces a partition of the sites (v1: all singletons, random
+        order); each group's proposal is run as an independent NCMC move with its own
+        accept/reject, so every site attempts a change exactly once per stage.
+
+        Notes
+        -----
+        In the intended physical protocol the non-water solute is FROZEN for the whole
+        stage (only water relaxes during each NCMC switch); implementing that freeze is
+        the remaining NCMC-physics step. It does not affect this v1's proposal detailed
+        balance -- SingleSiteMove's ``log_q`` is position-independent.
+
+        Returns
+        -------
+        list of int
+            The protonation-state index of every site after the sweep.
+        """
+        proposals = Scheduler.propose_sweep(self.titration_data)
+        for proposal in proposals:
+            self._run_proposal(proposal)
+        return self.protonation.getStateVector()
+
+    def _run_proposal(self, proposal: Proposal) -> bool:
+        """
+        Run one group proposal as an NCMC move with its own accept/reject.
 
         Workflow:
-        1. Propose a graph/state change via the MoveKernel.
-        2. Snapshot the current thermodynamic and programmatic state.
-        3. Run the NCMC integrator to physically alter charges while accumulating work.
-        4. Evaluate the acceptance criterion.
-        5. Revert the coordinates and parameters if rejected.
+        1. Snapshot the current programmatic state (for reversion).
+        2. Run the NCMC integrator to physically alter charges while accumulating work.
+        3. Evaluate the acceptance criterion.
+        4. Revert the parameters and coordinates if rejected.
+
+        A null proposal (every site stays; :attr:`Proposal.is_null`) is a no-op stay: it
+        needs no NCMC switch or acceptance test, and is skipped here -- without this
+        guard ``_acceptMove`` raises, finding no charge-toggling proton.
+
+        Parameters
+        ----------
+        proposal : Proposal
+            The proposal to run.
 
         Returns
         -------
         bool
-            True if the proposed move was accepted, False if rejected, if the
-            proposal was a null "stay" move, or if no valid proposal could be
-            generated.
+            True if the move was accepted, False if rejected or a null stay.
         """
-        proposal: ProposalDict | None = self.move.propose(self.titration_data, self.simulation)
-
-        if proposal is None:
-            return False
-
-        # A null proposal (every site stays put) is a deliberate "stay" -- e.g.
-        # SingleSiteMove landing on the current microstate. It needs no NCMC switch
-        # and no acceptance test; count it as a step that leaves the state unchanged.
-        # (Without this guard _acceptMove raises, finding no charge-toggling proton.)
-        if all(old == new for old, new in zip(proposal["old_states"], proposal["new_states"])):
+        if proposal.is_null:
             return False
 
         # Snapshot programmatic state vector to allow easy reversion
         state_vector_snapshot = self.protonation.getStateVector()
 
         # Execute NCMC protocol (modifies OpenMM parameters internally)
-        work, cached_context = self.ncmc_move.run(
-            proposal,
-            self.titration_data
-        )
+        work, cached_context = self.ncmc_move.run(proposal, self.titration_data)
 
         accepted = self._acceptMove(proposal, work)
 
@@ -118,13 +123,13 @@ class TitrationManager:
             self._applyProposal(proposal)
             return True
 
-        # Move rejected: Restore the original particle parameters and coordinate states
+        # Move rejected: restore the original particle parameters and coordinate states
         self.protonation.setStateVector(state_vector_snapshot)
         self.ncmc_move.reject(cached_context)
 
         return False
 
-    def _acceptMove(self, proposal: ProposalDict, work: float) -> bool:
+    def _acceptMove(self, proposal: Proposal, work: float) -> bool:
         """
         Evaluates the Metropolis-Hastings criterion for the proposed move.
 
@@ -134,13 +139,13 @@ class TitrationManager:
         Where:
         - W_NCMC is the accumulated nonequilibrium work from the integrator.
         - ΔG_pH is the thermodynamic bias applied by the solution pH.
-        - q_rev / q_fwd represent the asymmetric graph formation and state-selection
-          probabilities from complex proposals (e.g., Swendsen-Wang).
+        - q_rev / q_fwd are the reverse/forward proposal densities (equal, hence
+          cancelling, for the balanced SingleSiteMove).
 
         Parameters
         ----------
-        proposal : ProposalDict
-            The dictionary containing state changes and proposal probabilities.
+        proposal : Proposal
+            The proposal containing state changes and proposal probabilities.
         work : float
             The accumulated dimensional nonequilibrium work from the NCMC protocol.
 
@@ -157,11 +162,11 @@ class TitrationManager:
 
         # Calculate the chemical work (ΔG_pH) for all participating sites
         for site_idx, old_idx, new_idx in zip(
-                proposal["sites"],
-                proposal["old_states"],
-                proposal["new_states"]
+                proposal.sites,
+                proposal.old_states,
+                proposal.new_states
         ):
-            site : TitrationSite = self.titration_data.titration_sites[site_idx]
+            site: TitrationSite = self.titration_data.titration_sites[site_idx]
 
             old_state = site.protonation_states[old_idx]
             new_state = site.protonation_states[new_idx]
@@ -181,13 +186,12 @@ class TitrationManager:
             if target_atom is None:
                 raise ValueError("Unable to determine titratable proton")
             # Fetch reference pKa from pKa_map
-            res = self.pka_map["residues"].get(site.residue_name, {}) # Empty dict here to make the next .get call valid
+            res = self.pka_map["residues"].get(site.residue_name, {})  # Empty dict here to make the next .get call valid
 
             pka = res.get(target_atom, res.get("default"))
 
             if pka is None:
                 raise ValueError("No pKa value found. Check definition")
-                
 
             # ΔG_pH = ln(10) * RT * (pH - pKa) * Δn
             delta_g_ph += math.log(10.0) * rt_energy * (current_ph - pka) * delta_n
@@ -200,7 +204,7 @@ class TitrationManager:
         log_accept = (
             -work_dimless
             - delta_g_dimless
-            + (proposal["log_q_rev"] - proposal["log_q_fwd"])
+            + (proposal.log_q_rev - proposal.log_q_fwd)
         )
 
         if log_accept >= 0.0:
@@ -209,7 +213,7 @@ class TitrationManager:
         # Stochastic evaluation for values < 0.0
         return math.log(random.random()) < log_accept
 
-    def _applyProposal(self, proposal: ProposalDict) -> None:
+    def _applyProposal(self, proposal: Proposal) -> None:
         """
         Updates the Python-side tracking arrays following an accepted move.
 
@@ -219,9 +223,9 @@ class TitrationManager:
 
         Parameters
         ----------
-        proposal : ProposalDict
+        proposal : Proposal
             The accepted move containing the indices of the altered sites and states.
         """
-        for site_idx, new_state_idx in zip(proposal["sites"], proposal["new_states"]):
+        for site_idx, new_state_idx in zip(proposal.sites, proposal.new_states):
             # strict=False avoids a redundant updateParametersInContext call
             self.protonation.setState(site_idx, new_state_idx, strict=False)

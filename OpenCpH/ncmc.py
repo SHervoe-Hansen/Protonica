@@ -374,9 +374,9 @@ class NCMCMove:
         cached = cache_state(self.context)
 
         try:
-            sites = proposal["sites"]
-            old_states = proposal["old_states"]
-            new_states = proposal["new_states"]
+            sites = proposal.sites
+            old_states = proposal.old_states
+            new_states = proposal.new_states
 
             atoms_from = []
             atoms_to = []

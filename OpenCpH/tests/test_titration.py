@@ -1,11 +1,12 @@
 """
 Unit tests for OpenCpH.titration.TitrationManager (the MC driver / integration layer).
 
-Currently focused on the null-move guard: SingleSiteMove can return a null "stay"
-proposal (new == old) when it lands on the current microstate. ``attemptMove`` must
-treat that as a no-op step rather than feeding it to NCMC + the acceptance test,
-which would raise (there is no charge-toggling proton to identify). The full
-accept/reject cycle is covered as the NCMC layer is validated (Week 29).
+Focus: the null-move guard and the sweep structure. SingleSiteMove can return a null
+"stay" (Proposal.is_null) when it lands on the current microstate; ``_run_proposal``
+must treat that as a no-op stay rather than feeding it to NCMC + the acceptance test,
+which would raise (no charge-toggling proton to identify). ``run_ncmc_stage`` sweeps
+every site once and returns the full state vector. The full accept/reject cycle over
+live NCMC is covered as the NCMC layer is validated (Week 29).
 """
 import pytest
 import openmm as mm
@@ -14,6 +15,7 @@ from openmm import Platform
 from OpenCpH.cphsimulation import CpHSimulation
 from OpenCpH.integrator import createCpHMDIntegrator
 from OpenCpH.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
+from OpenCpH.moves import Proposal
 
 
 @pytest.fixture
@@ -48,27 +50,26 @@ def dummy_simulation():
     return CpHSimulation(None, system, integrator, [site], platform)
 
 
-class _StubMove:
-    """A move-kernel stand-in that returns a fixed proposal."""
-
-    def __init__(self, proposal):
-        self._proposal = proposal
-
-    def propose(self, titration_data, simulation):
-        return self._proposal
-
-
-def test_attemptMove_treats_null_proposal_as_stay(dummy_simulation):
+def test_run_proposal_treats_null_as_stay(dummy_simulation):
     sim = dummy_simulation
     tm = sim.titration
 
-    # A null "stay" proposal (new == old). Without the guard this reaches
-    # _acceptMove, which raises ValueError (no charge-toggling proton to identify).
-    tm.move = _StubMove({
-        "sites": [0], "old_states": [0], "new_states": [0],
-        "log_q_fwd": 0.0, "log_q_rev": 0.0,
-    })
-
+    # A null "stay" proposal (new == old). Without the guard this reaches _acceptMove,
+    # which raises ValueError (no charge-toggling proton to identify).
     before = sim.protonation.getStateVector()
-    assert tm.attemptMove() is False          # counted as a step, state unchanged
+    assert tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[0])) is False
     assert sim.protonation.getStateVector() == before
+
+
+def test_run_ncmc_stage_sweeps_every_site_and_returns_vector(dummy_simulation, monkeypatch):
+    sim = dummy_simulation
+    tm = sim.titration
+
+    # Stub the per-proposal runner so the sweep structure is tested without live NCMC.
+    ran = []
+    monkeypatch.setattr(tm, "_run_proposal", lambda proposal: ran.append(proposal.sites[0]))
+
+    vector = tm.run_ncmc_stage()
+
+    assert sorted(ran) == [0]                       # the one site swept exactly once
+    assert vector == sim.protonation.getStateVector()
