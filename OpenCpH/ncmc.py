@@ -179,63 +179,64 @@ class LinearPerturbation:
             lam=0.0,
     ):
         """
-        Apply interpolated parameters for a given λ.
+        Apply interpolated nonbonded parameters for a given λ.
 
-        Works with dicts (atom_name -> value) or lists.
+        Charge, sigma, and epsilon are linearly interpolated per atom between
+        the ``atoms_from`` state (λ=0) and the ``atoms_to`` state (λ=1) and
+        written into ``nonbonded`` in place. The caller must then call
+        ``nonbonded.updateParametersInContext(context)`` to push the change to
+        the Context.
 
         Parameters
         ----------
         nonbonded : openmm.NonbondedForce
-        atom_indices : list[int]
-            List of atom indices to update
-        q_from, q_to : list[float] or dict[str, float]
-        lj_from, lj_to : list[dict] or dict[str, dict], optional
-        lam : float
-            Interpolation parameter (0 ≤ λ ≤ 1)
-        atom_names : list[str], optional
-            Required if q_from/q_to or lj_from/lj_to are dicts.
+            Force whose particle parameters are updated in place.
+        atoms_from : list[Atom]
+            Atoms of the initial state (topology indices + nonbonded params).
+        atoms_to : list[Atom]
+            Atoms of the target state; must align 1:1 with ``atoms_from`` by index.
+        lam : float, default=0.0
+            Interpolation parameter (0 ≤ λ ≤ 1).
         """
 
-        def apply(self, nonbonded, atoms_from, atoms_to, lam=0.0):
+        # --------------------------
+        # Sanity checks
+        # --------------------------
+        if len(atoms_from) != len(atoms_to):
+            raise ValueError(
+                f"atoms_from ({len(atoms_from)}) and atoms_to ({len(atoms_to)}) size mismatch"
+            )
 
-            # --------------------------
-            # Sanity checks
-            # --------------------------
-            if len(atoms_from) != len(atoms_to):
+        for a, b in zip(atoms_from, atoms_to):
+            if a.index != b.index:
                 raise ValueError(
-                    f"atoms_from ({len(atoms_from)}) and atoms_to ({len(atoms_to)}) size mismatch"
+                    f"Atom index mismatch: {a.index} != {b.index}"
                 )
 
-            for a, b in zip(atoms_from, atoms_to):
-                if a.index != b.index:
-                    raise ValueError(
-                        f"Atom index mismatch: {a.index} != {b.index}"
-                    )
+        # --------------------------
+        # Apply interpolation
+        # --------------------------
+        for atom_from, atom_to in zip(atoms_from, atoms_to):
+            charge_from = atom_from.nonbonded_params.charge
+            charge_to = atom_to.nonbonded_params.charge
 
-            # --------------------------
-            # Apply interpolation
-            # --------------------------
-            for atom_from, atom_to in zip(atoms_from, atoms_to):
-                charge_from = atom_from.nonbonded_params.charge
-                charge_to = atom_to.nonbonded_params.charge
+            charge = (1 - lam) * charge_from + lam * charge_to
 
-                charge = (1 - lam) * charge_from + lam * charge_to
+            sigma_from = atom_from.nonbonded_params.sigma
+            sigma_to = atom_to.nonbonded_params.sigma
 
-                sigma_from = atom_from.nonbonded_params.sigma
-                sigma_to = atom_to.nonbonded_params.sigma
+            epsilon_from = atom_from.nonbonded_params.epsilon
+            epsilon_to = atom_to.nonbonded_params.epsilon
 
-                epsilon_from = atom_from.nonbonded_params.epsilon
-                epsilon_to = atom_to.nonbonded_params.epsilon
+            sigma = (1 - lam) * sigma_from + lam * sigma_to
+            epsilon = (1 - lam) * epsilon_from + lam * epsilon_to
 
-                sigma = (1 - lam) * sigma_from + lam * sigma_to
-                epsilon = (1 - lam) * epsilon_from + lam * epsilon_to
-
-                nonbonded.setParticleParameters(
-                    atom_from.index,
-                    charge,
-                    sigma,
-                    epsilon,
-                )
+            nonbonded.setParticleParameters(
+                atom_from.index,
+                charge,
+                sigma,
+                epsilon,
+            )
 
 
 # ============================================================
