@@ -1,16 +1,54 @@
 """
-moves.py
+moves.py: Provides Monte Carlo proposal moves and the Scheduler that turns one NCMC
+stage into a sweep over all titratable sites, for constant-pH molecular dynamics
+(CpHMD) simulations.
 
-Monte Carlo proposal moves for constant-pH MD, plus the Scheduler that turns one
-NCMC stage into a sweep over all titratable sites.
+The current move base is deliberately minimal -- a single move type, SingleSiteMove --
+and the Scheduler visits every site exactly once per stage (all-singletons random scan),
+producing the full protonation-state vector the IO layer records. Grouping coupled sites
+into joint (pair/cluster) moves is a planned generalization; the earlier graph/cluster
+moves live in git history and will be reintroduced with the frozen-geometry detailed-
+balance treatment when needed.
 
-The current move base is deliberately minimal -- a single move type, SingleSiteMove
--- and the Scheduler visits every site exactly once per stage (all-singletons random
-scan), producing the full protonation-state vector the IO layer records. Grouping
-coupled sites into joint (pair/cluster) moves is a planned generalization; the earlier
-graph/cluster moves live in git history and will be reintroduced with the frozen-
-geometry detailed-balance treatment when needed.
+This software is part of the Protonica project, which provides a Python-based
+implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
+
+Authors:
+    Stefan Hervø-Hansen
+Contributors:
+    Nobuyuki Matubayasi
+
+Institution: Osaka University
+Funding: [Include funding source here]
+
+Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
+All rights reserved.
+
+License: MIT License
+See the LICENSE file for details.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+For citation details, see the `CITATION` file in the root directory.
 """
+__author__ = "Stefan Hervø-Hansen"
+
 import random
 from dataclasses import dataclass
 from typing import Any, Dict, List
@@ -42,7 +80,14 @@ class Proposal:
 
     @property
     def is_null(self) -> bool:
-        """True if every site stays in place (a no-op "stay")."""
+        """
+        Whether every site stays in place (a no-op "stay").
+
+        Returns
+        -------
+        bool
+            ``True`` if ``new_states`` equals ``old_states`` for every site.
+        """
         return all(old == new for old, new in zip(self.old_states, self.new_states))
 
 
