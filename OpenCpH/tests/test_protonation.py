@@ -1,0 +1,294 @@
+"""
+Unit tests for OpenCpH.protonation.ProtonationController.
+
+These exercise the *apply* side of protonation control against a real (Reference-
+platform) Context: batched parameter writes, input validation, and the read-only
+observables. The fixtures build a minimal two-site system (2 titratable atoms per
+site) so multi-site batching and totals can be asserted directly.
+"""
+import warnings
+from types import SimpleNamespace
+
+import pytest
+import openmm as mm
+from openmm import Platform, unit
+
+from OpenCpH.cphsimulation import CpHSimulation
+from OpenCpH.integrator import createCpHMDIntegrator
+from OpenCpH.protonation import ProtonationController
+from OpenCpH.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
+
+
+def _charge(nonbonded_force, index):
+    charge, _, _ = nonbonded_force.getParticleParameters(index)
+    return charge.value_in_unit(unit.elementary_charge)
+
+
+# =========================================================
+# Fixtures
+# =========================================================
+
+@pytest.fixture
+def two_site_system():
+    # 4 particles = 2 titratable sites x 2 atoms, each registered with a real
+    # NonbondedForce (initialised to zero charge) so CpHSimulation can locate it.
+    system = mm.System()
+    nonbonded = mm.NonbondedForce()
+    for _ in range(4):
+        system.addParticle(1.0)
+        nonbonded.addParticle(0.0, 1.0, 0.0)
+    system.addForce(nonbonded)
+    return system
+
+
+@pytest.fixture
+def two_site_sites():
+    # Site A "ASP" -> atoms at topology indices 0, 1; two states.
+    site_a = TitrationSite(
+        residue_index=0,
+        residue_name="ASP",
+        protonation_states=[
+            ProtonationState(
+                atoms=[
+                    Atom("OD1", 0, NonBondedParams(charge=-0.8, sigma=1.0, epsilon=0.0)),
+                    Atom("OD2", 1, NonBondedParams(charge=-0.8, sigma=1.0, epsilon=0.0)),
+                ],
+                proton_count=0,
+            ),
+            ProtonationState(
+                atoms=[
+                    Atom("OD1", 0, NonBondedParams(charge=-0.3, sigma=1.0, epsilon=0.0)),
+                    Atom("OD2", 1, NonBondedParams(charge=-0.8, sigma=1.0, epsilon=0.0)),
+                ],
+                proton_count=1,
+            ),
+        ],
+        current_state=0,
+    )
+    # Site B "GLU" -> atoms at topology indices 2, 3; three states (two are tautomers).
+    site_b = TitrationSite(
+        residue_index=1,
+        residue_name="GLU",
+        protonation_states=[
+            ProtonationState(
+                atoms=[
+                    Atom("OE1", 2, NonBondedParams(charge=-0.8, sigma=1.0, epsilon=0.0)),
+                    Atom("OE2", 3, NonBondedParams(charge=-0.8, sigma=1.0, epsilon=0.0)),
+                ],
+                proton_count=0,
+            ),
+            ProtonationState(
+                atoms=[
+                    Atom("OE1", 2, NonBondedParams(charge=-0.3, sigma=1.0, epsilon=0.0)),
+                    Atom("OE2", 3, NonBondedParams(charge=-0.8, sigma=1.0, epsilon=0.0)),
+                ],
+                proton_count=1,
+            ),
+            ProtonationState(
+                atoms=[
+                    Atom("OE1", 2, NonBondedParams(charge=-0.8, sigma=1.0, epsilon=0.0)),
+                    Atom("OE2", 3, NonBondedParams(charge=-0.3, sigma=1.0, epsilon=0.0)),
+                ],
+                proton_count=1,
+            ),
+        ],
+        current_state=0,
+    )
+    return [site_a, site_b]
+
+
+@pytest.fixture
+def two_site_simulation(two_site_system, two_site_sites):
+    integrator = createCpHMDIntegrator()
+    platform = Platform.getPlatformByName("Reference")
+    return CpHSimulation(None, two_site_system, integrator, two_site_sites, platform)
+
+
+@pytest.fixture
+def controller(two_site_simulation):
+    return two_site_simulation.protonation
+
+
+def _spy_context_updates(monkeypatch):
+    """Count NonbondedForce.updateParametersInContext calls; return the running list."""
+    calls = []
+    real = mm.NonbondedForce.updateParametersInContext
+
+    def spy(self, context):
+        calls.append(1)
+        return real(self, context)
+
+    monkeypatch.setattr(mm.NonbondedForce, "updateParametersInContext", spy)
+    return calls
+
+
+# =========================================================
+# Construction
+# =========================================================
+
+def test_reuses_simulation_nonbonded_force(two_site_simulation):
+    # Single source of truth: the controller reuses the force the simulation located
+    # rather than re-scanning to a different object.
+    assert two_site_simulation.protonation.nonbonded_force is two_site_simulation.nonbonded_force
+
+
+def test_missing_nonbonded_force_raises():
+    system = mm.System()
+    system.addParticle(1.0)  # a particle, but no NonbondedForce added
+    fake_sim = SimpleNamespace(context=None, system=system)
+    with pytest.raises(RuntimeError, match="No NonbondedForce"):
+        ProtonationController(fake_sim, [])
+
+
+# =========================================================
+# Basic bookkeeping
+# =========================================================
+
+def test_initial_bookkeeping(controller):
+    assert controller.getNumSites() == 2
+    assert len(controller) == 2
+    assert controller.getStateVector() == [0, 0]
+    assert controller.getState(0) == 0
+    assert controller.getState(1) == 0
+
+
+def test_repr_contains_summary(controller):
+    text = repr(controller)
+    assert "ProtonationController" in text
+    assert "num_sites=2" in text
+    assert "states=[0, 0]" in text
+
+
+# =========================================================
+# setState
+# =========================================================
+
+def test_setState_writes_charges_and_advances(controller):
+    controller.setState(0, 1)
+
+    # Site A (indices 0,1) now carries state-1 charges; site B (2,3) untouched (still 0).
+    assert _charge(controller.nonbonded_force, 0) == pytest.approx(-0.3)
+    assert _charge(controller.nonbonded_force, 1) == pytest.approx(-0.8)
+    assert _charge(controller.nonbonded_force, 2) == pytest.approx(0.0)
+    assert controller.getStateVector() == [1, 0]
+
+
+def test_setState_same_state_warns_when_strict(controller):
+    with pytest.warns(UserWarning, match="Current state and new state are the same"):
+        controller.setState(0, 0, strict=True)
+    assert controller.getState(0) == 0
+
+
+def test_setState_same_state_silent_when_not_strict(controller):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # any warning would fail the test
+        controller.setState(0, 0, strict=False)
+    assert controller.getState(0) == 0
+
+
+def test_setState_invalid_site_index_raises(controller):
+    with pytest.raises(ValueError, match="site_index .* out of range"):
+        controller.setState(5, 0)
+    with pytest.raises(ValueError, match="site_index .* out of range"):
+        controller.setState(-1, 0)
+
+
+def test_setState_invalid_state_index_raises(controller):
+    # Site 0 (ASP) has 2 states; index 5 is out of range and the message names the residue.
+    with pytest.raises(ValueError, match="state_index .* out of range .* ASP"):
+        controller.setState(0, 5)
+
+
+def test_none_atom_index_raises_runtime_error(controller):
+    # Simulate an unbound site: strip the topology index the builder normally assigns.
+    controller.titration_sites[0].protonation_states[1].atoms[0].index = None
+    with pytest.raises(RuntimeError, match="no .*topology index"):
+        controller.setState(0, 1)
+
+
+# =========================================================
+# setStateVector / setStates -- batching
+# =========================================================
+
+def test_setStateVector_length_mismatch_raises(controller):
+    with pytest.raises(ValueError, match="must match number of titration sites"):
+        controller.setStateVector([1])  # 2 sites, 1 entry
+
+
+def test_setStateVector_single_context_update(controller, monkeypatch):
+    calls = _spy_context_updates(monkeypatch)
+
+    controller.setStateVector([1, 1])  # both sites change
+
+    assert len(calls) == 1  # batched: one sync for the whole vector, not one per site
+    assert _charge(controller.nonbonded_force, 0) == pytest.approx(-0.3)
+    assert _charge(controller.nonbonded_force, 2) == pytest.approx(-0.3)
+    assert controller.getStateVector() == [1, 1]
+
+
+def test_setStateVector_noop_skips_update(controller, monkeypatch):
+    calls = _spy_context_updates(monkeypatch)
+
+    controller.setStateVector([0, 0])  # equals the current state vector
+
+    assert len(calls) == 0  # nothing changed -> no Context sync
+    assert controller.getStateVector() == [0, 0]
+
+
+def test_setStates_subset_single_update(controller, monkeypatch):
+    calls = _spy_context_updates(monkeypatch)
+
+    controller.setStates({0: 1, 1: 2})
+
+    assert len(calls) == 1
+    assert controller.getStateVector() == [1, 2]
+    # Site B moved to its tautomer state 2: OE1 back to -0.8, OE2 to -0.3.
+    assert _charge(controller.nonbonded_force, 2) == pytest.approx(-0.8)
+    assert _charge(controller.nonbonded_force, 3) == pytest.approx(-0.3)
+
+
+def test_setStates_all_noop_skips_update(controller, monkeypatch):
+    calls = _spy_context_updates(monkeypatch)
+
+    controller.setStates({0: 0})  # already in state 0
+
+    assert len(calls) == 0
+    assert controller.getStateVector() == [0, 0]
+
+
+# =========================================================
+# Observables
+# =========================================================
+
+def test_getCharges_reflects_current_state(controller):
+    assert controller.getCharges(0) == pytest.approx([-0.8, -0.8])
+    controller.setState(0, 1)
+    assert controller.getCharges(0) == pytest.approx([-0.3, -0.8])
+
+
+def test_proton_counts(controller):
+    assert controller.getProtonCount(0) == 0
+    assert controller.getTotalProtons() == 0
+
+    controller.setStates({0: 1, 1: 1})
+
+    assert controller.getProtonCount(0) == 1
+    assert controller.getProtonCount(1) == 1
+    assert controller.getTotalProtons() == 2
+
+
+def test_titratable_charge(controller):
+    # Both sites in state 0: (-0.8 - 0.8) + (-0.8 - 0.8) = -3.2
+    assert controller.getTitratableCharge() == pytest.approx(-3.2)
+
+    controller.setStates({0: 1, 1: 1})  # each state-1 sums to -1.1
+    assert controller.getTitratableCharge() == pytest.approx(-2.2)
+
+
+def test_residue_accessors(controller):
+    assert controller.getResidueName(0) == "ASP"
+    assert controller.getResidueIndex(0) == 0
+    assert controller.getResidueName(1) == "GLU"
+    assert controller.getResidueIndex(1) == 1
+    with pytest.raises(ValueError, match="site_index .* out of range"):
+        controller.getResidueName(2)
