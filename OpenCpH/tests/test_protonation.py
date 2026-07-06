@@ -9,6 +9,7 @@ site) so multi-site batching and totals can be asserted directly.
 import warnings
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import openmm as mm
 from openmm import Platform, unit
@@ -226,12 +227,15 @@ def test_setStateVector_single_context_update(controller, monkeypatch):
     assert controller.getStateVector() == [1, 1]
 
 
-def test_setStateVector_noop_skips_update(controller, monkeypatch):
+def test_setStateVector_is_authoritative_and_always_syncs(controller, monkeypatch):
     calls = _spy_context_updates(monkeypatch)
 
     controller.setStateVector([0, 0])  # equals the current state vector
 
-    assert len(calls) == 0  # nothing changed -> no Context sync
+    # Authoritative restore primitive: it forces one sync even when nothing
+    # changed, because it is used to revert the Context after an external writer
+    # (NCMC) where the bookkeeping already matches but the Context does not.
+    assert len(calls) == 1
     assert controller.getStateVector() == [0, 0]
 
 
@@ -292,3 +296,148 @@ def test_residue_accessors(controller):
     assert controller.getResidueIndex(1) == 1
     with pytest.raises(ValueError, match="site_index .* out of range"):
         controller.getResidueName(2)
+
+
+# =========================================================
+# Edge cases / misuse hardening
+# =========================================================
+
+def _fake_sim_with_force(n_particles=1):
+    """A minimal stand-in simulation exposing .context/.system/.nonbonded_force,
+    enough to construct a ProtonationController without building an MD Context."""
+    system = mm.System()
+    nonbonded = mm.NonbondedForce()
+    for _ in range(n_particles):
+        system.addParticle(1.0)
+        nonbonded.addParticle(0.0, 1.0, 0.0)
+    system.addForce(nonbonded)
+    return SimpleNamespace(context=None, system=system, nonbonded_force=nonbonded)
+
+
+# ---- construction validation -------------------------------------------------
+
+def test_construction_rejects_out_of_range_current_state():
+    site = TitrationSite(
+        residue_index=0,
+        residue_name="ASP",
+        protonation_states=[
+            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams())], proton_count=0),
+        ],
+        current_state=3,  # only one state exists
+    )
+    with pytest.raises(ValueError, match="current_state .* out of range"):
+        ProtonationController(_fake_sim_with_force(), [site])
+
+
+def test_construction_rejects_site_with_no_states():
+    site = TitrationSite(residue_index=0, residue_name="ASP", protonation_states=[], current_state=0)
+    with pytest.raises(ValueError, match="no protonation states"):
+        ProtonationController(_fake_sim_with_force(), [site])
+
+
+def test_empty_controller_is_graceful():
+    ctrl = ProtonationController(_fake_sim_with_force(), [])
+    assert ctrl.getNumSites() == 0
+    assert len(ctrl) == 0
+    assert ctrl.getStateVector() == []
+    assert ctrl.getTotalProtons() == 0
+    assert ctrl.getTitratableCharge() == pytest.approx(0.0)
+    ctrl.setStateVector([])   # no sites -> no-op, must not raise or touch context
+    ctrl.pushCurrentState()   # no sites -> no-op, must not raise or touch context
+
+
+# ---- type validation ---------------------------------------------------------
+
+def test_non_integer_indices_rejected(controller):
+    with pytest.raises(TypeError, match="site_index must be an integer"):
+        controller.setState(1.0, 1)
+    with pytest.raises(TypeError, match="state_index must be an integer"):
+        controller.setState(0, 1.0)
+    with pytest.raises(TypeError, match="site_index must be an integer"):
+        controller.getCharges("0")
+
+
+def test_numpy_integer_indices_accepted(controller):
+    # Snapshots / move proposals may carry NumPy ints; these must work and leave
+    # current_state as clean Python ints.
+    controller.setStateVector(np.array([1, 1]))
+    assert controller.getStateVector() == [1, 1]
+    assert all(type(s) is int for s in controller.getStateVector())
+    controller.setState(np.int64(0), np.int64(0), strict=False)
+    assert controller.getState(0) == 0
+
+
+# ---- setStates validation ----------------------------------------------------
+
+def test_setStates_invalid_key_raises(controller):
+    with pytest.raises(ValueError, match="site_index .* out of range"):
+        controller.setStates({5: 0})
+
+
+def test_setStates_invalid_value_raises(controller):
+    with pytest.raises(ValueError, match="state_index .* out of range"):
+        controller.setStates({0: 9})
+
+
+# ---- initial sync (the construction gap) -------------------------------------
+
+def test_pushCurrentState_syncs_initial_state(controller):
+    # Construction does not push the initial state: the raw force charges are 0.
+    assert _charge(controller.nonbonded_force, 0) == pytest.approx(0.0)
+
+    controller.pushCurrentState()
+
+    assert _charge(controller.nonbonded_force, 0) == pytest.approx(-0.8)  # site A state 0
+    assert _charge(controller.nonbonded_force, 2) == pytest.approx(-0.8)  # site B state 0
+    assert controller.getStateVector() == [0, 0]  # bookkeeping unchanged
+
+
+def test_pushCurrentState_single_update_and_idempotent(controller, monkeypatch):
+    calls = _spy_context_updates(monkeypatch)
+    controller.pushCurrentState()
+    controller.pushCurrentState()
+    assert len(calls) == 2  # one sync per call
+    assert _charge(controller.nonbonded_force, 0) == pytest.approx(-0.8)
+
+
+# ---- external-desync robustness (the reject-path bug) ------------------------
+
+def test_setStateVector_forces_revert_after_external_desync(controller):
+    # Mimic the NCMC path: an external writer changes Context charges WITHOUT
+    # advancing current_state, so the controller's bookkeeping still reads [0, 0].
+    snapshot = controller.getStateVector()  # [0, 0]
+    controller.nonbonded_force.setParticleParameters(0, 9.9, 1.0, 0.0)
+    controller.nonbonded_force.updateParametersInContext(controller.context)
+    assert _charge(controller.nonbonded_force, 0) == pytest.approx(9.9)
+
+    # Restore. A skip-if-unchanged revert would no-op here (bookkeeping already
+    # equals the snapshot) and leave 9.9 in place; the authoritative primitive
+    # must force the write back to state 0.
+    controller.setStateVector(snapshot)
+
+    assert _charge(controller.nonbonded_force, 0) == pytest.approx(-0.8)
+
+
+def test_pushCurrentState_reasserts_after_external_desync(controller):
+    controller.pushCurrentState()  # context now holds state [0, 0]
+    controller.nonbonded_force.setParticleParameters(2, 5.0, 1.0, 0.0)
+    controller.nonbonded_force.updateParametersInContext(controller.context)
+    assert _charge(controller.nonbonded_force, 2) == pytest.approx(5.0)
+
+    controller.pushCurrentState()
+
+    assert _charge(controller.nonbonded_force, 2) == pytest.approx(-0.8)
+
+
+def test_snapshot_restore_round_trip(controller):
+    controller.pushCurrentState()            # establish [0, 0] in the context
+    snapshot = controller.getStateVector()
+
+    controller.setStates({0: 1, 1: 2})       # move away
+    assert controller.getStateVector() == [1, 2]
+    assert _charge(controller.nonbonded_force, 3) == pytest.approx(-0.3)  # site B state 2 OE2
+
+    controller.setStateVector(snapshot)      # authoritative restore
+    assert controller.getStateVector() == [0, 0]
+    assert _charge(controller.nonbonded_force, 0) == pytest.approx(-0.8)
+    assert _charge(controller.nonbonded_force, 3) == pytest.approx(-0.8)

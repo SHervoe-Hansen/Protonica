@@ -8,17 +8,37 @@ Applies charge changes to the OpenMM system when protonation states change.
 __author__ = "Stefan Hervø-Hansen"
 
 from openmm import NonbondedForce
+import numbers
 import warnings
+
+
+def _validate_int(value, label):
+    """Raise ``TypeError`` unless ``value`` is an integer (Python or NumPy)."""
+    if not isinstance(value, numbers.Integral):
+        raise TypeError(
+            f"{label} must be an integer, got {type(value).__name__}: {value!r}"
+        )
 
 
 class ProtonationController:
     """
     Controls protonation states for titratable residues.
 
-    Responsible for updating OpenMM particle parameters when protonation
-    states change. Parameter writes are batched: changing one or many sites
-    triggers a single ``updateParametersInContext`` call, and a site's
-    ``current_state`` is only advanced once that Context sync succeeds.
+    Responsible for updating OpenMM particle parameters when protonation states
+    change. Parameter writes are batched: changing one or many sites triggers a
+    single ``updateParametersInContext`` call, and a site's ``current_state`` is
+    only advanced once that Context sync succeeds.
+
+    Two families of state-setting methods, distinguished by how they treat a site
+    already in its target state:
+
+    * *Incremental* -- :meth:`setState`, :meth:`setStates` -- skip such sites.
+      Use when this controller's bookkeeping is the source of truth.
+    * *Authoritative* -- :meth:`setStateVector`, :meth:`pushCurrentState` -- write
+      every site unconditionally. Use to (re)assert control over the Context when
+      an external writer (the builder, or the NCMC switching protocol) may have
+      changed parameters without going through this controller. The controller is
+      **not** the only writer of the ``NonbondedForce``, so restores must force.
     """
 
     def __init__(self, simulation, titration_sites):
@@ -42,12 +62,30 @@ class ProtonationController:
         if self.nonbonded_force is None:
             raise RuntimeError("No NonbondedForce found in system.")
 
+        # Fail loudly at construction if a site's initial current_state does not
+        # index a real protonation state, rather than with an opaque IndexError
+        # later during a parameter write.
+        for i, site in enumerate(self.titration_sites):
+            n_states = site.getNumStates()
+            if n_states == 0:
+                raise ValueError(
+                    f"Titration site {i} (residue {site.residue_name}) has no "
+                    f"protonation states."
+                )
+            if not (0 <= site.current_state < n_states):
+                raise ValueError(
+                    f"Titration site {i} (residue {site.residue_name}) has "
+                    f"current_state {site.current_state!r} out of range for "
+                    f"{n_states} state(s)."
+                )
+
     # ------------------------------------------------------------------
     # Validation helpers
     # ------------------------------------------------------------------
 
     def _site(self, site_index):
-        """Return the titration site at ``site_index``, validating the range."""
+        """Return the titration site at ``site_index``, validating type and range."""
+        _validate_int(site_index, "site_index")
         n = len(self.titration_sites)
         if not (0 <= site_index < n):
             raise ValueError(
@@ -57,7 +95,8 @@ class ProtonationController:
 
     @staticmethod
     def _checkStateIndex(site, state_index):
-        """Validate that ``state_index`` addresses a protonation state of ``site``."""
+        """Validate type and range of ``state_index`` against ``site``'s states."""
+        _validate_int(state_index, "state_index")
         n = site.getNumStates()
         if not (0 <= state_index < n):
             raise ValueError(
@@ -136,7 +175,7 @@ class ProtonationController:
             return
         self.nonbonded_force.updateParametersInContext(self.context)
         for site, new_state_index in pending:
-            site.current_state = new_state_index
+            site.current_state = int(new_state_index)
 
     # ------------------------------------------------------------------
     # State modification
@@ -154,7 +193,14 @@ class ProtonationController:
             Target protonation-state index.
         strict : bool, default=True
             If ``True``, warn when the target equals the current state. The no-op
-            is silent when ``False`` (used on hot paths such as move reversion).
+            is silent when ``False``.
+
+        Notes
+        -----
+        Incremental: a no-op when the site is already in ``new_state_index``. To
+        force the Context to match this controller's bookkeeping regardless (e.g.
+        to restore after an external writer), use :meth:`setStateVector` or
+        :meth:`pushCurrentState`.
         """
         site = self._site(site_index)
         self._checkStateIndex(site, new_state_index)
@@ -171,11 +217,12 @@ class ProtonationController:
         """
         Switch a subset of sites in a single Context update.
 
+        Incremental: sites already in their requested state are skipped.
+
         Parameters
         ----------
         mapping : dict of {int: int}
-            ``{site_index: new_state_index}`` for the sites to change. Sites
-            already in their requested state are skipped.
+            ``{site_index: new_state_index}`` for the sites to change.
         """
         pending = []
         for site_index, new_state_index in mapping.items():
@@ -188,14 +235,23 @@ class ProtonationController:
 
     def setStateVector(self, state_vector):
         """
-        Switch every site to the state given by ``state_vector`` in a single
-        Context update.
+        Set every site to the state given by ``state_vector`` in a single Context
+        update.
+
+        Authoritative restore primitive: unlike the incremental
+        :meth:`setState`/:meth:`setStates` (which skip a site already in its
+        target state), this *always* writes every site and syncs the Context. It
+        therefore reliably restores the Context even when this controller's
+        bookkeeping has drifted from the actual Context parameters -- as on the
+        NCMC reject path, where the switching protocol changes charges without
+        advancing ``current_state``, so a skip-if-unchanged revert would silently
+        leave the perturbed charges in place.
 
         Parameters
         ----------
         state_vector : sequence of int
             One state index per site, in site order. Must match the number of
-            titration sites. Sites already in their requested state are skipped.
+            titration sites.
         """
         if len(state_vector) != len(self.titration_sites):
             raise ValueError(
@@ -206,10 +262,25 @@ class ProtonationController:
         for site_index, new_state_index in enumerate(state_vector):
             site = self.titration_sites[site_index]
             self._checkStateIndex(site, new_state_index)
-            if site.current_state != new_state_index:
-                self._writeStateParams(site, new_state_index)
-                pending.append((site, new_state_index))
+            self._writeStateParams(site, new_state_index)
+            pending.append((site, new_state_index))
         self._commitPending(pending)
+
+    def pushCurrentState(self):
+        """
+        Write every site's *current* protonation state into the Context.
+
+        Unconditional and idempotent. Construction does not push the sites'
+        initial states into the Context (it retains whatever charges the force
+        was built with), so call this once after building to establish a
+        consistent starting point. It is also the correct way to re-assert
+        control after an external writer (e.g. the NCMC switching protocol) has
+        changed Context parameters without going through this controller.
+        """
+        for site in self.titration_sites:
+            self._writeStateParams(site, site.current_state)
+        if self.titration_sites:
+            self.nonbonded_force.updateParametersInContext(self.context)
 
     # ------------------------------------------------------------------
     # Observables
