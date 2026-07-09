@@ -1,14 +1,29 @@
 """
-moves.py: Provides Monte Carlo proposal moves and the Scheduler that turns one NCMC
-stage into a sweep over all titratable sites, for constant-pH molecular dynamics
-(CpHMD) simulations.
+moves.py: Monte Carlo moves and the Scheduler that turns one NCMC stage into a sweep
+over all titratable sites, for constant-pH molecular dynamics (CpHMD) simulations.
 
-The current move base is deliberately minimal -- a single move type, SingleSiteMove --
-and the Scheduler visits every site exactly once per stage (all-singletons random scan),
-producing the full protonation-state vector the IO layer records. Grouping coupled sites
-into joint (pair/cluster) moves is a planned generalization; the earlier graph/cluster
-moves live in git history and will be reintroduced with the frozen-geometry detailed-
-balance treatment when needed.
+Each MOVE is a self-contained class that proposes a protonation-state change for the
+site(s) it is handed and returns a :class:`Proposal`. A move owns its own detailed
+balance: when its proposal is inherently asymmetric it reports ``log_q_fwd`` / ``log_q_rev``
+for the Metropolis-Hastings acceptance (both are zero for the moves here -- their
+proposals are degeneracy-balanced by construction). The move base is two moves:
+
+    * SingleSiteMove   -- change one site's protonation state.
+    * PairTransferMove -- move a proton between two sites (conserves total protons).
+
+The SCHEDULER generates one NCMC stage's worth of proposals. It partitions the titratable
+sites so every site is covered exactly once -- lone sites become SingleSiteMove proposals,
+and spatially adjacent sites are paired (with probability ``pair_probability``) into
+PairTransferMove proposals -- and returns the list the titration driver consumes:
+
+    proposals = scheduler.propose_sweep(titration_data, positions=positions)
+    for proposal in proposals:
+        run(proposal)
+
+Two sites are neighbors when their titrating hydrogens come within ``cutoff_nm`` (2 A).
+That neighbor test reads only the (frozen) geometry, never the protonation state, so the
+probability of forming a pair is identical forward and reverse and cancels in the
+acceptance -- PairTransferMove keeps ``log_q = 0`` with no graph-formation correction.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -51,7 +66,29 @@ __author__ = "Stefan Hervø-Hansen"
 
 import random
 from dataclasses import dataclass
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
+
+import numpy as np
+
+
+def _macro_groups(site: Any) -> Dict[int, List[int]]:
+    """
+    Group a site's microstate indices by macrostate (number of bound protons).
+
+    Parameters
+    ----------
+    site : TitrationSite
+        The site whose protonation states to group.
+
+    Returns
+    -------
+    dict of {int: list of int}
+        Maps each proton count to the list of microstate indices with that count.
+    """
+    groups: Dict[int, List[int]] = {}
+    for k, s in enumerate(site.protonation_states):
+        groups.setdefault(int(s.proton_count or 0), []).append(k)
+    return groups
 
 
 @dataclass
@@ -63,14 +100,15 @@ class Proposal:
     ----------
     sites : list of int
         Indices of the titration sites this proposal changes -- one entry for a
-        single-site move, several for a future joint/cluster move.
+        single-site move, two for a pair transfer.
     old_states : list of int
         Current protonation-state index of each site, in ``sites`` order.
     new_states : list of int
         Proposed protonation-state index of each site, in ``sites`` order.
     log_q_fwd, log_q_rev : float
         Log forward/reverse proposal densities; their difference enters the
-        Metropolis-Hastings acceptance. Both zero for the balanced SingleSiteMove.
+        Metropolis-Hastings acceptance. Both zero for SingleSiteMove and
+        PairTransferMove (their asymmetric proposals are degeneracy-balanced).
     """
     sites: List[int]
     old_states: List[int]
@@ -128,12 +166,7 @@ class SingleSiteMove:
             uniform choice lands back on the current microstate.
         """
         site = titration_data.titration_sites[site_index]
-        states = site.protonation_states
-
-        # Group microstate indices by macrostate (number of bound protons).
-        macro_groups: Dict[int, List[int]] = {}
-        for i, s in enumerate(states):
-            macro_groups.setdefault(int(s.proton_count or 0), []).append(i)
+        macro_groups = _macro_groups(site)
 
         # Choose a macrostate UNIFORMLY (incl. current), then a microstate within it.
         chosen_macro = random.choice(list(macro_groups))
@@ -146,39 +179,319 @@ class SingleSiteMove:
         )
 
 
-class Scheduler:
+class PairTransferMove:
     """
-    Build one NCMC stage's sweep: a partition of the titratable sites into groups, each
-    turned into a :class:`Proposal`, covering every site exactly once in random order.
-    Titration then runs ``for proposal in proposals: ...``.
+    Transfer a single proton between two given sites, conserving total protons.
 
-    v1: every site is its own group (all-singletons), proposed by SingleSiteMove, and
-    the sites are visited in a fresh random order each sweep -- so every site attempts a
-    change once per stage, yielding the full protonation-state vector the IO layer
-    records. Grouping coupled sites into joint (pair/cluster) moves is a later
-    generalization; ``positions`` is accepted now so a geometry-based partition can slot
-    in without changing callers.
+    The scheduler hands this move a pair; the move picks a donor DIRECTION at random
+    (each site donates with probability 1/2), moves the donor to a macrostate with one
+    fewer bound proton and the acceptor to one with one more, and picks a microstate
+    uniformly within each target macrostate. It explores zwitterion / salt-bridge
+    exchange without changing the system's net charge.
+
+    Detailed balance
+    ----------------
+    * **Self-reversibility.** Randomizing the donor direction makes the reverse transfer
+      (acceptor -> donor) proposable by the same move; the 1/2 direction factor is
+      symmetric and cancels in the acceptance. If the chosen direction cannot transfer
+      (donor has no proton to give, or acceptor cannot take one) the move returns a null
+      "stay" -- it does NOT flip to the other direction, which would break that symmetry.
+    * **Degeneracy.** log_q_fwd = log_q_rev = 0, exactly as SingleSiteMove. The proposal
+      is deliberately asymmetric (uniform-within-target-macrostate, so a site's higher-
+      degeneracy macrostate is reached with lower per-microstate probability).
+      Leaving that asymmetry UNCORRECTED is precisely what divides out the microstate
+      degeneracy -- the two exchanged macrostate configurations then come out with equal
+      weight (governed by energy/pKa, not by microstate count). Reporting the true
+      proposal-density ratio instead would sample uniform-over-microstates and leak the
+      degeneracy into the configuration populations, which is wrong for CpHMD.
     """
 
     @staticmethod
-    def propose_sweep(titration_data: Any, positions: Any = None) -> List[Proposal]:
+    def propose(titration_data: Any, pair: Tuple[int, int]) -> Proposal:
         """
-        Return one proposal per titration site, covering every site exactly once, in a
-        fresh random order.
+        Propose a single-proton transfer across ``pair``.
+
+        Parameters
+        ----------
+        titration_data : TitrationData
+            The titratable sites.
+        pair : tuple of (int, int)
+            The two site indices to attempt a transfer between; the donor direction is
+            chosen randomly.
+
+        Returns
+        -------
+        Proposal
+            A two-site proposal conserving total protons (donor loses one, acceptor gains
+            one); a null "stay" when the chosen donor direction cannot transfer.
+        """
+        site_a, site_b = pair
+
+        # Randomize the donor direction (self-reversibility); the 1/2 cancels in log_q.
+        if random.random() < 0.5:
+            donor_index, acceptor_index = site_a, site_b
+        else:
+            donor_index, acceptor_index = site_b, site_a
+
+        donor = titration_data.titration_sites[donor_index]
+        acceptor = titration_data.titration_sites[acceptor_index]
+        donor_groups = _macro_groups(donor)
+        acceptor_groups = _macro_groups(acceptor)
+
+        c_donor = int(donor.protonation_states[donor.current_state].proton_count or 0)
+        c_acceptor = int(acceptor.protonation_states[acceptor.current_state].proton_count or 0)
+        want_donor, want_acceptor = c_donor - 1, c_acceptor + 1
+
+        # If the chosen direction cannot transfer, stay put (a null). Flipping to the
+        # other direction here would break the 1/2 donor-direction symmetry.
+        if want_donor not in donor_groups or want_acceptor not in acceptor_groups:
+            return Proposal(
+                sites=[donor_index, acceptor_index],
+                old_states=[donor.current_state, acceptor.current_state],
+                new_states=[donor.current_state, acceptor.current_state],
+            )
+
+        # Uniform microstate within each target macrostate; log_q stays 0 (see Notes).
+        return Proposal(
+            sites=[donor_index, acceptor_index],
+            old_states=[donor.current_state, acceptor.current_state],
+            new_states=[
+                int(random.choice(donor_groups[want_donor])),
+                int(random.choice(acceptor_groups[want_acceptor])),
+            ],
+        )
+
+
+# ---------------------------------------------------------------------------
+# Geometry helpers for the Scheduler's neighbor-based pairing
+# ---------------------------------------------------------------------------
+
+def _titrating_hydrogen_indices(site: Any) -> List[int]:
+    """
+    Topology atom indices of a site's titratable (toggling) hydrogens.
+
+    These are the atoms :meth:`TitrationSite.getTitratableHydrogens` flags -- protons
+    whose charge switches between zero (dummy) and non-zero as the residue (de)protonates.
+    In the dummy-proton model every such hydrogen is present as a particle in every state,
+    so its index (and thus its position) is a fixed structural property, independent of the
+    current protonation state. This is what keeps the Scheduler's distance-based pairing
+    detailed-balance safe.
+
+    Parameters
+    ----------
+    site : TitrationSite
+        The site to inspect.
+
+    Returns
+    -------
+    list of int
+        Topology indices of the toggling hydrogens; empty if the site has no states or its
+        atoms have not been bound to a topology yet (indices still ``None``).
+    """
+    if not site.protonation_states:
+        return []
+    names = set(site.getTitratableHydrogens())
+    return [
+        atom.index
+        for atom in site.protonation_states[0].atoms
+        if atom.name in names and atom.index is not None
+    ]
+
+
+def _min_titrating_hydrogen_distance(
+    indices_a: List[int], indices_b: List[int], positions: np.ndarray
+) -> float:
+    """
+    Minimum distance between any titrating hydrogen of site A and any of site B.
+
+    Parameters
+    ----------
+    indices_a, indices_b : list of int
+        Topology indices of the two sites' titrating hydrogens.
+    positions : numpy.ndarray
+        ``(n_atoms, 3)`` array of atom positions in nanometers.
+
+    Returns
+    -------
+    float
+        Smallest pairwise hydrogen--hydrogen distance in nanometers, or ``inf`` if either
+        site has no titrating hydrogens.
+    """
+    if not indices_a or not indices_b:
+        return float("inf")
+    pa = positions[indices_a]
+    pb = positions[indices_b]
+    diff = pa[:, None, :] - pb[None, :, :]
+    return float(np.sqrt((diff * diff).sum(axis=-1)).min())
+
+
+class Scheduler:
+    """
+    Generate one NCMC stage's proposals: a sweep that covers every titratable site exactly
+    once, in random order. Lone sites are handed to :class:`SingleSiteMove`; spatially
+    adjacent sites are paired and handed to :class:`PairTransferMove`.
+
+    The move base and its probability are the knobs, set here and reachable from
+    ``CpHSimulation(..., scheduler=...)`` / ``TitrationManager``:
+
+    * ``pair_probability = 0`` -- single-site base: every site gets a SingleSiteMove
+      (no geometry needed).
+    * ``pair_probability > 0`` -- two-move base: each site that has a titrating neighbor
+      co-titrates with one, as a PairTransferMove, with this probability; the rest get a
+      SingleSiteMove. Needs atom ``positions``.
+
+    Neighbor pairing
+    ----------------
+    Two sites are neighbors when the minimum distance between any of their titrating
+    hydrogens is within ``cutoff_nm`` (default 0.2 nm = 2 A) -- close enough to hydrogen-
+    bond, the only regime where a transfer can be accepted. Pairing is a shuffled greedy
+    walk: each still-unpaired site with an available neighbor pairs with one (chosen
+    uniformly) with probability ``pair_probability``; both then leave the pool. Every site
+    ends up in exactly one group.
+
+    Detailed balance
+    ----------------
+    The pairing reads only the (frozen) geometry and the fixed set of titrating hydrogens
+    -- never the protonation state -- so the probability of forming any given pair is the
+    same forward and reverse and cancels in the acceptance. No graph-formation
+    (Swendsen-Wang) correction is needed, and PairTransferMove keeps log_q = 0. This holds
+    because the solute is frozen during the NCMC stage (only solvent relaxes); letting it
+    move mid-switch, or making the pairing state-dependent, would break the symmetry.
+
+    Parameters
+    ----------
+    pair_probability : float, default=0.25
+        Probability, in ``[0, 1]``, that a site with an available titrating neighbor
+        co-titrates as a pair (the move-probability knob for the two-move base). Zero gives
+        the single-site base.
+    cutoff_nm : float, default=0.2
+        Neighbor cutoff, in nanometers, on the minimum titrating-hydrogen--hydrogen
+        distance (0.2 nm = 2 Angstrom).
+    """
+
+    def __init__(self, pair_probability: float = 0.25, cutoff_nm: float = 0.2):
+        if not 0.0 <= pair_probability <= 1.0:
+            raise ValueError("pair_probability must be in [0, 1].")
+        if cutoff_nm < 0.0:
+            raise ValueError("cutoff_nm must be non-negative.")
+        self.pair_probability = pair_probability
+        self.cutoff_nm = cutoff_nm
+
+    def propose_sweep(self, titration_data: Any, positions: Any = None) -> List[Proposal]:
+        """
+        Build one NCMC stage's proposals, covering every site exactly once in random order.
 
         Parameters
         ----------
         titration_data : TitrationData
             The titratable sites to sweep.
-        positions : optional
-            Accepted for forward compatibility with geometry-based partitioning; unused
-            by the v1 all-singletons strategy.
+        positions : numpy.ndarray, optional
+            ``(n_atoms, 3)`` atom positions in nanometers. Required when
+            ``pair_probability > 0`` (to find neighbors); ignored for the single-site base.
 
         Returns
         -------
         list of Proposal
-            One single-site proposal per site, in random order.
+            One proposal per group -- a SingleSiteMove proposal for each lone site, a
+            PairTransferMove proposal for each pair -- in random order.
         """
-        order = list(range(len(titration_data.titration_sites)))
+        partition = self._partition(titration_data, positions)
+        random.shuffle(partition)
+
+        proposals: List[Proposal] = []
+        for group in partition:
+            if len(group) == 1:
+                proposals.append(SingleSiteMove.propose(titration_data, group[0]))
+            else:
+                proposals.append(PairTransferMove.propose(titration_data, (group[0], group[1])))
+        return proposals
+
+    def _partition(self, titration_data: Any, positions: Any) -> List[Tuple[int, ...]]:
+        """
+        Group the sites for this stage: singletons, plus neighbor pairs when
+        ``pair_probability > 0``. Every site appears in exactly one group.
+
+        The grouping reads only geometry (never the protonation state), which is what makes
+        the pair probability cancel in the acceptance -- see the class docstring.
+
+        Parameters
+        ----------
+        titration_data : TitrationData
+            The titratable sites to partition.
+        positions : numpy.ndarray or None
+            ``(n_atoms, 3)`` atom positions in nanometers; required when
+            ``pair_probability > 0`` and unused otherwise.
+
+        Returns
+        -------
+        list of tuple of int
+            Site-index groups of size 1 (single-site) or 2 (pair), covering every site once.
+
+        Raises
+        ------
+        ValueError
+            If ``pair_probability > 0`` but ``positions`` is ``None``.
+        """
+        n_sites = len(titration_data.titration_sites)
+
+        # Single-site base: no pairing, no geometry needed.
+        if self.pair_probability == 0.0:
+            return [(i,) for i in range(n_sites)]
+
+        if positions is None:
+            raise ValueError(
+                "Pair transfers need atom positions (pair_probability > 0); call "
+                "propose_sweep with positions (TitrationManager supplies them from the "
+                "OpenMM context)."
+            )
+        adjacency = self._neighbor_graph(titration_data, np.asarray(positions))
+
+        order = list(range(n_sites))
         random.shuffle(order)
-        return [SingleSiteMove.propose(titration_data, i) for i in order]
+        available = set(order)
+        groups: List[Tuple[int, ...]] = []
+        for site in order:
+            if site not in available:
+                continue  # already claimed as an earlier site's transfer partner
+            available.discard(site)
+            candidates = [nb for nb in adjacency[site] if nb in available]
+            # Draw the pairing coin only when a neighbor is actually available: "a 25%
+            # chance a multisite titration occurs WITH A NEIGHBOR" presupposes one exists.
+            if candidates and random.random() < self.pair_probability:
+                partner = random.choice(candidates)
+                available.discard(partner)
+                groups.append((site, partner))
+            else:
+                groups.append((site,))
+        return groups
+
+    def _neighbor_graph(self, titration_data: Any, positions: np.ndarray) -> Dict[int, List[int]]:
+        """
+        Symmetric neighbor graph: sites i and j are adjacent when the minimum distance
+        between any of their titrating hydrogens is within ``cutoff_nm``.
+
+        Parameters
+        ----------
+        titration_data : TitrationData
+            The titratable sites.
+        positions : numpy.ndarray
+            ``(n_atoms, 3)`` atom positions in nanometers.
+
+        Returns
+        -------
+        dict of {int: list of int}
+            Adjacency list: site index -> indices of sites within ``cutoff_nm``.
+        """
+        sites = titration_data.titration_sites
+        h_indices = [_titrating_hydrogen_indices(s) for s in sites]
+        adjacency: Dict[int, List[int]] = {i: [] for i in range(len(sites))}
+        for i in range(len(sites)):
+            if not h_indices[i]:
+                continue
+            for j in range(i + 1, len(sites)):
+                if not h_indices[j]:
+                    continue
+                if _min_titrating_hydrogen_distance(h_indices[i], h_indices[j], positions) <= self.cutoff_nm:
+                    adjacency[i].append(j)
+                    adjacency[j].append(i)
+        return adjacency

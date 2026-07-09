@@ -11,6 +11,7 @@ live NCMC is covered as the NCMC layer is validated (Week 29).
 import pytest
 import openmm as mm
 from openmm import Platform
+from openmm import unit as u
 
 from OpenCpH.cphsimulation import CpHSimulation
 from OpenCpH.integrator import createCpHMDIntegrator
@@ -47,7 +48,12 @@ def dummy_simulation():
     )
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
-    return CpHSimulation(None, system, integrator, [site], platform)
+    sim = CpHSimulation(None, system, integrator, [site], platform)
+    # run_ncmc_stage reads positions from the context (for geometry-based pairing), so the
+    # context needs coordinates even though this fixture's default sweep ignores them.
+    sim.context.setPositions([mm.Vec3(0.0, 0.0, 0.0), mm.Vec3(0.1, 0.0, 0.0),
+                              mm.Vec3(0.2, 0.0, 0.0), mm.Vec3(0.3, 0.0, 0.0)] * u.nanometer)
+    return sim
 
 
 def test_run_proposal_treats_null_as_stay(dummy_simulation):

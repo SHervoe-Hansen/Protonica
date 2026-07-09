@@ -64,7 +64,7 @@ class CpHSimulation(Simulation):
     """
 
     def __init__(self, topology, system, compound_integrator, titration_sites, platform=None,
-                 platform_properties=None) -> None:
+                 platform_properties=None, scheduler=None) -> None:
         """
         Construct a CpH simulation object.
 
@@ -121,8 +121,9 @@ class CpHSimulation(Simulation):
         # store titration metadata in a dedicated object
         self._titration_data = TitrationData(titration_sites)
 
-        # store titration control
-        self.titration = TitrationManager(self)
+        # store titration control (scheduler builds each NCMC stage's proposal sweep;
+        # defaults to the two-move base -- single-site + 25% neighbor pair transfers)
+        self.titration = TitrationManager(self, scheduler=scheduler)
 
     @property
     def titrationSites(self):

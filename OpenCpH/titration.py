@@ -13,6 +13,7 @@ import math
 import random
 from pathlib import Path
 from typing import Any, List
+from openmm import unit as u
 from .titration_data import TitrationSite
 from .ncmc import NCMCMove
 from .moves import Scheduler, Proposal
@@ -27,7 +28,7 @@ class TitrationManager:
     an NCMC move, and evaluates the thermodynamic acceptance for each.
     """
 
-    def __init__(self, simulation: Any) -> None:
+    def __init__(self, simulation: Any, scheduler: Scheduler = None) -> None:
         """
         Initializes the TitrationManager with a given simulation context.
 
@@ -36,8 +37,16 @@ class TitrationManager:
         simulation : CpHSimulation
             The parent simulation object containing the OpenMM context, integrators,
             and topology necessary for NCMC propagation.
+        scheduler : Scheduler, optional
+            The move scheduler that builds each NCMC stage's sweep. Defaults to
+            ``Scheduler()`` -- the two-move base: single-site moves plus proton transfers
+            between neighboring sites at a 25% pair probability (``run_ncmc_stage`` feeds it
+            the context positions). Pass a configured ``Scheduler`` to change the move base
+            or its probability, e.g. ``Scheduler(pair_probability=0.0)`` for single-site
+            only, or ``Scheduler(pair_probability=0.4, cutoff_nm=0.25)``.
         """
         self.simulation = simulation
+        self.scheduler = scheduler or Scheduler()
 
         self.protonation = simulation.protonation
         self.titration_data = simulation._titration_data
@@ -63,23 +72,34 @@ class TitrationManager:
         Run one NCMC stage: sweep every titratable site once and return the resulting
         protonation-state vector (one state index per site), which the IO layer records.
 
-        The Scheduler produces a partition of the sites (v1: all singletons, random
-        order); each group's proposal is run as an independent NCMC move with its own
-        accept/reject, so every site attempts a change exactly once per stage.
+        The Scheduler produces a partition of the sites (singletons dispatched to
+        SingleSiteMove, pairs to PairTransferMove) in random order; each group's proposal
+        is run as an independent NCMC move with its own accept/reject, so every site
+        attempts a change exactly once per stage. Positions are taken once, here at the
+        start of the stage, and passed to the Scheduler so it can pair spatially adjacent
+        sites into proton transfers (when the move base includes them).
 
         Notes
         -----
         In the intended physical protocol the non-water solute is FROZEN for the whole
         stage (only water relaxes during each NCMC switch); implementing that freeze is
-        the remaining NCMC-physics step. It does not affect this v1's proposal detailed
-        balance -- SingleSiteMove's ``log_q`` is position-independent.
+        the remaining NCMC-physics step. It does not affect the proposal detailed balance:
+        SingleSiteMove's ``log_q`` is position-independent, and the neighbor pairing reads
+        only geometry (not the protonation state), so with the solute frozen the neighbor
+        graph -- and thus each pair's formation probability -- is identical forward and
+        reverse and cancels in the acceptance (PairTransferMove keeps ``log_q = 0``).
 
         Returns
         -------
         list of int
             The protonation-state index of every site after the sweep.
         """
-        proposals = Scheduler.propose_sweep(self.titration_data)
+        positions = (
+            self.simulation.context.getState(getPositions=True)
+            .getPositions(asNumpy=True)
+            .value_in_unit(u.nanometer)
+        )
+        proposals = self.scheduler.propose_sweep(self.titration_data, positions=positions)
         for proposal in proposals:
             self._run_proposal(proposal)
         return self.protonation.getStateVector()
