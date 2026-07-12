@@ -67,7 +67,8 @@ class CpHSimulation(Simulation):
     def __init__(self, topology, system, compound_integrator, titration_sites, platform=None,
                  platform_properties=None, scheduler=None, freeze: Optional[str] = "solute",
                  reference_model: str = "charge_accumulation",
-                 forcefield_water: str = "amber10_tip3p") -> None:
+                 forcefield_water: str = "amber10_tip3p",
+                 rejection_velocities: str = "reverse") -> None:
         """
         Construct a CpH simulation object.
 
@@ -104,6 +105,10 @@ class CpHSimulation(Simulation):
             (explicit K+ counter-ions). Forwarded to :class:`TitrationManager`.
         forcefield_water : str, default="amber10_tip3p"
             Force-field + water-model combination naming the reference-energy folder.
+        rejection_velocities : {"reverse", "reinitialize"}, default="reverse"
+            Velocity protocol for a REJECTED NCMC move: ``"reverse"`` flips the momenta (the
+            standard NCMC momentum flip) and ``"reinitialize"`` redraws them from the
+            Maxwell-Boltzmann distribution. Forwarded to :class:`TitrationManager`.
         """
         super().__init__(topology, system, compound_integrator, platform, platform_properties)
 
@@ -164,7 +169,8 @@ class CpHSimulation(Simulation):
         # reference_model/forcefield_water select the Delta G_ref reference-energy file)
         self.titration = TitrationManager(self, scheduler=scheduler,
                                           reference_model=reference_model,
-                                          forcefield_water=forcefield_water)
+                                          forcefield_water=forcefield_water,
+                                          rejection_velocities=rejection_velocities)
 
     @property
     def titrationSites(self):

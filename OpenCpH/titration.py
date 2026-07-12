@@ -231,7 +231,8 @@ class TitrationManager:
 
     def __init__(self, simulation: Any, scheduler: Optional[Scheduler] = None,
                  reference_model: str = "charge_accumulation",
-                 forcefield_water: str = "amber10_tip3p") -> None:
+                 forcefield_water: str = "amber10_tip3p",
+                 rejection_velocities: str = "reverse") -> None:
         """
         Initializes the TitrationManager with a given simulation context.
 
@@ -254,6 +255,12 @@ class TitrationManager:
             ``"charge_neutralization_K+"`` uses explicit K+ counter-ions.
         forcefield_water : str, default="amber10_tip3p"
             Force-field + water-model combination naming the reference-energy folder.
+        rejection_velocities : {"reverse", "reinitialize"}, default="reverse"
+            Velocity protocol applied to a REJECTED NCMC move (see :meth:`NCMCMove.reject`):
+            ``"reverse"`` flips the momenta (the standard NCMC momentum flip), while
+            ``"reinitialize"`` redraws them from the Maxwell-Boltzmann distribution at the
+            simulation temperature. Both preserve the equilibrium distribution; the flip is
+            required if velocities are otherwise carried across moves.
         """
         self.simulation = simulation
         self.scheduler = scheduler or Scheduler()
@@ -295,11 +302,14 @@ class TitrationManager:
         # (e.g. histidine HID vs HIE) as separate macrostates.
         assign_macrostates(self.titration_data.titration_sites, self.pka_map)
 
-        # NCMC engine responsible for the physical charge-changing work protocol
+        # NCMC engine responsible for the physical charge-changing work protocol; it also
+        # applies the rejected-move velocity protocol (momentum flip or MB reinitialization).
         self.ncmc_move = NCMCMove(
             context=simulation.context,
             compound_integrator=simulation.compoundIntegrator,
             nonbonded_force=simulation.nonbonded_force,
+            rejection_velocities=rejection_velocities,
+            temperature=simulation.temperature,
         )
 
     # ------------------------------------------------------------------

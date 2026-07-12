@@ -353,8 +353,34 @@ class NCMCMove:
     """
     Execute a single NCMC protonation-state proposal.
 
-    This class acts as the interface between the titration module
-    and the NCMC switching protocol.
+    This class acts as the interface between the titration module and the NCMC switching
+    protocol. On a REJECTED move it also applies the velocity protocol required to keep the
+    nonequilibrium candidate Monte Carlo chain in detailed balance (see :meth:`reject`).
+
+    Parameters
+    ----------
+    context : openmm.Context
+        The simulation context whose parameters and coordinates the switch modifies.
+    compound_integrator : openmm.CompoundIntegrator
+        The two-integrator compound (index 0 = MD, index 1 = NCMC propagator).
+    nonbonded_force : openmm.NonbondedForce
+        The force whose per-particle parameters the switch interpolates.
+    driver : NCMCDriver, optional
+        The switching-protocol driver; a default :class:`NCMCDriver` is created if omitted.
+    rejection_velocities : {"reverse", "reinitialize"}, default="reverse"
+        How velocities are handled when a move is REJECTED (see :meth:`reject`).
+        ``"reverse"`` flips the cached momenta -- the standard NCMC momentum flip;
+        ``"reinitialize"`` redraws them from the Maxwell-Boltzmann distribution, a velocity
+        Gibbs move that makes the flip unnecessary (and requires ``temperature``).
+    temperature : openmm.unit.Quantity, optional
+        Target temperature for the ``"reinitialize"`` Maxwell-Boltzmann draw. Required, and
+        only used, when ``rejection_velocities == "reinitialize"``.
+
+    Raises
+    ------
+    ValueError
+        If ``rejection_velocities`` is not one of the allowed values, or ``"reinitialize"``
+        is requested without a ``temperature``.
     """
 
     def __init__(
@@ -363,11 +389,25 @@ class NCMCMove:
         compound_integrator: mm.CompoundIntegrator,
         nonbonded_force: mm.NonbondedForce,
         driver: Optional[NCMCDriver] = None,
+        rejection_velocities: str = "reverse",
+        temperature: Optional[u.Quantity] = None,
     ):
+        if rejection_velocities not in ("reverse", "reinitialize"):
+            raise ValueError(
+                f"rejection_velocities must be 'reverse' or 'reinitialize', "
+                f"got {rejection_velocities!r}."
+            )
+        if rejection_velocities == "reinitialize" and temperature is None:
+            raise ValueError(
+                "rejection_velocities='reinitialize' requires a temperature for the "
+                "Maxwell-Boltzmann velocity draw."
+            )
         self.context = context
         self.compound_integrator = compound_integrator
         self.nonbonded = nonbonded_force
         self.driver = driver or NCMCDriver()
+        self.rejection_velocities = rejection_velocities
+        self.temperature = temperature
 
     def run(self, proposal, titration_data):
 
@@ -406,7 +446,29 @@ class NCMCMove:
 
     def reject(self, cached_state):
         """
-        Restore cached system state after a rejected move.
-        """
+        Restore the system after a rejected move, applying the velocity protocol.
 
-        restore_state(self.context, cached_state)
+        The candidate came from a deterministic, time-reversible switching protocol, so
+        simply restoring the pre-switch state ``(x_0, v_0)`` would NOT preserve the
+        equilibrium distribution -- the momentum has to be handled explicitly (Nilmeier et
+        al., PNAS 2011). Positions are always restored to ``x_0``; the velocities are then
+        set according to ``self.rejection_velocities``:
+
+        * ``"reverse"`` -- flipped to ``-v_0`` (the standard NCMC momentum flip; required for
+          detailed balance when velocities are carried across moves rather than resampled).
+        * ``"reinitialize"`` -- redrawn from the Maxwell-Boltzmann distribution at
+          ``self.temperature``. Because that distribution is symmetric in ``v``, resampling
+          makes the momentum flip unnecessary; this is a velocity Gibbs move.
+
+        Parameters
+        ----------
+        cached_state : tuple
+            The ``(positions, velocities)`` snapshot from :func:`cache_state`, taken before
+            the switch.
+        """
+        positions, velocities = cached_state
+        self.context.setPositions(positions)
+        if self.rejection_velocities == "reverse":
+            self.context.setVelocities(-velocities)                 # (x_0, -v_0): momentum flip
+        else:  # "reinitialize"
+            self.context.setVelocitiesToTemperature(self.temperature)   # fresh Maxwell-Boltzmann

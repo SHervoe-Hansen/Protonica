@@ -241,6 +241,58 @@ def test_ncmc_move_restores_state_on_driver_exception():
 
 
 # ---------------------------------------------------------------------------
+# NCMCMove rejection velocity protocol (momentum flip vs Maxwell-Boltzmann)
+# ---------------------------------------------------------------------------
+
+def _velocities(ctx):
+    return (ctx.getState(getVelocities=True).getVelocities(asNumpy=True)
+            .value_in_unit(u.nanometer / u.picosecond))
+
+
+def test_ncmc_move_default_rejection_is_reverse():
+    _, nb, integ, ctx = _two_charge_context()
+    assert NCMCMove(ctx, integ, nb).rejection_velocities == "reverse"
+
+
+def test_ncmc_move_invalid_rejection_velocities_raises():
+    _, nb, integ, ctx = _two_charge_context()
+    with pytest.raises(ValueError):
+        NCMCMove(ctx, integ, nb, rejection_velocities="keep")
+
+
+def test_ncmc_move_reinitialize_requires_temperature():
+    _, nb, integ, ctx = _two_charge_context()
+    with pytest.raises(ValueError):
+        NCMCMove(ctx, integ, nb, rejection_velocities="reinitialize")   # no temperature
+
+
+def test_ncmc_move_reject_reverses_velocities():
+    # The standard NCMC momentum flip: reject -> (x_0, -v_0).
+    _, nb, integ, ctx = _two_charge_context()
+    v0 = _velocities(ctx).copy()
+    move = NCMCMove(ctx, integ, nb, rejection_velocities="reverse", driver=NCMCDriver(
+        n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=5)))
+    _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]), _one_site_data())
+    move.reject(cached)
+    assert np.allclose(_velocities(ctx), -v0)               # flipped to -v_0
+
+
+def test_ncmc_move_reject_reinitializes_velocities():
+    # Maxwell-Boltzmann reinitialization: positions restored, velocities redrawn (not v_0, not -v_0).
+    _, nb, integ, ctx = _two_charge_context()
+    pos0 = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer).copy()
+    v0 = _velocities(ctx).copy()
+    move = NCMCMove(ctx, integ, nb, rejection_velocities="reinitialize", temperature=300 * u.kelvin,
+                    driver=NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=5)))
+    _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]), _one_site_data())
+    move.reject(cached)
+    after_pos = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
+    assert np.allclose(after_pos, pos0)                     # positions restored to x_0
+    assert not np.allclose(_velocities(ctx), v0)            # velocities redrawn from Maxwell-Boltzmann
+    assert not np.allclose(_velocities(ctx), -v0)           # and not merely the momentum flip
+
+
+# ---------------------------------------------------------------------------
 # Live end-to-end: run_ncmc_stage drives a real switch + acceptance + apply/reject
 # ---------------------------------------------------------------------------
 

@@ -180,3 +180,10 @@ def test_propagation_temperature_mismatch_raises(dummy_system, dummy_titration_s
     with pytest.raises(ValueError):
         CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
                       Platform.getPlatformByName("Reference"))
+
+
+def test_rejection_velocities_forwarded_to_ncmc_move(dummy_system, dummy_titration_sites):
+    sim = CpHSimulation(None, dummy_system, createCpHMDIntegrator(), dummy_titration_sites,
+                        Platform.getPlatformByName("Reference"), rejection_velocities="reinitialize")
+    assert sim.titration.ncmc_move.rejection_velocities == "reinitialize"
+    assert sim.titration.ncmc_move.temperature is not None      # temperature threaded for the MB draw
