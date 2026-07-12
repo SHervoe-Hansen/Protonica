@@ -59,12 +59,12 @@ from openmm import (
     app, Vec3, System, CustomTorsionForce,
     Context, VerletIntegrator, Platform, LocalEnergyMinimizer,
 )
-# openmm.unit defines its units dynamically, so static analysis cannot see `nanometer`
+# openmm.unit defines its units dynamically, so static analysis cannot see these names
 # noinspection PyUnresolvedReferences
-from openmm.unit import nanometer
-from math import degrees, atan2
+from openmm.unit import nanometer, elementary_charge, kilojoule_per_mole
+from math import degrees, atan2, sqrt
 from .cphforcefield import CpHForceField
-from .titration_data import ProtonationState, TitrationSite
+from .titration_data import ProtonationState, TitrationSite, ExceptionParams
 
 # ---------------------------------------------------------------------------
 # Canonical residue-name mapping (single source of truth).
@@ -553,6 +553,7 @@ class ProtonationBuilder:
             p2 = pos[atoms[c2].index]
 
             def dihedral(oxygen: str, hydrogen: str) -> float:
+                """Return the C-C-O-H dihedral (deg, wrapped to (-180, 180]) for one O-H."""
                 # modeller.positions elements are Vec3, but the unit-carrying Quantity
                 # type is opaque to static analysis.
                 # noinspection PyTypeChecker
@@ -891,9 +892,25 @@ class ProtonationBuilder:
         return titration_sites
 
     def getTopology(self) -> app.Topology:
+        """
+        Return the prepared topology (with any added/oriented titratable hydrogens).
+
+        Returns
+        -------
+        openmm.app.Topology
+            The current Modeller topology, ready to hand to ``ForceField.createSystem``.
+        """
         return self.modeller.topology
 
     def getPositions(self) -> Sequence[Vec3]:
+        """
+        Return the prepared atomic positions, aligned with :meth:`getTopology`.
+
+        Returns
+        -------
+        sequence of openmm.Vec3
+            The current Modeller positions (including any added/oriented hydrogens).
+        """
         return self.modeller.positions
 
     def writePDB(self, path: str) -> None:
@@ -1078,3 +1095,464 @@ class ProtonationBuilder:
             protonation_states=states,
             current_state=0
         )
+
+
+# ===========================================================================
+# Non-bonded 1-4 exception binding
+# ===========================================================================
+#
+# A titratable atom's particle parameters (charge, sigma, epsilon) change as it
+# (de)protonates, and the CpHMD writers interpolate/set them via
+# ``NonbondedForce.setParticleParameters``. The *scaled 1-4 exceptions* that involve those
+# atoms carry a charge product ``coulomb14scale * q_i * q_j`` (and a scaled Lennard-Jones
+# term) that must change in lock-step -- otherwise the 1-4 electrostatics stay frozen at
+# whatever state the system was built in, giving a Hamiltonian inconsistent with the
+# particle parameters around it.
+#
+# OpenMM only instantiates the exceptions for the *build* state, so the per-state values
+# are reconstructed here from each state's particle parameters using the force field's own
+# global 1-4 scale factors and the Lorentz-Berthelot combining rules (sigma = arithmetic
+# mean, epsilon = scaled geometric mean). Both conventions are extracted empirically from
+# the force and then verified against every reconstructed exception in the build state, so a
+# force field that does not follow them (e.g. CHARMM's explicit 1-4 parameters) is rejected
+# loudly rather than silently corrupted.
+# ---------------------------------------------------------------------------
+
+# Only well-conditioned exceptions (both partners carrying appreciable charge / LJ) are
+# used to estimate the global 1-4 scale factors, so a handful of near-zero-product pairs
+# cannot inject numerical noise into the estimate or falsely trip the uniformity check.
+_CLEAN_CHARGE_PRODUCT = 1e-2
+_CLEAN_EPSILON_PRODUCT = 1e-3
+
+
+def _bond_adjacency(topology) -> Dict[int, set]:
+    """
+    Build an atom-index adjacency map from a topology's bonds.
+
+    Parameters
+    ----------
+    topology : openmm.app.Topology
+        Topology whose ``bonds()`` define the connectivity.
+
+    Returns
+    -------
+    dict of int to set of int
+        Maps each atom index to the set of atom indices bonded to it.
+    """
+    adjacency: Dict[int, set] = {atom.index: set() for atom in topology.atoms()}
+    for atom1, atom2 in topology.bonds():
+        adjacency.setdefault(atom1.index, set()).add(atom2.index)
+        adjacency.setdefault(atom2.index, set()).add(atom1.index)
+    return adjacency
+
+
+def _distances_within(adjacency: Dict[int, set], source: int, max_depth: int = 3) -> Dict[int, int]:
+    """
+    Shortest bond-graph distance from ``source`` to every atom within ``max_depth`` bonds.
+
+    A breadth-first sweep, so each atom is labeled with its *shortest* distance. This
+    matches OpenMM's exception precedence: a pair that is simultaneously 1-3 and 1-4 through
+    a ring is treated as the closer 1-3 exclusion, never as a scaled 1-4.
+
+    Parameters
+    ----------
+    adjacency : dict of int to set of int
+        Bond adjacency map from :func:`_bond_adjacency`.
+    source : int
+        Atom index to measure distances from.
+    max_depth : int, default=3
+        Maximum number of bonds to traverse (3 reaches every 1-4 partner).
+
+    Returns
+    -------
+    dict of int to int
+        Maps each reachable atom index (including ``source`` at 0) to its bond distance.
+    """
+    distance = {source: 0}
+    frontier = [source]
+    for depth in range(1, max_depth + 1):
+        nxt: List[int] = []
+        for node in frontier:
+            for neighbor in adjacency.get(node, ()):
+                if neighbor not in distance:
+                    distance[neighbor] = depth
+                    nxt.append(neighbor)
+        frontier = nxt
+    return distance
+
+
+def _extract_nonbonded_14_scales(nonbonded_force, particle_params, tolerance):
+    """
+    Recover the global 1-4 scale factors from a force's existing exceptions.
+
+    The Coulomb factor is ``chargeProd / (q_i q_j)`` and the Lennard-Jones factor is
+    ``epsilon / sqrt(epsilon_i epsilon_j)``, averaged over well-conditioned exceptions.
+
+    Parameters
+    ----------
+    nonbonded_force : openmm.NonbondedForce
+        Force whose exceptions supply the scale factors.
+    particle_params : list of tuple of float
+        Per-particle ``(charge, sigma, epsilon)`` in OpenMM MD units, indexed by particle.
+    tolerance : float
+        Relative spread allowed before the factors are judged non-uniform.
+
+    Returns
+    -------
+    tuple of (float or None, float or None)
+        ``(coulomb14scale, lj14scale)``; an entry is ``None`` if no exception constrains it.
+
+    Raises
+    ------
+    ValueError
+        If either factor is not uniform across the force -- a signal the force field does
+        not use a single global 1-4 scale, so the per-state reconstruction would be invalid.
+    """
+    coulomb_scales: List[float] = []
+    lj_scales: List[float] = []
+    for k in range(nonbonded_force.getNumExceptions()):
+        p1, p2, charge_prod, _sigma, epsilon = nonbonded_force.getExceptionParameters(k)
+        charge_prod = charge_prod.value_in_unit(elementary_charge ** 2)
+        epsilon = epsilon.value_in_unit(kilojoule_per_mole)
+        q_product = particle_params[p1][0] * particle_params[p2][0]
+        if abs(charge_prod) > tolerance and abs(q_product) > _CLEAN_CHARGE_PRODUCT:
+            coulomb_scales.append(charge_prod / q_product)
+        eps_product = particle_params[p1][2] * particle_params[p2][2]
+        if abs(epsilon) > tolerance and eps_product > _CLEAN_EPSILON_PRODUCT:
+            lj_scales.append(epsilon / sqrt(eps_product))
+
+    def _uniform(values, name):
+        """Return the mean scale, or None if empty; raise if the values are not uniform."""
+        if not values:
+            return None
+        lo, hi = min(values), max(values)
+        if hi - lo > tolerance * max(1.0, abs(hi)):
+            raise ValueError(
+                f"The NonbondedForce does not use a single global {name} 1-4 scale factor "
+                f"(found values spanning {lo:.6g}..{hi:.6g}). Per-state exception "
+                f"reconstruction assumes a uniform scale with Lorentz-Berthelot combining, "
+                f"which this force field violates; exception interpolation is unsupported."
+            )
+        return sum(values) / len(values)
+
+    return _uniform(coulomb_scales, "Coulomb"), _uniform(lj_scales, "Lennard-Jones")
+
+
+def _changing_atom_indices(site) -> set:
+    """
+    Return the indices of a site's atoms whose non-bonded parameters vary across its states.
+
+    Only exceptions that touch such an atom are state-dependent, so these indices drive which
+    exceptions :func:`bindNonbondedExceptions` reconstructs. Atoms that keep identical
+    ``(charge, sigma, epsilon)`` in every state are excluded.
+
+    Parameters
+    ----------
+    site : TitrationSite
+        The titratable residue, with atom indices already bound to a topology.
+
+    Returns
+    -------
+    set of int
+        Topology indices of the atoms whose parameters change between states.
+
+    Raises
+    ------
+    RuntimeError
+        If any atom has no bound topology index (the site was never bound to a system).
+    """
+    params_by_index: Dict[int, set] = {}
+    for state in site.protonation_states:
+        for atom in state.atoms:
+            index = atom.index
+            if index is None:
+                raise RuntimeError(
+                    f"Atom {atom.name!r} of residue {site.residue_name} has no topology "
+                    f"index; bind the site to a system with the ProtonationBuilder first."
+                )
+            params_by_index.setdefault(index, set()).add((
+                atom.nonbonded_params.charge,
+                atom.nonbonded_params.sigma,
+                atom.nonbonded_params.epsilon,
+            ))
+    return {idx for idx, values in params_by_index.items() if len(values) > 1}
+
+
+def _reconstruct_14_exception(idx1, idx2, particle_params, coulomb14scale, lj14scale,
+                              state_params=None):
+    """
+    Reconstruct a scaled 1-4 exception's parameters for one protonation state.
+
+    The charge product is ``coulomb14scale * q_i * q_j`` and the Lennard-Jones term uses
+    Lorentz-Berthelot combining (arithmetic-mean sigma, ``lj14scale``-scaled geometric-mean
+    epsilon). A state overrides its own atoms via ``state_params``; every other particle
+    keeps its (state-independent) build-state value. With ``state_params=None`` the build
+    state itself is reconstructed, for verification against the force.
+
+    Parameters
+    ----------
+    idx1, idx2 : int
+        Particle indices of the exception's two atoms.
+    particle_params : list of tuple of float
+        Per-particle ``(charge, sigma, epsilon)`` in OpenMM MD units, indexed by particle.
+    coulomb14scale : float or None
+        Global Coulomb 1-4 scale factor; ``None`` only if no exception constrained it.
+    lj14scale : float or None
+        Global Lennard-Jones 1-4 scale factor; ``None`` only if no exception constrained it.
+    state_params : dict of int to tuple of float, optional
+        Per-atom ``(charge, sigma, epsilon)`` overrides for the state being reconstructed.
+        Default ``None`` uses the build-state ``particle_params`` for both atoms.
+
+    Returns
+    -------
+    tuple of float
+        The exception's ``(charge_product, sigma, epsilon)`` for this state.
+
+    Raises
+    ------
+    ValueError
+        If a scale factor needed for a non-zero term could not be determined from the force.
+    """
+    def _params(idx):
+        """Return atom ``idx``'s (charge, sigma, epsilon): state override, else build value."""
+        if state_params is not None and idx in state_params:
+            return state_params[idx]
+        return particle_params[idx]
+
+    q1, s1, e1 = _params(idx1)
+    q2, s2, e2 = _params(idx2)
+    q_product = q1 * q2
+    eps_product = e1 * e2
+    if abs(q_product) > 0.0 and coulomb14scale is None:
+        raise ValueError("Could not determine the Coulomb 1-4 scale factor needed to "
+                         "reconstruct a titratable exception from the force.")
+    if eps_product > 0.0 and lj14scale is None:
+        raise ValueError("Could not determine the Lennard-Jones 1-4 scale factor needed "
+                         "to reconstruct a titratable exception from the force.")
+    charge_product = (coulomb14scale or 0.0) * q_product
+    sigma = 0.5 * (s1 + s2)
+    epsilon = (lj14scale or 0.0) * sqrt(eps_product) if eps_product > 0.0 else 0.0
+    return charge_product, sigma, epsilon
+
+
+def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
+                            tolerance: float = 1e-5) -> None:
+    """
+    Attach per-state scaled 1-4 exception parameters to every protonation state.
+
+    For each titration site this finds the ``NonbondedForce`` exceptions that (a) are scaled
+    1-4 interactions (bond distance exactly three) and (b) involve an atom whose parameters
+    change across the site's states, then reconstructs each such exception's
+    ``(chargeProd, sigma, epsilon)`` for every state and stores it on
+    :attr:`~OpenCpH.titration_data.ProtonationState.exceptions`. The discrete
+    (:meth:`OpenCpH.protonation.ProtonationController._writeStateParams`) and NCMC
+    (:meth:`OpenCpH.ncmc.LinearPerturbation.apply`) writers then keep the 1-4 terms in sync
+    with the particle parameters as a residue (de)protonates.
+
+    Exclusions (1-2 and 1-3 pairs) are skipped: their ``chargeProd`` and ``epsilon`` are
+    zero in every state, so they never need updating. The function is idempotent -- each
+    call rebuilds the ``exceptions`` lists from scratch -- and a no-op for forces that define
+    no exceptions or sites whose atoms never change parameters.
+
+    Parameters
+    ----------
+    nonbonded_force : openmm.NonbondedForce
+        The force whose exceptions are read and whose per-state values are reconstructed.
+        Its current particle parameters are taken to define the "build" state used to
+        recover and verify the 1-4 scale factors.
+    topology : openmm.app.Topology
+        Topology supplying the bond graph used to classify 1-2 / 1-3 / 1-4 pairs. Must index
+        atoms consistently with ``nonbonded_force``.
+    titration_sites : list of TitrationSite
+        Sites whose protonation states receive the reconstructed exceptions. Atom indices
+        must already be bound (by :class:`ProtonationBuilder`).
+    tolerance : float, default=1e-5
+        Relative tolerance for the 1-4 scale uniformity check and for verifying that the
+        reconstruction reproduces the force's own build-state exceptions.
+
+    Raises
+    ------
+    ValueError
+        If the force's 1-4 scale factors are not uniform, or if the reconstruction does not
+        reproduce the force's build-state exceptions (the force field violates the uniform
+        scale + Lorentz-Berthelot model this function assumes).
+    NotImplementedError
+        If a scaled 1-4 exception couples titratable atoms of two different sites, so its
+        parameters would depend on the joint state of both sites.
+    """
+    # Idempotent: discard any previous binding first.
+    for site in titration_sites:
+        for state in site.protonation_states:
+            state.exceptions = []
+
+    if nonbonded_force.getNumExceptions() == 0:
+        return
+
+    # Build-state particle parameters as plain floats in OpenMM MD units (e, nm, kJ/mol).
+    particle_params: List[Tuple[float, float, float]] = []
+    for i in range(nonbonded_force.getNumParticles()):
+        charge, sigma, epsilon = nonbonded_force.getParticleParameters(i)
+        particle_params.append((
+            charge.value_in_unit(elementary_charge),
+            sigma.value_in_unit(nanometer),
+            epsilon.value_in_unit(kilojoule_per_mole),
+        ))
+
+    # Map each unordered particle pair that owns an exception to its index and build-state
+    # parameters, so a 1-4 pair can be resolved to the exception OpenMM already created.
+    exception_by_pair: Dict[frozenset, Tuple[int, float, float, float]] = {}
+    for k in range(nonbonded_force.getNumExceptions()):
+        p1, p2, charge_prod, sigma, epsilon = nonbonded_force.getExceptionParameters(k)
+        exception_by_pair[frozenset((p1, p2))] = (
+            k,
+            charge_prod.value_in_unit(elementary_charge ** 2),
+            sigma.value_in_unit(nanometer),
+            epsilon.value_in_unit(kilojoule_per_mole),
+        )
+
+    # Determine which atoms actually change parameters across each site's states (only
+    # exceptions touching such an atom are state-dependent) and which site owns each.
+    changing_by_site: List[set] = []
+    site_of_changing: Dict[int, int] = {}
+    for site_id, site in enumerate(titration_sites):
+        changing = _changing_atom_indices(site)
+        changing_by_site.append(changing)
+        for idx in changing:
+            site_of_changing[idx] = site_id
+
+    adjacency = _bond_adjacency(topology)
+    coulomb14scale, lj14scale = _extract_nonbonded_14_scales(
+        nonbonded_force, particle_params, tolerance)
+
+    for site_id, site in enumerate(titration_sites):
+        changing = changing_by_site[site_id]
+        if not changing:
+            continue
+
+        # Collect this site's state-dependent 1-4 exceptions, deduplicated by index.
+        relevant: Dict[int, Tuple[int, int]] = {}
+        for atom_index in changing:
+            for other, distance in _distances_within(adjacency, atom_index).items():
+                if distance != 3:
+                    continue                       # 1-2 / 1-3 exclusions never change
+                pair = frozenset((atom_index, other))
+                if pair not in exception_by_pair:
+                    continue                       # excluded via a ring, or not an exception
+                if other in site_of_changing and site_of_changing[other] != site_id:
+                    raise NotImplementedError(
+                        "A scaled 1-4 exception couples titratable atoms of two different "
+                        f"sites (atoms {atom_index} and {other}); per-state exception binding "
+                        "across coupled sites is not supported."
+                    )
+                relevant[exception_by_pair[pair][0]] = (atom_index, other)
+
+        if not relevant:
+            continue
+
+        # Verify the reconstruction reproduces the force's own build-state exceptions; a
+        # mismatch means the force violates the uniform-scale + Lorentz-Berthelot model.
+        for exc_index, (p1, p2) in relevant.items():
+            _, cp_force, sigma_force, eps_force = exception_by_pair[frozenset((p1, p2))]
+            cp_recon, sigma_recon, eps_recon = _reconstruct_14_exception(
+                p1, p2, particle_params, coulomb14scale, lj14scale)
+            if (abs(cp_recon - cp_force) > tolerance * max(1.0, abs(cp_force))
+                    or abs(sigma_recon - sigma_force) > tolerance * max(1.0, abs(sigma_force))
+                    or abs(eps_recon - eps_force) > tolerance * max(1.0, abs(eps_force))):
+                raise ValueError(
+                    f"Reconstructed 1-4 exception {exc_index} (atoms {p1}, {p2}) does not "
+                    f"match the force's build-state value (chargeProd {cp_recon:.6g} vs "
+                    f"{cp_force:.6g}). The force field does not follow the uniform 1-4 scale "
+                    f"with Lorentz-Berthelot combining that exception interpolation assumes."
+                )
+
+        # Precompute each state's atom parameter map once, then reconstruct per state.
+        state_param_maps = [
+            {atom.index: (atom.nonbonded_params.charge,
+                          atom.nonbonded_params.sigma,
+                          atom.nonbonded_params.epsilon)
+             for atom in state.atoms}
+            for state in site.protonation_states
+        ]
+
+        # Outer loop over sorted exceptions, inner over states, so every state's list ends
+        # up in the same order -- the NCMC writer relies on that to zip from/to lists.
+        for exc_index in sorted(relevant):
+            p1, p2 = relevant[exc_index]
+            for state, state_params in zip(site.protonation_states, state_param_maps):
+                charge_prod, sigma, epsilon = _reconstruct_14_exception(
+                    p1, p2, particle_params, coulomb14scale, lj14scale, state_params)
+                state.exceptions.append(ExceptionParams(
+                    exception_index=exc_index,
+                    particle1=p1,
+                    particle2=p2,
+                    charge_product=charge_prod,
+                    sigma=sigma,
+                    epsilon=epsilon,
+                ))
+
+
+def seedExceptionPartition(nonbonded_force, titration_sites) -> None:
+    """
+    Seed switchable 1-4 exceptions to non-excluded values before a Context is built.
+
+    OpenMM fixes which exceptions are pure exclusions (``chargeProd == 0`` and
+    ``epsilon == 0``) when a Context is created, and ``updateParametersInContext`` may not
+    later move an exception across that partition. A dummy proton that is uncharged in the
+    build state but charged in another protonation state -- e.g. any of a carboxylate's
+    syn/anti positions -- would otherwise be locked as an exclusion and could never be
+    switched on. For every exception reconstructed by :func:`bindNonbondedExceptions`, this
+    writes the value from the state in which it is *most* non-excluded (if any), so the
+    partition the Context freezes admits every state the simulation may visit.
+
+    Call this on the same ``NonbondedForce``, before the Context is built and after
+    :func:`bindNonbondedExceptions` has populated the states' exception lists. The caller is
+    responsible for writing the intended current state's exceptions afterwards (via
+    :func:`applyStateExceptions`), which is permitted once the partition includes them.
+
+    Parameters
+    ----------
+    nonbonded_force : openmm.NonbondedForce
+        The force whose exceptions are seeded in place (not synced to any Context).
+    titration_sites : list of TitrationSite
+        Sites whose per-state exceptions were populated by :func:`bindNonbondedExceptions`.
+    """
+    # Per exception, keep the state value with the largest non-excluded magnitude.
+    seeds: Dict[int, Tuple[float, ExceptionParams]] = {}
+    for site in titration_sites:
+        for state in site.protonation_states:
+            for exc in state.exceptions:
+                magnitude = abs(exc.charge_product) + abs(exc.epsilon)
+                best = seeds.get(exc.exception_index)
+                if best is None or magnitude > best[0]:
+                    seeds[exc.exception_index] = (magnitude, exc)
+
+    for magnitude, exc in seeds.values():
+        if magnitude == 0.0:
+            continue        # excluded in every state: it never changes partition, leave it
+        nonbonded_force.setExceptionParameters(
+            exc.exception_index, exc.particle1, exc.particle2,
+            exc.charge_product, exc.sigma, exc.epsilon,
+        )
+
+
+def applyStateExceptions(nonbonded_force, titration_sites) -> None:
+    """
+    Write every site's current-state scaled 1-4 exceptions into the force.
+
+    Used once, immediately after the Context is built, to replace the non-excluded seeds
+    from :func:`seedExceptionPartition` with the parameters of each site's active state. The
+    caller must follow with ``nonbonded_force.updateParametersInContext(context)`` to sync.
+
+    Parameters
+    ----------
+    nonbonded_force : openmm.NonbondedForce
+        The force whose exceptions are written in place (not synced to any Context).
+    titration_sites : list of TitrationSite
+        Sites whose active state (:meth:`TitrationSite.getCurrentState`) supplies the values.
+    """
+    for site in titration_sites:
+        for exc in site.getCurrentState().exceptions:
+            nonbonded_force.setExceptionParameters(
+                exc.exception_index, exc.particle1, exc.particle2,
+                exc.charge_product, exc.sigma, exc.epsilon,
+            )

@@ -52,7 +52,7 @@ import numpy as np
 import openmm as mm
 from openmm import unit as u
 
-from .titration_data import Atom
+from .titration_data import Atom, ExceptionParams
 # ============================================================
 # Utility helpers
 # ============================================================
@@ -161,9 +161,17 @@ class LinearPerturbation:
     and optionally performs linear interpolation of Lennard-Jones
     parameters.
 
+    The same linear interpolation is applied to any scaled 1-4 non-bonded exceptions
+    that involve the titrating atoms, so the 1-4 electrostatics/LJ track the particle
+    charges along the switch. Interpolating the endpoint exception parameters is exact
+    at both endpoints (so the sampled distribution is unaffected) and coincides with
+    interpolating the underlying charges whenever only one partner of the pair titrates
+    -- the common case; when both partners titrate the paths differ only by a
+    correctness-neutral quadratic term that affects protocol-work variance alone.
+
     Notes
     -----
-    - Only particle parameters are modified.
+    - Particle parameters and scaled 1-4 exceptions are modified.
     - The OpenMM ``NonbondedForce`` must be updated with
 
           nonbonded.updateParametersInContext(context)
@@ -177,6 +185,8 @@ class LinearPerturbation:
             atoms_from: List[Atom],
             atoms_to: List[Atom],
             lam=0.0,
+            exceptions_from: Optional[List[ExceptionParams]] = None,
+            exceptions_to: Optional[List[ExceptionParams]] = None,
     ):
         """
         Apply interpolated nonbonded parameters for a given λ.
@@ -197,12 +207,20 @@ class LinearPerturbation:
             Atoms of the target state; must align 1:1 with ``atoms_from`` by index.
         lam : float, default=0.0
             Interpolation parameter (0 ≤ λ ≤ 1).
+        exceptions_from : list[ExceptionParams], optional
+            Scaled 1-4 exceptions of the initial state. When given (together with
+            ``exceptions_to``) each exception's ``chargeProd``/``sigma``/``epsilon`` is
+            linearly interpolated and written via ``setExceptionParameters``. Omit (or pass
+            ``None``) to interpolate particle parameters only.
+        exceptions_to : list[ExceptionParams], optional
+            Scaled 1-4 exceptions of the target state; must align 1:1 with
+            ``exceptions_from`` by exception index.
 
         Raises
         ------
         ValueError
-            If ``atoms_from`` and ``atoms_to`` differ in length, or a paired atom's index
-            does not match.
+            If ``atoms_from`` and ``atoms_to`` differ in length, a paired atom's index does
+            not match, or the exception lists differ in length or exception index.
         RuntimeError
             If an atom has no topology index (its state was never bound to a system).
         """
@@ -249,6 +267,38 @@ class LinearPerturbation:
             nonbonded.setParticleParameters(
                 index,
                 charge,
+                sigma,
+                epsilon,
+            )
+
+        # --------------------------
+        # Interpolate scaled 1-4 exceptions (if provided)
+        # --------------------------
+        if exceptions_from is None or exceptions_to is None:
+            return
+
+        if len(exceptions_from) != len(exceptions_to):
+            raise ValueError(
+                f"exceptions_from ({len(exceptions_from)}) and exceptions_to "
+                f"({len(exceptions_to)}) size mismatch"
+            )
+
+        for exc_from, exc_to in zip(exceptions_from, exceptions_to):
+            if exc_from.exception_index != exc_to.exception_index:
+                raise ValueError(
+                    f"Exception index mismatch: {exc_from.exception_index} != "
+                    f"{exc_to.exception_index}"
+                )
+
+            charge_prod = (1 - lam) * exc_from.charge_product + lam * exc_to.charge_product
+            sigma = (1 - lam) * exc_from.sigma + lam * exc_to.sigma
+            epsilon = (1 - lam) * exc_from.epsilon + lam * exc_to.epsilon
+
+            nonbonded.setExceptionParameters(
+                exc_from.exception_index,
+                exc_from.particle1,
+                exc_from.particle2,
+                charge_prod,
                 sigma,
                 epsilon,
             )
@@ -309,7 +359,8 @@ class NCMCDriver:
 
         return [i / self.n_segments for i in range(self.n_segments + 1)]
 
-    def run(self, context, compound_integrator, nonbonded, atoms_from, atoms_to):
+    def run(self, context, compound_integrator, nonbonded, atoms_from, atoms_to,
+            exceptions_from=None, exceptions_to=None):
         """
         Execute the NCMC switching protocol.
 
@@ -328,6 +379,9 @@ class NCMCDriver:
             The force whose particle parameters are interpolated along λ.
         atoms_from, atoms_to : list of Atom
             The initial (λ=0) and target (λ=1) per-atom nonbonded parameters.
+        exceptions_from, exceptions_to : list of ExceptionParams, optional
+            The initial (λ=0) and target (λ=1) scaled 1-4 exception parameters, interpolated
+            in step with the particle parameters. Omit to interpolate particles only.
 
         Returns
         -------
@@ -359,7 +413,8 @@ class NCMCDriver:
                     getEnergy=True
                 ).getPotentialEnergy()
 
-                self.perturbation.apply(nonbonded, atoms_from, atoms_to, lam_j)
+                self.perturbation.apply(nonbonded, atoms_from, atoms_to, lam_j,
+                                        exceptions_from, exceptions_to)
 
                 nonbonded.updateParametersInContext(context)
 
@@ -476,6 +531,8 @@ class NCMCMove:
 
             atoms_from = []
             atoms_to = []
+            exceptions_from = []
+            exceptions_to = []
 
             for site_idx, old_idx, new_idx in zip(sites, old_states, new_states):
                 site = titration_data.titration_sites[site_idx]
@@ -486,12 +543,19 @@ class NCMCMove:
                 atoms_from.extend(s_from.atoms)
                 atoms_to.extend(s_to.atoms)
 
+                # Every state of a site carries its exceptions in the same order, so the
+                # from/to lists align 1:1 by exception index for the interpolation.
+                exceptions_from.extend(s_from.exceptions)
+                exceptions_to.extend(s_to.exceptions)
+
             work = self.driver.run(
                 context=self.context,
                 compound_integrator=self.compound_integrator,
                 nonbonded=self.nonbonded,
                 atoms_from=atoms_from,
                 atoms_to=atoms_to,
+                exceptions_from=exceptions_from,
+                exceptions_to=exceptions_to,
             )
 
         except Exception:

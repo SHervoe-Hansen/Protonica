@@ -317,6 +317,12 @@ class ProtonationController:
         constant-pH model keeps a fixed atom set across all of a residue's states
         (dummy protons toggle charge, not topology); every state therefore fully
         specifies the parameters of every titratable atom.
+
+        The state's scaled 1-4 exceptions are written alongside the particle
+        parameters so the 1-4 electrostatics/LJ track the charge change (see
+        :func:`OpenCpH.protonationbuilder.bindNonbondedExceptions`). ``exceptions``
+        is empty -- and this a no-op -- when the site was never bound to a force or
+        the system defines no such exceptions.
         """
         state = site.protonation_states[state_index]
         for atom in state.atoms:
@@ -329,6 +335,11 @@ class ProtonationController:
             nb = atom.nonbonded_params
             self.nonbonded_force.setParticleParameters(
                 atom.index, nb.charge, nb.sigma, nb.epsilon
+            )
+        for exc in state.exceptions:
+            self.nonbonded_force.setExceptionParameters(
+                exc.exception_index, exc.particle1, exc.particle2,
+                exc.charge_product, exc.sigma, exc.epsilon
             )
 
     def _commitPending(self, pending):

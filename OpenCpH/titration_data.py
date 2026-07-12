@@ -68,6 +68,46 @@ class NonBondedParams:
 
 
 @dataclass
+class ExceptionParams:
+    """
+    Parameters of a single non-bonded exception (a scaled 1-4 pair) in one state.
+
+    OpenMM stores every ``NonbondedForce`` exception as
+    ``(particle1, particle2, chargeProd, sigma, epsilon)``. For a 1-4 pair that
+    involves a titratable atom, ``chargeProd`` (and, if the force field varies them,
+    ``sigma``/``epsilon``) are state-dependent: they must track the atom's charge as it
+    (de)protonates, exactly as the per-particle parameters do. This record caches, per
+    protonation state, the exception's identity and its scaled parameters so the discrete
+    and NCMC writers can push them into the force alongside the particle parameters.
+
+    Attributes
+    ----------
+    exception_index : int
+        Index of this exception in the ``NonbondedForce`` (the ``k`` accepted by
+        :meth:`openmm.NonbondedForce.setExceptionParameters`). Stable across states -- only
+        the parameters below change.
+    particle1, particle2 : int
+        Topology indices of the exception's two particles. ``setExceptionParameters``
+        requires them alongside the index, and they are identical across states.
+    charge_product : float
+        Scaled product of the two partners' charges, ``coulomb14scale * q_i * q_j`` (units
+        of elementary charge squared), for this state.
+    sigma : float
+        Combined Lennard-Jones ``sigma`` of the pair in nanometers.
+    epsilon : float
+        Scaled combined Lennard-Jones ``epsilon`` of the pair in kJ/mol,
+        ``lj14scale * sqrt(epsilon_i * epsilon_j)``.
+    """
+
+    exception_index: int
+    particle1: int = -1
+    particle2: int = -1
+    charge_product: float = 0.0
+    sigma: float = 0.0
+    epsilon: float = 0.0
+
+
+@dataclass
 class Atom:
     """
     Identity and nonbonded parameters of a single atom within a protonation state.
@@ -103,6 +143,13 @@ class ProtonationState:
     ----------
     atoms : list of Atom
         The atoms whose parameters define this state, in force-field definition order.
+    exceptions : list of ExceptionParams
+        The scaled 1-4 non-bonded exceptions involving this residue's titratable atoms,
+        with the ``chargeProd``/``sigma``/``epsilon`` they take in this state. Empty until
+        the site is bound to a concrete ``NonbondedForce`` by
+        :func:`OpenCpH.protonationbuilder.bindNonbondedExceptions`; empty also for systems
+        that define no such exceptions. Kept in the same order across every state of a site,
+        so the writers can zip the from/to lists during an NCMC switch.
     reference_energy : float
         Reference free energy ``g_k`` for this state (from the XML force field).
         Note: these values are not yet calibrated for the explicit-solvent model and
@@ -125,6 +172,7 @@ class ProtonationState:
     """
 
     atoms: List[Atom] = field(default_factory=list)
+    exceptions: List[ExceptionParams] = field(default_factory=list)
     reference_energy: float = 0.0
     proton_count: int = 0
     macrostate: Optional[Any] = None

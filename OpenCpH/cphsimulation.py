@@ -41,7 +41,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-from typing import List, Optional
+from typing import Optional
 from openmm.app import Simulation
 import openmm as mm
 from openmm import unit as u
@@ -49,6 +49,9 @@ from .titration_data import TitrationData
 from .protonation import ProtonationController
 from .titration import TitrationManager
 from .integrator import selectFrozenAtoms, setFrozenAtoms, NCMC_INTEGRATOR_INDEX
+from .protonationbuilder import (
+    bindNonbondedExceptions, seedExceptionPartition, applyStateExceptions,
+)
 
 
 class CpHSimulation(Simulation):
@@ -110,16 +113,38 @@ class CpHSimulation(Simulation):
             standard NCMC momentum flip) and ``"reinitialize"`` redraws them from the
             Maxwell-Boltzmann distribution. Forwarded to :class:`TitrationManager`.
         """
-        super().__init__(topology, system, compound_integrator, platform, platform_properties)
-
-        # Search and store NonbondedForce
+        # Locate the NonbondedForce up front: the per-state scaled 1-4 exceptions must be
+        # reconstructed, and the exception partition seeded, BEFORE the Context freezes it.
+        nonbonded_force = None
         for i in range(system.getNumForces()):
             f = system.getForce(i)
             if isinstance(f, mm.NonbondedForce):
-                self.nonbonded_force = f
+                nonbonded_force = f
                 break
-        else:
+        if nonbonded_force is None:
             raise ValueError("No NonbondedForce found in system!")
+
+        # Reconstruct the per-state scaled 1-4 exceptions from the force's build state so the
+        # 1-4 electrostatics/LJ track each residue's charge as it (de)protonates, then seed
+        # the force so every switchable exception is non-excluded when the Context freezes the
+        # partition (OpenMM forbids moving an exception across that partition afterwards -- a
+        # carboxylate's uncharged syn/anti dummy protons would otherwise be locked off).
+        # Needs the topology's bond graph to tell 1-4 pairs from 1-2/1-3 exclusions; a
+        # topology-less context (synthetic test systems) or a force without such exceptions
+        # leaves the states' exception lists empty and the writers untouched.
+        if topology is not None:
+            bindNonbondedExceptions(nonbonded_force, topology, titration_sites)
+            seedExceptionPartition(nonbonded_force, titration_sites)
+
+        super().__init__(topology, system, compound_integrator, platform, platform_properties)
+        self.nonbonded_force = nonbonded_force
+
+        # With the partition frozen (every switchable exception non-excluded), replace the
+        # seeds with the actual current-state exceptions; changing values within the
+        # non-excluded set is permitted.
+        if topology is not None:
+            applyStateExceptions(nonbonded_force, titration_sites)
+            nonbonded_force.updateParametersInContext(self.context)
 
         # store integrator
         self.compoundIntegrator = compound_integrator
