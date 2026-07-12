@@ -106,6 +106,14 @@ TITRATABLE_NAME_MAP: Dict[str, str] = {
     "LYS": "LYS", "LYN": "LYS",
 }
 
+# The constant-pH name every histidine maps to (the doubly-protonated form). Histidine needs
+# special handling in initializeTitrationSites: OpenMM's hydrogen definitions are keyed on the
+# base name "HIS" (HID/HIE/HIP are variants of it), so His is canonicalized to "HIS" while its
+# hydrogens are added -- with the addHydrogens variant forced to this name -- and only renamed
+# to it afterwards. That is what lets a neutral or hydrogen-free histidine (e.g. straight from
+# x-ray) be built up to the doubly-protonated state the constant-pH model titrates.
+HISTIDINE_CPH_NAME = "HIP"
+
 
 # ---------------------------------------------------------------------------
 # Carboxyl dummy-proton geometry, per constant-pH residue.
@@ -789,25 +797,45 @@ class ProtonationBuilder:
         # 1) Rename residues to canonical titratable forms. Uses the shared
         #    TITRATABLE_NAME_MAP so this is idempotent: a residue already in
         #    constant-pH form (AS4/GL4/HIP) maps to itself and is left unchanged.
+        #
+        #    Histidine is the exception (see HISTIDINE_CPH_NAME): renaming it to "HIP" up
+        #    front would leave addHydrogens with no matching definition, so a titratable His
+        #    is canonicalized to "HIS" here, its addHydrogens variant is forced to "HIP"
+        #    (step 2), and it is renamed to "HIP" only once its ring protons are in place
+        #    (step 2b). This recovers the second ring proton for a neutral or hydrogen-free
+        #    input (e.g. straight from x-ray).
+        variants: List[Optional[str]] = [None] * n_res
+        histidine_indices: List[int] = []
         renamed_residues = []
         for i in indices:
             r = residues[i]
             old_name = r.name
             new_name = TITRATABLE_NAME_MAP.get(r.name, r.name)
-            if new_name != old_name:
+            if new_name == HISTIDINE_CPH_NAME:
+                r.name = "HIS"                       # base name the H-variant machinery keys on
+                variants[i] = HISTIDINE_CPH_NAME     # force the doubly-protonated HIP variant
+                histidine_indices.append(i)
+            elif new_name != old_name:
                 r.name = new_name
-            renamed_residues.append((old_name, r.name, r.index))
+            renamed_residues.append((old_name, new_name, r.index))
 
         # 2) Add hydrogen (if requested). Modeller.addHydrogens rebuilds the topology,
         #    so refresh the residue list afterward. Record the atoms present beforehand
         #    (by residue index + name) so we can identify exactly which atoms were added.
+        #    ``variants`` forces the doubly-protonated HIP state for every titratable
+        #    histidine and leaves OpenMM's default selection (None) for all other residues.
         h_before = sum(1 for a in self.modeller.topology.atoms() if a.element.symbol == "H")
         atoms_before_add = {(a.residue.index, a.name) for a in self.modeller.topology.atoms()}
         if add_hydrogen:
-            self.modeller.addHydrogens(self.forcefield, platform=platform)
+            self.modeller.addHydrogens(self.forcefield, variants=variants, platform=platform)
         h_after = sum(1 for a in self.modeller.topology.atoms() if a.element.symbol == "H")
         n_h_added = h_after - h_before
         residues = list(self.modeller.topology.residues())
+
+        # 2b) Finalize the histidine rename to its constant-pH name now that the ring protons
+        #     are present (addHydrogens rebuilt the topology, so re-address residues by index).
+        for i in histidine_indices:
+            residues[i].name = HISTIDINE_CPH_NAME
 
         # 3) Optionally check and fix carboxyl hydrogen orientations to the AMBER
         #    cis/trans convention.

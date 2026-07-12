@@ -36,14 +36,18 @@ TITRATABLE_PROTONS = {
     "CYS": ("HG",),
     "LYS": ("HZ1",),
     "TYR": ("HH",),
+    # Histidine's two titratable ring protons (HD1 on ND1, HE2 on NE2). The builder rebuilds
+    # both to form HIP even from a neutral tautomer or a hydrogen-free input -- it forces the
+    # HIP addHydrogens variant (see ProtonationBuilder.initializeTitrationSites) -- so HIP goes
+    # through the same strip-and-rebuild paths as the other residues.
+    "HIP": ("HD1", "HE2"),
 }
 
 # Non-constant-pH residue names a user's PDB may legitimately carry, paired with the
 # constant-pH residue the builder must resolve each to via
 # ``protonationbuilder.TITRATABLE_NAME_MAP``. Restricted to names that (a) the map
 # recognizes and (b) have an AMBER reference in ``tests/amber``, so the full genuine
-# "PDB + XML -> matches AMBER" pipeline can run. (HIS/HID/HIE -> HIP are recognized too but
-# have no AMBER reference here, so they are covered at the name-map level instead.)
+# "PDB + XML -> matches AMBER" pipeline can run.
 STANDARD_NAME_CASES = [
     ("ASP", "AS4"),   # deprotonated aspartate -> carboxyl syn/anti dummy-proton model
     ("GLU", "GL4"),   # deprotonated glutamate
@@ -51,6 +55,7 @@ STANDARD_NAME_CASES = [
     ("CYS", "CYS"),   # cysteine  (constant-pH template shares the standard name)
     ("LYS", "LYS"),   # lysine
     ("TYR", "TYR"),   # tyrosine
+    ("HIS", "HIP"),   # histidine -> doubly-protonated HIP (builder forces the HIP variant)
 ]
 
 

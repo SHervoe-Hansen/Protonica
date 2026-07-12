@@ -35,7 +35,7 @@ from openmm import (
     HarmonicBondForce, HarmonicAngleForce, PeriodicTorsionForce, NonbondedForce,
 )
 from openmm.unit import (
-    radian, kilojoule_per_mole, nanometer, femtoseconds, elementary_charge,
+    radian, kilojoule_per_mole, nanometer, femtoseconds,
 )
 
 from OpenCpH.cphforcefield import CpHForceField
@@ -53,7 +53,7 @@ HDEF = os.path.join(_ROOT, "data", "carboxylprotons.xml")
 AMBER_DIR = os.path.join(_HERE, "amber")
 
 # All titratable residues with an AMBER reference (parm7/rst7/leap.pdb/cpin) in tests/amber.
-RESIDUES = ["AS4", "GL4", "CYS", "LYS", "TYR"]
+RESIDUES = ["AS4", "GL4", "CYS", "LYS", "TYR", "HIP"]
 # The subset that uses the carboxyl syn/anti dummy-proton model (specific impropers etc.).
 CARBOXYL = ["AS4", "GL4"]
 

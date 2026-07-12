@@ -33,7 +33,7 @@ _ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
 XML = os.path.join(_ROOT, "data", "amber10-constph.xml")
 AMBER_DIR = os.path.join(_HERE, "amber")
 
-RESIDUES = ["AS4", "GL4", "CYS", "LYS", "TYR"]
+RESIDUES = ["AS4", "GL4", "CYS", "LYS", "TYR", "HIP"]
 
 
 # --------------------------------------------------------------------------

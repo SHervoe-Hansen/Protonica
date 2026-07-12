@@ -433,6 +433,38 @@ def test_name_map_standard_and_cph_names():
     assert TITRATABLE_NAME_MAP["TYR"] == "TYR"
 
 
+@pytest.mark.parametrize("keep", [(), ("HD1",), ("HE2",), ("HD1", "HE2")],
+                         ids=["hydrogen-free", "HID-tautomer", "HIE-tautomer", "already-HIP"])
+def test_histidine_builds_to_hip_from_any_protonation(keep, cph_ff):
+    """
+    A histidine arriving with no hydrogens (straight from x-ray) or with a single ring proton
+    (a neutral HID/HIE tautomer) must be built up to the doubly-protonated HIP the constant-pH
+    model titrates. OpenMM's addHydrogens defaults to a *neutral* tautomer at pH 7, so the
+    builder forces the HIP variant -- this guards that the second ring proton is recovered.
+    """
+    # Synthesize the input from the AMBER HIP reference: drop all hydrogens (x-ray case) or
+    # keep only the chosen ring proton(s) to mimic a neutral tautomer / already-HIP input.
+    modeller = amber_input("HIP")
+    if not keep:
+        drop = [a for a in modeller.topology.atoms()
+                if a.element is not None and a.element.symbol == "H"]
+    else:
+        drop_ring = {"HD1", "HE2"} - set(keep)
+        drop = [a for a in modeller.topology.atoms() if a.name in drop_ring]
+    modeller.delete(drop)
+
+    builder = ProtonationBuilder(modeller, cph_ff, hydrodef_xml=HDEF)
+    site = builder.initializeTitrationSites([1], add_hydrogen=True,
+                                            auto_fix_h=True, verbose=False)[0]
+
+    assert site.residue_name == "HIP"
+    assert site.getNumStates() == 3                       # HIP / HID / HIE
+    his = next(r for r in builder.getTopology().residues() if r.name == "HIP")
+    present = {a.name for a in his.atoms()}
+    assert {"HD1", "HE2"} <= present, "both ring protons must be present after building HIP"
+    cph_ff.createSystem(builder.getTopology())            # the built structure must parameterize
+
+
 @pytest.mark.parametrize("res_std,res_cph", STANDARD_NAME_CASES)
 def test_nonstandard_input_name_recognized_and_renamed(res_std, res_cph, cph_ff):
     # Edge coverage for non-constant-pH input names. A user's PDB may carry ASP, GLU, LYN,

@@ -425,9 +425,14 @@ TITRATABLE_H_PARENT = {
     "CYS": {"HG": "SG"},
     "LYS": {"HZ1": "NZ"},
     "TYR": {"HH": "OH"},
+    # Histidine's two ring N-H protons: both are rebuilt to form HIP (see the builder's HIP
+    # variant handling). They sit in the imidazole plane, so their positions are determined.
+    "HIP": {"HD1": "ND1", "HE2": "NE2"},
 }
 # Protons whose absolute position is geometry-determined (safe to check Cartesian match).
-POSITION_DETERMINED = {"AS4", "GL4", "LYS"}
+# HIP's ring N-H are fixed by the planar sp2 imidazole geometry (unlike a freely-rotatable
+# thiol/hydroxyl), and land within ~0.02 A of the AMBER reference.
+POSITION_DETERMINED = {"AS4", "GL4", "LYS", "HIP"}
 BOND_LEN_TOL_A = 0.05
 
 

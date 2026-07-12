@@ -351,23 +351,32 @@ def test_cphsimulation_switch_updates_live_14_exception():
 # CpHSimulation integration -- real AMBER residues (genuine dummy/titratable protons)
 # ===========================================================================
 
-# Every constant-pH residue with an ACE-<res>-NME AMBER reference, paired with the standard
-# residue name a user's PDB would carry (the builder maps standard -> constant-pH). HIP has
-# no AMBER golden file, so histidine is exercised through the synthetic/unit tests only.
-_RESIDUES = [("AS4", "ASP"), ("GL4", "GLU"), ("CYS", "CYS"), ("LYS", "LYS"), ("TYR", "TYR")]
+# Every constant-pH residue with an ACE-<res>-NME AMBER reference, paired with the
+# ``amber_input`` kwargs used to build it: all go through the genuine "user supplies a PDB"
+# path (strip the titratable protons, relabel to a standard name, rebuild connectivity from
+# PDB templates, let the builder re-add hydrogens -- HIP included, since the builder forces
+# the doubly-protonated HIP variant when adding histidine hydrogens).
+_RESIDUES = [
+    ("AS4", dict(strip=TITRATABLE_PROTONS["AS4"], rename_to="ASP", as_pdb=True)),
+    ("GL4", dict(strip=TITRATABLE_PROTONS["GL4"], rename_to="GLU", as_pdb=True)),
+    ("CYS", dict(strip=TITRATABLE_PROTONS["CYS"], rename_to="CYS", as_pdb=True)),
+    ("LYS", dict(strip=TITRATABLE_PROTONS["LYS"], rename_to="LYS", as_pdb=True)),
+    ("TYR", dict(strip=TITRATABLE_PROTONS["TYR"], rename_to="TYR", as_pdb=True)),
+    ("HIP", dict(strip=TITRATABLE_PROTONS["HIP"], rename_to="HIS", as_pdb=True)),
+]
+_RESIDUE_IDS = [name for name, _ in _RESIDUES]
 
 
-def _build_residue_sim(cph_name, standard_name):
+def _build_residue_sim(cph_name, amber_kwargs):
     """
-    Build a CpHSimulation for ``ACE-<cph_name>-NME`` via the genuine "PDB + XML" entry point.
+    Build a CpHSimulation for ``ACE-<cph_name>-NME`` from the AMBER reference.
 
-    Strips the residue's titratable protons, relabels it to its standard name, round-trips
-    through PDBFile, then lets the builder re-add hydrogens -- exactly the real user pipeline.
+    ``amber_kwargs`` selects the input flavour (see :data:`_RESIDUES`): the strip + rename +
+    ``as_pdb`` path for the genuine user pipeline, or empty for the AMBER-bonded input.
     """
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     cph_ff = CpHForceField(os.path.join(root, "data", "amber10-constph.xml"))
-    source = amber_input(cph_name, strip=TITRATABLE_PROTONS[cph_name],
-                         rename_to=standard_name, as_pdb=True)
+    source = amber_input(cph_name, **amber_kwargs)
     builder = ProtonationBuilder(source, cph_ff,
                                  hydrodef_xml=os.path.join(root, "data", "carboxylprotons.xml"))
     sites = builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=False)
@@ -396,7 +405,7 @@ def _extract_coulomb14scale(nonbonded):
 
 @pytest.fixture
 def as4_sim():
-    return _build_residue_sim("AS4", "ASP")
+    return _build_residue_sim(*_RESIDUES[0])       # AS4
 
 
 def test_as4_binds_state_dependent_exceptions(as4_sim):
@@ -420,14 +429,15 @@ def test_as4_binds_state_dependent_exceptions(as4_sim):
     assert turned_on, "expected a dummy-proton 1-4 to switch on upon protonation"
 
 
-@pytest.mark.parametrize("cph_name,standard_name", _RESIDUES)
-def test_titratable_residue_14_exceptions_track_charges(cph_name, standard_name):
-    # Exhaustive per-residue check across AS4/GL4/CYS/LYS/TYR: in EVERY protonation state,
-    # each captured scaled 1-4 exception's live chargeProd must equal scee * q_p1 * q_p2 from
-    # the force's CURRENT particle charges -- i.e. the 1-4 electrostatics stay consistent with
-    # the particles as the residue (de)protonates. The blind (particle-only) code failed this.
-    # Cycling every state also exercises the seed/partition fix once per residue.
-    sim, site, nb = _build_residue_sim(cph_name, standard_name)
+@pytest.mark.parametrize("cph_name,amber_kwargs", _RESIDUES, ids=_RESIDUE_IDS)
+def test_titratable_residue_14_exceptions_track_charges(cph_name, amber_kwargs):
+    # Exhaustive per-residue check across all six titratable residues (AS4/GL4/CYS/LYS/TYR
+    # and HIP): in EVERY protonation state, each captured scaled 1-4 exception's live
+    # chargeProd must equal scee * q_p1 * q_p2 from the force's CURRENT particle charges --
+    # i.e. the 1-4 electrostatics stay consistent with the particles as the residue
+    # (de)protonates. The blind (particle-only) code failed this. Cycling every state also
+    # exercises the seed/partition fix once per residue.
+    sim, site, nb = _build_residue_sim(cph_name, amber_kwargs)
 
     counts = {len(state.exceptions) for state in site.protonation_states}
     assert counts == {len(site.protonation_states[0].exceptions)}
