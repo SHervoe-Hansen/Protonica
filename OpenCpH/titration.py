@@ -344,7 +344,7 @@ class TitrationManager:
             The protonation-state index of every site after the sweep.
         """
         # noinspection PyUnresolvedReferences
-        #   openmm.unit builds 'nanometer' dynamically, so static analysers cannot resolve it;
+        #   openmm.unit builds 'nanometer' dynamically, so static analyzers cannot resolve it;
         #   the reference is valid at runtime.
         positions = (
             self.simulation.context.getState(getPositions=True)
@@ -369,9 +369,8 @@ class TitrationManager:
         A null proposal (every site stays; :attr:`Proposal.is_null`) is a no-op stay: it
         needs no NCMC switch or acceptance test, and is skipped here. Without this guard the
         proposal would still run a pointless NCMC switch (identical endpoints, zero work) and
-        then be spuriously "accepted" (``protonation_bias`` skips the unchanged site, so
-        ``bias = 0`` and ``log_accept = 0`` -> accept), wasting a force evaluation for no
-        state change.
+        then be spuriously "accepted". (``protonation_bias`` skips the unchanged site, so
+        ``bias = 0`` and ``log_accept = 0`` -> accept).
 
         Parameters
         ----------
