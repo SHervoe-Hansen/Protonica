@@ -1,22 +1,223 @@
 """
-titration.py
+titration.py: Provides the constant-pH Monte Carlo driver (TitrationManager) for constant-pH
+molecular dynamics (CpHMD) simulations in OpenMM. It labels each microstate's macrostate,
+sweeps the titratable sites once per NCMC stage (one proposal per site, run as an independent
+NCMC move), and evaluates the semi-grand-canonical Metropolis-Hastings acceptance -- the NCMC
+work plus the per-proton pKa and reference-energy bias -- for every proposal.
 
-Monte Carlo driver for constant-pH molecular dynamics (CpHMD).
+This software is part of the Protonica project, which provides a Python-based
+implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
 
-This module acts as the central orchestrator for protonation-state sampling. Each
-NCMC stage is a sweep produced by the Scheduler -- one proposal per titratable site,
-covering every site once -- and each proposal is run as an independent NCMC move
-(NCMCMove) with a rigorous nonequilibrium Metropolis-Hastings accept/reject.
+Authors:
+    Stefan Hervø-Hansen
+Contributors:
+    Nobuyuki Matubayasi
+
+Institution: Osaka University
+Funding: [Include funding source here]
+
+Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
+All rights reserved.
+
+License: MIT License
+See the LICENSE file for details.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+For citation details, see the `CITATION` file in the root directory.
 """
+__author__ = "Stefan Hervø-Hansen"
+
 import json
 import math
 import random
 from pathlib import Path
-from typing import Any, List
+from typing import Any, Dict, List, Optional, Tuple
 from openmm import unit as u
-from .titration_data import TitrationSite
+from .titration_data import TitrationSite, ProtonationState
 from .ncmc import NCMCMove
 from .moves import Scheduler, Proposal
+
+
+def assign_macrostates(sites: List[TitrationSite], pka_map: Dict[str, Any]) -> None:
+    """
+    Annotate every protonation state with its macrostate identity (pKa signature).
+
+    A state's macrostate is the sorted tuple of reference pKa values of the titratable
+    protons it carries (a proton is "carried" when its partial charge is non-zero in that
+    state). States sharing a signature are representationally degenerate and are collapsed
+    into one macrostate by :class:`~OpenCpH.moves.SingleSiteMove`; states with distinct
+    signatures are sampled as separate macrostates. This is exactly the physical rule that
+    the number of distinct pKa values a residue has equals its number of macrostates:
+
+    * a carboxylate has one pKa, so all four syn/anti protonated microstates map to the
+      single signature ``(pKa,)`` and collapse (the deprotonated state maps to ``()``);
+    * histidine has two pKa values (HIP->HID and HIP->HIE), so HID -> ``(pKa_d,)`` and
+      HIE -> ``(pKa_e,)`` are distinct, while HIP -> ``(pKa_d, pKa_e)``.
+
+    The pKa is resolved by titratable-atom name (falling back to the residue ``default``),
+    the same lookup :meth:`TitrationManager._acceptMove` uses, so the grouping and the
+    acceptance bias stay consistent. The signature is written to
+    :attr:`~OpenCpH.titration_data.ProtonationState.macrostate` in place.
+
+    Parameters
+    ----------
+    sites : list of TitrationSite
+        The titratable sites to annotate; modified in place.
+    pka_map : dict
+        The parsed ``pKa.json`` mapping, i.e. ``{"residues": {resname: {atom|default: pKa}}}``.
+
+    Notes
+    -----
+    A site whose titratable protons are not identifiable as charge-toggling dummies, or a
+    residue absent from ``pka_map``, is left unannotated (``macrostate = None``); the move
+    base then falls back to grouping that site by proton count.
+    """
+    residues = pka_map.get("residues", {})
+    for site in sites:
+        res = residues.get(site.residue_name)
+        titratable = set(site.getTitratableHydrogens())
+        if res is None or not titratable:
+            continue  # no pKa data or no dummy protons: leave the proton-count fallback
+
+        for state in site.protonation_states:
+            signature = []
+            resolved = True
+            for atom in state.atoms:
+                if atom.name in titratable and atom.nonbonded_params.charge != 0:
+                    pka = res.get(atom.name, res.get("default"))
+                    if pka is None:
+                        resolved = False
+                        break
+                    signature.append(float(pka))
+            state.macrostate = tuple(sorted(signature)) if resolved else None
+
+
+def _toggling_protons(old_state: ProtonationState,
+                      new_state: ProtonationState) -> List[Tuple[str, int]]:
+    """
+    Identify the titratable protons that change between two protonation states.
+
+    A proton "toggles" when its partial charge switches between zero (deprotonated dummy,
+    ``n_i = 0``) and non-zero (real proton, ``n_i = 1``). A transition can toggle more than
+    one proton: a histidine HID<->HIE tautomerization swaps both HD1 and HE2.
+
+    Parameters
+    ----------
+    old_state, new_state : ProtonationState
+        The states before and after the proposed change; atoms are matched by name.
+
+    Returns
+    -------
+    list of (str, int)
+        ``(atom_name, nu)`` for every toggling proton, with ``nu = n'_i - n_i`` (+1 for a
+        proton added, zero -> non-zero; -1 for one removed). Sorted by atom name.
+    """
+    old_charges = {atom.name: atom.nonbonded_params.charge for atom in old_state.atoms}
+    new_charges = {atom.name: atom.nonbonded_params.charge for atom in new_state.atoms}
+
+    toggling: List[Tuple[str, int]] = []
+    for name in sorted(old_charges.keys() & new_charges.keys()):
+        old_zero = old_charges[name] == 0
+        new_zero = new_charges[name] == 0
+        if old_zero != new_zero:
+            toggling.append((name, 1 if old_zero else -1))
+    return toggling
+
+
+def protonation_bias(proposal: Proposal, titration_sites: List[TitrationSite],
+                     pka_map: Dict[str, Any], gref_map: Dict[str, Any],
+                     pH: float, rt_energy: Any) -> Any:
+    """
+    Reference + pH free-energy bias of a protonation move (semi-grand-canonical term).
+
+    Implements the sum in the constant-pH Monte Carlo acceptance criterion,
+
+        sum_i nu_i [ kT ln10 (pH - pKa_ref_i) + Delta G_ref(A-,i) ],
+
+    over every titratable proton ``i`` whose charge toggles between deprotonated (``n_i = 0``)
+    and protonated (``n_i = 1``), with ``nu_i = n'_i - n_i``. The pKa term carries the proton's
+    standard chemical potential (experimental input); ``Delta G_ref(A-,i)`` is the model-compound
+    reference deprotonation free energy (relative to the protonated form, in kJ/mol).
+
+    Because the sum is per proton, a histidine HID<->HIE tautomerization (net ``Delta n = 0``)
+    keeps the pKa / reference DIFFERENCE between its two channels, while a carboxylate
+    syn<->anti swap (same pKa) cancels to zero -- both correct. This is the semi-grand
+    contribution only; the NCMC work and the proposal log-densities are added by the caller.
+
+    Parameters
+    ----------
+    proposal : Proposal
+        The proposed protonation change.
+    titration_sites : list of TitrationSite
+        Sites indexed by ``proposal.sites``.
+    pka_map, gref_map : dict
+        Parsed pKa.json / reference-energy JSON, each shaped
+        ``{"residues": {resname: {atom_name | "default": value}}}``. pKa values are
+        dimensionless; reference energies are in kJ/mol.
+    pH : float
+        Solution pH.
+    rt_energy : openmm.unit.Quantity
+        Thermal energy RT in OpenMM energy units.
+
+    Returns
+    -------
+    openmm.unit.Quantity
+        The bias free energy, as an energy Quantity.
+
+    Raises
+    ------
+    ValueError
+        If a changed site has no toggling proton, or a toggling proton lacks a pKa or
+        reference energy for its residue.
+    """
+    pka_residues = pka_map["residues"]
+    gref_residues = gref_map["residues"]
+    ln10 = math.log(10.0)
+
+    bias = 0.0 * rt_energy
+    for site_idx, old_idx, new_idx in zip(proposal.sites, proposal.old_states, proposal.new_states):
+        if old_idx == new_idx:
+            continue  # this site does not change -> no contribution
+
+        site = titration_sites[site_idx]
+        toggling = _toggling_protons(site.protonation_states[old_idx],
+                                     site.protonation_states[new_idx])
+        if not toggling:
+            raise ValueError(
+                f"No titratable proton toggles at site {site_idx} (residue "
+                f"{site.residue_name}) for state change {old_idx} -> {new_idx}."
+            )
+
+        pka_res = pka_residues.get(site.residue_name, {})
+        gref_res = gref_residues.get(site.residue_name, {})
+        for name, nu in toggling:
+            pka = pka_res.get(name, pka_res.get("default"))
+            if pka is None:
+                raise ValueError(f"No pKa defined for {site.residue_name}:{name}.")
+            dg_ref = gref_res.get(name, gref_res.get("default"))
+            if dg_ref is None:
+                raise ValueError(f"No reference energy defined for {site.residue_name}:{name}.")
+
+            bias += nu * (ln10 * rt_energy * (pH - pka) + dg_ref * u.kilojoule_per_mole)
+
+    return bias
 
 
 class TitrationManager:
@@ -28,7 +229,9 @@ class TitrationManager:
     an NCMC move, and evaluates the thermodynamic acceptance for each.
     """
 
-    def __init__(self, simulation: Any, scheduler: Scheduler = None) -> None:
+    def __init__(self, simulation: Any, scheduler: Optional[Scheduler] = None,
+                 reference_model: str = "charge_accumulation",
+                 forcefield_water: str = "amber10_tip3p") -> None:
         """
         Initializes the TitrationManager with a given simulation context.
 
@@ -44,17 +247,53 @@ class TitrationManager:
             the context positions). Pass a configured ``Scheduler`` to change the move base
             or its probability, e.g. ``Scheduler(pair_probability=0.0)`` for single-site
             only, or ``Scheduler(pair_probability=0.4, cutoff_nm=0.25)``.
+        reference_model : str, default="charge_accumulation"
+            Charge-neutrality scheme selecting the reference-energy file
+            ``data/reference_energies/{forcefield_water}/{reference_model}.json``.
+            ``"charge_accumulation"`` uses the uniform Ewald neutralizing background;
+            ``"charge_neutralization_K+"`` uses explicit K+ counter-ions.
+        forcefield_water : str, default="amber10_tip3p"
+            Force-field + water-model combination naming the reference-energy folder.
         """
         self.simulation = simulation
         self.scheduler = scheduler or Scheduler()
 
         self.protonation = simulation.protonation
+        # TitrationManager is CpHSimulation's own acceptance driver, so it reads the
+        # simulation's titration data directly (intentional tight coupling).
+        # noinspection PyProtectedMember
         self.titration_data = simulation._titration_data
 
         # Build pKa map for future reference   TODO: Make this BETTER later
-        pka_json_path = Path(__file__).resolve().parent.parent / "data" / "pKa.json"
-        with open(pka_json_path, 'r', encoding='utf-8') as file:
+        data_dir = Path(__file__).resolve().parent.parent / "data"
+        with open(data_dir / "pKa.json", 'r', encoding='utf-8') as file:
             self.pka_map = json.load(file)
+
+        # Reference deprotonation free energies (Delta G_ref), selected by force field +
+        # water model (folder) and charge-neutrality scheme (file); paired 1:1 with the pKa
+        # map by residue + titratable-proton name.
+        self.reference_model = reference_model
+        self.forcefield_water = forcefield_water
+        gref_path = data_dir / "reference_energies" / forcefield_water / f"{reference_model}.json"
+        try:
+            with open(gref_path, 'r', encoding='utf-8') as file:
+                self.gref_map = json.load(file)
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(
+                f"No reference-energy file for forcefield_water={forcefield_water!r}, "
+                f"reference_model={reference_model!r} (looked for {gref_path})."
+            ) from exc
+        gref_units = self.gref_map.get("metadata", {}).get("units")
+        if gref_units != "kJ/mol":
+            raise ValueError(
+                f"Reference energies in {gref_path} are declared in {gref_units!r}; "
+                f"the acceptance expects 'kJ/mol'."
+            )
+
+        # Label every microstate with its macrostate (pKa signature) so SingleSiteMove
+        # collapses representationally degenerate microstates but keeps distinct tautomers
+        # (e.g. histidine HID vs HIE) as separate macrostates.
+        assign_macrostates(self.titration_data.titration_sites, self.pka_map)
 
         # NCMC engine responsible for the physical charge-changing work protocol
         self.ncmc_move = NCMCMove(
@@ -81,19 +320,22 @@ class TitrationManager:
 
         Notes
         -----
-        In the intended physical protocol the non-water solute is FROZEN for the whole
-        stage (only water relaxes during each NCMC switch); implementing that freeze is
-        the remaining NCMC-physics step. It does not affect the proposal detailed balance:
-        SingleSiteMove's ``log_q`` is position-independent, and the neighbor pairing reads
-        only geometry (not the protonation state), so with the solute frozen the neighbor
-        graph -- and thus each pair's formation probability -- is identical forward and
-        reverse and cancels in the acceptance (PairTransferMove keeps ``log_q = 0``).
+        During each NCMC switch the chosen selection (by default the non-water solute) is held
+        FROZEN by the NCMC integrator's per-DOF mask, so only the solvent relaxes; the selection
+        is configured by ``CpHSimulation``'s ``freeze`` argument. This does not affect the
+        proposal detailed balance: SingleSiteMove's ``log_q`` is position-independent, and the
+        neighbor pairing reads only geometry (not the protonation state), so with the solute
+        frozen the neighbor graph -- and thus each pair's formation probability -- is identical
+        forward and reverse and cancels in the acceptance (PairTransferMove keeps ``log_q = 0``).
 
         Returns
         -------
         list of int
             The protonation-state index of every site after the sweep.
         """
+        # noinspection PyUnresolvedReferences
+        #   openmm.unit builds 'nanometer' dynamically, so static analysers cannot resolve it;
+        #   the reference is valid at runtime.
         positions = (
             self.simulation.context.getState(getPositions=True)
             .getPositions(asNumpy=True)
@@ -115,8 +357,11 @@ class TitrationManager:
         4. Revert the parameters and coordinates if rejected.
 
         A null proposal (every site stays; :attr:`Proposal.is_null`) is a no-op stay: it
-        needs no NCMC switch or acceptance test, and is skipped here -- without this
-        guard ``_acceptMove`` raises, finding no charge-toggling proton.
+        needs no NCMC switch or acceptance test, and is skipped here. Without this guard the
+        proposal would still run a pointless NCMC switch (identical endpoints, zero work) and
+        then be spuriously "accepted" (``protonation_bias`` skips the unchanged site, so
+        ``bias = 0`` and ``log_accept = 0`` -> accept), wasting a force evaluation for no
+        state change.
 
         Parameters
         ----------
@@ -149,88 +394,59 @@ class TitrationManager:
 
         return False
 
-    def _acceptMove(self, proposal: Proposal, work: float) -> bool:
+    def _acceptMove(self, proposal: Proposal, work: Any) -> bool:
         """
-        Evaluates the Metropolis-Hastings criterion for the proposed move.
+        Evaluate the constant-pH Monte Carlo acceptance criterion for a proposal.
 
-        The acceptance probability P_acc is calculated as:
-        P_acc = min(1, exp( -W_NCMC/RT - ΔG_pH/RT + ln(q_rev) - ln(q_fwd) ))
+        Implements the semi-grand-canonical acceptance
 
-        Where:
-        - W_NCMC is the accumulated nonequilibrium work from the integrator.
-        - ΔG_pH is the thermodynamic bias applied by the solution pH.
-        - q_rev / q_fwd are the reverse/forward proposal densities (equal, hence
-          cancelling, for the balanced SingleSiteMove).
+            P_acc = min{ 1, exp[ -beta ( Delta U
+                        + sum_i nu_i ( kT ln10 (pH - pKa_ref_i) + Delta G_ref(A-,i) ) )
+                        + ln q_rev - ln q_fwd ] },
+
+        where ``Delta U`` is the accumulated NCMC work, the sum (via :func:`protonation_bias`)
+        runs over every titratable proton whose charge toggles (``nu_i = n'_i - n_i``), and the
+        proposal log-densities cancel (``log_q = 0``) for the balanced SingleSiteMove /
+        PairTransferMove. The pKa term carries the experimental protonation reaction; the
+        reference term ``Delta G_ref(A-,i)`` is the model-compound deprotonation free energy.
 
         Parameters
         ----------
         proposal : Proposal
-            The proposal containing state changes and proposal probabilities.
-        work : float
+            The proposal containing the state changes and proposal log-densities.
+        work : openmm.unit.Quantity
             The accumulated dimensional nonequilibrium work from the NCMC protocol.
 
         Returns
         -------
         bool
-            True if accepted (either deterministically or stochastically), False otherwise.
+            True if accepted (deterministically or stochastically), False otherwise.
         """
-        # Thermal energy RT (in compatible OpenMM units)
+        # Thermal energy RT from the simulation's internal helper (intentional collaborator access).
+        # noinspection PyProtectedMember
         rt_energy = self.simulation._RT()
-        current_ph = float(self.simulation.getpH())
+        pH = float(self.simulation.getpH())
 
-        delta_g_ph = 0.0 * rt_energy
+        bias = protonation_bias(
+            proposal,
+            self.titration_data.titration_sites,
+            self.pka_map,
+            self.gref_map,
+            pH,
+            rt_energy,
+        )
 
-        # Calculate the chemical work (ΔG_pH) for all participating sites
-        for site_idx, old_idx, new_idx in zip(
-                proposal.sites,
-                proposal.old_states,
-                proposal.new_states
-        ):
-            site: TitrationSite = self.titration_data.titration_sites[site_idx]
-
-            old_state = site.protonation_states[old_idx]
-            new_state = site.protonation_states[new_idx]
-
-            delta_n = float((new_state.proton_count or 0) - (old_state.proton_count or 0))
-
-            # Fetch target atom from old_state and new_state: the atom whose
-            # charge switches between zero and nonzero identifies the proton
-            # that was added/removed by this move.
-            old_charges = {atom.name: atom.nonbonded_params.charge for atom in old_state.atoms}
-            new_charges = {atom.name: atom.nonbonded_params.charge for atom in new_state.atoms}
-            target_atom = next(
-                (name for name in old_charges.keys() & new_charges.keys()
-                 if (old_charges[name] == 0) != (new_charges[name] == 0)),
-                None
-            )
-            if target_atom is None:
-                raise ValueError("Unable to determine titratable proton")
-            # Fetch reference pKa from pKa_map
-            res = self.pka_map["residues"].get(site.residue_name, {})  # Empty dict here to make the next .get call valid
-
-            pka = res.get(target_atom, res.get("default"))
-
-            if pka is None:
-                raise ValueError("No pKa value found. Check definition")
-
-            # ΔG_pH = ln(10) * RT * (pH - pKa) * Δn
-            delta_g_ph += math.log(10.0) * rt_energy * (current_ph - pka) * delta_n
-
-        # Convert accumulated energies to unitless values for exponentiation
-        work_dimless = float(work / rt_energy)
-        delta_g_dimless = float(delta_g_ph / rt_energy)
-
-        # Log-space acceptance probability computation
-        log_accept = (
-            -work_dimless
-            - delta_g_dimless
+        # Log-space acceptance probability: -beta*Delta U - beta*bias + (log_q_rev - log_q_fwd).
+        log_accept = float(
+            -(work / rt_energy)
+            - (bias / rt_energy)
             + (proposal.log_q_rev - proposal.log_q_fwd)
         )
 
         if log_accept >= 0.0:
             return True
 
-        # Stochastic evaluation for values < 0.0
+        # Stochastic evaluation for log_accept < 0.
         return math.log(random.random()) < log_accept
 
     def _applyProposal(self, proposal: Proposal) -> None:

@@ -71,9 +71,15 @@ from typing import Any, Dict, List, Tuple
 import numpy as np
 
 
-def _macro_groups(site: Any) -> Dict[int, List[int]]:
+def _proton_count_groups(site: Any) -> Dict[int, List[int]]:
     """
-    Group a site's microstate indices by macrostate (number of bound protons).
+    Group a site's microstate indices by proton count.
+
+    This is the STOICHIOMETRY grouping: it answers "which microstates have N bound
+    protons", used by :class:`PairTransferMove` to find the donor's ``c-1`` and the
+    acceptor's ``c+1`` target macrostates. It is deliberately NOT the degeneracy key --
+    a residue can have several distinct macrostates at one proton count (histidine's HID
+    and HIE are both singly protonated); those are separated by :func:`_macrostate_groups`.
 
     Parameters
     ----------
@@ -88,6 +94,40 @@ def _macro_groups(site: Any) -> Dict[int, List[int]]:
     groups: Dict[int, List[int]] = {}
     for k, s in enumerate(site.protonation_states):
         groups.setdefault(int(s.proton_count or 0), []).append(k)
+    return groups
+
+
+def _macrostate_groups(site: Any) -> Dict[Any, List[int]]:
+    """
+    Group a site's microstate indices by macrostate identity.
+
+    This is the DEGENERACY grouping used by :class:`SingleSiteMove`: microstates that
+    share a macrostate key are representationally degenerate (a carboxylate's four
+    syn/anti placements) and collapse to one macrostate, so that a uniform choice over
+    macrostates keeps their populations degeneracy-free; distinct tautomers (HID vs HIE)
+    carry distinct keys and are sampled as separate macrostates.
+
+    The key is each state's :attr:`~OpenCpH.titration_data.ProtonationState.macrostate`
+    (its pKa signature, set by :func:`OpenCpH.titration.assign_macrostates`). When that is
+    ``None`` -- e.g. sites built directly in a unit test, or residues without pKa data --
+    the state falls back to its proton count, recovering the plain stoichiometry grouping.
+
+    Parameters
+    ----------
+    site : TitrationSite
+        The site whose protonation states to group.
+
+    Returns
+    -------
+    dict of {hashable: list of int}
+        Maps each macrostate key to the list of microstate indices in that macrostate.
+    """
+    groups: Dict[Any, List[int]] = {}
+    for k, s in enumerate(site.protonation_states):
+        key = getattr(s, "macrostate", None)
+        if key is None:
+            key = int(s.proton_count or 0)
+        groups.setdefault(key, []).append(k)
     return groups
 
 
@@ -166,7 +206,7 @@ class SingleSiteMove:
             uniform choice lands back on the current microstate.
         """
         site = titration_data.titration_sites[site_index]
-        macro_groups = _macro_groups(site)
+        macro_groups = _macrostate_groups(site)
 
         # Choose a macrostate UNIFORMLY (incl. current), then a microstate within it.
         chosen_macro = random.choice(list(macro_groups))
@@ -235,8 +275,8 @@ class PairTransferMove:
 
         donor = titration_data.titration_sites[donor_index]
         acceptor = titration_data.titration_sites[acceptor_index]
-        donor_groups = _macro_groups(donor)
-        acceptor_groups = _macro_groups(acceptor)
+        donor_groups = _proton_count_groups(donor)
+        acceptor_groups = _proton_count_groups(acceptor)
 
         c_donor = int(donor.protonation_states[donor.current_state].proton_count or 0)
         c_acceptor = int(acceptor.protonation_states[acceptor.current_state].proton_count or 0)

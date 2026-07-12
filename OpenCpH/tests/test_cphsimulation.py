@@ -1,9 +1,10 @@
 import pytest
 import openmm as mm
+import openmm.app as app
 from openmm import Platform, unit
 
 from OpenCpH.cphsimulation import CpHSimulation
-from OpenCpH.integrator import createCpHMDIntegrator
+from OpenCpH.integrator import createCpHMDIntegrator, NCMC_INTEGRATOR_INDEX
 from OpenCpH.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 
 
@@ -74,3 +75,108 @@ def test_setProtonationStateVector(dummy_simulation):
     assert _charge(sim.nonbonded_force, 0) == pytest.approx(0.3)
     assert _charge(sim.nonbonded_force, 1) == pytest.approx(-0.3)
     assert sim.protonation.getState(0) == 1
+
+
+def _solute_water_topology():
+    # ASP (titratable, res 0, atoms 0,1) + ALA (non-titratable, res 1, atom 2)
+    # + HOH (res 2, atom 3) -> 4 atoms, matching dummy_system. Titratable (ASP) is a
+    # strict subset of solute (ASP + ALA), so the two freeze modes are distinguishable.
+    top = app.Topology()
+    chain = top.addChain()
+    asp = top.addResidue("ASP", chain)
+    top.addAtom("N", app.element.nitrogen, asp)
+    top.addAtom("CA", app.element.carbon, asp)
+    ala = top.addResidue("ALA", chain)
+    top.addAtom("CA", app.element.carbon, ala)
+    hoh = top.addResidue("HOH", chain)
+    top.addAtom("O", app.element.oxygen, hoh)
+    return top
+
+
+def test_freeze_none_raises_not_implemented(dummy_system, dummy_titration_sites):
+    integrator = createCpHMDIntegrator()
+    platform = Platform.getPlatformByName("Reference")
+    with pytest.raises(NotImplementedError):
+        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform, freeze=None)
+
+
+def test_freeze_solute_masks_non_water(dummy_system, dummy_titration_sites):
+    integrator = createCpHMDIntegrator()
+    platform = Platform.getPlatformByName("Reference")
+    sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
+                        dummy_titration_sites, platform, freeze="solute")
+    assert sim.frozen_atoms == {0, 1, 2}       # ASP + ALA frozen; water (3) relaxes
+
+
+def test_freeze_titratable_masks_only_titratable_residue(dummy_system, dummy_titration_sites):
+    integrator = createCpHMDIntegrator()
+    platform = Platform.getPlatformByName("Reference")
+    sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
+                        dummy_titration_sites, platform, freeze="titratable")
+    assert sim.frozen_atoms == {0, 1}          # only ASP; ALA (2) and water (3) relax
+
+
+def test_freeze_defaults_to_solute(dummy_system, dummy_titration_sites):
+    integrator = createCpHMDIntegrator()
+    platform = Platform.getPlatformByName("Reference")
+    sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
+                        dummy_titration_sites, platform)
+    assert sim.freeze == "solute"
+    assert sim.frozen_atoms == {0, 1, 2}
+
+
+def test_freeze_applies_mask_to_the_ncmc_integrator(dummy_system, dummy_titration_sites):
+    # End-to-end: the resolved frozen set is actually written onto NCMC integrator index 1.
+    integrator = createCpHMDIntegrator()
+    platform = Platform.getPlatformByName("Reference")
+    sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
+                        dummy_titration_sites, platform, freeze="solute")
+    mask = integrator.getIntegrator(NCMC_INTEGRATOR_INDEX).getPerDofVariableByName("mobile")
+    for i in range(dummy_system.getNumParticles()):
+        want = 0.0 if i in sim.frozen_atoms else 1.0        # frozen -> (0,0,0), mobile -> (1,1,1)
+        assert (mask[i].x, mask[i].y, mask[i].z) == (want, want, want)
+
+
+# ---------------------------------------------------------------------------
+# pH handling + construction error branches
+# ---------------------------------------------------------------------------
+
+def test_getpH_before_setpH_raises(dummy_simulation):
+    with pytest.raises(AttributeError):
+        dummy_simulation.getpH()
+
+
+def test_setpH_getpH_roundtrip_and_RT(dummy_simulation):
+    dummy_simulation.setpH(6.5)
+    assert dummy_simulation.getpH() == 6.5
+    rt = dummy_simulation._RT()
+    assert rt.value_in_unit(unit.kilojoule_per_mole) == pytest.approx(8.314462618e-3 * 298.15, rel=1e-3)
+
+
+def test_missing_nonbonded_force_raises(dummy_titration_sites):
+    system = mm.System()
+    for _ in range(4):
+        system.addParticle(1.0)                             # particles but NO NonbondedForce
+    with pytest.raises(ValueError):
+        CpHSimulation(None, system, createCpHMDIntegrator(), dummy_titration_sites,
+                      Platform.getPlatformByName("Reference"))
+
+
+def test_md_integrator_without_temperature_raises(dummy_system, dummy_titration_sites):
+    compound = mm.CompoundIntegrator()
+    compound.addIntegrator(mm.VerletIntegrator(1 * unit.femtosecond))   # index 0: NVE, no getTemperature
+    compound.addIntegrator(mm.VerletIntegrator(1 * unit.femtosecond))
+    with pytest.raises(RuntimeError):
+        CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
+                      Platform.getPlatformByName("Reference"))
+
+
+def test_propagation_temperature_mismatch_raises(dummy_system, dummy_titration_sites):
+    compound = mm.CompoundIntegrator()
+    compound.addIntegrator(
+        mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
+    compound.addIntegrator(
+        mm.LangevinMiddleIntegrator(310 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
+    with pytest.raises(ValueError):
+        CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
+                      Platform.getPlatformByName("Reference"))

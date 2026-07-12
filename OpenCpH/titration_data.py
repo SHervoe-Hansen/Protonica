@@ -43,7 +43,7 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Any, List, Optional
 import numpy as np
 
 
@@ -109,11 +109,25 @@ class ProtonationState:
         are currently all ``0.0``; see the project notes on reference energies.
     proton_count : int
         Number of titratable protons present in this state.
+    macrostate : hashable, optional
+        Degeneracy-grouping key identifying which macrostate this microstate belongs to.
+        States that share a key are representationally degenerate (e.g. a carboxylate's
+        syn/anti microstates) and are collapsed by ``SingleSiteMove``; distinct tautomers
+        (HID vs HIE) carry distinct keys and are sampled as separate macrostates. The key
+        is the state's pKa signature, assigned by
+        :func:`OpenCpH.titration.assign_macrostates`. Left ``None`` when unassigned, in
+        which case the move base falls back to grouping by :attr:`proton_count`.
+
+        See Also
+        --------
+        This is the degeneracy key only; :attr:`proton_count` remains the stoichiometry
+        used for the pH bias and for proton-transfer targeting.
     """
 
     atoms: List[Atom] = field(default_factory=list)
     reference_energy: float = 0.0
     proton_count: int = 0
+    macrostate: Optional[Any] = None
 
     def getAtomNames(self) -> List[str]:
         """

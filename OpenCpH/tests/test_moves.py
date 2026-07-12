@@ -40,6 +40,7 @@ from OpenCpH.moves import (
     PairTransferMove,
     Scheduler,
     Proposal,
+    _macrostate_groups,
 )
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -188,11 +189,40 @@ def test_pair_transfer_null_when_no_proton_to_move(ff):
     assert all(PairTransferMove.propose(data, (0, 1)).is_null for _ in range(50))
 
 
-def test_pair_transfer_log_q_is_zero(ff):
-    site_i, site_j = _transfer_pair(ff, "AS4", "CYS")
-    data = TitrationData([site_i, site_j])
+def test_pair_transfer_null_when_acceptor_cannot_gain_a_proton():
+    # Both sites already at their max proton count (pc=1, no pc=2 state): whoever is picked to
+    # receive cannot gain a proton, so the move nulls regardless of the randomized direction.
+    def _maxed(idx):
+        return TitrationSite(residue_index=idx, residue_name="X", current_state=1,
+                             protonation_states=[ProtonationState(proton_count=0),
+                                                 ProtonationState(proton_count=1)])
+    data = TitrationData([_maxed(0), _maxed(1)])
+    assert all(PairTransferMove.propose(data, (0, 1)).is_null for _ in range(50))
+
+
+def test_single_site_move_on_single_state_site_is_always_null():
+    # One state -> one macrostate, one microstate -> the only proposable state is the current
+    # one, i.e. a permanent null. (Guards the single-titratable-state boundary.)
+    site = TitrationSite(residue_index=0, residue_name="X", current_state=0,
+                         protonation_states=[ProtonationState(proton_count=1)])
+    data = TitrationData([site])
+    assert all(SingleSiteMove.propose(data, 0).is_null for _ in range(50))
+
+
+def test_moves_report_zero_log_q(ff):
+    # Both moves keep log_q = 0: the microstate degeneracy is divided out by the PROPOSAL
+    # structure (uniform-macro / uniform-within-target), NOT by a proposal-density correction.
+    # Reporting the true density ratio (the nearly-shipped +ln(g) formula) would leak the
+    # degeneracy into the sampled populations -- so this pins the design against re-adding it.
+    single = TitrationData([_site_from_forcefield("HIP", ff)])
     for _ in range(50):
-        p = PairTransferMove.propose(data, (0, 1))
+        p = SingleSiteMove.propose(single, 0)
+        assert p.log_q_fwd == 0.0 and p.log_q_rev == 0.0
+
+    site_i, site_j = _transfer_pair(ff, "AS4", "CYS")
+    pair = TitrationData([site_i, site_j])
+    for _ in range(50):
+        p = PairTransferMove.propose(pair, (0, 1))
         assert p.log_q_fwd == 0.0 and p.log_q_rev == 0.0
 
 
@@ -210,10 +240,11 @@ def test_pair_transfer_direction_is_randomized(ff):
 @pytest.mark.stochastic
 def test_transfer_preserves_single_site_marginals(ff):
     """
-    Adding PairTransferMove to a single-site sweep must not change the equilibrium: each
-    site keeps its single-site degeneracy-free marginal (a correct, pi-preserving transfer
-    can't shift it). A wrong transfer log_q would pull the joint toward
-    uniform-over-microstates and distort the marginals.
+    Adding PairTransferMove to a single-site sweep must not distort the per-site marginals at
+    the PROPOSAL level. Proposals here are applied UNCONDITIONALLY (no acceptance step), so
+    this checks the proposal distribution preserves each site's degeneracy-free marginal -- it
+    does NOT read log_q. The log_q teeth live in the transition-matrix DB tests and in
+    test_titration.py::test_acceptMove_uses_log_q_terms.
     """
     sites = [_site_from_forcefield("AS4", ff, 0), _site_from_forcefield("CYS", ff, 1)]
     data = TitrationData(sites)
@@ -271,7 +302,12 @@ def test_scheduler_reaches_all_titration_orders_uniformly(ff):
 
 @pytest.mark.stochastic
 def test_scheduler_places_each_site_in_each_position_uniformly(ff):
-    """Over many sweeps each site lands in each position of the order with probability 1/N."""
+    """
+    Complements test_scheduler_reaches_all_titration_orders_uniformly (which checks all 3! = 6
+    orders exactly, only feasible at N=3): here N=5, where enumerating all 120 permutations is
+    impractical, so we check the weaker-but-larger-N marginal -- each site lands in each
+    position with probability 1/N.
+    """
     names = ["AS4", "GL4", "CYS", "LYS", "TYR"]
     sites = [_site_from_forcefield(name, ff, residue_index=i) for i, name in enumerate(names)]
     scheduler = Scheduler(pair_probability=0.0)
@@ -315,10 +351,20 @@ def _groups_of(proposals):
     return sorted(tuple(sorted(p.sites)) for p in proposals)
 
 
-def test_scheduler_default_is_two_move_base_at_25_percent():
+@pytest.mark.stochastic
+def test_scheduler_default_is_the_two_move_base():
+    # The no-arg default is the two-move base at the 25% multisite spec: it must keep the
+    # documented parameters AND actually behave as a two-move base -- pairing neighbors some of
+    # the time and leaving them single the rest (0 < p < 1), i.e. neither single-only nor
+    # always-pair.
     scheduler = Scheduler()
-    assert scheduler.pair_probability == 0.25         # two-move base default
-    assert scheduler.cutoff_nm == pytest.approx(0.2)  # 0.2 nm = 2 Angstrom
+    assert scheduler.pair_probability == 0.25          # user's 25% multisite spec
+    assert scheduler.cutoff_nm == pytest.approx(0.2)   # 0.2 nm = 2 Angstrom
+    data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
+    pos = np.array([[0.0, 0.0, 0.0], [0.1, 0.0, 0.0]])  # neighbors, 1 Angstrom apart
+    grouped = [_groups_of(scheduler.propose_sweep(data, positions=pos)) for _ in range(400)]
+    assert [(0, 1)] in grouped                          # sometimes pairs -> two-move base active
+    assert [(0,), (1,)] in grouped                      # sometimes single -> not always-pair
 
 
 def test_scheduler_validates_params():
@@ -381,6 +427,15 @@ def test_scheduler_respects_cutoff():
                for _ in range(50))
     near = np.array([[0.0, 0.0, 0.0], [0.15, 0.0, 0.0]])  # 1.5 Angstrom -> within cutoff
     assert all(_groups_of(scheduler.propose_sweep(data, positions=near)) == [(0, 1)]
+               for _ in range(50))
+
+
+def test_scheduler_pairs_sites_exactly_at_the_cutoff():
+    # Distance EXACTLY == cutoff_nm must count as neighbors: the neighbor rule uses <=, not <.
+    data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
+    scheduler = Scheduler(pair_probability=1.0, cutoff_nm=0.2)
+    at = np.array([[0.0, 0.0, 0.0], [0.2, 0.0, 0.0]])     # exactly 0.2 nm apart
+    assert all(_groups_of(scheduler.propose_sweep(data, positions=at)) == [(0, 1)]
                for _ in range(50))
 
 
@@ -474,18 +529,17 @@ def _two_state_site():
     )
 
 
-def test_single_site_move_returns_valid_proposal():
-    p = SingleSiteMove.propose(TitrationData([_two_state_site()]), 0)
-    assert isinstance(p, Proposal)
-    assert p.sites == [0]
-    assert p.old_states == [0]
-    assert p.new_states[0] in (0, 1)
-    assert p.log_q_fwd == 0.0 and p.log_q_rev == 0.0
-
-
-def test_proposal_log_q_defaults_to_zero():
-    p = Proposal(sites=[0], old_states=[1], new_states=[2])
-    assert p.log_q_fwd == 0.0 and p.log_q_rev == 0.0
+def test_single_site_move_returns_structurally_valid_proposal():
+    # Over many draws: acts only on the given site, reports old == current, and every proposed
+    # new state is a real state index of that site.
+    site = _two_state_site()
+    data = TitrationData([site])
+    for _ in range(50):
+        p = SingleSiteMove.propose(data, 0)
+        assert isinstance(p, Proposal)
+        assert p.sites == [0]
+        assert p.old_states == [site.current_state]
+        assert 0 <= p.new_states[0] < site.getNumStates()
 
 
 def test_proposal_is_null_single_and_multi_site():
@@ -493,13 +547,6 @@ def test_proposal_is_null_single_and_multi_site():
     assert not Proposal(sites=[0], old_states=[2], new_states=[3]).is_null
     assert Proposal(sites=[0, 1], old_states=[3, 2], new_states=[3, 2]).is_null
     assert not Proposal(sites=[0, 1], old_states=[3, 2], new_states=[3, 5]).is_null
-
-
-def test_proposal_value_equality():
-    assert Proposal(sites=[0], old_states=[0], new_states=[1]) == \
-        Proposal(sites=[0], old_states=[0], new_states=[1])
-    assert Proposal(sites=[0], old_states=[0], new_states=[1]) != \
-        Proposal(sites=[0], old_states=[0], new_states=[2])
 
 
 def test_single_site_move_explores_both_the_other_macrostate_and_a_stay():
@@ -812,3 +859,102 @@ def test_partition_mixture_kernel_is_reversible(ff):
             pi = np.outer(_degeneracy_free_pi(sa, ea), _degeneracy_free_pi(sb, eb)).flatten()
             _assert_stationary(pi, t_stage)
             _assert_reversible(pi, t_stage)
+
+
+# =========================================================
+# Macrostate identity -- histidine tautomers as SEPARATE macrostates
+#
+# assign_macrostates() (tested in test_titration.py) labels each microstate with its pKa
+# signature. A carboxylate's syn/anti microstates share one signature and stay collapsed;
+# histidine's HID and HIE have DIFFERENT pKa, so they carry distinct labels and must be
+# sampled as two separate macrostates -- not lumped into one degenerate pc=1 macrostate the
+# way grouping by proton count alone would. SingleSiteMove groups by that label (falling
+# back to proton count when unlabeled, which is what every test above relies on). These
+# tests pin the labeled behaviour and show the fix has teeth: lumping would force
+# HID == HIE and halve the neutral population relative to the HIP cation.
+# =========================================================
+
+def _labeled_his_site(e_hip=0.0, e_hid=0.0, e_hie=0.0):
+    """A minimal histidine site with pKa-signature macrostate labels already assigned.
+
+    Three macrostates, each a single microstate: the HIP cation (both protons, pc=2) and
+    the two neutral tautomers HID / HIE (pc=1) carrying DISTINCT labels, so SingleSiteMove
+    sees three separate macrostates rather than one degenerate pc=1 pair.
+    """
+    return TitrationSite(
+        residue_index=0, residue_name="HIP",
+        protonation_states=[
+            ProtonationState(proton_count=2, macrostate=(6.5, 7.1)),   # HIP
+            ProtonationState(proton_count=1, macrostate=(6.5,)),       # HID
+            ProtonationState(proton_count=1, macrostate=(7.1,)),       # HIE
+        ],
+        current_state=0,
+    )
+
+
+def _single_site_q_row_by_macrostate(states):
+    """SingleSiteMove independence-sampler row grouping by macrostate label (pc fallback)."""
+    keys = [s.macrostate if getattr(s, "macrostate", None) is not None else int(s.proton_count)
+            for s in states]
+    g = Counter(keys)
+    n_macros = len(g)
+    return np.array([1.0 / (n_macros * g[k]) for k in keys])
+
+
+def test_macrostate_groups_split_labeled_tautomers_but_fall_back_without_labels():
+    """_macrostate_groups keys on the pKa-signature label; unlabeled states fall back to pc."""
+    groups = _macrostate_groups(_labeled_his_site())
+    assert len(groups) == 3                                    # HIP, HID, HIE all distinct
+    assert all(len(members) == 1 for members in groups.values())
+
+    # The same three states WITHOUT labels -> the two neutral tautomers collapse by pc.
+    unlabeled = TitrationSite(
+        residue_index=0, residue_name="HIP",
+        protonation_states=[ProtonationState(proton_count=2), ProtonationState(proton_count=1),
+                            ProtonationState(proton_count=1)],
+        current_state=0,
+    )
+    fallback = _macrostate_groups(unlabeled)
+    assert len(fallback) == 2                                  # {pc=2} alone, {pc=1} lumped
+    assert sorted(len(m) for m in fallback.values()) == [1, 2]
+
+
+@pytest.mark.stochastic
+def test_single_site_move_proposes_labeled_histidine_macrostates_uniformly():
+    """With labels the three His macrostates are proposed 1/3 each -- not HIP 1/2, HID 1/4,
+    HIE 1/4 as the proton-count lumping (HID+HIE as one degenerate pc=1 macrostate) gives."""
+    data = TitrationData([_labeled_his_site()])
+    random.seed(2026)
+    n = 60_000
+    counts = Counter(SingleSiteMove.propose(data, 0).new_states[0] for _ in range(n))
+    empirical = np.array([counts[k] / n for k in range(3)])
+    assert np.allclose(empirical, [1 / 3, 1 / 3, 1 / 3], atol=0.01)
+    assert abs(empirical[0] - 0.5) > 0.1                       # NOT the lumped HIP=1/2
+
+
+def test_labeled_histidine_kernel_targets_true_populations_not_lumped():
+    """
+    The single-site kernel over LABELED histidine is reversible AND stationary w.r.t. the
+    true per-microstate Boltzmann target (each macrostate g=1) for arbitrary energies, so the
+    tautomer preference is kept -- and with equal energies the neutral form is 2/3, not the
+    1/2 the old proton-count lumping (which forces HID == HIE) would give.
+    """
+    states = _labeled_his_site().protonation_states
+    n = len(states)
+    q_row = _single_site_q_row_by_macrostate(states)
+    assert np.allclose(q_row, [1 / 3, 1 / 3, 1 / 3])          # 3 macrostates, g=1 each
+    q = np.tile(q_row, (n, 1))                                # independence sampler: rows equal
+
+    rng = np.random.default_rng(31415)
+    for _ in range(25):
+        energies = rng.uniform(-5.0, 5.0, size=n)             # HIP, HID, HIE all independent
+        pi = np.exp(-energies)
+        pi /= pi.sum()                                        # true Boltzmann, no degeneracy division
+        t = _kernel_from_q(q, energies)
+        _assert_stationary(pi, t)
+        _assert_reversible(pi, t)
+        # tautomer preference preserved, not forced equal the way lumping would:
+        assert np.isclose(pi[1] / pi[2], math.exp(-(energies[1] - energies[2])))
+
+    # Neutral form NOT under-counted: equal energies -> 1/3 each, so neutral (HID+HIE) = 2/3.
+    _assert_stationary(np.full(n, 1 / 3), _kernel_from_q(q, np.zeros(n)))

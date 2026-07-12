@@ -41,13 +41,14 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-from typing import List
+from typing import List, Optional
 from openmm.app import Simulation
 import openmm as mm
 from openmm import unit as u
 from .titration_data import TitrationData
 from .protonation import ProtonationController
 from .titration import TitrationManager
+from .integrator import selectFrozenAtoms, setFrozenAtoms, NCMC_INTEGRATOR_INDEX
 
 
 class CpHSimulation(Simulation):
@@ -64,7 +65,9 @@ class CpHSimulation(Simulation):
     """
 
     def __init__(self, topology, system, compound_integrator, titration_sites, platform=None,
-                 platform_properties=None, scheduler=None) -> None:
+                 platform_properties=None, scheduler=None, freeze: Optional[str] = "solute",
+                 reference_model: str = "charge_accumulation",
+                 forcefield_water: str = "amber10_tip3p") -> None:
         """
         Construct a CpH simulation object.
 
@@ -84,6 +87,23 @@ class CpHSimulation(Simulation):
             Compute platform (CUDA, OpenCL, CPU).
         platform_properties : dict, optional
             Platform-specific configuration.
+        freeze : {"solute", "titratable", None}, default="solute"
+            Which atoms are held fixed during each NCMC switch (only the complement relaxes).
+            ``"solute"`` freezes every non-water atom so only the solvent water responds to
+            the charge change (the strict "only water relaxes" protocol). ``"titratable"``
+            freezes only the residues that host a titratable site -- the minimum that keeps
+            the proposal detailed balance valid (the neighbor graph depends only on the
+            titrating hydrogens being fixed) -- letting bulk protein, ions, and water relax.
+            ``None`` (whole system relaxes) raises ``NotImplementedError``; see
+            :func:`OpenCpH.integrator.selectFrozenAtoms`. The mask is applied to the NCMC
+            integrator (index 1) only, so regular MD moves everything. Requires ``topology``;
+            a topology-less context leaves nothing frozen.
+        reference_model : str, default="charge_accumulation"
+            Charge-neutrality scheme selecting the reference-energy (Delta G_ref) file, e.g.
+            ``"charge_accumulation"`` (Ewald background) or ``"charge_neutralization_K+"``
+            (explicit K+ counter-ions). Forwarded to :class:`TitrationManager`.
+        forcefield_water : str, default="amber10_tip3p"
+            Force-field + water-model combination naming the reference-energy folder.
         """
         super().__init__(topology, system, compound_integrator, platform, platform_properties)
 
@@ -115,6 +135,24 @@ class CpHSimulation(Simulation):
                 raise ValueError(
                     "The temperature for the propagation integrator does not match the temperature for the structural sampling integrator.")
 
+        # Freeze the chosen selection during each NCMC switch so only the complement (the
+        # solvent water) relaxes. The mask lives on the NCMC integrator (index 1) alone, so
+        # regular MD at index 0 still moves every atom. freeze=None raises NotImplementedError
+        # (handled in selectFrozenAtoms); a topology-less context can't resolve the selection
+        # so nothing is frozen there (only meaningful for synthetic test systems).
+        self.freeze = freeze
+        self.frozen_atoms = None
+        if topology is None:
+            if freeze is None:
+                selectFrozenAtoms(topology, freeze)   # validate: raises NotImplementedError
+        else:
+            self.frozen_atoms = selectFrozenAtoms(topology, freeze, titration_sites=titration_sites)
+            setFrozenAtoms(
+                self.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX),
+                self.frozen_atoms,
+                system.getNumParticles(),
+            )
+
         # store protonation control in a dedicated object
         self.protonation  = ProtonationController(self, titration_sites)
 
@@ -122,8 +160,11 @@ class CpHSimulation(Simulation):
         self._titration_data = TitrationData(titration_sites)
 
         # store titration control (scheduler builds each NCMC stage's proposal sweep;
-        # defaults to the two-move base -- single-site + 25% neighbor pair transfers)
-        self.titration = TitrationManager(self, scheduler=scheduler)
+        # defaults to the two-move base -- single-site + 25% neighbor pair transfers;
+        # reference_model/forcefield_water select the Delta G_ref reference-energy file)
+        self.titration = TitrationManager(self, scheduler=scheduler,
+                                          reference_model=reference_model,
+                                          forcefield_water=forcefield_water)
 
     @property
     def titrationSites(self):

@@ -1,0 +1,296 @@
+"""
+Unit + integration tests for OpenCpH.ncmc, the nonequilibrium candidate Monte Carlo (NCMC)
+switching machinery, plus one live end-to-end constant-pH stage.
+
+The module was previously exercised only transitively; these tests pin the work protocol
+directly:
+- WorkAccumulator bookkeeping,
+- cache/restore of the Context,
+- LinearPerturbation charge/LJ interpolation (endpoints, midpoint, guards),
+- the lambda schedule,
+- NCMCDriver.run -- including the exact identity that with NO propagation the accumulated
+  work telescopes to Delta U = U(final) - U(initial),
+- NCMCMove.run/reject and its restore-on-exception guard,
+and finally a live run_ncmc_stage that drives a real switch + acceptance + apply/reject.
+"""
+import numpy as np
+import pytest
+import openmm as mm
+from openmm import unit as u
+
+from OpenCpH.ncmc import (
+    cache_state,
+    restore_state,
+    WorkAccumulator,
+    LinearPerturbation,
+    PropagationKernel,
+    NCMCDriver,
+    NCMCMove,
+)
+from OpenCpH.integrator import createCpHMDIntegrator
+from OpenCpH.cphsimulation import CpHSimulation
+from OpenCpH.titration_data import (
+    Atom, NonBondedParams, ProtonationState, TitrationSite, TitrationData,
+)
+from OpenCpH.moves import Proposal, Scheduler
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _atom(name, index, charge, sigma=0.3, epsilon=0.5):
+    return Atom(name, index, NonBondedParams(charge, sigma, epsilon))
+
+
+def _two_charge_context(q0=0.8, q1=0.8, r=0.4):
+    """Two particles a distance r apart (NoCutoff Coulomb), on a CpHMD compound integrator."""
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    for q in (q0, q1):
+        system.addParticle(12.0)
+        nb.addParticle(q, 0.3, 0.5)
+    system.addForce(nb)
+    integ = createCpHMDIntegrator()
+    ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
+    ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(r, 0, 0)] * u.nanometer)
+    ctx.setVelocitiesToTemperature(300 * u.kelvin, 1234)
+    return system, nb, integ, ctx
+
+
+def _potential(ctx, nb, atoms, lam):
+    """Set the nonbonded params to a single alchemical state and return the potential energy."""
+    LinearPerturbation().apply(nb, atoms, atoms, lam)   # atoms_from == atoms_to -> just writes them
+    nb.updateParametersInContext(ctx)
+    return ctx.getState(getEnergy=True).getPotentialEnergy()
+
+
+# ---------------------------------------------------------------------------
+# WorkAccumulator
+# ---------------------------------------------------------------------------
+
+def test_work_accumulator_add_value_reset():
+    w = WorkAccumulator()
+    assert w.value().value_in_unit(u.kilojoule_per_mole) == pytest.approx(0.0)
+    w.add(2.0 * u.kilojoule_per_mole)
+    w.add(3.0 * u.kilojoule_per_mole)
+    assert w.value().value_in_unit(u.kilojoule_per_mole) == pytest.approx(5.0)
+    w.reset()
+    assert w.value().value_in_unit(u.kilojoule_per_mole) == pytest.approx(0.0)
+
+
+# ---------------------------------------------------------------------------
+# cache_state / restore_state
+# ---------------------------------------------------------------------------
+
+def test_cache_and_restore_state_roundtrip():
+    _, _, _, ctx = _two_charge_context()
+    cached = cache_state(ctx)
+    ctx.setPositions([mm.Vec3(5, 5, 5), mm.Vec3(9, 9, 9)] * u.nanometer)
+    restore_state(ctx, cached)
+    pos = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
+    assert np.allclose(pos[0], [0, 0, 0])
+    assert np.allclose(pos[1], [0.4, 0, 0])
+
+
+# ---------------------------------------------------------------------------
+# LinearPerturbation
+# ---------------------------------------------------------------------------
+
+def test_linear_perturbation_endpoints_and_midpoint():
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    system.addParticle(1.0)
+    nb.addParticle(0.0, 0.0, 0.0)
+    system.addForce(nb)
+    a_from = [_atom("H", 0, 0.0, 0.2, 0.4)]
+    a_to = [_atom("H", 0, 1.0, 0.4, 0.8)]
+    pert = LinearPerturbation()
+
+    pert.apply(nb, a_from, a_to, lam=0.0)
+    q, s, e = nb.getParticleParameters(0)
+    assert q.value_in_unit(u.elementary_charge) == pytest.approx(0.0)
+    assert s.value_in_unit(u.nanometer) == pytest.approx(0.2)
+
+    pert.apply(nb, a_from, a_to, lam=1.0)
+    q, s, e = nb.getParticleParameters(0)
+    assert q.value_in_unit(u.elementary_charge) == pytest.approx(1.0)
+    assert s.value_in_unit(u.nanometer) == pytest.approx(0.4)
+
+    pert.apply(nb, a_from, a_to, lam=0.5)
+    q, s, e = nb.getParticleParameters(0)
+    assert q.value_in_unit(u.elementary_charge) == pytest.approx(0.5)      # (1-l)*0 + l*1
+    assert s.value_in_unit(u.nanometer) == pytest.approx(0.3)              # midpoint of 0.2, 0.4
+    assert e.value_in_unit(u.kilojoule_per_mole) == pytest.approx(0.6)     # midpoint of 0.4, 0.8
+
+
+def test_linear_perturbation_size_mismatch_raises():
+    nb = mm.NonbondedForce()
+    with pytest.raises(ValueError):
+        LinearPerturbation().apply(nb, [_atom("H", 0, 0.0)],
+                                   [_atom("H", 0, 1.0), _atom("X", 1, 1.0)], 0.5)
+
+
+def test_linear_perturbation_index_mismatch_raises():
+    nb = mm.NonbondedForce()
+    with pytest.raises(ValueError):
+        LinearPerturbation().apply(nb, [_atom("H", 0, 0.0)], [_atom("H", 1, 1.0)], 0.5)
+
+
+# ---------------------------------------------------------------------------
+# NCMCDriver
+# ---------------------------------------------------------------------------
+
+def test_lambda_schedule_spans_zero_to_one_inclusive():
+    sched = NCMCDriver(n_segments=14).lambda_schedule()
+    assert len(sched) == 15
+    assert sched[0] == 0.0
+    assert sched[-1] == pytest.approx(1.0)
+    assert all(a < b for a, b in zip(sched, sched[1:]))       # strictly increasing
+
+
+def test_ncmc_driver_zero_propagation_work_equals_delta_U():
+    """
+    With no propagation the configuration is fixed, so the accumulated protocol work
+    telescopes exactly to Delta U = U(atoms_to) - U(atoms_from). This is the sharpest
+    check that the work is accumulated correctly.
+    """
+    _, nb, integ, ctx = _two_charge_context()
+    a_from = [_atom("A", 0, 0.8), _atom("B", 1, 0.8)]
+    a_to = [_atom("A", 0, 0.8), _atom("B", 1, -0.8)]     # flip one charge -> Coulomb sign flips
+
+    u_from = _potential(ctx, nb, a_from, 0.0)
+    u_to = _potential(ctx, nb, a_to, 0.0)                # a_to written at lam=0 (identity) -> U(to)
+    _potential(ctx, nb, a_from, 0.0)                     # reset context to atoms_from
+
+    driver = NCMCDriver(n_segments=7, propagation_kernel=PropagationKernel(steps_per_segment=0))
+    work = driver.run(context=ctx, compound_integrator=integ, nonbonded=nb,
+                      atoms_from=a_from, atoms_to=a_to)
+
+    assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(
+        (u_to - u_from).value_in_unit(u.kilojoule_per_mole), abs=1e-4)
+    assert abs(work.value_in_unit(u.kilojoule_per_mole)) > 1.0     # genuinely nonzero switch
+
+
+def test_ncmc_driver_restores_md_integrator_and_applies_final_state():
+    _, nb, integ, ctx = _two_charge_context()
+    a_from = [_atom("A", 0, 0.8), _atom("B", 1, 0.8)]
+    a_to = [_atom("A", 0, -0.5), _atom("B", 1, -0.5)]
+    integ.setCurrentIntegrator(1)                        # pretend we were mid-NCMC
+    NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=2)).run(
+        context=ctx, compound_integrator=integ, nonbonded=nb, atoms_from=a_from, atoms_to=a_to)
+    assert integ.getCurrentIntegrator() == 0             # switched back to MD (via finally)
+    q, _, _ = nb.getParticleParameters(0)
+    assert q.value_in_unit(u.elementary_charge) == pytest.approx(-0.5)   # ended at atoms_to
+
+
+# ---------------------------------------------------------------------------
+# NCMCMove
+# ---------------------------------------------------------------------------
+
+def _one_site_data():
+    site = TitrationSite(
+        residue_index=0, residue_name="X", current_state=0,
+        protonation_states=[
+            ProtonationState(atoms=[_atom("A", 0, 0.8), _atom("B", 1, 0.8)], proton_count=1),
+            ProtonationState(atoms=[_atom("A", 0, -0.8), _atom("B", 1, -0.8)], proton_count=0),
+        ],
+    )
+    return TitrationData([site])
+
+
+def test_ncmc_move_run_returns_work_and_applies_new_state():
+    _, nb, integ, ctx = _two_charge_context()
+    move = NCMCMove(ctx, integ, nb, driver=NCMCDriver(
+        n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=0)))
+    work, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]), _one_site_data())
+    assert np.isfinite(work.value_in_unit(u.kilojoule_per_mole))
+    q, _, _ = nb.getParticleParameters(0)
+    assert q.value_in_unit(u.elementary_charge) == pytest.approx(-0.8)   # new-state charges live
+    assert cached is not None
+
+
+def test_ncmc_move_reject_restores_positions():
+    _, nb, integ, ctx = _two_charge_context()
+    before = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer).copy()
+    move = NCMCMove(ctx, integ, nb, driver=NCMCDriver(
+        n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=10)))
+    _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]), _one_site_data())
+    moved = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
+    assert not np.allclose(before, moved)                   # propagation moved atoms
+    move.reject(cached)
+    after = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
+    assert np.allclose(before, after)                       # reject restored them
+
+
+def test_ncmc_move_restores_state_on_driver_exception():
+    _, nb, integ, ctx = _two_charge_context()
+    before = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer).copy()
+    move = NCMCMove(ctx, integ, nb)
+
+    def _boom(**kwargs):
+        # move some atoms first, then fail -> run() must restore the snapshot before re-raising
+        ctx.setPositions([mm.Vec3(7, 7, 7), mm.Vec3(8, 8, 8)] * u.nanometer)
+        raise RuntimeError("driver failed mid-switch")
+
+    move.driver.run = _boom
+    with pytest.raises(RuntimeError):
+        move.run(Proposal(sites=[0], old_states=[0], new_states=[1]), _one_site_data())
+    after = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
+    assert np.allclose(before, after)                       # snapshot restored despite the failure
+
+
+# ---------------------------------------------------------------------------
+# Live end-to-end: run_ncmc_stage drives a real switch + acceptance + apply/reject
+# ---------------------------------------------------------------------------
+
+def _live_simulation(pH):
+    """A tiny real CpHSimulation: one AS4-like site (2 states) + a water, on the Reference platform."""
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    for _ in range(3):                                       # 2 solute atoms + 1 water atom
+        system.addParticle(12.0)
+        nb.addParticle(0.0, 0.3, 0.5)
+    system.addForce(nb)
+
+    import openmm.app as app
+    top = app.Topology()
+    chain = top.addChain()
+    res = top.addResidue("AS4", chain)
+    top.addAtom("OD1", app.element.oxygen, res)
+    top.addAtom("HD11", app.element.hydrogen, res)
+    hoh = top.addResidue("HOH", chain)
+    top.addAtom("O", app.element.oxygen, hoh)
+
+    site = TitrationSite(
+        residue_index=0, residue_name="AS4", current_state=0,
+        protonation_states=[
+            ProtonationState(atoms=[_atom("OD1", 0, -0.8), _atom("HD11", 1, 0.0)], proton_count=0),
+            ProtonationState(atoms=[_atom("OD1", 0, -0.5), _atom("HD11", 1, 0.4)], proton_count=1),
+        ],
+    )
+    sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
+                        mm.Platform.getPlatformByName("Reference"),
+                        scheduler=Scheduler(pair_probability=0.0))
+    sim.setpH(pH)
+    sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
+    sim.context.setVelocitiesToTemperature(300 * u.kelvin, 7)
+    return sim
+
+
+def test_run_ncmc_stage_live_returns_valid_state_vector():
+    sim = _live_simulation(pH=7.0)
+    vec = sim.titration.run_ncmc_stage()                    # real NCMC switch + acceptance
+    assert len(vec) == 1
+    assert vec[0] in (0, 1)                                  # a valid protonation-state index
+    # bookkeeping and the Context agree on the accepted state's charges
+    assert sim.protonation.getStateVector() == vec
+
+
+@pytest.mark.stochastic
+def test_run_ncmc_stage_live_many_stages_stay_consistent():
+    sim = _live_simulation(pH=7.0)
+    for _ in range(15):
+        vec = sim.titration.run_ncmc_stage()
+        assert vec == sim.protonation.getStateVector()      # never desync across accept/reject
+        assert vec[0] in (0, 1)
