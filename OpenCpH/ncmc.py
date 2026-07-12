@@ -1,12 +1,12 @@
 """
-ncmc.py: Non-equilibrium candidate Monte Carlo (NCMC) utilities for CpHMD.
+ncmc.py: Nonequilibrium candidate Monte Carlo (NCMC) utilities for constant-pH molecular
+dynamics (CpHMD) simulations in OpenMM. Provides the linear charge/Lennard-Jones switching
+perturbation, the driver that runs the switching protocol while accumulating nonequilibrium
+work, the NCMCMove wrapping a single protonation-state proposal (including the rejected-move
+velocity protocol -- momentum flip or Maxwell-Boltzmann reinitialization), and small helpers
+for swapping integrators and caching/restoring Context state.
 
-Provides:
-- Linear charge interpolation protocol
-- NCMC runner that accumulates protocol work
-- Small helpers for safely swapping integrators and restoring Context state
-
-This software is part of the [project name] project, which provides a Python-based
+This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
 
 Authors:
@@ -52,7 +52,7 @@ import numpy as np
 import openmm as mm
 from openmm import unit as u
 
-from .titration_data import ProtonationState, Atom
+from .titration_data import Atom
 # ============================================================
 # Utility helpers
 # ============================================================
@@ -197,6 +197,14 @@ class LinearPerturbation:
             Atoms of the target state; must align 1:1 with ``atoms_from`` by index.
         lam : float, default=0.0
             Interpolation parameter (0 ≤ λ ≤ 1).
+
+        Raises
+        ------
+        ValueError
+            If ``atoms_from`` and ``atoms_to`` differ in length, or a paired atom's index
+            does not match.
+        RuntimeError
+            If an atom has no topology index (its state was never bound to a system).
         """
 
         # --------------------------
@@ -217,6 +225,13 @@ class LinearPerturbation:
         # Apply interpolation
         # --------------------------
         for atom_from, atom_to in zip(atoms_from, atoms_to):
+            index = atom_from.index
+            if index is None:
+                raise RuntimeError(
+                    f"Atom {atom_from.name!r} has no topology index; its protonation state "
+                    f"was never bound to a system. Build sites with the ProtonationBuilder first."
+                )
+
             charge_from = atom_from.nonbonded_params.charge
             charge_to = atom_to.nonbonded_params.charge
 
@@ -232,7 +247,7 @@ class LinearPerturbation:
             epsilon = (1 - lam) * epsilon_from + lam * epsilon_to
 
             nonbonded.setParticleParameters(
-                atom_from.index,
+                index,
                 charge,
                 sigma,
                 epsilon,
@@ -298,10 +313,26 @@ class NCMCDriver:
         """
         Execute the NCMC switching protocol.
 
+        Steps the switching integrator (index 1) through the λ schedule -- propagating for
+        ``steps_per_segment`` steps per segment, perturbing the nonbonded parameters, and
+        accumulating each instantaneous energy change as protocol work. The structural-MD
+        integrator (index 0) is always restored on exit.
+
+        Parameters
+        ----------
+        context : openmm.Context
+            The context whose state is propagated and whose energy is read.
+        compound_integrator : openmm.CompoundIntegrator
+            Two-integrator compound; its index-1 (NCMC) integrator is stepped here.
+        nonbonded : openmm.NonbondedForce
+            The force whose particle parameters are interpolated along λ.
+        atoms_from, atoms_to : list of Atom
+            The initial (λ=0) and target (λ=1) per-atom nonbonded parameters.
+
         Returns
         -------
-        work : openmm.unit.Quantity
-            Total accumulated protocol work.
+        openmm.unit.Quantity
+            The total accumulated protocol work.
         """
 
         lambdas = self.lambda_schedule()
@@ -410,6 +441,31 @@ class NCMCMove:
         self.temperature = temperature
 
     def run(self, proposal, titration_data):
+        """
+        Run the NCMC switch for one proposal, returning the work and a pre-switch snapshot.
+
+        Caches the current ``(positions, velocities)``, assembles the per-atom nonbonded
+        parameters of the proposal's old and new states across all its sites, and drives the
+        switching protocol. On any failure the cached state is restored before re-raising. On
+        success the Context is left in the SWITCHED state (new charges, propagated
+        coordinates); the caller either accepts it as-is or calls :meth:`reject` to revert.
+
+        Parameters
+        ----------
+        proposal : Proposal
+            The protonation-state change to switch into, via its ``sites`` / ``old_states`` /
+            ``new_states``.
+        titration_data : TitrationData
+            Supplies the per-site protonation states referenced by the proposal.
+
+        Returns
+        -------
+        work : openmm.unit.Quantity
+            The accumulated NCMC protocol work.
+        cached_state : tuple
+            The ``(positions, velocities)`` snapshot taken before the switch, to be passed to
+            :meth:`reject` on rejection.
+        """
 
         cached = cache_state(self.context)
 

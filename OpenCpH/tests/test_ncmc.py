@@ -137,6 +137,18 @@ def test_linear_perturbation_index_mismatch_raises():
         LinearPerturbation().apply(nb, [_atom("H", 0, 0.0)], [_atom("H", 1, 1.0)], 0.5)
 
 
+def test_linear_perturbation_unbound_index_raises():
+    # An atom with index None (never bound to a system) must raise a clear error, not pass
+    # None to setParticleParameters.
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    system.addParticle(1.0)
+    nb.addParticle(0.0, 0.0, 0.0)
+    system.addForce(nb)
+    with pytest.raises(RuntimeError):
+        LinearPerturbation().apply(nb, [_atom("H", None, 0.0)], [_atom("H", None, 1.0)], 0.5)
+
+
 # ---------------------------------------------------------------------------
 # NCMCDriver
 # ---------------------------------------------------------------------------
