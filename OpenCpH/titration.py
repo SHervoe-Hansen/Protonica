@@ -312,6 +312,46 @@ class TitrationManager:
             temperature=simulation.temperature,
         )
 
+        # Move statistics: non-null proposals attempted and accepted (see acceptance_rate).
+        # A low acceptance rate signals a poorly tuned NCMC protocol, so this is the primary
+        # health diagnostic of a running simulation. Counters accumulate until resetCounts.
+        self.n_attempts = 0
+        self.n_accepted = 0
+
+    # ------------------------------------------------------------------
+    # Move statistics
+    # ------------------------------------------------------------------
+
+    @property
+    def acceptance_rate(self) -> float:
+        """
+        Fraction of non-null titration moves accepted so far.
+
+        Returns
+        -------
+        float
+            ``n_accepted / n_attempts`` over the moves run since construction or the last
+            :meth:`resetCounts`, or ``nan`` before any non-null move has been attempted. Null
+            "stay" proposals are not counted -- they run no NCMC switch and no acceptance
+            test -- so this is the acceptance rate of the moves that actually attempted a
+            state change.
+        """
+        if self.n_attempts == 0:
+            return float("nan")
+        return self.n_accepted / self.n_attempts
+
+    def resetCounts(self) -> None:
+        """
+        Reset the accepted/attempted move counters to zero.
+
+        Call between phases whose acceptance you want to measure separately -- e.g. after
+        equilibration, before production -- since the counters otherwise accumulate across
+        every :meth:`run_ncmc_stage` (and every
+        :meth:`~OpenCpH.cphsimulation.CpHSimulation.runCpHMD`).
+        """
+        self.n_attempts = 0
+        self.n_accepted = 0
+
     # ------------------------------------------------------------------
     # NCMC stage: sweep every site once
     # ------------------------------------------------------------------
@@ -399,9 +439,17 @@ class TitrationManager:
         -------
         bool
             True if the move was accepted, False if rejected or a null stay.
+
+        Notes
+        -----
+        Every non-null proposal increments :attr:`n_attempts`, and an accepted one also
+        increments :attr:`n_accepted`, feeding :attr:`acceptance_rate`. Null stays are not
+        counted (they short-circuit before the acceptance test).
         """
         if proposal.is_null:
             return False
+
+        self.n_attempts += 1
 
         # Snapshot programmatic state vector to allow easy reversion
         state_vector_snapshot = self.protonation.getStateVector()
@@ -413,6 +461,7 @@ class TitrationManager:
 
         if accepted:
             self._applyProposal(proposal)
+            self.n_accepted += 1
             return True
 
         # Move rejected: restore the original particle parameters and coordinate states

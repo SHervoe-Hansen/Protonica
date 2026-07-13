@@ -113,6 +113,38 @@ def test_run_ncmc_stage_sweeps_every_site_once_and_returns_result(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Move statistics: n_attempts / n_accepted / acceptance_rate
+# ---------------------------------------------------------------------------
+
+def test_null_proposal_is_not_counted_as_an_attempt(dummy_simulation):
+    # A null "stay" short-circuits before the acceptance test, so it must not count toward
+    # the acceptance statistics (else the rate would be diluted by every no-op stay).
+    tm = dummy_simulation.titration
+    assert (tm.n_attempts, tm.n_accepted) == (0, 0)
+    tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[0]))
+    assert (tm.n_attempts, tm.n_accepted) == (0, 0)
+
+
+def test_attempt_counters_track_accept_and_reject_and_reset(dummy_simulation, monkeypatch):
+    # Force the acceptance decision so the counter bookkeeping is what is under test: an
+    # accepted move bumps both counters, a rejected move only n_attempts.
+    tm = dummy_simulation.titration
+
+    monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work: True)
+    tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[1]))   # accept 0 -> 1
+    assert (tm.n_attempts, tm.n_accepted) == (1, 1)
+
+    monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work: False)
+    tm._run_proposal(Proposal(sites=[0], old_states=[1], new_states=[0]))   # reject 1 -> 0
+    assert (tm.n_attempts, tm.n_accepted) == (2, 1)
+    assert tm.acceptance_rate == pytest.approx(0.5)
+
+    tm.resetCounts()
+    assert (tm.n_attempts, tm.n_accepted) == (0, 0)
+    assert math.isnan(tm.acceptance_rate)           # nan again once no moves are on record
+
+
+# ---------------------------------------------------------------------------
 # assign_macrostates: pKa-signature macrostate labels
 #
 # A microstate's macrostate is the sorted tuple of reference pKa values of the titratable

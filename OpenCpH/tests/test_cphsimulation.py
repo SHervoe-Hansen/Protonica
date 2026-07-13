@@ -1,3 +1,7 @@
+import math
+from io import StringIO
+
+import numpy as np
 import pytest
 import openmm as mm
 import openmm.app as app
@@ -6,6 +10,8 @@ from openmm import Platform, unit
 from OpenCpH.cphsimulation import CpHSimulation
 from OpenCpH.integrator import createCpHMDIntegrator, NCMC_INTEGRATOR_INDEX
 from OpenCpH.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
+from OpenCpH.moves import Scheduler
+from OpenCpH.io import load_log
 
 
 def _charge(nonbonded_force, index):
@@ -187,3 +193,209 @@ def test_rejection_velocities_forwarded_to_ncmc_move(dummy_system, dummy_titrati
                         Platform.getPlatformByName("Reference"), rejection_velocities="reinitialize")
     assert sim.titration.ncmc_move.rejection_velocities == "reinitialize"
     assert sim.titration.ncmc_move.temperature is not None      # temperature threaded for the MB draw
+
+
+# ---------------------------------------------------------------------------
+# runCpHMD: the top-level MD <-> NCMC driver
+# ---------------------------------------------------------------------------
+
+def _live_as4_sim(pH=7.0):
+    """A minimal runnable CpH sim: one AS4 site (2 states) + a water, real topology, on the
+    Reference platform -- enough to actually step MD and run titration sweeps."""
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    for _ in range(3):                                      # OD1, HD11, water O
+        system.addParticle(12.0)
+        nb.addParticle(0.0, 0.3, 0.5)
+    system.addForce(nb)
+
+    top = app.Topology()
+    chain = top.addChain(id="A")
+    res = top.addResidue("AS4", chain, id="1")
+    top.addAtom("OD1", app.element.oxygen, res)
+    top.addAtom("HD11", app.element.hydrogen, res)
+    hoh = top.addResidue("HOH", chain, id="2")
+    top.addAtom("O", app.element.oxygen, hoh)
+
+    site = TitrationSite(
+        residue_index=0, residue_name="AS4", current_state=0,
+        protonation_states=[
+            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.8, 0.3, 0.5)),
+                                    Atom("HD11", 1, NonBondedParams(0.0, 0.3, 0.5))], proton_count=0),
+            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.5, 0.3, 0.5)),
+                                    Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], proton_count=1),
+        ],
+    )
+    sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
+                        Platform.getPlatformByName("Reference"),
+                        scheduler=Scheduler(pair_probability=0.0))
+    sim.setpH(pH)
+    sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * unit.nanometer)
+    sim.context.setVelocitiesToTemperature(300 * unit.kelvin, 7)
+    return sim
+
+
+@pytest.mark.parametrize("iterations, md_steps", [(-1, 10), (5, -1)])
+def test_runCpHMD_rejects_negative_arguments(dummy_simulation, iterations, md_steps):
+    dummy_simulation.setpH(7.0)
+    with pytest.raises(ValueError):
+        dummy_simulation.runCpHMD(iterations, md_steps)
+
+
+def test_runCpHMD_without_pH_raises(dummy_simulation):
+    # pH must be set before running; the driver fails fast rather than mid-acceptance.
+    with pytest.raises(AttributeError):
+        dummy_simulation.runCpHMD(1, 0)
+
+
+def test_runCpHMD_syncs_current_state_into_context(dummy_simulation):
+    # The dummy's built force charges are 0, but state 0 is (-0.5, 0.5). The driver must push
+    # current_state into the Context before running, so dynamics use the real charges.
+    sim = dummy_simulation
+    sim.setpH(7.0)
+    assert _charge(sim.nonbonded_force, 0) == pytest.approx(0.0)     # not yet synced
+    sim.runCpHMD(0, 0)                                               # sync only, no iterations
+    assert _charge(sim.nonbonded_force, 0) == pytest.approx(-0.5)    # state 0 pushed into Context
+
+
+def test_runCpHMD_advances_clock_and_logs_one_record_per_iteration(tmp_path):
+    sim = _live_as4_sim(pH=7.0)
+    path = str(tmp_path / "run.logbin")
+    sim.openProtonationLog(path, sync=False)
+    final = sim.runCpHMD(4, 10)
+    sim.closeProtonationLog()
+
+    assert sim.currentStep == 40                          # 4 iters x 10 MD steps; NCMC adds nothing
+    records = load_log(path)["records"]
+    assert [r["step"] for r in records] == [10, 20, 30, 40]     # one record per iteration, clean clock
+    assert len(final) == 1 and final[0] in (0, 1)
+    assert final == sim.protonation.getStateVector()
+
+
+def test_runCpHMD_record_false_suppresses_logging_but_still_runs_md(tmp_path):
+    sim = _live_as4_sim(pH=7.0)
+    path = str(tmp_path / "quiet.logbin")
+    sim.openProtonationLog(path, sync=False)
+    sim.runCpHMD(3, 10, record=False)
+    sim.closeProtonationLog()
+
+    assert sim.currentStep == 30                          # MD still ran
+    assert load_log(path)["records"] == []                # but nothing was recorded
+
+
+def test_runCpHMD_actually_propagates_dynamics():
+    sim = _live_as4_sim(pH=7.0)
+    before = (sim.context.getState(getPositions=True)
+              .getPositions(asNumpy=True).value_in_unit(unit.nanometer))
+    sim.runCpHMD(3, 20)
+    after = (sim.context.getState(getPositions=True)
+             .getPositions(asNumpy=True).value_in_unit(unit.nanometer))
+    assert not np.allclose(before, after)                 # the MD blocks moved the atoms
+
+
+def test_runCpHMD_zero_iterations_is_a_noop_run(tmp_path):
+    # Zero iterations: syncs and returns the current state vector, writing no records.
+    sim = _live_as4_sim(pH=7.0)
+    path = str(tmp_path / "none.logbin")
+    sim.openProtonationLog(path, sync=False)
+    result = sim.runCpHMD(0, 100)
+    sim.closeProtonationLog()
+
+    assert sim.currentStep == 0                            # no MD ran
+    assert result == sim.protonation.getStateVector()
+    assert load_log(path)["records"] == []
+
+
+def test_runCpHMD_md_steps_zero_is_pure_titration(tmp_path):
+    # md_steps=0: back-to-back titration sweeps, no MD -> the clock never advances and every
+    # record lands at step 0.
+    sim = _live_as4_sim(pH=7.0)
+    path = str(tmp_path / "puretit.logbin")
+    sim.openProtonationLog(path, sync=False)
+    sim.runCpHMD(3, 0)
+    sim.closeProtonationLog()
+
+    records = load_log(path)["records"]
+    assert sim.currentStep == 0
+    assert len(records) == 3 and all(r["step"] == 0 for r in records)
+
+
+def test_runCpHMD_successive_calls_append_to_one_log(tmp_path):
+    # The driver never opens or closes the log, so consecutive runs accumulate in it and the
+    # clock keeps advancing -- the shape a pH schedule / replica exchange needs.
+    sim = _live_as4_sim(pH=7.0)
+    path = str(tmp_path / "append.logbin")
+    sim.openProtonationLog(path, sync=False)
+    sim.runCpHMD(2, 10)
+    sim.runCpHMD(2, 10)
+    sim.closeProtonationLog()
+
+    steps = [r["step"] for r in load_log(path)["records"]]
+    assert steps == [10, 20, 30, 40]
+
+
+def test_runCpHMD_pushes_nonzero_current_state_into_context(dummy_simulation):
+    # The sync also covers a non-zero starting state: bookkeeping in state 1 with the Context
+    # still at the build charges must be reconciled before dynamics.
+    sim = dummy_simulation
+    sim.setpH(7.0)
+    sim.titrationSites[0].current_state = 1                        # desync: bookkeeping only
+    assert _charge(sim.nonbonded_force, 0) == pytest.approx(0.0)   # Context still at build charges
+    sim.runCpHMD(0, 0)
+    assert _charge(sim.nonbonded_force, 0) == pytest.approx(0.3)   # state 1 pushed into Context
+
+
+def test_runCpHMD_fires_md_reporters_on_the_clean_clock():
+    # A standard OpenMM reporter attached to self.reporters fires during the MD portion of
+    # each iteration, at the clean (NCMC-restored) step count -- proving the documented
+    # integration and that NCMC does not perturb what reporters see.
+    sim = _live_as4_sim(pH=7.0)
+    buf = StringIO()
+    sim.reporters.append(app.StateDataReporter(buf, 10, step=True))
+    sim.runCpHMD(4, 10)
+
+    reported = [int(line) for line in buf.getvalue().splitlines()
+                if line and not line.startswith("#")]
+    assert reported == [10, 20, 30, 40]
+
+
+def test_acceptance_rate_is_nan_before_any_move():
+    sim = _live_as4_sim(pH=7.0)
+    assert math.isnan(sim.acceptance_rate)
+
+
+def test_acceptance_counts_accumulate_over_a_run_and_reset():
+    import random
+    random.seed(1234)                                     # deterministic attempt count
+    sim = _live_as4_sim(pH=7.0)
+    sim.runCpHMD(30, 2)
+
+    assert sim.titration.n_attempts > 0                   # non-null moves did occur
+    assert sim.titration.n_accepted <= sim.titration.n_attempts
+    assert 0.0 <= sim.acceptance_rate <= 1.0
+
+    sim.resetAcceptanceCounts()
+    assert sim.titration.n_attempts == 0
+    assert math.isnan(sim.acceptance_rate)
+
+
+def test_context_manager_closes_log_on_normal_exit(tmp_path):
+    path = str(tmp_path / "ctx_ok.logbin")
+    with _live_as4_sim(pH=7.0) as sim:
+        sim.openProtonationLog(path, sync=False)
+        sim.runCpHMD(3, 10)
+        assert sim.protonation_log is not None
+    assert sim.protonation_log is None                    # closed on block exit
+    assert len(load_log(path)["records"]) == 3            # buffered records flushed on close
+
+
+def test_context_manager_closes_log_on_exception(tmp_path):
+    path = str(tmp_path / "ctx_err.logbin")
+    sim = _live_as4_sim(pH=7.0)
+    with pytest.raises(RuntimeError):
+        with sim:
+            sim.openProtonationLog(path, sync=False)
+            sim.runCpHMD(2, 10)
+            raise RuntimeError("boom mid-run")
+    assert sim.protonation_log is None                    # closed despite the exception
+    assert len(load_log(path)["records"]) == 2            # records written so far survive

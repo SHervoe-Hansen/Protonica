@@ -646,8 +646,8 @@ def test_recorded_states_match_statevector_dict_keys(tmp_path):
 
 def test_record_without_pH_raises(tmp_path):
     sim = _topology_less_sim()
-    # Drop the pH the fixture set, to hit the "no pH" guard on recording.
-    del sim.pH
+    # Clear the pH the fixture set, to hit the "no pH" guard on recording.
+    sim.pH = None
     sim.openProtonationLog(str(tmp_path / "nopH.logbin"), sync=False)
     with pytest.raises(AttributeError):
         sim.recordProtonationState()

@@ -2,7 +2,7 @@
 cphsimulation.py: Provides the CpHSimulation class to run constant-pH molecular
 dynamics (CpHMD) simulations in OpenMM.
 
-This software is part of the [project name] project, which provides a Python-based
+This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
 
 Authors:
@@ -57,15 +57,37 @@ from .io import CpHMDLogWriter
 
 class CpHSimulation(Simulation):
     """
-    Constant-pH molecular dynamics simulation class extending `openmm.app.Simulation`.
+    Constant-pH molecular dynamics simulation, extending :class:`openmm.app.Simulation`.
 
-    This class wraps:
-        • a standard MD simulation (via Simulation)
-        • titration metadata and protonation-state bookkeeping
-        • an NCMC driver for nonequilibrium protonation switching
+    A ``CpHSimulation`` couples ordinary structural MD to semi-grand-canonical protonation
+    sampling: between blocks of MD it runs NCMC titration sweeps that (de)protonate the
+    titratable sites at a fixed solution pH. :meth:`runCpHMD` is the top-level driver that
+    interleaves the two and is the usual entry point once the system is set up.
 
-    The `titration` attribute stores all residue-specific information
-    (charges, LJ parameters, atom indices, names, …) via `TitrationData`.
+    Typical use::
+
+        sim = CpHSimulation(topology, system, compound_integrator, titration_sites, platform)
+        sim.setpH(7.0)
+        sim.context.setPositions(positions)
+        sim.minimizeEnergy()                     # optional, as for any Simulation
+        sim.context.setVelocitiesToTemperature(sim.temperature)
+        sim.openProtonationLog("states.logbin", system_name="my_system")
+        sim.runCpHMD(iterations=1000, md_steps_per_iteration=500)
+        sim.closeProtonationLog()
+
+    Collaborators, each owning one concern:
+
+    * :attr:`protonation` -- :class:`~OpenCpH.protonation.ProtonationController`, writes
+      protonation-state parameter changes into the Context.
+    * :attr:`titration` -- :class:`~OpenCpH.titration.TitrationManager`, the Monte Carlo
+      driver that proposes and accepts/rejects each NCMC titration move.
+    * :attr:`nonbonded_force` -- the system's ``NonbondedForce``, whose per-particle and
+      scaled 1-4 parameters the switching protocol interpolates.
+    * :attr:`protonation_log` -- an optional crash-safe
+      :class:`~OpenCpH.io.CpHMDLogWriter` recording one frame per titration sweep.
+
+    Standard OpenMM MD reporters attached to :attr:`reporters` fire during the MD portion of
+    each iteration, exactly as for a plain :class:`~openmm.app.Simulation`.
     """
 
     def __init__(self, topology, system, compound_integrator, titration_sites, platform=None,
@@ -126,10 +148,10 @@ class CpHSimulation(Simulation):
             raise ValueError("No NonbondedForce found in system!")
 
         # Reconstruct the per-state scaled 1-4 exceptions from the force's build state so the
-        # 1-4 electrostatics/LJ track each residue's charge as it (de)protonates, then seed
+        # 1-4 electrostatics/LJ track each residue's charge as it (de)protonates. Then seed
         # the force so every switchable exception is non-excluded when the Context freezes the
-        # partition (OpenMM forbids moving an exception across that partition afterwards -- a
-        # carboxylate's uncharged syn/anti dummy protons would otherwise be locked off).
+        # partition. OpenMM forbids moving an exception across that partition afterwards, a
+        # carboxylate's uncharged syn/anti dummy protons would otherwise be locked off.
         # Needs the topology's bond graph to tell 1-4 pairs from 1-2/1-3 exclusions; a
         # topology-less context (synthetic test systems) or a force without such exceptions
         # leaves the states' exception lists empty and the writers untouched.
@@ -175,6 +197,7 @@ class CpHSimulation(Simulation):
         self.frozen_atoms = None
         if topology is None:
             if freeze is None:
+                # noinspection PyTypeChecker
                 selectFrozenAtoms(topology, freeze)   # validate: raises NotImplementedError
         else:
             self.frozen_atoms = selectFrozenAtoms(topology, freeze, titration_sites=titration_sites)
@@ -203,6 +226,9 @@ class CpHSimulation(Simulation):
         # recordProtonationState, driven from TitrationManager.run_ncmc_stage).
         self.protonation_log: Optional[CpHMDLogWriter] = None
 
+        # Solution pH for the acceptance bias; None until setpH is called (getpH then raises).
+        self.pH: Optional[float] = None
+
     @property
     def titrationSites(self):
         return self.titration.titration_data.titration_sites
@@ -215,11 +241,17 @@ class CpHSimulation(Simulation):
         self.pH = float(pH)
 
     def getpH(self) -> float:
-        """Return the solution pH."""
-        try:
-            return self.pH
-        except AttributeError:
+        """
+        Return the solution pH.
+
+        Raises
+        ------
+        AttributeError
+            If the pH has not been set via :meth:`setpH`.
+        """
+        if self.pH is None:
             raise AttributeError("pH has not been set. Call setpH().")
+        return self.pH
 
     def _kT(self) -> u.Quantity:
         """Return the thermal energy of the system in kT units."""
@@ -262,8 +294,8 @@ class CpHSimulation(Simulation):
 
         residues = {}
         for site in self.titrationSites:
-            res = topo_residues.get(site.residue_index)
-            if res is not None:
+            if site.residue_index in topo_residues:
+                res = topo_residues[site.residue_index]
                 chain = res.chain.id or str(res.chain.index)
                 try:
                     res_seq = int(res.id)
@@ -324,10 +356,11 @@ class CpHSimulation(Simulation):
             The attached writer (also stored as :attr:`protonation_log`).
         """
         header = self._buildLogHeader(system_name, ionic_strength_M)
-        self.protonation_log = CpHMDLogWriter.create(
+        writer = CpHMDLogWriter.create(
             path, header, overwrite=overwrite, sync=sync
         )
-        return self.protonation_log
+        self.protonation_log = writer
+        return writer
 
     def recordProtonationState(self, states=None, *, step=None, time=None) -> None:
         """
@@ -373,6 +406,9 @@ class CpHSimulation(Simulation):
         if step is None:
             step = self.currentStep
         if time is None:
+            # noinspection PyUnresolvedReferences
+            #   openmm.unit builds 'picosecond' dynamically, so static analyzers cannot
+            #   resolve it; the reference is valid at runtime.
             time = self.context.getState().getTime().value_in_unit(u.picosecond)
 
         log.append(
@@ -392,3 +428,139 @@ class CpHSimulation(Simulation):
         if self.protonation_log is not None:
             self.protonation_log.close()
             self.protonation_log = None
+
+    def __enter__(self) -> "CpHSimulation":
+        """
+        Enter a ``with`` block, returning this simulation.
+
+        Pairs with :meth:`__exit__` so an attached protonation log is always closed on the way
+        out -- including on an exception mid-run -- which flushes any buffered records and
+        releases the file even with ``sync=False``.
+
+        Returns
+        -------
+        CpHSimulation
+            This simulation.
+        """
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        """
+        Close the attached protonation log on ``with``-block exit.
+
+        Parameters
+        ----------
+        exc_type, exc, tb
+            The active exception (type, value, traceback), or all ``None``. Not suppressed --
+            the log is closed and any exception continues to propagate.
+        """
+        self.closeProtonationLog()
+
+    # ----------------------------------------------------------------------
+    # Move diagnostics
+    # ----------------------------------------------------------------------
+    @property
+    def acceptance_rate(self) -> float:
+        """
+        Fraction of non-null titration moves accepted so far.
+
+        The primary health check of a running simulation: a very low value means the NCMC
+        switching protocol is poorly tuned (little sampling for the compute spent). ``nan``
+        until the first non-null move is attempted. Counters accumulate across every
+        :meth:`runCpHMD`; :meth:`resetAcceptanceCounts` clears them (e.g. after equilibration).
+
+        Returns
+        -------
+        float
+            ``n_accepted / n_attempts`` of the moves that actually attempted a state change.
+        """
+        return self.titration.acceptance_rate
+
+    def resetAcceptanceCounts(self) -> None:
+        """
+        Reset the accepted/attempted move counters (:attr:`acceptance_rate`) to zero.
+
+        Use to measure a phase's acceptance in isolation -- typically right after
+        equilibration, before the production :meth:`runCpHMD`.
+        """
+        self.titration.resetCounts()
+
+    # ----------------------------------------------------------------------
+    # Top-level CpHMD driver
+    # ----------------------------------------------------------------------
+    def runCpHMD(self, iterations: int, md_steps_per_iteration: int, *,
+                 record: bool = True) -> list:
+        """
+        Run the constant-pH protocol: alternate structural MD with titration sweeps.
+
+        Each iteration propagates ``md_steps_per_iteration`` steps of equilibrium molecular
+        dynamics (the structural-sampling integrator, index 0, with every atom mobile) and
+        then runs one NCMC titration stage -- a full sweep in which every titratable site
+        attempts to change state exactly once (see
+        :meth:`~OpenCpH.titration.TitrationManager.run_ncmc_stage`). With a log attached (via
+        :meth:`openProtonationLog`) one record is appended per iteration, at the MD step and
+        time that iteration reached; the NCMC switch does not advance that clock, so records
+        land at ``md_steps_per_iteration``, ``2 * md_steps_per_iteration``, ...
+
+        Before the first iteration the current protonation bookkeeping is pushed into the
+        Context (:meth:`ProtonationController.pushCurrentState`), so the dynamics run with the
+        charges of each site's ``current_state`` even if the ``System`` was parameterized in a
+        different state. MD reporters attached to :attr:`reporters` fire during the MD portion
+        of each iteration, as for a plain :class:`~openmm.app.Simulation`. The solution pH is
+        read from :meth:`getpH` and held fixed across the run.
+
+        Parameters
+        ----------
+        iterations : int
+            Number of MD-then-titration iterations to run. Must be non-negative; ``0`` only
+            synchronizes the Context and returns.
+        md_steps_per_iteration : int
+            Structural-MD steps to propagate before each titration sweep. Must be
+            non-negative; ``0`` runs back-to-back titration sweeps with no MD between them.
+        record : bool, default=True
+            Whether each iteration's titration sweep appends a record to the attached log
+            (ignored when no log is open). Pass ``False`` for equilibration iterations you do
+            not want recorded.
+
+        Returns
+        -------
+        list of int
+            The protonation-state index of every site after the final iteration.
+
+        Raises
+        ------
+        ValueError
+            If ``iterations`` or ``md_steps_per_iteration`` is negative.
+        AttributeError
+            If the solution pH has not been set (via :meth:`setpH`).
+
+        Notes
+        -----
+        Set positions and velocities (and optionally minimize) before calling, as for any
+        OpenMM simulation. Open a protonation log first if you want the sampled states
+        recorded; the log is not opened or closed here, so successive ``runCpHMD`` calls can
+        append to a single log (e.g. across a pH schedule). Monitor :attr:`acceptance_rate`
+        as the run proceeds -- move counts accumulate across calls until
+        :meth:`resetAcceptanceCounts`.
+        """
+        if iterations < 0:
+            raise ValueError(f"iterations must be non-negative, got {iterations}.")
+        if md_steps_per_iteration < 0:
+            raise ValueError(
+                f"md_steps_per_iteration must be non-negative, got {md_steps_per_iteration}."
+            )
+
+        # Fail fast if pH is unset, rather than partway through the first acceptance test.
+        self.getpH()
+
+        # Run the dynamics with each site's current_state charges: the Context may have been
+        # parameterized in a different state (e.g. the force-field build state), so assert the
+        # bookkeeping into it before propagating. Idempotent once the two already agree.
+        self.protonation.pushCurrentState()
+
+        for _ in range(iterations):
+            if md_steps_per_iteration:
+                self.step(md_steps_per_iteration)
+            self.titration.run_ncmc_stage(record=record)
+
+        return self.protonation.getStateVector()
