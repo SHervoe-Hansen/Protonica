@@ -52,6 +52,7 @@ from .integrator import selectFrozenAtoms, setFrozenAtoms, NCMC_INTEGRATOR_INDEX
 from .protonationbuilder import (
     bindNonbondedExceptions, seedExceptionPartition, applyStateExceptions,
 )
+from .io import CpHMDLogWriter
 
 
 class CpHSimulation(Simulation):
@@ -197,9 +198,14 @@ class CpHSimulation(Simulation):
                                           forcefield_water=forcefield_water,
                                           rejection_velocities=rejection_velocities)
 
+        # Crash-safe protonation-state log (opt-in). None until openProtonationLog is
+        # called; once open, each completed titration sweep appends one record (see
+        # recordProtonationState, driven from TitrationManager.run_ncmc_stage).
+        self.protonation_log: Optional[CpHMDLogWriter] = None
+
     @property
     def titrationSites(self):
-        return self.titration.titration_sites
+        return self.titration.titration_data.titration_sites
 
     # ----------------------------------------------------------------------
     # pH handling
@@ -222,3 +228,167 @@ class CpHSimulation(Simulation):
     def _RT(self) -> u.Quantity:
         """Return the thermal energy of the system in RT units."""
         return u.MOLAR_GAS_CONSTANT_R * self.temperature
+
+    # ----------------------------------------------------------------------
+    # Protonation-state logging
+    # ----------------------------------------------------------------------
+    def _buildLogHeader(self, system_name: str, ionic_strength_M: float) -> dict:
+        """
+        Assemble the :class:`~OpenCpH.io.CpHMDLogWriter` header from the titratable sites.
+
+        One header residue is emitted per titration site, keyed by the site's topology
+        residue index (as a string) and stored in site order, so the dense state vector
+        returned by :meth:`ProtonationController.getStateVector` lines up with the header's
+        residue order. ``chain`` and ``resSeq`` come from the OpenMM topology; a
+        topology-less context (synthetic test systems) falls back to an empty chain and the
+        residue index as ``resSeq``. ``possible_states`` is the full range of a site's state
+        indices (e.g. ``[0, 1]`` for a carboxylate, ``[0, 1, 2]`` for histidine).
+
+        Parameters
+        ----------
+        system_name : str
+            Free-form label for the system, stored verbatim in the header.
+        ionic_strength_M : float
+            Ionic strength in molar, stored verbatim in the header (metadata only).
+
+        Returns
+        -------
+        dict
+            The header payload expected by :meth:`CpHMDLogWriter.create`.
+        """
+        topo_residues = {}
+        if self.topology is not None:
+            topo_residues = {res.index: res for res in self.topology.residues()}
+
+        residues = {}
+        for site in self.titrationSites:
+            res = topo_residues.get(site.residue_index)
+            if res is not None:
+                chain = res.chain.id or str(res.chain.index)
+                try:
+                    res_seq = int(res.id)
+                except (TypeError, ValueError):
+                    res_seq = int(site.residue_index)
+            else:
+                chain = ""
+                res_seq = int(site.residue_index)
+
+            residues[str(site.residue_index)] = {
+                "name": site.residue_name,
+                "chain": str(chain),
+                "resSeq": res_seq,
+                "possible_states": list(range(site.getNumStates())),
+            }
+
+        return {
+            "format": "CpHMD_protonation_states_v1",
+            "system_name": str(system_name),
+            "temperature_K": float(self.temperature.value_in_unit(u.kelvin)),
+            "ionic_strength_M": float(ionic_strength_M),
+            "residues": residues,
+        }
+
+    def openProtonationLog(self, path: str, *, system_name: str = "OpenCpH",
+                           ionic_strength_M: float = 0.0, overwrite: bool = False,
+                           sync: bool = True) -> CpHMDLogWriter:
+        """
+        Open a crash-safe protonation-state log and attach it to this simulation.
+
+        Once open, every completed titration sweep appends one record (via
+        :meth:`recordProtonationState`, called from
+        :meth:`~OpenCpH.titration.TitrationManager.run_ncmc_stage`): a record therefore
+        captures the protonation state at the end of a sweep in which every site attempted
+        to titrate exactly once. Open the log only when you want that sampling recorded --
+        e.g. after equilibration -- so equilibration sweeps do not pollute the log.
+
+        Parameters
+        ----------
+        path : str
+            Destination file path.
+        system_name : str, default="OpenCpH"
+            Free-form system label stored in the header.
+        ionic_strength_M : float, default=0.0
+            Ionic strength in molar, stored in the header as metadata.
+        overwrite : bool, default=False
+            Overwrite an existing file at ``path`` when ``True``; otherwise creation fails
+            if the file exists (append to an existing run with
+            :meth:`CpHMDLogWriter.open_existing` directly).
+        sync : bool, default=True
+            ``fsync`` after every appended record. Durable (survives a hard crash) but
+            slower; set ``False`` for throughput when durability of the very last records is
+            not critical.
+
+        Returns
+        -------
+        CpHMDLogWriter
+            The attached writer (also stored as :attr:`protonation_log`).
+        """
+        header = self._buildLogHeader(system_name, ionic_strength_M)
+        self.protonation_log = CpHMDLogWriter.create(
+            path, header, overwrite=overwrite, sync=sync
+        )
+        return self.protonation_log
+
+    def recordProtonationState(self, states=None, *, step=None, time=None) -> None:
+        """
+        Append one record of the current protonation state to the attached log.
+
+        A no-op when no log is open (:attr:`protonation_log` is ``None``), so it is always
+        safe to call. The record stores the current MD step and simulation time, the current
+        solution ``pH``, and the per-site protonation-state indices.
+
+        Parameters
+        ----------
+        states : dict or sequence, optional
+            The protonation-state indices to record. Defaults to the current state of every
+            site, keyed by topology residue index (matching the header), which is robust to
+            site ordering. Pass an explicit mapping/sequence only to record a state other
+            than the live one.
+        step : int, optional
+            Value for the record's ``step`` field. Defaults to ``self.currentStep``
+            (``context.getStepCount()``). This tracks structural-sampling progress only: the
+            NCMC switch snapshots and restores the context step count, so its propagation --
+            including that of rejected switches -- does not advance it (see
+            :meth:`OpenCpH.ncmc.NCMCDriver.run`). Pass a value to override.
+        time : float, optional
+            Value for the record's ``time`` field, in picoseconds. Defaults to the context
+            simulation time, which the NCMC switch likewise leaves untouched, so it reflects
+            production-MD time only. Pass a value to override.
+
+        Raises
+        ------
+        AttributeError
+            If ``pH`` has not been set (via :meth:`setpH`); a protonation state is not
+            meaningful in constant-pH sampling without the pH it was sampled at.
+        """
+        log = self.protonation_log
+        if log is None:
+            return
+
+        if states is None:
+            states = {
+                str(site.residue_index): int(site.current_state)
+                for site in self.titrationSites
+            }
+        if step is None:
+            step = self.currentStep
+        if time is None:
+            time = self.context.getState().getTime().value_in_unit(u.picosecond)
+
+        log.append(
+            step=int(step),
+            time=float(time),
+            pH=float(self.getpH()),
+            states=states,
+        )
+
+    def closeProtonationLog(self) -> None:
+        """
+        Flush and close the attached protonation-state log, if any.
+
+        Idempotent: a no-op when no log is open. After closing, :attr:`protonation_log` is
+        reset to ``None`` so the simulation can outlive the log (or open a fresh one).
+        """
+        if self.protonation_log is not None:
+            self.protonation_log.close()
+            self.protonation_log = None

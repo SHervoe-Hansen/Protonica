@@ -196,6 +196,25 @@ def test_ncmc_driver_restores_md_integrator_and_applies_final_state():
     assert q.value_in_unit(u.elementary_charge) == pytest.approx(-0.5)   # ended at atoms_to
 
 
+def test_ncmc_driver_restores_step_count_and_time():
+    # The switch is a Monte Carlo move: its propagation must not advance the structural-
+    # sampling clock. run() snapshots and restores context.getStepCount()/getTime(), so a
+    # switch that really propagates leaves both exactly at their pre-switch (non-zero) values.
+    _, nb, integ, ctx = _two_charge_context()
+    integ.step(7)                                        # establish a non-zero MD clock
+    step0 = ctx.getStepCount()
+    time0 = ctx.getState().getTime().value_in_unit(u.picosecond)
+    assert step0 == 7
+
+    NCMCDriver(n_segments=6, propagation_kernel=PropagationKernel(steps_per_segment=10)).run(
+        context=ctx, compound_integrator=integ, nonbonded=nb,
+        atoms_from=[_atom("A", 0, 0.8), _atom("B", 1, 0.8)],
+        atoms_to=[_atom("A", 0, -0.5), _atom("B", 1, -0.5)])
+
+    assert ctx.getStepCount() == step0                   # 60 propagation steps rolled back
+    assert ctx.getState().getTime().value_in_unit(u.picosecond) == pytest.approx(time0)
+
+
 # ---------------------------------------------------------------------------
 # NCMCMove
 # ---------------------------------------------------------------------------

@@ -367,7 +367,11 @@ class NCMCDriver:
         Steps the switching integrator (index 1) through the λ schedule -- propagating for
         ``steps_per_segment`` steps per segment, perturbing the nonbonded parameters, and
         accumulating each instantaneous energy change as protocol work. The structural-MD
-        integrator (index 0) is always restored on exit.
+        integrator (index 0) is always restored on exit, as are the context's step count and
+        time: the switch is a Monte Carlo move, so its propagation must not advance the
+        structural-sampling clock (``Simulation.currentStep`` is ``context.getStepCount()``,
+        and both it and the context time would otherwise accumulate NCMC steps, including
+        those of rejected switches).
 
         Parameters
         ----------
@@ -393,6 +397,12 @@ class NCMCDriver:
 
         MD = 0
         NCMC = 1
+
+        # Snapshot the structural-sampling clock before the switch: its propagation steps
+        # are Monte Carlo machinery, not production MD, so the context step count and time
+        # are restored in the finally below (on accept, reject, and error alike).
+        step_count_before = context.getStepCount()
+        time_before = context.getState().getTime()
 
         compound_integrator.setCurrentIntegrator(NCMC)
 
@@ -427,6 +437,8 @@ class NCMCDriver:
         finally:
 
             compound_integrator.setCurrentIntegrator(MD)
+            context.setStepCount(step_count_before)
+            context.setTime(time_before)
 
         return work.value()
 

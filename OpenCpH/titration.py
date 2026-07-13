@@ -316,7 +316,7 @@ class TitrationManager:
     # NCMC stage: sweep every site once
     # ------------------------------------------------------------------
 
-    def run_ncmc_stage(self) -> List[int]:
+    def run_ncmc_stage(self, record: bool = True) -> List[int]:
         """
         Run one NCMC stage: sweep every titratable site once and return the resulting
         protonation-state vector (one state index per site), which the IO layer records.
@@ -327,6 +327,18 @@ class TitrationManager:
         attempts a change exactly once per stage. Positions are taken once, here at the
         start of the stage, and passed to the Scheduler so it can pair spatially adjacent
         sites into proton transfers (when the move base includes them).
+
+        Once the sweep completes, one record is appended to the simulation's protonation
+        log (via :meth:`CpHSimulation.recordProtonationState`) -- a no-op unless a log was
+        opened with :meth:`CpHSimulation.openProtonationLog`. Recording here, after the
+        full sweep, guarantees every logged line reflects a state in which every site just
+        attempted to titrate. Pass ``record=False`` to skip that append for this stage
+        (e.g. equilibration sweeps taken with a log already open).
+
+        Parameters
+        ----------
+        record : bool, default=True
+            Whether to append the resulting state vector to the attached protonation log.
 
         Notes
         -----
@@ -354,7 +366,13 @@ class TitrationManager:
         proposals = self.scheduler.propose_sweep(self.titration_data, positions=positions)
         for proposal in proposals:
             self._run_proposal(proposal)
-        return self.protonation.getStateVector()
+
+        state_vector = self.protonation.getStateVector()
+        if record:
+            # Log one line per completed sweep (no-op unless a log is attached). Reading the
+            # live current_state here keeps the record aligned with the returned vector.
+            self.simulation.recordProtonationState()
+        return state_vector
 
     def _run_proposal(self, proposal: Proposal) -> bool:
         """
