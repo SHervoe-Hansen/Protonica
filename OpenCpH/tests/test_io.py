@@ -19,12 +19,14 @@ import openmm as mm
 import openmm.app as app
 from openmm import unit as u
 
+import OpenCpH.io as cph_io
 from OpenCpH.io import (
     CpHMDLogWriter,
     load_log,
     iter_records,
     read_header,
     REC_MAGIC,
+    RECORD_FIXED,
     U64,
 )
 from OpenCpH.cphsimulation import CpHSimulation
@@ -133,6 +135,269 @@ def test_io_crash_recovery_truncates_partial_record(tmp_path):
     records = load_log(path, states_as_dict=False)["records"]
     assert [r["step"] for r in records] == [1, 2, 3]
     assert records[-1]["states"] == [1, 1]
+
+
+# ---------------------------------------------------------------------------
+# io.py edge cases: empty/degenerate logs, reopen/overwrite, corruption, and the
+# validation + framing boundaries the crash-safe format rests on.
+# ---------------------------------------------------------------------------
+
+def _header1():
+    """A single-residue (2-state) header, for the value-validation edge tests."""
+    return _header(residues={
+        "0": {"name": "AS4", "chain": "A", "resSeq": 1, "possible_states": [0, 1]},
+    })
+
+
+def test_empty_log_has_header_but_no_records(tmp_path):
+    # A log created and closed without appending: header intact, zero records, and the
+    # readers agree there is nothing to iterate.
+    path = str(tmp_path / "empty.logbin")
+    CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False).close()
+
+    decoded = load_log(path)
+    assert decoded["records"] == []
+    assert list(iter_records(path)) == []
+    assert set(decoded["residues"]) == {"0", "1"}
+
+
+def test_zero_residue_log_roundtrips(tmp_path):
+    # A system with no titratable sites: the header carries no residues and each record's
+    # state vector is empty. The format must still round-trip (step/time/pH with empty state),
+    # accepting the empty vector in both list and dict form.
+    path = str(tmp_path / "zero.logbin")
+    with CpHMDLogWriter.create(path, _header(residues={}), overwrite=True, sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=[])
+        log.append(step=2, time=2.0, pH=7.0, states={})
+
+    decoded = load_log(path, states_as_dict=True)
+    assert decoded["residues"] == {}
+    assert [r["step"] for r in decoded["records"]] == [1, 2]
+    assert decoded["records"][0]["states"] == {}
+
+
+def test_create_without_overwrite_on_existing_file_raises(tmp_path):
+    # Exclusive create ("xb"): a second create without overwrite must not clobber the file.
+    path = str(tmp_path / "exists.logbin")
+    CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False).close()
+    with pytest.raises(FileExistsError):
+        CpHMDLogWriter.create(path, _header(), overwrite=False)
+
+
+def test_create_overwrite_replaces_existing_log(tmp_path):
+    # Overwriting a longer existing log with a fresh (shorter) header must leave no trace of
+    # the old records -- the "wb" truncation, not a partial overlay.
+    path = str(tmp_path / "replace.logbin")
+    with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
+        for i in range(5):
+            log.append(step=i, time=float(i), pH=7.0, states=[0, 0])
+
+    new_header = _header(system_name="fresh", residues={
+        "0": {"name": "CYS", "chain": "A", "resSeq": 3, "possible_states": [0, 1]},
+    })
+    CpHMDLogWriter.create(path, new_header, overwrite=True, sync=False).close()
+
+    decoded = load_log(path)
+    assert decoded["system_name"] == "fresh"
+    assert set(decoded["residues"]) == {"0"}
+    assert decoded["records"] == []
+
+
+def test_open_existing_reopen_and_append(tmp_path):
+    # The documented resume flow: reopen a cleanly-closed log and append more; every record
+    # survives, in order.
+    path = str(tmp_path / "reopen.logbin")
+    with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+        log.append(step=2, time=2.0, pH=7.0, states=[1, 1])
+
+    with CpHMDLogWriter.open_existing(path, sync=False) as log:
+        log.append(step=3, time=3.0, pH=7.0, states=[0, 2])
+
+    records = load_log(path, states_as_dict=False)["records"]
+    assert [r["step"] for r in records] == [1, 2, 3]
+    assert records[-1]["states"] == [0, 2]
+
+
+def test_open_existing_recover_false_is_nondestructive_on_clean_log(tmp_path):
+    # recover=False seeks to the raw end instead of scan-truncating; on a clean log it must
+    # append without dropping anything.
+    path = str(tmp_path / "norecover.logbin")
+    with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+
+    size_before = os.path.getsize(path)
+    with CpHMDLogWriter.open_existing(path, sync=False, recover=False) as log:
+        log.append(step=2, time=2.0, pH=7.0, states=[1, 1])
+
+    assert os.path.getsize(path) > size_before          # appended at the end, nothing truncated
+    records = load_log(path, states_as_dict=False)["records"]
+    assert [r["step"] for r in records] == [1, 2]
+
+
+@pytest.mark.parametrize("offset, match", [
+    (0, "magic"),                       # first magic byte
+    (8, "Unsupported version"),         # version field
+    (20, "CRC"),                        # first header-payload byte -> CRC mismatch
+])
+def test_corrupt_header_rejected(tmp_path, offset, match):
+    # Flipping a byte in the magic, version, or payload must be caught on read, before any
+    # record is returned. The header CRC guards the payload; magic/version are checked first.
+    path = str(tmp_path / "corrupt_hdr.logbin")
+    CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False).close()
+
+    with open(path, "r+b") as f:
+        f.seek(offset)
+        original = f.read(1)
+        f.seek(offset)
+        f.write(bytes([original[0] ^ 0xFF]))
+
+    with pytest.raises(ValueError, match=match):
+        read_header(path)
+
+
+def test_record_crc_corruption_lenient_stops_strict_raises(tmp_path):
+    # Corrupt the LAST record's stored CRC (the 4 bytes just before its DONE marker). Lenient
+    # reads return the good prefix and stop; strict reads raise.
+    path = str(tmp_path / "rec_crc.logbin")
+    with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+        log.append(step=2, time=2.0, pH=7.0, states=[1, 1])
+
+    with open(path, "r+b") as f:
+        f.seek(-8, os.SEEK_END)             # CRC := bytes[-8:-4], commit := bytes[-4:]
+        original = f.read(1)
+        f.seek(-8, os.SEEK_END)
+        f.write(bytes([original[0] ^ 0xFF]))
+
+    lenient = load_log(path, states_as_dict=False)["records"]
+    assert [r["step"] for r in lenient] == [1]              # good record kept, corrupt one dropped
+    with pytest.raises(ValueError, match="CRC"):
+        load_log(path, strict=True)
+
+
+def test_truncated_trailing_record_strict_raises_lenient_stops(tmp_path):
+    # A torn trailing frame with a correct length prefix but a truncated payload: lenient
+    # reads ignore it, strict reads raise.
+    path = str(tmp_path / "torn_strict.logbin")
+    with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=[0, 1])
+
+    payload_len = RECORD_FIXED.size + U64.size + 2 * 2      # 2 residues
+    with open(path, "ab") as f:
+        f.write(REC_MAGIC)
+        f.write(U64.pack(payload_len))                      # correct length...
+        f.write(b"\x00\x00")                                # ...but far short of the payload
+
+    lenient = load_log(path, states_as_dict=False)["records"]
+    assert [r["step"] for r in lenient] == [1]
+    with pytest.raises((EOFError, ValueError)):
+        load_log(path, strict=True)
+
+
+@pytest.mark.parametrize("states, exc", [
+    ({}, KeyError),                     # dict missing the residue
+    ({"9": 0}, KeyError),               # dict keyed on a residue not in the header
+    ([], ValueError),                   # dense vector too short
+    ([0, 1], ValueError),               # dense vector too long (header has 1 residue)
+    (5, TypeError),                     # neither mapping nor sequence
+    ("0", TypeError),                   # a str is not an accepted state container
+    ([40000], ValueError),             # state index above the int16 range
+    ([-40000], ValueError),            # state index below the int16 range
+])
+def test_invalid_states_rejected(tmp_path, states, exc):
+    # append validates the state argument against the header residues (presence, length, type,
+    # and int16 range) before writing anything.
+    path = str(tmp_path / "bad_states.logbin")
+    with CpHMDLogWriter.create(path, _header1(), overwrite=True, sync=False) as log:
+        with pytest.raises(exc):
+            log.append(step=1, time=1.0, pH=7.0, states=states)
+
+
+def test_state_index_at_int16_bounds_roundtrips(tmp_path):
+    # The signed-int16 storage means the extreme in-range indices must survive a round-trip.
+    path = str(tmp_path / "bounds.logbin")
+    with CpHMDLogWriter.create(path, _header1(), overwrite=True, sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=[32767])
+        log.append(step=2, time=2.0, pH=7.0, states=[-32768])
+
+    states = [r["states"]["0"] for r in load_log(path)["records"]]
+    assert states == [32767, -32768]
+
+
+def test_append_after_close_raises(tmp_path):
+    # A closed writer must refuse further appends rather than write past a synced/closed file.
+    path = str(tmp_path / "closed.logbin")
+    log = CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False)
+    log.close()
+    with pytest.raises(ValueError, match="closed"):
+        log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+
+
+def test_int_keyed_states_dict_roundtrips(tmp_path):
+    # Residue ids are numeric strings in the header; a caller keying its states dict by int
+    # must still resolve (the int-key fallback in _get_state_value).
+    path = str(tmp_path / "intkeys.logbin")
+    with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states={0: 1, 1: 2})   # int keys, not "0"/"1"
+
+    rec = load_log(path, states_as_dict=True)["records"][0]
+    assert rec["states"] == {"0": 1, "1": 2}
+
+
+def test_append_record_matches_append(tmp_path):
+    # The append_record dict adapter writes the same frame as the keyword append.
+    path = str(tmp_path / "adapter.logbin")
+    with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
+        log.append_record({"step": 7, "time": 3.5, "pH": 6.2, "states": {"0": 1, "1": 0}})
+
+    rec = load_log(path)["records"][0]
+    assert (rec["step"], rec["time"], rec["pH"]) == (7, pytest.approx(3.5), pytest.approx(6.2))
+    assert rec["states"] == {"0": 1, "1": 0}
+
+
+def test_sync_true_roundtrips(tmp_path):
+    # The other tests use sync=False for speed; exercise the default fsync-every-record path.
+    path = str(tmp_path / "synced.logbin")
+    with CpHMDLogWriter.create(path, _header(), sync=True) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=[1, 2])
+
+    assert load_log(path)["records"][0]["states"] == {"0": 1, "1": 2}
+
+
+def test_multichunk_state_vector_and_possible_states_roundtrip(tmp_path, monkeypatch):
+    # Shrink the chunk size so both int16-array paths span several chunks: the CRC'd record
+    # state vector (10 > 4) and the plain possible_states array (9 > 4). A miscounted chunk or
+    # a CRC not carried across chunks would corrupt the read; the exact round-trip proves it.
+    monkeypatch.setattr(cph_io, "CHUNK_ITEMS", 4)
+
+    residues = {
+        str(i): {"name": "AS4", "chain": "A", "resSeq": i, "possible_states": [0, 1]}
+        for i in range(10)
+    }
+    residues["0"]["possible_states"] = list(range(9))       # crosses the non-CRC array path
+    states = [i % 2 for i in range(10)]                     # crosses the CRC array path
+
+    path = str(tmp_path / "chunks.logbin")
+    with CpHMDLogWriter.create(path, _header(residues=residues), overwrite=True, sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=states)
+
+    decoded = load_log(path, states_as_dict=False)
+    assert decoded["residues"]["0"]["possible_states"] == list(range(9))
+    assert decoded["records"][0]["states"] == states
+
+
+@pytest.mark.parametrize("content", [
+    b"",                    # empty file
+    b"CPHMDLG1",            # magic only, no version
+    b"CPHMDLG1\x01\x00",    # magic + a partial version field
+])
+def test_read_header_on_truncated_file_raises(tmp_path, content):
+    # A file shorter than a full header must fail loudly, not read garbage.
+    path = tmp_path / "trunc.logbin"
+    path.write_bytes(content)
+    with pytest.raises((EOFError, ValueError)):
+        read_header(str(path))
 
 
 # ---------------------------------------------------------------------------
