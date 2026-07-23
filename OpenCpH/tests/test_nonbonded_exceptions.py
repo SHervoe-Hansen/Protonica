@@ -459,3 +459,24 @@ def test_titratable_residue_14_exceptions_track_charges(cph_name, amber_kwargs):
     # At least one exception genuinely varied across the states (real state dependence).
     assert any(len(products) > 1 for products in products_per_exc.values()), \
         f"{cph_name}: expected at least one state-dependent 1-4 exception"
+
+
+@pytest.mark.parametrize("cph_name,amber_kwargs", _RESIDUES, ids=_RESIDUE_IDS)
+def test_no_switchable_exception_is_ever_a_pure_exclusion(cph_name, amber_kwargs):
+    # Cross-OpenMM-version safety (8.2 in particular): OpenMM freezes the excluded/non-excluded
+    # exception partition at Context creation, and 8.2.x forbids updateParametersInContext from
+    # moving an exception across it ("The number of non-excluded exceptions has changed"). Every
+    # captured 1-4 exception must therefore be non-excluded (chargeProd != 0 OR epsilon != 0) in
+    # EVERY state, so the partition is invariant as the residue (de)protonates. The epsilon floor
+    # in bindNonbondedExceptions guarantees this; without it a dummy proton's off-state 1-4
+    # (chargeProd == epsilon == 0) is a pure exclusion and CpHSimulation construction raises on
+    # OpenMM 8.2. (On the lenient 8.5 the raw exception is all-zero but tolerated, so this test
+    # is what actually pins the invariant on any version.)
+    _sim, site, _nb = _build_residue_sim(cph_name, amber_kwargs)
+    for state_index, state in enumerate(site.protonation_states):
+        for exc in state.exceptions:
+            assert not (exc.charge_product == 0.0 and exc.epsilon == 0.0), (
+                f"{cph_name} state {state_index} exception {exc.exception_index} is a pure "
+                f"exclusion (chargeProd == epsilon == 0) -- it would flip the Context exclusion "
+                f"partition and break updateParametersInContext on OpenMM 8.2."
+            )

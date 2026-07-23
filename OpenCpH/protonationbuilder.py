@@ -1363,6 +1363,20 @@ def _reconstruct_14_exception(idx1, idx2, particle_params, coulomb14scale, lj14s
     return charge_product, sigma, epsilon
 
 
+# Floor for stored 1-4 exception epsilon (kJ/mol). A dummy proton's 1-4 exception is
+# (chargeProd == 0, epsilon == 0) whenever the proton is uncharged, which OpenMM treats as a
+# pure EXCLUSION. OpenMM freezes the excluded/non-excluded partition at Context creation, and
+# 8.2.x forbids updateParametersInContext from moving an exception across it ("The number of
+# non-excluded exceptions has changed"); 8.5.x is lenient and allowed a non-excluded exception
+# to take all-zero values. Flooring epsilon to this tiny value keeps every captured switchable
+# exception non-excluded in EVERY state, so the partition never changes and both versions
+# behave identically. It is thermodynamically inert: epsilon is then a constant, state-
+# independent offset (only chargeProd changes across a residue's states), so it cancels exactly
+# in every NCMC / charging free-energy difference and adds only a negligible constant to the
+# potential.
+_EXCEPTION_EPSILON_FLOOR = 1e-10
+
+
 def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
                             tolerance: float = 1e-5) -> None:
     """
@@ -1509,13 +1523,16 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
             for state, state_params in zip(site.protonation_states, state_param_maps):
                 charge_prod, sigma, epsilon = _reconstruct_14_exception(
                     p1, p2, particle_params, coulomb14scale, lj14scale, state_params)
+                # Floor epsilon so a proton-off exception (chargeProd == epsilon == 0) never
+                # becomes a pure exclusion; this keeps the Context's exclusion partition fixed
+                # across states (required on OpenMM 8.2, harmless on 8.5). See the constant.
                 state.exceptions.append(ExceptionParams(
                     exception_index=exc_index,
                     particle1=p1,
                     particle2=p2,
                     charge_product=charge_prod,
                     sigma=sigma,
-                    epsilon=epsilon,
+                    epsilon=max(epsilon, _EXCEPTION_EPSILON_FLOOR),
                 ))
 
 
