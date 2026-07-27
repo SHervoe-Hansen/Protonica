@@ -736,6 +736,262 @@ def charging_free_energy(simulation: "CpHSimulation", protonated_state: int,
     return delta_f * rt, total_std
 
 
+# ---------------------------------------------------------------------------
+# MBAR: multistate estimator + overlap diagnostic + block bootstrap
+# ---------------------------------------------------------------------------
+
+def _logsumexp_axis(a: np.ndarray, axis: int) -> np.ndarray:
+    """Stable ``log(sum(exp(a)))`` along ``axis`` (an all -inf slice maps to -inf, not NaN)."""
+    a_max = np.max(a, axis=axis, keepdims=True)
+    a_max = np.where(np.isfinite(a_max), a_max, 0.0)
+    out = np.log(np.sum(np.exp(a - a_max), axis=axis, keepdims=True)) + a_max
+    return np.squeeze(out, axis=axis)
+
+
+def mbar(u_kn: np.ndarray, N_k: Sequence[int], *, f_guess: Optional[np.ndarray] = None,
+         tol: float = 1e-7, max_iter: int = 10000) -> np.ndarray:
+    """
+    Multistate Bennett acceptance ratio: dimensionless free energies of K states.
+
+    Solves the MBAR self-consistent equations (Shirts & Chodera, J. Chem. Phys. 129, 124105)
+    by fixed-point iteration in log space, using all samples from all states jointly -- the
+    multistate generalization of :func:`bar`. For ``K == 2`` it reproduces BAR exactly.
+
+    Parameters
+    ----------
+    u_kn : numpy.ndarray, shape (K, N)
+        Reduced potential of each of the ``N`` pooled samples evaluated in each of the ``K``
+        states (``u_kn[k, n] = beta U_k(x_n)``).
+    N_k : sequence of int, length K
+        Number of samples drawn from each state, ordered to match the columns of ``u_kn``
+        (so ``sum(N_k) == N``).
+    f_guess : numpy.ndarray, optional
+        Initial dimensionless free energies; a good guess (e.g. a bootstrap warm start from the
+        full-data solution) sharply cuts the iteration count. Defaults to zeros.
+    tol : float, default=1e-7
+        Convergence tolerance on the maximum free-energy change between iterations.
+    max_iter : int, default=10000
+        Iteration cap.
+
+    Returns
+    -------
+    numpy.ndarray, shape (K,)
+        Dimensionless free energies ``f_k`` with the gauge ``f_0 = 0``.
+    """
+    u_kn = np.asarray(u_kn, dtype=float)
+    n_states = u_kn.shape[0]
+    N_k = np.asarray(N_k, dtype=float)
+    # A per-sample shift cancels exactly in the MBAR ratio; subtract it for numerical range.
+    u_kn = u_kn - u_kn.min(axis=0, keepdims=True)
+    log_N = np.log(np.where(N_k > 0.0, N_k, 1.0))[:, None]
+    f = np.zeros(n_states) if f_guess is None else np.array(f_guess, dtype=float)
+    f = f - f[0]
+    for _ in range(max_iter):
+        log_denom = _logsumexp_axis(log_N + f[:, None] - u_kn, axis=0)      # (N,)
+        f_new = -_logsumexp_axis(-u_kn - log_denom[None, :], axis=1)        # (K,)
+        f_new -= f_new[0]
+        if np.max(np.abs(f_new - f)) < tol:
+            return f_new
+        f = f_new
+    return f
+
+
+def mbar_weights(u_kn: np.ndarray, N_k: Sequence[int], f: np.ndarray) -> np.ndarray:
+    """
+    MBAR sample weights ``W[k, n]`` (each state's row sums to 1 over the pooled samples).
+
+    ``W[k, n]`` is the normalized probability that pooled sample ``n`` carries in state ``k``;
+    it underlies both the overlap matrix and the effective sample size.
+    """
+    u_kn = np.asarray(u_kn, dtype=float)
+    u_kn = u_kn - u_kn.min(axis=0, keepdims=True)
+    N_k = np.asarray(N_k, dtype=float)
+    log_N = np.log(np.where(N_k > 0.0, N_k, 1.0))[:, None]
+    log_denom = _logsumexp_axis(log_N + f[:, None] - u_kn, axis=0)          # (N,)
+    return np.exp(f[:, None] - u_kn - log_denom[None, :])                   # (K, N)
+
+
+def mbar_overlaps(weights: np.ndarray) -> np.ndarray:
+    """
+    Adjacent-window overlap as the cosine similarity of successive weight rows, in ``[0, 1]``.
+
+    ``1`` means two neighboring states reweight the same configurations identically (excellent
+    overlap); values near ``0`` mean their sampled ensembles are effectively disjoint -- the
+    fingerprint of a lagging/hysteretic window that biases the free energy.
+    """
+    out = []
+    for k in range(weights.shape[0] - 1):
+        a, b = weights[k], weights[k + 1]
+        denom = math.sqrt(float(a @ a) * float(b @ b))
+        out.append(float(a @ b) / denom if denom > 0.0 else 0.0)
+    return np.asarray(out)
+
+
+def _integrated_autocorr_time(series: np.ndarray) -> float:
+    """Integrated autocorrelation time via the initial-positive-sequence estimator."""
+    x = np.asarray(series, dtype=float)
+    n = len(x)
+    if n < 4:
+        return 1.0
+    x = x - x.mean()
+    var = float(x @ x) / n
+    if var <= 0.0:
+        return 1.0
+    tau = 1.0
+    for lag in range(1, n // 2):
+        c = float(x[:-lag] @ x[lag:]) / (n * var)
+        if c <= 0.0:
+            break
+        tau += 2.0 * c
+    return max(1.0, tau)
+
+
+def _block_resample(rows: np.ndarray, block_len: int, rng: np.random.Generator) -> np.ndarray:
+    """Moving-block bootstrap of a time-ordered sample array (rows are frames)."""
+    m = len(rows)
+    if m == 0 or block_len >= m:
+        idx = rng.integers(0, m, size=m) if m else np.empty(0, dtype=int)
+        return rows[idx]
+    n_blocks = int(math.ceil(m / block_len))
+    starts = rng.integers(0, m - block_len + 1, size=n_blocks)
+    idx = np.concatenate([np.arange(s, s + block_len) for s in starts])[:m]
+    return rows[idx]
+
+
+@dataclass
+class MbarChargingResult:
+    """Result of :func:`charging_free_energy_mbar` -- the value plus overlap/quality diagnostics."""
+    delta_g: float          # kJ/mol, G(deprotonated) - G(protonated)
+    std: float              # kJ/mol, block-bootstrap standard error (autocorrelation-aware)
+    overlap_min: float      # smallest adjacent-window weight overlap (0..1); low => hysteresis
+    n_eff_min: float        # smallest per-window effective sample size (Kish)
+    frames_per_window: int  # frames retained per window for the MBAR energy matrix
+    block_len: int          # bootstrap block length (~2x integrated autocorrelation time)
+    bar_delta_g: float      # sequential-BAR value on the same frames (cross-check), kJ/mol
+
+
+def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int,
+                              deprotonated_state: int, protocol: CalibrationProtocol, *,
+                              site_index: int = 0, mbar_max_frames: int = 256,
+                              n_bootstrap: Optional[int] = None) -> MbarChargingResult:
+    """
+    Charging free energy ``G(deprotonated) - G(protonated)`` by MBAR over all lambda windows.
+
+    Samples the same equilibrium-MD lambda schedule as :func:`charging_free_energy`, but records
+    each retained frame's reduced potential in *every* window (not just its neighbors) and
+    combines them with :func:`mbar`. Reports an autocorrelation-aware **block-bootstrap** error
+    and the adjacent-window **overlap** -- so a hysteretic/under-converged window (as for a
+    buried net-charge change) shows up as low overlap and an honestly large uncertainty rather
+    than a deceptively tight pairwise-BAR error. A sequential-BAR value on the same frames is
+    returned as a cross-check.
+
+    Parameters
+    ----------
+    simulation : CpHSimulation
+        Prepared solvated model-compound simulation (see :func:`charging_free_energy`).
+    protonated_state, deprotonated_state : int
+        State indices defining lambda=0 and lambda=1.
+    protocol : CalibrationProtocol
+        Sampling schedule (windows, equilibration/production steps, sample interval, seed).
+    site_index : int, default=0
+        Titratable-site index.
+    mbar_max_frames : int, default=256
+        Cap on frames retained per window for the K-by-N energy matrix (decorrelated frames are
+        few, so this bounds the K-fold reweighting cost without loss of precision).
+    n_bootstrap : int, optional
+        Block-bootstrap resamples for the uncertainty; defaults to ``protocol.n_bootstrap``
+        (``0`` disables, returning ``nan``).
+
+    Returns
+    -------
+    MbarChargingResult
+        ``delta_g`` (kJ/mol) and its diagnostics.
+    """
+    site = simulation.titrationSites[site_index]
+    s_from = site.protonation_states[protonated_state]
+    s_to = site.protonation_states[deprotonated_state]
+    atoms_from, atoms_to = s_from.atoms, s_to.atoms
+    exc_from, exc_to = s_from.exceptions, s_to.exceptions
+
+    nonbonded = simulation.nonbonded_force
+    context = simulation.context
+    # noinspection PyProtectedMember
+    rt = simulation._RT().value_in_unit(u.kilojoule_per_mole)
+    lambdas = protocol.lambdas()
+    n_states = len(lambdas)
+    perturbation = LinearPerturbation()
+    snapshot = _snapshot_site(nonbonded, atoms_from, exc_from)
+
+    def set_lambda(lam_value: float) -> None:
+        perturbation.apply(nonbonded, atoms_from, atoms_to, lam_value, exc_from, exc_to)
+        nonbonded.updateParametersInContext(context)
+
+    def reduced_row() -> np.ndarray:
+        row = np.empty(n_states)
+        for j, lam_j in enumerate(lambdas):
+            set_lambda(lam_j)
+            row[j] = (context.getState(getEnergy=True).getPotentialEnergy()
+                      .value_in_unit(u.kilojoule_per_mole) / rt)
+        return row
+
+    n_samples = max(1, protocol.production_steps // max(1, protocol.sample_interval))
+    stride = max(1, n_samples // max(1, mbar_max_frames))
+    samples: List[np.ndarray] = []                       # per window: (frames, n_states)
+    try:
+        for lam in lambdas:
+            set_lambda(lam)
+            if protocol.equilibration_steps:
+                simulation.step(protocol.equilibration_steps)
+            rows: List[np.ndarray] = []
+            for s in range(n_samples):
+                if protocol.sample_interval:
+                    simulation.step(protocol.sample_interval)
+                if s % stride == 0:
+                    rows.append(reduced_row())
+                    set_lambda(lam)                      # restore this window's charges
+            samples.append(np.asarray(rows))
+    finally:
+        _restore_site(nonbonded, snapshot)
+        nonbonded.updateParametersInContext(context)
+
+    N_k = [len(r) for r in samples]
+    u_kn = np.concatenate(samples, axis=0).T             # (n_states, N)
+    f = mbar(u_kn, N_k)
+    delta_g = float(f[-1] - f[0]) * rt
+
+    weights = mbar_weights(u_kn, N_k, f)
+    overlaps = mbar_overlaps(weights)
+    n_eff = 1.0 / np.sum(weights ** 2, axis=1)           # Kish effective size per state
+
+    # Sequential-BAR cross-check on the retained frames.
+    bar_df = 0.0
+    for k in range(n_states - 1):
+        fwd = samples[k][:, k + 1] - samples[k][:, k]
+        rev = samples[k + 1][:, k] - samples[k + 1][:, k + 1]
+        bar_df += _bar_point(np.asarray(fwd), np.asarray(rev))
+    bar_delta_g = bar_df * rt
+
+    # Autocorrelation-aware block bootstrap: block length ~2x IAT of each window's own energy.
+    n_boot = protocol.n_bootstrap if n_bootstrap is None else n_bootstrap
+    taus = [_integrated_autocorr_time(samples[k][:, k]) for k in range(n_states) if len(samples[k])]
+    block_len = max(1, int(math.ceil(2.0 * (max(taus) if taus else 1.0))))
+    std = float("nan")
+    if n_boot and n_boot > 0:
+        rng = np.random.default_rng(protocol.seed)
+        boot = np.empty(n_boot)
+        for b in range(n_boot):
+            resampled = [_block_resample(samples[k], block_len, rng) for k in range(n_states)]
+            u_b = np.concatenate(resampled, axis=0).T
+            f_b = mbar(u_b, [len(r) for r in resampled], f_guess=f)   # warm start
+            boot[b] = float(f_b[-1] - f_b[0]) * rt
+        std = float(np.std(boot))
+
+    return MbarChargingResult(
+        delta_g=delta_g, std=std, overlap_min=float(np.min(overlaps)) if len(overlaps) else 1.0,
+        n_eff_min=float(np.min(n_eff)), frames_per_window=int(min(N_k)) if N_k else 0,
+        block_len=block_len, bar_delta_g=bar_delta_g)
+
+
 def calibrate_site(simulation: "CpHSimulation", protocol: CalibrationProtocol, *,
                    site_index: int = 0,
                    keys: Optional[Sequence[str]] = None) -> Dict[str, Tuple[float, float]]:
