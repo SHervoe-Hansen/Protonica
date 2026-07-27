@@ -72,7 +72,7 @@ def createCpHMDIntegrator(
         vv_constraint_tolerance: float = 1e-5,
 ) -> CompoundIntegrator:
     """
-    Construct the CompoundIntegrator used for Continuous constant-pH MD (CpHMD).
+    Construct the CompoundIntegrator used for constant-pH MD (CpHMD).
 
     This helper creates a two-integrator `CompoundIntegrator` that standardizes the
     simulation setup and prevents user-side indexing errors. The two integrators are:
