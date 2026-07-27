@@ -27,12 +27,17 @@ from OpenCpH.calibration import (
     CalibrationProtocol,
     ChannelCalibration,
     bar,
+    boltzmann_combine_reference_energies,
     build_solvated_model_compound,
     calibrate_reference_energies,
     calibrate_site,
     charging_free_energy,
     discover_model_compounds,
     identify_transformations,
+    macrostate_charging_free_energy,
+    mbar,
+    mbar_overlaps,
+    mbar_weights,
     refine_reference_energy,
     write_reference_energies,
 )
@@ -336,3 +341,219 @@ def test_calibrate_reference_energies_with_validation(tmp_path):
     assert cal.delta_g_refined is not None and math.isfinite(cal.delta_g_refined)
     assert cal.pKa == pytest.approx(8.3)                                 # CYS pKa
     assert cal.value == cal.delta_g_refined                             # refined is the answer
+
+
+# --- MBAR estimator + macrostate (Boltzmann) combination of degenerate microstates ----------
+
+def _kt(temperature):
+    return u.MOLAR_GAS_CONSTANT_R.value_in_unit(u.kilojoule_per_mole / u.kelvin) * temperature
+
+
+def test_mbar_reduces_to_bar_for_two_states():
+    # MBAR with K=2 must reproduce BAR exactly on the same reduced potentials (harmonic states).
+    rng = np.random.default_rng(3)
+    xk = np.array([0.0, 1.5])
+    ck = np.array([0.0, 1.234])
+    n = 4000
+    s0 = rng.normal(xk[0], 1.0, n)
+    s1 = rng.normal(xk[1], 1.0, n)
+    x = np.concatenate([s0, s1])
+    u_kn = 0.5 * (x[None, :] - xk[:, None]) ** 2 + ck[:, None]
+    f = mbar(u_kn, [n, n])
+    wf = (0.5 * (s0 - xk[1]) ** 2 + ck[1]) - (0.5 * (s0 - xk[0]) ** 2 + ck[0])
+    wr = (0.5 * (s1 - xk[0]) ** 2 + ck[0]) - (0.5 * (s1 - xk[1]) ** 2 + ck[1])
+    dF_bar, _ = bar(wf, wr)
+    assert (f[-1] - f[0]) == pytest.approx(dF_bar, abs=1e-6)
+
+
+def test_boltzmann_combine_single_microstate_is_identity():
+    dg, std, w = boltzmann_combine_reference_energies([-153.6], [0.45], temperature=298.15)
+    assert dg == pytest.approx(-153.6)
+    assert std == pytest.approx(0.45)
+    assert list(w) == pytest.approx([1.0])
+
+
+def test_boltzmann_combine_degenerate_adds_entropy_and_shrinks_error():
+    T = 298.15
+    d, sigma = -154.0, 0.4
+    dg, std, w = boltzmann_combine_reference_energies([d] * 4, [sigma] * 4, temperature=T)
+    # Degenerate limit: d + kT ln N -- LESS negative by the configurational entropy of 4 rotamers.
+    assert dg == pytest.approx(d + _kt(T) * math.log(4))
+    assert list(w) == pytest.approx([0.25, 0.25, 0.25, 0.25])
+    # Equal weights 1/4 => sigma_macro = sqrt(4 (sigma/4)^2) = sigma/2 (averaging shrinks error).
+    assert std == pytest.approx(sigma / 2.0)
+
+
+def test_boltzmann_combine_matches_direct_macrostate_free_energy():
+    # Independent ground truth via the textbook macrostate G = -kT ln sum exp(-G_i/kT), with a
+    # NON-zero deprotonated reference so the G_deprot cancellation is actually exercised.
+    T = 298.15
+    kt = _kt(T)
+    G_deprot = 5.0
+    G = np.array([10.0, 12.0, 10.0, 13.5])                 # microstate free energies
+    G_prot_macro = -kt * math.log(float(np.sum(np.exp(-G / kt))))
+    truth = G_deprot - G_prot_macro                        # what dG_ref_macro should equal
+    dgref_i = G_deprot - G                                 # per-microstate charging FEs
+    dg, _std, w = boltzmann_combine_reference_energies(dgref_i, [0.0] * 4, temperature=T)
+    assert dg == pytest.approx(truth)
+    # Dominated by the two most stable (lowest-G, equal) microstates; macrostate is more stable
+    # (less negative dG_ref) than the best single microstate.
+    assert w[0] == pytest.approx(w[2])
+    assert w[0] + w[2] > 0.7
+    assert dg > dgref_i.max()
+
+
+def test_boltzmann_combine_nan_error_propagates():
+    dg, std, _w = boltzmann_combine_reference_energies([-80.0, -82.0], [float("nan"), 0.3], 298.15)
+    assert math.isfinite(dg)
+    assert math.isnan(std)
+
+
+def test_boltzmann_combine_weights_sum_to_one_and_bounds():
+    deltas = [-150.0, -152.0, -151.0, -158.0]
+    dg, _s, w = boltzmann_combine_reference_energies(deltas, [0.0] * 4, temperature=298.15)
+    assert w.sum() == pytest.approx(1.0)
+    assert np.all(w > 0.0) and np.all(w <= 1.0)
+    # The macrostate is more stable than (or equal to) the best microstate, but by no more than
+    # the full configurational entropy kT ln N.
+    kt = _kt(298.15)
+    assert max(deltas) <= dg <= max(deltas) + kt * math.log(len(deltas)) + 1e-9
+
+
+def test_boltzmann_combine_order_invariant():
+    a = boltzmann_combine_reference_energies([-150.0, -152.0, -158.0], [0.4, 0.5, 0.6], 298.15)
+    b = boltzmann_combine_reference_energies([-158.0, -150.0, -152.0], [0.6, 0.4, 0.5], 298.15)
+    assert a[0] == pytest.approx(b[0])                       # dG_macro is order-invariant
+    assert a[1] == pytest.approx(b[1])                       # ... and so is its error
+    assert sorted(a[2]) == pytest.approx(sorted(b[2]))       # same weight multiset
+
+
+def test_boltzmann_combine_dominated_by_most_stable_microstate():
+    # One microstate far more stable (much larger dG_ref) than the rest -> it carries ~all weight.
+    dg, std, w = boltzmann_combine_reference_energies(
+        [-100.0, -160.0, -162.0], [0.5, 0.4, 0.3], temperature=298.15)
+    assert w[0] > 0.999
+    assert dg == pytest.approx(-100.0, abs=0.05)             # macrostate ~ the stable microstate
+    assert std == pytest.approx(0.5, abs=0.05)               # ... and inherits its error
+
+
+def test_boltzmann_combine_temperature_broadens_weights():
+    deltas = [-150.0, -154.0]
+    _c, _sc, w_cold = boltzmann_combine_reference_energies(deltas, [0.0, 0.0], temperature=200.0)
+    _h, _sh, w_hot = boltzmann_combine_reference_energies(deltas, [0.0, 0.0], temperature=600.0)
+    assert w_cold[0] > w_hot[0] > 0.5                        # hotter -> weights toward uniform
+
+
+def test_boltzmann_combine_error_matches_monte_carlo():
+    # The delta-method sigma must match a direct Monte-Carlo propagation of the microstate errors.
+    deltas = np.array([-150.0, -152.0, -151.0, -158.0])
+    stds = np.array([0.4, 0.5, 0.3, 0.6])
+    T = 298.15
+    _dg, std_delta, _w = boltzmann_combine_reference_energies(deltas, stds, temperature=T)
+    kt = _kt(T)
+    rng = np.random.default_rng(7)
+    draws = rng.normal(deltas, stds, size=(40000, deltas.size))
+    shift = np.max(draws / kt, axis=1)
+    macro = kt * (shift + np.log(np.sum(np.exp(draws / kt - shift[:, None]), axis=1)))
+    assert std_delta == pytest.approx(float(np.std(macro)), rel=0.05)
+
+
+def test_boltzmann_combine_empty_raises():
+    with pytest.raises(ValueError):
+        boltzmann_combine_reference_energies([], [], temperature=298.15)
+
+
+# --- MBAR multistate estimator (K > 2), gauge/weights/overlap ------------------------------
+
+def _gaussian_ladder(n_states, spread, tilt, n=4000, seed=0):
+    """Harmonic states ``u_k(x) = 0.5 (x - x_k)^2 + c_k`` sampled at ``x ~ N(x_k, 1)``. The mean
+    shift ``x_k`` sets window overlap; ``c_k`` is the exact free-energy tilt (``Z_k`` is
+    shift-independent, so ``dF = c_last - c_0``). Returns ``(u_kn, N_k, dF_exact)``."""
+    rng = np.random.default_rng(seed)
+    x_k = np.linspace(0.0, spread, n_states)
+    c_k = np.linspace(0.0, tilt, n_states)
+    x = np.concatenate([rng.normal(x_k[k], 1.0, n) for k in range(n_states)])
+    u_kn = 0.5 * (x[None, :] - x_k[:, None]) ** 2 + c_k[:, None]
+    return u_kn, [n] * n_states, tilt
+
+
+def test_mbar_recovers_multistate_free_energies():
+    # The multistate case (K = 6) MBAR is actually for -- recover a known analytic tilt.
+    u_kn, N_k, dF = _gaussian_ladder(6, spread=3.0, tilt=2.5, n=5000, seed=1)
+    f = mbar(u_kn, N_k)
+    assert (f[-1] - f[0]) == pytest.approx(dF, abs=0.1)
+
+
+def test_mbar_gauge_and_weights_normalized():
+    u_kn, N_k, _ = _gaussian_ladder(5, spread=2.0, tilt=1.0, n=3000, seed=2)
+    f = mbar(u_kn, N_k)
+    assert f[0] == pytest.approx(0.0, abs=1e-12)             # gauge f_0 = 0
+    w = mbar_weights(u_kn, N_k, f)
+    assert w.shape == (5, sum(N_k))
+    assert np.allclose(w.sum(axis=1), 1.0)                   # each state's weights sum to 1
+
+
+def test_mbar_invariant_to_per_sample_energy_shift():
+    u_kn, N_k, _ = _gaussian_ladder(4, spread=2.0, tilt=1.5, n=2000, seed=3)
+    shift = np.random.default_rng(9).normal(0.0, 10.0, u_kn.shape[1])
+    assert np.allclose(mbar(u_kn, N_k), mbar(u_kn + shift[None, :], N_k), atol=1e-6)
+
+
+def test_mbar_overlap_reflects_state_separation():
+    tight, N_k, _ = _gaussian_ladder(5, spread=1.0, tilt=0.0, n=3000, seed=4)
+    wide, _, _ = _gaussian_ladder(5, spread=8.0, tilt=0.0, n=3000, seed=4)
+    ov_tight = mbar_overlaps(mbar_weights(tight, N_k, mbar(tight, N_k)))
+    ov_wide = mbar_overlaps(mbar_weights(wide, N_k, mbar(wide, N_k)))
+    assert np.all((ov_tight >= 0.0) & (ov_tight <= 1.0 + 1e-9))
+    assert ov_tight.min() > ov_wide.min()                   # closer states overlap more
+
+
+# --- macrostate_charging_free_energy orchestrator (fixed config -> exact) --------------------
+
+def _degenerate_microstate_sim(r=0.3):
+    """Two point charges; a site with TWO IDENTICAL protonated microstates + one discharged
+    deprotonated state (Reference platform). Fixed config -> charging FEs are exact energy
+    differences, so combining the two equal microstates must add exactly kT ln 2."""
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    nb.setNonbondedMethod(mm.NonbondedForce.NoCutoff)
+    for _ in range(2):
+        system.addParticle(12.0)
+        nb.addParticle(0.0, 0.1, 0.0)
+    system.addForce(nb)
+    protonated = [_atom("A", 0, 0.5), _atom("B", 1, -0.5)]
+    site = TitrationSite(
+        residue_index=0, residue_name="AS4", current_state=0,
+        protonation_states=[
+            ProtonationState(atoms=protonated, proton_count=1),
+            ProtonationState(atoms=[_atom("A", 0, 0.5), _atom("B", 1, -0.5)], proton_count=1),
+            ProtonationState(atoms=[_atom("A", 0, 0.0), _atom("B", 1, 0.0)], proton_count=0),
+        ],
+    )
+    sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
+                        Platform.getPlatformByName("Reference"))
+    sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(r, 0, 0)] * u.nanometer)
+    return sim, nb
+
+
+def test_macrostate_charging_free_energy_single_state_matches_energy_difference():
+    sim, nb = _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3)
+    expected = _direct_energy_difference(sim, nb)
+    m = macrostate_charging_free_energy(sim, [0], 1, _fixed_config_protocol())
+    assert m.delta_g == pytest.approx(expected, abs=1e-2)    # reduces to one MBAR charging FE
+    assert [s for s, _r in m.microstates] == [0]
+    assert m.weights == pytest.approx([1.0])
+    assert m.overlap_min == m.microstates[0][1].overlap_min
+
+
+def test_macrostate_charging_free_energy_combines_degenerate_microstates():
+    sim, _nb = _degenerate_microstate_sim(r=0.3)
+    protocol = _fixed_config_protocol()
+    single = macrostate_charging_free_energy(sim, [0], 2, protocol).delta_g
+    m = macrostate_charging_free_energy(sim, [0, 1], 2, protocol)
+    kt = _kt(sim.temperature.value_in_unit(u.kelvin))
+    # Two identical microstates -> macrostate is more stable by exactly kT ln 2, weights 50/50.
+    assert m.delta_g == pytest.approx(single + kt * math.log(2), abs=1e-2)
+    assert [s for s, _r in m.microstates] == [0, 1]
+    assert m.weights == pytest.approx([0.5, 0.5], abs=1e-3)
+    assert sum(m.weights) == pytest.approx(1.0)

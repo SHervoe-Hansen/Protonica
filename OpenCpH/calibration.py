@@ -992,6 +992,174 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
         block_len=block_len, bar_delta_g=bar_delta_g)
 
 
+# ---------------------------------------------------------------------------
+# Macrostate reference energy: Boltzmann-combine degenerate microstates
+# ---------------------------------------------------------------------------
+
+def boltzmann_combine_reference_energies(
+        deltas: Sequence[float], stds: Sequence[float], temperature: float,
+) -> Tuple[float, float, np.ndarray]:
+    r"""
+    Combine per-microstate charging free energies into one **macrostate** reference energy.
+
+    A titratable macrostate can be represented by several microstates that share the same
+    deprotonated endpoint -- most importantly a protonated carboxylic acid (Asp/Glu), whose
+    ``-COOH`` has four microstates (proton on either oxygen :math:`\times` syn/anti). Its
+    reference energy is the free energy of the **macrostate**, i.e. a Boltzmann sum over the
+    microstates, and is *not* equal to any single microstate's charging free energy unless the
+    microstates happen to be degenerate. Picking one representative microstate therefore biases
+    :math:`\Delta G_{\mathrm{ref}}` whenever the rotamers differ in energy.
+
+    With ``dG_i = G(deprotonated) - G(microstate i)`` (each from
+    :func:`charging_free_energy_mbar`, all referenced to the *same* deprotonated state) the
+    macrostate reference energy is
+
+    .. math::  \Delta G_{\mathrm{ref}}^{\mathrm{macro}}
+               = k_BT \, \ln \sum_i e^{+\Delta G_{\mathrm{ref},i}/k_BT}.
+
+    The **positive** exponent and prefactor are correct (not the textbook
+    :math:`-k_BT\ln\sum e^{-G/k_BT}`): ``dG_i`` is defined in the *deprotonation* direction
+    (:math:`G_\mathrm{deprot}-G_i`) and enters the macrostate quantity with a leading minus, so
+    both signs flip. In the degenerate limit (all ``dG_i = d``) it gives
+    :math:`d + k_BT\ln N` -- the single-microstate value made *less* negative by the
+    :math:`-k_BT\ln N` configurational entropy of the equivalent rotamers -- and in general it is
+    dominated by the most stable microstate (largest ``dG_i``).
+
+    **Error propagation.** The result is a weighted log-sum-exp with
+    :math:`\partial \Delta G^{\mathrm{macro}}/\partial \Delta G_i = w_i`, the Boltzmann weight
+    :math:`w_i = e^{\Delta G_i/k_BT}/\sum_j e^{\Delta G_j/k_BT}` (:math:`\sum_i w_i = 1`). The
+    microstate estimates are independent MD runs, so their bootstrap errors are independent and
+    combine as :math:`\sigma_{\mathrm{macro}}^2 = \sum_i (w_i\,\sigma_i)^2` (first-order/delta
+    method -- accurate while :math:`\sigma_i \ll k_BT`, which holds here: ``sigma ~ 0.4`` vs.
+    ``kT ~ 2.5`` kJ/mol; note combining equally-weighted equivalent rotamers *reduces* the error,
+    e.g. two identical microstates give :math:`\sigma/\sqrt2`).
+
+    Parameters
+    ----------
+    deltas : sequence of float
+        Per-microstate charging free energies ``dG_i`` (kJ/mol), all referenced to the same
+        deprotonated state.
+    stds : sequence of float
+        Their bootstrap standard errors (kJ/mol). ``nan`` in any entry propagates to a ``nan``
+        macrostate error.
+    temperature : float
+        Temperature in kelvin (uses the same ``MOLAR_GAS_CONSTANT_R`` as the sampling ``kT``).
+
+    Returns
+    -------
+    dg_macro : float
+        Macrostate reference energy (kJ/mol).
+    std_macro : float
+        Propagated standard error (kJ/mol), or ``nan`` if any input error is ``nan``.
+    weights : numpy.ndarray
+        Boltzmann weights ``w_i`` (sum to 1) -- the occupancy each microstate carries in the
+        macrostate.
+    """
+    deltas = np.asarray(deltas, dtype=float)
+    stds = np.asarray(stds, dtype=float)
+    if deltas.size == 0:
+        raise ValueError("boltzmann_combine_reference_energies needs at least one microstate.")
+    kt = u.MOLAR_GAS_CONSTANT_R.value_in_unit(u.kilojoule_per_mole / u.kelvin) * float(temperature)
+    x = deltas / kt
+    shift = float(np.max(x))                                   # log-sum-exp stabilization
+    log_z = shift + math.log(float(np.sum(np.exp(x - shift))))
+    dg_macro = kt * log_z
+    weights = np.exp(x - log_z)                                # w_i = e^{x_i}/Z, sums to 1
+    if np.any(~np.isfinite(stds)):
+        std_macro = float("nan")
+    else:
+        std_macro = float(np.sqrt(np.sum((weights * stds) ** 2)))
+    return dg_macro, std_macro, weights
+
+
+@dataclass
+class MacrostateReference:
+    """
+    A macrostate reference energy and the microstate breakdown it was combined from.
+
+    Attributes
+    ----------
+    delta_g : float
+        Macrostate ``Delta G_ref`` (kJ/mol) from :func:`boltzmann_combine_reference_energies`.
+    std : float
+        Propagated bootstrap standard error (kJ/mol).
+    weights : list of float
+        Boltzmann weight of each protonated microstate (parallel to ``microstates``).
+    microstates : list of (int, MbarChargingResult)
+        ``(state_index, per-microstate charging-FE result)`` for every combined microstate.
+    """
+    delta_g: float
+    std: float
+    weights: List[float]
+    microstates: List[Tuple[int, "MbarChargingResult"]]
+
+    @property
+    def overlap_min(self) -> float:
+        """Worst adjacent-window overlap across the combined microstates."""
+        return min((r.overlap_min for _s, r in self.microstates), default=float("nan"))
+
+
+def macrostate_charging_free_energy(
+        simulation: "CpHSimulation", protonated_states: Sequence[int], deprotonated_state: int,
+        protocol: CalibrationProtocol, *, site_index: int = 0,
+        common_equilibration_steps: int = 0) -> MacrostateReference:
+    """
+    Macrostate charging free energy: combine several protonated microstates sharing one
+    deprotonated state (e.g. the four syn/anti carboxylic-acid rotamers).
+
+    Runs :func:`charging_free_energy_mbar` for each state in ``protonated_states`` against the
+    common ``deprotonated_state`` and combines them with
+    :func:`boltzmann_combine_reference_energies` (errors propagated). With a single protonated
+    state it reduces exactly to one :func:`charging_free_energy_mbar` call, so callers can route
+    every channel through it uniformly.
+
+    To keep the comparison fair, all microstates start from a **common** configuration: the
+    context is snapshotted once (after optional ``common_equilibration_steps`` of MD) and every
+    microstate's sampling is reset to that snapshot -- otherwise the first microstate would
+    cold-start from the built/minimized config while later ones inherit warm, relaxed ones,
+    biasing the first low.
+
+    Parameters
+    ----------
+    simulation : CpHSimulation
+        Prepared solvated model-compound simulation.
+    protonated_states : sequence of int
+        State indices of the protonated microstates to combine (all sharing
+        ``deprotonated_state``).
+    deprotonated_state : int
+        The common deprotonated state index (lambda = 1 endpoint).
+    protocol : CalibrationProtocol
+        Sampling schedule handed to each microstate's :func:`charging_free_energy_mbar`.
+    site_index : int, default=0
+        Titratable-site index.
+    common_equilibration_steps : int, default=0
+        MD steps run once before snapshotting the shared start (0 = snapshot the built config;
+        each microstate still gets ``protocol.equilibration_steps`` per window on top).
+
+    Returns
+    -------
+    MacrostateReference
+        The combined ``delta_g`` / ``std`` plus the per-microstate results and weights.
+    """
+    context = simulation.context
+    if common_equilibration_steps:
+        simulation.step(common_equilibration_steps)
+    start = context.getState(getPositions=True, getVelocities=True)
+    temperature = simulation.temperature.value_in_unit(u.kelvin)
+
+    micro: List[Tuple[int, MbarChargingResult]] = []
+    for state in protonated_states:
+        context.setPositions(start.getPositions())
+        context.setVelocities(start.getVelocities())
+        result = charging_free_energy_mbar(
+            simulation, state, deprotonated_state, protocol, site_index=site_index)
+        micro.append((state, result))
+
+    dg, std, weights = boltzmann_combine_reference_energies(
+        [r.delta_g for _s, r in micro], [r.std for _s, r in micro], temperature)
+    return MacrostateReference(dg, std, [float(w) for w in weights], micro)
+
+
 def calibrate_site(simulation: "CpHSimulation", protocol: CalibrationProtocol, *,
                    site_index: int = 0,
                    keys: Optional[Sequence[str]] = None) -> Dict[str, Tuple[float, float]]:
