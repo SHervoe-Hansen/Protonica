@@ -937,9 +937,11 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
         Block-bootstrap resamples for the uncertainty; defaults to ``protocol.n_bootstrap``
         (``0`` disables, returning ``nan``).
     progress : callable, optional
-        Called ``progress(windows_done, total_windows)`` after each lambda window's sampling
-        completes -- a hook for a live heartbeat/ETA (e.g. an ``mdinfo``-style status file) during
-        long non-interactive runs. Never affects the result.
+        Called ``progress(steps_done, total_steps)`` periodically as MD advances -- several times
+        per lambda window, not just at window boundaries -- so a long window still streams a live
+        heartbeat/ETA (e.g. an ``mdinfo``-style status file) during non-interactive runs.
+        ``steps_done`` is cumulative integrated MD steps; ``total_steps`` the run total. Never
+        affects the result.
 
     Returns
     -------
@@ -975,22 +977,32 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
 
     n_samples = max(1, protocol.production_steps // max(1, protocol.sample_interval))
     stride = max(1, n_samples // max(1, mbar_max_frames))
+    report_every = max(1, n_samples // 25)               # ~25 progress heartbeats per window
+    steps_per_window = protocol.equilibration_steps + n_samples * protocol.sample_interval
+    total_steps = n_states * steps_per_window
+    steps_done = 0
     samples: List[np.ndarray] = []                       # per window: (frames, n_states)
     try:
-        for k, lam in enumerate(lambdas):
+        for lam in lambdas:
             set_lambda(lam)
             if protocol.equilibration_steps:
                 simulation.step(protocol.equilibration_steps)
+                steps_done += protocol.equilibration_steps
+                if progress is not None:
+                    progress(steps_done, total_steps)    # heartbeat after this window's equilibration
             rows: List[np.ndarray] = []
             for s in range(n_samples):
                 if protocol.sample_interval:
                     simulation.step(protocol.sample_interval)
+                    steps_done += protocol.sample_interval
                 if s % stride == 0:
                     rows.append(reduced_row())
                     set_lambda(lam)                      # restore this window's charges
+                if progress is not None and (s + 1) % report_every == 0:
+                    progress(steps_done, total_steps)    # intra-window heartbeat (sub-window granularity)
             samples.append(np.asarray(rows))
             if progress is not None:
-                progress(k + 1, n_states)                # heartbeat: windows done / total
+                progress(steps_done, total_steps)        # window complete
     finally:
         _restore_site(nonbonded, snapshot)
         nonbonded.updateParametersInContext(context)

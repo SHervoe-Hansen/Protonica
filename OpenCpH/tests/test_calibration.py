@@ -634,15 +634,21 @@ def test_charging_free_energy_mbar_uncertainty_path_populates_diagnostics():
     assert res.bar_delta_g == pytest.approx(res.delta_g, abs=5.0)   # BAR cross-check tracks MBAR
 
 
-def test_charging_free_energy_mbar_progress_hook_fires_once_per_window():
-    # The optional progress hook must fire exactly once per lambda window, in order, with
-    # (windows_done, total) -- the live-heartbeat contract; deterministic regardless of the MD.
+def test_charging_free_energy_mbar_progress_hook_reports_cumulative_steps():
+    # The optional progress hook streams (steps_done, total_steps) SEVERAL times per window (so a
+    # long window still updates), monotonically, ending at 100%. Deterministic regardless of the MD.
     sim, _nb = _toy_charge_sim(q_prot=(0.3, 0.3), q_deprot=(0.0, 0.0), r=0.4)
     protocol = CalibrationProtocol(n_windows=4, equilibration_steps=0, production_steps=4,
                                    sample_interval=1, n_bootstrap=0, seed=1)
     calls = []
     charging_free_energy_mbar(sim, 0, 1, protocol, progress=lambda done, total: calls.append((done, total)))
-    assert calls == [(1, 4), (2, 4), (3, 4), (4, 4)]
+    total = 4 * (0 + 4 * 1)                                  # n_windows * (equil + n_samples*interval)
+    assert calls, "progress hook never fired"
+    assert all(t == total for _d, t in calls)               # total is constant
+    steps = [d for d, _t in calls]
+    assert steps == sorted(steps)                           # monotonic non-decreasing
+    assert steps[-1] == total                               # ends at 100%
+    assert len(calls) > protocol.n_windows                  # sub-window granularity, not once/window
 
 
 # --- macrostate_charging_free_energy orchestrator (fixed config -> exact) --------------------
