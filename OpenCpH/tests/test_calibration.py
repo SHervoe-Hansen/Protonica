@@ -26,11 +26,14 @@ from OpenCpH.titration_data import Atom, NonBondedParams, ProtonationState, Titr
 from OpenCpH.calibration import (
     CalibrationProtocol,
     ChannelCalibration,
+    MbarChargingResult,
     bar,
     boltzmann_combine_reference_energies,
     build_solvated_model_compound,
     calibrate_reference_energies,
     calibrate_site,
+    carboxylate_symmetry_report,
+    channel_microstates,
     charging_free_energy,
     charging_free_energy_mbar,
     discover_model_compounds,
@@ -40,6 +43,7 @@ from OpenCpH.calibration import (
     mbar_overlaps,
     mbar_weights,
     refine_reference_energy,
+    titratable_proton_name,
     write_reference_energies,
     _block_resample,
     _integrated_autocorr_time,
@@ -630,6 +634,17 @@ def test_charging_free_energy_mbar_uncertainty_path_populates_diagnostics():
     assert res.bar_delta_g == pytest.approx(res.delta_g, abs=5.0)   # BAR cross-check tracks MBAR
 
 
+def test_charging_free_energy_mbar_progress_hook_fires_once_per_window():
+    # The optional progress hook must fire exactly once per lambda window, in order, with
+    # (windows_done, total) -- the live-heartbeat contract; deterministic regardless of the MD.
+    sim, _nb = _toy_charge_sim(q_prot=(0.3, 0.3), q_deprot=(0.0, 0.0), r=0.4)
+    protocol = CalibrationProtocol(n_windows=4, equilibration_steps=0, production_steps=4,
+                                   sample_interval=1, n_bootstrap=0, seed=1)
+    calls = []
+    charging_free_energy_mbar(sim, 0, 1, protocol, progress=lambda done, total: calls.append((done, total)))
+    assert calls == [(1, 4), (2, 4), (3, 4), (4, 4)]
+
+
 # --- macrostate_charging_free_energy orchestrator (fixed config -> exact) --------------------
 
 def _degenerate_microstate_sim(r=0.3):
@@ -679,3 +694,65 @@ def test_macrostate_charging_free_energy_combines_degenerate_microstates():
     assert [s for s, _r in m.microstates] == [0, 1]
     assert m.weights == pytest.approx([0.5, 0.5], abs=1e-3)
     assert sum(m.weights) == pytest.approx(1.0)
+
+
+# --- channel_microstates / titratable_proton_name / carboxylate_symmetry_report --------------
+
+def _carboxylate_site():
+    """AS4-like: a deprotonated state plus four protonated microstates, each with exactly one of
+    the four carboxyl dummy protons charged (anti: HD11/HD21 ~180; syn: HD12/HD22 ~0)."""
+    protons = ["HD11", "HD12", "HD21", "HD22"]
+    states = [ProtonationState(atoms=[_atom(p, i, 0.0) for i, p in enumerate(protons)], proton_count=0)]
+    for on in protons:
+        states.append(ProtonationState(
+            atoms=[_atom(p, i, 0.42 if p == on else 0.0) for i, p in enumerate(protons)], proton_count=1))
+    return TitrationSite(residue_index=0, residue_name="AS4", current_state=0, protonation_states=states)
+
+
+def _fake_mbar(dg, std):
+    """An MbarChargingResult carrying only the fields the symmetry check reads (delta_g, std)."""
+    return MbarChargingResult(dg, std, 0.5, 100.0, 10, 2, dg)
+
+
+def test_channel_microstates_default_spans_all_max_proton_states():
+    prots, deprot = channel_microstates(_carboxylate_site(), "default")
+    assert prots == [1, 2, 3, 4]                             # the four protonated microstates
+    assert deprot == 0                                       # the fully deprotonated state
+
+
+def test_channel_microstates_named_channel_is_single_pair():
+    prots, deprot = channel_microstates(_histidine_site(), "HD1")
+    assert prots == [0]                                      # HIP (fully protonated) ...
+    assert deprot == 2                                       # ... -> HIE (HD1 removed)
+
+
+def test_titratable_proton_name_identifies_the_charged_proton():
+    site = _carboxylate_site()
+    names = ["HD11", "HD12", "HD21", "HD22"]
+    titratable = set(names)
+    assert titratable_proton_name(site.protonation_states[1], names, titratable) == "HD11"
+    assert titratable_proton_name(site.protonation_states[0], names, titratable) is None   # deprotonated
+
+
+def test_carboxylate_symmetry_report_groups_rotamers_and_passes_when_consistent():
+    # OD1 (HD11/HD12) vs OD2 (HD21/HD22) agree within each rotamer -> consistent.
+    named = [(1, _fake_mbar(-150.0, 0.5), "HD11"), (3, _fake_mbar(-150.2, 0.5), "HD21"),   # anti
+             (2, _fake_mbar(-148.0, 0.5), "HD12"), (4, _fake_mbar(-148.1, 0.5), "HD22")]   # syn
+    rep = carboxylate_symmetry_report(named)
+    assert rep["consistent"] is True
+    assert set(rep["anti"]["states"]) == {1, 3}
+    assert set(rep["syn"]["states"]) == {2, 4}
+    assert rep["anti"]["within_2sigma"] and rep["syn"]["within_2sigma"]
+
+
+def test_carboxylate_symmetry_report_flags_inconsistent_rotamer():
+    # The anti OD1/OD2 pair differs by 10 kJ/mol >> 2 sigma -> flagged as under-converged.
+    named = [(1, _fake_mbar(-150.0, 0.3), "HD11"), (3, _fake_mbar(-160.0, 0.3), "HD21"),
+             (2, _fake_mbar(-148.0, 0.3), "HD12"), (4, _fake_mbar(-148.1, 0.3), "HD22")]
+    rep = carboxylate_symmetry_report(named)
+    assert rep["consistent"] is False
+    assert rep["anti"]["within_2sigma"] is False
+
+
+def test_carboxylate_symmetry_report_none_when_not_four_microstates():
+    assert carboxylate_symmetry_report([(0, _fake_mbar(-1.0, 0.1), "HG")]) is None

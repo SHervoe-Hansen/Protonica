@@ -78,7 +78,7 @@ import json
 import math
 import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 import openmm.app as app
@@ -592,6 +592,39 @@ def _state_with_proton_removed(site: TitrationSite, protonated_state: int,
     )
 
 
+def channel_microstates(site: TitrationSite, key: str) -> Tuple[List[int], int]:
+    """
+    Protonated microstate indices and the shared deprotonated index for one reference channel.
+
+    The ``"default"`` channel (carboxylates, CYS, LYS, TYR, ...) spans ALL maximum-proton-count
+    microstates -- e.g. a carboxylate's four syn/anti x OD1/OD2 rotamers -- against the
+    minimum-proton-count (fully deprotonated) state, so they can be Boltzmann-combined into one
+    macrostate reference energy (see :func:`macrostate_charging_free_energy`). A named channel
+    (e.g. histidine ``"HD1"`` / ``"HE2"``) resolves to its single ``(protonated, deprotonated)``
+    pair via :func:`identify_transformations`.
+
+    Parameters
+    ----------
+    site : TitrationSite
+        The titratable residue.
+    key : str
+        Reference-energy key: ``"default"`` or a titratable-proton name.
+
+    Returns
+    -------
+    protonated_states : list of int
+        Indices of the protonated microstates for this channel.
+    deprotonated_state : int
+        The shared deprotonated state index (lambda = 1 endpoint).
+    """
+    proton_counts = [s.proton_count for s in site.protonation_states]
+    if key == "default":
+        protonated = [i for i, pc in enumerate(proton_counts) if pc == max(proton_counts)]
+        return protonated, proton_counts.index(min(proton_counts))
+    transform = identify_transformations(site, [key])[0]
+    return [transform.protonated_state], transform.deprotonated_state
+
+
 # ---------------------------------------------------------------------------
 # Estimator (B): charging free energy along the linear-charge path
 # ---------------------------------------------------------------------------
@@ -873,7 +906,9 @@ class MbarChargingResult:
 def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int,
                               deprotonated_state: int, protocol: CalibrationProtocol, *,
                               site_index: int = 0, mbar_max_frames: int = 256,
-                              n_bootstrap: Optional[int] = None) -> MbarChargingResult:
+                              n_bootstrap: Optional[int] = None,
+                              progress: Optional[Callable[[int, int], None]] = None
+                              ) -> MbarChargingResult:
     """
     Charging free energy ``G(deprotonated) - G(protonated)`` by MBAR over all lambda windows.
 
@@ -901,6 +936,10 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
     n_bootstrap : int, optional
         Block-bootstrap resamples for the uncertainty; defaults to ``protocol.n_bootstrap``
         (``0`` disables, returning ``nan``).
+    progress : callable, optional
+        Called ``progress(windows_done, total_windows)`` after each lambda window's sampling
+        completes -- a hook for a live heartbeat/ETA (e.g. an ``mdinfo``-style status file) during
+        long non-interactive runs. Never affects the result.
 
     Returns
     -------
@@ -938,7 +977,7 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
     stride = max(1, n_samples // max(1, mbar_max_frames))
     samples: List[np.ndarray] = []                       # per window: (frames, n_states)
     try:
-        for lam in lambdas:
+        for k, lam in enumerate(lambdas):
             set_lambda(lam)
             if protocol.equilibration_steps:
                 simulation.step(protocol.equilibration_steps)
@@ -950,6 +989,8 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
                     rows.append(reduced_row())
                     set_lambda(lam)                      # restore this window's charges
             samples.append(np.asarray(rows))
+            if progress is not None:
+                progress(k + 1, n_states)                # heartbeat: windows done / total
     finally:
         _restore_site(nonbonded, snapshot)
         nonbonded.updateParametersInContext(context)
@@ -1158,6 +1199,88 @@ def macrostate_charging_free_energy(
     dg, std, weights = boltzmann_combine_reference_energies(
         [r.delta_g for _s, r in micro], [r.std for _s, r in micro], temperature)
     return MacrostateReference(dg, std, [float(w) for w in weights], micro)
+
+
+def titratable_proton_name(state: ProtonationState, atom_names: Sequence[str],
+                           titratable_names: Set[str]) -> Optional[str]:
+    """
+    Name of the single 'real' (non-zero-charge) titratable proton carried by a protonated
+    microstate, or ``None`` if it carries none.
+
+    Used to label a carboxylate microstate by which oxygen/rotamer holds the proton (its
+    syn/anti x OD1/OD2 identity) for :func:`carboxylate_symmetry_report`.
+
+    Parameters
+    ----------
+    state : ProtonationState
+        The microstate to inspect.
+    atom_names : sequence of str
+        Atom names indexed by topology atom index (``atom_names[atom.index]``).
+    titratable_names : set of str
+        The site's titratable-proton names (e.g. ``TitrationSite.getTitratableHydrogens()``).
+
+    Returns
+    -------
+    str or None
+    """
+    for atom in state.atoms:
+        name = atom_names[atom.index]
+        if name in titratable_names:
+            charge = atom.nonbonded_params.charge
+            q = charge.value_in_unit(charge.unit) if hasattr(charge, "value_in_unit") else float(charge)
+            if abs(q) > 1e-6:
+                return name
+    return None
+
+
+def carboxylate_symmetry_report(
+        named_microstates: Sequence[Tuple[int, MbarChargingResult, Optional[str]]]
+) -> Optional[Dict[str, Any]]:
+    """
+    OD1/OD2 symmetry convergence check for a four-microstate carboxylate macrostate.
+
+    The two microstates that differ ONLY in which carboxyl oxygen carries the proton (same
+    syn/anti rotamer) are related by the residue's local symmetry, so their charging free
+    energies must agree within error; a difference beyond ~2 sigma flags under-converged sampling
+    rather than physics (the real syn-vs-anti split is carried by the Boltzmann weights, not this
+    check). Returns ``None`` when the input is not a resolvable four-microstate carboxylate.
+
+    Parameters
+    ----------
+    named_microstates : sequence of (int, MbarChargingResult, str or None)
+        ``(state_index, charging_result, real_proton_name)`` per protonated microstate; the
+        proton name (e.g. ``"HD11"``) supplies the syn/anti x OD1/OD2 label -- its 4th character
+        is ``"1"`` for the anti (~180 deg) proton, ``"2"`` for syn (~0 deg).
+
+    Returns
+    -------
+    dict or None
+        ``{"consistent": bool, "anti": {...}, "syn": {...}}`` -- per rotamer the OD1-OD2 free
+        energy difference, its combined SEM, and whether it lies within 2 sigma.
+    """
+    if len(named_microstates) != 4:
+        return None
+    by_rotamer: Dict[str, List[Tuple[int, MbarChargingResult]]] = {}
+    for state_index, result, name in named_microstates:
+        if not name or len(name) < 4:
+            return None
+        rotamer = "anti" if name[3] == "1" else "syn"     # HD11/HD21 ~180 (anti); HD12/HD22 ~0 (syn)
+        by_rotamer.setdefault(rotamer, []).append((state_index, result))
+    if sorted(len(v) for v in by_rotamer.values()) != [2, 2]:
+        return None
+
+    report: Dict[str, Any] = {"consistent": True}
+    for rotamer, members in by_rotamer.items():
+        (s1, r1), (s2, r2) = members
+        diff = r1.delta_g - r2.delta_g
+        sem = (math.sqrt(r1.std ** 2 + r2.std ** 2)
+               if math.isfinite(r1.std) and math.isfinite(r2.std) else float("nan"))
+        ok = bool(math.isfinite(sem) and abs(diff) <= 2.0 * sem)
+        report[rotamer] = {"states": [s1, s2], "diff_kJ_per_mol": round(diff, 4),
+                           "sem_kJ_per_mol": round(sem, 4), "within_2sigma": ok}
+        if math.isfinite(sem) and not ok:
+            report["consistent"] = False
+    return report
 
 
 def calibrate_site(simulation: "CpHSimulation", protocol: CalibrationProtocol, *,
