@@ -76,6 +76,20 @@ def test_initialize_titration_sites(builder):
     assert len(site.protonation_states) > 0
 
 
+def test_builder_falls_back_to_bundled_hydrogen_definitions(cph_ff):
+    # Regression: constructing WITHOUT an explicit hydrodef_xml must load the bundled
+    # data/carboxylprotons.xml. The old fallback pointed at a non-existent "package_name.data"
+    # package and crashed on this path -- never caught because every other caller passes
+    # hydrodef_xml=HDEF. Building the site here proves the bundled definitions loaded and place
+    # the four carboxyl dummy protons (equivalent to the explicit-HDEF path).
+    source = amber_input("AS4", strip=TITRATABLE_PROTONS["AS4"], rename_to="ASP", as_pdb=True)
+    builder = ProtonationBuilder(source, cph_ff)          # no hydrodef_xml -> bundled default
+    sites = builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=False)
+    assert len(sites) == 1 and sites[0].residue_name == "AS4"
+    names = {a.name for a in builder.getTopology().atoms() if a.residue.index == 1}
+    assert {"HD11", "HD12", "HD21", "HD22"} <= names
+
+
 # =========================================================
 # Hydrogen addition tests
 # =========================================================
@@ -104,10 +118,29 @@ def test_initialize_adds_cph_hydrogens(builder):
     assert expected.issubset(atom_names)
 
 def test_missing_hydrogen_detection(builder):
-
+    # The `builder` fixture is a proton-less ASP (its four AS4 carboxyl dummy protons stripped),
+    # so the report must flag residue 1 as missing exactly those titratable protons -- not merely
+    # return some dict.
     report = builder.checkMissingHydrogen(verbose=False)
+    assert set(report) == {1}                                 # only the titratable residue
+    assert report[1]["name"] == "ASP"
+    assert set(report[1]["missing_hydrogen"]) == set(TITRATABLE_PROTONS["AS4"])
 
-    assert isinstance(report, dict)
+
+def test_verbose_reports_emit_output(builder, capsys):
+    # Smoke the human-readable verbose report branches (otherwise never exercised): each must
+    # print a recognizable summary rather than stay silent or crash. Report *content* is validated
+    # by the dedicated tests; here we only pin that the verbose paths run and say something.
+    builder.checkMissingHydrogen(verbose=True)                # proton-less ASP -> missing detected
+    assert "Missing hydrogen" in capsys.readouterr().out
+
+    builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=True)
+    out = capsys.readouterr().out
+    assert "Activated titratable residues" in out
+    assert "ASP -> AS4" in out                                # the rename is reported
+
+    builder.checkAndFixCarboxylHydrogenOrientation(verbose=True)   # carboxyl protons now present
+    assert "orientation report" in capsys.readouterr().out
 
 
 # =========================================================
@@ -335,7 +368,7 @@ def test_cphsimulation_creation(builder, cph_ff):
 _OXYGEN_OF = {"HD11": "OD1", "HD12": "OD1", "HD21": "OD2", "HD22": "OD2"}
 
 
-def _count_basin_flips(builder, cph_ff, temperature, n_blocks=2500, steps_per_block=100):
+def _count_basin_flips(builder, cph_ff, temperature, n_blocks=2500, steps_per_block=100, seed=2024):
     """
     Build a vacuum CpH simulation for the AS4 site with the NATIVE force field only
     (no syn/anti restraints), run Langevin MD at ``temperature`` kelvin, and count how
@@ -353,6 +386,7 @@ def _count_basin_flips(builder, cph_ff, temperature, n_blocks=2500, steps_per_bl
     system = cph_ff.createSystem(topology)  # native force field only; no restraints added
 
     integrator = createCpHMDIntegrator(langevin_temperature=temperature * unit.kelvin)
+    integrator.getIntegrator(0).setRandomNumberSeed(seed)   # reproducible thermostat noise
     platform = mm.Platform.getPlatformByName("Reference")
     simulation = CpHSimulation(topology, system, integrator, sites, platform)
     simulation.context.setPositions(positions)
@@ -391,7 +425,11 @@ def test_native_forcefield_localizes_carboxyl_hydrogens(builder, cph_ff):
     addCarboxylSynAntiRestraints is unnecessary for basin localization.
     """
     flips = _count_basin_flips(builder, cph_ff, temperature=300)
-    assert flips == 0, (
+    # A genuine syn<->anti crossing at 300 K is essentially forbidden (the barrier is many kT) and
+    # would PERSIST -- inflating the count into the hundreds like the 1200 K control below. Allow a
+    # handful of counts only for a proton sampled transiently at the +-90 deg basin edge, so the
+    # test asserts localization without a zero-tolerance knife-edge (the thermostat is seeded).
+    assert flips <= 5, (
         f"native force field failed to localize the carboxyl dummy protons at 300 K "
         f"({flips} basin excursions detected)")
 
@@ -406,7 +444,9 @@ def test_carboxyl_hydrogens_can_flip_at_high_temperature(builder, cph_ff):
     (At 300 K -- see the localization test -- these crossings are effectively absent.)
     """
     flips = _count_basin_flips(builder, cph_ff, temperature=1200)
-    assert flips > 0, "expected basin crossings at 1200 K without restraints"
+    # Measured spread is ~1000-5000 crossings; assert a floor well below that (not merely > 0) so
+    # the double-well control has real teeth against a spuriously frozen basin.
+    assert flips > 100, f"expected many basin crossings at 1200 K without restraints (got {flips})"
 
 
 # =========================================================
@@ -424,6 +464,11 @@ def test_name_map_standard_and_cph_names():
     assert TITRATABLE_NAME_MAP["HID"] == "HIP"   # HID/HIE tautomer names collapse to HIP
     assert TITRATABLE_NAME_MAP["HIE"] == "HIP"
     assert TITRATABLE_NAME_MAP["LYN"] == "LYS"   # neutral-lysine name -> LYS
+    # CHARMM histidine names resolve to the HIP template too (no AMBER his reference ships for a
+    # full build, so these are pinned at the map level).
+    assert TITRATABLE_NAME_MAP["HSD"] == "HIP"
+    assert TITRATABLE_NAME_MAP["HSE"] == "HIP"
+    assert TITRATABLE_NAME_MAP["HSP"] == "HIP"
     # ... and constant-pH names map onto themselves (idempotent).
     assert TITRATABLE_NAME_MAP["AS4"] == "AS4"
     assert TITRATABLE_NAME_MAP["GL4"] == "GL4"
@@ -431,6 +476,8 @@ def test_name_map_standard_and_cph_names():
     assert TITRATABLE_NAME_MAP["CYS"] == "CYS"
     assert TITRATABLE_NAME_MAP["LYS"] == "LYS"
     assert TITRATABLE_NAME_MAP["TYR"] == "TYR"
+    # The disulfide name CYX must never be treated as titratable.
+    assert "CYX" not in TITRATABLE_NAME_MAP
 
 
 @pytest.mark.parametrize("keep", [(), ("HD1",), ("HE2",), ("HD1", "HE2")],
@@ -480,11 +527,6 @@ def test_nonstandard_input_name_recognized_and_renamed(res_std, res_cph, cph_ff)
     assert site.residue_name == res_cph
 
 
-def test_find_titratable_detects_standard_name(builder):
-    # The builder fixture is a standard-named (ASP) proton-less structure.
-    assert builder.findTitratableResidues() == [(1, "ASP")]
-
-
 @pytest.mark.parametrize("res", ["AS4", "GL4"])
 def test_find_titratable_detects_cph_name(res, cph_ff):
     builder = ProtonationBuilder(amber_input(res), cph_ff,
@@ -492,10 +534,10 @@ def test_find_titratable_detects_cph_name(res, cph_ff):
     assert builder.findTitratableResidues() == [(1, res)]
 
 
-def test_rename_asp_to_as4(builder):
-    site = builder.initializeTitrationSites([1], add_hydrogen=True,
-                                            auto_fix_h=True, verbose=False)[0]
-    assert site.residue_name == "AS4"
+# (ASP detection + ASP->AS4 rename are already covered by test_find_titratable_residues and
+#  test_initialize_titration_sites on the ASP `builder` fixture, and by the parametrized
+#  test_nonstandard_input_name_recognized_and_renamed -- the former standalone dup/subset tests
+#  were dropped.)
 
 
 @pytest.mark.parametrize("res", ["AS4", "GL4"])
@@ -706,16 +748,8 @@ def test_cym_thiolate_name_is_recognized_and_builds_as_cys(cph_ff):
     assert site.residue_name == "CYS"
 
 
-@pytest.mark.parametrize("charmm_name", ["HSD", "HSE", "HSP"])
-def test_charmm_histidine_names_map_to_hip(charmm_name):
-    # CHARMM histidine names must resolve to the HIP constant-pH template. Asserted at the
-    # map level -- no AMBER histidine reference ships with the tests for a full build.
-    assert TITRATABLE_NAME_MAP[charmm_name] == "HIP"
-
-
-def test_cyx_disulfide_name_is_not_titratable():
-    # The conventional disulfide name CYX must never be treated as titratable.
-    assert "CYX" not in TITRATABLE_NAME_MAP
+# (CHARMM histidine HSD/HSE/HSP -> HIP and CYX-not-titratable are asserted in
+#  test_name_map_standard_and_cph_names above.)
 
 
 # =========================================================

@@ -266,6 +266,13 @@ def test_carboxyl_placement_stress(res):
 # add_hydrogen=True, auto_fix_h=False  ->  geometry valid & collision-free,
 # one cis + one trans per oxygen, but labels may be inverted (warns).
 # ==========================================================================
+def _mislabel_warned(caught):
+    """True if `caught` holds the specific carboxyl cis/trans mislabel warning (not, e.g., the
+    unrelated hydrogen-relaxation-skipped UserWarning the builder can also emit)."""
+    return any(issubclass(w.category, UserWarning) and "cis/trans convention" in str(w.message)
+               for w in caught)
+
+
 @pytest.mark.stochastic
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
 def test_add_without_fix_is_valid_but_may_warn(res):
@@ -277,7 +284,7 @@ def test_add_without_fix_is_valid_but_may_warn(res):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             builder, _ = _build(res, add_hydrogen=True, auto_fix_h=False)
-            if any(issubclass(x.category, UserWarning) for x in caught):
+            if _mislabel_warned(caught):
                 warned += 1
 
         coords = _res_coords_nm(builder.getTopology(), builder.getPositions())
@@ -304,7 +311,7 @@ def test_add_without_fix_is_valid_but_may_warn(res):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             _build(res, add_hydrogen=True, auto_fix_h=False)
-            warned += any(issubclass(x.category, UserWarning) for x in caught)
+            warned += _mislabel_warned(caught)
     assert warned >= 1, "expected a mislabel warning from auto_fix_h=False stochastic placement"
 
 

@@ -81,10 +81,8 @@ def ff():
 # --------------------------------------------------------------------------
 # Tests
 # --------------------------------------------------------------------------
-@pytest.mark.parametrize("res", RESIDUES)
-def test_state_count_matches_cpin(res, ff):
-    cp, _ = _cpin_and_atom_names(res)
-    assert len(ff.getResidueStates(res)) == cp["num_states"]
+# (State count vs cpin num_states is asserted inside test_per_state_charges_match_cpin below,
+#  so the standalone test_state_count_matches_cpin was dropped as redundant.)
 
 
 @pytest.mark.parametrize("res", RESIDUES)

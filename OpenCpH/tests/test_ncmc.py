@@ -85,12 +85,19 @@ def test_work_accumulator_add_value_reset():
 
 def test_cache_and_restore_state_roundtrip():
     _, _, _, ctx = _two_charge_context()
+    ctx.setVelocitiesToTemperature(300 * u.kelvin, 11)        # real velocities to cache
+    v0 = ctx.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(
+        u.nanometer / u.picosecond)
     cached = cache_state(ctx)
     ctx.setPositions([mm.Vec3(5, 5, 5), mm.Vec3(9, 9, 9)] * u.nanometer)
+    ctx.setVelocitiesToTemperature(900 * u.kelvin, 99)        # clobber BOTH position and velocity
     restore_state(ctx, cached)
     pos = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
+    vel = ctx.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(
+        u.nanometer / u.picosecond)
     assert np.allclose(pos[0], [0, 0, 0])
     assert np.allclose(pos[1], [0.4, 0, 0])
+    assert np.allclose(vel, v0)                               # velocities restored too, not just positions
 
 
 # ---------------------------------------------------------------------------

@@ -45,10 +45,10 @@ def test_parse_protons(xml_file):
     assert states[1].atoms[2].nonbonded_params.charge == 0.3
 
 def test_list_titratable_residues(xml_file):
-    """Test that titratable residues are correctly listed."""
+    """The listed titratable residues are exactly those with a <Protons> block in the XML."""
     ff = CpHForceField(xml_file)
-    residues = ff.listTitratableResidues()
-    assert "ASP" in residues
+    # The test fixture XML defines exactly one titratable residue (ASP).
+    assert list(ff.listTitratableResidues()) == ["ASP"]
 
 
 def test_get_states_returns_protonation_state_objects(xml_file):

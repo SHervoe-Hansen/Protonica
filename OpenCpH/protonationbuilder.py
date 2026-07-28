@@ -51,8 +51,8 @@ __author__ = "Stefan Hervø-Hansen"
 # -----------------------------------------------------------------------------
 
 import copy
-import importlib.resources as pkg_resources
 import warnings
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple, Any
 import numpy as np
 from openmm import (
@@ -320,10 +320,9 @@ class ProtonationBuilder:
         self.forcefield = cph_ff
         self.modeller = app.Modeller(pdb.topology, pdb.positions)
 
-        # Load hydrogen-definitions XML (package fallback if not provided)
+        # Load hydrogen-definitions XML (bundled default if not provided)
         if hydrodef_xml is None:
-            with pkg_resources.path("package_name.data", "carboxylprotons.xml") as xml_path:
-                hydrodef_xml = str(xml_path)
+            hydrodef_xml = str(Path(__file__).resolve().parent.parent / "data" / "carboxylprotons.xml")
 
         app.Modeller.loadHydrogenDefinitions(hydrodef_xml)
         # titratable_residues is a list of (index, name) discovered in topology

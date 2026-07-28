@@ -4,9 +4,12 @@ the per-proton protonation_bias, the assembled _acceptMove criterion (work sign,
 deterministic vs stochastic branch), the _run_proposal accept/reject bookkeeping, and the
 null-move guard and sweep structure.
 """
+import json
 import math
+import os
 import random
 
+import numpy as np
 import pytest
 import openmm as mm
 import openmm.app as app
@@ -295,6 +298,48 @@ def test_protonation_bias_raises_without_reference_energy():
                          [site], pka, gref, pH=7.0, rt_energy=_RT)
 
 
+def test_protonation_bias_skips_unchanged_site_in_pair():
+    # A 2-site proposal where the second site does NOT change (old == new): its `continue`
+    # branch must contribute nothing, so the bias equals the single changed-site (AS4) term
+    # alone. Teeth: without the guard, the unchanged site would fall through to _toggling_protons
+    # on identical states (empty) and spuriously raise "No titratable proton toggles".
+    as4 = TitrationSite(residue_index=0, residue_name="AS4", current_state=0,
+                        protonation_states=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.0}, 0)])
+    lys = TitrationSite(residue_index=1, residue_name="LYS", current_state=1,
+                        protonation_states=[_pstate({"HZ1": 0.0}, 0), _pstate({"HZ1": 0.4}, 1)])
+    pka = {"residues": {"AS4": {"default": 3.9}, "LYS": {"default": 10.5}}}
+    gref = {"residues": {"AS4": {"default": 0.0}, "LYS": {"default": 0.0}}}
+    prop = Proposal(sites=[0, 1], old_states=[0, 1], new_states=[1, 1])   # AS4 0->1; LYS 1->1 (stay)
+    bias = protonation_bias(prop, [as4, lys], pka, gref, pH=7.0, rt_energy=_RT)
+    # Only AS4 contributes: proton removed (nu = -1) -> -kT ln10 (pH - pKa).
+    assert float(bias / _RT) == pytest.approx(-math.log(10) * (7.0 - 3.9))
+
+
+def test_protonation_bias_raises_when_changed_site_has_no_toggling_proton():
+    # A state change (old != new) between two microstates with IDENTICAL proton charges has no
+    # toggling proton: the semi-grand term is undefined and must raise, not silently add zero.
+    site = TitrationSite(residue_index=0, residue_name="AS4", current_state=0,
+                         protonation_states=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.4}, 1)])
+    pka = {"residues": {"AS4": {"default": 3.9}}}
+    gref = {"residues": {"AS4": {"default": 0.0}}}
+    with pytest.raises(ValueError, match="No titratable proton toggles"):
+        protonation_bias(Proposal(sites=[0], old_states=[0], new_states=[1]),
+                         [site], pka, gref, pH=7.0, rt_energy=_RT)
+
+
+def test_protonation_bias_raises_without_pka():
+    # A toggling proton whose residue has no pKa (and no default) must raise -- the pKa carries
+    # the proton's standard chemical potential, so the criterion cannot be assembled without it.
+    # (Complements test_protonation_bias_raises_without_reference_energy, the gref-missing branch.)
+    site = TitrationSite(residue_index=0, residue_name="AS4", current_state=0,
+                         protonation_states=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.0}, 0)])
+    pka = {"residues": {}}                               # AS4 missing -> no pKa, no default
+    gref = {"residues": {"AS4": {"default": 0.0}}}
+    with pytest.raises(ValueError, match="No pKa defined"):
+        protonation_bias(Proposal(sites=[0], old_states=[0], new_states=[1]),
+                         [site], pka, gref, pH=7.0, rt_energy=_RT)
+
+
 def test_titration_manager_loads_gref_map(dummy_simulation):
     tm = dummy_simulation.titration
     assert tm.reference_model == "charge_accumulation"
@@ -315,6 +360,32 @@ def test_unknown_reference_model_raises():
     with pytest.raises(FileNotFoundError):
         CpHSimulation(None, system, createCpHMDIntegrator(), [site],
                       Platform.getPlatformByName("Reference"), reference_model="does_not_exist")
+
+
+def test_reference_energy_units_guard_rejects_non_kjmol():
+    # The acceptance criterion adds Delta G_ref in kJ/mol; a reference-energy file declaring any
+    # other unit must be rejected at construction, not silently misinterpreted. Write a throwaway
+    # reference_model whose metadata says kcal/mol and confirm the guard fires (then clean it up).
+    ref_dir = os.path.join(os.path.dirname(__file__), "..", "..", "data",
+                           "reference_energies", "amber10_tip3p")
+    bad_path = os.path.join(ref_dir, "_pytest_bad_units.json")
+    with open(bad_path, "w", encoding="utf-8") as handle:
+        json.dump({"metadata": {"units": "kcal/mol"}, "residues": {}}, handle)
+    try:
+        system = mm.System()
+        nb = mm.NonbondedForce()
+        for _ in range(4):
+            system.addParticle(1.0)
+            nb.addParticle(0.0, 1.0, 0.0)
+        system.addForce(nb)
+        site = TitrationSite(residue_index=0, residue_name="ASP", current_state=0,
+                             protonation_states=[_pstate({"N": -0.5, "CA": 0.5}, 0),
+                                                 _pstate({"N": 0.3, "CA": -0.3}, 1)])
+        with pytest.raises(ValueError, match="kJ/mol"):
+            CpHSimulation(None, system, createCpHMDIntegrator(), [site],
+                          Platform.getPlatformByName("Reference"), reference_model="_pytest_bad_units")
+    finally:
+        os.remove(bad_path)
 
 
 def test_assign_macrostates_partial_resolution_leaves_none():
@@ -470,3 +541,19 @@ def test_run_proposal_reject_restores_state_and_charges(monkeypatch):
     assert sim.protonation.getStateVector() == [0]                  # reverted
     # NCMC set HD11 to 0.4 mid-switch; the authoritative reject must restore the 0.0 dummy charge.
     assert _hd11_charge(sim) == pytest.approx(0.0)
+
+
+def test_run_proposal_reject_reverses_velocities_through_driver(monkeypatch):
+    # The reject path must apply the Nilmeier-Chodera momentum flip (x0, -v0) through the full
+    # TitrationManager driver -- not only the isolated NCMCMove (covered in test_ncmc.py). Capture
+    # v0, force a reject, and confirm the Context velocities come back exactly negated.
+    sim = _live_sim(pH=7.0)
+    tm = sim.titration
+    assert tm.ncmc_move.rejection_velocities == "reverse"           # the default protocol under test
+    v0 = sim.context.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(
+        u.nanometer / u.picosecond)
+    monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work: False)
+    tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    v1 = sim.context.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(
+        u.nanometer / u.picosecond)
+    np.testing.assert_allclose(v1, -np.asarray(v0), rtol=1e-6, atol=1e-9)

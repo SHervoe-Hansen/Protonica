@@ -99,6 +99,13 @@ def test_get_random_state_returns_a_different_state(site: TitrationSite):
     assert chosen is site.protonation_states[1]
 
 
+def test_get_random_state_without_rng_builds_a_default(site: TitrationSite):
+    # Called with no rng argument, the method must build a default generator internally (the
+    # rng-is-None branch). With only two states the alternative is deterministic (state 1), so the
+    # assertion holds regardless of the default generator's draw.
+    assert site.getRandomState() is site.protonation_states[1]
+
+
 def test_get_random_state_requires_two_states():
     single = TitrationSite(
         residue_index=0,
@@ -139,3 +146,10 @@ def test_titration_data_accessors(site: TitrationSite):
     assert data.getCharges(0, 1) == [0.1, 0.2, -0.2]
     assert data.getProtonCount(0, 0) == 0
     assert data.getProtonCount(0, 1) == 1
+
+
+def test_titration_data_get_reference_energy(site: TitrationSite):
+    # The per-state reference energy accessor (g_k), indexed by (site, state).
+    data = TitrationData([site])
+    assert data.getReferenceEnergy(0, 0) == pytest.approx(0.0)   # state0 fixture reference_energy
+    assert data.getReferenceEnergy(0, 1) == pytest.approx(1.0)   # state1 fixture reference_energy

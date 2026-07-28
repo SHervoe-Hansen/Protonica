@@ -28,6 +28,8 @@ from OpenCpH.io import (
     REC_MAGIC,
     RECORD_FIXED,
     U64,
+    _decode_header_payload,
+    _encode_header_payload,
 )
 from OpenCpH.cphsimulation import CpHSimulation
 from OpenCpH.integrator import createCpHMDIntegrator
@@ -293,6 +295,131 @@ def test_truncated_trailing_record_strict_raises_lenient_stops(tmp_path):
     assert [r["step"] for r in lenient] == [1]
     with pytest.raises((EOFError, ValueError)):
         load_log(path, strict=True)
+
+
+def _layout_sizes(tmp_path):
+    """(header_size, record_size) for the default 2-residue header, measured on disk so the
+    torn-frame offsets below do not hard-code the binary layout."""
+    hdr = str(tmp_path / "_probe_hdr.logbin")
+    CpHMDLogWriter.create(hdr, _header(), overwrite=True, sync=False).close()
+    header_size = os.path.getsize(hdr)
+    rec = str(tmp_path / "_probe_rec.logbin")
+    with CpHMDLogWriter.create(rec, _header(), overwrite=True, sync=False) as log:
+        log.append(step=0, time=0.0, pH=7.0, states=[0, 0])
+    return header_size, os.path.getsize(rec) - header_size
+
+
+def test_open_existing_crc_recovery_truncates_bitrotted_record(tmp_path):
+    # A COMMITTED record whose payload has silently bit-rotted (framing, declared length and
+    # commit marker all still valid -- only the stored CRC no longer matches). check_crc_on_recover
+    # must detect it during the recovery scan and truncate from that record on; the default
+    # framing-only scan cannot see it. The existing record-CRC test only exercises the *reader*.
+    header_size, record_size = _layout_sizes(tmp_path)
+    path = str(tmp_path / "bitrot.logbin")
+    with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
+        for step in (0, 1, 2):
+            log.append(step=step, time=float(step), pH=7.0, states=[step % 2, step % 3])
+    assert os.path.getsize(path) == header_size + 3 * record_size
+
+    # Bit-rot the first payload byte of record index 1 (leaves magic/length/commit intact).
+    corrupt_at = header_size + record_size + len(REC_MAGIC) + U64.size
+    with open(path, "r+b") as f:
+        f.seek(corrupt_at)
+        byte = f.read(1)
+        f.seek(corrupt_at)
+        f.write(bytes([byte[0] ^ 0xFF]))
+
+    # Framing-only recovery keeps all three frames (it never checks the CRC).
+    with CpHMDLogWriter.open_existing(path, sync=False, recover=True, check_crc_on_recover=False):
+        pass
+    assert os.path.getsize(path) == header_size + 3 * record_size
+
+    # CRC-aware recovery detects the bit-rot and truncates record 1 (and everything after it).
+    with CpHMDLogWriter.open_existing(path, sync=False, recover=True, check_crc_on_recover=True) as log:
+        assert os.path.getsize(path) == header_size + record_size    # only record 0 survived
+        log.append(step=99, time=99.0, pH=7.0, states=[1, 0])
+    assert [r["step"] for r in load_log(path, states_as_dict=False)["records"]] == [0, 99]
+
+
+def _torn_frame_offsets(record_size):
+    """Truncation offsets (bytes into the 2nd record) that land inside each reader field, so a
+    strict read raises at that boundary and a lenient read stops after the good first record."""
+    m, length, fixed = len(REC_MAGIC), U64.size, RECORD_FIXED.size
+    payload_len = fixed + length + 2 * 2                              # 2-residue record payload
+    return {
+        "incomplete length":       m + 3,
+        "incomplete fixed fields": m + length + 2,
+        "incomplete state count":  m + length + fixed + 3,
+        "incomplete state vector": m + length + fixed + length + 2,   # _read_i16_array_with_crc
+        "incomplete record CRC":   m + length + payload_len + 2,
+        "incomplete commit marker": record_size - 1,
+    }
+
+
+@pytest.mark.parametrize("boundary", list(_torn_frame_offsets(0)))
+def test_reader_torn_frame_boundaries_strict_vs_lenient(tmp_path, boundary):
+    # Walk every torn-frame boundary of the record reader: truncate the 2nd record partway into a
+    # given field; a lenient read returns the good prefix and stops, a strict read raises.
+    header_size, record_size = _layout_sizes(tmp_path)
+    path = str(tmp_path / "torn_walk.logbin")
+    with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
+        log.append(step=0, time=0.0, pH=7.0, states=[0, 0])
+        log.append(step=1, time=1.0, pH=7.0, states=[1, 1])
+
+    cut = header_size + record_size + _torn_frame_offsets(record_size)[boundary]
+    with open(path, "r+b") as f:
+        f.truncate(cut)
+
+    assert [r["step"] for r in load_log(path, states_as_dict=False)["records"]] == [0]   # lenient
+    with pytest.raises((EOFError, ValueError)):
+        load_log(path, strict=True)
+
+
+def test_reader_bad_record_magic_strict_raises_lenient_stops(tmp_path):
+    # A full-length but wrong record magic after a good record: lenient stops, strict raises.
+    path = str(tmp_path / "bad_magic.logbin")
+    with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+    with open(path, "ab") as f:
+        f.write(b"\xff" * len(REC_MAGIC))
+    assert [r["step"] for r in load_log(path, states_as_dict=False)["records"]] == [1]
+    with pytest.raises(ValueError, match="Bad record magic"):
+        load_log(path, strict=True)
+
+
+def test_reader_wrong_payload_length_strict_raises_lenient_stops(tmp_path):
+    # Valid magic but an impossible declared payload length: lenient stops, strict raises.
+    path = str(tmp_path / "bad_len.logbin")
+    with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+    with open(path, "ab") as f:
+        f.write(REC_MAGIC)
+        f.write(U64.pack(999999))
+    assert [r["step"] for r in load_log(path, states_as_dict=False)["records"]] == [1]
+    with pytest.raises(ValueError, match="payload length"):
+        load_log(path, strict=True)
+
+
+def test_corrupt_header_commit_marker_rejected(tmp_path):
+    # The header CRC covers only the payload; the trailing commit marker is a separate integrity
+    # check. Corrupt its last byte (past the CRC) and the header must be rejected on read.
+    path = str(tmp_path / "bad_hdr_commit.logbin")
+    CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False).close()
+    with open(path, "r+b") as f:
+        f.seek(-1, os.SEEK_END)                                      # last byte is the commit marker's
+        last = f.read(1)
+        f.seek(-1, os.SEEK_END)
+        f.write(bytes([last[0] ^ 0xFF]))
+    with pytest.raises(ValueError, match="commit marker"):
+        read_header(path)
+
+
+def test_decode_header_payload_rejects_trailing_bytes():
+    # After the residue table is decoded, any leftover payload bytes signal a malformed header.
+    payload = _encode_header_payload(_header())
+    _decode_header_payload(payload)                                  # the clean payload decodes
+    with pytest.raises(ValueError, match="trailing bytes"):
+        _decode_header_payload(payload + b"\x00")
 
 
 @pytest.mark.parametrize("states, exc", [

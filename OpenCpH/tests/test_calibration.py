@@ -32,6 +32,7 @@ from OpenCpH.calibration import (
     calibrate_reference_energies,
     calibrate_site,
     charging_free_energy,
+    charging_free_energy_mbar,
     discover_model_compounds,
     identify_transformations,
     macrostate_charging_free_energy,
@@ -40,6 +41,9 @@ from OpenCpH.calibration import (
     mbar_weights,
     refine_reference_energy,
     write_reference_energies,
+    _block_resample,
+    _integrated_autocorr_time,
+    _logmeanexp,
 )
 from ._amber_inputs import amber_input
 
@@ -76,6 +80,35 @@ def test_bar_deterministic_work_returns_the_work_value():
     # Zero-variance work (single deterministic sample each way): dF is exactly the work.
     estimate, _ = bar([3.5], [-3.5], n_bootstrap=0)
     assert estimate == pytest.approx(3.5, abs=1e-6)
+
+
+def test_bar_forward_only_falls_back_to_zwanzig():
+    # A window sampled on only one side (no reverse work) must fall back to Zwanzig FEP from A:
+    # dF = -ln <exp(-w_f)>. Realistic when a lambda endpoint yields no reverse samples.
+    w = np.array([1.0, 2.0, 0.5, 1.5])
+    estimate, std = bar(w, [], n_bootstrap=0)
+    assert math.isnan(std)
+    assert estimate == pytest.approx(-math.log(float(np.mean(np.exp(-w)))))
+
+
+def test_bar_reverse_only_falls_back_to_zwanzig():
+    # Only reverse work available: dF = +ln <exp(-w_r)> (Zwanzig from B).
+    w = np.array([1.0, 2.0, 0.5, 1.5])
+    estimate, _ = bar([], w, n_bootstrap=0)
+    assert estimate == pytest.approx(math.log(float(np.mean(np.exp(-w)))))
+
+
+def test_bar_no_samples_returns_nan():
+    estimate, std = bar([], [], n_bootstrap=0)
+    assert math.isnan(estimate) and math.isnan(std)
+
+
+def test_logmeanexp_matches_definition_and_is_shift_stable():
+    assert _logmeanexp(np.array([])) == float("-inf")            # empty -> -inf
+    vals = np.array([0.0, math.log(3.0)])                        # mean(exp) = (1 + 3)/2 = 2
+    assert _logmeanexp(vals) == pytest.approx(math.log(2.0))
+    # the max-subtraction keeps it finite/accurate under a large additive shift
+    assert _logmeanexp(vals + 1000.0) == pytest.approx(1000.0 + math.log(2.0))
 
 
 # ---------------------------------------------------------------------------
@@ -441,7 +474,13 @@ def test_boltzmann_combine_temperature_broadens_weights():
     deltas = [-150.0, -154.0]
     _c, _sc, w_cold = boltzmann_combine_reference_energies(deltas, [0.0, 0.0], temperature=200.0)
     _h, _sh, w_hot = boltzmann_combine_reference_energies(deltas, [0.0, 0.0], temperature=600.0)
-    assert w_cold[0] > w_hot[0] > 0.5                        # hotter -> weights toward uniform
+    # Exact two-state Boltzmann weight: w[0] = sigmoid((dg0 - dg1)/kT) (independent closed form).
+    gap = deltas[0] - deltas[1]                              # +4 kJ/mol -> state 0 is the stabler one
+    for T, w in ((200.0, w_cold), (600.0, w_hot)):
+        p0 = 1.0 / (1.0 + math.exp(-gap / _kt(T)))
+        assert w[0] == pytest.approx(p0)
+        assert w[1] == pytest.approx(1.0 - p0)
+    assert w_cold[0] > w_hot[0] > 0.5                        # and qualitatively: hotter -> toward uniform
 
 
 def test_boltzmann_combine_error_matches_monte_carlo():
@@ -506,6 +545,89 @@ def test_mbar_overlap_reflects_state_separation():
     ov_wide = mbar_overlaps(mbar_weights(wide, N_k, mbar(wide, N_k)))
     assert np.all((ov_tight >= 0.0) & (ov_tight <= 1.0 + 1e-9))
     assert ov_tight.min() > ov_wide.min()                   # closer states overlap more
+
+
+# --- MBAR uncertainty machinery: integrated autocorrelation time + moving-block bootstrap -----
+
+def test_integrated_autocorr_time_constant_series_is_one():
+    # A zero-variance series has no correlation to integrate -> tau defaults to 1.
+    assert _integrated_autocorr_time(np.ones(200)) == 1.0
+
+
+def test_integrated_autocorr_time_short_series_is_one():
+    assert _integrated_autocorr_time(np.array([1.0, 2.0, 3.0])) == 1.0    # n < 4 guard
+
+
+def test_integrated_autocorr_time_white_noise_is_near_one():
+    x = np.random.default_rng(0).normal(size=20000)
+    tau = _integrated_autocorr_time(x)
+    assert 1.0 <= tau < 2.0                                  # uncorrelated -> essentially no IAT
+
+
+def test_integrated_autocorr_time_grows_with_correlation():
+    # AR(1) x_t = phi x_{t-1} + eps has IAT ~ (1 + phi)/(1 - phi); phi=0.8 -> ~9, robustly > 3.
+    rng = np.random.default_rng(1)
+    phi, n = 0.8, 20000
+    x = np.empty(n)
+    x[0] = rng.normal()
+    for t in range(1, n):
+        x[t] = phi * x[t - 1] + rng.normal()
+    tau_corr = _integrated_autocorr_time(x)
+    tau_white = _integrated_autocorr_time(rng.normal(size=n))
+    assert tau_corr > 3.0
+    assert tau_corr > tau_white                              # correlated series -> larger IAT
+
+
+def test_block_resample_preserves_shape_and_draws_from_input():
+    rng = np.random.default_rng(0)
+    rows = np.arange(40, dtype=float).reshape(20, 2)         # 20 frames x 2 columns
+    out = _block_resample(rows, block_len=4, rng=rng)
+    assert out.shape == rows.shape                           # same #frames, same width
+    original = {tuple(r) for r in rows}
+    assert all(tuple(r) in original for r in out)            # every resampled row is an input row
+
+
+def test_block_resample_uses_contiguous_blocks():
+    # With block_len dividing m, output is contiguous input runs: rows within a block ascend by 1.
+    rng = np.random.default_rng(3)
+    rows = np.arange(24, dtype=float).reshape(24, 1)
+    bl = 6
+    out = _block_resample(rows, block_len=bl, rng=rng).ravel()
+    for start in range(0, len(out), bl):
+        assert np.all(np.diff(out[start:start + bl]) == 1.0)
+
+
+def test_block_resample_short_and_empty_inputs():
+    rng = np.random.default_rng(0)
+    small = np.arange(6, dtype=float).reshape(3, 2)
+    assert _block_resample(small, block_len=10, rng=rng).shape == (3, 2)    # block_len>=m -> IID path
+    assert _block_resample(np.empty((0, 2)), block_len=4, rng=rng).shape == (0, 2)   # empty -> empty
+
+
+def test_block_resample_is_deterministic_under_seed():
+    rows = np.arange(30, dtype=float).reshape(15, 2)
+    a = _block_resample(rows, 3, np.random.default_rng(5))
+    b = _block_resample(rows, 3, np.random.default_rng(5))
+    np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.stochastic
+def test_charging_free_energy_mbar_uncertainty_path_populates_diagnostics():
+    # The honest-error headline: with real MD frames (>1 per window) and n_bootstrap>0, the
+    # block-bootstrap std, per-window overlap/effective-size, and the sequential-BAR cross-check
+    # must all be populated and sane. Gentle like-charge repulsion keeps the toy MD stable; this
+    # targets the uncertainty machinery, not the (separately pinned) fixed-config physics.
+    sim, _nb = _toy_charge_sim(q_prot=(0.3, 0.3), q_deprot=(0.0, 0.0), r=0.4)
+    protocol = CalibrationProtocol(n_windows=5, equilibration_steps=0, production_steps=12,
+                                   sample_interval=1, n_bootstrap=32, seed=20260728)
+    res = charging_free_energy_mbar(sim, 0, 1, protocol)
+    assert math.isfinite(res.delta_g)
+    assert res.frames_per_window > 1                         # >1 retained frame per window
+    assert res.block_len >= 1
+    assert res.std > 0.0 and math.isfinite(res.std)          # bootstrap produced a real spread
+    assert res.n_eff_min > 0.0
+    assert 0.0 < res.overlap_min < 1.0                       # a genuine cosine overlap, not the 1.0 default
+    assert res.bar_delta_g == pytest.approx(res.delta_g, abs=5.0)   # BAR cross-check tracks MBAR
 
 
 # --- macrostate_charging_free_energy orchestrator (fixed config -> exact) --------------------
