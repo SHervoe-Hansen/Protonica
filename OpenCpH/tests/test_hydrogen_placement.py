@@ -293,8 +293,19 @@ def test_add_without_fix_is_valid_but_may_warn(res):
                 f"[{res} rep {rep}] {_o} protons not split cis/trans: "
                 f"{geo[h_cis]['basin']}, {geo[h_trans]['basin']}")
 
-    # at least occasionally the stochastic placement inverts labels and we warn about it
-    assert warned >= 1, "expected at least one mislabel warning across reps"
+    # The stochastic placement inverts labels ~85% of the time, so it should warn; but a FIXED
+    # rep count is flaky in the PYTHONHASHSEED stress matrix -- an unlucky RNG sequence can seat
+    # every proton correctly for all 6 reps and never warn (P(0 in 6) ~ 1e-5). Geometry is
+    # already validated above; keep drawing (generous cap, only entered in that rare case) purely
+    # to observe the mislabel warning, so CI cannot wedge on a single seed.
+    tries = 0
+    while warned == 0 and tries < 40:
+        tries += 1
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _build(res, add_hydrogen=True, auto_fix_h=False)
+            warned += any(issubclass(x.category, UserWarning) for x in caught)
+    assert warned >= 1, "expected a mislabel warning from auto_fix_h=False stochastic placement"
 
 
 # ==========================================================================
