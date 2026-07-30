@@ -426,6 +426,11 @@ def _accept_sim(pH):
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
                         Platform.getPlatformByName("Reference"))
     sim.setpH(pH)
+    # Pin dG_ref = 0 for the site so these acceptance-mechanics tests isolate the work sign and the
+    # log_q terms: the site's dG_ref is otherwise a constant bias, and the shipped calibrated default
+    # (AS4 ~ -155 kJ/mol) would swamp the terms under test. (protonation_bias itself is exercised
+    # against real dG_ref elsewhere.)
+    sim.titration.gref_map["residues"]["AS4"] = {"default": 0.0}
     return sim
 
 
