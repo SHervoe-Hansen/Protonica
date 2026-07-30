@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from OpenCpH.titration_data import TitrationData, TitrationSite, ProtonationState, Atom, NonBondedParams
+from Protonica.titration_data import TitrationData, TitrationSite, ProtonationState, Atom, NonBondedParams
 
 
 @pytest.fixture

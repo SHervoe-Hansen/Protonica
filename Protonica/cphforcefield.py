@@ -45,7 +45,7 @@ import warnings
 import xml.etree.ElementTree as ET
 from typing import Dict, List
 from openmm.app import ForceField
-from OpenCpH.titration_data import ProtonationState, Atom, NonBondedParams
+from Protonica.titration_data import ProtonationState, Atom, NonBondedParams
 
 
 def _require_attr(element: ET.Element, attribute: str) -> str:
@@ -177,8 +177,8 @@ class CpHForceField(ForceField):
     ----------
     protonation_states : dict of {str: list of ProtonationState}
         Mapping ``residue_name -> [ProtonationState, ...]``. Each
-        :class:`~OpenCpH.titration_data.ProtonationState` holds its atoms (with
-        per-atom :class:`~OpenCpH.titration_data.NonBondedParams`), its reference
+        :class:`~Protonica.titration_data.ProtonationState` holds its atoms (with
+        per-atom :class:`~Protonica.titration_data.NonBondedParams`), its reference
         energy ``g_k``, and its proton count.
     """
 

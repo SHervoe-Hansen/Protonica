@@ -320,7 +320,7 @@ class ProtonationController:
 
         The state's scaled 1-4 exceptions are written alongside the particle
         parameters so the 1-4 electrostatics/LJ track the charge change (see
-        :func:`OpenCpH.protonationbuilder.bindNonbondedExceptions`). ``exceptions``
+        :func:`Protonica.protonationbuilder.bindNonbondedExceptions`). ``exceptions``
         is empty -- and this a no-op -- when the site was never bound to a force or
         the system defines no such exceptions.
         """

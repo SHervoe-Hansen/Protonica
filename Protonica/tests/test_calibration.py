@@ -1,5 +1,5 @@
 """
-Tests for OpenCpH.calibration -- the reference-energy calibration machinery.
+Tests for Protonica.calibration -- the reference-energy calibration machinery.
 
 The deterministic pieces are exercised here: the Bennett acceptance-ratio estimator (against
 analytic offset-Gaussian work), the channel/state-pair identification (single-pKa sites and
@@ -18,12 +18,12 @@ import pytest
 import openmm as mm
 from openmm import Platform, unit as u
 
-from OpenCpH.cphforcefield import CpHForceField
-from OpenCpH.cphsimulation import CpHSimulation
-from OpenCpH.integrator import createCpHMDIntegrator
-from OpenCpH.ncmc import LinearPerturbation
-from OpenCpH.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
-from OpenCpH.calibration import (
+from Protonica.cphforcefield import CpHForceField
+from Protonica.cphsimulation import CpHSimulation
+from Protonica.integrator import createCpHMDIntegrator
+from Protonica.ncmc import LinearPerturbation
+from Protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
+from Protonica.calibration import (
     CalibrationProtocol,
     ChannelCalibration,
     MbarChargingResult,

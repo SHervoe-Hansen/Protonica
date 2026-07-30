@@ -24,17 +24,17 @@ import openmm as mm
 import openmm.app as app
 from openmm import unit
 
-from OpenCpH.titration_data import (
+from Protonica.titration_data import (
     Atom, NonBondedParams, ProtonationState, TitrationSite, ExceptionParams,
 )
-from OpenCpH.protonationbuilder import (
+from Protonica.protonationbuilder import (
     ProtonationBuilder, bindNonbondedExceptions, seedExceptionPartition, applyStateExceptions,
 )
-from OpenCpH.cphforcefield import CpHForceField
-from OpenCpH.ncmc import LinearPerturbation
-from OpenCpH.integrator import createCpHMDIntegrator
-from OpenCpH.cphsimulation import CpHSimulation
-from OpenCpH.tests._amber_inputs import amber_input, TITRATABLE_PROTONS
+from Protonica.cphforcefield import CpHForceField
+from Protonica.ncmc import LinearPerturbation
+from Protonica.integrator import createCpHMDIntegrator
+from Protonica.cphsimulation import CpHSimulation
+from Protonica.tests._amber_inputs import amber_input, TITRATABLE_PROTONS
 
 # AMBER's global 1-4 scale factors (coulomb14scale, lj14scale).
 SCEE = 1.0 / 1.2

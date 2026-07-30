@@ -1385,9 +1385,9 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
     1-4 interactions (bond distance exactly three) and (b) involve an atom whose parameters
     change across the site's states, then reconstructs each such exception's
     ``(chargeProd, sigma, epsilon)`` for every state and stores it on
-    :attr:`~OpenCpH.titration_data.ProtonationState.exceptions`. The discrete
-    (:meth:`OpenCpH.protonation.ProtonationController._writeStateParams`) and NCMC
-    (:meth:`OpenCpH.ncmc.LinearPerturbation.apply`) writers then keep the 1-4 terms in sync
+    :attr:`~Protonica.titration_data.ProtonationState.exceptions`. The discrete
+    (:meth:`Protonica.protonation.ProtonationController._writeStateParams`) and NCMC
+    (:meth:`Protonica.ncmc.LinearPerturbation.apply`) writers then keep the 1-4 terms in sync
     with the particle parameters as a residue (de)protonates.
 
     Exclusions (1-2 and 1-3 pairs) are skipped: their ``chargeProd`` and ``epsilon`` are

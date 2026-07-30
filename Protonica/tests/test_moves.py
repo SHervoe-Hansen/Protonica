@@ -1,5 +1,5 @@
 """
-Unit tests for OpenCpH.moves -- the Monte Carlo proposal layer.
+Unit tests for Protonica.moves -- the Monte Carlo proposal layer.
 
 Scope: proposal distribution + log_q + the Scheduler sweep and its configuration, plus
 transition-matrix detailed-balance checks (each move, the move selection, and their
@@ -27,15 +27,15 @@ from collections import Counter
 import numpy as np
 import pytest
 
-from OpenCpH.cphforcefield import CpHForceField
-from OpenCpH.titration_data import (
+from Protonica.cphforcefield import CpHForceField
+from Protonica.titration_data import (
     TitrationData,
     TitrationSite,
     ProtonationState,
     Atom,
     NonBondedParams,
 )
-from OpenCpH.moves import (
+from Protonica.moves import (
     SingleSiteMove,
     PairTransferMove,
     Scheduler,

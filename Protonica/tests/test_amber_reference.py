@@ -38,9 +38,9 @@ from openmm.unit import (
     radian, kilojoule_per_mole, nanometer, femtoseconds,
 )
 
-from OpenCpH.cphforcefield import CpHForceField
-from OpenCpH.protonationbuilder import ProtonationBuilder
-from OpenCpH.tests._amber_inputs import amber_input, TITRATABLE_PROTONS, STANDARD_NAME_CASES
+from Protonica.cphforcefield import CpHForceField
+from Protonica.protonationbuilder import ProtonationBuilder
+from Protonica.tests._amber_inputs import amber_input, TITRATABLE_PROTONS, STANDARD_NAME_CASES
 
 # --------------------------------------------------------------------------
 # Path resolution (robust to the working directory pytest is launched from)

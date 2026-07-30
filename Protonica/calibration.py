@@ -15,7 +15,7 @@ This module implements the two halves of that calibration:
 * **Estimator (B)** -- :func:`charging_free_energy` / :func:`calibrate_site`. Because the
   dummy-proton model changes only partial charges between states (Lennard-Jones parameters
   are identical, verified per residue), the transformation is a pure electrostatic charging
-  along the SAME linear-charge path the NCMC switch uses (:class:`OpenCpH.ncmc.LinearPerturbation`,
+  along the SAME linear-charge path the NCMC switch uses (:class:`Protonica.ncmc.LinearPerturbation`,
   scaled 1-4 exceptions included). No softcore, no endpoint singularity. The free energy is
   estimated by equilibrium sampling at a ladder of lambda windows and the Bennett acceptance
   ratio (:func:`bar`). ``Delta G_ref`` is that charging free energy from the protonated to the
@@ -31,7 +31,7 @@ usual periodic-box finite-size dependence. That is handled by using a large enou
 by matching the calibration and production boxes so the molecule-independent self-energy
 cancels in the pKa-relevant difference, or by the net-neutral co-ion scheme -- rather than by
 an explicit correction here. :func:`build_solvated_model_compound` prepares the solvated model-compound
-:class:`~OpenCpH.cphsimulation.CpHSimulation` end-to-end (build sites -> solvate -> PME ->
+:class:`~Protonica.cphsimulation.CpHSimulation` end-to-end (build sites -> solvate -> PME ->
 minimise) on any platform, so the whole workflow is runnable on a GPU.
 
 This software is part of the Protonica project, which provides a Python-based
@@ -186,7 +186,7 @@ def build_solvated_model_compound(
 
     Builds the titratable site(s) on ``source`` (e.g. a capped ACE-X-NME structure), solvates
     it in an explicit-water PME box, minimizes, and wraps everything as a
-    :class:`~OpenCpH.cphsimulation.CpHSimulation` on the chosen platform. Waters are appended
+    :class:`~Protonica.cphsimulation.CpHSimulation` on the chosen platform. Waters are appended
     after the solute, so the titration sites' atom indices are preserved by solvation.
 
     Parameters
@@ -682,7 +682,7 @@ def charging_free_energy(simulation: "CpHSimulation", protonated_state: int,
     Charging free energy ``G(deprotonated) - G(protonated)`` of the model compound.
 
     Samples equilibrium MD at each lambda window along the linear-charge path between the two
-    states (the exact path :class:`OpenCpH.ncmc.LinearPerturbation` drives, scaled 1-4
+    states (the exact path :class:`Protonica.ncmc.LinearPerturbation` drives, scaled 1-4
     exceptions included), evaluates the reduced energy at the neighboring windows, and
     combines adjacent-window BAR estimates. The context's charge state is snapshotted and
     restored, so the caller's protonation bookkeeping is left untouched.
@@ -1510,8 +1510,8 @@ def discover_model_compounds(directory: str = "data/pdbs",
     ----------
     directory : str, default="data/pdbs"
         Directory to search.
-    pattern : str, default="ACE-*-NME.pdb"
-        Glob pattern for the capped model compounds.
+    pattern : str, optional
+        Glob pattern for the capped model compounds (default ``"ACE-*-NME.pdb"``).
 
     Returns
     -------

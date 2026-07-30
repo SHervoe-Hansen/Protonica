@@ -26,7 +26,7 @@ import numpy as np
 import pytest
 from openmm.app import AmberPrmtopFile
 
-from OpenCpH.cphforcefield import CpHForceField
+from Protonica.cphforcefield import CpHForceField
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))

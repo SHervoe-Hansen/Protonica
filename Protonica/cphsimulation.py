@@ -77,14 +77,14 @@ class CpHSimulation(Simulation):
 
     Collaborators, each owning one concern:
 
-    * :attr:`protonation` -- :class:`~OpenCpH.protonation.ProtonationController`, writes
+    * :attr:`protonation` -- :class:`~Protonica.protonation.ProtonationController`, writes
       protonation-state parameter changes into the Context.
-    * :attr:`titration` -- :class:`~OpenCpH.titration.TitrationManager`, the Monte Carlo
+    * :attr:`titration` -- :class:`~Protonica.titration.TitrationManager`, the Monte Carlo
       driver that proposes and accepts/rejects each NCMC titration move.
     * :attr:`nonbonded_force` -- the system's ``NonbondedForce``, whose per-particle and
       scaled 1-4 parameters the switching protocol interpolates.
     * :attr:`protonation_log` -- an optional crash-safe
-      :class:`~OpenCpH.io.CpHMDLogWriter` recording one frame per titration sweep.
+      :class:`~Protonica.io.CpHMDLogWriter` recording one frame per titration sweep.
 
     Standard OpenMM MD reporters attached to :attr:`reporters` fire during the MD portion of
     each iteration, exactly as for a plain :class:`~openmm.app.Simulation`.
@@ -122,7 +122,7 @@ class CpHSimulation(Simulation):
             the proposal detailed balance valid (the neighbor graph depends only on the
             titrating hydrogens being fixed) -- letting bulk protein, ions, and water relax.
             ``None`` (whole system relaxes) raises ``NotImplementedError``; see
-            :func:`OpenCpH.integrator.selectFrozenAtoms`. The mask is applied to the NCMC
+            :func:`Protonica.integrator.selectFrozenAtoms`. The mask is applied to the NCMC
             integrator (index 1) only, so regular MD moves everything. Requires ``topology``;
             a topology-less context leaves nothing frozen.
         reference_model : str, default="charge_accumulation"
@@ -262,7 +262,7 @@ class CpHSimulation(Simulation):
     # ----------------------------------------------------------------------
     def _buildLogHeader(self, system_name: str, ionic_strength_M: float) -> dict:
         """
-        Assemble the :class:`~OpenCpH.io.CpHMDLogWriter` header from the titratable sites.
+        Assemble the :class:`~Protonica.io.CpHMDLogWriter` header from the titratable sites.
 
         One header residue is emitted per titration site, keyed by the site's topology
         residue index (as a string) and stored in site order, so the dense state vector
@@ -316,7 +316,7 @@ class CpHSimulation(Simulation):
             "residues": residues,
         }
 
-    def openProtonationLog(self, path: str, *, system_name: str = "OpenCpH",
+    def openProtonationLog(self, path: str, *, system_name: str = "Protonica",
                            ionic_strength_M: float = 0.0, overwrite: bool = False,
                            sync: bool = True) -> CpHMDLogWriter:
         """
@@ -324,7 +324,7 @@ class CpHSimulation(Simulation):
 
         Once open, every completed titration sweep appends one record (via
         :meth:`recordProtonationState`, called from
-        :meth:`~OpenCpH.titration.TitrationManager.run_ncmc_stage`): a record therefore
+        :meth:`~Protonica.titration.TitrationManager.run_ncmc_stage`): a record therefore
         captures the protonation state at the end of a sweep in which every site attempted
         to titrate exactly once. Open the log only when you want that sampling recorded --
         e.g. after equilibration -- so equilibration sweeps do not pollute the log.
@@ -333,7 +333,7 @@ class CpHSimulation(Simulation):
         ----------
         path : str
             Destination file path.
-        system_name : str, default="OpenCpH"
+        system_name : str, default="Protonica"
             Free-form system label stored in the header.
         ionic_strength_M : float, default=0.0
             Ionic strength in molar, stored in the header as metadata.
@@ -378,7 +378,7 @@ class CpHSimulation(Simulation):
             (``context.getStepCount()``). This tracks structural-sampling progress only: the
             NCMC switch snapshots and restores the context step count, so its propagation --
             including that of rejected switches -- does not advance it (see
-            :meth:`OpenCpH.ncmc.NCMCDriver.run`). Pass a value to override.
+            :meth:`Protonica.ncmc.NCMCDriver.run`). Pass a value to override.
         time : float, optional
             Value for the record's ``time`` field, in picoseconds. Defaults to the context
             simulation time, which the NCMC switch likewise leaves untouched, so it reflects
@@ -493,7 +493,7 @@ class CpHSimulation(Simulation):
         dynamics (the structural-sampling integrator, index 0, with every atom mobile) and
         then runs one NCMC titration stage -- a full sweep in which every titratable site
         attempts to change state exactly once (see
-        :meth:`~OpenCpH.titration.TitrationManager.run_ncmc_stage`). With a log attached (via
+        :meth:`~Protonica.titration.TitrationManager.run_ncmc_stage`). With a log attached (via
         :meth:`openProtonationLog`) one record is appended per iteration, at the MD step and
         time that iteration reached; the NCMC switch does not advance that clock, so records
         land at ``md_steps_per_iteration``, ``2 * md_steps_per_iteration``, ...

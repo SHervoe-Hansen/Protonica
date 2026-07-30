@@ -15,8 +15,8 @@ import pytest
 import openmm as mm
 from openmm import unit as u
 
-from OpenCpH.ncmc import LinearPerturbation
-from OpenCpH.titration_data import Atom, NonBondedParams
+from Protonica.ncmc import LinearPerturbation
+from Protonica.titration_data import Atom, NonBondedParams
 
 _REF = mm.Platform.getPlatformByName("Reference")
 _BOX, _CUT = 2.4, 0.9

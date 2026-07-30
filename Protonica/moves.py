@@ -14,7 +14,7 @@ proposals are degeneracy-balanced by construction). The move base is two moves:
 The SCHEDULER generates one NCMC stage's worth of proposals. It partitions the titratable
 sites so every site is covered exactly once -- lone sites become SingleSiteMove proposals,
 and spatially adjacent sites are paired (with probability ``pair_probability``) into
-PairTransferMove proposals -- and returns the list the titration driver consumes:
+PairTransferMove proposals -- and returns the list the titration driver consumes::
 
     proposals = scheduler.propose_sweep(titration_data, positions=positions)
     for proposal in proposals:
@@ -107,8 +107,8 @@ def _macrostate_groups(site: Any) -> Dict[Any, List[int]]:
     macrostates keeps their populations degeneracy-free; distinct tautomers (HID vs HIE)
     carry distinct keys and are sampled as separate macrostates.
 
-    The key is each state's :attr:`~OpenCpH.titration_data.ProtonationState.macrostate`
-    (its pKa signature, set by :func:`OpenCpH.titration.assign_macrostates`). When that is
+    The key is each state's :attr:`~Protonica.titration_data.ProtonationState.macrostate`
+    (its pKa signature, set by :func:`Protonica.titration.assign_macrostates`). When that is
     ``None`` -- e.g. sites built directly in a unit test, or residues without pKa data --
     the state falls back to its proton count, recovering the plain stoichiometry grouping.
 

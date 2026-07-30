@@ -1,5 +1,5 @@
 """
-Unit tests for OpenCpH.integrator: the CpHMD CompoundIntegrator and the NCMC-switch
+Unit tests for Protonica.integrator: the CpHMD CompoundIntegrator and the NCMC-switch
 freeze mask.
 
 The NCMC propagator (index 1) carries a per-DOF ``mobile`` mask so the frozen-solute
@@ -14,13 +14,13 @@ import openmm as mm
 import openmm.app as app
 from openmm import unit as u
 
-from OpenCpH.integrator import (
+from Protonica.integrator import (
     createCpHMDIntegrator,
     selectFrozenAtoms,
     setFrozenAtoms,
     NCMC_INTEGRATOR_INDEX,
 )
-from OpenCpH.titration_data import TitrationSite, ProtonationState
+from Protonica.titration_data import TitrationSite, ProtonationState
 
 
 # ---------------------------------------------------------------------------

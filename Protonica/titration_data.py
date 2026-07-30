@@ -120,7 +120,7 @@ class Atom:
         Zero-based index of the atom in the OpenMM ``Topology``/``System``. This is
         left ``None`` in the force-field definition and is assigned by the builder
         once the state is bound to a concrete topology (see
-        :meth:`OpenCpH.protonationbuilder.ProtonationBuilder._buildTitrationSite`).
+        :meth:`Protonica.protonationbuilder.ProtonationBuilder._buildTitrationSite`).
     nonbonded_params : NonBondedParams
         Charge and Lennard-Jones parameters of this atom in the owning state.
     """
@@ -147,7 +147,7 @@ class ProtonationState:
         The scaled 1-4 non-bonded exceptions involving this residue's titratable atoms,
         with the ``chargeProd``/``sigma``/``epsilon`` they take in this state. Empty until
         the site is bound to a concrete ``NonbondedForce`` by
-        :func:`OpenCpH.protonationbuilder.bindNonbondedExceptions`; empty also for systems
+        :func:`Protonica.protonationbuilder.bindNonbondedExceptions`; empty also for systems
         that define no such exceptions. Kept in the same order across every state of a site,
         so the writers can zip the from/to lists during an NCMC switch.
     reference_energy : float
@@ -162,7 +162,7 @@ class ProtonationState:
         syn/anti microstates) and are collapsed by ``SingleSiteMove``; distinct tautomers
         (HID vs HIE) carry distinct keys and are sampled as separate macrostates. The key
         is the state's pKa signature, assigned by
-        :func:`OpenCpH.titration.assign_macrostates`. Left ``None`` when unassigned, in
+        :func:`Protonica.titration.assign_macrostates`. Left ``None`` when unassigned, in
         which case the move base falls back to grouping by :attr:`proton_count`.
 
         See Also

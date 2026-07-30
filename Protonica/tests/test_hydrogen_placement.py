@@ -29,9 +29,9 @@ from openmm import Vec3
 from openmm.app import PDBFile
 from openmm.unit import nanometer, angstrom
 
-from OpenCpH.cphforcefield import CpHForceField
-from OpenCpH.protonationbuilder import ProtonationBuilder, _dihedral_deg, _norm180
-from OpenCpH.tests._amber_inputs import amber_input
+from Protonica.cphforcefield import CpHForceField
+from Protonica.protonationbuilder import ProtonationBuilder, _dihedral_deg, _norm180
+from Protonica.tests._amber_inputs import amber_input
 
 # --------------------------------------------------------------------------
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -242,7 +242,7 @@ def test_carboxyl_placement_stress(res):
     Runs on a CPU platform (see :func:`_cpu_platform`) so a high ``CPH_STRESS_REPS`` does
     not exhaust GPU driver resources. Set ``CPH_STRESS_REPS`` for a deep local run, e.g.::
 
-        CPH_STRESS_REPS=5000 pytest OpenCpH/tests/test_hydrogen_placement.py \\
+        CPH_STRESS_REPS=5000 pytest Protonica/tests/test_hydrogen_placement.py \\
             -k test_carboxyl_placement_stress -m slow
     """
     cfg = CARBOXYL_RESIDUES[res]
