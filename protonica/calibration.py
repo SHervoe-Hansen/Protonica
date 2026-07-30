@@ -5,7 +5,7 @@ calibration.py: Estimate the model-compound reference deprotonation free energie
 Every titratable-proton term in the semi-grand acceptance carries a reference free energy
 ``Delta G_ref(A-,i) = G_ref(A-) - G_ref(AH)`` -- the force field's free energy of the
 DEPROTONATED model compound relative to the PROTONATED one, in explicit solvent (see
-``data/reference_energies``). With the correct value, the model compound titrates at its
+``protonica/data/reference_energies``). With the correct value, the model compound titrates at its
 experimental pKa (Henderson-Hasselbalch): ``Delta G_ref`` exactly cancels the force field's
 intrinsic protonation free energy, so the macrostate populations are governed by pKa and pH
 alone. Until calibrated these are placeholder ``0.0``.
@@ -1443,7 +1443,7 @@ def write_reference_energies(path: str, residues: Dict[str, Dict[str, float]], *
                              temperature_K: float = 298.15, ionic_strength_M: float = 0.0,
                              model_description: str = "") -> None:
     """
-    Write calibrated reference energies in the ``data/reference_energies`` JSON schema.
+    Write calibrated reference energies in the ``protonica/data/reference_energies`` JSON schema.
 
     Parameters
     ----------
@@ -1497,7 +1497,7 @@ def write_reference_energies(path: str, residues: Dict[str, Dict[str, float]], *
 # Top-level driver
 # ---------------------------------------------------------------------------
 
-def discover_model_compounds(directory: str = "data/pdbs",
+def discover_model_compounds(directory: Optional[str] = None,
                              pattern: str = "ACE-*-NME.pdb") -> Dict[str, str]:
     """
     Find capped model-compound structures in a directory, keyed by residue name.
@@ -1508,8 +1508,9 @@ def discover_model_compounds(directory: str = "data/pdbs",
 
     Parameters
     ----------
-    directory : str, default="data/pdbs"
-        Directory to search.
+    directory : str, optional
+        Directory to search. Defaults to the capped model compounds bundled with Protonica
+        (``protonica/data/pdbs``).
     pattern : str, optional
         Glob pattern for the capped model compounds (default ``"ACE-*-NME.pdb"``).
 
@@ -1518,6 +1519,8 @@ def discover_model_compounds(directory: str = "data/pdbs",
     dict of {str: str}
         ``{residue_name: structure_path}``, sorted by name.
     """
+    if directory is None:
+        directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "pdbs")
     found: Dict[str, str] = {}
     for path in sorted(glob.glob(os.path.join(directory, pattern))):
         stem = os.path.basename(path)

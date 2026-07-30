@@ -1,6 +1,6 @@
 # HEWL titration
 
-*Protonica anniversary system — 2026, year one ([the tradition](../README.md)).*
+*Protonica's 2026 anniversary system, the first year ([the tradition](../README.md)).*
 
 Hen egg-white lysozyme (PDB `4LYT`) is a long-standing test case for constant-pH methods: it carries
 19 titratable side chains whose experimental pKa are well characterized. The scripts in this folder
@@ -44,9 +44,9 @@ experimental reference.
 ## Notes
 
 - The reference energies are supplied with Protonica, calibrated for the amber10/TIP3P force field
-  (`data/reference_energies/amber10_tip3p/charge_accumulation.json`), so the recovered pKa are
-  quantitative with no additional setup. To substitute your own — from a longer calibration, or for a
-  different force field or water model — generate a `reference_energies.json` with
+  (`protonica/data/reference_energies/amber10_tip3p/charge_accumulation.json`), so the recovered pKa are
+  quantitative with no additional setup. To substitute your own, whether from a longer calibration or
+  for a different force field or water model, generate a `reference_energies.json` with
   `dev/run_calibration.py` and place it next to `run_hewl.py`, where it overrides the shipped values
   (the script reports which set it used).
 - The 19 titratable sites (7 Asp, 2 Glu, 1 His, 6 Lys, 3 Tyr) are located automatically; the eight

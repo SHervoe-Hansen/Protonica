@@ -30,7 +30,7 @@ from protonica.cphforcefield import CpHForceField
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
-XML = os.path.join(_ROOT, "data", "amber10-constph.xml")
+XML = os.path.join(_ROOT, "protonica", "data", "amber10-constph.xml")
 AMBER_DIR = os.path.join(_HERE, "amber")
 
 RESIDUES = ["AS4", "GL4", "CYS", "LYS", "TYR", "HIP"]

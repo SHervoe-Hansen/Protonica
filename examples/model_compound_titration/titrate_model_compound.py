@@ -28,10 +28,12 @@ from openmm import unit as u
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(os.path.dirname(_HERE))      # examples/model_compound_titration/ -> repo root
 sys.path.insert(0, _ROOT)
-_DATA = os.path.join(_ROOT, "data")
 
+from protonica import DATA_DIR                                    # noqa: E402
 from protonica.cphforcefield import CpHForceField                 # noqa: E402
 from protonica.calibration import build_solvated_model_compound   # noqa: E402
+
+_DATA = DATA_DIR                                                  # bundled inputs: force field, model PDBs
 
 # Titrate AT the residue's model-compound pKa: a correct dG_ref then gives ~50% protonation.
 MODEL_PKA = {"ASP": 3.9, "CYS": 8.3, "GLU": 4.2, "HIS": 6.8, "LYS": 10.5, "TYR": 10.1}

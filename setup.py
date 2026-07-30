@@ -1,0 +1,53 @@
+"""Packaging for Protonica.
+
+OpenMM is deliberately omitted from ``install_requires``: it is distributed through conda-forge
+rather than PyPI and does not pip-install reliably. Create the conda/mamba environment first
+(see ``environment.yml``), then install Protonica into it with ``pip install -e .`` (editable,
+for development) or ``pip install .``.
+
+The bundled data (the constant-pH force field, model-compound PDBs, reference pKa, and calibrated
+reference energies) lives in ``protonica/data`` and is shipped as package data so it resolves
+identically from a source checkout and an installed distribution.
+"""
+import re
+from pathlib import Path
+
+from setuptools import find_packages, setup
+
+_here = Path(__file__).parent
+_version = re.search(
+    r'^__version__\s*=\s*["\']([^"\']+)["\']',
+    (_here / "protonica" / "__init__.py").read_text(encoding="utf-8"),
+    re.M,
+).group(1)
+
+setup(
+    name="protonica",
+    version=_version,
+    description="Constant-pH molecular dynamics for OpenMM",
+    long_description=(_here / "README.md").read_text(encoding="utf-8"),
+    long_description_content_type="text/markdown",
+    author="Stefan Hervø-Hansen",
+    author_email="stefan@cheng.es.osaka-u.ac.jp",
+    url="https://github.com/SHervoe-Hansen/OpenCpH",
+    license="MIT",
+    packages=find_packages(include=["protonica", "protonica.*"],
+                           exclude=["protonica.tests", "protonica.tests.*"]),
+    package_data={"protonica": [
+        "data/*.json",
+        "data/*.xml",
+        "data/pdbs/*.pdb",
+        "data/reference_energies/*/*.json",
+    ]},
+    include_package_data=True,
+    python_requires=">=3.11",
+    install_requires=["numpy"],
+    classifiers=[
+        "Development Status :: 3 - Alpha",
+        "Intended Audience :: Science/Research",
+        "License :: OSI Approved :: MIT License",
+        "Programming Language :: Python :: 3",
+        "Topic :: Scientific/Engineering :: Chemistry",
+        "Topic :: Scientific/Engineering :: Physics",
+    ],
+)

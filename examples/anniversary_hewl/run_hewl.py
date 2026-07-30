@@ -38,12 +38,14 @@ from openmm import unit as u
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(os.path.dirname(_HERE))      # examples/anniversary_hewl/ -> repo root
 sys.path.insert(0, _ROOT)
-_DATA = os.path.join(_ROOT, "data")
 
+from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
 from protonica.protonationbuilder import ProtonationBuilder
 from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
+
+_DATA = DATA_DIR                                      # bundled inputs: force field, hydrogen defs
 
 pH = float(os.environ.get("PH", pH))                 # the environment overrides the edit above
 temperature = 298.15 * u.kelvin

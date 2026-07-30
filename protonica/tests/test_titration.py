@@ -366,7 +366,7 @@ def test_reference_energy_units_guard_rejects_non_kjmol():
     # The acceptance criterion adds Delta G_ref in kJ/mol; a reference-energy file declaring any
     # other unit must be rejected at construction, not silently misinterpreted. Write a throwaway
     # reference_model whose metadata says kcal/mol and confirm the guard fires (then clean it up).
-    ref_dir = os.path.join(os.path.dirname(__file__), "..", "..", "data",
+    ref_dir = os.path.join(os.path.dirname(__file__), "..", "data",
                            "reference_energies", "amber10_tip3p")
     bad_path = os.path.join(ref_dir, "_pytest_bad_units.json")
     with open(bad_path, "w", encoding="utf-8") as handle:

@@ -52,8 +52,8 @@ from protonica.calibration import (
 from ._amber_inputs import amber_input
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-_XML = os.path.join(_ROOT, "data", "amber10-constph.xml")
-_HDEF = os.path.join(_ROOT, "data", "carboxylprotons.xml")
+_XML = os.path.join(_ROOT, "protonica", "data", "amber10-constph.xml")
+_HDEF = os.path.join(_ROOT, "protonica", "data", "carboxylprotons.xml")
 
 
 # ---------------------------------------------------------------------------
@@ -196,7 +196,7 @@ def test_refine_reference_energy_direction_and_fixed_point():
 
 
 def test_discover_model_compounds_finds_the_six(tmp_path):
-    compounds = discover_model_compounds(os.path.join(_ROOT, "data", "pdbs"))
+    compounds = discover_model_compounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
     assert set(compounds) == {"ASP", "CYS", "GLU", "HIS", "LYS", "TYR"}
     assert all(path.endswith("-NME.pdb") for path in compounds.values())
 
@@ -333,7 +333,7 @@ def test_build_solvated_model_compound_and_calibrate(tmp_path):
 def test_calibrate_reference_energies_driver_end_to_end(tmp_path):
     # The top-level driver: from a data/pdbs structure straight to a written JSON, keyed by the
     # built site's constant-pH residue name. One residue (CYS) with a tiny protocol.
-    pdbs = discover_model_compounds(os.path.join(_ROOT, "data", "pdbs"))
+    pdbs = discover_model_compounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
     out = str(tmp_path / "gref.json")
     protocol = CalibrationProtocol(n_windows=3, equilibration_steps=2, production_steps=4,
                                    sample_interval=2, n_bootstrap=0)
@@ -360,7 +360,7 @@ def test_calibrate_reference_energies_driver_end_to_end(tmp_path):
 def test_calibrate_reference_energies_with_validation(tmp_path):
     # Both steps: estimator (B) + validation/refine (A). Tiny protocol -> this checks the B+A
     # wiring populates the result (not convergence).
-    pdbs = discover_model_compounds(os.path.join(_ROOT, "data", "pdbs"))
+    pdbs = discover_model_compounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
     protocol = CalibrationProtocol(n_windows=3, equilibration_steps=2, production_steps=4,
                                    sample_interval=2, n_bootstrap=0,
                                    validation_iterations=6, validation_md_steps=5)

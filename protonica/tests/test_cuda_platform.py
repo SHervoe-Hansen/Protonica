@@ -39,8 +39,8 @@ from protonica.calibration import (
 from ._amber_inputs import amber_input
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-_XML = os.path.join(_ROOT, "data", "amber10-constph.xml")
-_HDEF = os.path.join(_ROOT, "data", "carboxylprotons.xml")
+_XML = os.path.join(_ROOT, "protonica", "data", "amber10-constph.xml")
+_HDEF = os.path.join(_ROOT, "protonica", "data", "carboxylprotons.xml")
 
 
 def _cuda_platform():

@@ -322,7 +322,7 @@ class ProtonationBuilder:
 
         # Load hydrogen-definitions XML (bundled default if not provided)
         if hydrodef_xml is None:
-            hydrodef_xml = str(Path(__file__).resolve().parent.parent / "data" / "carboxylprotons.xml")
+            hydrodef_xml = str(Path(__file__).resolve().parent / "data" / "carboxylprotons.xml")
 
         app.Modeller.loadHydrogenDefinitions(hydrodef_xml)
         # titratable_residues is a list of (index, name) discovered in topology

@@ -250,7 +250,7 @@ class TitrationManager:
             only, or ``Scheduler(pair_probability=0.4, cutoff_nm=0.25)``.
         reference_model : str, default="charge_accumulation"
             Charge-neutrality scheme selecting the reference-energy file
-            ``data/reference_energies/{forcefield_water}/{reference_model}.json``.
+            ``protonica/data/reference_energies/{forcefield_water}/{reference_model}.json``.
             ``"charge_accumulation"`` uses the uniform Ewald neutralizing background;
             ``"charge_neutralization_K+"`` uses explicit K+ counter-ions.
         forcefield_water : str, default="amber10_tip3p"
@@ -272,7 +272,7 @@ class TitrationManager:
         self.titration_data = simulation._titration_data
 
         # Build pKa map for future reference   TODO: Make this BETTER later
-        data_dir = Path(__file__).resolve().parent.parent / "data"
+        data_dir = Path(__file__).resolve().parent / "data"
         with open(data_dir / "pKa.json", 'r', encoding='utf-8') as file:
             self.pka_map = json.load(file)
 

@@ -39,11 +39,12 @@ for _p in (_ROOT, os.path.join(_ROOT, "dev")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from protonica import DATA_DIR                       # noqa: E402
 from protonica.cphforcefield import CpHForceField   # noqa: E402
 from protonica.io import load_log                    # noqa: E402
 from _cphlib import analyze_binary                 # noqa: E402
 
-_XML = os.path.join(_ROOT, "data", "amber10-constph.xml")
+_XML = os.path.join(DATA_DIR, "amber10-constph.xml")
 
 # Experimental HEWL pKa -- APPROXIMATE literature values from NMR titration studies, keyed by
 # residue sequence number. They are a convenience reference for the comparison table/plot ONLY;

@@ -6,7 +6,7 @@ from protonica.titration_data import ProtonationState
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
-XML = os.path.join(_ROOT, "data", "amber10-constph.xml")
+XML = os.path.join(_ROOT, "protonica", "data", "amber10-constph.xml")
 
 # Minimal XML snippet for testing
 TEST_XML_WITH_NONBONDED = """

@@ -375,10 +375,10 @@ def _build_residue_sim(cph_name, amber_kwargs):
     ``as_pdb`` path for the genuine user pipeline, or empty for the AMBER-bonded input.
     """
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-    cph_ff = CpHForceField(os.path.join(root, "data", "amber10-constph.xml"))
+    cph_ff = CpHForceField(os.path.join(root, "protonica", "data", "amber10-constph.xml"))
     source = amber_input(cph_name, **amber_kwargs)
     builder = ProtonationBuilder(source, cph_ff,
-                                 hydrodef_xml=os.path.join(root, "data", "carboxylprotons.xml"))
+                                 hydrodef_xml=os.path.join(root, "protonica", "data", "carboxylprotons.xml"))
     sites = builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=False)
     topology = builder.getTopology()
     positions = builder.getPositions()
