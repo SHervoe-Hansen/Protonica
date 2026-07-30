@@ -107,8 +107,8 @@ def _macrostate_groups(site: Any) -> Dict[Any, List[int]]:
     macrostates keeps their populations degeneracy-free; distinct tautomers (HID vs HIE)
     carry distinct keys and are sampled as separate macrostates.
 
-    The key is each state's :attr:`~Protonica.titration_data.ProtonationState.macrostate`
-    (its pKa signature, set by :func:`Protonica.titration.assign_macrostates`). When that is
+    The key is each state's :attr:`~protonica.titration_data.ProtonationState.macrostate`
+    (its pKa signature, set by :func:`protonica.titration.assign_macrostates`). When that is
     ``None`` -- e.g. sites built directly in a unit test, or residues without pKa data --
     the state falls back to its proton count, recovering the plain stoichiometry grouping.
 

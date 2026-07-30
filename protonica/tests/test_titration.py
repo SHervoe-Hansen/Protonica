@@ -1,5 +1,5 @@
 """
-Unit tests for Protonica.titration (the MC driver / integration layer): macrostate labelling,
+Unit tests for protonica.titration (the MC driver / integration layer): macrostate labelling,
 the per-proton protonation_bias, the assembled _acceptMove criterion (work sign, log_q terms,
 deterministic vs stochastic branch), the _run_proposal accept/reject bookkeeping, and the
 null-move guard and sweep structure.
@@ -16,11 +16,11 @@ import openmm.app as app
 from openmm import Platform
 from openmm import unit as u
 
-from Protonica.cphsimulation import CpHSimulation
-from Protonica.integrator import createCpHMDIntegrator
-from Protonica.titration import assign_macrostates, protonation_bias, _toggling_protons
-from Protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
-from Protonica.moves import Proposal, Scheduler
+from protonica.cphsimulation import CpHSimulation
+from protonica.integrator import createCpHMDIntegrator
+from protonica.titration import assign_macrostates, protonation_bias, _toggling_protons
+from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
+from protonica.moves import Proposal, Scheduler
 
 
 @pytest.fixture

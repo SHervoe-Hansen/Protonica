@@ -5,12 +5,12 @@ import numpy as np
 import openmm as mm
 from openmm import app, unit, Vec3
 
-from Protonica.cphforcefield import CpHForceField
-from Protonica.protonationbuilder import ProtonationBuilder
-from Protonica.integrator import createCpHMDIntegrator
-from Protonica.cphsimulation import CpHSimulation
-from Protonica.protonationbuilder import _dihedral_deg
-from Protonica.tests._amber_inputs import amber_input, TITRATABLE_PROTONS, STANDARD_NAME_CASES
+from protonica.cphforcefield import CpHForceField
+from protonica.protonationbuilder import ProtonationBuilder
+from protonica.integrator import createCpHMDIntegrator
+from protonica.cphsimulation import CpHSimulation
+from protonica.protonationbuilder import _dihedral_deg
+from protonica.tests._amber_inputs import amber_input, TITRATABLE_PROTONS, STANDARD_NAME_CASES
 
 # ---------------------------------------------------------------------------
 # Data-file paths, resolved relative to this file so the tests run from any
@@ -205,7 +205,7 @@ def test_fix_carboxyl_orientation_same_basin(builder):
     the fix must rotate one proton to the other basin. Here we force the same-basin state
     and confirm the fix splits it correctly while preserving the O-H bond length.
     """
-    from Protonica.protonationbuilder import _rotate_about_axis, _dihedral_deg, _norm180
+    from protonica.protonationbuilder import _rotate_about_axis, _dihedral_deg, _norm180
     from openmm.unit import nanometer
 
     builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=False)
@@ -330,8 +330,8 @@ def test_cphsimulation_creation(builder, cph_ff):
     # NOTE: addCarboxylSynAntiRestraints is deprecated and unnecessary (the native force
     # field localizes the dummy protons); this integration test uses the native system.
 
-    from Protonica.integrator import createCpHMDIntegrator
-    from Protonica.cphsimulation import CpHSimulation
+    from protonica.integrator import createCpHMDIntegrator
+    from protonica.cphsimulation import CpHSimulation
 
     integrator = createCpHMDIntegrator()
 
@@ -453,7 +453,7 @@ def test_carboxyl_hydrogens_can_flip_at_high_temperature(builder, cph_ff):
 # Residue-name robustness (ASP vs AS4, GLU vs GL4)
 # =========================================================
 
-from Protonica.protonationbuilder import TITRATABLE_NAME_MAP
+from protonica.protonationbuilder import TITRATABLE_NAME_MAP
 
 
 def test_name_map_standard_and_cph_names():

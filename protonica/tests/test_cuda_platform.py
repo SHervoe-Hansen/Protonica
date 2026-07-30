@@ -4,7 +4,7 @@ CUDA platform smoke + precision tests for the Week-31 pre-merge inspection.
 These tests only run when the CUDA platform is available, so they are skipped on CPU-only /
 CI machines. Run them on the GPU box before merging::
 
-    pytest Protonica/tests/test_cuda_platform.py -v -s        # -s to see the precision numbers
+    pytest protonica/tests/test_cuda_platform.py -v -s        # -s to see the precision numbers
 
 What they check, and why it matters
 -----------------------------------
@@ -28,9 +28,9 @@ import pytest
 import openmm as mm
 from openmm import unit as u
 
-from Protonica.cphforcefield import CpHForceField
-from Protonica.ncmc import LinearPerturbation
-from Protonica.calibration import (
+from protonica.cphforcefield import CpHForceField
+from protonica.ncmc import LinearPerturbation
+from protonica.calibration import (
     CalibrationProtocol,
     build_solvated_model_compound,
     calibrate_site,

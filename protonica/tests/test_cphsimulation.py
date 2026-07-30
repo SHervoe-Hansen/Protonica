@@ -7,11 +7,11 @@ import openmm as mm
 import openmm.app as app
 from openmm import Platform, unit
 
-from Protonica.cphsimulation import CpHSimulation
-from Protonica.integrator import createCpHMDIntegrator, NCMC_INTEGRATOR_INDEX
-from Protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
-from Protonica.moves import Scheduler
-from Protonica.io import load_log
+from protonica.cphsimulation import CpHSimulation
+from protonica.integrator import createCpHMDIntegrator, NCMC_INTEGRATOR_INDEX
+from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
+from protonica.moves import Scheduler
+from protonica.io import load_log
 
 
 def _charge(nonbonded_force, index):

@@ -62,7 +62,7 @@ def assign_macrostates(sites: List[TitrationSite], pka_map: Dict[str, Any]) -> N
     A state's macrostate is the sorted tuple of reference pKa values of the titratable
     protons it carries (a proton is "carried" when its partial charge is non-zero in that
     state). States sharing a signature are representationally degenerate and are collapsed
-    into one macrostate by :class:`~Protonica.moves.SingleSiteMove`; states with distinct
+    into one macrostate by :class:`~protonica.moves.SingleSiteMove`; states with distinct
     signatures are sampled as separate macrostates. This is exactly the physical rule that
     the number of distinct pKa values a residue has equals its number of macrostates:
 
@@ -74,7 +74,7 @@ def assign_macrostates(sites: List[TitrationSite], pka_map: Dict[str, Any]) -> N
     The pKa is resolved by titratable-atom name (falling back to the residue ``default``),
     the same lookup :meth:`TitrationManager._acceptMove` uses, so the grouping and the
     acceptance bias stay consistent. The signature is written to
-    :attr:`~Protonica.titration_data.ProtonationState.macrostate` in place.
+    :attr:`~protonica.titration_data.ProtonationState.macrostate` in place.
 
     Parameters
     ----------
@@ -347,7 +347,7 @@ class TitrationManager:
         Call between phases whose acceptance you want to measure separately -- e.g. after
         equilibration, before production -- since the counters otherwise accumulate across
         every :meth:`run_ncmc_stage` (and every
-        :meth:`~Protonica.cphsimulation.CpHSimulation.runCpHMD`).
+        :meth:`~protonica.cphsimulation.CpHSimulation.runCpHMD`).
         """
         self.n_attempts = 0
         self.n_accepted = 0

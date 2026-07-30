@@ -1,5 +1,5 @@
 """
-Tests for Protonica.io (the crash-safe protonation-state log) and its wiring into
+Tests for protonica.io (the crash-safe protonation-state log) and its wiring into
 CpHSimulation.
 
 Two layers:
@@ -19,8 +19,8 @@ import openmm as mm
 import openmm.app as app
 from openmm import unit as u
 
-import Protonica.io as cph_io
-from Protonica.io import (
+import protonica.io as cph_io
+from protonica.io import (
     CpHMDLogWriter,
     load_log,
     iter_records,
@@ -31,10 +31,10 @@ from Protonica.io import (
     _decode_header_payload,
     _encode_header_payload,
 )
-from Protonica.cphsimulation import CpHSimulation
-from Protonica.integrator import createCpHMDIntegrator
-from Protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
-from Protonica.moves import Scheduler
+from protonica.cphsimulation import CpHSimulation
+from protonica.integrator import createCpHMDIntegrator
+from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
+from protonica.moves import Scheduler
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 """
-Unit tests for Protonica.protonation.ProtonationController.
+Unit tests for protonica.protonation.ProtonationController.
 
 These exercise the *apply* side of protonation control against a real (Reference-
 platform) Context: batched parameter writes, input validation, and the read-only
@@ -14,10 +14,10 @@ import pytest
 import openmm as mm
 from openmm import Platform, unit
 
-from Protonica.cphsimulation import CpHSimulation
-from Protonica.integrator import createCpHMDIntegrator
-from Protonica.protonation import ProtonationController
-from Protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
+from protonica.cphsimulation import CpHSimulation
+from protonica.integrator import createCpHMDIntegrator
+from protonica.protonation import ProtonationController
+from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 
 
 def _charge(nonbonded_force, index):

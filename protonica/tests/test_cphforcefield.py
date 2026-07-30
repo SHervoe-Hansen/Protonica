@@ -1,8 +1,8 @@
 import os
 
 import pytest
-from Protonica.cphforcefield import CpHForceField
-from Protonica.titration_data import ProtonationState
+from protonica.cphforcefield import CpHForceField
+from protonica.titration_data import ProtonationState
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))

@@ -1,5 +1,5 @@
 """
-Unit + integration tests for Protonica.ncmc, the nonequilibrium candidate Monte Carlo (NCMC)
+Unit + integration tests for protonica.ncmc, the nonequilibrium candidate Monte Carlo (NCMC)
 switching machinery, plus one live end-to-end constant-pH stage.
 
 The module was previously exercised only transitively; these tests pin the work protocol
@@ -18,7 +18,7 @@ import pytest
 import openmm as mm
 from openmm import unit as u
 
-from Protonica.ncmc import (
+from protonica.ncmc import (
     cache_state,
     restore_state,
     WorkAccumulator,
@@ -27,12 +27,12 @@ from Protonica.ncmc import (
     NCMCDriver,
     NCMCMove,
 )
-from Protonica.integrator import createCpHMDIntegrator
-from Protonica.cphsimulation import CpHSimulation
-from Protonica.titration_data import (
+from protonica.integrator import createCpHMDIntegrator
+from protonica.cphsimulation import CpHSimulation
+from protonica.titration_data import (
     Atom, NonBondedParams, ProtonationState, TitrationSite, TitrationData,
 )
-from Protonica.moves import Proposal, Scheduler
+from protonica.moves import Proposal, Scheduler
 
 
 # ---------------------------------------------------------------------------
