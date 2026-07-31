@@ -13,7 +13,6 @@ Contributors:
     Nobuyuki Matubayasi
 
 Institution: The University of Osaka
-Funding: [Include funding source here]
 
 Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
 All rights reserved.
@@ -247,8 +246,9 @@ def selectFrozenAtoms(topology, freeze: Optional[str], titration_sites=None) -> 
         neighbor graph is identical forward and reverse. Use ``freeze="solute"`` or
         ``freeze="titratable"``.
     ValueError
-        If ``freeze`` is an unknown string, or ``"titratable"`` is requested without
-        ``titration_sites``.
+        If ``freeze`` is an unknown string, ``"titratable"`` is requested without
+        ``titration_sites``, or a titration site references a residue index absent from
+        ``topology``.
     """
     if freeze is None:
         raise NotImplementedError(
@@ -271,6 +271,12 @@ def selectFrozenAtoms(topology, freeze: Optional[str], titration_sites=None) -> 
         residues_by_index = {residue.index: residue for residue in topology.residues()}
         frozen = set()
         for site in titration_sites:
+            if site.residue_index not in residues_by_index:
+                raise ValueError(
+                    f"Titration site references residue index {site.residue_index}, which is not in "
+                    f"the topology ({len(residues_by_index)} residues); the titration sites and the "
+                    f"topology passed to selectFrozenAtoms must come from the same system."
+                )
             residue = residues_by_index[site.residue_index]
             frozen.update(atom.index for atom in residue.atoms())
         return frozen

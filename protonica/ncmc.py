@@ -15,7 +15,6 @@ Contributors:
     Nobuyuki Matubayasi
 
 Institution: The University of Osaka
-Funding: [Include funding source here]
 
 Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
 All rights reserved.
@@ -76,6 +75,7 @@ def cache_state(context: mm.Context) -> Tuple[np.ndarray, np.ndarray]:
 
         - positions : numpy.ndarray
         - velocities : numpy.ndarray
+        - periodic box vectors : openmm.unit.Quantity
     """
 
     state = context.getState(getPositions=True, getVelocities=True)
@@ -83,6 +83,7 @@ def cache_state(context: mm.Context) -> Tuple[np.ndarray, np.ndarray]:
     return (
         state.getPositions(asNumpy=True),
         state.getVelocities(asNumpy=True),
+        state.getPeriodicBoxVectors(),
     )
 
 
@@ -96,11 +97,14 @@ def restore_state(context: mm.Context, cached_state: Tuple[np.ndarray, np.ndarra
         OpenMM context to modify.
 
     cached_state : tuple
-        Cached positions and velocities returned by ``cache_state``.
+        Cached positions, velocities, and periodic box vectors returned by ``cache_state``.
     """
 
-    pos, vel = cached_state
+    pos, vel, box = cached_state
 
+    # Restore the box first (a barostat move during the switch would otherwise not be reverted on
+    # rejection), then the positions and velocities.
+    context.setPeriodicBoxVectors(*box)
     context.setPositions(pos)
     context.setVelocities(vel)
 
@@ -350,6 +354,13 @@ class NCMCDriver:
 
     perturbation: LinearPerturbation = field(default_factory=LinearPerturbation)
 
+    def __post_init__(self):
+        if self.n_segments < 1:
+            raise ValueError(
+                f"n_segments must be >= 1 (got {self.n_segments}); n_segments=1 is the "
+                f"instantaneous limit, a single lambda step from 0 to 1."
+            )
+
     def lambda_schedule(self) -> List[float]:
         """
         Generate a linear λ schedule.
@@ -413,6 +424,14 @@ class NCMCDriver:
 
 
         try:
+
+            # The protocol switches atoms_from (lambda=0) -> atoms_to (lambda=1). Assert that
+            # precondition defensively: apply lambda=0 before the first segment so the switch is
+            # correct even if the caller left the context in another state. In production the manager
+            # keeps the context at lambda=0, so this is a no-op; it adds nothing to the accumulated work.
+            self.perturbation.apply(nonbonded, atoms_from, atoms_to, lambdas[0],
+                                    exceptions_from, exceptions_to)
+            nonbonded.updateParametersInContext(context)
 
             for lam_i, lam_j in zip(lambdas[:-1], lambdas[1:]):
 
@@ -598,10 +617,11 @@ class NCMCMove:
         Parameters
         ----------
         cached_state : tuple
-            The ``(positions, velocities)`` snapshot from :func:`cache_state`, taken before
+            The ``(positions, velocities, box vectors)`` snapshot from :func:`cache_state`, taken before
             the switch.
         """
-        positions, velocities = cached_state
+        positions, velocities, box = cached_state
+        self.context.setPeriodicBoxVectors(*box)                    # revert any barostat box change
         self.context.setPositions(positions)
         if self.rejection_velocities == "reverse":
             self.context.setVelocities(-velocities)                 # (x_0, -v_0): momentum flip

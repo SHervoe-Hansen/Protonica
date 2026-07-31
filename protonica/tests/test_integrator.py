@@ -154,6 +154,13 @@ def test_selectFrozenAtoms_unknown_selection_raises():
         selectFrozenAtoms(_solute_water_topology(), "backbone")
 
 
+def test_selectFrozenAtoms_titratable_missing_residue_index_raises():
+    # A titration site pointing at a residue index absent from the topology gets a descriptive
+    # ValueError, not a bare KeyError (the sites and the topology must come from the same system).
+    with pytest.raises(ValueError, match="residue index"):
+        selectFrozenAtoms(_titratable_topology(), "titratable", titration_sites=[_site(999)])
+
+
 # ---------------------------------------------------------------------------
 # Freeze mask vs. forces and constraints (the parts the free-particle tests can't see)
 # ---------------------------------------------------------------------------

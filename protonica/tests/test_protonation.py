@@ -160,6 +160,33 @@ def test_repr_contains_summary(controller):
     assert "states=[0, 0]" in text
 
 
+def test_setState_rejects_bool_index(controller):
+    # bool subclasses int, so True/False would otherwise resolve to 1/0; reject it explicitly rather
+    # than silently masking a caller bug.
+    with pytest.raises(TypeError):
+        controller.setState(True, 0)
+    with pytest.raises(TypeError):
+        controller.setState(0, True)
+
+
+def test_setStates_atomic_on_bad_index(controller, two_site_simulation):
+    # setStates validates every (site, state) before writing any: a bad index in the batch must not
+    # leave an earlier site's parameters written into the force (which a later commit would flush as
+    # stale charges). Site B has 3 states, so state 99 is invalid; site A -> state 1 is valid.
+    nb = two_site_simulation.nonbonded_force
+
+    def _charge(i):
+        q = nb.getParticleParameters(i)[0]
+        return q.value_in_unit(q.unit)
+
+    q_before = _charge(0)                              # site A's first atom
+    with pytest.raises(ValueError):
+        controller.setStates({0: 1, 1: 99})           # site A valid, site B index 99 invalid
+
+    assert _charge(0) == pytest.approx(q_before)       # site A's parameters were NOT written
+    assert controller.getStateVector() == [0, 0]       # and no bookkeeping advanced
+
+
 # =========================================================
 # setState
 # =========================================================

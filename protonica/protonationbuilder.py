@@ -11,7 +11,6 @@ Contributors:
     Nobuyuki Matubayasi
 
 Institution: The University of Osaka
-Funding: [Include funding source here]
 
 Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
 All rights reserved.
@@ -454,6 +453,12 @@ class ProtonationBuilder:
             cph_name = TITRATABLE_NAME_MAP.get(res.name, "")
             if not cph_name:
                 continue  # skip non-titratable residues
+
+            # A disulfide-bonded cysteine arrives as plain CYS (OpenMM renames CYX -> CYS) but is
+            # covalently locked and cannot titrate, so findTitratableResidues excludes it. Mirror
+            # that here: its thiol HG is legitimately absent, not "missing".
+            if cph_name == "CYS" and self._isDisulfideBonded(res):
+                continue
 
             # Retrieve all protonation states for this residue from the forcefield
             states = self.forcefield.getResidueStates(cph_name)

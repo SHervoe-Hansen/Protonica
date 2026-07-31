@@ -81,9 +81,21 @@ def test_titration_site_atom_names_empty_when_no_states():
     assert empty.getAtomIndices() == []
 
 
-def test_get_titratable_hydrogens_flags_toggling_atoms(site: TitrationSite):
-    # Atom "A" is 0.0 in state 0 and 0.1 in state 1 -> it toggles; B and C never do.
-    assert site.getTitratableHydrogens() == ["A"]
+def test_get_titratable_hydrogens_flags_toggling_hydrogens_only():
+    # A titratable proton must (a) toggle between zero and non-zero charge across states AND (b) be a
+    # hydrogen by name. "HD1" toggles and is a hydrogen -> returned. "OD1" also drops to 0.0 here but
+    # is a heavy atom -> excluded (a heavy atom reaching zero charge must not be mistaken for a
+    # titratable proton). "HG" is a hydrogen but never toggles -> excluded.
+    def _atom(name, charge):
+        return Atom(name=name, index=0, nonbonded_params=NonBondedParams(charge=charge, sigma=1.0, epsilon=0.0))
+
+    protonated = ProtonationState(atoms=[_atom("HD1", 0.4), _atom("OD1", -0.6), _atom("HG", 0.3)],
+                                  proton_count=1)
+    deprotonated = ProtonationState(atoms=[_atom("HD1", 0.0), _atom("OD1", 0.0), _atom("HG", 0.3)],
+                                    proton_count=0)
+    site = TitrationSite(residue_index=0, residue_name="TEST",
+                         protonation_states=[protonated, deprotonated], current_state=0)
+    assert site.getTitratableHydrogens() == ["HD1"]
 
 
 def test_state_accessors(site: TitrationSite):

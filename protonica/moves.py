@@ -34,7 +34,6 @@ Contributors:
     Nobuyuki Matubayasi
 
 Institution: The University of Osaka
-Funding: [Include funding source here]
 
 Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
 All rights reserved.

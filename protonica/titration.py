@@ -14,7 +14,6 @@ Contributors:
     Nobuyuki Matubayasi
 
 Institution: The University of Osaka
-Funding: [Include funding source here]
 
 Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
 All rights reserved.
@@ -547,8 +546,10 @@ class TitrationManager:
         if log_accept >= 0.0:
             return True
 
-        # Stochastic evaluation for log_accept < 0.
-        return math.log(random.random()) < log_accept
+        # Stochastic evaluation for log_accept < 0. random.random() can return exactly 0.0 (~2^-53);
+        # math.log(0.0) would raise, but u=0 is the -log(u)=+inf limit -- unconditional acceptance.
+        u = random.random()
+        return u == 0.0 or math.log(u) < log_accept
 
     def _applyProposal(self, proposal: Proposal) -> None:
         """

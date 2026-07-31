@@ -12,7 +12,6 @@ Contributors:
     Nobuyuki Matubayasi
 
 Institution: The University of Osaka
-Funding: [Include funding source here]
 
 Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
 All rights reserved.
@@ -229,7 +228,9 @@ class TitrationSite:
 
         A hydrogen is considered titratable if its partial charge is zero in at least
         one protonation state and non-zero in at least one other -- i.e. it toggles
-        between a real proton and a charge-free dummy as the residue (de)protonates.
+        between a real proton and a charge-free dummy as the residue (de)protonates --
+        and its atom name denotes a hydrogen (starts with ``H``, ignoring any leading
+        digits), so a heavy atom that merely reaches zero charge is not misclassified.
 
         Returns
         -------
@@ -252,7 +253,13 @@ class TitrationSite:
                 else:
                     charge_state[name]["nonzero"] = True
 
-                if charge_state[name]["zero"] and charge_state[name]["nonzero"]:
+                # A titratable proton both toggles (charge-free dummy <-> real proton) AND is a
+                # hydrogen. Require the hydrogen name -- after any leading digits, e.g. the "1" in
+                # "1HD1" -- so a heavy atom whose charge merely happens to reach exactly 0.0 in some
+                # state is not misreported as a titratable proton (which would corrupt the pH-bias
+                # and macrostate logic that consume this list).
+                if (charge_state[name]["zero"] and charge_state[name]["nonzero"]
+                        and name.lstrip("0123456789")[:1].upper() == "H"):
                     result.add(name)
 
         return list(result)

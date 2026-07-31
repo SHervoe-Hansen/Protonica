@@ -168,6 +168,13 @@ def test_lambda_schedule_spans_zero_to_one_inclusive():
     assert all(a < b for a, b in zip(sched, sched[1:]))       # strictly increasing
 
 
+def test_ncmc_driver_rejects_zero_segments():
+    # n_segments=0 would give a bare ZeroDivisionError in lambda_schedule; the constructor rejects it
+    # (n_segments=1 is the instantaneous minimum: a single lambda step from 0 to 1).
+    with pytest.raises(ValueError, match="n_segments must be >= 1"):
+        NCMCDriver(n_segments=0)
+
+
 def test_ncmc_driver_zero_propagation_work_equals_delta_U():
     """
     With no propagation the configuration is fixed, so the accumulated protocol work

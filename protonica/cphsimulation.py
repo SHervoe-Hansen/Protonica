@@ -11,7 +11,6 @@ Contributors:
     Nobuyuki Matubayasi
 
 Institution: The University of Osaka
-Funding: [Include funding source here]
 
 Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
 All rights reserved.
@@ -239,9 +238,14 @@ class CpHSimulation(Simulation):
         self.freeze = freeze
         self.frozen_atoms = None
         if topology is None:
-            if freeze is None:
+            # No topology to resolve the selection against, so nothing is frozen -- but still reject
+            # None (NotImplementedError) and any unknown token (ValueError) here, so an invalid freeze
+            # fails the same way with or without a topology. selectFrozenAtoms rejects None and unknown
+            # tokens before it dereferences the (absent) topology; the valid 'solute'/'titratable'
+            # tokens need a topology to resolve, so they are simply left unfrozen.
+            if freeze not in ("solute", "titratable"):
                 # noinspection PyTypeChecker
-                selectFrozenAtoms(topology, freeze)   # validate: raises NotImplementedError
+                selectFrozenAtoms(topology, freeze)   # validate only
         else:
             self.frozen_atoms = selectFrozenAtoms(topology, freeze, titration_sites=titration_sites)
             setFrozenAtoms(

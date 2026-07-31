@@ -11,7 +11,6 @@ Contributors:
     Nobuyuki Matubayasi
 
 Institution: The University of Osaka
-Funding: [Include funding source here]
 
 Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
 All rights reserved.
@@ -62,9 +61,13 @@ def _validate_int(value: Any, label: str) -> None:
     ------
     TypeError
         If ``value`` is not an integer (a Python ``int`` or any
-        ``numbers.Integral`` such as a NumPy integer).
+        ``numbers.Integral`` such as a NumPy integer). ``bool`` is rejected even
+        though it subclasses ``int``, so ``True``/``False`` cannot slip through as
+        a site or state index.
     """
-    if not isinstance(value, numbers.Integral):
+    # bool subclasses int (and numbers.Integral), so reject it explicitly: setState(True, 0)
+    # would otherwise resolve to site index 1 and silently mask a caller bug.
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
         raise TypeError(
             f"{label} must be an integer, got {type(value).__name__}: {value!r}"
         )
@@ -407,10 +410,17 @@ class ProtonationController:
         mapping : dict of {int: int}
             ``{site_index: new_state_index}`` for the sites to change.
         """
-        pending = []
+        # Validate every (site, state) pair before writing any, so a bad index raises without having
+        # mutated the NonbondedForce. Otherwise earlier sites' parameters would be written but never
+        # committed, and the next successful write on any site would flush those stale charges.
+        targets = []
         for site_index, new_state_index in mapping.items():
             site = self._site(site_index)
             self._checkStateIndex(site, new_state_index)
+            targets.append((site, new_state_index))
+
+        pending = []
+        for site, new_state_index in targets:
             if site.current_state != new_state_index:
                 self._writeStateParams(site, new_state_index)
                 pending.append((site, new_state_index))
@@ -445,10 +455,16 @@ class ProtonationController:
                 "Length of state_vector must match number of titration sites."
             )
 
-        pending = []
+        # Validate every state index before writing any (atomic restore): a bad index must not leave
+        # earlier sites' parameters written into the force but uncommitted.
+        targets = []
         for site_index, new_state_index in enumerate(state_vector):
             site = self.titration_sites[site_index]
             self._checkStateIndex(site, new_state_index)
+            targets.append((site, new_state_index))
+
+        pending = []
+        for site, new_state_index in targets:
             self._writeStateParams(site, new_state_index)
             pending.append((site, new_state_index))
         self._commitPending(pending)

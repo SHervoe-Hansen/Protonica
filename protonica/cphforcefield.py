@@ -11,7 +11,6 @@ Contributors:
     Nobuyuki Matubayasi
 
 Institution: The University of Osaka
-Funding: [Include funding source here]
 
 Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
 All rights reserved.
@@ -274,7 +273,16 @@ class CpHForceField(ForceField):
             res_name = _require_attr(residue, 'name')
             residue_states: List[ProtonationState] = []
 
-            for state in protons.findall('State'):
+            for expected_index, state in enumerate(protons.findall('State')):
+                # States are consumed in document order and indexed positionally downstream, so an
+                # explicit index attribute (when present) must match that position -- otherwise a
+                # reordered or gapped index would silently bind the wrong g_k / proton_count.
+                index_attr = state.get('index')
+                if index_attr is not None and int(index_attr) != expected_index:
+                    raise ValueError(
+                        f"Residue '{res_name}' has a <State> at position {expected_index} declaring "
+                        f"index='{index_attr}'. State indices must match document order (or be omitted)."
+                    )
                 atoms_list: List[Atom] = []
                 for atom_elem in state.findall('Atom'):
                     name = _require_attr(atom_elem, 'name')
@@ -288,6 +296,16 @@ class CpHForceField(ForceField):
                     if sigma_str is not None and epsilon_str is not None:
                         sigma = _require_float(atom_elem, 'sigma')
                         epsilon = _require_float(atom_elem, 'epsilon')
+                    elif sigma_str is not None or epsilon_str is not None:
+                        # Exactly one of sigma/epsilon was given. Refuse rather than silently
+                        # discarding it for a type default (or falling through to the misleading
+                        # "no explicit values" error below): half a pair is almost always a slip.
+                        given, missing = (('sigma', 'epsilon') if sigma_str is not None
+                                          else ('epsilon', 'sigma'))
+                        raise ValueError(
+                            f"Atom '{name}' in residue '{res_name}' specifies {given} without "
+                            f"{missing}; give both sigma and epsilon explicitly, or neither."
+                        )
                     elif atom_type and atom_type in default_params:
                         sigma = default_params[atom_type]['sigma']
                         epsilon = default_params[atom_type]['epsilon']

@@ -85,6 +85,55 @@ def test_missing_lj_parameters_raises(tmp_path):
         CpHForceField(str(path))
 
 
+# A Protons atom giving exactly one of sigma/epsilon (here sigma, no epsilon, no type default).
+TEST_XML_HALF_LJ = """
+<ForceField>
+    <Residue name="ASP">
+        <Protons>
+            <State index="0" g_k="0.0" proton_count="0">
+                <Atom name="OD1" charge="-0.8" sigma="0.1"/>
+            </State>
+        </Protons>
+    </Residue>
+</ForceField>
+"""
+
+
+def test_half_specified_lj_raises(tmp_path):
+    # Exactly one of sigma/epsilon is a slip: refuse with a precise message rather than silently
+    # using type defaults or the misleading "no explicit values" error.
+    path = tmp_path / "half_ff.xml"
+    path.write_text(TEST_XML_HALF_LJ)
+    with pytest.raises(ValueError, match="sigma without epsilon"):
+        CpHForceField(str(path))
+
+
+# Two states whose index attributes disagree with document order (index="1" appears first).
+TEST_XML_STATE_INDEX_OUT_OF_ORDER = """
+<ForceField>
+    <Residue name="ASP">
+        <Protons>
+            <State index="1" g_k="0.0" proton_count="0">
+                <Atom name="OD1" charge="-0.8" sigma="0.1" epsilon="0.1"/>
+            </State>
+            <State index="0" g_k="0.0" proton_count="1">
+                <Atom name="OD1" charge="-0.3" sigma="0.1" epsilon="0.1"/>
+            </State>
+        </Protons>
+    </Residue>
+</ForceField>
+"""
+
+
+def test_state_index_out_of_document_order_raises(tmp_path):
+    # States are consumed positionally, so an index attribute disagreeing with document order is
+    # rejected rather than silently binding the wrong g_k / proton_count.
+    path = tmp_path / "reordered_ff.xml"
+    path.write_text(TEST_XML_STATE_INDEX_OUT_OF_ORDER)
+    with pytest.raises(ValueError, match="index"):
+        CpHForceField(str(path))
+
+
 # =========================================================
 # Parsing of the real constant-pH force field
 # =========================================================

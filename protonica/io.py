@@ -22,7 +22,6 @@ Contributors:
     Nobuyuki Matubayasi
 
 Institution: The University of Osaka
-Funding: [Include funding source here]
 
 Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
 All rights reserved.
@@ -620,6 +619,32 @@ def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
     return data, residue_ids
 
 
+def _sync_dir(path: str) -> None:
+    """
+    fsync the directory containing ``path`` so a newly created file's directory entry is durable.
+
+    POSIX does not guarantee that fsync'ing a file also persists the directory entry that names it,
+    so after creating a log this makes the name itself crash-safe. Best-effort: silently skipped on
+    platforms or filesystems that cannot open or fsync a directory (e.g. Windows).
+
+    Parameters
+    ----------
+    path : str
+        A path whose containing directory should be fsync'd.
+    """
+    directory = os.path.dirname(os.path.abspath(path))
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
 def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool) -> None:
     """
     Create a new log file and write its committed header.
@@ -662,6 +687,10 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool) -> None
         f.write(HEADER_COMMIT)
 
         _sync_file(f)
+
+    # Also fsync the parent directory so the new file's directory entry is durable, not just its
+    # contents: POSIX does not guarantee the name is persisted by the file fsync alone.
+    _sync_dir(path)
 
 
 def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]:
@@ -943,16 +972,22 @@ class CpHMDLogWriter:
 
         f = open(path, "r+b")
 
-        if recover:
-            f.truncate(valid_end)
-            f.seek(valid_end)
+        # Close the handle on any failure during the post-open setup (truncate/seek/fsync can raise,
+        # e.g. on a read-only mount or an fsync error) rather than leaking it until garbage collection.
+        try:
+            if recover:
+                f.truncate(valid_end)
+                f.seek(valid_end)
 
-            if sync:
-                _sync_file(f)
-        else:
-            f.seek(0, os.SEEK_END)
+                if sync:
+                    _sync_file(f)
+            else:
+                f.seek(0, os.SEEK_END)
 
-        return cls(path, f, header, residue_ids, sync=sync)
+            return cls(path, f, header, residue_ids, sync=sync)
+        except BaseException:
+            f.close()
+            raise
 
     def append_record(self, record: Dict[str, Any]) -> None:
         """

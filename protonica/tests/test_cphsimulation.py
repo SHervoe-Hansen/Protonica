@@ -106,6 +106,15 @@ def test_freeze_none_raises_not_implemented(dummy_system, dummy_titration_sites)
         CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform, freeze=None)
 
 
+def test_invalid_freeze_token_rejected_without_topology(dummy_system, dummy_titration_sites):
+    # An unknown freeze token must be rejected the same way with or without a topology; the
+    # topology-less path previously accepted anything other than None and silently froze nothing.
+    integrator = createCpHMDIntegrator()
+    platform = Platform.getPlatformByName("Reference")
+    with pytest.raises(ValueError):
+        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform, freeze="protein")
+
+
 def test_freeze_solute_masks_non_water(dummy_system, dummy_titration_sites):
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
