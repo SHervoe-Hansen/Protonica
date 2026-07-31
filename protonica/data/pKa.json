@@ -24,20 +24,11 @@
     "LYS": {
       "default": 10.5
     },
-    "ARG": {
-      "default": 12.5
-    },
     "TYR": {
       "default": 10.1
     },
     "CYS": {
       "default": 8.3
-    },
-    "NTER": {
-      "default": 8.0
-    },
-    "CTER": {
-      "default": 3.1
     }
   }
 }

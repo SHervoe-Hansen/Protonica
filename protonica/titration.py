@@ -220,6 +220,13 @@ def protonation_bias(proposal: Proposal, titration_sites: List[TitrationSite],
     return bias
 
 
+# Reference-energy schemes that are known but not yet calibrated, so no reference-energy file is
+# shipped for them. Selecting one raises NotImplementedError with a clear "under construction"
+# message rather than a bare missing-file error; ship its file and drop it from this set once
+# calibrated (the dev calibration driver writes that file, see dev/README.md).
+_UNCALIBRATED_REFERENCE_MODELS = frozenset({"charge_neutralization_K+"})
+
+
 class TitrationManager:
     """
     Constant-pH Monte Carlo driver.
@@ -254,8 +261,8 @@ class TitrationManager:
             ``protonica/data/reference_energies/{forcefield_water}/{reference_model}.json``.
             ``"charge_accumulation"`` uses the uniform Ewald neutralizing background (the
             calibrated default). ``"charge_neutralization_K+"`` (explicit K+ co-ion) is under
-            construction: it ships placeholder zeros and currently raises
-            :class:`NotImplementedError` at construction.
+            construction: it is not yet calibrated (no reference-energy file is shipped) and
+            currently raises :class:`NotImplementedError` at construction.
         forcefield_water : str, default="amber10_tip3p"
             Force-field + water-model combination naming the reference-energy folder.
         rejection_velocities : {"reverse", "reinitialize"}, default="reverse"
@@ -295,6 +302,14 @@ class TitrationManager:
             with open(gref_path, 'r', encoding='utf-8') as file:
                 self.gref_map = json.load(file)
         except FileNotFoundError as exc:
+            if reference_model in _UNCALIBRATED_REFERENCE_MODELS:
+                raise NotImplementedError(
+                    f"The {reference_model!r} reference-energy scheme (explicit K+ co-ion) is under "
+                    f"construction and not yet calibrated, so no reference-energy file is shipped for "
+                    f"it; a run would otherwise drop the reference-energy term from the acceptance "
+                    f"criterion. Use the default 'charge_accumulation' scheme (see the net-charge "
+                    f"treatment in the docs)."
+                ) from exc
             raise FileNotFoundError(
                 f"No reference-energy file for forcefield_water={forcefield_water!r}, "
                 f"reference_model={reference_model!r} (looked for {gref_path})."
@@ -304,15 +319,6 @@ class TitrationManager:
             raise ValueError(
                 f"Reference energies in {gref_path} are declared in {gref_units!r}; "
                 f"the acceptance expects 'kJ/mol'."
-            )
-        gref_status = self.gref_map.get("metadata", {}).get("quantity", {}).get("status", "")
-        if isinstance(gref_status, str) and gref_status.strip().upper().startswith("PLACEHOLDER"):
-            raise NotImplementedError(
-                f"The {reference_model!r} reference-energy scheme for {forcefield_water!r} is not "
-                f"yet calibrated: {gref_path} ships placeholder zeros (metadata.quantity.status = "
-                f"{gref_status!r}), which would silently drop the reference-energy term from the "
-                f"acceptance criterion. Use the calibrated 'charge_accumulation' scheme; the "
-                f"co-ion scheme is under construction (see the net-charge treatment in the docs)."
             )
 
         # Label every microstate with its macrostate (pKa signature) so SingleSiteMove

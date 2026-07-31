@@ -388,6 +388,26 @@ def test_reference_energy_units_guard_rejects_non_kjmol():
         os.remove(bad_path)
 
 
+def test_uncalibrated_reference_model_raises_not_implemented():
+    # An under-construction reference-energy scheme ships no calibrated file, so selecting it must be
+    # refused at construction with a clear NotImplementedError, rather than a bare missing-file error
+    # or silently dropping the Delta G_ref term from the acceptance criterion. The co-ion
+    # charge_neutralization_K+ scheme is exactly such a case.
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    for _ in range(4):
+        system.addParticle(1.0)
+        nb.addParticle(0.0, 1.0, 0.0)
+    system.addForce(nb)
+    site = TitrationSite(residue_index=0, residue_name="ASP", current_state=0,
+                         protonation_states=[_pstate({"N": -0.5, "CA": 0.5}, 0),
+                                             _pstate({"N": 0.3, "CA": -0.3}, 1)])
+    with pytest.raises(NotImplementedError, match="not yet calibrated"):
+        CpHSimulation(None, system, createCpHMDIntegrator(), [site],
+                      Platform.getPlatformByName("Reference"),
+                      reference_model="charge_neutralization_K+")
+
+
 def test_assign_macrostates_partial_resolution_leaves_none():
     # HIP with both HD1 and HE2 toggling, but the pKa map defines only HD1 (no HE2, no default):
     # any state carrying HE2 is unresolved -> macrostate None; the HD1-only tautomer resolves.

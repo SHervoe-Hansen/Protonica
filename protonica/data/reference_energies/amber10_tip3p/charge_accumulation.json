@@ -380,15 +380,6 @@
     },
     "TYR": {
       "default": -314.4269963005723
-    },
-    "ARG": {
-      "default": 0.0
-    },
-    "NTER": {
-      "default": 0.0
-    },
-    "CTER": {
-      "default": 0.0
     }
   }
 }

@@ -31,10 +31,10 @@ handled, and the schemes that address it, are covered in {doc}`net-charge`.
 
 ```{warning}
 The alternative `charge_neutralization_K+` scheme, a co-ion neutralization with an explicit potassium
-ion (used with `neutralize=True` and `positive_ion="K+"` at build time), is selectable but not yet
-calibrated: its shipped file currently holds placeholder zeros, so a run would draw meaningless
-reference energies. It is under construction (see {doc}`net-charge`); use the default
-`charge_accumulation` scheme for quantitative work.
+ion (used with `neutralize=True` and `positive_ion="K+"` at build time), is under construction and not
+yet calibrated: no reference-energy file is shipped for it, and selecting it raises
+`NotImplementedError` at construction (see {doc}`net-charge`). Use the default `charge_accumulation`
+scheme for quantitative work.
 ```
 
 The loaded energies live in `sim.titration.gref_map` as a nested dictionary in kJ/mol, and can be
