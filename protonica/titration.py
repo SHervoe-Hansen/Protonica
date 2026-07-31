@@ -252,8 +252,10 @@ class TitrationManager:
         reference_model : str, default="charge_accumulation"
             Charge-neutrality scheme selecting the reference-energy file
             ``protonica/data/reference_energies/{forcefield_water}/{reference_model}.json``.
-            ``"charge_accumulation"`` uses the uniform Ewald neutralizing background;
-            ``"charge_neutralization_K+"`` uses explicit K+ counter-ions.
+            ``"charge_accumulation"`` uses the uniform Ewald neutralizing background (the
+            calibrated default). ``"charge_neutralization_K+"`` (explicit K+ co-ion) is under
+            construction: it ships placeholder zeros and currently raises
+            :class:`NotImplementedError` at construction.
         forcefield_water : str, default="amber10_tip3p"
             Force-field + water-model combination naming the reference-energy folder.
         rejection_velocities : {"reverse", "reinitialize"}, default="reverse"
@@ -302,6 +304,15 @@ class TitrationManager:
             raise ValueError(
                 f"Reference energies in {gref_path} are declared in {gref_units!r}; "
                 f"the acceptance expects 'kJ/mol'."
+            )
+        gref_status = self.gref_map.get("metadata", {}).get("quantity", {}).get("status", "")
+        if isinstance(gref_status, str) and gref_status.strip().upper().startswith("PLACEHOLDER"):
+            raise NotImplementedError(
+                f"The {reference_model!r} reference-energy scheme for {forcefield_water!r} is not "
+                f"yet calibrated: {gref_path} ships placeholder zeros (metadata.quantity.status = "
+                f"{gref_status!r}), which would silently drop the reference-energy term from the "
+                f"acceptance criterion. Use the calibrated 'charge_accumulation' scheme; the "
+                f"co-ion scheme is under construction (see the net-charge treatment in the docs)."
             )
 
         # Label every microstate with its macrostate (pKa signature) so SingleSiteMove
