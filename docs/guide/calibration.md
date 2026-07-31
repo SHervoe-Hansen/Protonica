@@ -1,10 +1,5 @@
 # Calibrating reference free energies
 
-```{note}
-The workflow and rationale are in place; step-by-step numbers and convergence diagnostics are still
-to be filled in.
-```
-
 Every titratable proton carries a **reference free energy** $\Delta G_\text{ref}$: the free energy
 of (de)protonating the *model compound* (a capped single residue) in bulk solvent. It is the
 environmental term that, together with the experimental model-compound pKa, anchors the acceptance
@@ -28,16 +23,18 @@ It is estimated with a dependency-free BAR / MBAR implementation over $\lambda$ 
 
 ## Running it
 
-The calibration driver lives in `dev/run_calibration.py`. It builds each solvated model compound,
-runs the $\lambda$-window charging free energy, combines the carboxylate microstates, and writes a
-`reference_energies.json`:
+The calibration driver lives in `dev/run_calibration.py` (a maintainer tool, not part of the
+installed package); the full workflow, including the sampling presets, the carboxylate microstate
+combination, the one-GPU-per-node job array, and validation, is documented in `dev/README.md`. In
+brief, it builds each solvated model compound, runs the $\lambda$-window charging free energy,
+Boltzmann-combines the carboxylate microstates, and writes a reference-energy JSON:
 
 ```bash
-python dev/run_calibration.py --all --protocol production \
-    --combine --output reference_energies.json
+python dev/run_calibration.py --all --protocol production --output reference_energies.json
 ```
 
-Then point any constant-pH run at the calibrated file:
+Validate the result by titrating each model compound at `pH = pKa` (a correct $\Delta G_\text{ref}$
+gives ~50% protonated):
 
 ```bash
 python dev/run_validation.py --all --reference-energies reference_energies.json
@@ -49,5 +46,3 @@ or, in the API, inject it into `sim.titration.gref_map` before running.
 The theory: {doc}`../theory/dgref-calibration`. The end-to-end example that consumes the calibrated
 values: {doc}`anniversary`.
 ```
-
-<!-- TODO: per-residue lambda schedules, bootstrap CIs, the OD1/OD2 symmetry QC gate, worked numbers. -->
