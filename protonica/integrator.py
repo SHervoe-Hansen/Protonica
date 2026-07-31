@@ -42,7 +42,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-from typing import Iterable, Optional, Set
+from typing import Any, Iterable, Optional, Set
 from openmm import unit as u
 from openmm import CompoundIntegrator, LangevinMiddleIntegrator, CustomIntegrator, Vec3
 
@@ -208,7 +208,8 @@ def _createNCMCPropagator(
 # Freezing: selection resolution + per-DOF mask application
 # ============================================================
 
-def selectFrozenAtoms(topology, freeze: Optional[str], titration_sites=None) -> Set[int]:
+def selectFrozenAtoms(topology: Any, freeze: Optional[str],
+                      titration_sites: Optional[Iterable[Any]] = None) -> Set[int]:
     """
     Resolve a freeze selection to the set of atom indices held fixed during the NCMC switch.
 

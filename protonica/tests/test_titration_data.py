@@ -142,7 +142,7 @@ def test_get_random_state_never_returns_current_with_many_states():
 
 def test_repr_contains_identity(site: TitrationSite):
     text = repr(site)
-    assert "residue_name=TEST" in text
+    assert "residue_name='TEST'" in text          # string values are now quoted (repr-correct)
     assert "residue_index=0" in text
 
 

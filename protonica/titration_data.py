@@ -216,7 +216,7 @@ class TitrationSite:
 
     def __repr__(self) -> str:
         return (
-            f"TitrationSite(residue_name={self.residue_name}, "
+            f"TitrationSite(residue_name={self.residue_name!r}, "
             f"residue_index={self.residue_index}, "
             f"protonation_states={self.protonation_states}, "
             f"current_state={self.current_state})"

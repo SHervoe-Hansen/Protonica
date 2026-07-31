@@ -43,7 +43,7 @@ __author__ = "Stefan Hervø-Hansen"
 from openmm import NonbondedForce
 import numbers
 import warnings
-from typing import Any
+from typing import Any, Dict, List, Optional, Sequence
 
 
 def _validate_int(value: Any, label: str) -> None:
@@ -117,7 +117,6 @@ class ProtonationController:
             If any site has no protonation states, or an initial ``current_state``
             that does not index one of its states.
         """
-        self.simulation = simulation
         self.context = simulation.context
         self.system = simulation.system
 
@@ -230,7 +229,7 @@ class ProtonationController:
         """
         return len(self.titration_sites)
 
-    def getState(self, site_index):
+    def getState(self, site_index: int) -> int:
         """
         Return the current protonation-state index of a site.
 
@@ -246,7 +245,7 @@ class ProtonationController:
         """
         return self._site(site_index).current_state
 
-    def getStateVector(self):
+    def getStateVector(self) -> List[int]:
         """
         Return the current protonation-state index of every site.
 
@@ -324,7 +323,7 @@ class ProtonationController:
         The state's scaled 1-4 exceptions are written alongside the particle
         parameters so the 1-4 electrostatics/LJ track the charge change (see
         :func:`protonica.protonationbuilder.bindNonbondedExceptions`). ``exceptions``
-        is empty -- and this a no-op -- when the site was never bound to a force or
+        is empty -- and this is a no-op -- when the site was never bound to a force or
         the system defines no such exceptions.
         """
         state = site.protonation_states[state_index]
@@ -368,7 +367,7 @@ class ProtonationController:
     # State modification
     # ------------------------------------------------------------------
 
-    def setState(self, site_index, new_state_index, strict=True):
+    def setState(self, site_index: int, new_state_index: int, strict: bool = True) -> None:
         """
         Switch a single site to ``new_state_index`` and sync the Context.
 
@@ -399,7 +398,7 @@ class ProtonationController:
         self._writeStateParams(site, new_state_index)
         self._commitPending([(site, new_state_index)])
 
-    def setStates(self, mapping):
+    def setStates(self, mapping: Dict[int, int]) -> None:
         """
         Switch a subset of sites in a single Context update.
 
@@ -426,7 +425,7 @@ class ProtonationController:
                 pending.append((site, new_state_index))
         self._commitPending(pending)
 
-    def setStateVector(self, state_vector):
+    def setStateVector(self, state_vector: Sequence[int]) -> None:
         """
         Set every site to the state given by ``state_vector`` in a single Context
         update.
@@ -469,7 +468,7 @@ class ProtonationController:
             pending.append((site, new_state_index))
         self._commitPending(pending)
 
-    def pushCurrentState(self):
+    def pushCurrentState(self) -> None:
         """
         Write every site's current protonation state into the Context.
 

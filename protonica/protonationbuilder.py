@@ -1103,7 +1103,7 @@ class ProtonationBuilder:
         if len(shared_states) == 0:
             raise ValueError(f"No protonation states found for residue '{residue.name}'.")
         states: List[ProtonationState] = copy.deepcopy(shared_states)
-       
+
         # Map atom name -> Atom
         residue_atoms = {a.name: a for a in residue.atoms()}
 

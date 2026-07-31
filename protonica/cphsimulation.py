@@ -40,7 +40,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-from typing import Optional
+from typing import Optional, Sequence
 from openmm.app import Simulation
 import openmm as mm
 from openmm import unit as u
@@ -303,7 +303,7 @@ class CpHSimulation(Simulation):
         return self.pH
 
     def _RT(self) -> u.Quantity:
-        """Return the thermal energy of the system in RT units."""
+        """Return the thermal energy RT of the system (an energy Quantity, kJ/mol)."""
         return u.MOLAR_GAS_CONSTANT_R * self.temperature
 
     # ----------------------------------------------------------------------
@@ -407,7 +407,8 @@ class CpHSimulation(Simulation):
         self.protonation_log = writer
         return writer
 
-    def recordProtonationState(self, states=None, *, step=None, time=None) -> None:
+    def recordProtonationState(self, states: Optional[Sequence[int]] = None, *,
+                               step: Optional[int] = None, time: Optional[float] = None) -> None:
         """
         Append one record of the current protonation state to the attached log.
 

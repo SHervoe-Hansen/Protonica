@@ -185,13 +185,13 @@ class LinearPerturbation:
 
     def apply(
             self,
-            nonbonded,
+            nonbonded: mm.NonbondedForce,
             atoms_from: List[Atom],
             atoms_to: List[Atom],
-            lam=0.0,
+            lam: float = 0.0,
             exceptions_from: Optional[List[ExceptionParams]] = None,
             exceptions_to: Optional[List[ExceptionParams]] = None,
-    ):
+    ) -> None:
         """
         Apply interpolated nonbonded parameters for a given λ.
 
@@ -374,8 +374,10 @@ class NCMCDriver:
 
         return [i / self.n_segments for i in range(self.n_segments + 1)]
 
-    def run(self, context, compound_integrator, nonbonded, atoms_from, atoms_to,
-            exceptions_from=None, exceptions_to=None):
+    def run(self, context: mm.Context, compound_integrator: mm.CompoundIntegrator,
+            nonbonded: mm.NonbondedForce, atoms_from: List[Atom], atoms_to: List[Atom],
+            exceptions_from: Optional[List[ExceptionParams]] = None,
+            exceptions_to: Optional[List[ExceptionParams]] = None) -> u.Quantity:
         """
         Execute the NCMC switching protocol.
 
