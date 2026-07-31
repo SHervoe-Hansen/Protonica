@@ -43,6 +43,17 @@ autodoc_default_options = {
     "members": True,
     "show-inheritance": True,
 }
+# Resilient API build. autodoc must import the package, which imports openmm (distributed through
+# conda-forge, not a reliable PyPI wheel) and numpy. When a dependency is importable -- the normal
+# case, including a Read the Docs build with the pinned wheels installed -- autodoc uses the real
+# module and renders full signatures. If a wheel is ever unavailable for the build interpreter, mock
+# only the missing one so the docstrings still build instead of the whole run failing on an import.
+autodoc_mock_imports = []
+for _dep in ("openmm", "numpy"):
+    try:
+        __import__(_dep)
+    except ImportError:
+        autodoc_mock_imports.append(_dep)
 # The codebase is uniformly NumPy-style; turn the Google parser off so nothing is mis-read.
 napoleon_numpy_docstring = True
 napoleon_google_docstring = False

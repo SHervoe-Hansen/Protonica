@@ -6,6 +6,7 @@ box or the sidebar to jump to a class or function.
 ```{toctree}
 :maxdepth: 1
 
+protonica
 cphsimulation
 cphforcefield
 protonationbuilder
