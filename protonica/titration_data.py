@@ -483,19 +483,3 @@ class TitrationData:
             Number of titratable protons in the state.
         """
         return self.titration_sites[site_index].protonation_states[state_index].proton_count
-
-
-# ---------------------------------------------------------------------------
-# ARCHITECTURE
-#
-# titration_data.py
-# │
-# ├── NonBondedParams   per-atom charge / Lennard-Jones parameters
-# ├── Atom              one atom (name, topology index, nonbonded params)
-# ├── ProtonationState  one microstate (its atoms, reference energy, proton count)
-# ├── TitrationSite     one titratable residue (all its protonation states)
-# └── TitrationData     indexed accessor over a list of TitrationSite for MC/NCMC
-#
-# NOTE: the runtime Monte Carlo driver ``TitrationManager`` lives in ``titration.py``
-# (not here); it coordinates the proposal pipeline and acceptance criterion.
-# ---------------------------------------------------------------------------
