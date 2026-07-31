@@ -12,15 +12,18 @@ alone. Until calibrated these are placeholder ``0.0``.
 
 This module implements the two halves of that calibration:
 
-* **Estimator (B)** -- :func:`charging_free_energy` / :func:`calibrate_site`. Because the
-  dummy-proton model changes only partial charges between states (Lennard-Jones parameters
-  are identical, verified per residue), the transformation is a pure electrostatic charging
-  along the SAME linear-charge path the NCMC switch uses (:class:`protonica.ncmc.LinearPerturbation`,
-  scaled 1-4 exceptions included). No softcore, no endpoint singularity. The free energy is
-  estimated by equilibrium sampling at a ladder of lambda windows and the Bennett acceptance
-  ratio (:func:`bar`). ``Delta G_ref`` is that charging free energy from the protonated to the
-  deprotonated charge set, referenced -- for multi-proton sites -- to the fully protonated
-  form (e.g. HIP->HIE gives HD1, HIP->HID gives HE2).
+* **Estimator (B)** -- :func:`calibrate_site`, built on :func:`charging_free_energy_mbar` and
+  :func:`macrostate_charging_free_energy` (with :func:`charging_free_energy` / :func:`bar` as a
+  lower-level cross-check). Because the dummy-proton model changes only partial charges between
+  states (Lennard-Jones parameters are identical, verified per residue), the transformation is a
+  pure electrostatic charging along the SAME linear-charge path the NCMC switch uses
+  (:class:`protonica.ncmc.LinearPerturbation`, scaled 1-4 exceptions included). No softcore, no
+  endpoint singularity. The free energy is estimated by equilibrium sampling at a ladder of lambda
+  windows and the multistate Bennett acceptance ratio (:func:`mbar`); a channel represented by
+  several protonated microstates (a carboxylate's four syn/anti x OD1/OD2 rotamers) is
+  Boltzmann-combined into one macrostate reference energy. ``Delta G_ref`` is that charging free
+  energy from the protonated to the deprotonated charge set, referenced -- for multi-proton sites
+  -- to the fully protonated form (e.g. HIP->HIE gives HD1, HIP->HID gives HE2).
 
 * **Validator + fine-tune (A)** -- :func:`titration_fraction` / :func:`refine_reference_energy`.
   Run constant-pH MD on the model compound at ``pH = pKa`` and confirm it is ~50% protonated;
@@ -32,7 +35,7 @@ by matching the calibration and production boxes so the molecule-independent sel
 cancels in the pKa-relevant difference, or by the net-neutral co-ion scheme -- rather than by
 an explicit correction here. :func:`build_solvated_model_compound` prepares the solvated model-compound
 :class:`~protonica.cphsimulation.CpHSimulation` end-to-end (build sites -> solvate -> PME ->
-minimise) on any platform, so the whole workflow is runnable on a GPU.
+minimize) on any platform, so the whole workflow is runnable on a GPU.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -215,7 +218,7 @@ def build_solvated_model_compound(
     ionic_strength_M : float, default=0.0
         Added-salt ionic strength (molar).
     neutralize : bool, default=False
-        Whether ``addSolvent`` adds counter-ions to neutralise net charge. ``False`` suits the
+        Whether ``addSolvent`` adds counter-ions to neutralize net charge. ``False`` suits the
         uniform-background ("charge_accumulation") scheme, where the net charge is handled by
         the Ewald background; set ``True`` (with ``positive_ion="K+"``) for the explicit co-ion
         scheme.
@@ -250,7 +253,7 @@ def build_solvated_model_compound(
     Returns
     -------
     CpHSimulation
-        A minimised, solvated model-compound simulation with velocities set, ready for
+        A minimized, solvated model-compound simulation with velocities set, ready for
         :func:`calibrate_site` and :func:`titration_fraction`.
     """
     from .cphsimulation import CpHSimulation  # local import: no top-level cphsimulation cycle
@@ -534,6 +537,14 @@ def identify_transformations(site: TitrationSite, keys: Sequence[str]) -> List[T
     ------
     ValueError
         If a key cannot be resolved to a single-proton state pair.
+
+    Notes
+    -----
+    The ``"default"`` transformation keeps only a single representative protonated microstate and
+    is used for the titration validator (:func:`titration_fraction`), which discriminates by proton
+    count. The estimator does **not** use it for multi-microstate channels: :func:`calibrate_site`
+    combines the full microstate set via :func:`channel_microstates` and
+    :func:`macrostate_charging_free_energy` to avoid a single-rotamer bias.
     """
     states = site.protonation_states
     proton_counts = [s.proton_count for s in states]
@@ -1313,13 +1324,18 @@ def calibrate_site(simulation: "CpHSimulation", protocol: CalibrationProtocol, *
     """
     Estimate every reference deprotonation free energy of a model compound's site.
 
-    Runs :func:`charging_free_energy` for each channel identified by
-    :func:`identify_transformations`.
+    Routes every channel through :func:`channel_microstates` and
+    :func:`macrostate_charging_free_energy`, so a channel represented by several protonated
+    microstates (a carboxylate's four syn/anti x OD1/OD2 rotamers) is Boltzmann-combined into one
+    **macrostate** reference energy rather than represented by a single rotamer, which would bias
+    ``Delta G_ref`` whenever the rotamers differ in energy (see
+    :func:`boltzmann_combine_reference_energies`). A single-microstate channel (histidine
+    ``"HD1"`` / ``"HE2"``, CYS, LYS, TYR) reduces to one :func:`charging_free_energy_mbar` call.
 
     Parameters
     ----------
     simulation : CpHSimulation
-        The solvated model-compound simulation (see :func:`charging_free_energy`).
+        The solvated model-compound simulation (see :func:`charging_free_energy_mbar`).
     protocol : CalibrationProtocol
         Sampling schedule.
     site_index : int, default=0
@@ -1331,7 +1347,8 @@ def calibrate_site(simulation: "CpHSimulation", protocol: CalibrationProtocol, *
     Returns
     -------
     dict of {str: (float, float)}
-        ``{key: (Delta G_ref_kJ_per_mol, std_kJ_per_mol)}`` -- the raw charging free energies.
+        ``{key: (Delta G_ref_kJ_per_mol, std_kJ_per_mol)}`` -- the macrostate charging free
+        energies (Boltzmann-combined over each channel's protonated microstates).
     """
     site = simulation.titrationSites[site_index]
     if keys is None:
@@ -1339,11 +1356,13 @@ def calibrate_site(simulation: "CpHSimulation", protocol: CalibrationProtocol, *
         keys = list(residues.get(site.residue_name, {"default": None}).keys())
 
     results: Dict[str, Tuple[float, float]] = {}
-    for transform in identify_transformations(site, keys):
-        results[transform.key] = charging_free_energy(
-            simulation, transform.protonated_state, transform.deprotonated_state,
-            protocol, site_index=site_index,
+    for key in keys:
+        protonated_states, deprotonated_state = channel_microstates(site, key)
+        macro = macrostate_charging_free_energy(
+            simulation, protonated_states, deprotonated_state, protocol,
+            site_index=site_index,
         )
+        results[key] = (macro.delta_g, macro.std)
     return results
 
 
@@ -1553,9 +1572,9 @@ class ChannelCalibration:
     Attributes
     ----------
     delta_g : float
-        Estimator (B) charging free energy ``G(A-) - G(AH)``, in kJ/mol.
+        Estimator (B) macrostate charging free energy ``G(A-) - G(AH)``, in kJ/mol.
     std : float
-        BAR standard error of ``delta_g`` in kJ/mol (``nan`` if not bootstrapped).
+        Propagated bootstrap standard error of ``delta_g`` in kJ/mol (``nan`` if not bootstrapped).
     fraction_protonated : float, optional
         Validator (A) result: the fraction of the run protonated at ``pH = pKa`` in the last
         validation round (target 0.5). ``None`` if not validated.
