@@ -71,8 +71,8 @@ def assign_macrostates(sites: List[TitrationSite], pka_map: Dict[str, Any]) -> N
       HIE -> ``(pKa_e,)`` are distinct, while HIP -> ``(pKa_d, pKa_e)``.
 
     The pKa is resolved by titratable-atom name (falling back to the residue ``default``),
-    the same lookup :meth:`TitrationManager._acceptMove` uses, so the grouping and the
-    acceptance bias stay consistent. The signature is written to
+    the same lookup :func:`protonation_bias` uses, so the grouping and the acceptance bias
+    stay consistent. The signature is written to
     :attr:`~protonica.titration_data.ProtonationState.macrostate` in place.
 
     Parameters

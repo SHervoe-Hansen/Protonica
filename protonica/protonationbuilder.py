@@ -528,7 +528,9 @@ class ProtonationBuilder:
         Parameters
         ----------
         fix : bool, optional
-            If True, swap inverted proton pairs in place.
+            If True, rotate any proton in the wrong basin 180 deg about its C-O bond axis into the
+            correct (AMBER-convention) basin. This is a rotation, not a position swap (see the
+            method summary, which explains why a swap cannot fix the same-basin case).
         threshold_deg : float, optional
             A proton is classified "trans" if ``|dihedral| > threshold_deg``, else "cis".
         verbose : bool, optional

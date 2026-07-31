@@ -54,8 +54,9 @@ sim = build_solvated_model_compound(
 
 By default every titratable residue in the structure is activated. Passing `titratable_residues=[...]`
 (a list of residue indices) restricts the set, and the call also exposes the box padding, the water
-model, the nonbonded cutoff, the constraints, and whether to neutralize the box, so it covers both the
-uniform-background and the explicit-counterion reference schemes (see {doc}`titration-settings`).
+model, the nonbonded cutoff, the constraints, and whether to neutralize the box with an explicit co-ion
+at build time. The reference-energy scheme itself is chosen separately (`reference_model`); only the
+uniform-background scheme is calibrated today (see {doc}`titration-settings`).
 
 ### A protein (long route)
 

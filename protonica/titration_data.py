@@ -379,9 +379,10 @@ class TitrationData:
 
     ``TitrationData`` wraps the list of titration sites produced by the builder and
     exposes convenient ``(site_index, state_index)`` lookups of the per-state charges,
-    reference energies, proton counts, and atom indices used by the Monte Carlo
-    proposal and NCMC kernels. It does not modify the OpenMM ``System``; it only
-    organizes existing metadata for fast access.
+    reference energies, proton counts, and atom indices. It is a thin metadata accessor
+    over the same sites the Monte Carlo proposal and NCMC kernels use -- those read the
+    ``protonation_states`` directly rather than through these accessors. It does not modify
+    the OpenMM ``System``; it only organizes existing metadata for fast access.
 
     Parameters
     ----------

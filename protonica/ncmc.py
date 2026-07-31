@@ -337,14 +337,15 @@ class NCMCDriver:
     """
     Execute a nonequilibrium switching protocol.
 
-    The protocol performs a sequence of λ updates while accumulating
-    nonequilibrium work:
+    Each segment is perturb -> accumulate work -> propagate: advance λ at fixed
+    coordinates and record the work increment, then relax the coordinates at the
+    new λ (which does no work):
 
-        propagate dynamics
-        compute U_old
-        update parameters
-        compute U_new
-        W += U_new − U_old
+        compute U_old            (at the current λ)
+        update parameters        (perturb λ_i -> λ_j, at fixed coordinates)
+        compute U_new            (at the new λ)
+        W += U_new − U_old       (the work increment)
+        propagate dynamics       (relax the coordinates at the new λ)
     """
 
     propagation_kernel: PropagationKernel = field(default_factory=PropagationKernel)
@@ -435,12 +436,9 @@ class NCMCDriver:
 
             for lam_i, lam_j in zip(lambdas[:-1], lambdas[1:]):
 
-                if self.propagation_kernel.steps_per_segment > 0:
-
-                    compound_integrator.step(
-                        self.propagation_kernel.steps_per_segment
-                    )
-
+                # Perturbation: advance lambda (lam_i -> lam_j) at FIXED coordinates and record the
+                # work increment U_{lam_j}(x) - U_{lam_i}(x). This is the only step that does protocol
+                # work, and it is evaluated before the propagation below moves the coordinates.
                 U_old = context.getState(
                     getEnergy=True
                 ).getPotentialEnergy()
@@ -455,6 +453,14 @@ class NCMCDriver:
                 ).getPotentialEnergy()
 
                 work.add(U_new - U_old)
+
+                # Propagation: relax the coordinates at the NEW lambda (does no protocol work). It
+                # follows the perturbation and work, so each segment is perturb -> work -> propagate.
+                if self.propagation_kernel.steps_per_segment > 0:
+
+                    compound_integrator.step(
+                        self.propagation_kernel.steps_per_segment
+                    )
 
         finally:
 
