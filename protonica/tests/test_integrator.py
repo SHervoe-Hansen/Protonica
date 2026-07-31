@@ -161,6 +161,27 @@ def test_selectFrozenAtoms_titratable_missing_residue_index_raises():
         selectFrozenAtoms(_titratable_topology(), "titratable", titration_sites=[_site(999)])
 
 
+def test_createCpHMDIntegrator_applies_non_default_parameters():
+    # The defaults are exercised everywhere else; pin that the non-default knobs actually reach both
+    # integrators of the compound (index 0 Langevin MD, index 1 NCMC velocity-Verlet).
+    integ = createCpHMDIntegrator(
+        langevin_temperature=310.0 * u.kelvin,
+        langevin_friction_coefficient=2.0 * u.picosecond**-1,
+        langevin_stepsize=1.5 * u.femtosecond,
+        langevin_constraint_tolerance=1e-6,
+        vv_stepsize=0.5 * u.femtosecond,
+        vv_constraint_tolerance=1e-7,
+    )
+    md = integ.getIntegrator(0)
+    ncmc = integ.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    assert md.getTemperature().value_in_unit(u.kelvin) == pytest.approx(310.0)
+    assert md.getFriction().value_in_unit(u.picosecond**-1) == pytest.approx(2.0)
+    assert md.getStepSize().value_in_unit(u.femtosecond) == pytest.approx(1.5)
+    assert md.getConstraintTolerance() == pytest.approx(1e-6)
+    assert ncmc.getStepSize().value_in_unit(u.femtosecond) == pytest.approx(0.5)
+    assert ncmc.getConstraintTolerance() == pytest.approx(1e-7)
+
+
 # ---------------------------------------------------------------------------
 # Freeze mask vs. forces and constraints (the parts the free-particle tests can't see)
 # ---------------------------------------------------------------------------

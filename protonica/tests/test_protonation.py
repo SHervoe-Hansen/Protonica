@@ -17,7 +17,7 @@ from openmm import Platform, unit
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
 from protonica.protonation import ProtonationController
-from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
+from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams, ExceptionParams
 
 
 def _charge(nonbonded_force, index):
@@ -185,6 +185,38 @@ def test_setStates_atomic_on_bad_index(controller, two_site_simulation):
 
     assert _charge(0) == pytest.approx(q_before)       # site A's parameters were NOT written
     assert controller.getStateVector() == [0, 0]       # and no bookkeeping advanced
+
+
+def test_setState_writes_scaled_14_exception_parameters():
+    # _writeStateParams also writes a state's scaled 1-4 exceptions -- the branch every other fixture
+    # leaves empty. Build a force with one exception and two states that scale its chargeProd
+    # differently, then confirm switching state rewrites the exception in the force.
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    for _ in range(2):
+        system.addParticle(1.0)
+        nb.addParticle(0.0, 0.3, 0.0)
+    # Keep the exception non-excluded (nonzero epsilon) in the initial force and every state: OpenMM
+    # forbids updateParametersInContext from turning an exclusion (chargeProd=0, epsilon=0) into a
+    # non-excluded exception, so only the exception's values may change across states, not its category.
+    exc_index = nb.addException(0, 1, 0.5, 0.3, 0.1)          # one non-excluded 1-4 exception
+    system.addForce(nb)
+
+    def _state(charge_prod, proton_count):
+        return ProtonationState(
+            atoms=[Atom("A", 0, NonBondedParams(0.1, 0.3, 0.0)),
+                   Atom("B", 1, NonBondedParams(-0.1, 0.3, 0.0))],
+            exceptions=[ExceptionParams(exc_index, 0, 1, charge_prod, 0.3, 0.1)],
+            proton_count=proton_count,
+        )
+    site = TitrationSite(residue_index=0, residue_name="ASP", current_state=0,
+                         protonation_states=[_state(0.11, 0), _state(0.99, 1)])
+    sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
+                        Platform.getPlatformByName("Reference"))
+
+    sim.protonation.setState(0, 1)                            # writes state 1's exception via _writeStateParams
+    written = nb.getExceptionParameters(exc_index)[2]         # (p1, p2, chargeProd, sigma, epsilon)[2]
+    assert written.value_in_unit(written.unit) == pytest.approx(0.99)
 
 
 # =========================================================

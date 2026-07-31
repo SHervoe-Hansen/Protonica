@@ -186,6 +186,12 @@ def test_create_without_overwrite_on_existing_file_raises(tmp_path):
         CpHMDLogWriter.create(path, _header(), overwrite=False)
 
 
+def test_open_existing_nonexistent_path_raises(tmp_path):
+    # Reopening a log that does not exist must fail cleanly (the file is opened to find the valid end).
+    with pytest.raises(FileNotFoundError):
+        CpHMDLogWriter.open_existing(str(tmp_path / "does_not_exist.logbin"))
+
+
 def test_create_overwrite_replaces_existing_log(tmp_path):
     # Overwriting a longer existing log with a fresh (shorter) header must leave no trace of
     # the old records -- the "wb" truncation, not a partial overlay.
@@ -293,6 +299,24 @@ def test_truncated_trailing_record_strict_raises_lenient_stops(tmp_path):
 
     lenient = load_log(path, states_as_dict=False)["records"]
     assert [r["step"] for r in lenient] == [1]
+    with pytest.raises((EOFError, ValueError)):
+        load_log(path, strict=True)
+
+
+def test_corrupt_record_commit_marker_lenient_stops_strict_raises(tmp_path):
+    # The LAST record is fully written but its DONE commit marker (final 4 bytes) is overwritten with
+    # a present-but-wrong value, so the record was never committed: lenient reads drop it, strict raise.
+    path = str(tmp_path / "rec_commit.logbin")
+    with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+        log.append(step=2, time=2.0, pH=7.0, states=[1, 1])
+
+    with open(path, "r+b") as f:
+        f.seek(-4, os.SEEK_END)             # the trailing REC_COMMIT ("DONE") marker
+        f.write(b"XXXX")                    # 4 bytes, present but not "DONE"
+
+    lenient = load_log(path, states_as_dict=False)["records"]
+    assert [r["step"] for r in lenient] == [1]              # the uncommitted record is dropped
     with pytest.raises((EOFError, ValueError)):
         load_log(path, strict=True)
 

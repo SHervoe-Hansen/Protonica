@@ -299,6 +299,20 @@ def test_calibrate_site_orchestrates_default_channel():
     assert delta_g == pytest.approx(expected, abs=1e-3)
 
 
+def test_calibrate_site_default_channel_combines_microstates_not_single_rotamer():
+    # Guards the single-rotamer-bias fix: calibrate_site must route a multi-microstate "default"
+    # channel through the macrostate combiner (channel_microstates + macrostate_charging_free_energy),
+    # not pick one representative rotamer. With two identical protonated microstates the macrostate is
+    # more stable by exactly kT ln 2, so a single-rotamer result would be off by that amount.
+    sim, _nb = _degenerate_microstate_sim(r=0.3)
+    protocol = _fixed_config_protocol()
+    single = macrostate_charging_free_energy(sim, [0], 2, protocol).delta_g
+    kt = _kt(sim.temperature.value_in_unit(u.kelvin))
+
+    dg, _std = calibrate_site(sim, protocol, keys=["default"])["default"]
+    assert dg == pytest.approx(single + kt * math.log(2), abs=1e-2)   # Boltzmann-combined, not single
+
+
 # ---------------------------------------------------------------------------
 # End-to-end: build a real solvated model compound and run the estimator
 # ---------------------------------------------------------------------------

@@ -7,8 +7,9 @@ import openmm as mm
 import openmm.app as app
 from openmm import Platform, unit
 
-from protonica.cphsimulation import CpHSimulation
+from protonica.cphsimulation import CpHSimulation, _resolve_ncmc_driver
 from protonica.integrator import createCpHMDIntegrator, NCMC_INTEGRATOR_INDEX
+from protonica.ncmc import NCMCDriver
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 from protonica.moves import Scheduler
 from protonica.io import load_log
@@ -113,6 +114,39 @@ def test_invalid_freeze_token_rejected_without_topology(dummy_system, dummy_titr
     platform = Platform.getPlatformByName("Reference")
     with pytest.raises(ValueError):
         CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform, freeze="protein")
+
+
+def test_resolve_ncmc_driver_rejects_driver_and_scalars_together():
+    with pytest.raises(ValueError, match="not both"):
+        _resolve_ncmc_driver(NCMCDriver(), perturbation_steps=10, propagation_steps=None)
+
+
+def test_resolve_ncmc_driver_rejects_nonpositive_perturbation_steps():
+    with pytest.raises(ValueError, match="perturbation_steps must be >= 1"):
+        _resolve_ncmc_driver(None, perturbation_steps=0, propagation_steps=None)
+
+
+def test_resolve_ncmc_driver_rejects_negative_propagation_steps():
+    with pytest.raises(ValueError, match="propagation_steps must be >= 0"):
+        _resolve_ncmc_driver(None, perturbation_steps=None, propagation_steps=-1)
+
+
+def test_buildLogHeader_metadata_topology_less(dummy_simulation):
+    # The header is built from the sites, with a topology-less fallback (empty chain, residue index
+    # as resSeq). Pin the metadata and the per-site residue entries.
+    header = dummy_simulation._buildLogHeader("MySystem", 0.15)
+    assert header["format"] == "CpHMD_protonation_states_v1"
+    assert header["system_name"] == "MySystem"
+    assert header["ionic_strength_M"] == pytest.approx(0.15)
+    assert header["temperature_K"] == pytest.approx(
+        dummy_simulation.temperature.value_in_unit(unit.kelvin))
+    assert set(header["residues"]) == {str(s.residue_index) for s in dummy_simulation.titrationSites}
+    for site in dummy_simulation.titrationSites:
+        entry = header["residues"][str(site.residue_index)]
+        assert entry["name"] == site.residue_name
+        assert entry["chain"] == ""                          # topology-less fallback
+        assert entry["resSeq"] == site.residue_index
+        assert entry["possible_states"] == list(range(site.getNumStates()))
 
 
 def test_freeze_solute_masks_non_water(dummy_system, dummy_titration_sites):

@@ -100,6 +100,20 @@ def test_cache_and_restore_state_roundtrip():
     assert np.allclose(vel, v0)                               # velocities restored too, not just positions
 
 
+def test_cache_and_restore_state_restores_box_vectors():
+    # cache_state/restore_state also snapshot the periodic box vectors, so a box change during the
+    # switch (e.g. a barostat move) is reverted on restore/reject.
+    _, _, _, ctx = _two_charge_context()
+    box0 = ctx.getState().getPeriodicBoxVectors(asNumpy=True).value_in_unit(u.nanometer)
+    cached = cache_state(ctx)
+    ctx.setPeriodicBoxVectors(mm.Vec3(5, 0, 0) * u.nanometer,
+                              mm.Vec3(0, 6, 0) * u.nanometer,
+                              mm.Vec3(0, 0, 7) * u.nanometer)      # clobber the box
+    restore_state(ctx, cached)
+    box1 = ctx.getState().getPeriodicBoxVectors(asNumpy=True).value_in_unit(u.nanometer)
+    assert np.allclose(box1, box0)
+
+
 # ---------------------------------------------------------------------------
 # LinearPerturbation
 # ---------------------------------------------------------------------------
@@ -196,6 +210,23 @@ def test_ncmc_driver_zero_propagation_work_equals_delta_U():
     assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(
         (u_to - u_from).value_in_unit(u.kilojoule_per_mole), abs=1e-4)
     assert abs(work.value_in_unit(u.kilojoule_per_mole)) > 1.0     # genuinely nonzero switch
+
+
+def test_ncmc_driver_single_segment_is_the_instantaneous_limit():
+    # n_segments=1 is the instantaneous titration: a single lambda step 0 -> 1 with no propagation, so
+    # the work is exactly Delta U = U(atoms_to) - U(atoms_from).
+    assert NCMCDriver(n_segments=1).lambda_schedule() == [0.0, 1.0]
+    _, nb, integ, ctx = _two_charge_context()
+    a_from = [_atom("A", 0, 0.8), _atom("B", 1, 0.8)]
+    a_to = [_atom("A", 0, 0.8), _atom("B", 1, -0.8)]
+    u_from = _potential(ctx, nb, a_from, 0.0)
+    u_to = _potential(ctx, nb, a_to, 0.0)
+    _potential(ctx, nb, a_from, 0.0)                              # reset context to atoms_from
+
+    work = NCMCDriver(n_segments=1, propagation_kernel=PropagationKernel(steps_per_segment=0)).run(
+        context=ctx, compound_integrator=integ, nonbonded=nb, atoms_from=a_from, atoms_to=a_to)
+    assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(
+        (u_to - u_from).value_in_unit(u.kilojoule_per_mole), abs=1e-4)
 
 
 def test_ncmc_driver_restores_md_integrator_and_applies_final_state():
