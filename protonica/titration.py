@@ -286,7 +286,7 @@ class TitrationManager:
         # noinspection PyProtectedMember
         self.titration_data = simulation._titration_data
 
-        # Build pKa map for future reference   TODO: Make this BETTER later
+        # Build pKa map for future reference
         data_dir = Path(__file__).resolve().parent / "data"
         with open(data_dir / "pKa.json", 'r', encoding='utf-8') as file:
             self.pka_map = json.load(file)
