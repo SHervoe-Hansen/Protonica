@@ -1,0 +1,127 @@
+# Reference free energies
+
+The chemical bias in the {doc}`acceptance criterion <acceptance-criterion>` needs one number per
+titratable proton: the *reference free energy* $\Delta G_\text{ref}$ of (de)protonating the *model
+compound* in bulk solvent. This page defines it, sets out how it is estimated, how several microstates
+are combined into one value when a residue's protons do not correspond one to one with its experimental
+$\mathrm{p}K_a$, and how it is calibrated.
+
+## Definition
+
+$$
+\Delta G_\text{ref} \;=\; G(\mathrm{A}^-) - G(\mathrm{AH})
+\;=\; -k_\mathrm{B}T \,\ln \frac{Z_\text{ref}(\mathrm{A}^-)}{Z_\text{ref}(\mathrm{AH})},
+$$
+
+the free energy of the deprotonated state relative to the protonated state of the model compound. It is
+a *relative* free energy referenced to the protonated form; the proton's standard chemical potential is
+carried separately by the experimental $\mathrm{p}K_a$ term, which is exactly the split the
+{doc}`acceptance-criterion` makes when it eliminates $\mu^\circ_{\mathrm{H}^+}$.
+
+In this model the (de)protonation is a pure charge transformation: the Lennard-Jones $\sigma$ and
+$\epsilon$ are identical across states (the dummy protons are charge-free point sites), so there is no
+softcore and no endpoint singularity, and $\Delta G_\text{ref}$ is the clean electrostatic *charging*
+free energy along the same linear-charge path the {doc}`ncmc-switching` drives.
+
+## The environmental correction and the acceptance criterion
+
+The reference free energy is not used on its own; it enters the {doc}`acceptance criterion
+<acceptance-criterion>` as one part of the free-energy change that drives a titration. For a single site,
+that effective free energy separates into two physically distinct contributions,
+
+$$
+\Delta G_\text{eff} =
+\underbrace{k_\mathrm{B}T \ln 10\,(\mathrm{pH} - \mathrm{p}K_a^\text{ref})}_{\text{reference reaction}}
+\;+\;
+\underbrace{\Delta U + \Delta G^\text{ref}_{\mathrm{A}^-}}_{\text{environmental correction}} .
+$$
+
+The first term is what the (de)protonation would cost for the isolated model compound in bulk solvent,
+fixed entirely by its experimental $\mathrm{p}K_a$. The second is the correction for the site sitting in
+its real environment rather than in bulk: $\Delta G^\text{ref}_{\mathrm{A}^-}$ is the model compound's
+bulk deprotonation free energy, the quantity this page calibrates, and $\Delta U$ is the additional
+energy change the surroundings impose. Their sum is the environmental term the {doc}`acceptance-criterion`
+weights, and it is what a constant-pH simulation reports as the shifted, in-environment $\mathrm{p}K_a$
+of the site.
+
+The reference energy therefore plays one specific role: it is the bulk baseline against which $\Delta U$
+measures the environment, so that a known model-compound $\mathrm{p}K_a$ and a computed $\Delta U$
+together fix the site's titration in place. Building the reference this way also cancels the
+standard-state proton chemical potential $\mu^\circ_{\mathrm{H}^+}$, which a classical force field cannot
+evaluate; that cancellation is worked through in the {doc}`acceptance-criterion`.
+
+## The charging free energy
+
+The charging free energy is computed from equilibrium molecular dynamics at a set of $\lambda$ windows
+and combined with a dependency-free multistate Bennett acceptance ratio (MBAR) estimator, with no
+`pymbar` dependency. Each retained frame's reduced potential is recorded in every window, not only its
+neighbors, and the estimate carries an autocorrelation-aware block-bootstrap uncertainty together with
+the adjacent-window overlap; a hysteretic or under-converged window then shows up as low overlap and an
+honestly large error rather than a deceptively tight pairwise value, and a sequential BAR estimate on
+the same frames is returned as a cross-check.
+
+Because a single proton carries charge, the $\lambda$ path changes the net charge of the box, and the
+value therefore depends on how that net charge is treated under particle-mesh Ewald. The shipped
+calibration uses the uniform Ewald neutralizing background, the treatment described in
+{doc}`../guide/net-charge`.
+
+## Combining microstates under one experimental pKa
+
+Experiment supplies a single $\mathrm{p}K_a$ for each titratable group, but the force field usually
+represents that one protonated form with several microstates, and there is no reason for their charging
+free energies to be equal. The protonated carboxylate is the clear case: the proton can sit on either
+oxygen in a syn or anti orientation, four microstates that share the one deprotonated endpoint and the
+one experimental $\mathrm{p}K_a$, yet each has its own $\Delta G_{\text{ref},i}$. Picking a single
+representative would bias the result whenever the rotamers differ in energy.
+
+The number that belongs in the acceptance criterion is the free energy of the whole macrostate, and it
+follows directly from the partition-function definition above. The macrostate is the union of its
+microstates, so its protonated partition function is their sum, $Z_\text{ref}(\mathrm{AH}) = \sum_i
+Z_\text{ref}(\mathrm{AH}_i)$, every term referenced to the one deprotonated state
+$Z_\text{ref}(\mathrm{A}^-)$. Writing each microstate through its own reference energy,
+$Z_\text{ref}(\mathrm{AH}_i) = Z_\text{ref}(\mathrm{A}^-)\,e^{+\Delta G_{\text{ref},i}/k_\mathrm{B}T}$,
+and substituting into the definition gives the macrostate reference energy as a log-sum-exp over the
+microstates,
+
+$$
+\Delta G_\text{ref}^\text{macro}
+= -k_\mathrm{B}T \ln \frac{Z_\text{ref}(\mathrm{A}^-)}{\sum_i Z_\text{ref}(\mathrm{AH}_i)}
+= k_\mathrm{B}T \,\ln \sum_i e^{+\Delta G_{\text{ref},i}/k_\mathrm{B}T}.
+$$
+
+The exponent is positive, not the textbook $-k_\mathrm{B}T\ln\sum_i e^{-G_i/k_\mathrm{B}T}$, because the
+reference energy is defined in the deprotonation direction, with the protonated partition function in the
+denominator. When the microstates are equivalent, all $\Delta G_{\text{ref},i} = \Delta G$, the sum
+collapses to $\Delta G + k_\mathrm{B}T \ln N$: the $N$ interchangeable rotamers give the protonated
+macrostate a $-k_\mathrm{B}T \ln N$ entropic stabilization, which raises the deprotonation free energy by
+$k_\mathrm{B}T \ln N$ above any single rotamer. Away from that limit the sum is dominated by the most
+stable protonated microstate, the one with the largest $\Delta G_{\text{ref},i}$. This is the same
+macrostate-versus-microstate bookkeeping the {doc}`move-selection` applies to the sampling, carried over
+to the reference free energy, so that the calibrated number reproduces the one experimental
+$\mathrm{p}K_a$ no matter how many microstates represent the form.
+
+## The calibration target
+
+$\Delta G_\text{ref}$ is calibrated so that, at $\mathrm{pH} = \mathrm{p}K_a$, the model compound sits
+at 50% protonated. That choice makes $\Delta G_\text{ref}$ cancel the force field's own protonation free
+energy, so the model compound obeys Henderson–Hasselbalch exactly. A refinement step nudges the estimate
+toward the fixed point,
+
+$$
+\Delta G_\text{ref}' \;=\; \Delta G_\text{ref} \;+\; k_\mathrm{B}T \,\ln\!\frac{f}{1-f},
+$$
+
+where $f$ is the observed protonated fraction at $\mathrm{pH} = \mathrm{p}K_a$.
+
+Because $\Delta G_\text{ref}$ depends on the solvent model, it has to be calibrated per force field and
+water model. Protonica ships values calibrated for amber10/TIP3P under the default Ewald-background
+scheme, so runs on that combination are quantitative as delivered; any other force field or water model
+is calibrated the same way.
+
+```{seealso}
+The estimator is `charging_free_energy_mbar` (with the underlying `mbar` and `bar`) in
+{mod}`protonica.calibration`; the microstate combination is `macrostate_charging_free_energy` and
+`boltzmann_combine_reference_energies`, and the fixed-point nudge is `refine_reference_energy`. The
+calibration workflow is {doc}`../guide/calibration`, and the net-charge treatment the values are tied to
+is {doc}`../guide/net-charge`.
+```

@@ -1,0 +1,20 @@
+# API reference
+
+Auto-generated from the package's NumPy-style docstrings — one page per module. Use the search
+box or the sidebar to jump to a class or function.
+
+```{toctree}
+:maxdepth: 1
+
+cphsimulation
+cphforcefield
+protonationbuilder
+titration
+titration_data
+protonation
+moves
+ncmc
+integrator
+io
+calibration
+```
