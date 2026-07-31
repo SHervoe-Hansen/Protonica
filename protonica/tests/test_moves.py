@@ -42,6 +42,7 @@ from protonica.moves import (
     Proposal,
     _macrostate_groups,
 )
+from protonica.titration import assign_macrostates
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
@@ -783,6 +784,84 @@ def test_kernel_is_not_balanced_with_uniform_microstate_target(ff):
 
     # ...while the degeneracy-free target IS balanced for the very same kernel.
     _assert_reversible(_degeneracy_free_pi(states, macro_energy), t)
+
+
+# --- 4. tautomer-resolved: HID != HIE inside a pair transfer (macrostate grouping + log_q) ---
+
+def test_pair_transfer_reports_macrostate_selection_log_q_for_histidine(ff):
+    # With HID and HIE labeled as DISTINCT macrostates (pKa 6.5 vs 7.1), a histidine donor going HIP
+    # (pc2) -> pc1 has TWO target macrostates but only ONE source macrostate (HIP), so log_q carries
+    # that ln 2 selection asymmetry. (For a single-macrostate-per-proton-count residue it is 0.)
+    his = _site_from_forcefield("HIP", ff, 0)
+    cys = _site_from_forcefield("CYS", ff, 1)
+    assign_macrostates([his, cys], {"residues": {"HIP": {"HD1": 6.5, "HE2": 7.1},
+                                                 "CYS": {"default": 8.3}}})
+    his.current_state = next(k for k, s in enumerate(his.protonation_states) if s.proton_count == 2)
+    cys.current_state = next(k for k, s in enumerate(cys.protonation_states) if s.proton_count == 0)
+    data = TitrationData([his, cys])
+    random.seed(3)
+    transfers = [p for p in (PairTransferMove.propose(data, (0, 1)) for _ in range(300))
+                 if not p.is_null]
+    assert transfers, "expected some non-null His->CYS transfers"
+    for p in transfers:
+        # His (donor): 2 target macrostates at pc1 (HID, HIE), 1 source at pc2 (HIP).
+        # CYS (acceptor): 1 target at pc1, 1 source at pc0.
+        assert p.log_q_fwd == pytest.approx(-(math.log(2) + math.log(1)))
+        assert p.log_q_rev == pytest.approx(-(math.log(1) + math.log(1)))
+
+
+@pytest.mark.stochastic
+def test_pair_transfer_detailed_balance_for_distinct_histidine_tautomers(ff):
+    # The two-site kernel is reversible w.r.t. the degeneracy-free target even when HID != HIE
+    # (distinct pKa) AND the partner (AS4) carries a real microstate degeneracy (proto g=4) that must
+    # divide out at the same time. Grouping by proton count (lumping HID/HIE) with log_q=0 would fail.
+    his = _site_from_forcefield("HIP", ff, 0)
+    car = _site_from_forcefield("AS4", ff, 1)
+    assign_macrostates([his, car], {"residues": {"HIP": {"HD1": 6.5, "HE2": 7.1},
+                                                 "AS4": {"default": 3.9}}})
+    na, nb = len(his.protonation_states), len(car.protonation_states)
+
+    def macro(site, k):
+        return site.protonation_states[k].macrostate
+
+    rng = np.random.default_rng(20260709)
+    all_macros = {macro(his, k) for k in range(na)} | {macro(car, k) for k in range(nb)}
+    energy = {m: float(rng.uniform(-4.0, 4.0)) for m in all_macros}   # distinct per macrostate
+
+    def site_pi(site, n):
+        macros = [macro(site, k) for k in range(n)]
+        g = Counter(macros)
+        w = np.array([math.exp(-energy[m]) / g[m] for m in macros])   # degeneracy-free
+        return w / w.sum()
+
+    pi = np.outer(site_pi(his, na), site_pi(car, nb)).flatten()
+    joint_e = np.array([energy[macro(his, ia)] + energy[macro(car, ib)]
+                        for ia in range(na) for ib in range(nb)])
+
+    data = TitrationData([his, car])
+    random.seed(11)
+    n_draws = 40_000
+    q = np.zeros((na * nb, na * nb))
+    dlogq = np.zeros((na * nb, na * nb))                              # log_q_rev - log_q_fwd per (i,j)
+    for ia in range(na):
+        for ib in range(nb):
+            his.current_state, car.current_state = ia, ib
+            i = ia * nb + ib
+            for _ in range(n_draws):
+                p = PairTransferMove.propose(data, (0, 1))
+                j = p.new_states[p.sites.index(0)] * nb + p.new_states[p.sites.index(1)]
+                q[i, j] += 1
+                dlogq[i, j] = p.log_q_rev - p.log_q_fwd              # deterministic for a given (i,j)
+            q[i] /= n_draws
+
+    t = np.zeros((na * nb, na * nb))
+    for i in range(na * nb):
+        for j in range(na * nb):
+            if j != i and q[i, j] > 0.0:
+                t[i, j] = q[i, j] * min(1.0, math.exp(-(joint_e[j] - joint_e[i]) + dlogq[i, j]))
+        t[i, i] = 1.0 - t[i].sum()
+    flux = pi[:, None] * t
+    assert np.allclose(flux, flux.T, atol=0.01), "detailed balance violated for HID != HIE"
 
 
 # --- 3. the combination: single + pair moves in one sweep ---

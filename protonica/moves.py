@@ -5,8 +5,10 @@ over all titratable sites, for constant-pH molecular dynamics (CpHMD) simulation
 Each MOVE is a self-contained class that proposes a protonation-state change for the
 site(s) it is handed and returns a :class:`Proposal`. A move owns its own detailed
 balance: when its proposal is inherently asymmetric it reports ``log_q_fwd`` / ``log_q_rev``
-for the Metropolis-Hastings acceptance (both are zero for the moves here -- their
-proposals are degeneracy-balanced by construction). The move base is two moves:
+for the Metropolis-Hastings acceptance (zero whenever the proposal is degeneracy-balanced --
+always for SingleSiteMove, and for PairTransferMove except the macrostate-selection term that
+appears when a proton count hosts several distinct macrostates, i.e. histidine). The move base
+is two moves:
 
     * SingleSiteMove   -- change one site's protonation state.
     * PairTransferMove -- move a proton between two sites (conserves total protons).
@@ -23,7 +25,8 @@ PairTransferMove proposals -- and returns the list the titration driver consumes
 Two sites are neighbors when their titrating hydrogens come within ``cutoff_nm`` (2 A).
 That neighbor test reads only the (frozen) geometry, never the protonation state, so the
 probability of forming a pair is identical forward and reverse and cancels in the
-acceptance -- PairTransferMove keeps ``log_q = 0`` with no graph-formation correction.
+acceptance, so pairing needs no graph-formation correction (a transfer's only ``log_q`` term is
+the macrostate-selection asymmetry within the chosen pair, nonzero only for histidine).
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -63,9 +66,10 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+import math
 import random
 from dataclasses import dataclass
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -128,6 +132,34 @@ def _macrostate_groups(site: Any) -> Dict[Any, List[int]]:
             key = int(s.proton_count or 0)
         groups.setdefault(key, []).append(k)
     return groups
+
+
+def _macrostates_by_proton_count(site: Any) -> Dict[int, List[List[int]]]:
+    """
+    Group a site's MACROSTATES by proton count: ``{proton_count: [macrostate_group, ...]}``.
+
+    Each ``macrostate_group`` is the microstate-index list of one macrostate (from
+    :func:`_macrostate_groups`); the microstates of a macrostate all share its proton count (its
+    pKa signature carries one entry per bound proton), so the bucketing is well defined. A proton
+    transfer uses this to choose a target MACROSTATE uniformly among those at the wanted proton
+    count, so distinct tautomers at one proton count (histidine HID vs HIE) are separate targets --
+    NOT lumped together the way :func:`_proton_count_groups` would lump them.
+
+    Parameters
+    ----------
+    site : TitrationSite
+        The site whose macrostates to bucket by proton count.
+
+    Returns
+    -------
+    dict of {int: list of (list of int)}
+        Each proton count mapped to the list of that count's macrostate groups.
+    """
+    by_pc: Dict[int, List[List[int]]] = {}
+    for group in _macrostate_groups(site).values():
+        pc = int(site.protonation_states[group[0]].proton_count or 0)
+        by_pc.setdefault(pc, []).append(group)
+    return by_pc
 
 
 @dataclass
@@ -235,14 +267,16 @@ class PairTransferMove:
       symmetric and cancels in the acceptance. If the chosen direction cannot transfer
       (donor has no proton to give, or acceptor cannot take one) the move returns a null
       "stay" -- it does NOT flip to the other direction, which would break that symmetry.
-    * **Degeneracy.** log_q_fwd = log_q_rev = 0, exactly as SingleSiteMove. The proposal
-      is deliberately asymmetric (uniform-within-target-macrostate, so a site's higher-
-      degeneracy macrostate is reached with lower per-microstate probability).
-      Leaving that asymmetry UNCORRECTED is precisely what divides out the microstate
-      degeneracy -- the two exchanged macrostate configurations then come out with equal
-      weight (governed by energy/pKa, not by microstate count). Reporting the true
-      proposal-density ratio instead would sample uniform-over-microstates and leak the
-      degeneracy into the configuration populations, which is wrong for CpHMD.
+    * **Degeneracy vs. distinct macrostates.** The target macrostate is chosen UNIFORMLY among
+      the site's macrostates at the wanted proton count, then a microstate uniformly within it.
+      Leaving the within-macrostate 1/g asymmetry UNCORRECTED is what divides out the
+      representational degeneracy (a carboxylate's four syn/anti placements), so the exchanged
+      macrostates come out weighted by energy/pKa, not by microstate count. When a proton count
+      hosts more than one DISTINCT macrostate (histidine's HID and HIE, with different pKa),
+      choosing among them is a genuine selection asymmetry that IS reported in ``log_q``:
+      ``log_q_fwd`` / ``log_q_rev`` carry the number of donor / acceptor macrostates at the target
+      vs source proton count. For a residue with one macrostate per proton count -- every shipped
+      residue except histidine -- those counts are all 1 and ``log_q = 0``, as for SingleSiteMove.
     """
 
     @staticmethod
@@ -274,8 +308,8 @@ class PairTransferMove:
 
         donor = titration_data.titration_sites[donor_index]
         acceptor = titration_data.titration_sites[acceptor_index]
-        donor_groups = _proton_count_groups(donor)
-        acceptor_groups = _proton_count_groups(acceptor)
+        donor_macros = _macrostates_by_proton_count(donor)
+        acceptor_macros = _macrostates_by_proton_count(acceptor)
 
         c_donor = int(donor.protonation_states[donor.current_state].proton_count or 0)
         c_acceptor = int(acceptor.protonation_states[acceptor.current_state].proton_count or 0)
@@ -283,21 +317,34 @@ class PairTransferMove:
 
         # If the chosen direction cannot transfer, stay put (a null). Flipping to the
         # other direction here would break the 1/2 donor-direction symmetry.
-        if want_donor not in donor_groups or want_acceptor not in acceptor_groups:
+        if want_donor not in donor_macros or want_acceptor not in acceptor_macros:
             return Proposal(
                 sites=[donor_index, acceptor_index],
                 old_states=[donor.current_state, acceptor.current_state],
                 new_states=[donor.current_state, acceptor.current_state],
             )
 
-        # Uniform microstate within each target macrostate; log_q stays 0 (see Notes).
+        # Choose a target MACROSTATE uniformly among those at the wanted proton count, then a
+        # microstate uniformly within it (as SingleSiteMove does). Leaving the within-macrostate 1/g
+        # uncorrected divides out the representational degeneracy; the number of DISTINCT macrostates
+        # at the target vs source proton count is a genuine selection asymmetry reported in log_q. For
+        # a residue with one macrostate per proton count (all shipped residues except histidine's two
+        # pc-1 tautomers) every count is 1, so log_q = 0.
+        donor_targets = donor_macros[want_donor]
+        acceptor_targets = acceptor_macros[want_acceptor]
+        donor_group = random.choice(donor_targets)
+        acceptor_group = random.choice(acceptor_targets)
+        n_donor_src = len(donor_macros[c_donor])              # macrostates the donor returns to (reverse)
+        n_acceptor_src = len(acceptor_macros[c_acceptor])     # macrostates the acceptor returns to
         return Proposal(
             sites=[donor_index, acceptor_index],
             old_states=[donor.current_state, acceptor.current_state],
             new_states=[
-                int(random.choice(donor_groups[want_donor])),
-                int(random.choice(acceptor_groups[want_acceptor])),
+                int(random.choice(donor_group)),
+                int(random.choice(acceptor_group)),
             ],
+            log_q_fwd=-(math.log(len(donor_targets)) + math.log(len(acceptor_targets))),
+            log_q_rev=-(math.log(n_donor_src) + math.log(n_acceptor_src)),
         )
 
 
@@ -416,7 +463,7 @@ class Scheduler:
         self.pair_probability = pair_probability
         self.cutoff_nm = cutoff_nm
 
-    def propose_sweep(self, titration_data: Any, positions: Any = None) -> List[Proposal]:
+    def propose_sweep(self, titration_data: Any, positions: Optional[np.ndarray] = None) -> List[Proposal]:
         """
         Build one NCMC stage's proposals, covering every site exactly once in random order.
 
@@ -445,7 +492,7 @@ class Scheduler:
                 proposals.append(PairTransferMove.propose(titration_data, (group[0], group[1])))
         return proposals
 
-    def _partition(self, titration_data: Any, positions: Any) -> List[Tuple[int, ...]]:
+    def _partition(self, titration_data: Any, positions: Optional[np.ndarray]) -> List[Tuple[int, ...]]:
         """
         Group the sites for this stage: singletons, plus neighbor pairs when
         ``pair_probability > 0``. Every site appears in exactly one group.
