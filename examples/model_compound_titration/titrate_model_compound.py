@@ -36,7 +36,11 @@ from protonica.calibration import build_solvated_model_compound   # noqa: E402
 _DATA = DATA_DIR                                                  # bundled inputs: force field, model PDBs
 
 # Titrate AT the residue's model-compound pKa: a correct dG_ref then gives ~50% protonation.
-MODEL_PKA = {"ASP": 3.9, "CYS": 8.3, "GLU": 4.2, "HIS": 6.8, "LYS": 10.5, "TYR": 10.1}
+# Histidine is diprotic -- it deprotonates by two parallel microscopic channels (delta and epsilon,
+# pKa 6.5 and 7.1). Its 50% point is the MACROSCOPIC pKa, 6.40 = -log10(10^-6.5 + 10^-7.1), where the
+# two-channel fraction 1 / (1 + 10^(pH-6.5) + 10^(pH-7.1)) collapses to a monoprotic 1 / (1 + 10^(pH-6.40));
+# the arithmetic mean 6.8 would sit at only ~29% protonated. So histidine uses 6.40 here.
+MODEL_PKA = {"ASP": 3.9, "CYS": 8.3, "GLU": 4.2, "HIS": 6.40, "LYS": 10.5, "TYR": 10.1}
 pH = MODEL_PKA[residue]
 
 # ---- Build the solvated model compound (short route) --------------------
