@@ -21,11 +21,18 @@ _version = re.search(
     re.M,
 ).group(1)
 
+_description = "Constant-pH molecular dynamics for OpenMM"
+# Use the README as the long (PyPI) description when present, read defensively so a build from a
+# tree without README.md (before it is committed, or a minimal export) still succeeds with the short
+# description instead of failing on the missing file.
+_readme = _here / "README.md"
+_long_description = _readme.read_text(encoding="utf-8") if _readme.exists() else _description
+
 setup(
     name="protonica",
     version=_version,
-    description="Constant-pH molecular dynamics for OpenMM",
-    long_description=(_here / "README.md").read_text(encoding="utf-8"),
+    description=_description,
+    long_description=_long_description,
     long_description_content_type="text/markdown",
     author="Stefan Hervø-Hansen",
     author_email="stefan@cheng.es.osaka-u.ac.jp",

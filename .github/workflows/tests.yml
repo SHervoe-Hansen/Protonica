@@ -61,3 +61,46 @@ jobs:
             pytest -m "stochastic and not slow"
             echo "::endgroup::"
           done
+
+  # ---------------------------------------------------------------------------
+  # Packaging smoke test: build the sdist + wheel and install the wheel into a
+  # clean virtualenv, then import protonica and assert the bundled data shipped.
+  # This exercises the package_data globs (which the pytest jobs, run from the
+  # source tree, never touch), so a dropped data file fails here instead of at a
+  # user's first install. It needs no OpenMM: the top-level `protonica` package
+  # imports only the standard library, so the check stays fast and conda-free.
+  # ---------------------------------------------------------------------------
+  package:
+    name: packaging smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+      - name: Install the wheel into a clean venv and check the bundled data
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --upgrade pip
+          "$RUNNER_TEMP/venv/bin/pip" install "$GITHUB_WORKSPACE"/dist/*.whl
+          # Run from a neutral directory so `import protonica` resolves to the INSTALLED wheel,
+          # not the checked-out source tree (which would mask a dropped package_data glob).
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/venv/bin/python" -c '
+          import protonica
+          data = protonica.DATA_DIR
+          assert "site-packages" in str(data), f"not importing the installed wheel: {data}"
+          required = [
+              "pKa.json",                                                   # data/*.json
+              "amber10-constph.xml", "carboxylprotons.xml",                 # data/*.xml
+              "pdbs/ACE-ASP-NME.pdb",                                       # data/pdbs/*.pdb
+              "reference_energies/amber10_tip3p/charge_accumulation.json",  # data/reference_energies/*/*.json
+          ]
+          missing = [r for r in required if not (data / r).exists()]
+          assert not missing, f"bundled data missing from the installed wheel: {missing}"
+          print(f"protonica {protonica.__version__}: wheel install + bundled data OK ({data})")
+          '
