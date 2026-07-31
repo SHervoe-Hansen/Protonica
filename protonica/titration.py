@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from openmm import unit as u
 from .titration_data import TitrationSite, ProtonationState
-from .ncmc import NCMCMove
+from .ncmc import NCMCMove, NCMCDriver
 from .moves import Scheduler, Proposal
 
 
@@ -232,7 +232,8 @@ class TitrationManager:
     def __init__(self, simulation: Any, scheduler: Optional[Scheduler] = None,
                  reference_model: str = "charge_accumulation",
                  forcefield_water: str = "amber10_tip3p",
-                 rejection_velocities: str = "reverse") -> None:
+                 rejection_velocities: str = "reverse",
+                 ncmc_driver: Optional[NCMCDriver] = None) -> None:
         """
         Initializes the TitrationManager with a given simulation context.
 
@@ -261,6 +262,12 @@ class TitrationManager:
             ``"reinitialize"`` redraws them from the Maxwell-Boltzmann distribution at the
             simulation temperature. Both preserve the equilibrium distribution; the flip is
             required if velocities are otherwise carried across moves.
+        ncmc_driver : NCMCDriver, optional
+            The nonequilibrium switching protocol. Defaults to ``NCMCDriver()`` -- a linear
+            charge path of ``n_segments`` perturbation steps (default 400), each followed by
+            ``steps_per_segment`` MD propagation steps (default 50). Pass a configured
+            ``NCMCDriver`` to change the switch length, e.g.
+            ``NCMCDriver(n_segments=28, propagation_kernel=PropagationKernel(steps_per_segment=20))``.
         """
         self.simulation = simulation
         self.scheduler = scheduler or Scheduler()
@@ -308,6 +315,7 @@ class TitrationManager:
             context=simulation.context,
             compound_integrator=simulation.compoundIntegrator,
             nonbonded_force=simulation.nonbonded_force,
+            driver=ncmc_driver,
             rejection_velocities=rejection_velocities,
             temperature=simulation.temperature,
         )

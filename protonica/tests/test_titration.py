@@ -562,3 +562,42 @@ def test_run_proposal_reject_reverses_velocities_through_driver(monkeypatch):
     v1 = sim.context.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(
         u.nanometer / u.picosecond)
     np.testing.assert_allclose(v1, -np.asarray(v0), rtol=1e-6, atol=1e-9)
+
+
+def test_ncmc_driver_threads_through_to_the_move():
+    """A custom NCMCDriver passed to CpHSimulation reaches the NCMCMove; None keeps the default."""
+    from protonica.ncmc import NCMCDriver, PropagationKernel
+
+    def _sim(**kwargs):
+        system = mm.System()
+        nb = mm.NonbondedForce()
+        for _ in range(2):
+            system.addParticle(12.0)
+            nb.addParticle(0.0, 0.3, 0.5)
+        system.addForce(nb)
+        site = TitrationSite(residue_index=0, residue_name="AS4", current_state=0, protonation_states=[
+            _pstate({"OD1": -0.8, "HD11": 0.0}, 0),
+            _pstate({"OD1": -0.5, "HD11": 0.4}, 1),
+        ])
+        return CpHSimulation(None, system, createCpHMDIntegrator(), [site],
+                             Platform.getPlatformByName("Reference"), **kwargs)
+
+    # Default (no driver) uses NCMCDriver() defaults: 400 perturbation steps x 50 propagation steps.
+    default_driver = _sim().titration.ncmc_move.driver
+    assert default_driver.n_segments == 400
+    assert default_driver.propagation_kernel.steps_per_segment == 50
+
+    # A configured driver threads CpHSimulation -> TitrationManager -> NCMCMove unchanged.
+    driver = NCMCDriver(n_segments=7, propagation_kernel=PropagationKernel(steps_per_segment=3))
+    assert _sim(ncmc_driver=driver).titration.ncmc_move.driver is driver
+
+    # The scalar shortcuts build the driver: perturbation_steps -> n_segments and
+    # propagation_steps -> steps_per_segment, each overriding only its own field.
+    scaled = _sim(perturbation_steps=7, propagation_steps=3).titration.ncmc_move.driver
+    assert (scaled.n_segments, scaled.propagation_kernel.steps_per_segment) == (7, 3)
+    assert _sim(perturbation_steps=7).titration.ncmc_move.driver.propagation_kernel.steps_per_segment == 50
+    assert _sim(propagation_steps=3).titration.ncmc_move.driver.n_segments == 400
+
+    # A full driver and the scalar shortcuts are mutually exclusive.
+    with pytest.raises(ValueError):
+        _sim(ncmc_driver=driver, perturbation_steps=7)

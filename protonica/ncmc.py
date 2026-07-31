@@ -315,11 +315,13 @@ class PropagationKernel:
 
     Attributes
     ----------
-    steps_per_segment : int, default=10
-        Number of MD integration steps performed after each λ update.
+    steps_per_segment : int, default=50
+        Number of MD integration steps performed after each λ update. The default of 50
+        (paired with ``NCMCDriver.n_segments = 400``) is the ~40 ps switch validated to give a
+        usable acceptance rate; shorten it to trade acceptance for speed.
     """
 
-    steps_per_segment: int = 10
+    steps_per_segment: int = 50
 
 
 # ============================================================
@@ -343,7 +345,8 @@ class NCMCDriver:
 
     propagation_kernel: PropagationKernel = field(default_factory=PropagationKernel)
 
-    n_segments: int = 14
+    # 400 perturbation steps (with steps_per_segment=50) is the validated ~40 ps switch.
+    n_segments: int = 400
 
     perturbation: LinearPerturbation = field(default_factory=LinearPerturbation)
 

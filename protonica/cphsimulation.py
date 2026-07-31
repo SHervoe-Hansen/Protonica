@@ -48,11 +48,38 @@ from openmm import unit as u
 from .titration_data import TitrationData
 from .protonation import ProtonationController
 from .titration import TitrationManager
+from .ncmc import NCMCDriver, PropagationKernel
 from .integrator import selectFrozenAtoms, setFrozenAtoms, NCMC_INTEGRATOR_INDEX
 from .protonationbuilder import (
     bindNonbondedExceptions, seedExceptionPartition, applyStateExceptions,
 )
 from .io import CpHMDLogWriter
+
+
+def _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps):
+    """Resolve the NCMC switching protocol from a full driver or the scalar step-count shortcuts.
+
+    Returns an :class:`~protonica.ncmc.NCMCDriver`, or ``None`` to accept the default. ``ncmc_driver``
+    and the ``perturbation_steps`` / ``propagation_steps`` conveniences are mutually exclusive.
+    """
+    scalars_given = perturbation_steps is not None or propagation_steps is not None
+    if ncmc_driver is not None:
+        if scalars_given:
+            raise ValueError(
+                "Pass either ncmc_driver or perturbation_steps/propagation_steps, not both.")
+        return ncmc_driver
+    if not scalars_given:
+        return None
+    driver = NCMCDriver()
+    if perturbation_steps is not None:
+        if perturbation_steps < 1:
+            raise ValueError(f"perturbation_steps must be >= 1, got {perturbation_steps}.")
+        driver.n_segments = int(perturbation_steps)
+    if propagation_steps is not None:
+        if propagation_steps < 0:
+            raise ValueError(f"propagation_steps must be >= 0, got {propagation_steps}.")
+        driver.propagation_kernel = PropagationKernel(steps_per_segment=int(propagation_steps))
+    return driver
 
 
 class CpHSimulation(Simulation):
@@ -94,7 +121,10 @@ class CpHSimulation(Simulation):
                  platform_properties=None, scheduler=None, freeze: Optional[str] = "solute",
                  reference_model: str = "charge_accumulation",
                  forcefield_water: str = "amber10_tip3p",
-                 rejection_velocities: str = "reverse") -> None:
+                 rejection_velocities: str = "reverse",
+                 ncmc_driver: Optional[NCMCDriver] = None,
+                 perturbation_steps: Optional[int] = None,
+                 propagation_steps: Optional[int] = None) -> None:
         """
         Construct a CpH simulation object.
 
@@ -135,6 +165,18 @@ class CpHSimulation(Simulation):
             Velocity protocol for a REJECTED NCMC move: ``"reverse"`` flips the momenta (the
             standard NCMC momentum flip) and ``"reinitialize"`` redraws them from the
             Maxwell-Boltzmann distribution. Forwarded to :class:`TitrationManager`.
+        ncmc_driver : NCMCDriver, optional
+            The nonequilibrium switching protocol (the charge path and its length). Defaults to
+            ``NCMCDriver()``: ``n_segments`` perturbation steps (default 400), each followed by
+            ``steps_per_segment`` MD propagation steps (default 50). Pass a configured
+            ``NCMCDriver`` to change the switch length, or use the ``perturbation_steps`` /
+            ``propagation_steps`` shortcuts below. Forwarded to :class:`TitrationManager`.
+        perturbation_steps : int, optional
+            Convenience for the number of perturbation steps along the charge path
+            (``NCMCDriver.n_segments``). Mutually exclusive with ``ncmc_driver``.
+        propagation_steps : int, optional
+            Convenience for the number of MD propagation steps after each perturbation step
+            (``PropagationKernel.steps_per_segment``). Mutually exclusive with ``ncmc_driver``.
         """
         # Locate the NonbondedForce up front: the per-state scaled 1-4 exceptions must be
         # reconstructed, and the exception partition seeded, BEFORE the Context freezes it.
@@ -216,10 +258,12 @@ class CpHSimulation(Simulation):
         # store titration control (scheduler builds each NCMC stage's proposal sweep;
         # defaults to the two-move base -- single-site + 25% neighbor pair transfers;
         # reference_model/forcefield_water select the Delta G_ref reference-energy file)
+        ncmc_driver = _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps)
         self.titration = TitrationManager(self, scheduler=scheduler,
                                           reference_model=reference_model,
                                           forcefield_water=forcefield_water,
-                                          rejection_velocities=rejection_velocities)
+                                          rejection_velocities=rejection_velocities,
+                                          ncmc_driver=ncmc_driver)
 
         # Crash-safe protonation-state log (opt-in). None until openProtonationLog is
         # called; once open, each completed titration sweep appends one record (see

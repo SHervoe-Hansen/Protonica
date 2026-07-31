@@ -369,7 +369,10 @@ def test_calibrate_reference_energies_with_validation(tmp_path):
         forcefield_files=[_XML, "tip3p.xml"],
         hydrodef_xml=_HDEF, protocol=protocol,
         validate=True, refine_rounds=1,
-        solvation={"padding_nm": 1.0, "nonbonded_cutoff_nm": 1.0, "minimize_iterations": 15},
+        # Pin a cheap NCMC switch (the shipped default is the ~40 ps 400x50 protocol) so this
+        # wiring test stays fast; it checks the fraction/refine plumbing, not acceptance.
+        solvation={"padding_nm": 1.0, "nonbonded_cutoff_nm": 1.0, "minimize_iterations": 15,
+                   "perturbation_steps": 14, "propagation_steps": 10},
         verbose=False,
     )
     cal = result["CYS"]["default"]

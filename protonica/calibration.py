@@ -86,7 +86,7 @@ from openmm import unit as u
 
 from .cphforcefield import CpHForceField
 from .integrator import createCpHMDIntegrator
-from .ncmc import LinearPerturbation
+from .ncmc import LinearPerturbation, NCMCDriver
 from .protonationbuilder import ProtonationBuilder
 from .titration_data import ProtonationState, TitrationSite
 
@@ -178,6 +178,9 @@ def build_solvated_model_compound(
     minimize: bool = True,
     minimize_iterations: int = 0,
     freeze: Optional[str] = "solute",
+    ncmc_driver: Optional[NCMCDriver] = None,
+    perturbation_steps: Optional[int] = None,
+    propagation_steps: Optional[int] = None,
     platform=None,
     platform_properties=None,
 ) -> "CpHSimulation":
@@ -232,6 +235,13 @@ def build_solvated_model_compound(
         ``maxIterations`` for the minimizer (``0`` = until convergence).
     freeze : {"solute", "titratable", None}, default="solute"
         NCMC freeze selection (only affects the validation NCMC switch, not the estimator MD).
+    ncmc_driver : NCMCDriver, optional
+        The nonequilibrium switching protocol; ``None`` uses ``NCMCDriver()`` (400 perturbation
+        steps of 50 propagation steps each). Forwarded to
+        :class:`~protonica.cphsimulation.CpHSimulation`.
+    perturbation_steps, propagation_steps : int, optional
+        Scalar shortcuts for the perturbation-step and propagation-step counts, mutually exclusive
+        with ``ncmc_driver``. Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
     platform : openmm.Platform, optional
         Compute platform (e.g. the CUDA platform) for hydrogen addition and the simulation.
     platform_properties : dict, optional
@@ -280,6 +290,8 @@ def build_solvated_model_compound(
     simulation = CpHSimulation(
         modeller.topology, system, integrator, sites,
         platform=platform, platform_properties=platform_properties, freeze=freeze,
+        ncmc_driver=ncmc_driver,
+        perturbation_steps=perturbation_steps, propagation_steps=propagation_steps,
     )
     simulation.context.setPositions(modeller.positions)
     if minimize:
