@@ -446,7 +446,7 @@ class TitrationData:
 
     def getReferenceEnergy(self, site_index: int, state_index: int) -> float:
         """
-        Return the reference free energy (``g_k``) of a given state of a site.
+        Return the per-state ``g_k`` carried on the constant-pH force-field XML ``<State>``.
 
         Parameters
         ----------
@@ -458,9 +458,11 @@ class TitrationData:
         Returns
         -------
         float
-            The state's reference energy. Note: reference energies are not yet
-            calibrated for the explicit-solvent model and are currently ``0.0`` for
-            every state.
+            The state's ``g_k`` as read from the force-field XML. This is a placeholder
+            (``0.0`` for every shipped state) and is **not** the calibrated reference free
+            energy the sampler applies: the acceptance criterion uses the per-proton
+            ``Delta G_ref`` loaded from ``data/reference_energies/`` by
+            :class:`~protonica.titration.TitrationManager`, not this field.
         """
         return self.titration_sites[site_index].protonation_states[state_index].reference_energy
 

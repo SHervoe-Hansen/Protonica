@@ -79,6 +79,7 @@ import glob
 import json
 import math
 import os
+import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -368,12 +369,22 @@ def _bar_point(work_forward: np.ndarray, work_reverse: np.ndarray,
         mid = 0.5 * (lo + hi)
         gm = g(mid)
         if abs(gm) < tol or (hi - lo) < tol:
-            return mid
+            break
         if gm < 0.0:
             lo = mid
         else:
             hi = mid
-    return 0.5 * (lo + hi)
+    mid = 0.5 * (lo + hi)
+    # A legitimate adjacent-window BAR difference is a few reduced units, so a root pinned at the
+    # bracket edge means the true root lies outside [-1000, 1000] and the estimate is unreliable.
+    if abs(mid) > 999.0:
+        warnings.warn(
+            "_bar_point: BAR root pinned at the edge of the [-1000, 1000] reduced-unit bracket; the "
+            "per-window free-energy difference is unexpectedly large and the estimate may be unreliable.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+    return mid
 
 
 def _logmeanexp(values: np.ndarray) -> float:
@@ -841,13 +852,22 @@ def mbar(u_kn: np.ndarray, N_k: Sequence[int], *, f_guess: Optional[np.ndarray] 
     log_N = np.log(np.where(N_k > 0.0, N_k, 1.0))[:, None]
     f = np.zeros(n_states) if f_guess is None else np.array(f_guess, dtype=float)
     f = f - f[0]
+    delta = float("inf")
     for _ in range(max_iter):
         log_denom = _logsumexp_axis(log_N + f[:, None] - u_kn, axis=0)      # (N,)
         f_new = -_logsumexp_axis(-u_kn - log_denom[None, :], axis=1)        # (K,)
         f_new -= f_new[0]
-        if np.max(np.abs(f_new - f)) < tol:
+        delta = float(np.max(np.abs(f_new - f)))
+        if delta < tol:
             return f_new
         f = f_new
+    warnings.warn(
+        f"mbar did not converge to tol={tol:g} within {max_iter} iterations "
+        f"(last max free-energy change {delta:g}); the returned estimate and any bootstrap "
+        f"resamples built on it may be unreliable.",
+        RuntimeWarning,
+        stacklevel=2,
+    )
     return f
 
 

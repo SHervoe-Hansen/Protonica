@@ -118,6 +118,15 @@ water model. Protonica ships values calibrated for amber10/TIP3P under the defau
 scheme, so runs on that combination are quantitative as delivered; any other force field or water model
 is calibrated the same way.
 
+```{note}
+The shipped amber10/TIP3P aspartate (AS4) reference carries a small residual sampling asymmetry: its
+two anti carboxyl microstates agree within error, but the two syn microstates differ by about
+1.3 kJ/mol (near 2 sigma), so the OD1/OD2 symmetry check is recorded as not fully consistent in the
+file's `metadata.calibration.microstate_symmetry_check`. The macrostate value is dominated by the
+well-converged microstates, and glutamate (GL4) passes the same check; extending the AS4 syn sampling
+would remove the residual.
+```
+
 ```{seealso}
 The estimator is `charging_free_energy_mbar` (with the underlying `mbar` and `bar`) in
 {mod}`protonica.calibration`; the microstate combination is `macrostate_charging_free_energy` and
