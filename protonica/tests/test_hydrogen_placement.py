@@ -291,7 +291,7 @@ def test_add_without_fix_is_valid_but_may_warn(res):
         geo = _proton_geometry(coords, cfg)
         for h in protons:
             assert h in coords
-            # geometry is physically valid regardless of labelling
+            # geometry is physically valid regardless of labeling
             assert 0.85 < geo[h]["oh"] < 1.10
             assert 95.0 < geo[h]["coh"] < 130.0
         # each oxygen holds exactly one cis and one trans proton (no collision)

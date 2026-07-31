@@ -32,7 +32,7 @@ def _charge(nonbonded_force, index):
 @pytest.fixture
 def two_site_system():
     # 4 particles = 2 titratable sites x 2 atoms, each registered with a real
-    # NonbondedForce (initialised to zero charge) so CpHSimulation can locate it.
+    # NonbondedForce (initialized to zero charge) so CpHSimulation can locate it.
     system = mm.System()
     nonbonded = mm.NonbondedForce()
     for _ in range(4):

@@ -516,7 +516,7 @@ def test_histidine_builds_to_hip_from_any_protonation(keep, cph_ff):
 def test_nonstandard_input_name_recognized_and_renamed(res_std, res_cph, cph_ff):
     # Edge coverage for non-constant-pH input names. A user's PDB may carry ASP, GLU, LYN,
     # CYS, LYS or TYR; loaded via PDBFile (connectivity from OpenMM's residue templates),
-    # the builder must recognise the residue as titratable under its input name and then
+    # the builder must recognize the residue as titratable under its input name and then
     # rename it to the constant-pH template that carries the <Protons> block.
     source = amber_input(res_cph, strip=TITRATABLE_PROTONS[res_cph],
                          rename_to=res_std, as_pdb=True)
@@ -542,7 +542,7 @@ def test_find_titratable_detects_cph_name(res, cph_ff):
 
 @pytest.mark.parametrize("res", ["AS4", "GL4"])
 def test_cph_named_input_is_idempotent(res, cph_ff):
-    # A residue already in constant-pH form must be recognised, left unchanged,
+    # A residue already in constant-pH form must be recognized, left unchanged,
     # and still build a proper multi-state titration site.
     builder = ProtonationBuilder(amber_input(res), cph_ff,
                                  hydrodef_xml=HDEF)
@@ -739,7 +739,7 @@ def test_empty_index_list_builds_no_sites(builder):
 # =========================================================
 
 def test_cym_thiolate_name_is_recognized_and_builds_as_cys(cph_ff):
-    # CYM (deprotonated cysteine, emitted by PROPKA/H++/pdb2pqr) must be recognised under
+    # CYM (deprotonated cysteine, emitted by PROPKA/H++/pdb2pqr) must be recognized under
     # its input name and built as the CYS constant-pH template.
     source = amber_input("CYS", strip=TITRATABLE_PROTONS["CYS"], rename_to="CYM", as_pdb=True)
     builder = ProtonationBuilder(source, cph_ff, hydrodef_xml=HDEF)

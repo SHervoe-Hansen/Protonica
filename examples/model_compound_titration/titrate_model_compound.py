@@ -3,7 +3,7 @@ titrate_model_compound.py -- the shortest Protonica example.
 
 Pick a titratable residue below and run. The script builds the capped ACE-<residue>-NME model
 compound with build_solvated_model_compound (the SHORT route -- one call does the whole build:
-add the titratable protons, solvate in explicit water, minimise), runs constant-pH MD at
+add the titratable protons, solvate in explicit water, minimize), runs constant-pH MD at
 pH = the residue's model-compound pKa (Protonica's shipped, calibrated dG_ref titrates it ~50/50),
 and writes the sampled protonation states to  protonation_data_ACE-<residue>-NME.pro .
 

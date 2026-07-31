@@ -79,7 +79,7 @@ def createCpHMDIntegrator(
 
     **Index 0 – `LangevinMiddleIntegrator`**
         - Used for equilibrium molecular dynamics between CpHMD protonation attempts.
-        - Implements the LFMiddle discretisation
+        - Implements the LFMiddle discretization
           (J. Phys. Chem. A 2019, 123, 6056–6079).
         - Constraint tolerance can be configured.
 
@@ -120,7 +120,7 @@ def createCpHMDIntegrator(
 
     Notes
     -----
-    This function centralises CpHMD integrator construction to ensure that:
+    This function centralizes CpHMD integrator construction to ensure that:
     - the integrator ordering is always correct,
     - constraint tolerances are consistent,
     - users cannot accidentally misconfigure integrator indices,

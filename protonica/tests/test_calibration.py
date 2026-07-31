@@ -185,7 +185,7 @@ def test_refine_reference_energy_direction_and_fixed_point():
     rt = (u.MOLAR_GAS_CONSTANT_R * T).value_in_unit(u.kilojoule_per_mole)
     # Already balanced -> no change.
     assert refine_reference_energy(5.0, 0.5, T) == pytest.approx(5.0)
-    # Over-protonated (f > 0.5) -> increase Delta G_ref (disfavour A- more).
+    # Over-protonated (f > 0.5) -> increase Delta G_ref (disfavor A- more).
     up = refine_reference_energy(5.0, 0.6, T)
     assert up > 5.0
     assert up == pytest.approx(5.0 + rt * math.log(0.6 / 0.4), rel=1e-12)
@@ -306,7 +306,7 @@ def test_calibrate_site_orchestrates_default_channel():
 @pytest.mark.slow
 def test_build_solvated_model_compound_and_calibrate(tmp_path):
     # The whole runnable pipeline on a real explicit-solvent box (Reference platform, tiny
-    # unconverged protocol): build ACE-CYS-NME -> solvate (PME) -> minimise -> charging FE.
+    # unconverged protocol): build ACE-CYS-NME -> solvate (PME) -> minimize -> charging FE.
     cph_ff = CpHForceField(_XML)
     sim = build_solvated_model_compound(
         amber_input("CYS"), cph_ff, hydrodef_xml=_HDEF,

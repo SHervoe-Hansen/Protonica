@@ -862,7 +862,7 @@ def test_partition_mixture_kernel_is_reversible(ff):
 # sampled as two separate macrostates -- not lumped into one degenerate pc=1 macrostate the
 # way grouping by proton count alone would. SingleSiteMove groups by that label (falling
 # back to proton count when unlabeled, which is what every test above relies on). These
-# tests pin the labeled behaviour and show the fix has teeth: lumping would force
+# tests pin the labeled behavior and show the fix has teeth: lumping would force
 # HID == HIE and halve the neutral population relative to the HIP cation.
 # =========================================================
 

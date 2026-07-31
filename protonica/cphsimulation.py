@@ -156,9 +156,10 @@ class CpHSimulation(Simulation):
             integrator (index 1) only, so regular MD moves everything. Requires ``topology``;
             a topology-less context leaves nothing frozen.
         reference_model : str, default="charge_accumulation"
-            Charge-neutrality scheme selecting the reference-energy (Delta G_ref) file, e.g.
-            ``"charge_accumulation"`` (Ewald background) or ``"charge_neutralization_K+"``
-            (explicit K+ counter-ions). Forwarded to :class:`TitrationManager`.
+            Charge-neutrality scheme selecting the reference-energy (Delta G_ref) file:
+            ``"charge_accumulation"`` (Ewald background) is the calibrated default;
+            ``"charge_neutralization_K+"`` (explicit K+ co-ion) is under construction and raises
+            :class:`NotImplementedError`. Forwarded to :class:`TitrationManager`.
         forcefield_water : str, default="amber10_tip3p"
             Force-field + water-model combination naming the reference-energy folder.
         rejection_velocities : {"reverse", "reinitialize"}, default="reverse"

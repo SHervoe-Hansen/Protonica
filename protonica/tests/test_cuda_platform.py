@@ -8,7 +8,7 @@ CI machines. Run them on the GPU box before merging::
 
 What they check, and why it matters
 -----------------------------------
-* End-to-end runnability on CUDA (build -> solvate -> minimise -> runCpHMD -> short
+* End-to-end runnability on CUDA (build -> solvate -> minimize -> runCpHMD -> short
   calibration) at ``Precision="mixed"``, asserting finite energies, a valid protonation
   trajectory, a sane acceptance rate, and a finite charging free energy.
 
@@ -114,7 +114,7 @@ def test_cuda_short_calibration_is_finite():
 # ---------------------------------------------------------------------------
 
 def test_cuda_precision_energy_difference_mixed_tracks_double():
-    # Build one solvated, minimised configuration; then evaluate a small-lambda-step energy
+    # Build one solvated, minimized configuration; then evaluate a small-lambda-step energy
     # difference (one NCMC-like perturbation) at each precision on the SAME configuration and
     # SAME system, so the only variable is the platform precision.
     sim = _cys_model_compound(precision="mixed")

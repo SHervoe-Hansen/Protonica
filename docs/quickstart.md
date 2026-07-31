@@ -13,7 +13,7 @@ from protonica.calibration import build_solvated_model_compound
 # 1. A constant-pH force field: amber10 plus the carboxyl dummy-proton definitions.
 ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
 
-# 2. Build a solvated, energy-minimised titratable system (capped ACE-ASP-NME here).
+# 2. Build a solvated, energy-minimized titratable system (capped ACE-ASP-NME here).
 #    The builder finds the titratable sites, adds the titratable protons, solvates in a
 #    PME water box, and returns a ready-to-run CpHSimulation.
 sim = build_solvated_model_compound(

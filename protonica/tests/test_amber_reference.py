@@ -16,7 +16,7 @@ from the XML:
     * CG-OD1-HD11-HD12 (geminal dummy H,    k =  4.184 kJ/mol)
     * CG-OD2-HD21-HD22 (geminal dummy H,    k =  4.184 kJ/mol)
 
-The bug was invisible at the energy-minimised reference geometry (the carboxyl sits at
+The bug was invisible at the energy-minimized reference geometry (the carboxyl sits at
 the improper's minimum, contributing ~0 energy there), so these tests deliberately also
 probe an out-of-plane geometry, where the impropers carry real energy.
 

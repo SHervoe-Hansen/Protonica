@@ -371,7 +371,7 @@ def _build_residue_sim(cph_name, amber_kwargs):
     """
     Build a CpHSimulation for ``ACE-<cph_name>-NME`` from the AMBER reference.
 
-    ``amber_kwargs`` selects the input flavour (see :data:`_RESIDUES`): the strip + rename +
+    ``amber_kwargs`` selects the input flavor (see :data:`_RESIDUES`): the strip + rename +
     ``as_pdb`` path for the genuine user pipeline, or empty for the AMBER-bonded input.
     """
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))

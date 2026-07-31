@@ -1,5 +1,5 @@
 """
-Unit tests for protonica.titration (the MC driver / integration layer): macrostate labelling,
+Unit tests for protonica.titration (the MC driver / integration layer): macrostate labeling,
 the per-proton protonation_bias, the assembled _acceptMove criterion (work sign, log_q terms,
 deterministic vs stochastic branch), the _run_proposal accept/reject bookkeeping, and the
 null-move guard and sweep structure.

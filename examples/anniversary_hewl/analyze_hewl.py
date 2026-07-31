@@ -57,7 +57,7 @@ REFERENCE_PKA = {
     1: None, 13: None, 33: None, 96: None, 97: None, 116: None,
 }
 
-# ---- ANSI colours ----------------------------------------------------------------------------
+# ---- ANSI colors ----------------------------------------------------------------------------
 _TTY = sys.stdout.isatty()
 def _c(t, code): return f"\033[{code}m{t}\033[0m" if _TTY else str(t)   # noqa: E704
 def _bold(t): return _c(t, "1")                                        # noqa: E704
@@ -328,7 +328,7 @@ def plot_curves(path, curves, rows):
 
 
 def print_table(rows):
-    # Justify each cell on its VISIBLE text and only then apply colour, so the ANSI escape codes
+    # Justify each cell on its VISIBLE text and only then apply color, so the ANSI escape codes
     # (zero width on screen) never throw off the column alignment in a real terminal.
     print("\n" + _bold(_cyan("━━━ HEWL pKa ━━━")))
     print(_dim(f"  {'residue':<14}{'pKa (fit)':>14}{'pKa (ref)':>11}{'Δ':>8}{'Hill n':>8}   note"))
