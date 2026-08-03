@@ -36,7 +36,7 @@ setup(
     long_description_content_type="text/markdown",
     author="Stefan Hervø-Hansen",
     author_email="stefan@cheng.es.osaka-u.ac.jp",
-    url="https://github.com/SHervoe-Hansen/OpenCpH",
+    url="https://github.com/SHervoe-Hansen/Protonica",
     license="MIT",
     packages=find_packages(include=["protonica", "protonica.*"],
                            exclude=["protonica.tests", "protonica.tests.*"]),

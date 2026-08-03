@@ -6,7 +6,7 @@
   <img alt="Protonica: constant-pH molecular dynamics for OpenMM" src="docs/_static/protonica-banner-gradient-2x.png" width="760">
 </picture>
 
-[![Tests](https://github.com/SHervoe-Hansen/OpenCpH/actions/workflows/tests.yml/badge.svg)](https://github.com/SHervoe-Hansen/OpenCpH/actions/workflows/tests.yml)
+[![Tests](https://github.com/SHervoe-Hansen/Protonica/actions/workflows/tests.yml/badge.svg)](https://github.com/SHervoe-Hansen/Protonica/actions/workflows/tests.yml)
 [![Python 3.12](https://img.shields.io/badge/python-3.12-5C79D6.svg)](https://www.python.org)
 [![OpenMM 8.2+](https://img.shields.io/badge/OpenMM-8.2%2B-12A594.svg)](https://openmm.org)
 [![constant-pH MD](https://img.shields.io/badge/constant--pH-MD-E86A44.svg)](#what-it-does)
@@ -48,8 +48,8 @@ than PyPI, so the recommended route is a conda/mamba environment that provides O
 installed into it:
 
 ```bash
-git clone https://github.com/SHervoe-Hansen/OpenCpH.git
-cd OpenCpH
+git clone https://github.com/SHervoe-Hansen/Protonica.git
+cd Protonica
 mamba env create -f environment.yml   # OpenMM, NumPy, pytest, ...
 mamba activate protonica              # use the name env create prints
 pip install -e .                      # install Protonica into the environment (editable)
