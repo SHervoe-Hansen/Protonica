@@ -410,14 +410,68 @@ class NCMCDriver:
             The total accumulated protocol work.
         """
 
+        def apply_at(lam: float) -> None:
+            # Perturb to fraction lam by writing the interpolated per-particle and 1-4 parameters
+            # into the force, then flush them to the Context.
+            self.perturbation.apply(nonbonded, atoms_from, atoms_to, lam,
+                                    exceptions_from, exceptions_to)
+            nonbonded.updateParametersInContext(context)
+
+        return self._drive(context, compound_integrator, apply_at)
+
+    def run_offsets(self, context: mm.Context, compound_integrator: mm.CompoundIntegrator,
+                    lambdas, plan) -> u.Quantity:
+        """
+        Execute the NCMC switching protocol by driving ``NonbondedForce`` global parameters.
+
+        Identical to :meth:`run` except the perturbation at each lambda is applied through
+        parameter offsets: for every ``(site_index, from_state, to_state)`` in ``plan`` the site's
+        global parameters are set to their interpolated values with ``Context.setParameter``. No
+        ``updateParametersInContext`` is issued (the offsets are recomputed on the next energy
+        evaluation) and the force's base parameters are never touched.
+
+        Parameters
+        ----------
+        context : openmm.Context
+            The context whose state is propagated and whose energy is read.
+        compound_integrator : openmm.CompoundIntegrator
+            Two-integrator compound; its index-1 (NCMC) integrator is stepped here.
+        lambdas : ProtonationLambdas
+            The map owning the sites' global parameters (see :mod:`protonica.offsets`).
+        plan : list of tuple of (int, int, int)
+            ``(site_index, from_state, to_state)`` for each site the proposal switches.
+
+        Returns
+        -------
+        openmm.unit.Quantity
+            The total accumulated protocol work.
+        """
+        def apply_at(lam: float) -> None:
+            for site_index, from_state, to_state in plan:
+                for name, value in lambdas.interpolated(
+                        site_index, from_state, to_state, lam).items():
+                    context.setParameter(name, value)
+
+        return self._drive(context, compound_integrator, apply_at)
+
+    def _drive(self, context: mm.Context, compound_integrator: mm.CompoundIntegrator,
+               apply_at) -> u.Quantity:
+        """
+        Run the shared switching loop, applying the perturbation via ``apply_at(lam)``.
+
+        ``apply_at`` is the only difference between the direct-write (:meth:`run`) and
+        parameter-offset (:meth:`run_offsets`) paths; everything else -- the lambda schedule, the
+        perturb -> work -> propagate ordering, selecting the NCMC integrator, and restoring the
+        structural-sampling clock -- is shared. See :meth:`run` for the protocol details.
+        """
         lambdas = self.lambda_schedule()
 
         MD = 0
         NCMC = 1
 
-        # Snapshot the structural-sampling clock before the switch: its propagation steps
-        # are Monte Carlo machinery, not production MD, so the context step count and time
-        # are restored in the finally below (on accept, reject, and error alike).
+        # Snapshot the structural-sampling clock before the switch: its propagation steps are Monte
+        # Carlo machinery, not production MD, so the context step count and time are restored in the
+        # finally below (on accept, reject, and error alike).
         step_count_before = context.getStepCount()
         time_before = context.getState().getTime()
 
@@ -425,47 +479,31 @@ class NCMCDriver:
 
         work = WorkAccumulator()
 
-
         try:
-
-            # The protocol switches atoms_from (lambda=0) -> atoms_to (lambda=1). Assert that
-            # precondition defensively: apply lambda=0 before the first segment so the switch is
-            # correct even if the caller left the context in another state. In production the manager
-            # keeps the context at lambda=0, so this is a no-op; it adds nothing to the accumulated work.
-            self.perturbation.apply(nonbonded, atoms_from, atoms_to, lambdas[0],
-                                    exceptions_from, exceptions_to)
-            nonbonded.updateParametersInContext(context)
+            # Assert the lambda=0 endpoint before the first segment so the switch is correct even if
+            # the caller left the context in another state. In production the context is already at
+            # lambda=0, so this is a no-op and adds nothing to the accumulated work.
+            apply_at(lambdas[0])
 
             for lam_i, lam_j in zip(lambdas[:-1], lambdas[1:]):
 
                 # Perturbation: advance lambda (lam_i -> lam_j) at FIXED coordinates and record the
                 # work increment U_{lam_j}(x) - U_{lam_i}(x). This is the only step that does protocol
                 # work, and it is evaluated before the propagation below moves the coordinates.
-                U_old = context.getState(
-                    getEnergy=True
-                ).getPotentialEnergy()
+                U_old = context.getState(getEnergy=True).getPotentialEnergy()
 
-                self.perturbation.apply(nonbonded, atoms_from, atoms_to, lam_j,
-                                        exceptions_from, exceptions_to)
+                apply_at(lam_j)
 
-                nonbonded.updateParametersInContext(context)
-
-                U_new = context.getState(
-                    getEnergy=True
-                ).getPotentialEnergy()
+                U_new = context.getState(getEnergy=True).getPotentialEnergy()
 
                 work.add(U_new - U_old)
 
                 # Propagation: relax the coordinates at the NEW lambda (does no protocol work). It
                 # follows the perturbation and work, so each segment is perturb -> work -> propagate.
                 if self.propagation_kernel.steps_per_segment > 0:
-
-                    compound_integrator.step(
-                        self.propagation_kernel.steps_per_segment
-                    )
+                    compound_integrator.step(self.propagation_kernel.steps_per_segment)
 
         finally:
-
             compound_integrator.setCurrentIntegrator(MD)
             context.setStepCount(step_count_before)
             context.setTime(time_before)
@@ -503,6 +541,11 @@ class NCMCMove:
     temperature : openmm.unit.Quantity, optional
         Target temperature for the ``"reinitialize"`` Maxwell-Boltzmann draw. Required, and
         only used, when ``rejection_velocities == "reinitialize"``.
+    lambdas : ProtonationLambdas, optional
+        When given, the switch is driven through parameter offsets
+        (:meth:`NCMCDriver.run_offsets`): each proposal site's global parameters are interpolated
+        along the switch, with no per-particle writes and no ``updateParametersInContext``. ``None``
+        (default) selects the direct-write path (:meth:`NCMCDriver.run`).
 
     Raises
     ------
@@ -519,6 +562,7 @@ class NCMCMove:
         driver: Optional[NCMCDriver] = None,
         rejection_velocities: str = "reverse",
         temperature: Optional[u.Quantity] = None,
+        lambdas=None,
     ):
         if rejection_velocities not in ("reverse", "reinitialize"):
             raise ValueError(
@@ -536,6 +580,7 @@ class NCMCMove:
         self.driver = driver or NCMCDriver()
         self.rejection_velocities = rejection_velocities
         self.temperature = temperature
+        self._lambdas = lambdas
 
     def run(self, proposal, titration_data):
         """
@@ -571,34 +616,45 @@ class NCMCMove:
             old_states = proposal.old_states
             new_states = proposal.new_states
 
-            atoms_from = []
-            atoms_to = []
-            exceptions_from = []
-            exceptions_to = []
+            if self._lambdas is not None:
+                # Parameter-offset path: drive each site's global parameters along its
+                # from -> to edge; no per-particle writes and no updateParametersInContext.
+                plan = list(zip(sites, old_states, new_states))
+                work = self.driver.run_offsets(
+                    context=self.context,
+                    compound_integrator=self.compound_integrator,
+                    lambdas=self._lambdas,
+                    plan=plan,
+                )
+            else:
+                atoms_from = []
+                atoms_to = []
+                exceptions_from = []
+                exceptions_to = []
 
-            for site_idx, old_idx, new_idx in zip(sites, old_states, new_states):
-                site = titration_data.titration_sites[site_idx]
+                for site_idx, old_idx, new_idx in zip(sites, old_states, new_states):
+                    site = titration_data.titration_sites[site_idx]
 
-                s_from = site.protonation_states[old_idx]
-                s_to = site.protonation_states[new_idx]
+                    s_from = site.protonation_states[old_idx]
+                    s_to = site.protonation_states[new_idx]
 
-                atoms_from.extend(s_from.atoms)
-                atoms_to.extend(s_to.atoms)
+                    atoms_from.extend(s_from.atoms)
+                    atoms_to.extend(s_to.atoms)
 
-                # Every state of a site carries its exceptions in the same order, so the
-                # from/to lists align 1:1 by exception index for the interpolation.
-                exceptions_from.extend(s_from.exceptions)
-                exceptions_to.extend(s_to.exceptions)
+                    # Every state of a site carries its exceptions in the same order, so the
+                    # from/to lists align 1:1 by exception index for the interpolation.
+                    exceptions_from.extend(s_from.exceptions)
+                    exceptions_to.extend(s_to.exceptions)
 
-            work = self.driver.run(
-                context=self.context,
-                compound_integrator=self.compound_integrator,
-                nonbonded=self.nonbonded,
-                atoms_from=atoms_from,
-                atoms_to=atoms_to,
-                exceptions_from=exceptions_from,
-                exceptions_to=exceptions_to,
-            )
+                work = self.driver.run(
+                    context=self.context,
+                    compound_integrator=self.compound_integrator,
+                    nonbonded=self.nonbonded,
+                    atoms_from=atoms_from,
+                    atoms_to=atoms_to,
+                    exceptions_from=exceptions_from,
+                    exceptions_to=exceptions_to,
+                )
 
         except Exception:
             restore_state(self.context, cached)

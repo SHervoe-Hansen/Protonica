@@ -334,6 +334,9 @@ class TitrationManager:
             driver=ncmc_driver,
             rejection_velocities=rejection_velocities,
             temperature=simulation.temperature,
+            # When the simulation was built with parameter offsets, drive the switch through the
+            # global parameters instead of per-particle writes (None => direct-write path).
+            lambdas=getattr(simulation, "_lambdas", None),
         )
 
         # Move statistics: non-null proposals attempted and accepted (see acceptance_rate).

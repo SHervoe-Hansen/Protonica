@@ -32,6 +32,8 @@ from protonica.titration_data import (
 )
 from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
+from protonica.ncmc import NCMCDriver, PropagationKernel
+from protonica.moves import Proposal, Scheduler
 
 _REF = mm.Platform.getPlatformByName("Reference")
 _SIGMA, _EPS = 0.30, 0.5
@@ -371,14 +373,51 @@ def test_cphsimulation_offset_build_matches_direct_write(current_state):
     assert energies[True] == pytest.approx(energies[False], abs=1e-4)
 
 
-def test_runcphmd_guarded_under_offsets():
-    system, _ = _chain_system_for_sim()
-    sim = CpHSimulation(_chain_topology(), system, createCpHMDIntegrator(),
-                        [_chain_site_2state(0)], platform=_REF, use_parameter_offsets=True)
-    sim.setpH(7.0)
-    sim.context.setPositions(_CHAIN_POS)
-    with pytest.raises(NotImplementedError):
-        sim.runCpHMD(iterations=1, md_steps_per_iteration=0)
+def _live_offset_sim(pH, use_offsets):
+    """A tiny real CpHSimulation (one AS4 site + a water) so the acceptance criterion has a pKa."""
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    for _ in range(3):                                    # 2 solute atoms + 1 water atom
+        system.addParticle(12.0)
+        nb.addParticle(0.0, 0.3, 0.5)
+    system.addForce(nb)
+
+    top = app.Topology()
+    chain = top.addChain()
+    res = top.addResidue("AS4", chain)
+    top.addAtom("OD1", app.element.oxygen, res)
+    top.addAtom("HD11", app.element.hydrogen, res)
+    hoh = top.addResidue("HOH", chain)
+    top.addAtom("O", app.element.oxygen, hoh)
+
+    site = TitrationSite(
+        residue_index=0, residue_name="AS4", current_state=0,
+        protonation_states=[
+            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.8, 0.3, 0.5)),
+                                    Atom("HD11", 1, NonBondedParams(0.0, 0.3, 0.5))], proton_count=0),
+            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.5, 0.3, 0.5)),
+                                    Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], proton_count=1),
+        ],
+    )
+    sim = CpHSimulation(
+        top, system, createCpHMDIntegrator(), [site], _REF,
+        scheduler=Scheduler(pair_probability=0.0), use_parameter_offsets=use_offsets,
+        ncmc_driver=NCMCDriver(n_segments=4,
+                               propagation_kernel=PropagationKernel(steps_per_segment=0)))
+    sim.setpH(pH)
+    sim.context.setPositions(
+        [mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
+    sim.context.setVelocitiesToTemperature(300 * u.kelvin, 7)
+    return sim
+
+
+def test_runcphmd_runs_under_offsets():
+    # PR C lifts the guard: the full constant-pH loop (switch + acceptance + apply/reject) runs
+    # end to end on the parameter-offset path.
+    sim = _live_offset_sim(pH=7.0, use_offsets=True)
+    vec = sim.runCpHMD(iterations=3, md_steps_per_iteration=0)
+    assert vec == sim.protonation.getStateVector()       # bookkeeping and Context agree
+    assert vec[0] in (0, 1)
 
 
 # ---------------------------------------------------------------------------
@@ -447,3 +486,29 @@ def test_controller_offset_path_never_calls_updateParametersInContext():
     offset.protonation.setStateVector([0])              # an authoritative revert
     offset.protonation.pushCurrentState()               # a re-assert
     assert offset.protonation.getState(0) == 0          # ended where setStateVector left it
+
+
+# ---------------------------------------------------------------------------
+# NCMC switch on the offsets (PR C): protocol work matches the direct-write path
+# ---------------------------------------------------------------------------
+
+def _switch_work(use_offsets, n_segments=8):
+    system, _ = _chain_system_for_sim()
+    sim = CpHSimulation(
+        _chain_topology(), system, createCpHMDIntegrator(), [_chain_site_2state(0)],
+        platform=_REF, freeze="solute", use_parameter_offsets=use_offsets,
+        ncmc_driver=NCMCDriver(n_segments=n_segments,
+                               propagation_kernel=PropagationKernel(steps_per_segment=0)))
+    sim.context.setPositions(_CHAIN_POS)
+    if not use_offsets:
+        sim.protonation.pushCurrentState()              # start both paths from state 0
+    work, _ = sim.titration.ncmc_move.run(
+        Proposal(sites=[0], old_states=[0], new_states=[1]), sim.titration.titration_data)
+    return work.value_in_unit(u.kilojoule_per_mole)
+
+
+def test_ncmc_switch_work_matches_direct_write():
+    # With no propagation the switch is deterministic (no MD randomness), so the accumulated NCMC
+    # protocol work on the parameter-offset path must equal the direct-write path for the same
+    # 0 -> 1 switch. This is what the acceptance criterion consumes, so it pins detailed balance.
+    assert _switch_work(True) == pytest.approx(_switch_work(False), abs=1e-4)

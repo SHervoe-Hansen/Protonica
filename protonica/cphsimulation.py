@@ -619,14 +619,6 @@ class CpHSimulation(Simulation):
         as the run proceeds -- move counts accumulate across calls until
         :meth:`resetAcceptanceCounts`.
         """
-        if self._use_parameter_offsets:
-            raise NotImplementedError(
-                "runCpHMD is not yet wired for the parameter-offset path "
-                "(use_parameter_offsets=True): the discrete-state controller and the NCMC switch "
-                "are migrated in later steps. Building with use_parameter_offsets=True is "
-                "supported for validation, but sampling still requires the default direct-write "
-                "path for now.")
-
         if iterations < 0:
             raise ValueError(f"iterations must be non-negative, got {iterations}.")
         if md_steps_per_iteration < 0:
