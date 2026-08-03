@@ -379,3 +379,71 @@ def test_runcphmd_guarded_under_offsets():
     sim.context.setPositions(_CHAIN_POS)
     with pytest.raises(NotImplementedError):
         sim.runCpHMD(iterations=1, md_steps_per_iteration=0)
+
+
+# ---------------------------------------------------------------------------
+# ProtonationController drives the offsets (PR B): discrete writes match direct-write
+# ---------------------------------------------------------------------------
+
+def _sim(use_offsets, current_state=0):
+    system, _ = _chain_system_for_sim()
+    sim = CpHSimulation(_chain_topology(), system, createCpHMDIntegrator(),
+                        [_chain_site_2state(current_state)], platform=_REF,
+                        freeze="solute", use_parameter_offsets=use_offsets)
+    sim.context.setPositions(_CHAIN_POS)
+    return sim
+
+
+def _energy_of(sim):
+    return (sim.context.getState(getEnergy=True).getPotentialEnergy()
+            .value_in_unit(u.kilojoule_per_mole))
+
+
+@pytest.mark.parametrize("target", [0, 1])
+def test_controller_setState_matches_direct_write(target):
+    direct, offset = _sim(False), _sim(True)
+    direct.protonation.pushCurrentState()               # sync the direct-write Context to state 0
+    direct.protonation.setState(0, target, strict=False)
+    offset.protonation.setState(0, target, strict=False)
+    assert _energy_of(offset) == pytest.approx(_energy_of(direct), abs=1e-4)
+    assert direct.protonation.getState(0) == target      # bookkeeping advances on both paths
+    assert offset.protonation.getState(0) == target
+
+
+def test_controller_setStateVector_matches_direct_write():
+    direct, offset = _sim(False, current_state=1), _sim(True, current_state=1)
+    direct.protonation.pushCurrentState()
+    direct.protonation.setStateVector([0])              # authoritative revert to state 0
+    offset.protonation.setStateVector([0])
+    assert _energy_of(offset) == pytest.approx(_energy_of(direct), abs=1e-4)
+    assert direct.protonation.getState(0) == 0
+    assert offset.protonation.getState(0) == 0
+
+
+def test_controller_pushCurrentState_matches_direct_write():
+    # Both start in state 1; pushCurrentState must place both Contexts in state 1.
+    direct, offset = _sim(False, current_state=1), _sim(True, current_state=1)
+    direct.protonation.pushCurrentState()
+    offset.protonation.pushCurrentState()
+    assert _energy_of(offset) == pytest.approx(_energy_of(direct), abs=1e-4)
+
+
+def test_controller_offset_path_never_calls_updateParametersInContext():
+    offset = _sim(True, current_state=0)
+
+    class _Guard:
+        """Forwards to the real force but trips if updateParametersInContext is ever called."""
+        def __init__(self, real):
+            object.__setattr__(self, "_real", real)
+
+        def __getattr__(self, name):
+            if name == "updateParametersInContext":
+                raise AssertionError(
+                    "the parameter-offset path must not call updateParametersInContext")
+            return getattr(object.__getattribute__(self, "_real"), name)
+
+    offset.protonation.nonbonded_force = _Guard(offset.nonbonded_force)
+    offset.protonation.setState(0, 1, strict=False)     # a switch
+    offset.protonation.setStateVector([0])              # an authoritative revert
+    offset.protonation.pushCurrentState()               # a re-assert
+    assert offset.protonation.getState(0) == 0          # ended where setStateVector left it
