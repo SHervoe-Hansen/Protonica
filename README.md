@@ -1,0 +1,124 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/_static/protonica-banner-gradient-2x.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/_static/protonica-banner-gradient-light-2x.png">
+  <img alt="Protonica: constant-pH molecular dynamics for OpenMM" src="docs/_static/protonica-banner-gradient-2x.png" width="760">
+</picture>
+
+[![Tests](https://github.com/SHervoe-Hansen/OpenCpH/actions/workflows/tests.yml/badge.svg)](https://github.com/SHervoe-Hansen/OpenCpH/actions/workflows/tests.yml)
+[![Python 3.12](https://img.shields.io/badge/python-3.12-5C79D6.svg)](https://www.python.org)
+[![OpenMM 8.2+](https://img.shields.io/badge/OpenMM-8.2%2B-12A594.svg)](https://openmm.org)
+[![constant-pH MD](https://img.shields.io/badge/constant--pH-MD-E86A44.svg)](#what-it-does)
+[![License: MIT](https://img.shields.io/badge/license-MIT-14161A.svg)](LICENSE)
+
+</div>
+
+**Protonica** performs constant-pH molecular dynamics on top of [OpenMM](https://openmm.org). Rather
+than assigning fixed protonation states, it treats protonation as a fluctuating thermodynamic degree
+of freedom within a semi-grand canonical ensemble: blocks of ordinary structural dynamics are
+interleaved with nonequilibrium candidate Monte Carlo (NCMC) titration sweeps that add or remove
+protons at the titratable sites while the solution pH is held fixed. The sampling is carried out in
+explicit solvent, so that the protonation state of each ionizable group evolves in response to the
+pH, to its intrinsic p*K*ₐ, and to the electrostatic environment imposed by the surrounding structure
+and water.
+
+## What it does
+
+Titratable sites are identified automatically from the input structure. Aspartate and glutamate are
+represented as carboxylates carrying syn/anti dummy-proton microstates, histidine as its two neutral
+tautomers together with the doubly protonated form, and lysine, cysteine, and tyrosine as their
+respective acid-base pairs; cysteines engaged in disulfide bonds are recognized and excluded from the
+titration. Each titration attempt is accepted or rejected under a semi-grand canonical criterion
+constructed from the experimental model-compound p*K*ₐ, a reference free energy $\Delta G_\mathrm{ref}$ calibrated for
+the chosen force field and water model, and the nonequilibrium work expended during the NCMC switch.
+
+Two kinds of move are available: a single-site protonation change, and a proton-transfer move that
+relocates a proton between two sites. Both are constructed to obey detailed balance without
+introducing a bias from the number of representational microstates. Electrostatics are treated with
+particle-mesh Ewald in explicit solvent, and the atoms allowed to relax during a switch may be
+restricted to the solvent alone or extended to the entire non-titrating system. The sampled
+protonation states are recorded in a crash-safe log, and a top-level `runCpHMD` driver interleaves
+the molecular dynamics with the titration attempts.
+
+## Installation
+
+Protonica is built on OpenMM (8.2+) and NumPy. OpenMM is distributed through `conda-forge` rather
+than PyPI, so the recommended route is a conda/mamba environment that provides OpenMM, with Protonica
+installed into it:
+
+```bash
+git clone https://github.com/SHervoe-Hansen/OpenCpH.git
+cd OpenCpH
+mamba env create -f environment.yml   # OpenMM, NumPy, pytest, ...
+mamba activate protonica              # use the name env create prints
+pip install -e .                      # install Protonica into the environment (editable)
+pytest -q                             # verify (add -m 'not slow' to skip the slow MD tests)
+```
+
+The editable flag (`-e`) links the install to the source tree; omit it for an ordinary installation.
+The bundled data (force field, model-compound structures, reference p*K*ₐ, and calibrated reference
+energies) lives inside the package and is exposed as `protonica.DATA_DIR`.
+
+## Quickstart
+
+A minimal constant-pH run on a capped aspartate model compound:
+
+```python
+from openmm import app, unit as u
+from protonica import DATA_DIR
+from protonica.cphforcefield import CpHForceField
+from protonica.calibration import build_solvated_model_compound
+
+ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
+sim = build_solvated_model_compound(
+    app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")), ff,
+    hydrodef_xml=str(DATA_DIR / "carboxylprotons.xml"), extra_forcefield_files=["tip3p.xml"],
+    padding_nm=1.2, temperature=298.15 * u.kelvin,
+)
+sim.setpH(4.0)
+sim.openProtonationLog("asp_states.pro", system_name="ACE-ASP-NME", overwrite=True)
+sim.runCpHMD(iterations=500, md_steps_per_iteration=1000)   # 500 sweeps · 2 ps MD each
+sim.closeProtonationLog()
+print(f"acceptance: {sim.acceptance_rate:.2f}")
+```
+
+The reference free energies $\Delta G_\mathrm{ref}$ that enter the acceptance criterion are distributed with the
+package, calibrated for the AMBER10/TIP3P combination used above, so the example titrates
+quantitatively as written. Applying Protonica with a different force field or water model requires
+ΔG_ref to be calibrated for that combination beforehand; the procedure is described in the
+documentation.
+
+## Documentation
+
+The docs are built with [Sphinx](https://www.sphinx-doc.org) (Furo theme). Build them locally:
+
+```bash
+pip install -r docs/requirements.txt
+cd docs && make html          # → docs/_build/html/index.html
+```
+
+They cover installation, a quickstart, a user guide (running CpHMD, calibrating ΔG_ref, the
+anniversary systems), the theory (the semi-grand ensemble, the acceptance criterion, NCMC switching,
+move selection, and ΔG_ref calibration), and a full API reference generated from the source. Read the Docs hosting is configured (`.readthedocs.yaml`).
+
+## Examples
+
+The [`examples/`](examples/) directory collects runnable scripts written in an instructive style,
+ranging from a single capped model compound to a complete protein. Among them are the *anniversary
+systems*: each year, on the anniversary of the project, a new system is put through the current
+version of the code. The first of these (2026) is a constant-pH titration of hen egg-white lysozyme
+(HEWL) across the range pH 0–10, from which the per-residue p*K*ₐ are recovered.
+
+## Citing
+
+If you use Protonica, please cite it (see [`CITATION`](CITATION)).
+
+## License
+
+Released under the **MIT License** (see [`LICENSE`](LICENSE)).
+
+## Acknowledgements
+
+Developed by Stefan Hervø-Hansen with Nobuyuki Matubayasi at The University of Osaka. See
+[`CONTRIBUTORS`](CONTRIBUTORS).

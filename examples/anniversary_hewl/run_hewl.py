@@ -1,0 +1,149 @@
+"""
+run_hewl.py -- constant-pH molecular dynamics of hen egg-white lysozyme (HEWL, PDB 4LYT).
+
+Protonica's 2026 anniversary system, written as a plain top-to-bottom OpenMM-style script so it
+also serves as a template for titrating your own protein. Set the pH near the top and run:
+
+    python run_hewl.py              # simulate at the pH set below
+    PH=3.0 python run_hewl.py       # ...or override it from the environment (handy for a pH sweep)
+
+The sampled protonation states are written to  protonation_data_pH_<pH>.pro  (Protonica's ".pro"
+protonation-log format) in the current directory; analyze_hewl.py turns a set of those into
+titration curves and fitted pKa.
+
+This is the LONG route -- every step is spelled out: load the PDB, find the titratable residues with
+ProtonationBuilder, add the titratable protons, solvate, build the System, and hand it to
+CpHSimulation. For the one-call SHORT route on a single model compound, see
+examples/model_compound_titration/titrate_model_compound.py.
+"""
+
+# ============================ EDIT ME ============================
+pH = 7.0                       # solution pH  (or set the $PH environment variable, e.g. for a sweep)
+production_sweeps = 2000       # logged titration sweeps to record
+equilibration_sweeps = 20      # unlogged sweeps to relax the structure + protonation first
+md_steps_per_sweep = 1000      # MD steps between titration attempts  (2 fs x 1000 = 2 ps)
+# =================================================================
+
+# Imports
+import io
+import json
+import os
+import sys
+
+import openmm as mm
+from openmm import app
+from openmm import unit as u
+
+# Make the Protonica package importable straight from a source checkout (no `pip install` needed).
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(os.path.dirname(_HERE))      # examples/anniversary_hewl/ -> repo root
+sys.path.insert(0, _ROOT)
+
+from protonica import DATA_DIR
+from protonica.cphforcefield import CpHForceField
+from protonica.protonationbuilder import ProtonationBuilder
+from protonica.integrator import createCpHMDIntegrator
+from protonica.cphsimulation import CpHSimulation
+
+_DATA = DATA_DIR                                      # bundled inputs: force field, hydrogen defs
+
+pH = float(os.environ.get("PH", pH))                 # the environment overrides the edit above
+temperature = 298.15 * u.kelvin
+
+# ---- Load the initial configuration and topology ------------------------
+# 4LYT_cphmd.pdb uses AMBER constant-pH residue names. OpenMM's PDBFile understands HIP and CYX (it
+# maps them to HIS/CYS and still finds the disulfides) but NOT AS4/GL4 -- it would leave those
+# residues bond-less and break the protein chain. So rename AS4->ASP and GL4->GLU as we read the
+# file; ProtonationBuilder renames them back and adds the titratable protons. A structure that
+# already uses standard names needs none of this.
+print("Loading initial configuration and topology")
+_CPH_TO_STANDARD = {"AS4": "ASP", "GL4": "GLU"}
+lines = []
+with open(os.path.join(_HERE, "4LYT_cphmd.pdb"), encoding="utf-8") as handle:
+    for line in handle:
+        if line.startswith(("ATOM", "HETATM")):
+            standard = _CPH_TO_STANDARD.get(line[17:20].strip())
+            if standard is not None:
+                line = line[:17] + f"{standard:>3}" + line[20:]
+        lines.append(line)
+pdb = app.PDBFile(io.StringIO("".join(lines)))
+
+# ---- Constant-pH force field + titratable sites -------------------------
+print("Finding titratable residues and adding titratable protons")
+forcefield = CpHForceField(os.path.join(_DATA, "amber10-constph.xml"))
+forcefield.loadFile("tip3p.xml")                     # water/ion templates (ship with OpenMM)
+
+builder = ProtonationBuilder(pdb, forcefield, hydrodef_xml=os.path.join(_DATA, "carboxylprotons.xml"))
+titratable = [index for index, name in builder.findTitratableResidues()]
+sites = builder.initializeTitrationSites(titratable, add_hydrogen=True, auto_fix_h=True)
+print(f"  {len(sites)} titratable sites "
+      f"({', '.join(f'{n}x{sum(s.residue_name == n for s in sites)}' for n in sorted({s.residue_name for s in sites}))})")
+
+# ---- Solvate in an explicit-water PME box -------------------------------
+print("Solvating")
+modeller = app.Modeller(builder.getTopology(), builder.getPositions())
+modeller.addSolvent(forcefield, model="tip3p", padding=1.2 * u.nanometers, neutralize=False)
+
+# ---- Create the OpenMM System -------------------------------------------
+print("Creating OpenMM System")
+system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME,
+                                 nonbondedCutoff=1.0 * u.nanometers,
+                                 constraints=app.HBonds, rigidWater=True)
+
+# The CpHMD integrator is a CompoundIntegrator: a Langevin integrator for the structural MD plus an
+# NCMC propagation integrator for the titration switches.
+integrator = createCpHMDIntegrator(langevin_temperature=temperature,
+                                   langevin_friction_coefficient=1.0 / u.picoseconds,
+                                   langevin_stepsize=2.0 * u.femtoseconds)
+
+# Fastest available platform: CUDA on a GPU box, otherwise let OpenMM choose.
+try:
+    platform = mm.Platform.getPlatformByName("CUDA")
+    properties = {"Precision": "mixed"}
+except Exception:
+    platform, properties = None, None
+
+# The constant-pH simulation ties topology, system, integrator and titratable sites together.
+# freeze="solute" holds everything but the water fixed during each NCMC switch (only the solvent
+# relaxes as a site (de)protonates).
+sim = CpHSimulation(modeller.topology, system, integrator, sites,
+                    platform=platform, platform_properties=properties, freeze="solute")
+sim.context.setPositions(modeller.positions)
+
+# ---- Reference energies (dG_ref) ----------------------------------------
+# The dG_ref that anchor each residue's intrinsic pKa ship with Protonica, already calibrated for the
+# amber10 / TIP3P combination used here, so the pKa are quantitative out of the box. To swap in your
+# own calibration instead (dev/run_calibration.py, or a different force field / water model), drop
+# its reference_energies.json next to this script and it overrides the shipped defaults.
+reference = os.path.join(_HERE, "reference_energies.json")
+if os.path.exists(reference):
+    with open(reference, encoding="utf-8") as handle:
+        sim.titration.gref_map["residues"].update(json.load(handle)["residues"])
+    print(f"Using dG_ref from {os.path.basename(reference)} (overrides the shipped calibration)")
+else:
+    print("Using Protonica's shipped dG_ref (calibrated for amber10 / TIP3P)")
+
+sim.setpH(pH)
+
+# ---- Minimise and equilibrate -------------------------------------------
+print("Minimizing energy")
+sim.minimizeEnergy()
+sim.context.setVelocitiesToTemperature(temperature)
+
+print(f"Equilibrating ({equilibration_sweeps} unlogged sweeps at pH {pH:g})")
+sim.runCpHMD(equilibration_sweeps, md_steps_per_sweep, record=False)
+
+# ---- Production: run constant-pH MD and record the protonation states ---
+output = f"protonation_data_pH_{pH:g}.pro"           # written to the current directory
+print(f"Running constant-pH MD at pH {pH:g}  ({production_sweeps} logged sweeps -> {output})")
+sim.resetAcceptanceCounts()
+sim.openProtonationLog(output, system_name="HEWL_4LYT", overwrite=True)
+sim.runCpHMD(production_sweeps, md_steps_per_sweep, record=True)
+sim.closeProtonationLog()
+print(f"Done. Acceptance rate {sim.acceptance_rate:.2f} over {sim.titration.n_attempts} attempts.")
+
+# Particle-mesh-Ewald parameters actually used (as in a standard OpenMM script).
+forces = {sim.system.getForce(i).__class__.__name__: sim.system.getForce(i)
+          for i in range(sim.system.getNumForces())}
+separation, nx, ny, nz = forces["NonbondedForce"].getPMEParametersInContext(sim.context)
+print(f"PME: separation {separation}, grid {nx} x {ny} x {nz}")

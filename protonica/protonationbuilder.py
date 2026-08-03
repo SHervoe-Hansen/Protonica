@@ -1,0 +1,1609 @@
+"""
+protonationbuilder.py: Provides the ProtonationBuilder class to add missing
+hydrogens for titratable residues in peptides, proteins, and other molecules.
+
+This software is part of the Protonica project, which provides a Python-based
+implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
+
+Authors:
+    Stefan Hervø-Hansen
+Contributors:
+    Nobuyuki Matubayasi
+
+Institution: The University of Osaka
+
+Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
+All rights reserved.
+
+License: MIT License
+See the LICENSE file for details.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+For citation details, see the `CITATION` file in the root directory.
+"""
+__author__ = "Stefan Hervø-Hansen"
+
+# -----------------------------------------------------------------------------
+# TODO (High priority)
+#  - Add support for titration of C-terminal and N-terminal residues.
+#    This affects:
+#      * residue detection (findTitratableResidues)
+#      * renaming and hydrogen addition logic (initializeTitrationSites)
+#      * carboxyl hydrogen orientation rules (checkCarboxylHydrogenOrientation)
+# -----------------------------------------------------------------------------
+
+import copy
+import warnings
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple, Any
+import numpy as np
+from openmm import (
+    app, Vec3, System, CustomTorsionForce,
+    Context, VerletIntegrator, Platform, LocalEnergyMinimizer,
+)
+# openmm.unit defines its units dynamically, so static analysis cannot see these names
+# noinspection PyUnresolvedReferences
+from openmm.unit import nanometer, elementary_charge, kilojoule_per_mole
+from math import degrees, atan2, sqrt
+from .cphforcefield import CpHForceField
+from .titration_data import ProtonationState, TitrationSite, ExceptionParams
+
+# ---------------------------------------------------------------------------
+# Canonical residue-name mapping (single source of truth).
+#
+# Maps any recognized residue name -- whether a *standard* name (ASP, GLU, HIS)
+# or a *constant-pH* name (AS4, GL4, HIP) -- to the titratable template name
+# used by the constant-pH force field (the residue that carries the <Protons>
+# block). This makes the builder robust to inputs prepared either from a plain
+# PDB (standard names) or from AMBER/tleap (constant-pH names such as the
+# ``*_leap.pdb`` reference structures).
+#
+# The value is what the residue is renamed to in ``initializeTitrationSites``;
+# entries that map to themselves (e.g. AS4 -> AS4, CYS -> CYS) are therefore
+# idempotent and simply mark the residue as already being in titratable form.
+# ---------------------------------------------------------------------------
+TITRATABLE_NAME_MAP: Dict[str, str] = {
+    # aspartate / glutamate carboxylates (5-state syn/anti dummy-proton model). The
+    # protonated-acid names ASH/GLH are deliberately NOT titratable: AS4/GL4 already sample
+    # both oxygens x syn/anti, so a single-proton ASH/GLH model offers no advantage and
+    # cannot be validated against AMBER (which only emits AS4/GL4). OpenMM's PDBFile
+    # normalizes ASH->ASP and GLH->GLU on load, so structures carrying those names still
+    # reach AS4/GL4 via ASP/GLU.
+    "ASP": "AS4", "AS4": "AS4",
+    "GLU": "GL4", "GL4": "GL4",
+    # histidine: the AMBER tautomer names (HIS/HID/HIE) and the CHARMM names
+    # (HSD/HSE/HSP, as written by CHARMM-GUI) all collapse onto the fully-protonated
+    # HIP model.
+    "HIS": "HIP", "HID": "HIP", "HIE": "HIP", "HIP": "HIP",
+    "HSD": "HIP", "HSE": "HIP", "HSP": "HIP",
+    # cysteine: thiol (CYS) and thiolate (CYM). CYX is deliberately EXCLUDED -- a
+    # disulfide-bonded cysteine is covalently locked and cannot titrate. OpenMM's PDBFile
+    # renames CYX -> CYS on load (see pdbNames.xml), so a disulfide can arrive as a plain
+    # CYS; findTitratableResidues therefore also drops any cysteine whose SG is in an S-S
+    # bond (see :meth:`ProtonationBuilder._isDisulfideBonded`).
+    "CYS": "CYS", "CYM": "CYS",
+    # tyrosine
+    "TYR": "TYR",
+    # lysine: protonated (LYS) and neutral (LYN)
+    "LYS": "LYS", "LYN": "LYS",
+}
+
+# The constant-pH name every histidine maps to (the doubly-protonated form). Histidine needs
+# special handling in initializeTitrationSites: OpenMM's hydrogen definitions are keyed on the
+# base name "HIS" (HID/HIE/HIP are variants of it), so His is canonicalized to "HIS" while its
+# hydrogens are added -- with the addHydrogens variant forced to this name -- and only renamed
+# to it afterwards. That is what lets a neutral or hydrogen-free histidine (e.g. straight from
+# x-ray) be built up to the doubly-protonated state the constant-pH model titrates.
+HISTIDINE_CPH_NAME = "HIP"
+
+
+# ---------------------------------------------------------------------------
+# Carboxyl dummy-proton geometry, per constant-pH residue.
+#
+# For each residue this records the two carbons defining the C-C-O-H dihedral used
+# to classify a carboxyl proton's orientation, plus, for each carboxyl oxygen, its
+# ordered proton pair ``(h_cis, h_trans)`` where ``h_cis`` targets ~0 deg and
+# ``h_trans`` targets ~180 deg (dihedral measured with the standard convention of
+# :func:`_dihedral_deg`, i.e. the same convention as OpenMM's CustomTorsionForce).
+#
+# The assignment follows the AMBER/tleap reference structures
+# (``tests/amber/*_leap.pdb``): there, the SECOND-numbered proton on each oxygen
+# (HD12/HD22, HE12/HE22) sits near 0 deg and the FIRST-numbered (HD11/HD21,
+# HE11/HE21) near 180 deg. checkAndFixCarboxylHydrogenOrientation restores exactly
+# this assignment, so a structure re-protonated by this builder reproduces the AMBER
+# dummy-proton placement. The two positions are energetically degenerate in this
+# model, so the choice is purely a convention -- we adopt AMBER's.
+# ---------------------------------------------------------------------------
+CARBOXYL_GEOMETRY: Dict[str, Dict[str, Any]] = {
+    "AS4": {
+        "carbons": ("CB", "CG"),
+        "oxygens": (
+            ("OD1", ("HD12", "HD11")),   # HD12 ~0 deg (cis), HD11 ~180 deg (trans)
+            ("OD2", ("HD22", "HD21")),
+        ),
+    },
+    "GL4": {
+        "carbons": ("CG", "CD"),
+        "oxygens": (
+            ("OE1", ("HE12", "HE11")),
+            ("OE2", ("HE22", "HE21")),
+        ),
+    },
+}
+
+
+def _norm180(angle: float) -> float:
+    """Wrap an angle in degrees to the half-open interval (-180, 180]."""
+    return ((angle + 180.0) % 360.0) - 180.0
+
+
+def _near_trans(angle: float, threshold_deg: float = 90.0) -> bool:
+    """True if the (wrapped) dihedral is closer to 180 deg than to 0 deg."""
+    return abs(_norm180(angle)) > threshold_deg
+
+
+# -------------------------
+# Internal helper functions
+# -------------------------
+def _vec(a: Vec3, b: Vec3) -> np.ndarray:
+    """
+    Return the vector from point `a` to point `b` as a NumPy array.
+
+    Parameters
+    ----------
+    a : openmm.Vec3
+        Starting point.
+    b : openmm.Vec3
+        Ending point.
+
+    Returns
+    -------
+    numpy.ndarray, shape (3,)
+        The Cartesian vector `b - a` in nanometers.
+    """
+    return np.array([b.x - a.x, b.y - a.y, b.z - a.z])
+
+
+def _dihedral_deg(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> float:
+    """
+    Compute a dihedral angle in degrees defined by four points.
+
+    The angle is computed using the standard geometric definition of the
+    torsion around the bond connecting points `p2`–`p3`.
+
+    Parameters
+    ----------
+    p1, p2, p3, p4 : openmm.Vec3
+        Four points defining the dihedral angle.
+
+    Returns
+    -------
+    float
+        Dihedral angle in degrees within the range (-180°, 180°).
+
+    Notes
+    -----
+    The implementation normalizes the central bond vector and projects the
+    adjacent bond vectors into the perpendicular plane. The angle is computed
+    via `atan2` to preserve the correct sign convention, and matches OpenMM's
+    ``CustomTorsionForce`` ``theta`` (IUPAC) convention. (The final bond vector is
+    ``p4 - p3``; using ``p3 - p4`` here would offset every result by 180 deg and
+    silently disagree with OpenMM torsions.)
+    """
+    b0 = _vec(p2, p1)
+    b1 = _vec(p2, p3)
+    b2 = _vec(p3, p4)
+
+    # normalize b1 for projection
+    b1_norm = b1 / np.linalg.norm(b1)
+
+    # components perpendicular to b1
+    v = b0 - np.dot(b0, b1_norm) * b1_norm
+    w = b2 - np.dot(b2, b1_norm) * b1_norm
+
+    x = np.dot(v, w)
+    y = np.dot(np.cross(b1_norm, v), w)
+    angle = atan2(y, x)  # radians
+    return float(degrees(angle))
+
+
+def _rotate_about_axis(point: Vec3, axis_start: Vec3, axis_end: Vec3, angle_deg: float) -> Vec3:
+    """
+    Rotate `point` about the line through `axis_start` -> `axis_end` by `angle_deg` degrees.
+
+    Used to move a carboxyl dummy proton between the cis (~0 deg) and trans (~180 deg)
+    dihedral basins by rotating it 180 deg about the C-O bond axis. Because the oxygen lies
+    on the rotation axis, this changes only the ``C-C-O-H`` dihedral: the O-H bond length
+    and the C-O-H angle (both measured at a point on the axis) are preserved exactly.
+
+    Parameters
+    ----------
+    point : openmm.Vec3
+        The point to rotate; its ``.x/.y/.z`` are read as plain numbers (nanometers).
+    axis_start, axis_end : openmm.Vec3
+        Two points defining the rotation axis. For the carboxyl dihedral flip these are the
+        second carbon and the oxygen (``C(2)`` and ``O``).
+    angle_deg : float
+        Rotation angle in degrees.
+
+    Returns
+    -------
+    openmm.Vec3
+        The rotated point, in the same length units as the inputs.
+    """
+    p = np.array([point.x, point.y, point.z], dtype=float)
+    a = np.array([axis_start.x, axis_start.y, axis_start.z], dtype=float)
+    b = np.array([axis_end.x, axis_end.y, axis_end.z], dtype=float)
+    axis = b - a
+    axis = axis / np.linalg.norm(axis)
+    v = p - a
+    theta = np.radians(angle_deg)
+    # Rodrigues' rotation formula.
+    rotated = (v * np.cos(theta)
+               + np.cross(axis, v) * np.sin(theta)
+               + axis * np.dot(axis, v) * (1.0 - np.cos(theta)))
+    result = a + rotated
+    return Vec3(float(result[0]), float(result[1]), float(result[2]))
+
+
+class ProtonationBuilder:
+    """
+    Builder utility for preparing structures for constant-pH molecular dynamics (CpHMD).
+
+    This class inspects a PDB structure, identifies titratable residues, validates
+    hydrogen placement, corrects orientations (e.g. carboxyl syn/anti flips), and
+    constructs :class:`TitrationSite` objects with the metadata required for CpHMD.
+
+    The builder operates directly on an internal ``Modeller`` instance and updates its
+    topology and coordinates in place as corrections are applied.
+
+    Parameters
+    ----------
+    pdb : openmm.app.PDBFile
+        Input structure to be processed. Any object exposing ``.topology`` and
+        ``.positions`` (e.g. an ``openmm.app.Modeller``) is also accepted.
+    cph_ff : CpHForceField
+        Constant-pH force field that defines available protonation states and
+        atom-level charge/LJ parameters.
+    hydrodef_xml : str, optional
+        XML file providing hydrogen-addition definitions. If omitted, a bundled
+        default (``carboxylprotons.xml``) is used.
+
+    Attributes
+    ----------
+    forcefield : CpHForceField
+        The constant-pH force field supplied at construction.
+    modeller : openmm.app.Modeller
+        The working structure; mutated in place as residues are renamed, hydrogens are
+        added, and orientations are corrected.
+    titratable_residues : list of (int, str)
+        ``(residue_index, residue_name)`` pairs discovered in the input topology.
+    """
+
+    def __init__(self, pdb: app.PDBFile, cph_ff: CpHForceField, hydrodef_xml: Optional[str] = None) -> None:
+        """
+        Initialize a ProtonationBuilder for constant-pH preparation.
+
+        Parameters
+        ----------
+        pdb : openmm.app.PDBFile
+            Input structure containing a Topology and coordinate set.
+        cph_ff : CpHForceField
+            Constant-pH force field providing residue-specific protonation data.
+        hydrodef_xml : str, optional
+            Path to an XML file containing hydrogen-addition rules.
+            If omitted, the package-bundled `carboxylprotons.xml` is used.
+
+        Notes
+        -----
+        The Modeller instance is internally stored and will be modified as
+        residues are renamed, hydrogen atoms are added, and orientations are fixed.
+        """
+        self.forcefield = cph_ff
+        self.modeller = app.Modeller(pdb.topology, pdb.positions)
+
+        # Load hydrogen-definitions XML (bundled default if not provided)
+        if hydrodef_xml is None:
+            hydrodef_xml = str(Path(__file__).resolve().parent / "data" / "carboxylprotons.xml")
+
+        app.Modeller.loadHydrogenDefinitions(hydrodef_xml)
+        # titratable_residues is a list of (index, name) discovered in topology
+        self.titratable_residues = self.findTitratableResidues()
+
+    # -----------------------
+    # Public API (camelCase)
+    # -----------------------
+    def findTitratableResidues(self) -> List[Tuple[int, str]]:
+        """
+        Identify all residues in the topology that can be titrated.
+
+        Returns
+        -------
+        list of (int, str)
+            List of (residue_index, residue_name) pairs for residues that
+            the CpH workflow recognizes as titratable.
+
+        Notes
+        -----
+        Recognizes the residue names emitted by the common preparation pipelines -- plain
+        PDB (standard names), AMBER/tleap (constant-pH names) and CHARMM/CHARMM-GUI -- via
+        :data:`TITRATABLE_NAME_MAP`. Currently supports:
+
+        - ASP/AS4, GLU/GL4              (carboxylates)
+        - HIS/HID/HIE/HIP, HSD/HSE/HSP  (histidine)
+        - CYS/CYM, TYR                  (thiol/phenol)
+        - LYS/LYN                       (lysine ammonium)
+
+        A cysteine whose SG participates in a disulfide (S-S) bond is **excluded**: it is
+        covalently locked and cannot titrate. This is detected from the actual bond graph
+        (see :meth:`_isDisulfideBonded`), so it holds even when the residue arrives under a
+        plain ``CYS`` name after OpenMM's ``PDBFile`` renames ``CYX`` -> ``CYS`` on load.
+        """
+        titratables: List[Tuple[int, str]] = []
+        for res in self.modeller.topology.residues():
+            if res.name not in TITRATABLE_NAME_MAP:
+                continue
+            # A disulfide-bonded cysteine is covalently locked and cannot titrate; drop it.
+            if TITRATABLE_NAME_MAP[res.name] == "CYS" and self._isDisulfideBonded(res):
+                warnings.warn(
+                    f"Residue {res.index} ({res.name}) has a disulfide (SG-SG) bond and "
+                    f"cannot titrate; excluding it from the titratable set.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                continue
+            titratables.append((res.index, res.name))
+        return titratables
+
+    def loadCustomHydrogen(self, xml_file: str) -> None:
+        """
+        Load additional hydrogen definitions for Modeller.
+
+        Parameters
+        ----------
+        xml_file : str
+            Path to a hydrogen-definition XML file.
+
+        Notes
+        -----
+        This allows support for non-standard residues or ligands containing
+        pH-dependent hydrogens.
+        """
+        app.Modeller.loadHydrogenDefinitions(xml_file)
+
+    def addHydrogen(self, platform: Optional[Platform] = None) -> None:
+        """
+        Add hydrogens using the currently loaded hydrogen-definition set.
+
+        Parameters
+        ----------
+        platform : openmm.Platform, optional
+            Platform for the internal minimization ``Modeller.addHydrogens`` runs. If
+            omitted, OpenMM auto-selects the fastest one. Force a CPU platform when adding
+            hydrogens to many structures in a loop -- thousands of short-lived GPU (OpenCL)
+            contexts can exhaust the driver on some systems.
+
+        Notes
+        -----
+        This method delegates to OpenMM's `Modeller.addHydrogens()` using the
+        CpH force field associated with the builder.
+        """
+        self.modeller.addHydrogens(self.forcefield, platform=platform)
+
+    def checkMissingHydrogen(self, verbose: bool = True) -> Dict[int, Dict[str, Any]]:
+        """
+        Detect missing hydrogen atoms on titratable residues.
+
+        This routine cross-references the residue definitions in the CpH force
+        field with the actual atoms present in the topology. Any hydrogen atoms
+        expected in at least one protonation state but missing in the structure
+        are reported.
+
+        Parameters
+        ----------
+        verbose : bool, optional
+            If True, print a human-readable summary.
+
+        Returns
+        -------
+        dict
+            Mapping from residue index to a report of missing hydrogens::
+
+                {
+                    residue_index: {
+                        'name': str,
+                        'missing_hydrogen': [str, ...]
+                    },
+                    ...
+                }
+
+            Returns an empty dictionary if all hydrogens are present.
+
+        Notes
+        -----
+        The check is conservative: if any protonation state defines a hydrogen
+        with a given name, the residue is expected to contain it.
+        """
+        residues = list(self.modeller.topology.residues())
+        missing_report = {}
+
+        for res in residues:
+            # Resolve the constant-pH template name (the residue carrying the
+            # <Protons> block) regardless of whether the topology still uses the
+            # standard name (e.g. ASP) or the constant-pH name (e.g. AS4). Without
+            # this, a not-yet-renamed ASP/GLU/HIS would be silently skipped because
+            # the force field only defines states under AS4/GL4/HIP.
+            cph_name = TITRATABLE_NAME_MAP.get(res.name, "")
+            if not cph_name:
+                continue  # skip non-titratable residues
+
+            # A disulfide-bonded cysteine arrives as plain CYS (OpenMM renames CYX -> CYS) but is
+            # covalently locked and cannot titrate, so findTitratableResidues excludes it. Mirror
+            # that here: its thiol HG is legitimately absent, not "missing".
+            if cph_name == "CYS" and self._isDisulfideBonded(res):
+                continue
+
+            # Retrieve all protonation states for this residue from the forcefield
+            states = self.forcefield.getResidueStates(cph_name)
+            if not states:
+                continue  # no definitions for this residue type
+
+            # Expected hydrogen names (union of all states' atom names starting with 'H')
+            expected_hs = set()
+            for s in states:
+                for atom in s.atoms:
+                    if atom.name.startswith('H'):
+                        expected_hs.add(atom.name)
+
+            # Actual hydrogen in the current topology
+            actual_hs = {a.name for a in res.atoms() if a.element.symbol == 'H'}
+
+            # Find missing ones
+            missing = sorted(expected_hs - actual_hs)
+            if missing:
+                missing_report[res.index] = {
+                    'name': res.name,
+                    'missing_hydrogen': missing
+                }
+
+        if verbose:
+            if not missing_report:
+                print("All titratable residues have the expected hydrogen.")
+            else:
+                print("Missing hydrogen detected on titratable residues:")
+                for idx, info in missing_report.items():
+                    print(f"  Residue {idx} ({info['name']}): missing {', '.join(info['missing_hydrogen'])}")
+
+        return missing_report
+
+    def checkAndFixCarboxylHydrogenOrientation(
+            self,
+            fix: bool = False,
+            threshold_deg: float = 90.0,
+            verbose: bool = True
+    ) -> Dict[int, Dict[str, Any]]:
+        """
+        Check the orientation of carboxyl dummy hydrogens (AS4/GL4) and, optionally,
+        rotate any proton that is in the wrong basin into the AMBER cis/trans convention.
+
+        Each carboxyl oxygen carries two dummy protons. Using the
+        ``C-C-O-H`` dihedral (see :data:`CARBOXYL_GEOMETRY`), the AMBER/tleap
+        reference structures place one proton of each pair near ``0`` deg ("cis")
+        and the other near ``180`` deg ("trans"):
+
+            AS4:  OD1 -> (HD12 ~0deg, HD11 ~180deg),  OD2 -> (HD22 ~0deg, HD21 ~180deg)
+            GL4:  OE1 -> (HE12 ~0deg, HE11 ~180deg),  OE2 -> (HE22 ~0deg, HE21 ~180deg)
+
+        ``Modeller.addHydrogens`` places the two geminal protons stochastically, so a named
+        proton can come out in the wrong basin -- either the pair is *inverted* (cis/trans
+        labels swapped) or, less obviously, BOTH land in the same basin. When ``fix=True``
+        each proton found in the wrong basin is rotated 180 deg about the C-O bond axis,
+        flipping its dihedral to the correct basin while preserving its O-H bond length and
+        C-O-H angle. Handling each proton independently corrects both failure modes -- a
+        plain position swap cannot fix the same-basin case. The two basins are energetically
+        degenerate in the dummy-proton model, so this only reproduces the AMBER reference
+        placement; it does not change the energy.
+
+        Apply this while the protons are still free to be repositioned. The builder runs it
+        before the hydrogen relaxation, which (being a local minimizer) then preserves the
+        corrected opposite-basin arrangement rather than re-splitting a same-basin one.
+
+        Parameters
+        ----------
+        fix : bool, optional
+            If True, rotate any proton in the wrong basin 180 deg about its C-O bond axis into the
+            correct (AMBER-convention) basin. This is a rotation, not a position swap (see the
+            method summary, which explains why a swap cannot fix the same-basin case).
+        threshold_deg : float, optional
+            A proton is classified "trans" if ``|dihedral| > threshold_deg``, else "cis".
+        verbose : bool, optional
+            If True, print a per-residue report.
+
+        Returns
+        -------
+        dict
+            ``residue_index -> report`` where each report has either ``{'name', 'missing'}``
+            (required atoms absent) or ``{'name', 'angles_deg', 'orientation', 'target',
+            'incorrect', 'reoriented'}`` (``reoriented`` lists the protons flipped basins).
+        """
+        pos = self.modeller.positions
+        report: Dict[int, Dict[str, Any]] = {}
+
+        for res in self.modeller.topology.residues():
+            geom = CARBOXYL_GEOMETRY.get(res.name)
+            if geom is None:
+                continue
+
+            atoms = {a.name: a for a in res.atoms()}
+            c1, c2 = geom["carbons"]
+
+            required = [c1, c2]
+            for o_name, protons in geom["oxygens"]:
+                required.append(o_name)
+                required.extend(protons)
+            missing = [name for name in required if name not in atoms]
+            if missing:
+                report[res.index] = {"name": res.name, "missing": missing}
+                continue
+
+            p1 = pos[atoms[c1].index]
+            p2 = pos[atoms[c2].index]
+
+            def dihedral(oxygen: str, hydrogen: str) -> float:
+                """Return the C-C-O-H dihedral (deg, wrapped to (-180, 180]) for one O-H."""
+                # modeller.positions elements are Vec3, but the unit-carrying Quantity
+                # type is opaque to static analysis.
+                # noinspection PyTypeChecker
+                return _norm180(_dihedral_deg(
+                    p1, p2, pos[atoms[oxygen].index], pos[atoms[hydrogen].index]))
+
+            angles: Dict[str, float] = {}
+            orientation: Dict[str, str] = {}
+            target: Dict[str, str] = {}
+            reoriented: List[str] = []
+
+            for o_name, (h_cis, h_trans) in geom["oxygens"]:
+                target[h_cis] = "cis"
+                target[h_trans] = "trans"
+
+                # Place each geminal dummy proton independently into its target basin. If it
+                # is in the wrong basin, rotate it 180 deg about the C(2)-O bond axis: this
+                # flips its C-C-O-H dihedral (cis <-> trans) while leaving the O-H bond
+                # length and C-O-H angle untouched (the oxygen lies on the axis). Treating
+                # each proton on its own is robust to BOTH ways stochastic addHydrogens can
+                # mis-place the pair. An inverted (swapped) pair AND, unlike a position
+                # swap, two protons that land in the SAME basin (a swap of two same-basin
+                # positions leaves them both in that basin, so the mislabel would survive).
+                for h_name, want in ((h_cis, "cis"), (h_trans, "trans")):
+                    a = dihedral(o_name, h_name)
+                    basin = "trans" if _near_trans(a, threshold_deg) else "cis"
+                    if fix and basin != want:
+                        idx = atoms[h_name].index
+                        # noinspection PyTypeChecker
+                        # Re-attach the length unit (nanometers) that the rotation strips.
+                        pos[idx] = _rotate_about_axis(
+                            pos[idx], pos[atoms[c2].index],
+                            pos[atoms[o_name].index], 180.0) * nanometer
+                        reoriented.append(h_name)
+                        a = dihedral(o_name, h_name)
+                        basin = "trans" if _near_trans(a, threshold_deg) else "cis"
+                    angles[h_name] = a
+                    orientation[h_name] = basin
+
+            incorrect = [name for name in orientation if orientation[name] != target[name]]
+            report[res.index] = {
+                "name": res.name,
+                "angles_deg": angles,
+                "orientation": orientation,
+                "target": target,
+                "incorrect": incorrect,
+                "reoriented": reoriented,
+            }
+
+        if fix:
+            self.modeller.positions = pos
+
+        if verbose:
+            if not report:
+                print("No AS4/GL4 carboxyl residues found.")
+            else:
+                print("Carboxyl hydrogen orientation report:")
+                for idx, info in report.items():
+                    print(f" Residue {idx} ({info['name']}):")
+                    if "missing" in info:
+                        print(f"   missing atoms: {info['missing']}")
+                        continue
+                    print(f"   angles (deg): {info['angles_deg']}")
+                    print(f"   orientation: {info['orientation']}")
+                    if info["reoriented"]:
+                        print(f"   reoriented: {info['reoriented']}")
+                    if info["incorrect"]:
+                        print(f"   incorrect: {info['incorrect']}")
+
+        return report
+
+    def addCarboxylSynAntiRestraints(
+            self,
+            system: System,
+            k: float = 25.0
+    ) -> CustomTorsionForce:
+        """
+        Add periodic torsional restraints that keep dummy carboxyl hydrogens
+        trapped in their assigned cis/trans basins.
+
+        Deprecated
+        ----------
+        This restraint is no longer required and is **not** part of the AMBER force
+        field. With the constant-pH carboxyl impropers corrected in
+        ``amber10-constph.xml``, the native AMBER bonded terms already
+        (a) prevent the two geminal dummy protons from colliding (a stiff H-O-H angle) and
+        (b) localize each proton via the periodicity-2 C-O-H torsion double well.
+        Adding this extra ``CustomTorsionForce`` makes the potential differ
+        from AMBER without adding anything the native terms do not already provide.
+        Prefer correct initial placement via
+        :meth:`checkAndFixCarboxylHydrogenOrientation`; keep this only for
+        experimentation, not for AMBER-faithful production runs.
+
+        Parameters
+        ----------
+        system : openmm.System
+            System to modify (a force is added to it in place).
+        k : float, default=25.0
+            Force constant in kJ/mol.
+
+        Returns
+        -------
+        openmm.CustomTorsionForce
+            The restraint force that was added to ``system``.
+        """
+
+        warnings.warn(
+            "addCarboxylSynAntiRestraints is deprecated: the corrected constant-pH "
+            "impropers plus the native AMBER angle/torsion terms already prevent "
+            "geminal-proton collision and localize the dummy protons. Adding this "
+            "restraint diverges from the AMBER force field. See method docstring.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+
+        force = CustomTorsionForce(
+            "k*(1 - cos(theta-theta0))"
+        )
+
+        force.addPerTorsionParameter("theta0")
+        force.addPerTorsionParameter("k")
+
+        # Targets are derived from the shared CARBOXYL_GEOMETRY so they can never drift
+        # from the placement/orientation convention: the "cis" proton (~0 deg) uses
+        # theta0=0 and the "trans" proton (~180 deg) uses theta0=pi. theta here is
+        # OpenMM's CustomTorsionForce dihedral, which matches _dihedral_deg exactly.
+        n_added = 0
+        for res in self.modeller.topology.residues():
+            geom = CARBOXYL_GEOMETRY.get(res.name)
+            if geom is None:
+                continue
+
+            atoms = {a.name: a.index for a in res.atoms()}
+            c1, c2 = geom["carbons"]
+            for o_name, (h_cis, h_trans) in geom["oxygens"]:
+                for h_name, theta0 in ((h_cis, 0.0), (h_trans, np.pi)):
+                    quartet = (c1, c2, o_name, h_name)
+                    if not all(a in atoms for a in quartet):
+                        continue
+                    force.addTorsion(*[atoms[a] for a in quartet], [theta0, k])
+                    n_added += 1
+
+        system.addForce(force)
+
+        print(f"Added {n_added} cis/trans carboxyl torsional restraints.")
+
+        return force
+
+    def initializeTitrationSites(
+            self,
+            indices: List[int],
+            add_hydrogen: bool = True,
+            auto_fix_h: bool = True,
+            relax_hydrogens: bool = True,
+            verbose: bool = False,
+            platform: Optional[Platform] = None,
+    ) -> List[TitrationSite]:
+        """
+        Initialize selected titratable residues for constant-pH simulations.
+
+        Steps:
+          1. Validate indices
+          2. Rename canonical residues to CpH titratable names (e.g. ASP->AS4)
+          3. Optionally add missing hydrogen
+          4. Optionally check & fix carboxyl hydrogen orientations
+          5. Optionally relax the added hydrogens (heavy atoms frozen)
+          6. Build TitrationSite metadata for each selected residue
+
+        Parameters
+        ----------
+        indices : list of int
+            Residue indices to activate as titratable sites.
+        add_hydrogen : bool, optional, default=True
+            If True, hydrogen are added automatically using the loaded force field.
+        auto_fix_h : bool, optional, default=True
+            If True, automatically check and correct orientations of carboxyl hydrogen.
+        relax_hydrogens : bool, optional, default=True
+            If True (and ``add_hydrogen`` is True), energy-minimize the hydrogen
+            positions with all heavy atoms frozen, to clean up strained bonds
+            occasionally left by ``Modeller.addHydrogens`` (which places hydrogens
+            stochastically and only performs a brief internal minimization -- a soft,
+            freely-rotatable proton such as a thiol S-H can otherwise come out slightly
+            over-stretched). No heavy atom is moved. See :meth:`_relaxHydrogens`.
+        verbose : bool, optional, default=False
+            If True, print progress and summary.
+        platform : openmm.Platform, optional
+            Platform for the internal ``addHydrogens`` minimization and the hydrogen
+            relaxation. If omitted, OpenMM auto-selects for ``addHydrogens`` and the
+            relaxation uses the Reference platform. Force a CPU platform when building many
+            structures in a loop -- thousands of short-lived GPU (OpenCL) contexts can
+            exhaust the driver on some systems.
+
+        Returns
+        -------
+        List[TitrationSite]
+            Metadata for activated titratable residues.
+
+        Raises
+        ------
+        ValueError
+            If any requested index is out of range, negative, non-integer, or duplicated;
+            if it refers to a residue not recognized as titratable; or if a selected
+            residue is still missing atoms its protonation states require after any
+            requested hydrogen addition.
+        """
+        residues = list(self.modeller.topology.residues())
+        titratable_dict = dict(self.titratable_residues)
+        n_res = len(residues)
+
+        # Validate the requested indices before using them to subscript `residues`.
+        # (a) integer and in range -- a bad index would otherwise raise a cryptic IndexError
+        #     or, if negative, silently select the wrong residue via Python's wrap-around.
+        bad = [i for i in indices
+               if not isinstance(i, (int, np.integer)) or i < 0 or i >= n_res]
+        if bad:
+            raise ValueError(
+                f"Residue indices out of range for a topology with {n_res} residues: {bad}. "
+                f"Indices must be integers in [0, {n_res - 1}]."
+            )
+        # (b) unique -- duplicates would build duplicate TitrationSites for one residue.
+        duplicates = sorted({i for i in indices if list(indices).count(i) > 1})
+        if duplicates:
+            raise ValueError(f"Duplicate residue indices requested: {duplicates}.")
+
+        # (c) titratable
+        invalid = [(i, residues[i].name) for i in indices if i not in titratable_dict]
+        if invalid:
+            raise ValueError(
+                f"Cannot activate non-titratable residues: {invalid}. "
+                f"Valid residues: {self.titratable_residues}"
+            )
+
+        # 1) Rename residues to canonical titratable forms. Uses the shared
+        #    TITRATABLE_NAME_MAP so this is idempotent: a residue already in
+        #    constant-pH form (AS4/GL4/HIP) maps to itself and is left unchanged.
+        #
+        #    Histidine is the exception (see HISTIDINE_CPH_NAME): renaming it to "HIP" up
+        #    front would leave addHydrogens with no matching definition, so a titratable His
+        #    is canonicalized to "HIS" here, its addHydrogens variant is forced to "HIP"
+        #    (step 2), and it is renamed to "HIP" only once its ring protons are in place
+        #    (step 2b). This recovers the second ring proton for a neutral or hydrogen-free
+        #    input (e.g. straight from x-ray).
+        variants: List[Optional[str]] = [None] * n_res
+        histidine_indices: List[int] = []
+        renamed_residues = []
+        for i in indices:
+            r = residues[i]
+            old_name = r.name
+            new_name = TITRATABLE_NAME_MAP.get(r.name, r.name)
+            if new_name == HISTIDINE_CPH_NAME:
+                r.name = "HIS"                       # base name the H-variant machinery keys on
+                variants[i] = HISTIDINE_CPH_NAME     # force the doubly-protonated HIP variant
+                histidine_indices.append(i)
+            elif new_name != old_name:
+                r.name = new_name
+            renamed_residues.append((old_name, new_name, r.index))
+
+        # 2) Add hydrogen (if requested). Modeller.addHydrogens rebuilds the topology,
+        #    so refresh the residue list afterward. Record the atoms present beforehand
+        #    (by residue index + name) so we can identify exactly which atoms were added.
+        #    ``variants`` forces the doubly-protonated HIP state for every titratable
+        #    histidine and leaves OpenMM's default selection (None) for all other residues.
+        h_before = sum(1 for a in self.modeller.topology.atoms() if a.element.symbol == "H")
+        atoms_before_add = {(a.residue.index, a.name) for a in self.modeller.topology.atoms()}
+        if add_hydrogen:
+            self.modeller.addHydrogens(self.forcefield, variants=variants, platform=platform)
+        h_after = sum(1 for a in self.modeller.topology.atoms() if a.element.symbol == "H")
+        n_h_added = h_after - h_before
+        residues = list(self.modeller.topology.residues())
+
+        # 2b) Finalize the histidine rename to its constant-pH name now that the ring protons
+        #     are present (addHydrogens rebuilt the topology, so re-address residues by index).
+        for i in histidine_indices:
+            residues[i].name = HISTIDINE_CPH_NAME
+
+        # 3) Optionally check and fix carboxyl hydrogen orientations to the AMBER
+        #    cis/trans convention.
+        if auto_fix_h:
+            if verbose:
+                print("Checking and correcting AS4/GL4 carboxyl hydrogen orientations...")
+            self.checkAndFixCarboxylHydrogenOrientation(verbose=verbose, fix=True)
+
+        # 3b) Validation guard: each selected residue must now contain every atom its
+        #     protonation states require. This converts the previously cryptic KeyError
+        #     (raised when add_hydrogen=False left the dummy protons absent) into a clear,
+        #     actionable error, so every add_hydrogen/auto_fix_h combination fails safely.
+        for i in indices:
+            missing = self._missingStateAtoms(residues[i])
+            if missing:
+                missing_heavy = [m for m in missing if not m.startswith("H")]
+                missing_h = [m for m in missing if m.startswith("H")]
+                if missing_heavy:
+                    # Heavy atoms are never added by addHydrogens -- this is a genuinely
+                    # incomplete structure, not merely absent titratable protons.
+                    raise ValueError(
+                        f"Residue {residues[i].index} ({residues[i].name}) is missing heavy "
+                        f"atoms required by its protonation states: {missing_heavy}. Heavy "
+                        f"atoms cannot be added by addHydrogens; supply a complete structure "
+                        f"for this residue."
+                        + (f" (Titratable protons are also absent: {missing_h}.)"
+                           if missing_h else "")
+                    )
+                raise ValueError(
+                    f"Residue {residues[i].index} ({residues[i].name}) is missing titratable "
+                    f"protons required by its protonation states: {missing_h}. Call "
+                    f"initializeTitrationSites(..., add_hydrogen=True) (the default) so they "
+                    f"are added, or supply a structure that already contains them."
+                )
+
+        # 3c) If the caller skipped the orientation fix, still *check* orientation and warn
+        #     about any dummy proton left in the wrong cis/trans basin -- the labels from
+        #     stochastic addHydrogens are otherwise non-deterministic.
+        if not auto_fix_h:
+            check = self.checkAndFixCarboxylHydrogenOrientation(verbose=False, fix=False)
+            mislabeled = {idx: info["incorrect"] for idx, info in check.items()
+                          if idx in indices and info.get("incorrect")}
+            if mislabeled:
+                warnings.warn(
+                    f"Carboxyl dummy protons are not in the AMBER cis/trans convention for "
+                    f"residues {mislabeled} (auto_fix_h=False); their orientation labels may "
+                    f"be inconsistent with the reference. Pass auto_fix_h=True to correct them.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+
+        # 3d) Relax ONLY the hydrogens we just added (everything else frozen) to clean up
+        #     any strained bonds left by Modeller's stochastic placement. Pre-existing,
+        #     user-provided coordinates are left untouched.
+        if add_hydrogen and relax_hydrogens:
+            added_indices = [a.index for a in self.modeller.topology.atoms()
+                             if (a.residue.index, a.name) not in atoms_before_add]
+            if added_indices:
+                try:
+                    self._relaxHydrogens(added_indices, platform=platform)
+                except Exception as exc:  # pragma: no cover - depends on force-field coverage
+                    warnings.warn(
+                        f"Hydrogen relaxation was skipped ({type(exc).__name__}: {exc}); "
+                        f"using Modeller's placement unchanged.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+
+        # 4) Build TitrationSite metadata aligned to current topology
+        titration_sites = [self._buildTitrationSite(residues[i]) for i in indices]
+
+        # 5) Verbose output
+        if verbose:
+            print("Activated titratable residues:")
+            for old, new, idx in renamed_residues:
+                print(f"  Residue {idx}: {old} -> {new}")
+            if add_hydrogen:
+                print(f"Added {n_h_added} hydrogen atoms.")
+            if auto_fix_h:
+                print("AS4/GL4 carboxyl hydrogen orientations checked and corrected where necessary.")
+
+        return titration_sites
+
+    def getTopology(self) -> app.Topology:
+        """
+        Return the prepared topology (with any added/oriented titratable hydrogens).
+
+        Returns
+        -------
+        openmm.app.Topology
+            The current Modeller topology, ready to hand to ``ForceField.createSystem``.
+        """
+        return self.modeller.topology
+
+    def getPositions(self) -> Sequence[Vec3]:
+        """
+        Return the prepared atomic positions, aligned with :meth:`getTopology`.
+
+        Returns
+        -------
+        sequence of openmm.Vec3
+            The current Modeller positions (including any added/oriented hydrogens).
+        """
+        return self.modeller.positions
+
+    def writePDB(self, path: str) -> None:
+        """
+        Write the current prepared structure (topology + positions, including any
+        added/oriented titratable hydrogens) to a PDB file.
+
+        Useful for external structural validation, e.g. loading the constant-pH
+        structure alongside the AMBER/tleap reference in a molecular viewer.
+
+        Parameters
+        ----------
+        path : str
+            Output PDB file path.
+        """
+        with open(path, "w") as handle:
+            app.PDBFile.writeFile(self.modeller.topology, self.modeller.positions, handle)
+
+    # -----------------------
+    # Internal API (_camelCase)
+    # -----------------------
+    def _relaxHydrogens(
+            self,
+            mobile_indices: Sequence[int],
+            tolerance: float = 0.1,
+            max_iterations: int = 200,
+            platform: Optional[Platform] = None,
+    ) -> None:
+        """
+        Energy-minimize the positions of ``mobile_indices`` with every other atom frozen.
+
+        ``Modeller.addHydrogens`` places hydrogens at random initial positions and then
+        performs only a brief internal minimization, which occasionally leaves a soft,
+        freely-rotatable proton (e.g. a thiol S-H or phenol O-H) at a slightly strained
+        bond length. This routine builds the constant-pH system, freezes every atom that
+        is *not* in ``mobile_indices`` (by setting its mass to zero), and minimizes --
+        deterministically relaxing just the requested atoms to the force-field geometry
+        without moving anything else. Passing only the freshly added hydrogens leaves all
+        user-provided coordinates (heavy atoms and pre-existing hydrogens) untouched.
+
+        Parameters
+        ----------
+        mobile_indices : sequence of int
+            Topology indices of the atoms allowed to move (typically the added hydrogens).
+        tolerance : float, optional
+            Energy-gradient tolerance (kJ/mol/nm) passed to the local minimizer.
+        max_iterations : int, optional
+            Maximum number of minimization iterations.
+        platform : openmm.Platform, optional
+            Platform for the minimization Context. Defaults to the Reference platform,
+            which avoids the GPU entirely (safe for tight build loops).
+
+        Notes
+        -----
+        Requires that the whole structure be parameterizable by the force field
+        (``createSystem`` must succeed). Callers that cannot guarantee this should catch
+        exceptions and fall back to the un-relaxed placement.
+        """
+        mobile = set(mobile_indices)
+        system = self.forcefield.createSystem(self.modeller.topology)
+        for atom in self.modeller.topology.atoms():
+            if atom.index not in mobile:
+                system.setParticleMass(atom.index, 0.0)  # freeze everything else
+
+        # Timestep is irrelevant (we only minimize, never integrate); 0.001 ps = 1 fs.
+        integrator = VerletIntegrator(0.001)
+        plat = platform if platform is not None else Platform.getPlatformByName("Reference")
+        context = Context(system, integrator, plat)
+        context.setPositions(self.modeller.positions)
+        LocalEnergyMinimizer.minimize(context, tolerance, max_iterations)
+        self.modeller.positions = context.getState(getPositions=True).getPositions()
+        del context, integrator
+
+    def _isDisulfideBonded(self, residue: app.Residue) -> bool:
+        """
+        Return True if `residue` is a cysteine whose SG participates in a disulfide bond.
+
+        The disulfide is detected structurally, from the topology's bond graph: the
+        residue's ``SG`` sulfur being bonded to an ``SG`` in a *different* residue. Such a
+        cysteine is covalently locked and cannot titrate, so :meth:`findTitratableResidues`
+        excludes it -- even when it arrives as a plain ``CYS`` (OpenMM's ``PDBFile`` renames
+        the conventional ``CYX`` disulfide name to ``CYS`` on load).
+
+        Parameters
+        ----------
+        residue : openmm.app.Residue
+            The residue to test.
+
+        Returns
+        -------
+        bool
+            True if an SG-SG bond links this residue's SG to another residue's SG.
+        """
+        sg_atoms = [a for a in residue.atoms() if a.name == "SG"]
+        if not sg_atoms:
+            return False
+        sg_index = sg_atoms[0].index
+        for bond in self.modeller.topology.bonds():
+            a1, a2 = bond[0], bond[1]
+            if a1.name == "SG" and a2.name == "SG":
+                if (a1.index == sg_index and a2.residue.index != residue.index) or \
+                   (a2.index == sg_index and a1.residue.index != residue.index):
+                    return True
+        return False
+
+    def _missingStateAtoms(self, residue: app.Residue) -> List[str]:
+        """
+        Return the atom names required by a residue's protonation states but absent
+        from the current topology.
+
+        Resolves the residue to its constant-pH template name (via
+        :data:`TITRATABLE_NAME_MAP`) so it works regardless of whether the residue has
+        already been renamed. Returns an empty list for non-titratable residues.
+        """
+        cph_name = TITRATABLE_NAME_MAP.get(residue.name, "")
+        states = self.forcefield.getResidueStates(cph_name)
+        required = {atom.name for state in states for atom in state.atoms}
+        present = {a.name for a in residue.atoms()}
+        return sorted(required - present)
+
+    def _buildTitrationSite(self, residue: app.Residue) -> TitrationSite:
+        """
+        Construct a single :class:`TitrationSite` from a residue in the Modeller topology.
+
+        The residue's protonation states are looked up in the force field and deep-copied,
+        then each state atom is bound to its concrete topology index on the copy. The copy
+        matters: the force field hands out the same :class:`ProtonationState` objects for
+        every residue of a given type, so without it two sites of the same type would alias
+        one another's atom indices.
+
+        Parameters
+        ----------
+        residue : openmm.app.Residue
+            The (already renamed) titratable residue to build a site for. Its name must
+            match a residue that carries a ``<Protons>`` block in the force field.
+
+        Returns
+        -------
+        TitrationSite
+            Fully populated titration site: the residue index/name, its protonation
+            states, and per-state atoms with topology indices, charges and LJ parameters.
+
+        Raises
+        ------
+        ValueError
+            If the residue has no protonation states in the force field, or if a state
+            references an atom that is absent from the topology (e.g. a dummy proton that
+            was never added).
+        """
+        # Get the residue-specific protonation state definitions from the FF, and DEEP-COPY
+        # them: the force field returns the SAME ProtonationState/Atom objects for every
+        # residue of a given type, so binding topology indices onto the shared objects below
+        # would make two sites of the same type (e.g. two ASP) alias one another -- the
+        # second site built would overwrite the first's indices. Each site owns its states.
+        shared_states = self.forcefield.getResidueStates(residue.name)
+        if len(shared_states) == 0:
+            raise ValueError(f"No protonation states found for residue '{residue.name}'.")
+        states: List[ProtonationState] = copy.deepcopy(shared_states)
+
+        # Map atom name -> Atom
+        residue_atoms = {a.name: a for a in residue.atoms()}
+
+        # Assign index for each atom in the states based on the current topology
+        for state in states:
+            # Build the per-state atom list in canonical order
+            for atom in state.atoms:
+                if atom.name not in residue_atoms:
+                    raise ValueError(
+                        f"Residue {residue.index} ('{residue.name}') is missing atom "
+                        f"'{atom.name}' required by its protonation states. If this is a "
+                        f"titratable dummy proton, build the site with add_hydrogen=True "
+                        f"or supply a fully-protonated structure; otherwise the residue "
+                        f"template and the XML <Protons> block are inconsistent."
+                    )
+                atom.index = residue_atoms[atom.name].index
+
+
+        # Return TitrationSite metadata
+        return TitrationSite(
+            residue_index=residue.index,
+            residue_name=residue.name,
+            protonation_states=states,
+            current_state=0
+        )
+
+
+# ===========================================================================
+# Non-bonded 1-4 exception binding
+# ===========================================================================
+#
+# A titratable atom's particle parameters (charge, sigma, epsilon) change as it
+# (de)protonates, and the CpHMD writers interpolate/set them via
+# ``NonbondedForce.setParticleParameters``. The *scaled 1-4 exceptions* that involve those
+# atoms carry a charge product ``coulomb14scale * q_i * q_j`` (and a scaled Lennard-Jones
+# term) that must change in lock-step -- otherwise the 1-4 electrostatics stay frozen at
+# whatever state the system was built in, giving a Hamiltonian inconsistent with the
+# particle parameters around it.
+#
+# OpenMM only instantiates the exceptions for the *build* state, so the per-state values
+# are reconstructed here from each state's particle parameters using the force field's own
+# global 1-4 scale factors and the Lorentz-Berthelot combining rules (sigma = arithmetic
+# mean, epsilon = scaled geometric mean). Both conventions are extracted empirically from
+# the force and then verified against every reconstructed exception in the build state, so a
+# force field that does not follow them (e.g. CHARMM's explicit 1-4 parameters) is rejected
+# loudly rather than silently corrupted.
+# ---------------------------------------------------------------------------
+
+# Only well-conditioned exceptions (both partners carrying appreciable charge / LJ) are
+# used to estimate the global 1-4 scale factors, so a handful of near-zero-product pairs
+# cannot inject numerical noise into the estimate or falsely trip the uniformity check.
+_CLEAN_CHARGE_PRODUCT = 1e-2
+_CLEAN_EPSILON_PRODUCT = 1e-3
+
+
+def _bond_adjacency(topology) -> Dict[int, set]:
+    """
+    Build an atom-index adjacency map from a topology's bonds.
+
+    Parameters
+    ----------
+    topology : openmm.app.Topology
+        Topology whose ``bonds()`` define the connectivity.
+
+    Returns
+    -------
+    dict of int to set of int
+        Maps each atom index to the set of atom indices bonded to it.
+    """
+    adjacency: Dict[int, set] = {atom.index: set() for atom in topology.atoms()}
+    for atom1, atom2 in topology.bonds():
+        adjacency.setdefault(atom1.index, set()).add(atom2.index)
+        adjacency.setdefault(atom2.index, set()).add(atom1.index)
+    return adjacency
+
+
+def _distances_within(adjacency: Dict[int, set], source: int, max_depth: int = 3) -> Dict[int, int]:
+    """
+    Shortest bond-graph distance from ``source`` to every atom within ``max_depth`` bonds.
+
+    A breadth-first sweep, so each atom is labeled with its *shortest* distance. This
+    matches OpenMM's exception precedence: a pair that is simultaneously 1-3 and 1-4 through
+    a ring is treated as the closer 1-3 exclusion, never as a scaled 1-4.
+
+    Parameters
+    ----------
+    adjacency : dict of int to set of int
+        Bond adjacency map from :func:`_bond_adjacency`.
+    source : int
+        Atom index to measure distances from.
+    max_depth : int, default=3
+        Maximum number of bonds to traverse (3 reaches every 1-4 partner).
+
+    Returns
+    -------
+    dict of int to int
+        Maps each reachable atom index (including ``source`` at 0) to its bond distance.
+    """
+    distance = {source: 0}
+    frontier = [source]
+    for depth in range(1, max_depth + 1):
+        nxt: List[int] = []
+        for node in frontier:
+            for neighbor in adjacency.get(node, ()):
+                if neighbor not in distance:
+                    distance[neighbor] = depth
+                    nxt.append(neighbor)
+        frontier = nxt
+    return distance
+
+
+def _extract_nonbonded_14_scales(nonbonded_force, particle_params, tolerance):
+    """
+    Recover the global 1-4 scale factors from a force's existing exceptions.
+
+    The Coulomb factor is ``chargeProd / (q_i q_j)`` and the Lennard-Jones factor is
+    ``epsilon / sqrt(epsilon_i epsilon_j)``, averaged over well-conditioned exceptions.
+
+    Parameters
+    ----------
+    nonbonded_force : openmm.NonbondedForce
+        Force whose exceptions supply the scale factors.
+    particle_params : list of tuple of float
+        Per-particle ``(charge, sigma, epsilon)`` in OpenMM MD units, indexed by particle.
+    tolerance : float
+        Relative spread allowed before the factors are judged non-uniform.
+
+    Returns
+    -------
+    tuple of (float or None, float or None)
+        ``(coulomb14scale, lj14scale)``; an entry is ``None`` if no exception constrains it.
+
+    Raises
+    ------
+    ValueError
+        If either factor is not uniform across the force -- a signal the force field does
+        not use a single global 1-4 scale, so the per-state reconstruction would be invalid.
+    """
+    coulomb_scales: List[float] = []
+    lj_scales: List[float] = []
+    for k in range(nonbonded_force.getNumExceptions()):
+        p1, p2, charge_prod, _sigma, epsilon = nonbonded_force.getExceptionParameters(k)
+        charge_prod = charge_prod.value_in_unit(elementary_charge ** 2)
+        epsilon = epsilon.value_in_unit(kilojoule_per_mole)
+        q_product = particle_params[p1][0] * particle_params[p2][0]
+        if abs(charge_prod) > tolerance and abs(q_product) > _CLEAN_CHARGE_PRODUCT:
+            coulomb_scales.append(charge_prod / q_product)
+        eps_product = particle_params[p1][2] * particle_params[p2][2]
+        if abs(epsilon) > tolerance and eps_product > _CLEAN_EPSILON_PRODUCT:
+            lj_scales.append(epsilon / sqrt(eps_product))
+
+    def _uniform(values, name):
+        """Return the mean scale, or None if empty; raise if the values are not uniform."""
+        if not values:
+            return None
+        lo, hi = min(values), max(values)
+        if hi - lo > tolerance * max(1.0, abs(hi)):
+            raise ValueError(
+                f"The NonbondedForce does not use a single global {name} 1-4 scale factor "
+                f"(found values spanning {lo:.6g}..{hi:.6g}). Per-state exception "
+                f"reconstruction assumes a uniform scale with Lorentz-Berthelot combining, "
+                f"which this force field violates; exception interpolation is unsupported."
+            )
+        return sum(values) / len(values)
+
+    return _uniform(coulomb_scales, "Coulomb"), _uniform(lj_scales, "Lennard-Jones")
+
+
+def _changing_atom_indices(site) -> set:
+    """
+    Return the indices of a site's atoms whose non-bonded parameters vary across its states.
+
+    Only exceptions that touch such an atom are state-dependent, so these indices drive which
+    exceptions :func:`bindNonbondedExceptions` reconstructs. Atoms that keep identical
+    ``(charge, sigma, epsilon)`` in every state are excluded.
+
+    Parameters
+    ----------
+    site : TitrationSite
+        The titratable residue, with atom indices already bound to a topology.
+
+    Returns
+    -------
+    set of int
+        Topology indices of the atoms whose parameters change between states.
+
+    Raises
+    ------
+    RuntimeError
+        If any atom has no bound topology index (the site was never bound to a system).
+    """
+    params_by_index: Dict[int, set] = {}
+    for state in site.protonation_states:
+        for atom in state.atoms:
+            index = atom.index
+            if index is None:
+                raise RuntimeError(
+                    f"Atom {atom.name!r} of residue {site.residue_name} has no topology "
+                    f"index; bind the site to a system with the ProtonationBuilder first."
+                )
+            params_by_index.setdefault(index, set()).add((
+                atom.nonbonded_params.charge,
+                atom.nonbonded_params.sigma,
+                atom.nonbonded_params.epsilon,
+            ))
+    return {idx for idx, values in params_by_index.items() if len(values) > 1}
+
+
+def _reconstruct_14_exception(idx1, idx2, particle_params, coulomb14scale, lj14scale,
+                              state_params=None):
+    """
+    Reconstruct a scaled 1-4 exception's parameters for one protonation state.
+
+    The charge product is ``coulomb14scale * q_i * q_j`` and the Lennard-Jones term uses
+    Lorentz-Berthelot combining (arithmetic-mean sigma, ``lj14scale``-scaled geometric-mean
+    epsilon). A state overrides its own atoms via ``state_params``; every other particle
+    keeps its (state-independent) build-state value. With ``state_params=None`` the build
+    state itself is reconstructed, for verification against the force.
+
+    Parameters
+    ----------
+    idx1, idx2 : int
+        Particle indices of the exception's two atoms.
+    particle_params : list of tuple of float
+        Per-particle ``(charge, sigma, epsilon)`` in OpenMM MD units, indexed by particle.
+    coulomb14scale : float or None
+        Global Coulomb 1-4 scale factor; ``None`` only if no exception constrained it.
+    lj14scale : float or None
+        Global Lennard-Jones 1-4 scale factor; ``None`` only if no exception constrained it.
+    state_params : dict of int to tuple of float, optional
+        Per-atom ``(charge, sigma, epsilon)`` overrides for the state being reconstructed.
+        Default ``None`` uses the build-state ``particle_params`` for both atoms.
+
+    Returns
+    -------
+    tuple of float
+        The exception's ``(charge_product, sigma, epsilon)`` for this state.
+
+    Raises
+    ------
+    ValueError
+        If a scale factor needed for a non-zero term could not be determined from the force.
+    """
+    def _params(idx):
+        """Return atom ``idx``'s (charge, sigma, epsilon): state override, else build value."""
+        if state_params is not None and idx in state_params:
+            return state_params[idx]
+        return particle_params[idx]
+
+    q1, s1, e1 = _params(idx1)
+    q2, s2, e2 = _params(idx2)
+    q_product = q1 * q2
+    eps_product = e1 * e2
+    if abs(q_product) > 0.0 and coulomb14scale is None:
+        raise ValueError("Could not determine the Coulomb 1-4 scale factor needed to "
+                         "reconstruct a titratable exception from the force.")
+    if eps_product > 0.0 and lj14scale is None:
+        raise ValueError("Could not determine the Lennard-Jones 1-4 scale factor needed "
+                         "to reconstruct a titratable exception from the force.")
+    charge_product = (coulomb14scale or 0.0) * q_product
+    sigma = 0.5 * (s1 + s2)
+    epsilon = (lj14scale or 0.0) * sqrt(eps_product) if eps_product > 0.0 else 0.0
+    return charge_product, sigma, epsilon
+
+
+# Floor for stored 1-4 exception epsilon (kJ/mol). A dummy proton's 1-4 exception is
+# (chargeProd == 0, epsilon == 0) whenever the proton is uncharged, which OpenMM treats as a
+# pure EXCLUSION. OpenMM freezes the excluded/non-excluded partition at Context creation, and
+# 8.2.x forbids updateParametersInContext from moving an exception across it ("The number of
+# non-excluded exceptions has changed"); 8.5.x is lenient and allowed a non-excluded exception
+# to take all-zero values. Flooring epsilon to this tiny value keeps every captured switchable
+# exception non-excluded in EVERY state, so the partition never changes and both versions
+# behave identically. It is thermodynamically inert: epsilon is then a constant, state-
+# independent offset (only chargeProd changes across a residue's states), so it cancels exactly
+# in every NCMC / charging free-energy difference and adds only a negligible constant to the
+# potential.
+_EXCEPTION_EPSILON_FLOOR = 1e-10
+
+
+def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
+                            tolerance: float = 1e-5) -> None:
+    """
+    Attach per-state scaled 1-4 exception parameters to every protonation state.
+
+    For each titration site this finds the ``NonbondedForce`` exceptions that (a) are scaled
+    1-4 interactions (bond distance exactly three) and (b) involve an atom whose parameters
+    change across the site's states, then reconstructs each such exception's
+    ``(chargeProd, sigma, epsilon)`` for every state and stores it on
+    :attr:`~protonica.titration_data.ProtonationState.exceptions`. The discrete
+    (:meth:`protonica.protonation.ProtonationController._writeStateParams`) and NCMC
+    (:meth:`protonica.ncmc.LinearPerturbation.apply`) writers then keep the 1-4 terms in sync
+    with the particle parameters as a residue (de)protonates.
+
+    Exclusions (1-2 and 1-3 pairs) are skipped: their ``chargeProd`` and ``epsilon`` are
+    zero in every state, so they never need updating. The function is idempotent -- each
+    call rebuilds the ``exceptions`` lists from scratch -- and a no-op for forces that define
+    no exceptions or sites whose atoms never change parameters.
+
+    Parameters
+    ----------
+    nonbonded_force : openmm.NonbondedForce
+        The force whose exceptions are read and whose per-state values are reconstructed.
+        Its current particle parameters are taken to define the "build" state used to
+        recover and verify the 1-4 scale factors.
+    topology : openmm.app.Topology
+        Topology supplying the bond graph used to classify 1-2 / 1-3 / 1-4 pairs. Must index
+        atoms consistently with ``nonbonded_force``.
+    titration_sites : list of TitrationSite
+        Sites whose protonation states receive the reconstructed exceptions. Atom indices
+        must already be bound (by :class:`ProtonationBuilder`).
+    tolerance : float, default=1e-5
+        Relative tolerance for the 1-4 scale uniformity check and for verifying that the
+        reconstruction reproduces the force's own build-state exceptions.
+
+    Raises
+    ------
+    ValueError
+        If the force's 1-4 scale factors are not uniform, or if the reconstruction does not
+        reproduce the force's build-state exceptions (the force field violates the uniform
+        scale + Lorentz-Berthelot model this function assumes).
+    NotImplementedError
+        If a scaled 1-4 exception couples titratable atoms of two different sites, so its
+        parameters would depend on the joint state of both sites.
+    """
+    # Idempotent: discard any previous binding first.
+    for site in titration_sites:
+        for state in site.protonation_states:
+            state.exceptions = []
+
+    if nonbonded_force.getNumExceptions() == 0:
+        return
+
+    # Build-state particle parameters as plain floats in OpenMM MD units (e, nm, kJ/mol).
+    particle_params: List[Tuple[float, float, float]] = []
+    for i in range(nonbonded_force.getNumParticles()):
+        charge, sigma, epsilon = nonbonded_force.getParticleParameters(i)
+        particle_params.append((
+            charge.value_in_unit(elementary_charge),
+            sigma.value_in_unit(nanometer),
+            epsilon.value_in_unit(kilojoule_per_mole),
+        ))
+
+    # Map each unordered particle pair that owns an exception to its index and build-state
+    # parameters, so a 1-4 pair can be resolved to the exception OpenMM already created.
+    exception_by_pair: Dict[frozenset, Tuple[int, float, float, float]] = {}
+    for k in range(nonbonded_force.getNumExceptions()):
+        p1, p2, charge_prod, sigma, epsilon = nonbonded_force.getExceptionParameters(k)
+        exception_by_pair[frozenset((p1, p2))] = (
+            k,
+            charge_prod.value_in_unit(elementary_charge ** 2),
+            sigma.value_in_unit(nanometer),
+            epsilon.value_in_unit(kilojoule_per_mole),
+        )
+
+    # Determine which atoms actually change parameters across each site's states (only
+    # exceptions touching such an atom are state-dependent) and which site owns each.
+    changing_by_site: List[set] = []
+    site_of_changing: Dict[int, int] = {}
+    for site_id, site in enumerate(titration_sites):
+        changing = _changing_atom_indices(site)
+        changing_by_site.append(changing)
+        for idx in changing:
+            site_of_changing[idx] = site_id
+
+    adjacency = _bond_adjacency(topology)
+    coulomb14scale, lj14scale = _extract_nonbonded_14_scales(
+        nonbonded_force, particle_params, tolerance)
+
+    for site_id, site in enumerate(titration_sites):
+        changing = changing_by_site[site_id]
+        if not changing:
+            continue
+
+        # Collect this site's state-dependent 1-4 exceptions, deduplicated by index.
+        relevant: Dict[int, Tuple[int, int]] = {}
+        for atom_index in changing:
+            for other, distance in _distances_within(adjacency, atom_index).items():
+                if distance != 3:
+                    continue                       # 1-2 / 1-3 exclusions never change
+                pair = frozenset((atom_index, other))
+                if pair not in exception_by_pair:
+                    continue                       # excluded via a ring, or not an exception
+                if other in site_of_changing and site_of_changing[other] != site_id:
+                    raise NotImplementedError(
+                        "A scaled 1-4 exception couples titratable atoms of two different "
+                        f"sites (atoms {atom_index} and {other}); per-state exception binding "
+                        "across coupled sites is not supported."
+                    )
+                relevant[exception_by_pair[pair][0]] = (atom_index, other)
+
+        if not relevant:
+            continue
+
+        # Verify the reconstruction reproduces the force's own build-state exceptions; a
+        # mismatch means the force violates the uniform-scale + Lorentz-Berthelot model.
+        for exc_index, (p1, p2) in relevant.items():
+            _, cp_force, sigma_force, eps_force = exception_by_pair[frozenset((p1, p2))]
+            cp_recon, sigma_recon, eps_recon = _reconstruct_14_exception(
+                p1, p2, particle_params, coulomb14scale, lj14scale)
+            if (abs(cp_recon - cp_force) > tolerance * max(1.0, abs(cp_force))
+                    or abs(sigma_recon - sigma_force) > tolerance * max(1.0, abs(sigma_force))
+                    or abs(eps_recon - eps_force) > tolerance * max(1.0, abs(eps_force))):
+                raise ValueError(
+                    f"Reconstructed 1-4 exception {exc_index} (atoms {p1}, {p2}) does not "
+                    f"match the force's build-state value (chargeProd {cp_recon:.6g} vs "
+                    f"{cp_force:.6g}). The force field does not follow the uniform 1-4 scale "
+                    f"with Lorentz-Berthelot combining that exception interpolation assumes."
+                )
+
+        # Precompute each state's atom parameter map once, then reconstruct per state.
+        state_param_maps = [
+            {atom.index: (atom.nonbonded_params.charge,
+                          atom.nonbonded_params.sigma,
+                          atom.nonbonded_params.epsilon)
+             for atom in state.atoms}
+            for state in site.protonation_states
+        ]
+
+        # Outer loop over sorted exceptions, inner over states, so every state's list ends
+        # up in the same order -- the NCMC writer relies on that to zip from/to lists.
+        for exc_index in sorted(relevant):
+            p1, p2 = relevant[exc_index]
+            for state, state_params in zip(site.protonation_states, state_param_maps):
+                charge_prod, sigma, epsilon = _reconstruct_14_exception(
+                    p1, p2, particle_params, coulomb14scale, lj14scale, state_params)
+                # Floor epsilon so a proton-off exception (chargeProd == epsilon == 0) never
+                # becomes a pure exclusion; this keeps the Context's exclusion partition fixed
+                # across states (required on OpenMM 8.2, harmless on 8.5). See the constant.
+                state.exceptions.append(ExceptionParams(
+                    exception_index=exc_index,
+                    particle1=p1,
+                    particle2=p2,
+                    charge_product=charge_prod,
+                    sigma=sigma,
+                    epsilon=max(epsilon, _EXCEPTION_EPSILON_FLOOR),
+                ))
+
+
+def seedExceptionPartition(nonbonded_force, titration_sites) -> None:
+    """
+    Seed switchable 1-4 exceptions to non-excluded values before a Context is built.
+
+    OpenMM fixes which exceptions are pure exclusions (``chargeProd == 0`` and
+    ``epsilon == 0``) when a Context is created, and ``updateParametersInContext`` may not
+    later move an exception across that partition. A dummy proton that is uncharged in the
+    build state but charged in another protonation state -- e.g. any of a carboxylate's
+    syn/anti positions -- would otherwise be locked as an exclusion and could never be
+    switched on. For every exception reconstructed by :func:`bindNonbondedExceptions`, this
+    writes the value from the state in which it is *most* non-excluded (if any), so the
+    partition the Context freezes admits every state the simulation may visit.
+
+    Call this on the same ``NonbondedForce``, before the Context is built and after
+    :func:`bindNonbondedExceptions` has populated the states' exception lists. The caller is
+    responsible for writing the intended current state's exceptions afterwards (via
+    :func:`applyStateExceptions`), which is permitted once the partition includes them.
+
+    Parameters
+    ----------
+    nonbonded_force : openmm.NonbondedForce
+        The force whose exceptions are seeded in place (not synced to any Context).
+    titration_sites : list of TitrationSite
+        Sites whose per-state exceptions were populated by :func:`bindNonbondedExceptions`.
+    """
+    # Per exception, keep the state value with the largest non-excluded magnitude.
+    seeds: Dict[int, Tuple[float, ExceptionParams]] = {}
+    for site in titration_sites:
+        for state in site.protonation_states:
+            for exc in state.exceptions:
+                magnitude = abs(exc.charge_product) + abs(exc.epsilon)
+                best = seeds.get(exc.exception_index)
+                if best is None or magnitude > best[0]:
+                    seeds[exc.exception_index] = (magnitude, exc)
+
+    for magnitude, exc in seeds.values():
+        if magnitude == 0.0:
+            continue        # excluded in every state: it never changes partition, leave it
+        nonbonded_force.setExceptionParameters(
+            exc.exception_index, exc.particle1, exc.particle2,
+            exc.charge_product, exc.sigma, exc.epsilon,
+        )
+
+
+def applyStateExceptions(nonbonded_force, titration_sites) -> None:
+    """
+    Write every site's current-state scaled 1-4 exceptions into the force.
+
+    Used once, immediately after the Context is built, to replace the non-excluded seeds
+    from :func:`seedExceptionPartition` with the parameters of each site's active state. The
+    caller must follow with ``nonbonded_force.updateParametersInContext(context)`` to sync.
+
+    Parameters
+    ----------
+    nonbonded_force : openmm.NonbondedForce
+        The force whose exceptions are written in place (not synced to any Context).
+    titration_sites : list of TitrationSite
+        Sites whose active state (:meth:`TitrationSite.getCurrentState`) supplies the values.
+    """
+    for site in titration_sites:
+        for exc in site.getCurrentState().exceptions:
+            nonbonded_force.setExceptionParameters(
+                exc.exception_index, exc.particle1, exc.particle2,
+                exc.charge_product, exc.sigma, exc.epsilon,
+            )

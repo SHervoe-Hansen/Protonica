@@ -1,0 +1,10 @@
+# Documentation toolchain.  Install with:  pip install -r docs/requirements.txt
+sphinx>=7.2
+furo>=2024.1.29
+myst-parser>=2.0
+
+# Runtime dependencies autodoc needs to import the package. OpenMM publishes Linux/macOS pip
+# wheels (import-only is enough here — no GPU). If a wheel is unavailable on your build host,
+# switch Read the Docs to a conda build with openmm from conda-forge instead.
+numpy>=1.23
+openmm>=8.2

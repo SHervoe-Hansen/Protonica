@@ -1,0 +1,194 @@
+"""
+CUDA platform smoke + precision tests for the Week-31 pre-merge inspection.
+
+These tests only run when the CUDA platform is available, so they are skipped on CPU-only /
+CI machines. Run them on the GPU box before merging::
+
+    pytest protonica/tests/test_cuda_platform.py -v -s        # -s to see the precision numbers
+
+What they check, and why it matters
+-----------------------------------
+* End-to-end runnability on CUDA (build -> solvate -> minimize -> runCpHMD -> short
+  calibration) at ``Precision="mixed"``, asserting finite energies, a valid protonation
+  trajectory, a sane acceptance rate, and a finite charging free energy.
+
+* PRECISION. The NCMC work accumulates *small differences* of large PME energies
+  (``U_new - U_old`` per lambda segment; the calibration BAR reduced energies are differences
+  too). On CUDA's default single precision those differences are dominated by round-off, which
+  biases the work and hence the acceptance and the calibrated Delta G_ref. The precision test
+  quantifies this: it compares a small-lambda-step energy difference at single / mixed / double
+  precision on one fixed configuration, and asserts that mixed tracks double. The single-vs-
+  double gap it prints is the discussion point -- it is why production and calibration should
+  use ``platform_properties={"Precision": "mixed"}`` (or double).
+"""
+import math
+import os
+
+import pytest
+import openmm as mm
+from openmm import unit as u
+
+from protonica.cphforcefield import CpHForceField
+from protonica.ncmc import LinearPerturbation
+from protonica.calibration import (
+    CalibrationProtocol,
+    build_solvated_model_compound,
+    calibrate_site,
+    identify_transformations,
+)
+from ._amber_inputs import amber_input
+
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+_XML = os.path.join(_ROOT, "protonica", "data", "amber10-constph.xml")
+_HDEF = os.path.join(_ROOT, "protonica", "data", "carboxylprotons.xml")
+
+
+def _cuda_platform():
+    try:
+        return mm.Platform.getPlatformByName("CUDA")
+    except Exception:
+        return None
+
+
+CUDA = _cuda_platform()
+
+# Skip the whole module without CUDA; every test here is also a (multi-second) MD run.
+pytestmark = [
+    pytest.mark.slow,
+    pytest.mark.skipif(CUDA is None, reason="CUDA platform not available"),
+]
+
+
+def _cys_model_compound(precision="mixed", padding_nm=1.0):
+    """A small solvated ACE-CYS-NME model compound on CUDA at the given precision."""
+    cph_ff = CpHForceField(_XML)
+    sim = build_solvated_model_compound(
+        amber_input("CYS"), cph_ff, hydrodef_xml=_HDEF,
+        extra_forcefield_files=["tip3p.xml"], padding_nm=padding_nm,
+        platform=CUDA, platform_properties={"Precision": precision},
+    )
+    sim.setpH(8.3)                                          # CYS pKa
+    return sim
+
+
+# ---------------------------------------------------------------------------
+# End-to-end runnability on CUDA
+# ---------------------------------------------------------------------------
+
+def test_cuda_build_and_run_is_finite_and_sane():
+    sim = _cys_model_compound(precision="mixed")
+    energy = (sim.context.getState(getEnergy=True).getPotentialEnergy()
+              .value_in_unit(u.kilojoule_per_mole))
+    assert math.isfinite(energy)
+
+    site = sim.titrationSites[0]
+    sim.resetAcceptanceCounts()
+    final = sim.runCpHMD(30, 50)                            # 30 sweeps, 50 MD steps each
+
+    # A valid protonation trajectory and a sane acceptance rate (moves were attempted, and the
+    # rate is a real fraction -- not nan, which is what noisy/NaN work would produce).
+    assert all(0 <= s < site.getNumStates() for s in final)
+    assert sim.titration.n_attempts > 0
+    assert 0.0 <= sim.acceptance_rate <= 1.0
+    # Energy is still finite after the run (no NaN blow-up from the switching).
+    post = (sim.context.getState(getEnergy=True).getPotentialEnergy()
+            .value_in_unit(u.kilojoule_per_mole))
+    assert math.isfinite(post)
+
+
+def test_cuda_short_calibration_is_finite():
+    sim = _cys_model_compound(precision="mixed")
+    protocol = CalibrationProtocol(n_windows=6, equilibration_steps=200, production_steps=1000,
+                                   sample_interval=100, n_bootstrap=50, seed=1)
+    result = calibrate_site(sim, protocol)
+    assert set(result) == {"default"}
+    delta_g, std = result["default"]
+    assert math.isfinite(delta_g)
+    assert math.isfinite(std) and std >= 0.0
+    print(f"\n[CUDA mixed] CYS charging Delta G_ref = {delta_g:.2f} +/- {std:.2f} kJ/mol "
+          f"(SHORT/unconverged -- scale the protocol for production)")
+
+
+# ---------------------------------------------------------------------------
+# Precision: the reason to use mixed (not single) for NCMC + calibration
+# ---------------------------------------------------------------------------
+
+def test_cuda_precision_energy_difference_mixed_tracks_double():
+    # Build one solvated, minimized configuration; then evaluate a small-lambda-step energy
+    # difference (one NCMC-like perturbation) at each precision on the SAME configuration and
+    # SAME system, so the only variable is the platform precision.
+    sim = _cys_model_compound(precision="mixed")
+    system = sim.system
+    positions = sim.context.getState(getPositions=True).getPositions()
+    nonbonded = sim.nonbonded_force
+    site = sim.titrationSites[0]
+
+    transform = identify_transformations(site, ["default"])[0]
+    a_from = site.protonation_states[transform.protonated_state].atoms
+    a_to = site.protonation_states[transform.deprotonated_state].atoms
+    exc_from = site.protonation_states[transform.protonated_state].exceptions
+    exc_to = site.protonation_states[transform.deprotonated_state].exceptions
+    perturbation = LinearPerturbation()
+
+    def energy_difference(precision, lam_step=0.1):
+        context = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtoseconds),
+                             CUDA, {"Precision": precision})
+        context.setPositions(positions)
+
+        def energy(lam):
+            perturbation.apply(nonbonded, a_from, a_to, lam, exc_from, exc_to)
+            nonbonded.updateParametersInContext(context)
+            return (context.getState(getEnergy=True).getPotentialEnergy()
+                    .value_in_unit(u.kilojoule_per_mole))
+
+        return energy(lam_step) - energy(0.0)
+
+    d_single = energy_difference("single")
+    d_mixed = energy_difference("mixed")
+    d_double = energy_difference("double")
+
+    print(f"\nsmall-lambda-step dU (kJ/mol): single={d_single:+.4f}  mixed={d_mixed:+.4f}  "
+          f"double={d_double:+.4f}")
+    print(f"|single - double| = {abs(d_single - d_double):.4f} kJ/mol   "
+          f"|mixed - double| = {abs(d_mixed - d_double):.6f} kJ/mol")
+
+    assert all(math.isfinite(x) for x in (d_single, d_mixed, d_double))
+    # Mixed precision must reproduce double closely -- this is the recommended setting. (Tune
+    # the tolerance to your system if needed; the printed single-double gap is the reason to
+    # avoid single precision for NCMC work and calibration.)
+    assert abs(d_mixed - d_double) < 1.0
+
+
+def test_cuda_charge_update_matches_fresh_pme_context():
+    # The PME reciprocal-update guarantee (verified exactly on Reference in
+    # test_pme_charge_update.py) must also hold on CUDA, on the real solvated model compound
+    # for the net-charge-changing deprotonation: updating charges via the production path must
+    # match a FRESH CUDA context carrying those charges (to platform precision).
+    sim = _cys_model_compound(precision="mixed")
+    system = sim.system
+    positions = sim.context.getState(getPositions=True).getPositions()
+    nonbonded = sim.nonbonded_force
+    site = sim.titrationSites[0]
+
+    transform = identify_transformations(site, ["default"])[0]
+    s_from = site.protonation_states[transform.protonated_state]
+    s_to = site.protonation_states[transform.deprotonated_state]
+
+    # Update to the deprotonated charges via the production path (mutates the shared force).
+    LinearPerturbation().apply(nonbonded, s_from.atoms, s_to.atoms, 1.0,
+                               s_from.exceptions, s_to.exceptions)
+    nonbonded.updateParametersInContext(sim.context)
+    updated = (sim.context.getState(getEnergy=True).getPotentialEnergy()
+               .value_in_unit(u.kilojoule_per_mole))
+
+    # A fresh CUDA context now reads the (deprotonated) charges from the same system.
+    fresh_context = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtoseconds),
+                               CUDA, {"Precision": "mixed"})
+    fresh_context.setPositions(positions)
+    fresh = (fresh_context.getState(getEnergy=True).getPotentialEnergy()
+             .value_in_unit(u.kilojoule_per_mole))
+
+    print(f"\n[CUDA mixed] deprotonated energy: updated={updated:.4f}  fresh={fresh:.4f}  "
+          f"|dE|={abs(updated - fresh):.4f} kJ/mol")
+    assert math.isfinite(updated) and math.isfinite(fresh)
+    assert abs(updated - fresh) < 2.0      # match to platform precision (tune per system)

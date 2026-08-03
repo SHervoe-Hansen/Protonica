@@ -1,0 +1,781 @@
+"""
+Tests for protonica.calibration -- the reference-energy calibration machinery.
+
+The deterministic pieces are exercised here: the Bennett acceptance-ratio estimator (against
+analytic offset-Gaussian work), the channel/state-pair identification (single-pKa sites and
+histidine's two channels referenced to the fully protonated form), the finite-size
+correction, the self-consistent refine step, the JSON writer, and the charging-free-energy
+plumbing end-to-end on a fixed configuration (where the free energy is exactly the energy
+difference). The actual solvated-residue Delta G_ref values need converged explicit-solvent
+MD and are not computed here.
+"""
+import json
+import math
+import os
+
+import numpy as np
+import pytest
+import openmm as mm
+from openmm import Platform, unit as u
+
+from protonica.cphforcefield import CpHForceField
+from protonica.cphsimulation import CpHSimulation
+from protonica.integrator import createCpHMDIntegrator
+from protonica.ncmc import LinearPerturbation
+from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
+from protonica.calibration import (
+    CalibrationProtocol,
+    ChannelCalibration,
+    MbarChargingResult,
+    bar,
+    boltzmann_combine_reference_energies,
+    build_solvated_model_compound,
+    calibrate_reference_energies,
+    calibrate_site,
+    carboxylate_symmetry_report,
+    channel_microstates,
+    charging_free_energy,
+    charging_free_energy_mbar,
+    discover_model_compounds,
+    identify_transformations,
+    macrostate_charging_free_energy,
+    mbar,
+    mbar_overlaps,
+    mbar_weights,
+    refine_reference_energy,
+    titratable_proton_name,
+    write_reference_energies,
+    _block_resample,
+    _integrated_autocorr_time,
+    _logmeanexp,
+)
+from ._amber_inputs import amber_input
+
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+_XML = os.path.join(_ROOT, "protonica", "data", "amber10-constph.xml")
+_HDEF = os.path.join(_ROOT, "protonica", "data", "carboxylprotons.xml")
+
+
+# ---------------------------------------------------------------------------
+# BAR estimator
+# ---------------------------------------------------------------------------
+
+def test_bar_recovers_known_delta_f_from_gaussian_work():
+    # Crooks-consistent Gaussian work: forward ~ N(dF + s^2/2, s^2), reverse ~ N(-dF + s^2/2,
+    # s^2). BAR must recover dF (in reduced units) -- this also pins the sign convention.
+    rng = np.random.default_rng(20260713)
+    dF, s = 2.0, 1.0
+    w_f = rng.normal(dF + 0.5 * s * s, s, size=8000)
+    w_r = rng.normal(-dF + 0.5 * s * s, s, size=8000)
+
+    estimate, std = bar(w_f, w_r, n_bootstrap=100, rng=rng)
+    assert estimate == pytest.approx(dF, abs=0.1)
+    assert 0.0 < std < 0.1
+
+
+def test_bar_symmetric_distributions_give_zero():
+    rng = np.random.default_rng(1)
+    w = rng.normal(0.5, 1.0, size=4000)         # identical forward/reverse -> dF = 0
+    estimate, _ = bar(w, w, n_bootstrap=0)
+    assert estimate == pytest.approx(0.0, abs=0.05)
+
+
+def test_bar_deterministic_work_returns_the_work_value():
+    # Zero-variance work (single deterministic sample each way): dF is exactly the work.
+    estimate, _ = bar([3.5], [-3.5], n_bootstrap=0)
+    assert estimate == pytest.approx(3.5, abs=1e-6)
+
+
+def test_bar_forward_only_falls_back_to_zwanzig():
+    # A window sampled on only one side (no reverse work) must fall back to Zwanzig FEP from A:
+    # dF = -ln <exp(-w_f)>. Realistic when a lambda endpoint yields no reverse samples.
+    w = np.array([1.0, 2.0, 0.5, 1.5])
+    estimate, std = bar(w, [], n_bootstrap=0)
+    assert math.isnan(std)
+    assert estimate == pytest.approx(-math.log(float(np.mean(np.exp(-w)))))
+
+
+def test_bar_reverse_only_falls_back_to_zwanzig():
+    # Only reverse work available: dF = +ln <exp(-w_r)> (Zwanzig from B).
+    w = np.array([1.0, 2.0, 0.5, 1.5])
+    estimate, _ = bar([], w, n_bootstrap=0)
+    assert estimate == pytest.approx(math.log(float(np.mean(np.exp(-w)))))
+
+
+def test_bar_no_samples_returns_nan():
+    estimate, std = bar([], [], n_bootstrap=0)
+    assert math.isnan(estimate) and math.isnan(std)
+
+
+def test_logmeanexp_matches_definition_and_is_shift_stable():
+    assert _logmeanexp(np.array([])) == float("-inf")            # empty -> -inf
+    vals = np.array([0.0, math.log(3.0)])                        # mean(exp) = (1 + 3)/2 = 2
+    assert _logmeanexp(vals) == pytest.approx(math.log(2.0))
+    # the max-subtraction keeps it finite/accurate under a large additive shift
+    assert _logmeanexp(vals + 1000.0) == pytest.approx(1000.0 + math.log(2.0))
+
+
+# ---------------------------------------------------------------------------
+# Transformation identification
+# ---------------------------------------------------------------------------
+
+def _atom(name, index, charge):
+    return Atom(name, index, NonBondedParams(charge, 0.1, 0.0))
+
+
+def _single_proton_site():
+    # LYS-like: state 0 protonated (HZ1 on), state 1 deprotonated (HZ1 off).
+    return TitrationSite(
+        residue_index=0, residue_name="LYS", current_state=0,
+        protonation_states=[
+            ProtonationState(atoms=[_atom("NZ", 0, -0.3), _atom("HZ1", 1, 0.34)], proton_count=1),
+            ProtonationState(atoms=[_atom("NZ", 0, -0.8), _atom("HZ1", 1, 0.0)], proton_count=0),
+        ],
+    )
+
+
+def _histidine_site():
+    # HIP (both on) / HID (HD1 on, HE2 off) / HIE (HD1 off, HE2 on).
+    return TitrationSite(
+        residue_index=0, residue_name="HIP", current_state=0,
+        protonation_states=[
+            ProtonationState(atoms=[_atom("ND1", 0, -0.4), _atom("HD1", 1, 0.39),
+                                    _atom("NE2", 2, -0.4), _atom("HE2", 3, 0.39)], proton_count=2),
+            ProtonationState(atoms=[_atom("ND1", 0, -0.4), _atom("HD1", 1, 0.36),
+                                    _atom("NE2", 2, -0.5), _atom("HE2", 3, 0.0)], proton_count=1),
+            ProtonationState(atoms=[_atom("ND1", 0, -0.5), _atom("HD1", 1, 0.0),
+                                    _atom("NE2", 2, -0.4), _atom("HE2", 3, 0.33)], proton_count=1),
+        ],
+    )
+
+
+def test_identify_transformations_single_pka_channel():
+    site = _single_proton_site()
+    (transform,) = identify_transformations(site, ["default"])
+    assert transform.key == "default"
+    assert transform.protonated_state == 0        # HZ1 on
+    assert transform.deprotonated_state == 1       # HZ1 off
+    assert transform.toggling == ("HZ1",)
+
+
+def test_identify_transformations_histidine_references_fully_protonated():
+    site = _histidine_site()
+    transforms = {t.key: t for t in identify_transformations(site, ["HD1", "HE2"])}
+    # Every channel is referenced to HIP (state 0), removing exactly one proton.
+    assert transforms["HD1"].protonated_state == 0
+    assert transforms["HD1"].deprotonated_state == 2      # HIP -> HIE removes HD1
+    assert transforms["HD1"].toggling == ("HD1",)
+    assert transforms["HE2"].protonated_state == 0
+    assert transforms["HE2"].deprotonated_state == 1      # HIP -> HID removes HE2
+    assert transforms["HE2"].toggling == ("HE2",)
+
+
+def test_identify_transformations_unresolvable_channel_raises():
+    site = _single_proton_site()
+    with pytest.raises(ValueError):
+        identify_transformations(site, ["HZ9"])   # no state removes a proton named HZ9
+
+
+# ---------------------------------------------------------------------------
+# Refine, JSON output
+# ---------------------------------------------------------------------------
+
+def test_refine_reference_energy_direction_and_fixed_point():
+    T = 298.15 * u.kelvin
+    rt = (u.MOLAR_GAS_CONSTANT_R * T).value_in_unit(u.kilojoule_per_mole)
+    # Already balanced -> no change.
+    assert refine_reference_energy(5.0, 0.5, T) == pytest.approx(5.0)
+    # Over-protonated (f > 0.5) -> increase Delta G_ref (disfavor A- more).
+    up = refine_reference_energy(5.0, 0.6, T)
+    assert up > 5.0
+    assert up == pytest.approx(5.0 + rt * math.log(0.6 / 0.4), rel=1e-12)
+    # Under-protonated -> decrease.
+    assert refine_reference_energy(5.0, 0.4, T) < 5.0
+    with pytest.raises(ValueError):
+        refine_reference_energy(5.0, 0.0, T)
+
+
+def test_discover_model_compounds_finds_the_six(tmp_path):
+    compounds = discover_model_compounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
+    assert set(compounds) == {"ASP", "CYS", "GLU", "HIS", "LYS", "TYR"}
+    assert all(path.endswith("-NME.pdb") for path in compounds.values())
+
+    # Custom directory + no matches -> empty (does not raise).
+    (tmp_path / "ACE-XYZ-NME.pdb").write_text("")
+    assert set(discover_model_compounds(str(tmp_path))) == {"XYZ"}
+
+
+def test_write_reference_energies_roundtrips(tmp_path):
+    path = str(tmp_path / "gref.json")
+    write_reference_energies(
+        path,
+        {"AS4": {"default": -12.3}, "HIP": {"HD1": 4.5, "HE2": 6.7}},
+        forcefield="amber10", water_model="tip3p", model="charge_accumulation",
+    )
+    with open(path) as handle:
+        data = json.load(handle)
+    assert data["metadata"]["units"] == "kJ/mol"
+    assert data["metadata"]["model"] == "charge_accumulation"
+    assert data["residues"]["AS4"]["default"] == pytest.approx(-12.3)
+    assert data["residues"]["HIP"] == {"HD1": pytest.approx(4.5), "HE2": pytest.approx(6.7)}
+
+
+# ---------------------------------------------------------------------------
+# Charging free energy end-to-end on a fixed configuration
+# ---------------------------------------------------------------------------
+
+def _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3):
+    """Two point charges (NoCutoff Coulomb, no LJ), one titratable site with a charged
+    (protonated) and a discharged (deprotonated) state, on the Reference platform."""
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    nb.setNonbondedMethod(mm.NonbondedForce.NoCutoff)
+    for _ in range(2):
+        system.addParticle(12.0)
+        nb.addParticle(0.0, 0.1, 0.0)                       # epsilon 0 -> pure Coulomb
+    system.addForce(nb)
+
+    site = TitrationSite(
+        residue_index=0, residue_name="AS4", current_state=0,
+        protonation_states=[
+            ProtonationState(atoms=[_atom("A", 0, q_prot[0]), _atom("B", 1, q_prot[1])], proton_count=1),
+            ProtonationState(atoms=[_atom("A", 0, q_deprot[0]), _atom("B", 1, q_deprot[1])], proton_count=0),
+        ],
+    )
+    sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
+                        Platform.getPlatformByName("Reference"))
+    sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(r, 0, 0)] * u.nanometer)
+    return sim, nb
+
+
+def _direct_energy_difference(sim, nb):
+    """U(deprotonated) - U(protonated) at the current fixed configuration."""
+    pert = LinearPerturbation()
+    site = sim.titrationSites[0]
+    a_from, a_to = site.protonation_states[0].atoms, site.protonation_states[1].atoms
+
+    def energy(lam):
+        pert.apply(nb, a_from, a_to, lam)
+        nb.updateParametersInContext(sim.context)
+        return sim.context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
+
+    diff = energy(1.0) - energy(0.0)
+    pert.apply(nb, a_from, a_to, 0.0)                       # restore protonated charges
+    nb.updateParametersInContext(sim.context)
+    return diff
+
+
+def _fixed_config_protocol():
+    # No MD: sample the fixed initial configuration once per window, so the charging free
+    # energy is exactly the (telescoping) energy difference between the endpoints.
+    return CalibrationProtocol(n_windows=6, equilibration_steps=0, production_steps=1,
+                               sample_interval=0, n_bootstrap=0)
+
+
+def test_charging_free_energy_recovers_energy_difference_on_fixed_config():
+    sim, nb = _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3)
+    expected = _direct_energy_difference(sim, nb)          # +0.25 * k / r > 0
+    assert expected > 0.0
+
+    delta_g, _ = charging_free_energy(sim, 0, 1, _fixed_config_protocol())
+    assert delta_g == pytest.approx(expected, abs=1e-3)
+
+
+def test_charging_free_energy_restores_context_charges():
+    sim, nb = _toy_charge_sim()
+    q_before = nb.getParticleParameters(0)[0].value_in_unit(u.elementary_charge)
+    charging_free_energy(sim, 0, 1, _fixed_config_protocol())
+    q_after = nb.getParticleParameters(0)[0].value_in_unit(u.elementary_charge)
+    assert q_after == pytest.approx(q_before)              # snapshot/restore left it untouched
+
+
+def test_calibrate_site_orchestrates_default_channel():
+    sim, nb = _toy_charge_sim(q_prot=(0.6, -0.6), q_deprot=(0.0, 0.0), r=0.35)
+    expected = _direct_energy_difference(sim, nb)
+
+    result = calibrate_site(sim, _fixed_config_protocol(), keys=["default"])
+    assert set(result) == {"default"}
+    delta_g, _ = result["default"]
+    assert delta_g == pytest.approx(expected, abs=1e-3)
+
+
+def test_calibrate_site_default_channel_combines_microstates_not_single_rotamer():
+    # Guards the single-rotamer-bias fix: calibrate_site must route a multi-microstate "default"
+    # channel through the macrostate combiner (channel_microstates + macrostate_charging_free_energy),
+    # not pick one representative rotamer. With two identical protonated microstates the macrostate is
+    # more stable by exactly kT ln 2, so a single-rotamer result would be off by that amount.
+    sim, _nb = _degenerate_microstate_sim(r=0.3)
+    protocol = _fixed_config_protocol()
+    single = macrostate_charging_free_energy(sim, [0], 2, protocol).delta_g
+    kt = _kt(sim.temperature.value_in_unit(u.kelvin))
+
+    dg, _std = calibrate_site(sim, protocol, keys=["default"])["default"]
+    assert dg == pytest.approx(single + kt * math.log(2), abs=1e-2)   # Boltzmann-combined, not single
+
+
+# ---------------------------------------------------------------------------
+# End-to-end: build a real solvated model compound and run the estimator
+# ---------------------------------------------------------------------------
+
+@pytest.mark.slow
+def test_build_solvated_model_compound_and_calibrate(tmp_path):
+    # The whole runnable pipeline on a real explicit-solvent box (Reference platform, tiny
+    # unconverged protocol): build ACE-CYS-NME -> solvate (PME) -> minimize -> charging FE.
+    cph_ff = CpHForceField(_XML)
+    sim = build_solvated_model_compound(
+        amber_input("CYS"), cph_ff, hydrodef_xml=_HDEF,
+        extra_forcefield_files=["tip3p.xml"],
+        padding_nm=1.2, nonbonded_cutoff_nm=1.0, minimize_iterations=25,
+    )
+    assert sim.titrationSites[0].residue_name == "CYS"
+    assert sim.system.getNumParticles() > 100          # actually solvated
+
+    protocol = CalibrationProtocol(n_windows=3, equilibration_steps=2, production_steps=4,
+                                   sample_interval=2, n_bootstrap=0)
+    result = calibrate_site(sim, protocol)
+    assert set(result) == {"default"}
+    delta_g, _ = result["default"]
+    assert math.isfinite(delta_g)
+
+    write_reference_energies(str(tmp_path / "cys.json"), {"CYS": {"default": delta_g}},
+                             forcefield="amber10", water_model="tip3p",
+                             model="charge_accumulation")
+    assert (tmp_path / "cys.json").exists()
+
+
+@pytest.mark.slow
+def test_calibrate_reference_energies_driver_end_to_end(tmp_path):
+    # The top-level driver: from a data/pdbs structure straight to a written JSON, keyed by the
+    # built site's constant-pH residue name. One residue (CYS) with a tiny protocol.
+    pdbs = discover_model_compounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
+    out = str(tmp_path / "gref.json")
+    protocol = CalibrationProtocol(n_windows=3, equilibration_steps=2, production_steps=4,
+                                   sample_interval=2, n_bootstrap=0)
+    result = calibrate_reference_energies(
+        {"CYS": pdbs["CYS"]},
+        forcefield_files=[_XML, "tip3p.xml"],
+        hydrodef_xml=_HDEF, protocol=protocol,
+        solvation={"padding_nm": 1.0, "nonbonded_cutoff_nm": 1.0, "minimize_iterations": 15},
+        output_path=out, verbose=False,
+    )
+    assert set(result) == {"CYS"}                      # keyed by the built residue name
+    cal = result["CYS"]["default"]
+    assert isinstance(cal, ChannelCalibration)
+    assert math.isfinite(cal.delta_g)
+    assert cal.delta_g_refined is None                 # estimator-only (validate not set)
+    assert cal.value == cal.delta_g
+
+    data = json.load(open(out))
+    assert data["residues"]["CYS"]["default"] == pytest.approx(cal.value)
+    assert data["metadata"]["model"] == "charge_accumulation"
+
+
+@pytest.mark.slow
+def test_calibrate_reference_energies_with_validation(tmp_path):
+    # Both steps: estimator (B) + validation/refine (A). Tiny protocol -> this checks the B+A
+    # wiring populates the result (not convergence).
+    pdbs = discover_model_compounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
+    protocol = CalibrationProtocol(n_windows=3, equilibration_steps=2, production_steps=4,
+                                   sample_interval=2, n_bootstrap=0,
+                                   validation_iterations=6, validation_md_steps=5)
+    result = calibrate_reference_energies(
+        {"CYS": pdbs["CYS"]},
+        forcefield_files=[_XML, "tip3p.xml"],
+        hydrodef_xml=_HDEF, protocol=protocol,
+        validate=True, refine_rounds=1,
+        # Pin a cheap NCMC switch (the shipped default is the ~40 ps 400x50 protocol) so this
+        # wiring test stays fast; it checks the fraction/refine plumbing, not acceptance.
+        solvation={"padding_nm": 1.0, "nonbonded_cutoff_nm": 1.0, "minimize_iterations": 15,
+                   "perturbation_steps": 14, "propagation_steps": 10},
+        verbose=False,
+    )
+    cal = result["CYS"]["default"]
+    assert math.isfinite(cal.delta_g)                                    # B
+    assert cal.fraction_protonated is not None and 0.0 <= cal.fraction_protonated <= 1.0  # A
+    assert cal.delta_g_refined is not None and math.isfinite(cal.delta_g_refined)
+    assert cal.pKa == pytest.approx(8.3)                                 # CYS pKa
+    assert cal.value == cal.delta_g_refined                             # refined is the answer
+
+
+# --- MBAR estimator + macrostate (Boltzmann) combination of degenerate microstates ----------
+
+def _kt(temperature):
+    return u.MOLAR_GAS_CONSTANT_R.value_in_unit(u.kilojoule_per_mole / u.kelvin) * temperature
+
+
+def test_mbar_reduces_to_bar_for_two_states():
+    # MBAR with K=2 must reproduce BAR exactly on the same reduced potentials (harmonic states).
+    rng = np.random.default_rng(3)
+    xk = np.array([0.0, 1.5])
+    ck = np.array([0.0, 1.234])
+    n = 4000
+    s0 = rng.normal(xk[0], 1.0, n)
+    s1 = rng.normal(xk[1], 1.0, n)
+    x = np.concatenate([s0, s1])
+    u_kn = 0.5 * (x[None, :] - xk[:, None]) ** 2 + ck[:, None]
+    f = mbar(u_kn, [n, n])
+    wf = (0.5 * (s0 - xk[1]) ** 2 + ck[1]) - (0.5 * (s0 - xk[0]) ** 2 + ck[0])
+    wr = (0.5 * (s1 - xk[0]) ** 2 + ck[0]) - (0.5 * (s1 - xk[1]) ** 2 + ck[1])
+    dF_bar, _ = bar(wf, wr)
+    assert (f[-1] - f[0]) == pytest.approx(dF_bar, abs=1e-6)
+
+
+def test_boltzmann_combine_single_microstate_is_identity():
+    dg, std, w = boltzmann_combine_reference_energies([-153.6], [0.45], temperature=298.15)
+    assert dg == pytest.approx(-153.6)
+    assert std == pytest.approx(0.45)
+    assert list(w) == pytest.approx([1.0])
+
+
+def test_boltzmann_combine_degenerate_adds_entropy_and_shrinks_error():
+    T = 298.15
+    d, sigma = -154.0, 0.4
+    dg, std, w = boltzmann_combine_reference_energies([d] * 4, [sigma] * 4, temperature=T)
+    # Degenerate limit: d + kT ln N -- LESS negative by the configurational entropy of 4 rotamers.
+    assert dg == pytest.approx(d + _kt(T) * math.log(4))
+    assert list(w) == pytest.approx([0.25, 0.25, 0.25, 0.25])
+    # Equal weights 1/4 => sigma_macro = sqrt(4 (sigma/4)^2) = sigma/2 (averaging shrinks error).
+    assert std == pytest.approx(sigma / 2.0)
+
+
+def test_boltzmann_combine_matches_direct_macrostate_free_energy():
+    # Independent ground truth via the textbook macrostate G = -kT ln sum exp(-G_i/kT), with a
+    # NON-zero deprotonated reference so the G_deprot cancellation is actually exercised.
+    T = 298.15
+    kt = _kt(T)
+    G_deprot = 5.0
+    G = np.array([10.0, 12.0, 10.0, 13.5])                 # microstate free energies
+    G_prot_macro = -kt * math.log(float(np.sum(np.exp(-G / kt))))
+    truth = G_deprot - G_prot_macro                        # what dG_ref_macro should equal
+    dgref_i = G_deprot - G                                 # per-microstate charging FEs
+    dg, _std, w = boltzmann_combine_reference_energies(dgref_i, [0.0] * 4, temperature=T)
+    assert dg == pytest.approx(truth)
+    # Dominated by the two most stable (lowest-G, equal) microstates; macrostate is more stable
+    # (less negative dG_ref) than the best single microstate.
+    assert w[0] == pytest.approx(w[2])
+    assert w[0] + w[2] > 0.7
+    assert dg > dgref_i.max()
+
+
+def test_boltzmann_combine_nan_error_propagates():
+    dg, std, _w = boltzmann_combine_reference_energies([-80.0, -82.0], [float("nan"), 0.3], 298.15)
+    assert math.isfinite(dg)
+    assert math.isnan(std)
+
+
+def test_boltzmann_combine_weights_sum_to_one_and_bounds():
+    deltas = [-150.0, -152.0, -151.0, -158.0]
+    dg, _s, w = boltzmann_combine_reference_energies(deltas, [0.0] * 4, temperature=298.15)
+    assert w.sum() == pytest.approx(1.0)
+    assert np.all(w > 0.0) and np.all(w <= 1.0)
+    # The macrostate is more stable than (or equal to) the best microstate, but by no more than
+    # the full configurational entropy kT ln N.
+    kt = _kt(298.15)
+    assert max(deltas) <= dg <= max(deltas) + kt * math.log(len(deltas)) + 1e-9
+
+
+def test_boltzmann_combine_order_invariant():
+    a = boltzmann_combine_reference_energies([-150.0, -152.0, -158.0], [0.4, 0.5, 0.6], 298.15)
+    b = boltzmann_combine_reference_energies([-158.0, -150.0, -152.0], [0.6, 0.4, 0.5], 298.15)
+    assert a[0] == pytest.approx(b[0])                       # dG_macro is order-invariant
+    assert a[1] == pytest.approx(b[1])                       # ... and so is its error
+    assert sorted(a[2]) == pytest.approx(sorted(b[2]))       # same weight multiset
+
+
+def test_boltzmann_combine_dominated_by_most_stable_microstate():
+    # One microstate far more stable (much larger dG_ref) than the rest -> it carries ~all weight.
+    dg, std, w = boltzmann_combine_reference_energies(
+        [-100.0, -160.0, -162.0], [0.5, 0.4, 0.3], temperature=298.15)
+    assert w[0] > 0.999
+    assert dg == pytest.approx(-100.0, abs=0.05)             # macrostate ~ the stable microstate
+    assert std == pytest.approx(0.5, abs=0.05)               # ... and inherits its error
+
+
+def test_boltzmann_combine_temperature_broadens_weights():
+    deltas = [-150.0, -154.0]
+    _c, _sc, w_cold = boltzmann_combine_reference_energies(deltas, [0.0, 0.0], temperature=200.0)
+    _h, _sh, w_hot = boltzmann_combine_reference_energies(deltas, [0.0, 0.0], temperature=600.0)
+    # Exact two-state Boltzmann weight: w[0] = sigmoid((dg0 - dg1)/kT) (independent closed form).
+    gap = deltas[0] - deltas[1]                              # +4 kJ/mol -> state 0 is the stabler one
+    for T, w in ((200.0, w_cold), (600.0, w_hot)):
+        p0 = 1.0 / (1.0 + math.exp(-gap / _kt(T)))
+        assert w[0] == pytest.approx(p0)
+        assert w[1] == pytest.approx(1.0 - p0)
+    assert w_cold[0] > w_hot[0] > 0.5                        # and qualitatively: hotter -> toward uniform
+
+
+def test_boltzmann_combine_error_matches_monte_carlo():
+    # The delta-method sigma must match a direct Monte-Carlo propagation of the microstate errors.
+    deltas = np.array([-150.0, -152.0, -151.0, -158.0])
+    stds = np.array([0.4, 0.5, 0.3, 0.6])
+    T = 298.15
+    _dg, std_delta, _w = boltzmann_combine_reference_energies(deltas, stds, temperature=T)
+    kt = _kt(T)
+    rng = np.random.default_rng(7)
+    draws = rng.normal(deltas, stds, size=(40000, deltas.size))
+    shift = np.max(draws / kt, axis=1)
+    macro = kt * (shift + np.log(np.sum(np.exp(draws / kt - shift[:, None]), axis=1)))
+    assert std_delta == pytest.approx(float(np.std(macro)), rel=0.05)
+
+
+def test_boltzmann_combine_empty_raises():
+    with pytest.raises(ValueError):
+        boltzmann_combine_reference_energies([], [], temperature=298.15)
+
+
+# --- MBAR multistate estimator (K > 2), gauge/weights/overlap ------------------------------
+
+def _gaussian_ladder(n_states, spread, tilt, n=4000, seed=0):
+    """Harmonic states ``u_k(x) = 0.5 (x - x_k)^2 + c_k`` sampled at ``x ~ N(x_k, 1)``. The mean
+    shift ``x_k`` sets window overlap; ``c_k`` is the exact free-energy tilt (``Z_k`` is
+    shift-independent, so ``dF = c_last - c_0``). Returns ``(u_kn, N_k, dF_exact)``."""
+    rng = np.random.default_rng(seed)
+    x_k = np.linspace(0.0, spread, n_states)
+    c_k = np.linspace(0.0, tilt, n_states)
+    x = np.concatenate([rng.normal(x_k[k], 1.0, n) for k in range(n_states)])
+    u_kn = 0.5 * (x[None, :] - x_k[:, None]) ** 2 + c_k[:, None]
+    return u_kn, [n] * n_states, tilt
+
+
+def test_mbar_recovers_multistate_free_energies():
+    # The multistate case (K = 6) MBAR is actually for -- recover a known analytic tilt.
+    u_kn, N_k, dF = _gaussian_ladder(6, spread=3.0, tilt=2.5, n=5000, seed=1)
+    f = mbar(u_kn, N_k)
+    assert (f[-1] - f[0]) == pytest.approx(dF, abs=0.1)
+
+
+def test_mbar_gauge_and_weights_normalized():
+    u_kn, N_k, _ = _gaussian_ladder(5, spread=2.0, tilt=1.0, n=3000, seed=2)
+    f = mbar(u_kn, N_k)
+    assert f[0] == pytest.approx(0.0, abs=1e-12)             # gauge f_0 = 0
+    w = mbar_weights(u_kn, N_k, f)
+    assert w.shape == (5, sum(N_k))
+    assert np.allclose(w.sum(axis=1), 1.0)                   # each state's weights sum to 1
+
+
+def test_mbar_invariant_to_per_sample_energy_shift():
+    u_kn, N_k, _ = _gaussian_ladder(4, spread=2.0, tilt=1.5, n=2000, seed=3)
+    shift = np.random.default_rng(9).normal(0.0, 10.0, u_kn.shape[1])
+    assert np.allclose(mbar(u_kn, N_k), mbar(u_kn + shift[None, :], N_k), atol=1e-6)
+
+
+def test_mbar_overlap_reflects_state_separation():
+    tight, N_k, _ = _gaussian_ladder(5, spread=1.0, tilt=0.0, n=3000, seed=4)
+    wide, _, _ = _gaussian_ladder(5, spread=8.0, tilt=0.0, n=3000, seed=4)
+    ov_tight = mbar_overlaps(mbar_weights(tight, N_k, mbar(tight, N_k)))
+    ov_wide = mbar_overlaps(mbar_weights(wide, N_k, mbar(wide, N_k)))
+    assert np.all((ov_tight >= 0.0) & (ov_tight <= 1.0 + 1e-9))
+    assert ov_tight.min() > ov_wide.min()                   # closer states overlap more
+
+
+# --- MBAR uncertainty machinery: integrated autocorrelation time + moving-block bootstrap -----
+
+def test_integrated_autocorr_time_constant_series_is_one():
+    # A zero-variance series has no correlation to integrate -> tau defaults to 1.
+    assert _integrated_autocorr_time(np.ones(200)) == 1.0
+
+
+def test_integrated_autocorr_time_short_series_is_one():
+    assert _integrated_autocorr_time(np.array([1.0, 2.0, 3.0])) == 1.0    # n < 4 guard
+
+
+def test_integrated_autocorr_time_white_noise_is_near_one():
+    x = np.random.default_rng(0).normal(size=20000)
+    tau = _integrated_autocorr_time(x)
+    assert 1.0 <= tau < 2.0                                  # uncorrelated -> essentially no IAT
+
+
+def test_integrated_autocorr_time_grows_with_correlation():
+    # AR(1) x_t = phi x_{t-1} + eps has IAT ~ (1 + phi)/(1 - phi); phi=0.8 -> ~9, robustly > 3.
+    rng = np.random.default_rng(1)
+    phi, n = 0.8, 20000
+    x = np.empty(n)
+    x[0] = rng.normal()
+    for t in range(1, n):
+        x[t] = phi * x[t - 1] + rng.normal()
+    tau_corr = _integrated_autocorr_time(x)
+    tau_white = _integrated_autocorr_time(rng.normal(size=n))
+    assert tau_corr > 3.0
+    assert tau_corr > tau_white                              # correlated series -> larger IAT
+
+
+def test_block_resample_preserves_shape_and_draws_from_input():
+    rng = np.random.default_rng(0)
+    rows = np.arange(40, dtype=float).reshape(20, 2)         # 20 frames x 2 columns
+    out = _block_resample(rows, block_len=4, rng=rng)
+    assert out.shape == rows.shape                           # same #frames, same width
+    original = {tuple(r) for r in rows}
+    assert all(tuple(r) in original for r in out)            # every resampled row is an input row
+
+
+def test_block_resample_uses_contiguous_blocks():
+    # With block_len dividing m, output is contiguous input runs: rows within a block ascend by 1.
+    rng = np.random.default_rng(3)
+    rows = np.arange(24, dtype=float).reshape(24, 1)
+    bl = 6
+    out = _block_resample(rows, block_len=bl, rng=rng).ravel()
+    for start in range(0, len(out), bl):
+        assert np.all(np.diff(out[start:start + bl]) == 1.0)
+
+
+def test_block_resample_short_and_empty_inputs():
+    rng = np.random.default_rng(0)
+    small = np.arange(6, dtype=float).reshape(3, 2)
+    assert _block_resample(small, block_len=10, rng=rng).shape == (3, 2)    # block_len>=m -> IID path
+    assert _block_resample(np.empty((0, 2)), block_len=4, rng=rng).shape == (0, 2)   # empty -> empty
+
+
+def test_block_resample_is_deterministic_under_seed():
+    rows = np.arange(30, dtype=float).reshape(15, 2)
+    a = _block_resample(rows, 3, np.random.default_rng(5))
+    b = _block_resample(rows, 3, np.random.default_rng(5))
+    np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.stochastic
+def test_charging_free_energy_mbar_uncertainty_path_populates_diagnostics():
+    # The honest-error headline: with real MD frames (>1 per window) and n_bootstrap>0, the
+    # block-bootstrap std, per-window overlap/effective-size, and the sequential-BAR cross-check
+    # must all be populated and sane. Gentle like-charge repulsion keeps the toy MD stable; this
+    # targets the uncertainty machinery, not the (separately pinned) fixed-config physics.
+    sim, _nb = _toy_charge_sim(q_prot=(0.3, 0.3), q_deprot=(0.0, 0.0), r=0.4)
+    protocol = CalibrationProtocol(n_windows=5, equilibration_steps=0, production_steps=12,
+                                   sample_interval=1, n_bootstrap=32, seed=20260728)
+    res = charging_free_energy_mbar(sim, 0, 1, protocol)
+    assert math.isfinite(res.delta_g)
+    assert res.frames_per_window > 1                         # >1 retained frame per window
+    assert res.block_len >= 1
+    assert res.std > 0.0 and math.isfinite(res.std)          # bootstrap produced a real spread
+    assert res.n_eff_min > 0.0
+    assert 0.0 < res.overlap_min < 1.0                       # a genuine cosine overlap, not the 1.0 default
+    assert res.bar_delta_g == pytest.approx(res.delta_g, abs=5.0)   # BAR cross-check tracks MBAR
+
+
+def test_charging_free_energy_mbar_progress_hook_reports_cumulative_steps():
+    # The optional progress hook streams (steps_done, total_steps) SEVERAL times per window (so a
+    # long window still updates), monotonically, ending at 100%. Deterministic regardless of the MD.
+    sim, _nb = _toy_charge_sim(q_prot=(0.3, 0.3), q_deprot=(0.0, 0.0), r=0.4)
+    protocol = CalibrationProtocol(n_windows=4, equilibration_steps=0, production_steps=4,
+                                   sample_interval=1, n_bootstrap=0, seed=1)
+    calls = []
+    charging_free_energy_mbar(sim, 0, 1, protocol, progress=lambda done, total: calls.append((done, total)))
+    total = 4 * (0 + 4 * 1)                                  # n_windows * (equil + n_samples*interval)
+    assert calls, "progress hook never fired"
+    assert all(t == total for _d, t in calls)               # total is constant
+    steps = [d for d, _t in calls]
+    assert steps == sorted(steps)                           # monotonic non-decreasing
+    assert steps[-1] == total                               # ends at 100%
+    assert len(calls) > protocol.n_windows                  # sub-window granularity, not once/window
+
+
+# --- macrostate_charging_free_energy orchestrator (fixed config -> exact) --------------------
+
+def _degenerate_microstate_sim(r=0.3):
+    """Two point charges; a site with TWO IDENTICAL protonated microstates + one discharged
+    deprotonated state (Reference platform). Fixed config -> charging FEs are exact energy
+    differences, so combining the two equal microstates must add exactly kT ln 2."""
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    nb.setNonbondedMethod(mm.NonbondedForce.NoCutoff)
+    for _ in range(2):
+        system.addParticle(12.0)
+        nb.addParticle(0.0, 0.1, 0.0)
+    system.addForce(nb)
+    protonated = [_atom("A", 0, 0.5), _atom("B", 1, -0.5)]
+    site = TitrationSite(
+        residue_index=0, residue_name="AS4", current_state=0,
+        protonation_states=[
+            ProtonationState(atoms=protonated, proton_count=1),
+            ProtonationState(atoms=[_atom("A", 0, 0.5), _atom("B", 1, -0.5)], proton_count=1),
+            ProtonationState(atoms=[_atom("A", 0, 0.0), _atom("B", 1, 0.0)], proton_count=0),
+        ],
+    )
+    sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
+                        Platform.getPlatformByName("Reference"))
+    sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(r, 0, 0)] * u.nanometer)
+    return sim, nb
+
+
+def test_macrostate_charging_free_energy_single_state_matches_energy_difference():
+    sim, nb = _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3)
+    expected = _direct_energy_difference(sim, nb)
+    m = macrostate_charging_free_energy(sim, [0], 1, _fixed_config_protocol())
+    assert m.delta_g == pytest.approx(expected, abs=1e-2)    # reduces to one MBAR charging FE
+    assert [s for s, _r in m.microstates] == [0]
+    assert m.weights == pytest.approx([1.0])
+    assert m.overlap_min == m.microstates[0][1].overlap_min
+
+
+def test_macrostate_charging_free_energy_combines_degenerate_microstates():
+    sim, _nb = _degenerate_microstate_sim(r=0.3)
+    protocol = _fixed_config_protocol()
+    single = macrostate_charging_free_energy(sim, [0], 2, protocol).delta_g
+    m = macrostate_charging_free_energy(sim, [0, 1], 2, protocol)
+    kt = _kt(sim.temperature.value_in_unit(u.kelvin))
+    # Two identical microstates -> macrostate is more stable by exactly kT ln 2, weights 50/50.
+    assert m.delta_g == pytest.approx(single + kt * math.log(2), abs=1e-2)
+    assert [s for s, _r in m.microstates] == [0, 1]
+    assert m.weights == pytest.approx([0.5, 0.5], abs=1e-3)
+    assert sum(m.weights) == pytest.approx(1.0)
+
+
+# --- channel_microstates / titratable_proton_name / carboxylate_symmetry_report --------------
+
+def _carboxylate_site():
+    """AS4-like: a deprotonated state plus four protonated microstates, each with exactly one of
+    the four carboxyl dummy protons charged (anti: HD11/HD21 ~180; syn: HD12/HD22 ~0)."""
+    protons = ["HD11", "HD12", "HD21", "HD22"]
+    states = [ProtonationState(atoms=[_atom(p, i, 0.0) for i, p in enumerate(protons)], proton_count=0)]
+    for on in protons:
+        states.append(ProtonationState(
+            atoms=[_atom(p, i, 0.42 if p == on else 0.0) for i, p in enumerate(protons)], proton_count=1))
+    return TitrationSite(residue_index=0, residue_name="AS4", current_state=0, protonation_states=states)
+
+
+def _fake_mbar(dg, std):
+    """An MbarChargingResult carrying only the fields the symmetry check reads (delta_g, std)."""
+    return MbarChargingResult(dg, std, 0.5, 100.0, 10, 2, dg)
+
+
+def test_channel_microstates_default_spans_all_max_proton_states():
+    prots, deprot = channel_microstates(_carboxylate_site(), "default")
+    assert prots == [1, 2, 3, 4]                             # the four protonated microstates
+    assert deprot == 0                                       # the fully deprotonated state
+
+
+def test_channel_microstates_named_channel_is_single_pair():
+    prots, deprot = channel_microstates(_histidine_site(), "HD1")
+    assert prots == [0]                                      # HIP (fully protonated) ...
+    assert deprot == 2                                       # ... -> HIE (HD1 removed)
+
+
+def test_titratable_proton_name_identifies_the_charged_proton():
+    site = _carboxylate_site()
+    names = ["HD11", "HD12", "HD21", "HD22"]
+    titratable = set(names)
+    assert titratable_proton_name(site.protonation_states[1], names, titratable) == "HD11"
+    assert titratable_proton_name(site.protonation_states[0], names, titratable) is None   # deprotonated
+
+
+def test_carboxylate_symmetry_report_groups_rotamers_and_passes_when_consistent():
+    # OD1 (HD11/HD12) vs OD2 (HD21/HD22) agree within each rotamer -> consistent.
+    named = [(1, _fake_mbar(-150.0, 0.5), "HD11"), (3, _fake_mbar(-150.2, 0.5), "HD21"),   # anti
+             (2, _fake_mbar(-148.0, 0.5), "HD12"), (4, _fake_mbar(-148.1, 0.5), "HD22")]   # syn
+    rep = carboxylate_symmetry_report(named)
+    assert rep["consistent"] is True
+    assert set(rep["anti"]["states"]) == {1, 3}
+    assert set(rep["syn"]["states"]) == {2, 4}
+    assert rep["anti"]["within_2sigma"] and rep["syn"]["within_2sigma"]
+
+
+def test_carboxylate_symmetry_report_flags_inconsistent_rotamer():
+    # The anti OD1/OD2 pair differs by 10 kJ/mol >> 2 sigma -> flagged as under-converged.
+    named = [(1, _fake_mbar(-150.0, 0.3), "HD11"), (3, _fake_mbar(-160.0, 0.3), "HD21"),
+             (2, _fake_mbar(-148.0, 0.3), "HD12"), (4, _fake_mbar(-148.1, 0.3), "HD22")]
+    rep = carboxylate_symmetry_report(named)
+    assert rep["consistent"] is False
+    assert rep["anti"]["within_2sigma"] is False
+
+
+def test_carboxylate_symmetry_report_none_when_not_four_microstates():
+    assert carboxylate_symmetry_report([(0, _fake_mbar(-1.0, 0.1), "HG")]) is None

@@ -1,0 +1,61 @@
+"""Packaging for Protonica.
+
+OpenMM is deliberately omitted from ``install_requires``: although it publishes CPU-only pip wheels
+for Linux and macOS, the GPU-enabled builds needed for production come from conda-forge. The
+recommended setup is therefore a conda/mamba environment (see ``environment.yml``) into which
+Protonica is installed with ``pip install -e .`` (editable, for development) or ``pip install .``.
+
+The bundled data (the constant-pH force field, model-compound PDBs, reference pKa, and calibrated
+reference energies) lives in ``protonica/data`` and is shipped as package data so it resolves
+identically from a source checkout and an installed distribution.
+"""
+import re
+from pathlib import Path
+
+from setuptools import find_packages, setup
+
+_here = Path(__file__).parent
+_version = re.search(
+    r'^__version__\s*=\s*["\']([^"\']+)["\']',
+    (_here / "protonica" / "__init__.py").read_text(encoding="utf-8"),
+    re.M,
+).group(1)
+
+_description = "Constant-pH molecular dynamics for OpenMM"
+# Use the README as the long (PyPI) description when present, read defensively so a build from a
+# tree without README.md (before it is committed, or a minimal export) still succeeds with the short
+# description instead of failing on the missing file.
+_readme = _here / "README.md"
+_long_description = _readme.read_text(encoding="utf-8") if _readme.exists() else _description
+
+setup(
+    name="protonica",
+    version=_version,
+    description=_description,
+    long_description=_long_description,
+    long_description_content_type="text/markdown",
+    author="Stefan Hervø-Hansen",
+    author_email="stefan@cheng.es.osaka-u.ac.jp",
+    url="https://github.com/SHervoe-Hansen/OpenCpH",
+    license="MIT",
+    packages=find_packages(include=["protonica", "protonica.*"],
+                           exclude=["protonica.tests", "protonica.tests.*"]),
+    package_data={"protonica": [
+        "data/*.json",
+        "data/*.xml",
+        "data/pdbs/*.pdb",
+        "data/reference_energies/*/*.json",
+    ]},
+    include_package_data=True,
+    python_requires=">=3.12",
+    install_requires=["numpy"],
+    classifiers=[
+        "Development Status :: 3 - Alpha",
+        "Intended Audience :: Science/Research",
+        "License :: OSI Approved :: MIT License",
+        "Programming Language :: Python :: 3",
+        "Programming Language :: Python :: 3.12",
+        "Topic :: Scientific/Engineering :: Chemistry",
+        "Topic :: Scientific/Engineering :: Physics",
+    ],
+)

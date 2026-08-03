@@ -1,0 +1,1367 @@
+"""
+io.py: A crash-safe, append-only binary log for the per-frame protonation states sampled
+during constant-pH molecular dynamics (CpHMD) simulations.
+
+The on-disk format is a fixed, checksummed header -- system metadata plus the titratable
+residues and the protonation states each may occupy -- followed by an open-ended stream of
+records. Each record holds one output frame (step, time, pH, and the per-residue state
+index) framed by a magic marker, a length, a CRC32, and a trailing commit marker; the record
+counts as valid only once the commit marker reaches disk. A writer that dies mid-append
+therefore leaves at most one torn trailing record, which reopening detects and truncates
+before appending resumes (:class:`CpHMDLogWriter`). With ``sync=True`` every record is
+fsync'd, so the log survives a hard crash. :func:`load_log` reads a whole log eagerly and
+:func:`iter_records` streams it without holding every record in memory.
+
+This software is part of the Protonica project, which provides a Python-based
+implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
+
+Authors:
+    Yuming Sun
+Contributors:
+    Stefan Hervø-Hansen
+    Nobuyuki Matubayasi
+
+Institution: The University of Osaka
+
+Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
+All rights reserved.
+
+License: MIT License
+See the LICENSE file for details.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+For citation details, see the `CITATION` file in the root directory.
+"""
+__author__ = "Yuming Sun"
+
+import io
+import os
+import struct
+import zlib
+from typing import Any, BinaryIO, Dict, Iterable, Iterator, List, Optional, Tuple
+
+
+# ============================================================
+# Binary constants
+# ============================================================
+
+# noinspection SpellCheckingInspection
+FILE_MAGIC = b"CPHMDLG1"      # 8 bytes
+VERSION = 1
+
+HEADER_COMMIT = b"HEND"
+REC_MAGIC = b"REC0"
+REC_COMMIT = b"DONE"
+
+U32 = struct.Struct("<I")
+U64 = struct.Struct("<Q")
+I32 = struct.Struct("<i")
+F64 = struct.Struct("<d")
+
+RECORD_FIXED = struct.Struct("<qdd")
+# step: int64
+# time: float64
+# pH:   float64
+
+CHUNK_ITEMS = 65536
+
+
+# ============================================================
+# Low-level helpers
+# ============================================================
+
+def _sync_file(f: BinaryIO) -> None:
+    """
+    Flush a file's buffers and force them to physical storage.
+
+    Parameters
+    ----------
+    f : BinaryIO
+        The open binary file to flush and ``fsync``.
+    """
+    f.flush()
+    os.fsync(f.fileno())
+
+
+def _read_exact(f: BinaryIO, n: int) -> bytes:
+    """
+    Read exactly ``n`` bytes, treating a short read as an error.
+
+    Parameters
+    ----------
+    f : BinaryIO
+        The file to read from.
+    n : int
+        The exact number of bytes required.
+
+    Returns
+    -------
+    bytes
+        The ``n`` bytes read.
+
+    Raises
+    ------
+    EOFError
+        If fewer than ``n`` bytes remain in the stream.
+    """
+    data = f.read(n)
+    if len(data) != n:
+        raise EOFError(f"Expected {n} bytes, got {len(data)}")
+    return data
+
+
+def _try_read_exact(f: BinaryIO, n: int) -> Optional[bytes]:
+    """
+    Read exactly ``n`` bytes, or return ``None`` if the stream is short.
+
+    The non-raising counterpart of :func:`_read_exact`, used on the read path where a short
+    read marks the end of the valid records rather than a hard error.
+
+    Parameters
+    ----------
+    f : BinaryIO
+        The file to read from.
+    n : int
+        The number of bytes wanted.
+
+    Returns
+    -------
+    bytes or None
+        The ``n`` bytes, or ``None`` if fewer were available.
+    """
+    data = f.read(n)
+    if len(data) != n:
+        return None
+    return data
+
+
+def _write_string(f: BinaryIO, value: str) -> None:
+    """
+    Write a UTF-8 string prefixed by its byte length (as a ``u64``).
+
+    Parameters
+    ----------
+    f : BinaryIO
+        The file to write to.
+    value : str
+        The string to encode.
+    """
+    raw = value.encode("utf-8")
+    f.write(U64.pack(len(raw)))
+    f.write(raw)
+
+
+def _read_string(f: BinaryIO) -> str:
+    """
+    Read a length-prefixed UTF-8 string written by :func:`_write_string`.
+
+    Parameters
+    ----------
+    f : BinaryIO
+        The file to read from.
+
+    Returns
+    -------
+    str
+        The decoded string.
+    """
+    length = U64.unpack(_read_exact(f, 8))[0]
+    return _read_exact(f, length).decode("utf-8")
+
+
+def _check_i16(value: Any) -> int:
+    """
+    Coerce a value to ``int`` and verify it fits a signed 16-bit integer.
+
+    Protonation-state indices are stored as ``int16``; this bounds-checks every value before
+    it is packed.
+
+    Parameters
+    ----------
+    value : Any
+        The value to validate (anything ``int()`` accepts).
+
+    Returns
+    -------
+    int
+        The value as an ``int``.
+
+    Raises
+    ------
+    ValueError
+        If the integer does not fit the signed 16-bit range.
+    """
+    x = int(value)
+
+    if x < -32768 or x > 32767:
+        raise ValueError(f"Value {x} does not fit int16")
+
+    return x
+
+
+def _pack_i16_chunk(values: List[int]) -> bytes:
+    """
+    Pack a list of ints into little-endian ``int16`` bytes.
+
+    Parameters
+    ----------
+    values : list of int
+        The already range-checked values to pack.
+
+    Returns
+    -------
+    bytes
+        The packed bytes (empty when ``values`` is empty).
+    """
+    if not values:
+        return b""
+
+    return struct.pack("<" + "h" * len(values), *values)
+
+
+def _write_i16_array(f: BinaryIO, values: Iterable[int]) -> None:
+    """
+    Write an iterable of ints as an ``int16`` array, buffering into fixed-size chunks.
+
+    Each value is range-checked with :func:`_check_i16` and flushed in blocks of at most
+    :data:`CHUNK_ITEMS`, so an arbitrarily long array never materializes one giant buffer.
+
+    Parameters
+    ----------
+    f : BinaryIO
+        The file to write to.
+    values : iterable of int
+        The values to write, in order.
+    """
+    chunk: List[int] = []
+
+    for value in values:
+        chunk.append(_check_i16(value))
+
+        if len(chunk) >= CHUNK_ITEMS:
+            f.write(_pack_i16_chunk(chunk))
+            chunk.clear()
+
+    if chunk:
+        f.write(_pack_i16_chunk(chunk))
+
+
+def _read_i16_array(f: BinaryIO, count: int) -> List[int]:
+    """
+    Read ``count`` ``int16`` values written by :func:`_write_i16_array`.
+
+    Parameters
+    ----------
+    f : BinaryIO
+        The file to read from.
+    count : int
+        The number of values to read.
+
+    Returns
+    -------
+    list of int
+        The decoded values.
+
+    Raises
+    ------
+    EOFError
+        If the stream ends before ``count`` values are read.
+    """
+    result: List[int] = []
+    remaining = count
+
+    while remaining > 0:
+        n = min(CHUNK_ITEMS, remaining)
+        raw = _read_exact(f, n * 2)
+
+        result.extend(struct.unpack("<" + "h" * n, raw))
+        remaining -= n
+
+    return result
+
+
+def _get_state_value(states: Dict[Any, Any], residue_id: str) -> Any:
+    """
+    Look up a residue's state in a mapping, tolerating int-vs-str key mismatches.
+
+    The header stores residue ids as strings; a caller may key its ``states`` dict by either
+    the string id or the equivalent integer. The string key is tried first, then the integer
+    form when the id is numeric.
+
+    Parameters
+    ----------
+    states : dict
+        Mapping of residue id to state value.
+    residue_id : str
+        The residue id to look up.
+
+    Returns
+    -------
+    Any
+        The state value for ``residue_id``.
+
+    Raises
+    ------
+    KeyError
+        If neither the string nor the integer key is present.
+    """
+    if residue_id in states:
+        return states[residue_id]
+
+    # Convenience: allow integer keys when residue IDs are numeric strings.
+    try:
+        int_id = int(residue_id)
+    except ValueError:
+        pass
+    else:
+        if int_id in states:
+            return states[int_id]
+
+    raise KeyError(f"Missing state for residue ID {residue_id!r}")
+
+
+def _validate_states(states: Any, residue_ids: List[str]) -> None:
+    """
+    Validate a ``states`` argument against the header's residues before writing.
+
+    Accepts either a mapping (one entry per residue id, looked up via
+    :func:`_get_state_value`) or a dense sequence (one value per residue, in header order).
+    Every value must fit an ``int16``.
+
+    Parameters
+    ----------
+    states : dict or list or tuple
+        The states to validate.
+    residue_ids : list of str
+        The header residue ids, defining the expected count and (for dicts) the keys.
+
+    Raises
+    ------
+    ValueError
+        If a sequence length does not match the residue count, or a value is out of range.
+    TypeError
+        If ``states`` is neither a mapping nor a sequence.
+    KeyError
+        If a mapping is missing a residue.
+    """
+    n = len(residue_ids)
+
+    if isinstance(states, dict):
+        for residue_id in residue_ids:
+            _check_i16(_get_state_value(states, residue_id))
+        return
+
+    if isinstance(states, list) or isinstance(states, tuple):
+        if len(states) != n:
+            raise ValueError(
+                f"State vector length {len(states)} does not match residue count {n}"
+            )
+
+        for value in states:
+            _check_i16(value)
+
+        return
+
+    raise TypeError("states must be either a dict or a list/tuple")
+
+
+def _iter_state_values(states: Any, residue_ids: List[str]) -> Iterator[int]:
+    """
+    Yield per-residue state values in header order, from a mapping or a sequence.
+
+    Parameters
+    ----------
+    states : dict or sequence
+        A mapping keyed by residue id, or a dense sequence already in header order.
+    residue_ids : list of str
+        The header residue ids defining the emission order (used for dict lookups).
+
+    Yields
+    ------
+    int
+        Each residue's range-checked state value, in ``residue_ids`` order.
+    """
+    if isinstance(states, dict):
+        for residue_id in residue_ids:
+            yield _check_i16(_get_state_value(states, residue_id))
+    else:
+        for value in states:
+            yield _check_i16(value)
+
+
+def _write_i16_array_with_crc(
+    f: BinaryIO,
+    values: Iterable[int],
+    crc: int,
+) -> int:
+    """
+    Write an ``int16`` array while folding each block into a running CRC32.
+
+    The chunked twin of :func:`_write_i16_array` used inside a record, so the state values
+    contribute to the record's checksum as they are written.
+
+    Parameters
+    ----------
+    f : BinaryIO
+        The file to write to.
+    values : iterable of int
+        The values to write, in order.
+    crc : int
+        The running CRC32 accumulated so far.
+
+    Returns
+    -------
+    int
+        The updated CRC32 (masked to 32 bits).
+    """
+    chunk: List[int] = []
+
+    for value in values:
+        chunk.append(_check_i16(value))
+
+        if len(chunk) >= CHUNK_ITEMS:
+            raw = _pack_i16_chunk(chunk)
+            f.write(raw)
+            crc = zlib.crc32(raw, crc)
+            chunk.clear()
+
+    if chunk:
+        raw = _pack_i16_chunk(chunk)
+        f.write(raw)
+        crc = zlib.crc32(raw, crc)
+
+    return crc & 0xFFFFFFFF
+
+
+def _read_i16_array_with_crc(
+    f: BinaryIO,
+    count: int,
+    crc: int,
+    *,
+    strict: bool,
+) -> Optional[Tuple[List[int], int]]:
+    """
+    Read ``count`` ``int16`` values while updating a running CRC32.
+
+    The read-side twin of :func:`_write_i16_array_with_crc`. A short read returns ``None``
+    (lenient) or raises (strict), so a truncated final record is detected without corrupting
+    the CRC comparison.
+
+    Parameters
+    ----------
+    f : BinaryIO
+        The file to read from.
+    count : int
+        The number of values to read.
+    crc : int
+        The running CRC32 accumulated so far.
+    strict : bool
+        If ``True``, a short read raises ``EOFError`` instead of returning ``None``.
+
+    Returns
+    -------
+    tuple of (list of int, int) or None
+        The values and the updated CRC32, or ``None`` on a short read when not ``strict``.
+
+    Raises
+    ------
+    EOFError
+        If the stream is short and ``strict`` is ``True``.
+    """
+    result: List[int] = []
+    remaining = count
+
+    while remaining > 0:
+        n = min(CHUNK_ITEMS, remaining)
+        raw = _try_read_exact(f, n * 2)
+
+        if raw is None:
+            if strict:
+                raise EOFError("Incomplete state vector")
+            return None
+
+        crc = zlib.crc32(raw, crc)
+        result.extend(struct.unpack("<" + "h" * n, raw))
+
+        remaining -= n
+
+    return result, crc & 0xFFFFFFFF
+
+
+# ============================================================
+# Header encoding / decoding
+# ============================================================
+
+def _encode_header_payload(data: Dict[str, Any]) -> bytes:
+    """
+    Serialize the header payload to its on-disk byte layout.
+
+    Encodes the scalar metadata (``format``, ``system_name``, ``temperature_K``,
+    ``ionic_strength_M``) followed by the residue table: a count, then per residue the id,
+    name, chain, ``resSeq``, and the list of possible state indices. Residues are written in
+    ``data["residues"]`` iteration order, which fixes the residue order used by every record.
+
+    Parameters
+    ----------
+    data : dict
+        The header fields (see :meth:`CpHMDLogWriter.create`).
+
+    Returns
+    -------
+    bytes
+        The encoded payload (checksummed and framed by the caller).
+    """
+    buf = io.BytesIO()
+
+    _write_string(buf, data["format"])
+    _write_string(buf, data["system_name"])
+
+    buf.write(F64.pack(float(data["temperature_K"])))
+    buf.write(F64.pack(float(data["ionic_strength_M"])))
+
+    residues = data["residues"]
+    residue_ids = list(residues.keys())
+
+    buf.write(U64.pack(len(residue_ids)))
+
+    for residue_id in residue_ids:
+        residue = residues[residue_id]
+
+        _write_string(buf, str(residue_id))
+        _write_string(buf, residue["name"])
+        _write_string(buf, residue["chain"])
+
+        buf.write(I32.pack(int(residue["resSeq"])))
+
+        possible_states = residue["possible_states"]
+        buf.write(U64.pack(len(possible_states)))
+
+        _write_i16_array(buf, possible_states)
+
+    return buf.getvalue()
+
+
+def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
+    """
+    Decode a header payload produced by :func:`_encode_header_payload`.
+
+    Parameters
+    ----------
+    raw : bytes
+        The exact header payload bytes.
+
+    Returns
+    -------
+    data : dict
+        The decoded header, including the ``residues`` table.
+    residue_ids : list of str
+        The residue ids in stored order (the per-record state order).
+
+    Raises
+    ------
+    ValueError
+        If the payload has trailing bytes after the residue table.
+    """
+    f = io.BytesIO(raw)
+
+    data: Dict[str, Any] = {
+        "format": _read_string(f),
+        "system_name": _read_string(f),
+        "temperature_K": F64.unpack(_read_exact(f, 8))[0],
+        "ionic_strength_M": F64.unpack(_read_exact(f, 8))[0],
+    }
+
+    residue_count = U64.unpack(_read_exact(f, 8))[0]
+
+    residues: Dict[str, Any] = {}
+    residue_ids: List[str] = []
+
+    for _ in range(residue_count):
+        residue_id = _read_string(f)
+        residue_ids.append(residue_id)
+
+        name = _read_string(f)
+        chain = _read_string(f)
+        resSeq = I32.unpack(_read_exact(f, 4))[0]
+
+        possible_state_count = U64.unpack(_read_exact(f, 8))[0]
+        possible_states = _read_i16_array(f, possible_state_count)
+
+        residues[residue_id] = {
+            "name": name,
+            "chain": chain,
+            "resSeq": resSeq,
+            "possible_states": possible_states,
+        }
+
+    if f.read(1) != b"":
+        raise ValueError("Header payload has trailing bytes")
+
+    data["residues"] = residues
+
+    return data, residue_ids
+
+
+def _sync_dir(path: str) -> None:
+    """
+    fsync the directory containing ``path`` so a newly created file's directory entry is durable.
+
+    POSIX does not guarantee that fsync'ing a file also persists the directory entry that names it,
+    so after creating a log this makes the name itself crash-safe. Best-effort: silently skipped on
+    platforms or filesystems that cannot open or fsync a directory (e.g. Windows).
+
+    Parameters
+    ----------
+    path : str
+        A path whose containing directory should be fsync'd.
+    """
+    directory = os.path.dirname(os.path.abspath(path))
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
+def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool) -> None:
+    """
+    Create a new log file and write its committed header.
+
+    Writes the magic, version, length-prefixed header payload, header CRC32, and the header
+    commit marker, then fsyncs. The commit marker is what distinguishes a complete header
+    from a half-written one.
+
+    Parameters
+    ----------
+    path : str
+        Destination path.
+    data : dict
+        The header fields to encode.
+    overwrite : bool
+        Overwrite an existing file when ``True`` (mode ``"wb"``); otherwise create
+        exclusively (mode ``"xb"``), failing if ``path`` already exists.
+
+    Raises
+    ------
+    FileExistsError
+        If ``overwrite`` is ``False`` and ``path`` already exists.
+    """
+    payload = _encode_header_payload(data)
+    crc = zlib.crc32(payload) & 0xFFFFFFFF
+
+    # A literal open mode ("wb"/"xb") keeps the buffered-binary stream type flowing through
+    # to _sync_file (a variable mode would widen it to IO[Any]); "xb" fails if path exists.
+    if overwrite:
+        f = open(path, "wb")
+    else:
+        f = open(path, "xb")
+
+    with f:
+        f.write(FILE_MAGIC)
+        f.write(U32.pack(VERSION))
+        f.write(U64.pack(len(payload)))
+        f.write(payload)
+        f.write(U32.pack(crc))
+        f.write(HEADER_COMMIT)
+
+        _sync_file(f)
+
+    # Also fsync the parent directory so the new file's directory entry is durable, not just its
+    # contents: POSIX does not guarantee the name is persisted by the file fsync alone.
+    _sync_dir(path)
+
+
+def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]:
+    """
+    Read and validate the header from the start of an open log file.
+
+    Checks the magic and version, verifies the header CRC32, and confirms the commit marker
+    before decoding the payload.
+
+    Parameters
+    ----------
+    f : BinaryIO
+        A file positioned at the start of the log.
+
+    Returns
+    -------
+    data : dict
+        The decoded header.
+    residue_ids : list of str
+        The residue ids in stored order.
+    offset : int
+        The byte offset immediately after the header (where records begin).
+
+    Raises
+    ------
+    ValueError
+        On a bad magic, unsupported version, CRC mismatch, or missing commit marker.
+    """
+    magic = _read_exact(f, len(FILE_MAGIC))
+
+    if magic != FILE_MAGIC:
+        raise ValueError("Invalid file magic")
+
+    version = U32.unpack(_read_exact(f, 4))[0]
+
+    if version != VERSION:
+        raise ValueError(f"Unsupported version: {version}")
+
+    payload_len = U64.unpack(_read_exact(f, 8))[0]
+    payload = _read_exact(f, payload_len)
+
+    stored_crc = U32.unpack(_read_exact(f, 4))[0]
+    actual_crc = zlib.crc32(payload) & 0xFFFFFFFF
+
+    if stored_crc != actual_crc:
+        raise ValueError("Header CRC mismatch")
+
+    commit = _read_exact(f, len(HEADER_COMMIT))
+
+    if commit != HEADER_COMMIT:
+        raise ValueError("Incomplete header commit marker")
+
+    data, residue_ids = _decode_header_payload(payload)
+
+    return data, residue_ids, f.tell()
+
+
+# ============================================================
+# Recovery scanning
+# ============================================================
+
+def _find_valid_end(
+    path: str,
+    *,
+    check_crc: bool = False,
+) -> Tuple[int, Dict[str, Any], List[str]]:
+    """
+    Scan the log and return the byte offset just past the last complete record.
+
+    Walks the record stream, validating each record's magic, declared length, optional CRC,
+    and commit marker; the scan stops at the first frame that is absent or malformed. If a
+    previous process died mid-append, the bytes after the returned offset are that torn
+    trailing frame, which the caller truncates before writing new records.
+
+    Parameters
+    ----------
+    path : str
+        The log file to scan.
+    check_crc : bool, default=False
+        If ``True``, verify each record's CRC32 while scanning (slower, but also detects
+        silent corruption of an otherwise well-framed record).
+
+    Returns
+    -------
+    valid_end : int
+        Byte offset after the last fully committed record.
+    data : dict
+        The decoded header.
+    residue_ids : list of str
+        The residue ids in stored order.
+    """
+    with open(path, "rb") as f:
+        data, residue_ids, header_end = _read_header_from_file(f)
+
+        residue_count = len(residue_ids)
+        expected_payload_len = RECORD_FIXED.size + U64.size + residue_count * 2
+
+        valid_end = header_end
+
+        while True:
+            magic = f.read(len(REC_MAGIC))
+
+            if magic == b"":
+                return valid_end, data, residue_ids
+
+            if len(magic) != len(REC_MAGIC) or magic != REC_MAGIC:
+                return valid_end, data, residue_ids
+
+            raw_len = f.read(8)
+
+            if len(raw_len) != 8:
+                return valid_end, data, residue_ids
+
+            payload_len = U64.unpack(raw_len)[0]
+
+            if payload_len != expected_payload_len:
+                return valid_end, data, residue_ids
+
+            if check_crc:
+                crc = 0
+                remaining = payload_len
+
+                while remaining > 0:
+                    chunk = f.read(min(1024 * 1024, remaining))
+
+                    if not chunk:
+                        return valid_end, data, residue_ids
+
+                    crc = zlib.crc32(chunk, crc)
+                    remaining -= len(chunk)
+
+                raw_crc = f.read(4)
+
+                if len(raw_crc) != 4:
+                    return valid_end, data, residue_ids
+
+                stored_crc = U32.unpack(raw_crc)[0]
+
+                if stored_crc != (crc & 0xFFFFFFFF):
+                    return valid_end, data, residue_ids
+            else:
+                f.seek(payload_len + 4, os.SEEK_CUR)
+
+            commit = f.read(len(REC_COMMIT))
+
+            if len(commit) != len(REC_COMMIT) or commit != REC_COMMIT:
+                return valid_end, data, residue_ids
+
+            valid_end = f.tell()
+
+
+# ============================================================
+# Append-only writer wrapper
+# ============================================================
+
+class CpHMDLogWriter:
+    """
+    Append-only writer for the protonation-state log, with crash-safe recovery.
+
+    A log is a checksummed header followed by a stream of committed records. Create a fresh
+    log with :meth:`create` or resume one with :meth:`open_existing` (which truncates a torn
+    trailing record left by a crash), then append frames with :meth:`append`. Each append
+    writes the record and, when ``sync`` is set, fsyncs it, so a record is durable once
+    :meth:`append` returns. The writer is a context manager; :meth:`close` flushes and
+    releases the file.
+
+    Parameters
+    ----------
+    path : str
+        The log file path.
+    file_obj : BinaryIO
+        The open, append-positioned file.
+    header : dict
+        The decoded header.
+    residue_ids : list of str
+        The residue ids in stored order, defining each record's state order.
+    sync : bool
+        Whether every append is fsync'd to disk.
+    """
+
+    def __init__(
+        self,
+        path: str,
+        file_obj: BinaryIO,
+        header: Dict[str, Any],
+        residue_ids: List[str],
+        *,
+        sync: bool,
+    ):
+        """
+        Bind the writer to an already-open, header-validated file.
+
+        Prefer the :meth:`create` and :meth:`open_existing` constructors, which write or
+        validate the header and position the file for appending; call this directly only
+        with a file already prepared that way. See the class docstring for the parameters.
+        """
+        self.path = path
+        self._file = file_obj
+        self.header = header
+        self.residue_ids = residue_ids
+        self.sync = sync
+        self.closed = False
+
+    @classmethod
+    def create(
+        cls,
+        path: str,
+        header_data: Dict[str, Any],
+        *,
+        overwrite: bool = False,
+        sync: bool = True,
+    ) -> "CpHMDLogWriter":
+        """
+        Create a new log file, write its header, and open it for appending.
+
+        Parameters
+        ----------
+        path : str
+            Destination path.
+        header_data : dict
+            The header fields: ``format``, ``system_name``, ``temperature_K``,
+            ``ionic_strength_M``, and ``residues`` (a mapping of residue id to
+            ``{"name", "chain", "resSeq", "possible_states"}``). Any ``records`` present are
+            ignored.
+        overwrite : bool, default=False
+            Overwrite an existing file when ``True``; otherwise fail if ``path`` exists.
+        sync : bool, default=True
+            Whether every appended record is fsync'd.
+
+        Returns
+        -------
+        CpHMDLogWriter
+            A writer positioned to append after the header.
+
+        Raises
+        ------
+        FileExistsError
+            If ``overwrite`` is ``False`` and ``path`` already exists.
+        """
+        _write_new_file(path, header_data, overwrite=overwrite)
+
+        return cls.open_existing(path, sync=sync)
+
+    @classmethod
+    def open_existing(
+        cls,
+        path: str,
+        *,
+        sync: bool = True,
+        recover: bool = True,
+        check_crc_on_recover: bool = False,
+    ) -> "CpHMDLogWriter":
+        """
+        Open an existing log and position it to append after the last complete record.
+
+        Parameters
+        ----------
+        path : str
+            The log file to open.
+        sync : bool, default=True
+            Whether every appended record is fsync'd.
+        recover : bool, default=True
+            If ``True``, truncate a torn trailing record (left by a crash mid-append) so new
+            records append cleanly; if ``False``, seek to the raw end of the file.
+        check_crc_on_recover : bool, default=False
+            If ``True``, verify each record's CRC while locating the valid end (see
+            :func:`_find_valid_end`).
+
+        Returns
+        -------
+        CpHMDLogWriter
+            A writer positioned to append.
+        """
+
+        valid_end, header, residue_ids = _find_valid_end(
+            path,
+            check_crc=check_crc_on_recover,
+        )
+
+        f = open(path, "r+b")
+
+        # Close the handle on any failure during the post-open setup (truncate/seek/fsync can raise,
+        # e.g. on a read-only mount or an fsync error) rather than leaking it until garbage collection.
+        try:
+            if recover:
+                f.truncate(valid_end)
+                f.seek(valid_end)
+
+                if sync:
+                    _sync_file(f)
+            else:
+                f.seek(0, os.SEEK_END)
+
+            return cls(path, f, header, residue_ids, sync=sync)
+        except BaseException:
+            f.close()
+            raise
+
+    def append_record(self, record: Dict[str, Any]) -> None:
+        """
+        Append one frame from a record dict.
+
+        A thin adapter over :meth:`append` that unpacks ``step``, ``time``, ``pH``, and
+        ``states`` from ``record``.
+
+        Parameters
+        ----------
+        record : dict
+            A mapping with keys ``step``, ``time``, ``pH``, and ``states``.
+        """
+        self.append(
+            step=record["step"],
+            time=record["time"],
+            pH=record["pH"],
+            states=record["states"],
+        )
+
+    def append(self, *, step: int, time: float, pH: float, states: Any) -> None:
+        """
+        Append one committed record (a single output frame) to the log.
+
+        Validates ``states`` against the header residues, then writes the framed record --
+        magic, length, the fixed ``(step, time, pH)`` block, the residue count, the state
+        vector, a CRC32, and the commit marker -- fsyncing when ``sync`` is set. The record
+        becomes valid only once the commit marker is written, so a crash before that leaves a
+        torn frame that recovery truncates.
+
+        Parameters
+        ----------
+        step : int
+            The step index of this frame.
+        time : float
+            The simulation time of this frame.
+        pH : float
+            The solution pH at this frame.
+        states : dict or sequence
+            The per-residue state indices, either keyed by residue id or as a dense sequence
+            in header order.
+
+        Raises
+        ------
+        ValueError
+            If the writer is closed, or ``states`` fails validation.
+        """
+        if self.closed:
+            raise ValueError("Cannot append to a closed log writer")
+
+        _validate_states(states, self.residue_ids)
+
+        residue_count = len(self.residue_ids)
+
+        payload_len = RECORD_FIXED.size + U64.size + residue_count * 2
+
+        f = self._file
+
+        # A record is valid only after REC_COMMIT is written.
+        # If the program dies before that, recovery truncates this partial frame.
+        f.write(REC_MAGIC)
+        f.write(U64.pack(payload_len))
+
+        crc = 0
+
+        raw = RECORD_FIXED.pack(int(step), float(time), float(pH))
+        f.write(raw)
+        crc = zlib.crc32(raw, crc)
+
+        raw = U64.pack(residue_count)
+        f.write(raw)
+        crc = zlib.crc32(raw, crc)
+
+        crc = _write_i16_array_with_crc(
+            f,
+            _iter_state_values(states, self.residue_ids),
+            crc,
+        )
+
+        f.write(U32.pack(crc))
+        f.write(REC_COMMIT)
+
+        if self.sync:
+            _sync_file(f)
+
+    def close(self) -> None:
+        """
+        Flush (and fsync, when ``sync`` is set) and close the log file.
+
+        Idempotent: a no-op once already closed.
+        """
+        if not self.closed:
+            if self.sync:
+                _sync_file(self._file)
+
+            self._file.close()
+            self.closed = True
+
+    def __enter__(self) -> "CpHMDLogWriter":
+        """
+        Enter the context manager.
+
+        Returns
+        -------
+        CpHMDLogWriter
+            This writer.
+        """
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        """
+        Close the writer on context-manager exit.
+
+        Parameters
+        ----------
+        exc_type, exc, tb
+            The active exception (type, value, traceback), or all ``None``. Not suppressed.
+        """
+        self.close()
+
+
+# ============================================================
+# Reader
+# ============================================================
+
+def _read_one_record(
+    f: BinaryIO,
+    residue_ids: List[str],
+    *,
+    states_as_dict: bool,
+    strict: bool,
+) -> Optional[Dict[str, Any]]:
+    """
+    Read and validate a single record at the current file position.
+
+    Verifies the record magic, declared length, per-field CRC32, and commit marker. On a
+    clean end-of-stream or any malformed/torn frame it returns ``None`` (lenient) or raises
+    (strict), so callers stop at the first incomplete record.
+
+    Parameters
+    ----------
+    f : BinaryIO
+        A file positioned at a record boundary.
+    residue_ids : list of str
+        The header residue ids, giving the expected state count and (for dicts) the keys.
+    states_as_dict : bool
+        If ``True``, return ``states`` as a ``{residue_id: value}`` mapping; otherwise as a
+        dense list in header order.
+    strict : bool
+        If ``True``, raise on a malformed or truncated record instead of returning ``None``.
+
+    Returns
+    -------
+    dict or None
+        A record ``{"step", "time", "pH", "states"}``, or ``None`` at end-of-stream / on a
+        torn record when not ``strict``.
+
+    Raises
+    ------
+    ValueError or EOFError
+        On a malformed or truncated record when ``strict`` is ``True``.
+    """
+    pos = f.tell()
+
+    magic = f.read(len(REC_MAGIC))
+
+    if magic == b"":
+        return None
+
+    if len(magic) != len(REC_MAGIC) or magic != REC_MAGIC:
+        if strict:
+            raise ValueError(f"Bad record magic at byte offset {pos}")
+        return None
+
+    raw_len = _try_read_exact(f, 8)
+
+    if raw_len is None:
+        if strict:
+            raise EOFError("Incomplete record length")
+        return None
+
+    payload_len = U64.unpack(raw_len)[0]
+
+    residue_count = len(residue_ids)
+    expected_payload_len = RECORD_FIXED.size + U64.size + residue_count * 2
+
+    if payload_len != expected_payload_len:
+        if strict:
+            raise ValueError(
+                f"Invalid record payload length {payload_len}, "
+                f"expected {expected_payload_len}"
+            )
+        return None
+
+    crc = 0
+
+    fixed_raw = _try_read_exact(f, RECORD_FIXED.size)
+
+    if fixed_raw is None:
+        if strict:
+            raise EOFError("Incomplete record fixed fields")
+        return None
+
+    crc = zlib.crc32(fixed_raw, crc)
+    step, time, pH = RECORD_FIXED.unpack(fixed_raw)
+
+    count_raw = _try_read_exact(f, 8)
+
+    if count_raw is None:
+        if strict:
+            raise EOFError("Incomplete state count")
+        return None
+
+    crc = zlib.crc32(count_raw, crc)
+    state_count = U64.unpack(count_raw)[0]
+
+    if state_count != residue_count:
+        if strict:
+            raise ValueError(
+                f"State count {state_count} does not match residue count {residue_count}"
+            )
+        return None
+
+    states_result = _read_i16_array_with_crc(
+        f,
+        state_count,
+        crc,
+        strict=strict,
+    )
+
+    if states_result is None:
+        return None
+
+    state_vector, crc = states_result
+
+    raw_crc = _try_read_exact(f, 4)
+
+    if raw_crc is None:
+        if strict:
+            raise EOFError("Incomplete record CRC")
+        return None
+
+    stored_crc = U32.unpack(raw_crc)[0]
+
+    commit = _try_read_exact(f, len(REC_COMMIT))
+
+    if commit is None or commit != REC_COMMIT:
+        if strict:
+            raise EOFError("Incomplete record commit marker")
+        return None
+
+    if stored_crc != crc:
+        if strict:
+            raise ValueError(f"Record CRC mismatch at byte offset {pos}")
+        return None
+
+    if states_as_dict:
+        states = {
+            residue_id: state_vector[i]
+            for i, residue_id in enumerate(residue_ids)
+        }
+    else:
+        states = state_vector
+
+    return {
+        "step": step,
+        "time": time,
+        "pH": pH,
+        "states": states,
+    }
+
+
+def read_header(path: str) -> Dict[str, Any]:
+    """
+    Read just the header of a log file.
+
+    Parameters
+    ----------
+    path : str
+        The log file to read.
+
+    Returns
+    -------
+    dict
+        The decoded header (metadata and the ``residues`` table), without records.
+    """
+    with open(path, "rb") as f:
+        header, _, _ = _read_header_from_file(f)
+
+    return header
+
+
+def iter_records(
+    path: str,
+    *,
+    states_as_dict: bool = True,
+    strict: bool = False,
+) -> Iterator[Dict[str, Any]]:
+    """
+    Stream a log's records one at a time, without holding them all in memory.
+
+    Parameters
+    ----------
+    path : str
+        The log file to read.
+    states_as_dict : bool, default=True
+        Return each record's ``states`` as a ``{residue_id: value}`` mapping (``True``) or a
+        dense list in header order (``False``).
+    strict : bool, default=False
+        If ``True``, raise on a malformed or truncated record instead of stopping cleanly.
+
+    Yields
+    ------
+    dict
+        Each record ``{"step", "time", "pH", "states"}`` in file order.
+    """
+    with open(path, "rb") as f:
+        _, residue_ids, _ = _read_header_from_file(f)
+
+        while True:
+            record = _read_one_record(
+                f,
+                residue_ids,
+                states_as_dict=states_as_dict,
+                strict=strict,
+            )
+
+            if record is None:
+                break
+
+            yield record
+
+
+def load_log(
+    path: str,
+    *,
+    states_as_dict: bool = True,
+    strict: bool = False,
+) -> Dict[str, Any]:
+    """
+    Read an entire log -- header and all records -- into memory.
+
+    Parameters
+    ----------
+    path : str
+        The log file to read.
+    states_as_dict : bool, default=True
+        Return each record's ``states`` as a ``{residue_id: value}`` mapping (``True``) or a
+        dense list in header order (``False``).
+    strict : bool, default=False
+        If ``True``, raise on a malformed or truncated record instead of stopping cleanly.
+
+    Returns
+    -------
+    dict
+        The header with an added ``"records"`` list of all decoded records.
+    """
+    with open(path, "rb") as f:
+        data, residue_ids, _ = _read_header_from_file(f)
+        records = []
+
+        while True:
+            record = _read_one_record(
+                f,
+                residue_ids,
+                states_as_dict=states_as_dict,
+                strict=strict,
+            )
+
+            if record is None:
+                break
+
+            records.append(record)
+
+        data["records"] = records
+
+        return data

@@ -1,0 +1,162 @@
+# Running constant-pH MD
+
+```{warning}
+Protonica is under active development. None of the API calls are final.
+```
+
+## The loop
+
+A constant-pH run interleaves two samplers. Structural MD first propagates ordinary dynamics at
+fixed protonation (integrator 0, with all atoms mobile). An NCMC titration sweep then lets every
+titratable site attempt one change of protonation state, each through a short nonequilibrium switch
+during which, by default, only the solvent relaxes.
+{meth}`~protonica.cphsimulation.CpHSimulation.runCpHMD` drives both, alternating
+`md_steps_per_iteration` steps of dynamics with one titration sweep for the requested number of
+iterations:
+
+```python
+sim.setpH(7.0)
+sim.openProtonationLog("states.pro", system_name="my_system", overwrite=True)
+sim.runCpHMD(iterations=1000, md_steps_per_iteration=1000)
+sim.closeProtonationLog()
+```
+
+A sweep visits every site exactly once. A site with no titrating neighbor changes state on its own,
+while a neighboring pair may instead exchange a proton (see {doc}`titration-settings`). Each attempt
+is accepted or rejected by the semi-grand criterion described in
+{doc}`../theory/acceptance-criterion`, and the outcome is written to the protonation log.
+
+## Building a system
+
+Two routes produce a ready-to-run {class}`~protonica.cphsimulation.CpHSimulation`. The short route is
+a single call for a capped model compound; the long route spells out every step and generalizes to a
+whole protein.
+
+### A model compound (short route)
+
+{func}`~protonica.calibration.build_solvated_model_compound` takes a capped single residue
+(`ACE-<residue>-NME`), adds its titratable protons, solvates it in a PME water box, builds the
+`System`, and returns a minimized simulation. It is the quickest way to exercise the machinery, and it
+is what the {doc}`../quickstart` uses:
+
+```python
+from openmm import app, unit as u
+from protonica import DATA_DIR
+from protonica.cphforcefield import CpHForceField
+from protonica.calibration import build_solvated_model_compound
+
+ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
+sim = build_solvated_model_compound(
+    app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")), ff,
+    extra_forcefield_files=["tip3p.xml"], padding_nm=1.2, temperature=298.15 * u.kelvin,
+)
+```
+
+By default every titratable residue in the structure is activated. Passing `titratable_residues=[...]`
+(a list of residue indices) restricts the set, and the call also exposes the box padding, the water
+model, the nonbonded cutoff, the constraints, and whether to neutralize the box with an explicit co-ion
+at build time. The reference-energy scheme itself is chosen separately (`reference_model`); only the
+uniform-background scheme is calibrated today (see {doc}`titration-settings`).
+
+### A protein (long route)
+
+For a full structure the steps are explicit: read the coordinates, find the titratable residues with
+{class}`~protonica.protonationbuilder.ProtonationBuilder`, add the titratable protons, solvate, build
+the `System`, construct the integrator, and hand everything to
+{class}`~protonica.cphsimulation.CpHSimulation`.
+
+```python
+from openmm import app, unit as u
+from protonica import DATA_DIR
+from protonica.cphforcefield import CpHForceField
+from protonica.protonationbuilder import ProtonationBuilder
+from protonica.integrator import createCpHMDIntegrator
+from protonica.cphsimulation import CpHSimulation
+
+pdb = app.PDBFile("protein.pdb")
+
+forcefield = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
+forcefield.loadFile("tip3p.xml")                     # water and ion templates (shipped with OpenMM)
+
+builder = ProtonationBuilder(pdb, forcefield)
+titratable = [index for index, name in builder.findTitratableResidues()]
+sites = builder.initializeTitrationSites(titratable, add_hydrogen=True, auto_fix_h=True)
+
+modeller = app.Modeller(builder.getTopology(), builder.getPositions())
+modeller.addSolvent(forcefield, model="tip3p", padding=1.2 * u.nanometers, neutralize=False)
+
+system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME,
+                                 nonbondedCutoff=1.0 * u.nanometers,
+                                 constraints=app.HBonds, rigidWater=True)
+integrator = createCpHMDIntegrator(langevin_temperature=298.15 * u.kelvin)
+sim = CpHSimulation(modeller.topology, system, integrator, sites, freeze="solute")
+sim.context.setPositions(modeller.positions)
+```
+
+{meth}`~protonica.protonationbuilder.ProtonationBuilder.findTitratableResidues` returns a
+`(residue_index, residue_name)` pair for every aspartate, glutamate, histidine, lysine, cysteine, and
+tyrosine it recognizes; a cysteine in a disulfide bond is identified from the `SG`-`SG` connectivity
+and left out. Passing the full list to
+{meth}`~protonica.protonationbuilder.ProtonationBuilder.initializeTitrationSites` titrates every site,
+and passing a subset of the indices titrates only those. The builder accepts either standard residue
+names (`ASP`, `GLU`, `HIS`, and so on) or the AMBER constant-pH names (`AS4`, `GL4`, `HIP`) and
+reconciles them internally, adding the missing titratable protons (`add_hydrogen=True`) and rotating
+the carboxyl dummy protons into the AMBER convention (`auto_fix_h=True`). The default `freeze="solute"`
+then holds the protein fixed during each switch so that only the water responds; the alternative is
+described in {doc}`titration-settings`.
+
+## Setting the pH and running
+
+The solution pH is set with {meth}`~protonica.cphsimulation.CpHSimulation.setpH`, and it is read
+afresh at every acceptance, so it can be changed between runs (or during one) to walk along a titration
+curve. A run is usually preceded by minimization and a short unlogged equilibration, then recorded in
+production:
+
+```python
+sim.setpH(7.0)
+sim.minimizeEnergy()
+sim.context.setVelocitiesToTemperature(298.15 * u.kelvin)
+
+sim.runCpHMD(20, 1000, record=False)                 # equilibration: 20 sweeps, unlogged
+
+sim.resetAcceptanceCounts()
+sim.openProtonationLog("states.pro", system_name="protein", overwrite=True)
+sim.runCpHMD(2000, 1000, record=True)                # production: 2000 logged sweeps
+sim.closeProtonationLog()
+print(f"acceptance rate: {sim.acceptance_rate:.2f}")
+```
+
+`iterations` sets how many MD-then-titration cycles run, and `md_steps_per_iteration` sets how much
+dynamics separates one sweep from the next (with the default 2 fs step, 1000 steps is 2 ps). The
+keyword `record` decides whether each sweep is written to the open log, and is set to `False` during
+equilibration. The acceptance rate over the run is available from
+{attr}`~protonica.cphsimulation.CpHSimulation.acceptance_rate` and is the first thing to check, since a
+low value points to a poorly tuned switch rather than to the physics (see {doc}`titration-settings`).
+{meth}`~protonica.cphsimulation.CpHSimulation.resetAcceptanceCounts` zeroes the counters, which is
+useful after equilibration so that the reported rate reflects production alone. The simulation is also
+a context manager, so `with build_solvated_model_compound(...) as sim:` closes the log automatically on
+exit.
+
+## Reading the results
+
+The protonation log is a crash-safe binary file (its `.pro` extension is a convention, not a
+requirement). {func}`~protonica.io.load_log` reads the whole file into memory, and
+{func}`~protonica.io.iter_records` streams it one record at a time for long runs:
+
+```python
+from protonica.io import load_log
+
+data = load_log("states.pro")
+residues = data["residues"]         # {residue_id: {"name", "chain", "resSeq", "possible_states"}}
+records = data["records"]           # one entry per recorded sweep
+
+for res_id, meta in residues.items():
+    series = [rec["states"][res_id] for rec in records]
+    print(meta["name"], meta["resSeq"], "->", series[:5])
+```
+
+Each record carries the MD step, the simulation time, the pH, and the protonation-state index of every
+site at that sweep. The indices are small integers whose meaning is per-residue; the mapping, and how
+to read or preset it, is the subject of {doc}`protonation-states`. The header additionally records the
+system name, the temperature, the ionic strength, and, for each site, the residue name, chain,
+sequence number, and the list of possible state indices.

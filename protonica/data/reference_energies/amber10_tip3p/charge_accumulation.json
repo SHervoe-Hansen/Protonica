@@ -1,0 +1,385 @@
+{
+  "metadata": {
+    "model": "charge_accumulation",
+    "model_description": "Net-charge change from (de)protonation is absorbed by the uniform Ewald neutralizing background (no explicit counter-ion).",
+    "forcefield": "amber10",
+    "water_model": "tip3p",
+    "units": "kJ/mol",
+    "quantity": {
+      "symbol": "Delta G_ref(A-,i)",
+      "name": "reference deprotonation free energy (per titratable proton)",
+      "definition": "G_ref(A-) - G_ref(AH): free energy of the deprotonated model compound relative to the protonated form.",
+      "sign_convention": "Positive => deprotonation disfavored (AH more stable than A-).",
+      "standard_state": "The zero of each value is the PROTONATED model compound (AH) of that proton's reference system in bulk solution. Sites with more than one titratable proton reference every channel to the fully protonated form -- e.g. both HIP->HID (removing HE2) and HIP->HIE (removing HD1) are measured from HIP.",
+      "role": "Configurational/environmental term only; the proton standard chemical potential mu_H+^o is carried by the separate experimental pKa term. Enters the acceptance criterion as sum_i nu_i * ( kT ln10 (pH - pKa_ref_i) + Delta G_ref(A-,i) ), with nu_i = n'_i - n_i, paired 1:1 with data/pKa.json."
+    },
+    "conditions": {
+      "temperature": 298.15,
+      "ionic_strength": 0.0,
+      "units": {
+        "temperature": "K",
+        "ionic_strength": "mol/L"
+      }
+    },
+    "calibration": {
+      "method": "lambda-window MBAR charging free energy (estimator); degenerate microstates Boltzmann-combined into the macrostate reference energy",
+      "software": "OpenCpH dev/run_calibration.py",
+      "versions": {
+        "python": "3.14.6",
+        "numpy": "2.5.1",
+        "openmm": "8.5.2.dev-36a30cb",
+        "opencph_git": "7519d40"
+      },
+      "compounds": [
+        "AS4",
+        "CYS",
+        "GL4",
+        "HIP",
+        "LYS",
+        "TYR"
+      ],
+      "date_utc": "2026-07-28T15:08:34+00:00",
+      "platform": "CUDA",
+      "precision": "mixed",
+      "execution": "microstate job-array: 13 independent 1-GPU tasks, --combine gathered",
+      "gpus": "default",
+      "parallel_compounds": 13,
+      "estimator": {
+        "multistate": "MBAR",
+        "lambda_windows": 24,
+        "equilibration_steps_per_window": 10000,
+        "production_steps_per_window": 10000000,
+        "sample_interval_steps": 250,
+        "uncertainty": "moving-block bootstrap (autocorrelation-aware)",
+        "bootstrap_resamples": 200,
+        "timestep_fs": 2.0,
+        "microstate_combination": "Boltzmann macrostate"
+      },
+      "build": {
+        "box_padding_nm": 1.2,
+        "nonbonded_cutoff_nm": 1.0,
+        "temperature_K": 298.15,
+        "ionic_strength_M": 0.0
+      },
+      "bootstrap_std_kJ_per_mol": {
+        "AS4": {
+          "default": 0.3388
+        },
+        "CYS": {
+          "default": 0.4592
+        },
+        "GL4": {
+          "default": 0.3319
+        },
+        "HIP": {
+          "HD1": 0.3998,
+          "HE2": 0.3784
+        },
+        "LYS": {
+          "default": 0.4194
+        },
+        "TYR": {
+          "default": 0.4217
+        }
+      },
+      "min_adjacent_overlap": {
+        "AS4": {
+          "default": 0.7968
+        },
+        "CYS": {
+          "default": 0.8658
+        },
+        "GL4": {
+          "default": 0.8016
+        },
+        "HIP": {
+          "HD1": 0.8381,
+          "HE2": 0.8435
+        },
+        "LYS": {
+          "default": 0.8214
+        },
+        "TYR": {
+          "default": 0.8425
+        }
+      },
+      "microstates": {
+        "AS4": {
+          "default": {
+            "combination": "Boltzmann macrostate: dG_ref = kT ln sum_i exp(dG_ref_i / kT), delta-method error propagation",
+            "microstates": [
+              {
+                "state_index": 1,
+                "dG_ref_kJ_per_mol": -156.551,
+                "bootstrap_std_kJ_per_mol": 0.4432,
+                "weight": 0.4747,
+                "min_adjacent_overlap": 0.8043,
+                "mbar_frames_per_window": 257,
+                "block_bootstrap_frames": 4,
+                "n_eff_min": 556.2,
+                "bar_cross_check_kJ_per_mol": -156.4743
+              },
+              {
+                "state_index": 2,
+                "dG_ref_kJ_per_mol": -166.3986,
+                "bootstrap_std_kJ_per_mol": 0.4444,
+                "weight": 0.0089,
+                "min_adjacent_overlap": 0.7968,
+                "mbar_frames_per_window": 257,
+                "block_bootstrap_frames": 3,
+                "n_eff_min": 558.0,
+                "bar_cross_check_kJ_per_mol": -166.3965
+              },
+              {
+                "state_index": 3,
+                "dG_ref_kJ_per_mol": -156.415,
+                "bootstrap_std_kJ_per_mol": 0.5294,
+                "weight": 0.5014,
+                "min_adjacent_overlap": 0.7994,
+                "mbar_frames_per_window": 257,
+                "block_bootstrap_frames": 3,
+                "n_eff_min": 554.0,
+                "bar_cross_check_kJ_per_mol": -156.4723
+              },
+              {
+                "state_index": 4,
+                "dG_ref_kJ_per_mol": -165.1227,
+                "bootstrap_std_kJ_per_mol": 0.4352,
+                "weight": 0.015,
+                "min_adjacent_overlap": 0.7968,
+                "mbar_frames_per_window": 257,
+                "block_bootstrap_frames": 3,
+                "n_eff_min": 560.4,
+                "bar_cross_check_kJ_per_mol": -165.2196
+              }
+            ]
+          }
+        },
+        "CYS": {
+          "default": {
+            "combination": "single microstate",
+            "microstates": [
+              {
+                "state_index": 0,
+                "dG_ref_kJ_per_mol": -377.9778,
+                "bootstrap_std_kJ_per_mol": 0.4592,
+                "weight": 1.0,
+                "min_adjacent_overlap": 0.8658,
+                "mbar_frames_per_window": 257,
+                "block_bootstrap_frames": 3,
+                "n_eff_min": 631.1,
+                "bar_cross_check_kJ_per_mol": -377.9829
+              }
+            ]
+          }
+        },
+        "GL4": {
+          "default": {
+            "combination": "Boltzmann macrostate: dG_ref = kT ln sum_i exp(dG_ref_i / kT), delta-method error propagation",
+            "microstates": [
+              {
+                "state_index": 1,
+                "dG_ref_kJ_per_mol": -81.3193,
+                "bootstrap_std_kJ_per_mol": 0.5252,
+                "weight": 0.4525,
+                "min_adjacent_overlap": 0.8094,
+                "mbar_frames_per_window": 257,
+                "block_bootstrap_frames": 4,
+                "n_eff_min": 563.0,
+                "bar_cross_check_kJ_per_mol": -81.3396
+              },
+              {
+                "state_index": 2,
+                "dG_ref_kJ_per_mol": -88.9733,
+                "bootstrap_std_kJ_per_mol": 0.4734,
+                "weight": 0.0206,
+                "min_adjacent_overlap": 0.8129,
+                "mbar_frames_per_window": 257,
+                "block_bootstrap_frames": 4,
+                "n_eff_min": 568.2,
+                "bar_cross_check_kJ_per_mol": -89.0526
+              },
+              {
+                "state_index": 3,
+                "dG_ref_kJ_per_mol": -81.0516,
+                "bootstrap_std_kJ_per_mol": 0.4586,
+                "weight": 0.5041,
+                "min_adjacent_overlap": 0.8016,
+                "mbar_frames_per_window": 257,
+                "block_bootstrap_frames": 3,
+                "n_eff_min": 560.1,
+                "bar_cross_check_kJ_per_mol": -81.0482
+              },
+              {
+                "state_index": 4,
+                "dG_ref_kJ_per_mol": -88.7253,
+                "bootstrap_std_kJ_per_mol": 0.4796,
+                "weight": 0.0228,
+                "min_adjacent_overlap": 0.8244,
+                "mbar_frames_per_window": 257,
+                "block_bootstrap_frames": 3,
+                "n_eff_min": 581.2,
+                "bar_cross_check_kJ_per_mol": -88.782
+              }
+            ]
+          }
+        },
+        "HIP": {
+          "HD1": {
+            "combination": "single microstate",
+            "microstates": [
+              {
+                "state_index": 0,
+                "dG_ref_kJ_per_mol": -80.2623,
+                "bootstrap_std_kJ_per_mol": 0.3998,
+                "weight": 1.0,
+                "min_adjacent_overlap": 0.8381,
+                "mbar_frames_per_window": 257,
+                "block_bootstrap_frames": 3,
+                "n_eff_min": 592.0,
+                "bar_cross_check_kJ_per_mol": -80.2293
+              }
+            ]
+          },
+          "HE2": {
+            "combination": "single microstate",
+            "microstates": [
+              {
+                "state_index": 0,
+                "dG_ref_kJ_per_mol": -66.9308,
+                "bootstrap_std_kJ_per_mol": 0.3784,
+                "weight": 1.0,
+                "min_adjacent_overlap": 0.8435,
+                "mbar_frames_per_window": 257,
+                "block_bootstrap_frames": 3,
+                "n_eff_min": 606.7,
+                "bar_cross_check_kJ_per_mol": -66.898
+              }
+            ]
+          }
+        },
+        "LYS": {
+          "default": {
+            "combination": "single microstate",
+            "microstates": [
+              {
+                "state_index": 0,
+                "dG_ref_kJ_per_mol": 20.6358,
+                "bootstrap_std_kJ_per_mol": 0.4194,
+                "weight": 1.0,
+                "min_adjacent_overlap": 0.8214,
+                "mbar_frames_per_window": 257,
+                "block_bootstrap_frames": 4,
+                "n_eff_min": 565.6,
+                "bar_cross_check_kJ_per_mol": 20.6218
+              }
+            ]
+          }
+        },
+        "TYR": {
+          "default": {
+            "combination": "single microstate",
+            "microstates": [
+              {
+                "state_index": 0,
+                "dG_ref_kJ_per_mol": -314.427,
+                "bootstrap_std_kJ_per_mol": 0.4217,
+                "weight": 1.0,
+                "min_adjacent_overlap": 0.8425,
+                "mbar_frames_per_window": 257,
+                "block_bootstrap_frames": 3,
+                "n_eff_min": 596.3,
+                "bar_cross_check_kJ_per_mol": -314.497
+              }
+            ]
+          }
+        }
+      },
+      "microstate_symmetry_check": {
+        "AS4": {
+          "default": {
+            "consistent": false,
+            "anti": {
+              "states": [
+                1,
+                3
+              ],
+              "diff_kJ_per_mol": -0.136,
+              "sem_kJ_per_mol": 0.6904,
+              "within_2sigma": true
+            },
+            "syn": {
+              "states": [
+                2,
+                4
+              ],
+              "diff_kJ_per_mol": -1.2759,
+              "sem_kJ_per_mol": 0.622,
+              "within_2sigma": false
+            }
+          }
+        },
+        "GL4": {
+          "default": {
+            "consistent": true,
+            "anti": {
+              "states": [
+                1,
+                3
+              ],
+              "diff_kJ_per_mol": -0.2677,
+              "sem_kJ_per_mol": 0.6972,
+              "within_2sigma": true
+            },
+            "syn": {
+              "states": [
+                2,
+                4
+              ],
+              "diff_kJ_per_mol": -0.248,
+              "sem_kJ_per_mol": 0.6739,
+              "within_2sigma": true
+            }
+          }
+        }
+      },
+      "performance": {
+        "n_microstate_tasks": 13,
+        "wall_gpu_hours": 78.055,
+        "ns_per_day_per_task": {
+          "min": 1888.89,
+          "max": 1955.89,
+          "mean": 1921.0,
+          "median": 1926.66
+        },
+        "md_seconds_per_task": {
+          "min": 21224.8,
+          "max": 21977.7,
+          "mean": 21613.16,
+          "median": 21546.9
+        }
+      }
+    }
+  },
+  "residues": {
+    "AS4": {
+      "default": -154.70380749252035
+    },
+    "CYS": {
+      "default": -377.9777819911397
+    },
+    "GL4": {
+      "default": -79.35345679186203
+    },
+    "HIP": {
+      "HD1": -80.26227401588964,
+      "HE2": -66.93079510841416
+    },
+    "LYS": {
+      "default": 20.63576129297755
+    },
+    "TYR": {
+      "default": -314.4269963005723
+    }
+  }
+}
