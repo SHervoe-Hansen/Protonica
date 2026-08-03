@@ -9,8 +9,8 @@ conda/mamba environment that provides OpenMM and then install Protonica into it 
 Clone the repository, create the environment, and install the package:
 
 ```bash
-git clone https://github.com/SHervoe-Hansen/OpenCpH.git
-cd OpenCpH
+git clone https://github.com/SHervoe-Hansen/Protonica.git
+cd Protonica
 mamba env create -f environment.yml   # OpenMM, NumPy, pytest, ...
 mamba activate protonica              # use the name printed by env create
 pip install -e .                      # install Protonica into the environment (editable)
