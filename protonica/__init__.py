@@ -3,6 +3,7 @@
 
 from pathlib import Path
 
+#: Protonica version.
 __version__ = "0.1.0"
 
 #: Absolute path to the bundled data directory, holding the constant-pH force field, the
