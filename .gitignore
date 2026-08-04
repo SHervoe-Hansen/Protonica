@@ -850,3 +850,17 @@ FodyWeavers.xsd
 # Additional files built by Visual Studio
 
 # End of https://www.toptal.com/developers/gitignore/api/macos,linux,emacs,vim,windows,python,visualstudiocode,visualstudio,jupyternotebooks,pycharm,notepadpp
+
+### Protonica dev drivers ###
+# Working output of the calibration and validation drivers. The TOML configs are NOT ignored:
+# a committed config is what makes a set of released reference energies reproducible.
+dev/calibration/calibration_tasks/
+dev/calibration/calibrated_reference_energies.json
+dev/validation/validation_report.json
+dev/*/*_dGref.json
+# Site-specific scheduler directives, written by hand, and the scripts --write-submit generates.
+dev/slurm_header.txt
+dev/pbs_header.txt
+submit_*.sh
+*.pbs
+dev/calibration.toml
