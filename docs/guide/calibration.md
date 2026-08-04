@@ -21,26 +21,111 @@ across states, since the dummy protons are charge-free point sites), the referen
 clean electrostatic *charging* free energy along the same linear-charge path the NCMC switch drives.
 It is estimated with a dependency-free BAR / MBAR implementation over $\lambda$ windows.
 
-## Running it
+## Calibrating one compound
 
-The calibration driver lives in `dev/run_calibration.py` (a maintainer tool, not part of the
-installed package); the full workflow, including the sampling presets, the carboxylate microstate
-combination, the one-GPU-per-node job array, and validation, is documented in `dev/README.md`. In
-brief, it builds each solvated model compound, runs the $\lambda$-window charging free energy,
-Boltzmann-combines the carboxylate microstates, and writes a reference-energy JSON:
+Everything the calibration needs is in the installed package, so a `pip install` is enough: the
+model-compound structures and the constant-pH force field ship as package data under
+{data}`protonica.DATA_DIR`. The whole estimate is four calls.
 
-```bash
-python dev/run_calibration.py --all --protocol production --output reference_energies.json
+```python
+import os
+from openmm import app
+from openmm import unit as u
+
+from protonica import DATA_DIR
+from protonica.cphforcefield import CpHForceField
+from protonica.calibration import (
+    CalibrationProtocol, build_solvated_model_compound, channel_microstates,
+    macrostate_charging_free_energy, write_reference_energies,
+)
+
+residue = "CYS"          # ASP  CYS  GLU  HIS  LYS  TYR
+
+# 1. Build the capped ACE-X-NME compound, solvated and minimized, in one call.
+ff = CpHForceField(os.path.join(DATA_DIR, "amber10-constph.xml"))
+sim = build_solvated_model_compound(
+    app.PDBFile(os.path.join(DATA_DIR, "pdbs", f"ACE-{residue}-NME.pdb")), ff,
+    hydrodef_xml=os.path.join(DATA_DIR, "carboxylprotons.xml"),
+    extra_forcefield_files=["tip3p.xml"],
+    temperature=298.15 * u.kelvin, minimize=True)
+
+# 2. Resolve the reference channel: which protonated microstates against which deprotonated state.
+site = sim.titrationSites[0]
+protonated, deprotonated = channel_microstates(site, "default")
+
+# 3. Run the lambda-window charging free energy. These numbers are a converged single estimate;
+#    scale them up (and watch the reported overlap) for values you intend to publish.
+protocol = CalibrationProtocol(n_windows=24, equilibration_steps=20000,
+                               production_steps=500000, sample_interval=250)
+result = macrostate_charging_free_energy(sim, protonated, deprotonated, protocol)
+
+print(f"dG_ref({site.residue_name}) = {result.delta_g:.2f} +/- {result.std:.2f} kJ/mol")
+print(f"worst adjacent-window overlap: {result.overlap_min:.3f}")
+
+# 4. Write it in the schema the simulation reads.
+write_reference_energies("my_reference_energies.json",
+                         {site.residue_name: {"default": result.delta_g}},
+                         forcefield="amber10", water_model="tip3p",
+                         model="charge_accumulation")
 ```
 
-Validate the result by titrating each model compound at `pH = pKa` (a correct $\Delta G_\text{ref}$
-gives ~50% protonated):
+Two things about that `"default"` channel are worth knowing, because they are what makes the
+calibration correct rather than merely plausible.
 
-```bash
-python dev/run_validation.py --all --reference-energies reference_energies.json
+A protonated carboxylic acid is not one state but four microstates (the proton on either oxygen, syn
+or anti), and `channel_microstates` returns all of them.
+{func}`~protonica.calibration.macrostate_charging_free_energy` then estimates each separately and
+Boltzmann-combines them into the macrostate reference energy with propagated error, so Asp and Glu
+cost roughly four times a Cys. Calibrating a single representative rotamer instead is faster and
+biased whenever the rotamers differ in energy.
+
+Histidine has no `"default"` channel at all. It deprotonates through two parallel microscopic
+channels, so it takes two calibrations, and the pair is what the titration later selects between:
+
+```python
+for key in ("HD1", "HE2"):
+    protonated, deprotonated = channel_microstates(site, key)
+    result = macrostate_charging_free_energy(sim, protonated, deprotonated, protocol)
 ```
 
-or, in the API, inject it into `sim.titration.gref_map` before running.
+## Using and checking the result
+
+Load the file into a simulation before running:
+
+```python
+import json
+
+with open("my_reference_energies.json", encoding="utf-8") as fh:
+    sim.titration.gref_map["residues"].update(json.load(fh)["residues"])
+```
+
+Then confirm it by titrating the same compound at `pH = pKa`, where a correct
+$\Delta G_\text{ref}$ gives about 50% protonated (see {doc}`running-cphmd`, and
+`examples/model_compound_titration/` for a script that does exactly this). A fraction that sits well
+off the half-point measures how far the calibration is off: the free energy that *would* have given
+50/50 is $\Delta G_\text{ref} + RT \ln[f / (1 - f)]$, which is worth quoting with its confidence
+interval rather than treating as a pass or a fail.
+
+Judge the estimate itself by the reported uncertainty and by `result.overlap_min`, the worst overlap
+between adjacent $\lambda$ windows. A low overlap means neighbouring windows barely sample the same
+configurations, so the estimate rests on a poorly determined link in the chain; add windows or
+lengthen the sampling rather than trusting the error bar.
+
+## The maintainer route
+
+The drivers that produced the shipped values live in `dev/` (a maintainer tool, deliberately outside
+the package, so it is in the source repository but not in a wheel). They wrap the same library calls
+shown above with the parts that only matter at scale: sampling presets, a TOML configuration, the
+one-GPU-per-node job array over the microstates, generated SLURM and PBS array scripts, the OD1/OD2
+symmetry check, and pre-flight guards on the released numbers. `dev/README.md` documents them.
+
+```bash
+python dev/calibration/run_calibration.py --all --protocol production --production
+python dev/validation/run_validation.py --all --reference-energies <the file it wrote>
+```
+
+Nothing there is required to calibrate for a new force field or water model; it is the automation
+around a calculation the package exposes directly.
 
 ```{seealso}
 The theory: {doc}`../theory/dgref-calibration`. The end-to-end example that consumes the calibrated
