@@ -1,29 +1,29 @@
 # Calibrating reference free energies
 
-Every titratable proton carries a **reference free energy** $\Delta G_\text{ref}$: the free energy
-of (de)protonating the *model compound* (a capped single residue) in bulk solvent. It is the
+Every titratable proton carries a *reference free energy* $\Delta G_\text{ref}$, namely the free energy
+of (de)protonating the *model compound*, a capped single residue, in bulk solvent. It is the
 environmental term that, together with the experimental model-compound pKa, anchors the acceptance
-criterion (see {doc}`../theory/acceptance-criterion`). Protonica ships $\Delta G_\text{ref}$
-calibrated for the amber10/TIP3P combination in `protonica/data/reference_energies/`, so runs that
-use it are quantitative as delivered. For any other force field or water model, calibration produces
-the values fitted to that explicit-solvent model.
+criterion (see {doc}`../theory/acceptance-criterion`). Protonica ships $\Delta G_\text{ref}$ calibrated
+for the amber10/TIP3P combination in `protonica/data/reference_energies/`, so runs that use it are
+quantitative as delivered. For any other force field or water model, calibration produces the values
+fitted to that explicit-solvent model.
 
-Why a new model cannot skip it: $\Delta G_\text{ref}$ is *solvent-model-specific*. The AMBER `cpin`
-constant-pH energies are calibrated for implicit (GB) solvent and do **not** transfer to an explicit
-water model. Charges and proton counts are force-field quantities and *do* transfer; the reference
-free energies do not.
+A new model cannot skip this step, because $\Delta G_\text{ref}$ is *solvent-model-specific*. The AMBER
+`cpin` constant-pH energies are calibrated for implicit (GB) solvent and do *not* transfer to an
+explicit water model. Charges and proton counts are force-field quantities and do transfer, whereas the
+reference free energies do not.
 
 ## The idea
 
 Calibrate $\Delta G_\text{ref}$ so that, at `pH = pKa`, the model compound sits at 50% protonated.
-Because the (de)protonation is a pure **charge** transformation (sigma and epsilon are identical
-across states, since the dummy protons are charge-free point sites), the reference free energy is the
-clean electrostatic *charging* free energy along the same linear-charge path the NCMC switch drives.
-It is estimated with a dependency-free BAR / MBAR implementation over $\lambda$ windows.
+Because the (de)protonation is a pure *charge* transformation, with sigma and epsilon identical across
+states since the dummy protons are charge-free point sites, the reference free energy is the clean
+electrostatic *charging* free energy along the same linear-charge path the NCMC switch drives. It is
+estimated with a dependency-free BAR and MBAR implementation over $\lambda$ windows.
 
 ## Calibrating one compound
 
-Everything the calibration needs is in the installed package, so a `pip install` is enough: the
+Everything the calibration requires is in the installed package, so a `pip install` is sufficient. The
 model-compound structures and the constant-pH force field ship as package data under
 {data}`protonica.DATA_DIR`. The whole estimate is four calls.
 
@@ -69,18 +69,18 @@ write_reference_energies("my_reference_energies.json",
                          model="charge_accumulation")
 ```
 
-Two things about that `"default"` channel are worth knowing, because they are what makes the
-calibration correct rather than merely plausible.
+Two features of that `"default"` channel are worth knowing, because they are what makes the calibration
+correct rather than merely plausible.
 
-A protonated carboxylic acid is not one state but four microstates (the proton on either oxygen, syn
-or anti), and `channel_microstates` returns all of them.
+A protonated carboxylic acid is not one state but four microstates, with the proton on either oxygen in
+a syn or anti orientation, and `channel_microstates` returns all of them.
 {func}`~protonica.calibration.macrostate_charging_free_energy` then estimates each separately and
-Boltzmann-combines them into the macrostate reference energy with propagated error, so Asp and Glu
-cost roughly four times a Cys. Calibrating a single representative rotamer instead is faster and
-biased whenever the rotamers differ in energy.
+Boltzmann-combines them into the macrostate reference energy with propagated error, so Asp and Glu cost
+roughly four times as much as Cys. Calibrating a single representative rotamer instead is faster, but it
+is biased whenever the rotamers differ in energy.
 
-Histidine has no `"default"` channel at all. It deprotonates through two parallel microscopic
-channels, so it takes two calibrations, and the pair is what the titration later selects between:
+Histidine has no `"default"` channel at all. It deprotonates through two parallel microscopic channels,
+so it requires two calibrations, and the pair is what the titration later selects between:
 
 ```python
 for key in ("HD1", "HE2"):
@@ -99,35 +99,36 @@ with open("my_reference_energies.json", encoding="utf-8") as fh:
     sim.titration.gref_map["residues"].update(json.load(fh)["residues"])
 ```
 
-Then confirm it by titrating the same compound at `pH = pKa`, where a correct
-$\Delta G_\text{ref}$ gives about 50% protonated (see {doc}`running-cphmd`, and
-`examples/model_compound_titration/` for a script that does exactly this). A fraction that sits well
-off the half-point measures how far the calibration is off: the free energy that *would* have given
+Then confirm it by titrating the same compound at `pH = pKa`, where a correct $\Delta G_\text{ref}$
+gives approximately 50% protonated (see {doc}`running-cphmd`, and
+`examples/model_compound_titration/` for a script that does exactly this). A fraction that sits well off
+the half-point measures how far the calibration is in error. The free energy that would have given
 50/50 is $\Delta G_\text{ref} + RT \ln[f / (1 - f)]$, which is worth quoting with its confidence
-interval rather than treating as a pass or a fail.
+interval rather than treating as a pass or a failure.
 
 Judge the estimate itself by the reported uncertainty and by `result.overlap_min`, the worst overlap
-between adjacent $\lambda$ windows. A low overlap means neighbouring windows barely sample the same
-configurations, so the estimate rests on a poorly determined link in the chain; add windows or
-lengthen the sampling rather than trusting the error bar.
+between adjacent $\lambda$ windows. A low overlap means neighboring windows barely sample the same
+configurations, so the estimate rests on a poorly determined link in the chain. Add windows or lengthen
+the sampling rather than trusting the error bar.
 
 ## The maintainer route
 
-The drivers that produced the shipped values live in `dev/` (a maintainer tool, deliberately outside
-the package, so it is in the source repository but not in a wheel). They wrap the same library calls
-shown above with the parts that only matter at scale: sampling presets, a TOML configuration, the
-one-GPU-per-node job array over the microstates, generated SLURM and PBS array scripts, the OD1/OD2
-symmetry check, and pre-flight guards on the released numbers. `dev/README.md` documents them.
+The drivers that produced the shipped values reside in `dev/`, a maintainer tool deliberately placed
+outside the package, so that it is in the source repository but not in a wheel. They wrap the same
+library calls shown above with the components that matter only at scale: sampling presets, a TOML
+configuration, the one-GPU-per-node job array over the microstates, generated SLURM and PBS array
+scripts, the OD1/OD2 symmetry check, and pre-flight guards on the released numbers. `dev/README.md`
+documents them.
 
 ```bash
 python dev/calibration/run_calibration.py --all --protocol production --production
 python dev/validation/run_validation.py --all --reference-energies <the file it wrote>
 ```
 
-Nothing there is required to calibrate for a new force field or water model; it is the automation
-around a calculation the package exposes directly.
+Nothing there is required in order to calibrate for a new force field or water model. It is the
+automation around a calculation the package exposes directly.
 
 ```{seealso}
-The theory: {doc}`../theory/dgref-calibration`. The end-to-end example that consumes the calibrated
-values: {doc}`anniversary`.
+The theory is set out in {doc}`../theory/dgref-calibration`. The end-to-end example that consumes the
+calibrated values is {doc}`anniversary`.
 ```
