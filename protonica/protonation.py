@@ -102,9 +102,12 @@ class ProtonationController:
         Parameters
         ----------
         simulation : CpHSimulation
-            The parent simulation. Its ``context``, ``system``, and (when present)
-            ``nonbonded_force`` are used; the controller writes protonation-state
-            parameter changes into this simulation's Context.
+            The parent simulation, supplying the ``context`` written to, the ``system``, and the
+            ``_lambdas`` map (:class:`~protonica.offsets.ProtonationLambdas`) through which every
+            protonation-state change is applied. Its ``nonbonded_force``, if present, is reused as
+            this controller's handle rather than re-scanning for one; the controller never writes
+            through it (state lives in the map's global parameters, not the force's base
+            parameters), so it serves only as a public handle and a build-time sanity check.
         titration_sites : list of TitrationSite
             The titratable residues to control. These objects are shared with the
             rest of the simulation, so ``current_state`` updates made here are
@@ -114,6 +117,8 @@ class ProtonationController:
         ------
         RuntimeError
             If no ``NonbondedForce`` can be found in the system.
+        AttributeError
+            If ``simulation`` carries no ``_lambdas`` map, which every ``CpHSimulation`` builds.
         ValueError
             If any site has no protonation states, or an initial ``current_state``
             that does not index one of its states.
@@ -123,8 +128,11 @@ class ProtonationController:
 
         self.titration_sites = titration_sites
 
-        # Reuse the NonbondedForce the simulation already located (single source
-        # of truth); fall back to a scan so the controller stays usable standalone.
+        # Reuse the NonbondedForce the simulation already located (single source of truth); fall
+        # back to a scan so the controller stays usable standalone. Nothing here writes through it
+        # any more (see the class docstring: state changes go through the lambda map below), but a
+        # system without one is malformed for constant-pH, so locating it stays a useful guard and
+        # the handle itself is worth exposing.
         nonbonded_force = getattr(simulation, "nonbonded_force", None)
         if not isinstance(nonbonded_force, NonbondedForce):
             nonbonded_force = None
@@ -140,8 +148,16 @@ class ProtonationController:
 
         # Protonation changes are applied through the simulation's ProtonationLambdas
         # (Context.setParameter on the sites' global parameters); CpHSimulation registers it on the
-        # NonbondedForce before the Context is built.
-        self._lambdas = simulation._lambdas
+        # NonbondedForce before the Context is built. Report a missing map plainly: a stand-in
+        # simulation object without one would otherwise fail later, at the first state write.
+        try:
+            self._lambdas = simulation._lambdas
+        except AttributeError:
+            raise AttributeError(
+                f"{type(simulation).__name__} has no '_lambdas'; ProtonationController applies "
+                f"every state change through a ProtonationLambdas map, which CpHSimulation builds "
+                f"and registers before creating the Context."
+            ) from None
 
         # Fail loudly at construction if a site's initial current_state does not
         # index a real protonation state, rather than with an opaque IndexError

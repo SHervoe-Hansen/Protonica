@@ -180,11 +180,32 @@ class ProtonationLambdas:
         RuntimeError
             If called more than once.
         ValueError
-            If a site's atom has no topology index, or a state omits an atom present in the
-            reference state, or the exception ordering differs between a site's states.
+            If ``nonbonded_force`` already carries this map's global parameters (see below), or a
+            site's atom has no topology index, or a state omits an atom present in the reference
+            state, or the exception ordering differs between a site's states.
+
+        Notes
+        -----
+        The names are checked against the force up front because OpenMM accepts duplicate global
+        parameter names silently. Registering twice on one force (which happens when the same
+        ``System`` is handed to two ``CpHSimulation`` builds) would therefore leave it quietly
+        carrying two copies of every global and offset. Build each simulation from its own
+        ``System``, deep-copying or re-deserializing it if necessary.
         """
         if self._registered:
             raise RuntimeError("ProtonationLambdas.register has already been called.")
+
+        # Checked before anything is added, so a rejected call leaves the force untouched.
+        existing = {nonbonded_force.getGlobalParameterName(i)
+                    for i in range(nonbonded_force.getNumGlobalParameters())}
+        clashes = sorted(set(self.names()) & existing)
+        if clashes:
+            raise ValueError(
+                f"The NonbondedForce already defines {len(clashes)} of this map's global "
+                f"parameters (e.g. {clashes[0]!r}), so parameter offsets have already been "
+                f"registered on it. Each CpHSimulation needs its own System; deep-copy or "
+                f"re-deserialize it rather than sharing one across builds."
+            )
 
         for site_index, site in enumerate(self.titration_sites):
             states = site.protonation_states

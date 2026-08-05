@@ -165,6 +165,15 @@ def test_missing_nonbonded_force_raises():
         ProtonationController(fake_sim, [])
 
 
+def test_missing_lambdas_map_raises_clearly():
+    # Every state change goes through the offset map, so a simulation object without one cannot
+    # work. Say so at construction rather than failing later, at the first state write.
+    fake_sim = _fake_sim_with_force()
+    del fake_sim._lambdas
+    with pytest.raises(AttributeError, match="ProtonationLambdas"):
+        ProtonationController(fake_sim, [])
+
+
 # =========================================================
 # Basic bookkeeping
 # =========================================================

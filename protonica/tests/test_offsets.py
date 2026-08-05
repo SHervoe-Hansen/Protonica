@@ -273,6 +273,35 @@ def test_register_is_single_use():
         lambdas.register(nb)
 
 
+def test_register_rejects_a_force_that_already_carries_the_globals():
+    # OpenMM accepts duplicate global-parameter names silently, so registering a SECOND map on an
+    # already-registered force (what sharing one System across two CpHSimulation builds does) would
+    # leave it quietly carrying two copies of every global and offset. Refuse instead, and leave
+    # the force untouched by the rejected call.
+    _, nb = _make_system(_SITE_STATES[0])
+    ProtonationLambdas([_site()]).register(nb)
+    n_globals = nb.getNumGlobalParameters()
+    n_offsets = nb.getNumParticleParameterOffsets()
+
+    with pytest.raises(ValueError, match="already defines"):
+        ProtonationLambdas([_site()]).register(nb)          # a different map, the same force
+
+    assert nb.getNumGlobalParameters() == n_globals
+    assert nb.getNumParticleParameterOffsets() == n_offsets
+
+
+def test_sharing_one_system_across_two_simulations_is_refused():
+    # The user-facing form of the same mistake. Built without a topology, so the second build
+    # reaches the offset registration; with a topology it fails even earlier, because the first
+    # build left the base parameters on the reference state and the 1-4 scale can no longer be
+    # recovered from them. Either way, sharing a System across builds is rejected, not silently
+    # double-registered.
+    system, _ = _make_system(_SITE_STATES[0])
+    CpHSimulation(None, system, createCpHMDIntegrator(), [_site()], platform=_REF)
+    with pytest.raises(ValueError, match="own System"):
+        CpHSimulation(None, system, createCpHMDIntegrator(), [_site()], platform=_REF)
+
+
 # ---------------------------------------------------------------------------
 # Exception offsets keep a pure-exclusion reference exception switchable
 # ---------------------------------------------------------------------------
