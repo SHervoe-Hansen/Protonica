@@ -224,7 +224,7 @@ def test_write_reference_energies_roundtrips(tmp_path):
 # Charging free energy end-to-end on a fixed configuration
 # ---------------------------------------------------------------------------
 
-def _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3):
+def _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3, current_state=0):
     """Two point charges (NoCutoff Coulomb, no LJ), one titratable site with a charged
     (protonated) and a discharged (deprotonated) state, on the Reference platform."""
     system = mm.System()
@@ -236,7 +236,7 @@ def _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3):
     system.addForce(nb)
 
     site = TitrationSite(
-        residue_index=0, residue_name="AS4", current_state=0,
+        residue_index=0, residue_name="AS4", current_state=current_state,
         protonation_states=[
             ProtonationState(atoms=[_atom("A", 0, q_prot[0]), _atom("B", 1, q_prot[1])], proton_count=1),
             ProtonationState(atoms=[_atom("A", 0, q_deprot[0]), _atom("B", 1, q_deprot[1])], proton_count=0),
@@ -272,6 +272,11 @@ def _fixed_config_protocol():
                                sample_interval=0, n_bootstrap=0)
 
 
+def _result_delta_g(result):
+    """Delta G from either estimator: charging_free_energy returns a tuple, the MBAR one a result."""
+    return result[0] if isinstance(result, tuple) else result.delta_g
+
+
 def test_charging_free_energy_recovers_energy_difference_on_fixed_config():
     sim, nb = _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3)
     expected = _direct_energy_difference(sim, nb)          # +0.25 * k / r > 0
@@ -287,6 +292,27 @@ def test_charging_free_energy_restores_context_charges():
     charging_free_energy(sim, 0, 1, _fixed_config_protocol())
     q_after = nb.getParticleParameters(0)[0].value_in_unit(u.elementary_charge)
     assert q_after == pytest.approx(q_before)              # snapshot/restore left it untouched
+
+
+@pytest.mark.parametrize("estimator", [charging_free_energy, charging_free_energy_mbar])
+def test_charging_windows_correct_from_a_non_reference_state(estimator):
+    # The windows drive the charging path by writing the force's BASE parameters, but under
+    # parameter offsets the Context evaluates base + sum(global * offset). Those agree only while
+    # the site's globals are zero (its reference state, index 0 here). A simulation sitting in any
+    # other state -- what runCpHMD or a preset state vector leaves behind -- must still give the
+    # same free energy, and must be handed back in the state it arrived in.
+    reference, _ = _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3)
+    expected = _result_delta_g(estimator(reference, 0, 1, _fixed_config_protocol()))
+
+    sim, _ = _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3, current_state=1)
+    global_name = sim._lambdas.global_name(0, 1)
+    assert sim.context.getParameter(global_name) == pytest.approx(1.0)   # genuinely non-reference
+
+    got = _result_delta_g(estimator(sim, 0, 1, _fixed_config_protocol()))
+
+    assert got == pytest.approx(expected, abs=1e-3)
+    # ...and the site is left exactly as it was found.
+    assert sim.context.getParameter(global_name) == pytest.approx(1.0)
 
 
 def test_calibrate_site_orchestrates_default_channel():

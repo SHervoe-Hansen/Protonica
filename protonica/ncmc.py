@@ -527,9 +527,11 @@ class NCMCMove:
 
         Caches the current ``(positions, velocities, box)``, then drives the switching protocol,
         interpolating each proposal site's global parameters along its ``old -> new`` edge. On any
-        failure the cached state is restored before re-raising. On success the Context is left in the
-        SWITCHED state (new charges, propagated coordinates); the caller either accepts it as-is or
-        calls :meth:`reject` to revert.
+        failure the cached coordinates are restored AND the globals are put back on the old-state
+        vertices before re-raising, so a switch that dies part way through does not leave the Context
+        at a fractional protonation state. On success the Context is left in the SWITCHED state (new
+        charges, propagated coordinates); the caller either accepts it as-is or calls :meth:`reject`
+        to revert.
 
         Parameters
         ----------
@@ -545,23 +547,28 @@ class NCMCMove:
             The ``(positions, velocities, box)`` snapshot taken before the switch, to be passed to
             :meth:`reject` on rejection.
         """
+        plan = list(zip(proposal.sites, proposal.old_states, proposal.new_states))
+
+        def apply_at(lam: float) -> None:
+            # Drive each switching site's global parameters to their interpolated values; the
+            # offsets registered at build time turn these into the per-particle / 1-4 parameters.
+            for site_index, from_state, to_state in plan:
+                for name, value in self._lambdas.interpolated(
+                        site_index, from_state, to_state, lam).items():
+                    self.context.setParameter(name, value)
+
         cached = cache_state(self.context)
 
         try:
-            plan = list(zip(proposal.sites, proposal.old_states, proposal.new_states))
-
-            def apply_at(lam: float) -> None:
-                # Drive each switching site's global parameters to their interpolated values; the
-                # offsets registered at build time turn these into the per-particle / 1-4 parameters.
-                for site_index, from_state, to_state in plan:
-                    for name, value in self._lambdas.interpolated(
-                            site_index, from_state, to_state, lam).items():
-                        self.context.setParameter(name, value)
-
             work = self.driver.run(self.context, self.compound_integrator, apply_at)
 
         except Exception:
+            # Undo the whole switch, not just the coordinates: the protocol may have failed with the
+            # globals part way along the edge, which is a fractional (unphysical) protonation state
+            # that no bookkeeping describes. Put them back on the old-state vertices so the Context
+            # again matches the caller's unchanged current_state.
             restore_state(self.context, cached)
+            apply_at(0.0)
             raise
 
         return work, cached

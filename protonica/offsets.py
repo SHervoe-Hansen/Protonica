@@ -142,6 +142,17 @@ class ProtonationLambdas:
         """Return every global-parameter name owned by this map, across all sites."""
         return [name for site_names in self._names for name in site_names.values()]
 
+    def site_names(self, site_index: int) -> List[str]:
+        """
+        Return the global-parameter names owned by one site.
+
+        Empty for a single-state site (which needs no global). Setting all of them to zero selects
+        that site's reference state, which is also the setting under which the force's *base*
+        parameters are the ones the ``Context`` evaluates; code that writes base parameters
+        directly (the calibration lambda windows) relies on that.
+        """
+        return list(self._names[site_index].values())
+
     # ------------------------------------------------------------------ build-time registration
 
     def register(self, nonbonded_force: mm.NonbondedForce) -> None:

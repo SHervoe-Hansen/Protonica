@@ -152,9 +152,10 @@ disable the correction on the offset path.
 The saving per segment is fixed, since it removes one parameter re-upload, so the benefit is largest
 when the propagation per segment is short and the re-upload dominates. Measured on CUDA with solvated
 hen egg-white lysozyme (23084 atoms, 19 titratable sites), the switch is 3.9 times faster with no
-propagation and 2.5 times faster at one MD step per segment, while at the default of 50 steps per
-segment the gain falls to roughly 10% because the molecular dynamics then dominates the cost. The
-speedup grows with system size, as expected from a cost proportional to the particle count.
+propagation and 2.5 times faster at one MD step per segment. At the default of 50 steps per segment
+the molecular dynamics dominates the cost, so the same fixed saving should amount to only a few
+percent of the switch; that regime was not measured directly. The speedup grows with system size, as
+expected from a cost proportional to the particle count.
 
 The more interesting consequence is not the wall-clock saving at fixed settings. Because a perturbation
 step is now nearly free, a switch can be divided into many more segments at almost no cost, and a finer

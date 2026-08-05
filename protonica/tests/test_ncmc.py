@@ -347,19 +347,25 @@ def test_ncmc_move_reject_restores_positions():
 
 
 def test_ncmc_move_restores_state_on_driver_exception():
+    # A switch that dies part way through must undo BOTH halves of its effect: the coordinates it
+    # propagated and the global parameters it advanced. Leaving the globals stranded would put the
+    # Context at a fractional protonation state that no bookkeeping describes.
     _, nb, integ, ctx, lambdas, move = _offset_move_context()
     before = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer).copy()
 
-    def _boom(*args, **kwargs):
-        # move some atoms first, then fail -> run() must restore the snapshot before re-raising
-        ctx.setPositions([mm.Vec3(7, 7, 7), mm.Vec3(8, 8, 8)] * u.nanometer)
-        raise RuntimeError("driver failed mid-switch")
+    def _boom(context, compound_integrator, apply_at):
+        apply_at(0.5)                                       # get half way along the edge...
+        ctx.setPositions([mm.Vec3(7, 7, 7), mm.Vec3(8, 8, 8)] * u.nanometer)   # ...and move atoms
+        raise RuntimeError("driver failed mid-switch")      # ...then fail
 
     move.driver.run = _boom
     with pytest.raises(RuntimeError):
         move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+
     after = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
     assert np.allclose(before, after)                       # snapshot restored despite the failure
+    # Back on the old-state vertex, not stranded at the half-switched 0.5.
+    assert ctx.getParameter(lambdas.global_name(0, 1)) == pytest.approx(0.0)
 
 
 # ---------------------------------------------------------------------------
