@@ -330,13 +330,10 @@ class TitrationManager:
         self.ncmc_move = NCMCMove(
             context=simulation.context,
             compound_integrator=simulation.compoundIntegrator,
-            nonbonded_force=simulation.nonbonded_force,
+            lambdas=simulation._lambdas,
             driver=ncmc_driver,
             rejection_velocities=rejection_velocities,
             temperature=simulation.temperature,
-            # When the simulation was built with parameter offsets, drive the switch through the
-            # global parameters instead of per-particle writes (None => direct-write path).
-            lambdas=getattr(simulation, "_lambdas", None),
         )
 
         # Move statistics: non-null proposals attempted and accepted (see acceptance_rate).
@@ -482,7 +479,7 @@ class TitrationManager:
         state_vector_snapshot = self.protonation.getStateVector()
 
         # Execute NCMC protocol (modifies OpenMM parameters internally)
-        work, cached_context = self.ncmc_move.run(proposal, self.titration_data)
+        work, cached_context = self.ncmc_move.run(proposal)
 
         accepted = self._acceptMove(proposal, work)
 

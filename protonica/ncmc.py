@@ -353,8 +353,6 @@ class NCMCDriver:
     # 400 perturbation steps (with steps_per_segment=50) is the validated ~40 ps switch.
     n_segments: int = 400
 
-    perturbation: LinearPerturbation = field(default_factory=LinearPerturbation)
-
     def __post_init__(self):
         if self.n_segments < 1:
             raise ValueError(
@@ -375,20 +373,19 @@ class NCMCDriver:
         return [i / self.n_segments for i in range(self.n_segments + 1)]
 
     def run(self, context: mm.Context, compound_integrator: mm.CompoundIntegrator,
-            nonbonded: mm.NonbondedForce, atoms_from: List[Atom], atoms_to: List[Atom],
-            exceptions_from: Optional[List[ExceptionParams]] = None,
-            exceptions_to: Optional[List[ExceptionParams]] = None) -> u.Quantity:
+            apply_at) -> u.Quantity:
         """
-        Execute the NCMC switching protocol.
+        Execute the NCMC switching protocol, applying the perturbation via ``apply_at(lam)``.
 
-        Steps the switching integrator (index 1) through the λ schedule -- propagating for
-        ``steps_per_segment`` steps per segment, perturbing the nonbonded parameters, and
-        accumulating each instantaneous energy change as protocol work. The structural-MD
-        integrator (index 0) is always restored on exit, as are the context's step count and
-        time: the switch is a Monte Carlo move, so its propagation must not advance the
-        structural-sampling clock (``Simulation.currentStep`` is ``context.getStepCount()``,
-        and both it and the context time would otherwise accumulate NCMC steps, including
-        those of rejected switches).
+        Steps the switching integrator (index 1) through the λ schedule: at each segment it records
+        the instantaneous energy change as protocol work, then propagates for ``steps_per_segment``
+        steps. ``apply_at(lam)`` is the caller-supplied perturbation that puts the system at fraction
+        ``lam`` of the switch; :class:`NCMCMove` supplies one that sets the switching sites' global
+        parameters through their :class:`~protonica.offsets.ProtonationLambdas`. The structural-MD
+        integrator (index 0) is always restored on exit, as are the context's step count and time:
+        the switch is a Monte Carlo move, so its propagation must not advance the structural-sampling
+        clock (``Simulation.currentStep`` is ``context.getStepCount()``, and both it and the context
+        time would otherwise accumulate NCMC steps, including those of rejected switches).
 
         Parameters
         ----------
@@ -396,73 +393,15 @@ class NCMCDriver:
             The context whose state is propagated and whose energy is read.
         compound_integrator : openmm.CompoundIntegrator
             Two-integrator compound; its index-1 (NCMC) integrator is stepped here.
-        nonbonded : openmm.NonbondedForce
-            The force whose particle parameters are interpolated along λ.
-        atoms_from, atoms_to : list of Atom
-            The initial (λ=0) and target (λ=1) per-atom nonbonded parameters.
-        exceptions_from, exceptions_to : list of ExceptionParams, optional
-            The initial (λ=0) and target (λ=1) scaled 1-4 exception parameters, interpolated
-            in step with the particle parameters. Omit to interpolate particles only.
+        apply_at : callable
+            ``apply_at(lam: float) -> None`` puts the system at fraction ``lam`` of the switch
+            (``lam=0`` the initial state, ``lam=1`` the target). Called once per segment at fixed
+            coordinates, immediately before each work evaluation.
 
         Returns
         -------
         openmm.unit.Quantity
             The total accumulated protocol work.
-        """
-
-        def apply_at(lam: float) -> None:
-            # Perturb to fraction lam by writing the interpolated per-particle and 1-4 parameters
-            # into the force, then flush them to the Context.
-            self.perturbation.apply(nonbonded, atoms_from, atoms_to, lam,
-                                    exceptions_from, exceptions_to)
-            nonbonded.updateParametersInContext(context)
-
-        return self._drive(context, compound_integrator, apply_at)
-
-    def run_offsets(self, context: mm.Context, compound_integrator: mm.CompoundIntegrator,
-                    lambdas, plan) -> u.Quantity:
-        """
-        Execute the NCMC switching protocol by driving ``NonbondedForce`` global parameters.
-
-        Identical to :meth:`run` except the perturbation at each lambda is applied through
-        parameter offsets: for every ``(site_index, from_state, to_state)`` in ``plan`` the site's
-        global parameters are set to their interpolated values with ``Context.setParameter``. No
-        ``updateParametersInContext`` is issued (the offsets are recomputed on the next energy
-        evaluation) and the force's base parameters are never touched.
-
-        Parameters
-        ----------
-        context : openmm.Context
-            The context whose state is propagated and whose energy is read.
-        compound_integrator : openmm.CompoundIntegrator
-            Two-integrator compound; its index-1 (NCMC) integrator is stepped here.
-        lambdas : ProtonationLambdas
-            The map owning the sites' global parameters (see :mod:`protonica.offsets`).
-        plan : list of tuple of (int, int, int)
-            ``(site_index, from_state, to_state)`` for each site the proposal switches.
-
-        Returns
-        -------
-        openmm.unit.Quantity
-            The total accumulated protocol work.
-        """
-        def apply_at(lam: float) -> None:
-            for site_index, from_state, to_state in plan:
-                for name, value in lambdas.interpolated(
-                        site_index, from_state, to_state, lam).items():
-                    context.setParameter(name, value)
-
-        return self._drive(context, compound_integrator, apply_at)
-
-    def _drive(self, context: mm.Context, compound_integrator: mm.CompoundIntegrator,
-               apply_at) -> u.Quantity:
-        """
-        Run the shared switching loop, applying the perturbation via ``apply_at(lam)``.
-
-        ``apply_at`` is the only difference between the direct-write (:meth:`run`) and
-        parameter-offset (:meth:`run_offsets`) paths; everything else -- the lambda schedule, the
-        perturb -> work -> propagate ordering, selecting the NCMC integrator, and restoring the
-        structural-sampling clock -- is shared. See :meth:`run` for the protocol details.
         """
         lambdas = self.lambda_schedule()
 
@@ -529,8 +468,10 @@ class NCMCMove:
         The simulation context whose parameters and coordinates the switch modifies.
     compound_integrator : openmm.CompoundIntegrator
         The two-integrator compound (index 0 = MD, index 1 = NCMC propagator).
-    nonbonded_force : openmm.NonbondedForce
-        The force whose per-particle parameters the switch interpolates.
+    lambdas : ProtonationLambdas
+        The map owning the switching sites' global parameters (see :mod:`protonica.offsets`). The
+        switch is driven by interpolating them with ``Context.setParameter`` (no per-particle writes,
+        no ``updateParametersInContext``).
     driver : NCMCDriver, optional
         The switching-protocol driver; a default :class:`NCMCDriver` is created if omitted.
     rejection_velocities : {"reverse", "reinitialize"}, default="reverse"
@@ -541,11 +482,6 @@ class NCMCMove:
     temperature : openmm.unit.Quantity, optional
         Target temperature for the ``"reinitialize"`` Maxwell-Boltzmann draw. Required, and
         only used, when ``rejection_velocities == "reinitialize"``.
-    lambdas : ProtonationLambdas, optional
-        When given, the switch is driven through parameter offsets
-        (:meth:`NCMCDriver.run_offsets`): each proposal site's global parameters are interpolated
-        along the switch, with no per-particle writes and no ``updateParametersInContext``. ``None``
-        (default) selects the direct-write path (:meth:`NCMCDriver.run`).
 
     Raises
     ------
@@ -558,11 +494,10 @@ class NCMCMove:
         self,
         context: mm.Context,
         compound_integrator: mm.CompoundIntegrator,
-        nonbonded_force: mm.NonbondedForce,
+        lambdas,
         driver: Optional[NCMCDriver] = None,
         rejection_velocities: str = "reverse",
         temperature: Optional[u.Quantity] = None,
-        lambdas=None,
     ):
         if rejection_velocities not in ("reverse", "reinitialize"):
             raise ValueError(
@@ -574,87 +509,56 @@ class NCMCMove:
                 "rejection_velocities='reinitialize' requires a temperature for the "
                 "Maxwell-Boltzmann velocity draw."
             )
+        if lambdas is None:
+            raise ValueError(
+                "NCMCMove requires a ProtonationLambdas (the parameter-offset map that drives the "
+                "switch); CpHSimulation builds it and passes it through TitrationManager."
+            )
         self.context = context
         self.compound_integrator = compound_integrator
-        self.nonbonded = nonbonded_force
         self.driver = driver or NCMCDriver()
         self.rejection_velocities = rejection_velocities
         self.temperature = temperature
         self._lambdas = lambdas
 
-    def run(self, proposal, titration_data):
+    def run(self, proposal):
         """
         Run the NCMC switch for one proposal, returning the work and a pre-switch snapshot.
 
-        Caches the current ``(positions, velocities)``, assembles the per-atom nonbonded
-        parameters of the proposal's old and new states across all its sites, and drives the
-        switching protocol. On any failure the cached state is restored before re-raising. On
-        success the Context is left in the SWITCHED state (new charges, propagated
-        coordinates); the caller either accepts it as-is or calls :meth:`reject` to revert.
+        Caches the current ``(positions, velocities, box)``, then drives the switching protocol,
+        interpolating each proposal site's global parameters along its ``old -> new`` edge. On any
+        failure the cached state is restored before re-raising. On success the Context is left in the
+        SWITCHED state (new charges, propagated coordinates); the caller either accepts it as-is or
+        calls :meth:`reject` to revert.
 
         Parameters
         ----------
         proposal : Proposal
             The protonation-state change to switch into, via its ``sites`` / ``old_states`` /
             ``new_states``.
-        titration_data : TitrationData
-            Supplies the per-site protonation states referenced by the proposal.
 
         Returns
         -------
         work : openmm.unit.Quantity
             The accumulated NCMC protocol work.
         cached_state : tuple
-            The ``(positions, velocities)`` snapshot taken before the switch, to be passed to
+            The ``(positions, velocities, box)`` snapshot taken before the switch, to be passed to
             :meth:`reject` on rejection.
         """
-
         cached = cache_state(self.context)
 
         try:
-            sites = proposal.sites
-            old_states = proposal.old_states
-            new_states = proposal.new_states
+            plan = list(zip(proposal.sites, proposal.old_states, proposal.new_states))
 
-            if self._lambdas is not None:
-                # Parameter-offset path: drive each site's global parameters along its
-                # from -> to edge; no per-particle writes and no updateParametersInContext.
-                plan = list(zip(sites, old_states, new_states))
-                work = self.driver.run_offsets(
-                    context=self.context,
-                    compound_integrator=self.compound_integrator,
-                    lambdas=self._lambdas,
-                    plan=plan,
-                )
-            else:
-                atoms_from = []
-                atoms_to = []
-                exceptions_from = []
-                exceptions_to = []
+            def apply_at(lam: float) -> None:
+                # Drive each switching site's global parameters to their interpolated values; the
+                # offsets registered at build time turn these into the per-particle / 1-4 parameters.
+                for site_index, from_state, to_state in plan:
+                    for name, value in self._lambdas.interpolated(
+                            site_index, from_state, to_state, lam).items():
+                        self.context.setParameter(name, value)
 
-                for site_idx, old_idx, new_idx in zip(sites, old_states, new_states):
-                    site = titration_data.titration_sites[site_idx]
-
-                    s_from = site.protonation_states[old_idx]
-                    s_to = site.protonation_states[new_idx]
-
-                    atoms_from.extend(s_from.atoms)
-                    atoms_to.extend(s_to.atoms)
-
-                    # Every state of a site carries its exceptions in the same order, so the
-                    # from/to lists align 1:1 by exception index for the interpolation.
-                    exceptions_from.extend(s_from.exceptions)
-                    exceptions_to.extend(s_to.exceptions)
-
-                work = self.driver.run(
-                    context=self.context,
-                    compound_integrator=self.compound_integrator,
-                    nonbonded=self.nonbonded,
-                    atoms_from=atoms_from,
-                    atoms_to=atoms_to,
-                    exceptions_from=exceptions_from,
-                    exceptions_to=exceptions_to,
-                )
+            work = self.driver.run(self.context, self.compound_integrator, apply_at)
 
         except Exception:
             restore_state(self.context, cached)

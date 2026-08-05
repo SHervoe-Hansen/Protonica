@@ -8,10 +8,12 @@ parameters. These tests cover the three moving parts of that fix:
 
 - ``bindNonbondedExceptions`` -- reconstructs each state's 1-4 exceptions from its particle
   parameters, skips 1-2/1-3 exclusions, and rejects force fields it cannot model.
-- ``seedExceptionPartition`` / ``applyStateExceptions`` + ``CpHSimulation`` -- keep a
-  switchable exception non-excluded across the Context's frozen partition (the dummy-proton
-  problem) so a charge-free syn/anti proton can still be switched on.
-- ``LinearPerturbation.apply`` -- interpolates the exceptions along the NCMC lambda schedule.
+- parameter offsets + ``CpHSimulation`` -- register an offset on every switchable 1-4 exception
+  so it stays non-excluded across the Context's frozen partition (the dummy-proton problem) even
+  when its reference-state value is zero, and switch it by driving the global parameter rather
+  than rewriting the force.
+- ``LinearPerturbation.apply`` -- still interpolates the exceptions along a lambda schedule (now
+  used for the calibration windows, not the production switch).
 
 The synthetic four-atom chain gives exact, hand-checkable values; the real AMBER AS4 site
 exercises the end-to-end path with genuine dummy protons.
@@ -27,14 +29,13 @@ from openmm import unit
 from protonica.titration_data import (
     Atom, NonBondedParams, ProtonationState, TitrationSite, ExceptionParams,
 )
-from protonica.protonationbuilder import (
-    ProtonationBuilder, bindNonbondedExceptions, seedExceptionPartition, applyStateExceptions,
-)
+from protonica.protonationbuilder import ProtonationBuilder, bindNonbondedExceptions
 from protonica.cphforcefield import CpHForceField
 from protonica.ncmc import LinearPerturbation
 from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
 from protonica.tests._amber_inputs import amber_input, TITRATABLE_PROTONS
+from protonica.tests._offset_reads import effective_charge, effective_exception_chargeprod
 
 # AMBER's global 1-4 scale factors (coulomb14scale, lj14scale).
 SCEE = 1.0 / 1.2
@@ -238,45 +239,6 @@ def test_bind_rejects_cross_site_14_coupling():
 
 
 # ===========================================================================
-# seedExceptionPartition / applyStateExceptions
-# ===========================================================================
-
-def test_seed_makes_union_non_excluded_then_apply_restores_state():
-    # Build-state atom A is uncharged with zero LJ, so the A-D 1-4 is (0, sigma, 0): a pure
-    # exclusion. Provide a fixed clean 1-4 elsewhere so the Coulomb scale can still be found.
-    system = mm.System()
-    nb = mm.NonbondedForce()
-    # atoms 0..3 chain (A titrates, epsilon 0); atoms 4,5 a fixed charged reference 1-4.
-    for q, e in [(0.0, 0.0), (-0.4, 0.5), (0.3, 0.4), (0.2, 0.5), (0.6, 0.5), (0.5, 0.5)]:
-        system.addParticle(12.0)
-        nb.addParticle(q, _SIGMA, e)
-    for i, j in [(0, 1), (1, 2), (2, 3), (0, 2), (1, 3)]:
-        nb.addException(i, j, 0.0, _SIGMA, 0.0)
-    k14 = nb.addException(0, 3, 0.0, _SIGMA, 0.0)                       # A off -> excluded now
-    nb.addException(4, 5, SCEE * 0.6 * 0.5, _SIGMA, 0.0)               # clean scale reference
-    system.addForce(nb)
-
-    top = app.Topology()
-    chain = top.addChain()
-    res = top.addResidue("LIG", chain)
-    atoms = [top.addAtom(n, app.element.carbon, res) for n in ("A", "B", "C", "D", "E", "F")]
-    for i in range(3):
-        top.addBond(atoms[i], atoms[i + 1])
-
-    site = _chain_site(current_state=1, epsA=0.0)     # start deprotonated (A off)
-    bindNonbondedExceptions(nb, top, [site])
-
-    # The protonated state must want a non-zero chargeProd on the A-D 1-4.
-    protonated = site.protonation_states[0]
-    assert protonated.exceptions[0].charge_product == pytest.approx(SCEE * 0.5 * 0.2)
-
-    seedExceptionPartition(nb, [site])
-    assert _cp(nb, k14) != 0.0                        # seeded non-excluded for the partition
-    applyStateExceptions(nb, [site])                  # current (deprotonated) state -> zero
-    assert _cp(nb, k14) == pytest.approx(0.0)
-
-
-# ===========================================================================
 # LinearPerturbation.apply -- NCMC interpolation
 # ===========================================================================
 
@@ -337,14 +299,18 @@ def test_cphsimulation_switch_updates_live_14_exception():
     site = _chain_site()
     sim = CpHSimulation(_chain_topology(), system, createCpHMDIntegrator(), [site],
                         mm.Platform.getPlatformByName("Reference"))
+    nbf, ctx = sim.nonbonded_force, sim.context
 
-    assert _cp(sim.nonbonded_force, k14) == pytest.approx(SCEE * 0.5 * 0.2)   # protonated
+    # State 0 (the reference) is protonated. The switch is driven by the exception's global
+    # parameter, so the live value is the *effective* chargeProd (base + offset), not the base
+    # that getExceptionParameters returns.
+    assert effective_exception_chargeprod(nbf, ctx, k14) == pytest.approx(SCEE * 0.5 * 0.2)  # protonated
     sim.protonation.setState(0, 1)
-    assert _cp(sim.nonbonded_force, k14) == pytest.approx(0.0)                # deprotonated
+    assert effective_exception_chargeprod(nbf, ctx, k14) == pytest.approx(0.0)               # deprotonated
     sim.protonation.setState(0, 0)
-    assert _cp(sim.nonbonded_force, k14) == pytest.approx(SCEE * 0.5 * 0.2)   # back on
-    # An exclusion (exception 0 == the 0-1 pair) is never written and stays fully zero.
-    assert _cp(sim.nonbonded_force, 0) == pytest.approx(0.0)
+    assert effective_exception_chargeprod(nbf, ctx, k14) == pytest.approx(SCEE * 0.5 * 0.2)  # back on
+    # An exclusion (exception 0 == the 0-1 pair) is never given an offset and stays fully zero.
+    assert effective_exception_chargeprod(nbf, ctx, 0) == pytest.approx(0.0)
 
 
 # ===========================================================================
@@ -432,12 +398,14 @@ def test_as4_binds_state_dependent_exceptions(as4_sim):
 @pytest.mark.parametrize("cph_name,amber_kwargs", _RESIDUES, ids=_RESIDUE_IDS)
 def test_titratable_residue_14_exceptions_track_charges(cph_name, amber_kwargs):
     # Exhaustive per-residue check across all six titratable residues (AS4/GL4/CYS/LYS/TYR
-    # and HIP): in EVERY protonation state, each captured scaled 1-4 exception's live
-    # chargeProd must equal scee * q_p1 * q_p2 from the force's CURRENT particle charges --
-    # i.e. the 1-4 electrostatics stay consistent with the particles as the residue
-    # (de)protonates. The blind (particle-only) code failed this. Cycling every state also
-    # exercises the seed/partition fix once per residue.
+    # and HIP): in EVERY protonation state, each captured scaled 1-4 exception's live (effective)
+    # chargeProd must equal scee * q_p1 * q_p2 from the force's CURRENT (effective) particle
+    # charges -- i.e. the 1-4 electrostatics stay consistent with the particles as the residue
+    # (de)protonates. Because the switch is driven by parameter offsets, both are read as
+    # base + sum(global * scale); at each pure state they satisfy cp == scee * q1 * q2 exactly.
+    # Cycling every state also exercises the offset-driven switch once per residue.
     sim, site, nb = _build_residue_sim(cph_name, amber_kwargs)
+    ctx = sim.context
 
     counts = {len(state.exceptions) for state in site.protonation_states}
     assert counts == {len(site.protonation_states[0].exceptions)}
@@ -449,12 +417,13 @@ def test_titratable_residue_14_exceptions_track_charges(cph_name, amber_kwargs):
         if sim.protonation.getState(0) != target:      # avoid a no-op same-state switch
             sim.protonation.setState(0, target)
         for exc in site.getCurrentState().exceptions:
-            p1, p2, charge_prod, _sigma, _eps = nb.getExceptionParameters(exc.exception_index)
-            charge_prod = charge_prod.value_in_unit(_E2)
-            q1 = nb.getParticleParameters(p1)[0].value_in_unit(unit.elementary_charge)
-            q2 = nb.getParticleParameters(p2)[0].value_in_unit(unit.elementary_charge)
+            k = exc.exception_index
+            p1, p2 = nb.getExceptionParameters(k)[:2]
+            charge_prod = effective_exception_chargeprod(nb, ctx, k)
+            q1 = effective_charge(nb, ctx, p1)
+            q2 = effective_charge(nb, ctx, p2)
             assert charge_prod == pytest.approx(scee * q1 * q2, abs=1e-6)
-            products_per_exc.setdefault(exc.exception_index, set()).add(round(charge_prod, 6))
+            products_per_exc.setdefault(k, set()).add(round(charge_prod, 6))
 
     # At least one exception genuinely varied across the states (real state dependence).
     assert any(len(products) > 1 for products in products_per_exc.values()), \

@@ -77,16 +77,11 @@ class ProtonationController:
     """
     Controls protonation states for titratable residues.
 
-    Responsible for updating OpenMM particle parameters when protonation states
-    change. Parameter writes are batched: changing one or many sites triggers a
-    single ``updateParametersInContext`` call, and a site's ``current_state`` is
-    only advanced once that Context sync succeeds.
-
-    When the parent simulation was built with ``use_parameter_offsets=True``, the writes are
-    instead applied through its :class:`~protonica.offsets.ProtonationLambdas`
-    (``Context.setParameter`` on the sites' global parameters), so no
-    ``updateParametersInContext`` is issued and the ``NonbondedForce`` base parameters are never
-    touched. The bookkeeping (advancing ``current_state``) is identical on both paths.
+    Responsible for putting a chosen protonation state into the Context. The change is applied
+    through the simulation's :class:`~protonica.offsets.ProtonationLambdas` -- ``Context.setParameter``
+    on the sites' global parameters -- so no ``updateParametersInContext`` is issued and the
+    ``NonbondedForce`` base parameters are never touched. A site's ``current_state`` is advanced only
+    after the write.
 
     Two families of state-setting methods, distinguished by how they treat a site
     already in its target state:
@@ -143,10 +138,10 @@ class ProtonationController:
 
         self.nonbonded_force: NonbondedForce = nonbonded_force
 
-        # When the parent simulation built with parameter offsets, drive protonation changes
-        # through its ProtonationLambdas (Context.setParameter on global parameters) rather than
-        # setParticleParameters + updateParametersInContext. ``None`` selects the direct-write path.
-        self._lambdas = getattr(simulation, "_lambdas", None)
+        # Protonation changes are applied through the simulation's ProtonationLambdas
+        # (Context.setParameter on the sites' global parameters); CpHSimulation registers it on the
+        # NonbondedForce before the Context is built.
+        self._lambdas = simulation._lambdas
 
         # Fail loudly at construction if a site's initial current_state does not
         # index a real protonation state, rather than with an opaque IndexError
@@ -305,70 +300,29 @@ class ProtonationController:
 
     def _writeStateParams(self, site_index, state_index):
         """
-        Apply a state's nonbonded parameters for one site, without syncing the Context.
+        Put one site into ``state_index`` by setting its global parameters, without advancing
+        bookkeeping.
 
-        On the direct-write path this writes the state's per-atom parameters (and its scaled 1-4
-        exceptions) into the ``NonbondedForce``; the caller then batches
-        ``updateParametersInContext`` and advances ``current_state``. On the parameter-offset path
-        it sets the site's global parameters (:meth:`ProtonationLambdas.set_state`), which needs no
-        Context sync and does not touch the force's base parameters.
+        Sets the site's parameter-offset globals (:meth:`ProtonationLambdas.set_state`), which needs
+        no ``updateParametersInContext`` and does not touch the force's base parameters. The caller
+        advances ``current_state`` afterwards (see :meth:`_commitPending`).
 
         Parameters
         ----------
         site_index : int
             Index of the site to write.
         state_index : int
-            Index of the protonation state whose parameters to apply.
-
-        Raises
-        ------
-        RuntimeError
-            (Direct-write path only) if any atom of the state has no topology index, i.e. the site
-            was never bound to a system by the builder.
-
-        Notes
-        -----
-        Only the target state's atoms are written. This is correct because the constant-pH model
-        keeps a fixed atom set across all of a residue's states (dummy protons toggle charge, not
-        topology); every state therefore fully specifies the parameters of every titratable atom.
-
-        The state's scaled 1-4 exceptions are written alongside the particle parameters so the 1-4
-        electrostatics/LJ track the charge change (see
-        :func:`protonica.protonationbuilder.bindNonbondedExceptions`). ``exceptions`` is empty -- and
-        this is a no-op -- when the site was never bound to a force or the system defines no such
-        exceptions.
+            Index of the protonation state to apply.
         """
-        if self._lambdas is not None:
-            self._lambdas.set_state(self.context, site_index, state_index)
-            return
-
-        site = self.titration_sites[site_index]
-        state = site.protonation_states[state_index]
-        for atom in state.atoms:
-            if atom.index is None:
-                raise RuntimeError(
-                    f"Atom {atom.name!r} of residue {site.residue_name} has no "
-                    f"topology index; this titration site was never bound to a "
-                    f"system. Build sites with the ProtonationBuilder first."
-                )
-            nb = atom.nonbonded_params
-            self.nonbonded_force.setParticleParameters(
-                atom.index, nb.charge, nb.sigma, nb.epsilon
-            )
-        for exc in state.exceptions:
-            self.nonbonded_force.setExceptionParameters(
-                exc.exception_index, exc.particle1, exc.particle2,
-                exc.charge_product, exc.sigma, exc.epsilon
-            )
+        self._lambdas.set_state(self.context, site_index, state_index)
 
     def _commitPending(self, pending):
         """
-        Finalize a batch of already-written sites, then advance their bookkeeping.
+        Advance the bookkeeping for a batch of already-written sites.
 
-        On the direct-write path this issues the single ``updateParametersInContext`` that flushes
-        the batch's parameter writes into the Context. On the parameter-offset path the writes
-        (:meth:`_writeStateParams` via ``set_state``) already took effect, so only the bookkeeping is
-        advanced. ``current_state`` is updated last, so it always reflects what the Context holds.
+        The writes (:meth:`_writeStateParams` via ``set_state``) already took effect on the Context,
+        so this only advances each site's ``current_state`` (done last, so it always reflects what
+        the Context holds).
 
         Parameters
         ----------
@@ -376,10 +330,6 @@ class ProtonationController:
             ``(site_index, new_state_index)`` for each site written via
             :meth:`_writeStateParams` in this batch.
         """
-        if not pending:
-            return
-        if self._lambdas is None:
-            self.nonbonded_force.updateParametersInContext(self.context)
         for site_index, new_state_index in pending:
             self.titration_sites[site_index].current_state = int(new_state_index)
 
@@ -490,23 +440,14 @@ class ProtonationController:
 
     def pushCurrentState(self) -> None:
         """
-        Write every site's current protonation state into the Context.
+        Assert every site's current protonation state into the Context.
 
-        Unconditional and idempotent. Construction does not push the sites'
-        initial states into the Context (it retains whatever charges the force was
-        built with), so call this once after building to establish a consistent
-        starting point. It is also the correct way to re-assert control after an
-        external writer (e.g. the NCMC switching protocol) has changed Context
-        parameters without going through this controller.
+        Unconditional and idempotent: sets every site's global parameters to its ``current_state``
+        vertex. Useful once after building to establish a consistent starting point, and to
+        re-assert control after the NCMC switching protocol left the globals mid-switch.
         """
-        if self._lambdas is not None:
-            self._lambdas.set_state_vector(
-                self.context, [site.current_state for site in self.titration_sites])
-            return
-        for site_index, site in enumerate(self.titration_sites):
-            self._writeStateParams(site_index, site.current_state)
-        if self.titration_sites:
-            self.nonbonded_force.updateParametersInContext(self.context)
+        self._lambdas.set_state_vector(
+            self.context, [site.current_state for site in self.titration_sites])
 
     # ------------------------------------------------------------------
     # Observables

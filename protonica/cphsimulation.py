@@ -49,9 +49,7 @@ from .protonation import ProtonationController
 from .titration import TitrationManager
 from .ncmc import NCMCDriver, PropagationKernel
 from .integrator import selectFrozenAtoms, setFrozenAtoms, NCMC_INTEGRATOR_INDEX
-from .protonationbuilder import (
-    bindNonbondedExceptions, seedExceptionPartition, applyStateExceptions,
-)
+from .protonationbuilder import bindNonbondedExceptions
 from .io import CpHMDLogWriter
 from .offsets import ProtonationLambdas
 
@@ -124,8 +122,7 @@ class CpHSimulation(Simulation):
                  rejection_velocities: str = "reverse",
                  ncmc_driver: Optional[NCMCDriver] = None,
                  perturbation_steps: Optional[int] = None,
-                 propagation_steps: Optional[int] = None,
-                 use_parameter_offsets: bool = False) -> None:
+                 propagation_steps: Optional[int] = None) -> None:
         """
         Construct a CpH simulation object.
 
@@ -179,19 +176,9 @@ class CpHSimulation(Simulation):
         propagation_steps : int, optional
             Convenience for the number of MD propagation steps after each perturbation step
             (``PropagationKernel.steps_per_segment``). Mutually exclusive with ``ncmc_driver``.
-        use_parameter_offsets : bool, default=False
-            Experimental. Drive protonation switching through ``NonbondedForce`` parameter
-            offsets (one global parameter per extra state per site) rather than per-step
-            ``setParticleParameters`` + ``updateParametersInContext``. When ``True`` the offsets
-            are registered before the ``Context`` is built and each site's initial state is
-            asserted through its globals; the offsets themselves keep the switchable exceptions
-            non-excluded, so no partition seeding is done. Sampling via :meth:`runCpHMD` is not
-            wired for this path yet (it raises ``NotImplementedError``), so the flag currently
-            changes only how the system is built; the default (``False``) is the unchanged
-            direct-write path.
         """
         # Locate the NonbondedForce up front: the per-state scaled 1-4 exceptions must be
-        # reconstructed, and the exception partition seeded, BEFORE the Context freezes it.
+        # reconstructed and the parameter offsets registered BEFORE the Context freezes.
         nonbonded_force = None
         for i in range(system.getNumForces()):
             f = system.getForce(i)
@@ -201,45 +188,27 @@ class CpHSimulation(Simulation):
         if nonbonded_force is None:
             raise ValueError("No NonbondedForce found in system!")
 
-        # Reconstruct the per-state scaled 1-4 exceptions from the force's build state so the
-        # 1-4 electrostatics/LJ track each residue's charge as it (de)protonates. Needs the
-        # topology's bond graph to tell 1-4 pairs from 1-2/1-3 exclusions; a topology-less
-        # context (synthetic test systems) or a force without such exceptions leaves the states'
-        # exception lists empty and the writers untouched.
-        #
-        # OpenMM freezes the excluded/non-excluded exception partition when the Context is built
-        # and forbids moving an exception across it afterwards, so a carboxylate's uncharged
-        # syn/anti dummy protons must be kept non-excluded from the outset. The default path
-        # seeds the force for that; the parameter-offset path instead opens the partition by
-        # attaching offsets, and also sets each site's base parameters to its reference state --
-        # all before the Context freezes (see protonica.offsets).
-        use_offsets = bool(use_parameter_offsets)
-        lambdas: Optional[ProtonationLambdas] = None
+        # Reconstruct each state's scaled 1-4 exceptions from the force's build state (so the 1-4
+        # electrostatics/LJ track each residue's charge as it (de)protonates), then register the
+        # parameter offsets that drive the switching. Both happen BEFORE the Context is built:
+        # offsets cannot be added to a live Context, and attaching an offset also keeps a switchable
+        # exception non-excluded across the partition OpenMM freezes at Context creation (so a
+        # carboxylate's uncharged syn/anti dummy protons stay switchable, with no separate seeding).
+        # bindNonbondedExceptions needs the topology's bond graph to tell 1-4 pairs from 1-2/1-3
+        # exclusions; without a topology (synthetic test systems) the states carry no 1-4 exceptions
+        # and only per-particle offsets are registered. See protonica.offsets.
         if topology is not None:
             bindNonbondedExceptions(nonbonded_force, topology, titration_sites)
-            if use_offsets:
-                lambdas = ProtonationLambdas(titration_sites)
-                lambdas.register(nonbonded_force)
-            else:
-                seedExceptionPartition(nonbonded_force, titration_sites)
+        lambdas = ProtonationLambdas(titration_sites)
+        lambdas.register(nonbonded_force)
 
         super().__init__(topology, system, compound_integrator, platform, platform_properties)
         self.nonbonded_force = nonbonded_force
-        self._use_parameter_offsets = use_offsets
         self._lambdas = lambdas
 
-        # With the Context built (partition frozen), put each site into its current state. The
-        # default path replaces the exception seeds with the current-state values; the offset
-        # path asserts the current state through the globals (their registered defaults already
-        # encode it, so this is an idempotent follow-up). Both are skipped for a topology-less
-        # context, which binds no exceptions and registers no offsets.
-        if topology is not None:
-            if use_offsets:
-                lambdas.set_state_vector(
-                    self.context, [site.current_state for site in titration_sites])
-            else:
-                applyStateExceptions(nonbonded_force, titration_sites)
-                nonbonded_force.updateParametersInContext(self.context)
+        # With the Context built, assert each site's current state through its global parameters
+        # (registration set the defaults to encode it, so this is an idempotent follow-up).
+        lambdas.set_state_vector(self.context, [site.current_state for site in titration_sites])
 
         # store integrator
         self.compoundIntegrator = compound_integrator

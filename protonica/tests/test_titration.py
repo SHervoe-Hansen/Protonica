@@ -18,6 +18,7 @@ from openmm import unit as u
 
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
+from protonica.tests._offset_reads import effective_charge
 from protonica.titration import assign_macrostates, protonation_bias, _toggling_protons
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 from protonica.moves import Proposal, Scheduler
@@ -545,7 +546,14 @@ def _live_sim(pH):
 
 
 def _hd11_charge(sim):
-    return sim.nonbonded_force.getParticleParameters(1)[0].value_in_unit(u.elementary_charge)
+    """
+    HD11's *effective* charge in the context now (base + offsets).
+
+    Under parameter offsets the live protonation state lives in the global parameters, not in the
+    force's base parameters (``getParticleParameters`` stays at the reference state), so a switch
+    is observed through the effective charge rather than by reading the base charge back.
+    """
+    return effective_charge(sim.nonbonded_force, sim.context, 1)
 
 
 def test_run_proposal_accept_advances_state_and_charges(monkeypatch):

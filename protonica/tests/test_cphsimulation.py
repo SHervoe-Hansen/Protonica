@@ -15,9 +15,7 @@ from protonica.moves import Scheduler
 from protonica.io import load_log
 
 
-def _charge(nonbonded_force, index):
-    charge, _, _ = nonbonded_force.getParticleParameters(index)
-    return charge.value_in_unit(unit.elementary_charge)
+from protonica.tests._offset_reads import effective_charge as _effective_charge
 
 
 @pytest.fixture
@@ -70,17 +68,18 @@ def dummy_simulation(dummy_system, dummy_titration_sites):
 
 def test_setProtonationStateVector(dummy_simulation):
     sim = dummy_simulation
+    nb, ctx = sim.nonbonded_force, sim.context
 
-    # Initial charges come straight from the raw NonbondedForce (state 0
-    # has not been pushed into the context yet).
-    assert _charge(sim.nonbonded_force, 0) == pytest.approx(0.0)
-    assert _charge(sim.nonbonded_force, 1) == pytest.approx(0.0)
+    # Construction registers offsets (base := reference state 0) and pushes the current state, so
+    # the context starts effectively in state 0: (-0.5, 0.5).
+    assert _effective_charge(nb, ctx, 0) == pytest.approx(-0.5)
+    assert _effective_charge(nb, ctx, 1) == pytest.approx(0.5)
 
     # Switch site 0 to state index 1
     sim.protonation.setStateVector([1])
 
-    assert _charge(sim.nonbonded_force, 0) == pytest.approx(0.3)
-    assert _charge(sim.nonbonded_force, 1) == pytest.approx(-0.3)
+    assert _effective_charge(nb, ctx, 0) == pytest.approx(0.3)
+    assert _effective_charge(nb, ctx, 1) == pytest.approx(-0.3)
     assert sim.protonation.getState(0) == 1
 
 
@@ -292,13 +291,16 @@ def test_runCpHMD_without_pH_raises(dummy_simulation):
 
 
 def test_runCpHMD_syncs_current_state_into_context(dummy_simulation):
-    # The dummy's built force charges are 0, but state 0 is (-0.5, 0.5). The driver must push
-    # current_state into the Context before running, so dynamics use the real charges.
+    # runCpHMD asserts current_state into the Context before running, so dynamics use the real
+    # charges even if a prior half-finished switch left a global off its committed value.
     sim = dummy_simulation
     sim.setpH(7.0)
-    assert _charge(sim.nonbonded_force, 0) == pytest.approx(0.0)     # not yet synced
+    nb, ctx = sim.nonbonded_force, sim.context
+    # Desync: move site 0's state-1 global on without advancing bookkeeping (current_state stays 0).
+    ctx.setParameter(sim._lambdas.global_name(0, 1), 1.0)
+    assert _effective_charge(nb, ctx, 0) == pytest.approx(0.3)       # context effectively in state 1
     sim.runCpHMD(0, 0)                                               # sync only, no iterations
-    assert _charge(sim.nonbonded_force, 0) == pytest.approx(-0.5)    # state 0 pushed into Context
+    assert _effective_charge(nb, ctx, 0) == pytest.approx(-0.5)      # state 0 re-asserted into Context
 
 
 def test_runCpHMD_advances_clock_and_logs_one_record_per_iteration(tmp_path):
@@ -379,13 +381,14 @@ def test_runCpHMD_successive_calls_append_to_one_log(tmp_path):
 
 def test_runCpHMD_pushes_nonzero_current_state_into_context(dummy_simulation):
     # The sync also covers a non-zero starting state: bookkeeping in state 1 with the Context
-    # still at the build charges must be reconciled before dynamics.
+    # still in state 0 must be reconciled before dynamics.
     sim = dummy_simulation
     sim.setpH(7.0)
+    nb, ctx = sim.nonbonded_force, sim.context
     sim.titrationSites[0].current_state = 1                        # desync: bookkeeping only
-    assert _charge(sim.nonbonded_force, 0) == pytest.approx(0.0)   # Context still at build charges
+    assert _effective_charge(nb, ctx, 0) == pytest.approx(-0.5)    # Context still in state 0
     sim.runCpHMD(0, 0)
-    assert _charge(sim.nonbonded_force, 0) == pytest.approx(0.3)   # state 1 pushed into Context
+    assert _effective_charge(nb, ctx, 0) == pytest.approx(0.3)     # state 1 pushed into Context
 
 
 def test_runCpHMD_fires_md_reporters_on_the_clean_clock():
