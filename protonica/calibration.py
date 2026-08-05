@@ -677,34 +677,6 @@ def channel_microstates(site: TitrationSite, key: str) -> Tuple[List[int], int]:
 # Estimator (B): charging free energy along the linear-charge path
 # ---------------------------------------------------------------------------
 
-def _snapshot_site(nonbonded, atoms, exceptions):
-    """
-    Snapshot the current nonbonded parameters of a site's atoms and 1-4 exceptions.
-
-    Parameters
-    ----------
-    nonbonded : openmm.NonbondedForce
-        The force to read from.
-    atoms : list of Atom
-        The site's atoms (topology indices).
-    exceptions : list of ExceptionParams
-        The site's scaled 1-4 exceptions.
-
-    Returns
-    -------
-    tuple
-        Opaque snapshot consumed by :func:`_restore_site`.
-    """
-    # noinspection PyTypeChecker
-    #   OpenMM's stubs mistype getParticleParameters/getExceptionParameters as scalar; both
-    #   return a tuple of the force's parameters for that particle/exception.
-    particles = [(a.index,) + tuple(nonbonded.getParticleParameters(a.index)) for a in atoms]
-    # noinspection PyTypeChecker
-    excs = [(e.exception_index,) + tuple(nonbonded.getExceptionParameters(e.exception_index))
-            for e in exceptions]
-    return particles, excs
-
-
 def _lambda_driver(simulation, site_index: int, from_state: int, to_state: int):
     """
     A callable that puts one site a fraction ``lam`` along ``from_state -> to_state``, plus its undo.
@@ -752,24 +724,6 @@ def _lambda_driver(simulation, site_index: int, from_state: int, to_state: int):
             context.setParameter(name, value)
 
     return set_lambda, restore
-
-
-def _restore_site(nonbonded, snapshot) -> None:
-    """
-    Restore nonbonded parameters captured by :func:`_snapshot_site`.
-
-    Parameters
-    ----------
-    nonbonded : openmm.NonbondedForce
-        The force to write back to.
-    snapshot : tuple
-        A snapshot from :func:`_snapshot_site`.
-    """
-    particles, excs = snapshot
-    for index, q, sig, eps in particles:
-        nonbonded.setParticleParameters(index, q, sig, eps)
-    for index, p1, p2, qq, sig, eps in excs:
-        nonbonded.setExceptionParameters(index, p1, p2, qq, sig, eps)
 
 
 def charging_free_energy(simulation: "CpHSimulation", protonated_state: int,
@@ -1270,8 +1224,11 @@ class MacrostateReference:
 
     @property
     def reweight_fraction(self) -> float:
-        """Largest share of run time any combined microstate spent cross-evaluating frames, i.e.
-        how much headroom there is to raise ``mbar_max_frames``."""
+        """Largest share of run time any combined microstate spent cross-evaluating frames.
+
+        High values mean the K-fold reweighting is competing with the dynamics; the lever is a
+        larger ``sample_interval``, which cuts frames and cost together while leaving them
+        independent, rather than an ``mbar_stride`` above 1, which cuts frames alone."""
         vals = [r.reweight_fraction for _s, r in self.microstates
                 if isinstance(r.reweight_fraction, float) and math.isfinite(r.reweight_fraction)]
         return max(vals) if vals else float("nan")

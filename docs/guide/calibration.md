@@ -54,9 +54,11 @@ site = sim.titrationSites[0]
 protonated, deprotonated = channel_microstates(site, "default")
 
 # 3. Run the lambda-window charging free energy. These numbers are a converged single estimate;
-#    scale them up (and watch the reported overlap) for values you intend to publish.
+#    scale production_steps up (and watch the reported overlap) for values you intend to publish.
+#    sample_interval is 1 ps at the 2 fs timestep, above the 0.2 to 0.4 ps correlation time of the
+#    window-to-window energy difference, so every sample is kept and counts as independent.
 protocol = CalibrationProtocol(n_windows=24, equilibration_steps=20000,
-                               production_steps=500000, sample_interval=250)
+                               production_steps=500000, sample_interval=500)
 result = macrostate_charging_free_energy(sim, protonated, deprotonated, protocol)
 
 print(f"dG_ref({site.residue_name}) = {result.delta_g:.2f} +/- {result.std:.2f} kJ/mol")

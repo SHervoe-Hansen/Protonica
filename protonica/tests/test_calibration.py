@@ -810,7 +810,7 @@ def test_carboxylate_symmetry_report_none_when_not_four_microstates():
 
 
 # ---------------------------------------------------------------------------
-# mbar_max_frames: the cap on frames handed to MBAR, and knowing when it binds
+# mbar_stride and the sampling interval that lets it keep every frame
 # ---------------------------------------------------------------------------
 
 def test_the_stride_defaults_to_keeping_everything_and_is_overridable():
