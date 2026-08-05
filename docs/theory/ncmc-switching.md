@@ -82,9 +82,10 @@ accepted more often, a shorter switch is cheaper, and both sample the same const
 derivation, for the deterministic switch used here, is set out in {doc}`ncmc-detailed-balance`.
 
 ```{seealso}
-The switch is driven by {mod}`protonica.ncmc` (`LinearPerturbation` for the parameter path, the driver
-that runs the segments, and the work accumulator) and propagated by the second integrator built in
-{mod}`protonica.integrator`. The number of segments and the steps per segment, which set the switch
+The switch is driven by {mod}`protonica.ncmc` (the driver that runs the segments and the work
+accumulator) and propagated by the second integrator built in {mod}`protonica.integrator`. The
+parameter path itself is delivered through {mod}`protonica.offsets`, as described in
+{doc}`parameter-offsets`. The number of segments and the steps per segment, which set the switch
 length, are configured through the driver; see {doc}`../guide/titration-settings`.
 ```
 

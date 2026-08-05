@@ -37,6 +37,9 @@ Because the protocol and the $\lambda$ schedule are fixed, the trajectory is a d
 its starting point; the only randomness in the move is the initial draw of $z_0$ from the target and
 the accept/reject decision.
 
+Both properties are statements about exact arithmetic, and neither holds exactly in floating point.
+{doc}`finite-precision` sets out what this does and does not change, and why the chain remains unbiased.
+
 ## The energy change is the work
 
 At fixed $\lambda$ the Hamiltonian is conserved by the velocity-Verlet propagation, so potential and
@@ -100,6 +103,7 @@ symmetric as assumed in the {doc}`acceptance-criterion`.
 
 ```{seealso}
 The deterministic switch integrator and its momentum handling are in {mod}`protonica.integrator`; the
-protocol, the linear parameter path, and the work accumulator are in {mod}`protonica.ncmc`. The velocity
-treatment on rejection is the `rejection_velocities` option (see {doc}`../guide/titration-settings`).
+protocol and the work accumulator are in {mod}`protonica.ncmc`, and the parameter path they drive is
+delivered by {mod}`protonica.offsets` (see {doc}`parameter-offsets`). The velocity treatment on
+rejection is the `rejection_velocities` option (see {doc}`../guide/titration-settings`).
 ```
