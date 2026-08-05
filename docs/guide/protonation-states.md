@@ -4,19 +4,19 @@
 Protonica is under active development. None of the API calls are final.
 ```
 
-Each titratable site holds an integer, `current_state`, that indexes its list of protonation states.
-The states come from the constant-pH force field, and their meaning is per-residue: there is no
+Each titratable site holds an integer, `current_state`, that indexes its list of protonation states. The
+states come from the constant-pH force field, and their meaning is specific to each residue. There is no
 universal convention that index zero is deprotonated. What a state carries is a proton count and, for
 residues that can hold the same number of protons in more than one way, which microstate it is.
 
 ## What the indices mean
 
-A carboxylate is represented with five states: one deprotonated state and four protonated microstates
-that place the proton syn or anti on either carboxyl oxygen. Those four share a proton count and a pKa,
-and are grouped into a single protonated macrostate, so that the population follows the pKa rather than
-the number of microstates. Histidine is represented with three states: the doubly protonated ring and
-the two neutral tautomers, which are kept distinct because they titrate through different channels.
-Lysine, cysteine, and tyrosine each have two states.
+A carboxylate is represented with five states, namely one deprotonated state and four protonated
+microstates that place the proton syn or anti on either carboxyl oxygen. Those four share a proton count
+and a pKa, and are grouped into a single protonated macrostate, so that the population follows the pKa
+rather than the number of microstates. Histidine is represented with three states, namely the doubly
+protonated ring and the two neutral tautomers, which are kept distinct because they titrate through
+different channels. Lysine, cysteine, and tyrosine each have two states.
 
 | residue | states | index maps to proton count |
 |---------|--------|----------------------------|
@@ -44,11 +44,13 @@ for site in sim.titrationSites:
 ```
 
 The same information is available through the protonation controller, which also reports derived
-quantities such as the proton count of a site or the total number of titratable protons in the system:
+quantities such as the proton count of a site, the total number of titratable protons in the system, and
+the partial charges a site carries in its current state:
 
 ```python
 states = sim.protonation.getStateVector()            # one index per site
 protons = sim.protonation.getTotalProtons()
+charges = sim.protonation.getCharges(site_index)     # current state, in the site's atom order
 ```
 
 {meth}`~protonica.cphsimulation.CpHSimulation.runCpHMD` returns the same state vector for the final
@@ -57,16 +59,16 @@ sweep, and the protonation log records it at every recorded sweep (see {doc}`run
 ## Setting the initial state
 
 The starting protonation of each site can be chosen rather than left at the default. Setting
-`current_state` on the site objects before the simulation is constructed is honored when the run
-begins, because {meth}`~protonica.cphsimulation.CpHSimulation.runCpHMD` writes the current states into
-the context before its first step:
+`current_state` on the site objects before the simulation is constructed is honored when the run begins,
+because {meth}`~protonica.cphsimulation.CpHSimulation.runCpHMD` writes the current states into the
+context before its first step:
 
 ```python
 sites[0].current_state = 1        # index into this site's own state list (see the table above)
 ```
 
 Once the simulation exists, the initial state is set through the controller, which updates the context
-straight away:
+immediately:
 
 ```python
 sim.protonation.setState(site_index, 1)              # one site

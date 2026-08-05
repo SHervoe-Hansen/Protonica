@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 320" width="780" height="320"
+     role="img" aria-labelledby="figtitle figdesc"
+     font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+  <title id="figtitle">Protonation states as the vertices of a simplex in global-parameter space</title>
+  <desc id="figdesc">Left: a two-state site uses one global parameter, so its states are the two ends of
+  a line segment and a switch walks the segment. Right: a three-state histidine uses two global
+  parameters, so its states are the vertices of a triangle and every switch walks one edge.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6"
+            orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#6b7684"/>
+    </marker>
+  </defs>
+
+  <style>
+    .panel { font-size: 15px; font-weight: 600; fill: #6b7684; }
+    .lbl   { font-size: 13px; fill: #6b7684; }
+    .sub   { font-size: 9px; }
+    .coord { font-size: 12px; fill: #6b7684; font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
+    .ref   { font-size: 13px; font-weight: 600; fill: #12A594; }
+    .stA   { font-size: 13px; font-weight: 600; fill: #5C79D6; }
+    .stB   { font-size: 13px; font-weight: 600; fill: #E86A44; }
+    .edge  { stroke: #6b7684; stroke-width: 2; fill: none; }
+    .axis  { stroke: #6b7684; stroke-width: 1; stroke-dasharray: 3 3; fill: none; opacity: .5; }
+  </style>
+
+  <!-- ================= Panel A: two states, one global ================= -->
+  <text class="panel" x="30" y="34">Two states (Cys, Tyr, Lys): one global</text>
+  <text class="lbl"   x="30" y="56">a 1-simplex, the switch walks the segment</text>
+
+  <line class="edge" x1="90" y1="210" x2="290" y2="210"/>
+
+  <path class="edge" d="M 90 176 Q 190 150 290 176" marker-end="url(#arrow)"/>
+  <text class="lbl" x="190" y="146" text-anchor="middle">switch</text>
+
+  <circle cx="90"  cy="210" r="8.5" fill="#12A594"/>
+  <circle cx="290" cy="210" r="8.5" fill="#5C79D6"/>
+  <circle cx="190" cy="210" r="4" fill="none" stroke="#6b7684" stroke-width="1.5"/>
+  <text class="coord" x="190" y="234" text-anchor="middle">&#955;</text>
+
+  <text class="ref"   x="90"  y="242" text-anchor="middle">protonated</text>
+  <text class="coord" x="90"  y="260" text-anchor="middle">&#955; = 0</text>
+  <text class="lbl"   x="90"  y="278" text-anchor="middle">state 0, reference</text>
+
+  <text class="stA"   x="290" y="242" text-anchor="middle">deprotonated</text>
+  <text class="coord" x="290" y="260" text-anchor="middle">&#955; = 1</text>
+  <text class="lbl"   x="290" y="278" text-anchor="middle">state 1</text>
+
+  <!-- ================= divider ================= -->
+  <line x1="390" y1="24" x2="390" y2="300" stroke="#6b7684" stroke-width="1" opacity=".25"/>
+
+  <!-- ================= Panel B: three states, two globals ================= -->
+  <text class="panel" x="430" y="34">Three states (His): two globals</text>
+  <text class="lbl"   x="430" y="56">a 2-simplex, every switch walks one edge</text>
+
+  <!-- faint global-parameter axes from the reference vertex -->
+  <line class="axis" x1="500" y1="250" x2="742" y2="250"/>
+  <line class="axis" x1="500" y1="250" x2="500" y2="106"/>
+  <text class="coord" x="750" y="254">&#955;<tspan class="sub" dy="3">HID</tspan></text>
+  <text class="coord" x="500" y="94" text-anchor="middle">&#955;<tspan class="sub" dy="3">HIE</tspan></text>
+
+  <!-- triangle -->
+  <path class="edge" d="M 500 250 L 700 250 L 500 120 Z"/>
+
+  <circle cx="500" cy="250" r="8.5" fill="#12A594"/>
+  <circle cx="700" cy="250" r="8.5" fill="#5C79D6"/>
+  <circle cx="500" cy="120" r="8.5" fill="#E86A44"/>
+
+  <!-- vertex labels -->
+  <text class="ref"   x="500" y="278" text-anchor="middle">HIP</text>
+  <text class="coord" x="500" y="296" text-anchor="middle">(0, 0)</text>
+  <text class="lbl"   x="500" y="314" text-anchor="middle">reference</text>
+
+  <text class="stA"   x="716" y="278" text-anchor="middle">HID</text>
+  <text class="coord" x="716" y="296" text-anchor="middle">(1, 0)</text>
+
+  <text class="stB"   x="484" y="118" text-anchor="end">HIE</text>
+  <text class="coord" x="484" y="136" text-anchor="end">(0, 1)</text>
+
+  <!-- edge annotations -->
+  <text class="lbl" x="600" y="270" text-anchor="middle">ramp &#955;<tspan class="sub" dy="3">HID</tspan></text>
+  <text class="lbl" x="512" y="192" text-anchor="start">ramp &#955;<tspan class="sub" dy="3">HIE</tspan></text>
+  <text class="lbl" x="628" y="162" text-anchor="start">cross-fade both</text>
+</svg>

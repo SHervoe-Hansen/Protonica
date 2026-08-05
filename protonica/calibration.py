@@ -690,6 +690,61 @@ def _snapshot_site(nonbonded, atoms, exceptions):
     return particles, excs
 
 
+def _pin_site_to_reference(simulation, site_index: int) -> Dict[str, float]:
+    """
+    Zero one site's parameter-offset globals, so the force's BASE parameters are what is evaluated.
+
+    The lambda-window functions below drive the charging path by writing each interpolated state
+    into the force's *base* parameters (:class:`~protonica.ncmc.LinearPerturbation` followed by
+    ``updateParametersInContext``). Under parameter offsets, however, the parameters the Context
+    actually evaluates are ``base + sum(global * offset)`` (see :mod:`protonica.offsets`), so a base
+    write means what it says only while the site's globals are zero, which is exactly the setting
+    that selects its reference state. A simulation whose site sits in any other state (after a
+    constant-pH run, as :func:`titration_fraction` leaves it, or after presetting a state) would
+    otherwise have every window silently displaced by the offset contribution, which is a wrong
+    free energy with no error raised. Zeroing here makes the windows correct from any starting
+    state; the caller restores the saved values through :func:`_restore_site_globals`.
+
+    Parameters
+    ----------
+    simulation : CpHSimulation
+        The simulation whose Context holds the globals. A simulation without an offset map (no
+        offsets registered) needs no pinning, since its base parameters are already the effective
+        ones, and yields an empty mapping.
+    site_index : int
+        Index of the titration site whose windows are about to be sampled.
+
+    Returns
+    -------
+    dict of {str: float}
+        The globals' pre-existing values, to be handed back to :func:`_restore_site_globals`.
+    """
+    lambdas = getattr(simulation, "_lambdas", None)
+    if lambdas is None:
+        return {}
+    context = simulation.context
+    saved = {name: context.getParameter(name) for name in lambdas.site_names(site_index)}
+    for name in saved:
+        context.setParameter(name, 0.0)
+    return saved
+
+
+def _restore_site_globals(simulation, saved: Dict[str, float]) -> None:
+    """
+    Restore the parameter-offset globals saved by :func:`_pin_site_to_reference`.
+
+    Parameters
+    ----------
+    simulation : CpHSimulation
+        The simulation whose Context holds the globals.
+    saved : dict of {str: float}
+        The mapping returned by :func:`_pin_site_to_reference` (empty when there are no offsets).
+    """
+    context = simulation.context
+    for name, value in saved.items():
+        context.setParameter(name, value)
+
+
 def _restore_site(nonbonded, snapshot) -> None:
     """
     Restore nonbonded parameters captured by :func:`_snapshot_site`.
@@ -757,6 +812,9 @@ def charging_free_energy(simulation: "CpHSimulation", protonated_state: int,
     perturbation = LinearPerturbation()
 
     snapshot = _snapshot_site(nonbonded, atoms_from, exc_from)
+    # The windows below write base parameters, which are the evaluated ones only while this site's
+    # offset globals are zero; pin them for the duration and restore in the finally.
+    saved_globals = _pin_site_to_reference(simulation, site_index)
 
     def set_lambda(lam_value: float) -> None:
         perturbation.apply(nonbonded, atoms_from, atoms_to, lam_value, exc_from, exc_to)
@@ -789,6 +847,7 @@ def charging_free_energy(simulation: "CpHSimulation", protonated_state: int,
     finally:
         _restore_site(nonbonded, snapshot)
         nonbonded.updateParametersInContext(context)
+        _restore_site_globals(simulation, saved_globals)
 
     rng = np.random.default_rng(protocol.seed)
     delta_f, variance = 0.0, 0.0
@@ -1004,6 +1063,9 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
     n_states = len(lambdas)
     perturbation = LinearPerturbation()
     snapshot = _snapshot_site(nonbonded, atoms_from, exc_from)
+    # The windows below write base parameters, which are the evaluated ones only while this site's
+    # offset globals are zero; pin them for the duration and restore in the finally.
+    saved_globals = _pin_site_to_reference(simulation, site_index)
 
     def set_lambda(lam_value: float) -> None:
         perturbation.apply(nonbonded, atoms_from, atoms_to, lam_value, exc_from, exc_to)
@@ -1048,6 +1110,7 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
     finally:
         _restore_site(nonbonded, snapshot)
         nonbonded.updateParametersInContext(context)
+        _restore_site_globals(simulation, saved_globals)
 
     N_k = [len(r) for r in samples]
     u_kn = np.concatenate(samples, axis=0).T             # (n_states, N)

@@ -29,10 +29,14 @@ from protonica.ncmc import (
 )
 from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
+from protonica.offsets import ProtonationLambdas
 from protonica.titration_data import (
-    Atom, NonBondedParams, ProtonationState, TitrationSite, TitrationData,
+    Atom, NonBondedParams, ProtonationState, TitrationSite,
 )
 from protonica.moves import Proposal, Scheduler
+
+# A never-driven ProtonationLambdas, for constructor-guard tests that never run a switch.
+_LAMBDAS_STUB = ProtonationLambdas([])
 
 
 # ---------------------------------------------------------------------------
@@ -63,6 +67,25 @@ def _potential(ctx, nb, atoms, lam):
     LinearPerturbation().apply(nb, atoms, atoms, lam)   # atoms_from == atoms_to -> just writes them
     nb.updateParametersInContext(ctx)
     return ctx.getState(getEnergy=True).getPotentialEnergy()
+
+
+def _linear_apply_at(ctx, nb, a_from, a_to):
+    """
+    Build the ``apply_at(lam)`` closure the driver now expects, backed by ``LinearPerturbation``.
+
+    The driver no longer knows how a switch is realized; the caller supplies a closure that puts
+    the system at fraction ``lam`` of the switch. Here we drive it the direct-write way
+    (``setParticleParameters`` + ``updateParametersInContext``), which is exactly the linear
+    interpolation the driver tests want and keeps them independent of the offset machinery
+    (offsets are exercised through :class:`NCMCMove` below and in test_offsets.py).
+    """
+    pert = LinearPerturbation()
+
+    def apply_at(lam):
+        pert.apply(nb, a_from, a_to, lam)
+        nb.updateParametersInContext(ctx)
+
+    return apply_at
 
 
 # ---------------------------------------------------------------------------
@@ -204,8 +227,7 @@ def test_ncmc_driver_zero_propagation_work_equals_delta_U():
     _potential(ctx, nb, a_from, 0.0)                     # reset context to atoms_from
 
     driver = NCMCDriver(n_segments=7, propagation_kernel=PropagationKernel(steps_per_segment=0))
-    work = driver.run(context=ctx, compound_integrator=integ, nonbonded=nb,
-                      atoms_from=a_from, atoms_to=a_to)
+    work = driver.run(ctx, integ, _linear_apply_at(ctx, nb, a_from, a_to))
 
     assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(
         (u_to - u_from).value_in_unit(u.kilojoule_per_mole), abs=1e-4)
@@ -224,7 +246,7 @@ def test_ncmc_driver_single_segment_is_the_instantaneous_limit():
     _potential(ctx, nb, a_from, 0.0)                              # reset context to atoms_from
 
     work = NCMCDriver(n_segments=1, propagation_kernel=PropagationKernel(steps_per_segment=0)).run(
-        context=ctx, compound_integrator=integ, nonbonded=nb, atoms_from=a_from, atoms_to=a_to)
+        ctx, integ, _linear_apply_at(ctx, nb, a_from, a_to))
     assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(
         (u_to - u_from).value_in_unit(u.kilojoule_per_mole), abs=1e-4)
 
@@ -235,7 +257,7 @@ def test_ncmc_driver_restores_md_integrator_and_applies_final_state():
     a_to = [_atom("A", 0, -0.5), _atom("B", 1, -0.5)]
     integ.setCurrentIntegrator(1)                        # pretend we were mid-NCMC
     NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=2)).run(
-        context=ctx, compound_integrator=integ, nonbonded=nb, atoms_from=a_from, atoms_to=a_to)
+        ctx, integ, _linear_apply_at(ctx, nb, a_from, a_to))
     assert integ.getCurrentIntegrator() == 0             # switched back to MD (via finally)
     q, _, _ = nb.getParticleParameters(0)
     assert q.value_in_unit(u.elementary_charge) == pytest.approx(-0.5)   # ended at atoms_to
@@ -252,9 +274,10 @@ def test_ncmc_driver_restores_step_count_and_time():
     assert step0 == 7
 
     NCMCDriver(n_segments=6, propagation_kernel=PropagationKernel(steps_per_segment=10)).run(
-        context=ctx, compound_integrator=integ, nonbonded=nb,
-        atoms_from=[_atom("A", 0, 0.8), _atom("B", 1, 0.8)],
-        atoms_to=[_atom("A", 0, -0.5), _atom("B", 1, -0.5)])
+        ctx, integ, _linear_apply_at(
+            ctx, nb,
+            [_atom("A", 0, 0.8), _atom("B", 1, 0.8)],
+            [_atom("A", 0, -0.5), _atom("B", 1, -0.5)]))
 
     assert ctx.getStepCount() == step0                   # 60 propagation steps rolled back
     assert ctx.getState().getTime().value_in_unit(u.picosecond) == pytest.approx(time0)
@@ -264,7 +287,15 @@ def test_ncmc_driver_restores_step_count_and_time():
 # NCMCMove
 # ---------------------------------------------------------------------------
 
-def _one_site_data():
+def _offset_move_context(steps_per_segment=0, n_segments=4, **move_kwargs):
+    """
+    A 2-particle context whose one 2-state site is switched through parameter offsets.
+
+    This is the production wiring in miniature: the ``NonbondedForce`` gets its base parameters
+    and offsets from a :class:`ProtonationLambdas` *before* the ``Context`` is built, the context
+    starts in the site's current state, and the returned :class:`NCMCMove` drives switches purely
+    with ``Context.setParameter`` (no ``getParticleParameters``/``updateParametersInContext``).
+    """
     site = TitrationSite(
         residue_index=0, residue_name="X", current_state=0,
         protonation_states=[
@@ -272,26 +303,42 @@ def _one_site_data():
             ProtonationState(atoms=[_atom("A", 0, -0.8), _atom("B", 1, -0.8)], proton_count=0),
         ],
     )
-    return TitrationData([site])
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    for _ in range(2):
+        system.addParticle(12.0)
+        nb.addParticle(0.0, 0.3, 0.5)            # placeholder; register() overwrites the base params
+    lambdas = ProtonationLambdas([site])
+    lambdas.register(nb)                          # base := reference state 0; one global for state 1
+    system.addForce(nb)
+    integ = createCpHMDIntegrator()
+    ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
+    ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
+    ctx.setVelocitiesToTemperature(300 * u.kelvin, 1234)
+    lambdas.set_state_vector(ctx, [site.current_state])       # start in the current state
+    move = NCMCMove(
+        ctx, integ, lambdas,
+        driver=NCMCDriver(n_segments=n_segments,
+                          propagation_kernel=PropagationKernel(steps_per_segment=steps_per_segment)),
+        **move_kwargs)
+    return system, nb, integ, ctx, lambdas, move
 
 
 def test_ncmc_move_run_returns_work_and_applies_new_state():
-    _, nb, integ, ctx = _two_charge_context()
-    move = NCMCMove(ctx, integ, nb, driver=NCMCDriver(
-        n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=0)))
-    work, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]), _one_site_data())
+    _, nb, integ, ctx, lambdas, move = _offset_move_context(steps_per_segment=0)
+    work, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
     assert np.isfinite(work.value_in_unit(u.kilojoule_per_mole))
-    q, _, _ = nb.getParticleParameters(0)
-    assert q.value_in_unit(u.elementary_charge) == pytest.approx(-0.8)   # new-state charges live
+    # The new state is live in the CONTEXT via its global parameter (lambda_0_1 == 1 selects state
+    # 1). Under offsets the state lives in base+globals, so getParticleParameters would return the
+    # reference state, not the switched-to one -- the global parameter is the authoritative read.
+    assert ctx.getParameter(lambdas.global_name(0, 1)) == pytest.approx(1.0)
     assert cached is not None
 
 
 def test_ncmc_move_reject_restores_positions():
-    _, nb, integ, ctx = _two_charge_context()
+    _, nb, integ, ctx, lambdas, move = _offset_move_context(steps_per_segment=10)
     before = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer).copy()
-    move = NCMCMove(ctx, integ, nb, driver=NCMCDriver(
-        n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=10)))
-    _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]), _one_site_data())
+    _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
     moved = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
     assert not np.allclose(before, moved)                   # propagation moved atoms
     move.reject(cached)
@@ -300,20 +347,25 @@ def test_ncmc_move_reject_restores_positions():
 
 
 def test_ncmc_move_restores_state_on_driver_exception():
-    _, nb, integ, ctx = _two_charge_context()
+    # A switch that dies part way through must undo BOTH halves of its effect: the coordinates it
+    # propagated and the global parameters it advanced. Leaving the globals stranded would put the
+    # Context at a fractional protonation state that no bookkeeping describes.
+    _, nb, integ, ctx, lambdas, move = _offset_move_context()
     before = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer).copy()
-    move = NCMCMove(ctx, integ, nb)
 
-    def _boom(**kwargs):
-        # move some atoms first, then fail -> run() must restore the snapshot before re-raising
-        ctx.setPositions([mm.Vec3(7, 7, 7), mm.Vec3(8, 8, 8)] * u.nanometer)
-        raise RuntimeError("driver failed mid-switch")
+    def _boom(context, compound_integrator, apply_at):
+        apply_at(0.5)                                       # get half way along the edge...
+        ctx.setPositions([mm.Vec3(7, 7, 7), mm.Vec3(8, 8, 8)] * u.nanometer)   # ...and move atoms
+        raise RuntimeError("driver failed mid-switch")      # ...then fail
 
     move.driver.run = _boom
     with pytest.raises(RuntimeError):
-        move.run(Proposal(sites=[0], old_states=[0], new_states=[1]), _one_site_data())
+        move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+
     after = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
     assert np.allclose(before, after)                       # snapshot restored despite the failure
+    # Back on the old-state vertex, not stranded at the half-switched 0.5.
+    assert ctx.getParameter(lambdas.global_name(0, 1)) == pytest.approx(0.0)
 
 
 # ---------------------------------------------------------------------------
@@ -326,41 +378,47 @@ def _velocities(ctx):
 
 
 def test_ncmc_move_default_rejection_is_reverse():
-    _, nb, integ, ctx = _two_charge_context()
-    assert NCMCMove(ctx, integ, nb).rejection_velocities == "reverse"
+    _, _, integ, ctx = _two_charge_context()
+    assert NCMCMove(ctx, integ, _LAMBDAS_STUB).rejection_velocities == "reverse"
 
 
 def test_ncmc_move_invalid_rejection_velocities_raises():
-    _, nb, integ, ctx = _two_charge_context()
+    _, _, integ, ctx = _two_charge_context()
     with pytest.raises(ValueError):
-        NCMCMove(ctx, integ, nb, rejection_velocities="keep")
+        NCMCMove(ctx, integ, _LAMBDAS_STUB, rejection_velocities="keep")
 
 
 def test_ncmc_move_reinitialize_requires_temperature():
-    _, nb, integ, ctx = _two_charge_context()
+    _, _, integ, ctx = _two_charge_context()
     with pytest.raises(ValueError):
-        NCMCMove(ctx, integ, nb, rejection_velocities="reinitialize")   # no temperature
+        NCMCMove(ctx, integ, _LAMBDAS_STUB, rejection_velocities="reinitialize")   # no temperature
+
+
+def test_ncmc_move_requires_lambdas():
+    # The switch is offset-driven, so a ProtonationLambdas is mandatory; None must fail loudly
+    # rather than silently skip the parameter updates.
+    _, _, integ, ctx = _two_charge_context()
+    with pytest.raises(ValueError, match="ProtonationLambdas"):
+        NCMCMove(ctx, integ, None)
 
 
 def test_ncmc_move_reject_reverses_velocities():
     # The standard NCMC momentum flip: reject -> (x_0, -v_0).
-    _, nb, integ, ctx = _two_charge_context()
+    _, nb, integ, ctx, lambdas, move = _offset_move_context(
+        steps_per_segment=5, rejection_velocities="reverse")
     v0 = _velocities(ctx).copy()
-    move = NCMCMove(ctx, integ, nb, rejection_velocities="reverse", driver=NCMCDriver(
-        n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=5)))
-    _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]), _one_site_data())
+    _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
     move.reject(cached)
     assert np.allclose(_velocities(ctx), -v0)               # flipped to -v_0
 
 
 def test_ncmc_move_reject_reinitializes_velocities():
     # Maxwell-Boltzmann reinitialization: positions restored, velocities redrawn (not v_0, not -v_0).
-    _, nb, integ, ctx = _two_charge_context()
+    _, nb, integ, ctx, lambdas, move = _offset_move_context(
+        steps_per_segment=5, rejection_velocities="reinitialize", temperature=300 * u.kelvin)
     pos0 = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer).copy()
     v0 = _velocities(ctx).copy()
-    move = NCMCMove(ctx, integ, nb, rejection_velocities="reinitialize", temperature=300 * u.kelvin,
-                    driver=NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=5)))
-    _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]), _one_site_data())
+    _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
     move.reject(cached)
     after_pos = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
     assert np.allclose(after_pos, pos0)                     # positions restored to x_0

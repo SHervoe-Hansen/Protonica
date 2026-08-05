@@ -1,6 +1,6 @@
 # API reference
 
-Auto-generated from the package's NumPy-style docstrings — one page per module. Use the search
+Auto-generated from the package's NumPy-style docstrings, one page per module. Use the search
 box or the sidebar to jump to a class or function.
 
 ```{toctree}
@@ -15,6 +15,7 @@ titration_data
 protonation
 moves
 ncmc
+offsets
 integrator
 io
 calibration

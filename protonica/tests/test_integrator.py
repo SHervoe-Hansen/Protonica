@@ -112,10 +112,18 @@ def test_ncmc_propagator_default_mask_moves_everything():
 
 
 def test_md_integrator_ignores_ncmc_freeze_mask():
-    # The mask lives on the NCMC integrator only; structural MD (index 0) still moves a
-    # particle that is frozen for NCMC.
+    # The mask lives on the NCMC integrator only; structural MD (index 0) still moves a particle
+    # that is frozen for NCMC.
+    #
+    # Give particle 0 a fast +20 nm/ps drift so its ballistic motion dominates the Langevin thermal
+    # spread. With the helper's default +1 nm/ps the drift (~0.06 nm over 30 steps) is comparable to
+    # the thermal random walk (v_thermal ~ 1.6 nm/ps for a 1 amu particle at 298 K), and -- because
+    # both scale with time, so more steps cannot help -- an unlucky thermal draw could cancel the
+    # drift and leave the particle near its start, which made this assertion flake. At +20 nm/ps the
+    # drift is ~12x the thermal velocity, so the particle reliably moves regardless of the draw.
     compound = createCpHMDIntegrator()
     system, ctx = _two_particle_context(compound)
+    ctx.setVelocities([mm.Vec3(20, 0, 0), mm.Vec3(20, 0, 0)] * u.nanometer / u.picosecond)
     setFrozenAtoms(compound.getIntegrator(NCMC_INTEGRATOR_INDEX), {0}, system.getNumParticles())
 
     compound.setCurrentIntegrator(0)

@@ -49,10 +49,9 @@ from .protonation import ProtonationController
 from .titration import TitrationManager
 from .ncmc import NCMCDriver, PropagationKernel
 from .integrator import selectFrozenAtoms, setFrozenAtoms, NCMC_INTEGRATOR_INDEX
-from .protonationbuilder import (
-    bindNonbondedExceptions, seedExceptionPartition, applyStateExceptions,
-)
+from .protonationbuilder import bindNonbondedExceptions
 from .io import CpHMDLogWriter
+from .offsets import ProtonationLambdas
 
 
 def _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps):
@@ -179,7 +178,7 @@ class CpHSimulation(Simulation):
             (``PropagationKernel.steps_per_segment``). Mutually exclusive with ``ncmc_driver``.
         """
         # Locate the NonbondedForce up front: the per-state scaled 1-4 exceptions must be
-        # reconstructed, and the exception partition seeded, BEFORE the Context freezes it.
+        # reconstructed and the parameter offsets registered BEFORE the Context freezes.
         nonbonded_force = None
         for i in range(system.getNumForces()):
             f = system.getForce(i)
@@ -189,27 +188,27 @@ class CpHSimulation(Simulation):
         if nonbonded_force is None:
             raise ValueError("No NonbondedForce found in system!")
 
-        # Reconstruct the per-state scaled 1-4 exceptions from the force's build state so the
-        # 1-4 electrostatics/LJ track each residue's charge as it (de)protonates. Then seed
-        # the force so every switchable exception is non-excluded when the Context freezes the
-        # partition. OpenMM forbids moving an exception across that partition afterwards, a
-        # carboxylate's uncharged syn/anti dummy protons would otherwise be locked off.
-        # Needs the topology's bond graph to tell 1-4 pairs from 1-2/1-3 exclusions; a
-        # topology-less context (synthetic test systems) or a force without such exceptions
-        # leaves the states' exception lists empty and the writers untouched.
+        # Reconstruct each state's scaled 1-4 exceptions from the force's build state (so the 1-4
+        # electrostatics/LJ track each residue's charge as it (de)protonates), then register the
+        # parameter offsets that drive the switching. Both happen BEFORE the Context is built:
+        # offsets cannot be added to a live Context, and attaching an offset also keeps a switchable
+        # exception non-excluded across the partition OpenMM freezes at Context creation (so a
+        # carboxylate's uncharged syn/anti dummy protons stay switchable, with no separate seeding).
+        # bindNonbondedExceptions needs the topology's bond graph to tell 1-4 pairs from 1-2/1-3
+        # exclusions; without a topology (synthetic test systems) the states carry no 1-4 exceptions
+        # and only per-particle offsets are registered. See protonica.offsets.
         if topology is not None:
             bindNonbondedExceptions(nonbonded_force, topology, titration_sites)
-            seedExceptionPartition(nonbonded_force, titration_sites)
+        lambdas = ProtonationLambdas(titration_sites)
+        lambdas.register(nonbonded_force)
 
         super().__init__(topology, system, compound_integrator, platform, platform_properties)
         self.nonbonded_force = nonbonded_force
+        self._lambdas = lambdas
 
-        # With the partition frozen (every switchable exception non-excluded), replace the
-        # seeds with the actual current-state exceptions; changing values within the
-        # non-excluded set is permitted.
-        if topology is not None:
-            applyStateExceptions(nonbonded_force, titration_sites)
-            nonbonded_force.updateParametersInContext(self.context)
+        # With the Context built, assert each site's current state through its global parameters
+        # (registration set the defaults to encode it, so this is an idempotent follow-up).
+        lambdas.set_state_vector(self.context, [site.current_state for site in titration_sites])
 
         # store integrator
         self.compoundIntegrator = compound_integrator
