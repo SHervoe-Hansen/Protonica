@@ -12,7 +12,9 @@ rest zero. Because a particle's effective parameters are an affine function of t
 straight line in global space is exact linear interpolation of the parameters with the endpoints
 reproduced exactly, so an NCMC switch between any two states is a walk along the edge joining
 their vertices. All offsets are fixed at build time; switching only calls
-``Context.setParameter``. See ``dev/design/param_offset_ncmc_design.md`` for the full rationale.
+``Context.setParameter``. The full rationale, including why the delivery is exact and what the
+scheme does and does not carry, is in the "Delivering the switch: parameter offsets" page of the
+theory documentation (``docs/theory/parameter-offsets.md``).
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.

@@ -35,7 +35,7 @@ from protonica.titration_data import (
 )
 from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
-from protonica.ncmc import NCMCDriver, PropagationKernel
+from protonica.ncmc import NCMCDriver, NCMCMove, PropagationKernel
 from protonica.moves import Proposal, Scheduler
 
 _REF = mm.Platform.getPlatformByName("Reference")
@@ -509,3 +509,88 @@ def test_ncmc_switch_work_telescopes_to_delta_U():
     sim._lambdas.set_state_vector(sim.context, [0])        # restore the initial state
     work, _ = sim.titration.ncmc_move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
     assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(e1 - e0, abs=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# Several sites at once: independent globals and a simultaneous multi-site switch
+#
+# Every check above drives a single site. A real protein carries many, each owning its own globals,
+# and a proton-transfer move walks two sites' edges at the same time. These pin that the sites stay
+# independent and that a simultaneous switch is still exact.
+# ---------------------------------------------------------------------------
+
+# Three one-atom sites. Site 1 has THREE states, so it owns two globals and can perform a
+# non-reference -> non-reference cross-fade; sites 0 and 2 have two states each. Every charge is
+# distinct, so each combination of states has its own energy.
+_MULTI = [
+    [-0.50, 0.30],              # site 0: states 0 (reference), 1
+    [-0.40, 0.20, 0.50],        # site 1: states 0 (reference), 1, 2
+    [-0.30, 0.45],              # site 2: states 0 (reference), 1
+]
+_MULTI_N = len(_MULTI) + len(_FILLER_Q)
+
+
+def _multisite_sites(current=(0, 0, 0)):
+    sites = []
+    for index, charges in enumerate(_MULTI):
+        states = [ProtonationState(atoms=[Atom(f"S{index}", index, NonBondedParams(q, _SIGMA, _EPS))],
+                                   proton_count=0)
+                  for q in charges]
+        sites.append(TitrationSite(residue_index=index, residue_name="LIG",
+                                   protonation_states=states, current_state=current[index]))
+    return sites
+
+
+def _multisite_system(state_vector):
+    """The three sites' atoms baked into ``state_vector``, followed by the usual filler charges."""
+    return _make_system([(_MULTI[i][s], _SIGMA, _EPS) for i, s in enumerate(state_vector)])
+
+
+def _multisite_context(current=(0, 0, 0), n_segments=8):
+    """An offset-registered context over the three sites, plus an NCMCMove that drives them."""
+    system, nb = _multisite_system([0, 0, 0])          # register() overwrites the base anyway
+    lambdas = ProtonationLambdas(_multisite_sites(current))
+    lambdas.register(nb)
+    integrator = createCpHMDIntegrator()
+    context = mm.Context(system, integrator, _REF)
+    context.setPositions(_positions(_MULTI_N))
+    lambdas.set_state_vector(context, list(current))
+    move = NCMCMove(context, integrator, lambdas,
+                    driver=NCMCDriver(n_segments=n_segments,
+                                      propagation_kernel=PropagationKernel(steps_per_segment=0)))
+    return context, lambdas, move
+
+
+def _context_energy(context):
+    return (context.getState(getEnergy=True).getPotentialEnergy()
+            .value_in_unit(u.kilojoule_per_mole))
+
+
+@pytest.mark.parametrize("state_vector", [(0, 0, 0), (1, 2, 1), (0, 1, 1), (1, 0, 0)])
+def test_multisite_state_vector_reproduces_energy(state_vector):
+    # Each site's globals select its own state and nothing else: every combination reproduces the
+    # energy of a system built with those states baked in.
+    fresh = _energy(_multisite_system(state_vector)[0], _positions(_MULTI_N))
+    context, lambdas, _ = _multisite_context()
+    lambdas.set_state_vector(context, list(state_vector))
+    assert _context_energy(context) == pytest.approx(fresh, abs=1e-4)
+
+
+def test_multisite_simultaneous_switch_work_telescopes_and_leaves_others():
+    # A two-site switch, as a proton transfer performs: site 0 walks its reference -> non-reference
+    # edge while site 1 cross-fades non-reference -> non-reference, both within one switch. The work
+    # must still telescope to Delta U, and the site that was not proposed must not move.
+    context, lambdas, move = _multisite_context(current=(0, 1, 1))
+
+    lambdas.set_state_vector(context, [0, 1, 1])
+    u_old = _context_energy(context)
+    lambdas.set_state_vector(context, [1, 2, 1])
+    u_new = _context_energy(context)
+    lambdas.set_state_vector(context, [0, 1, 1])            # back to the pre-switch state
+
+    work, _ = move.run(Proposal(sites=[0, 1], old_states=[0, 1], new_states=[1, 2]))
+
+    assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(u_new - u_old, abs=1e-4)
+    # The switch ended on the target vertex, and untouched site 2 still selects its state 1.
+    assert _context_energy(context) == pytest.approx(u_new, abs=1e-4)
+    assert context.getParameter(lambdas.global_name(2, 1)) == pytest.approx(1.0)
