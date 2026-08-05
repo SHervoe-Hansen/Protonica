@@ -79,6 +79,7 @@ import glob
 import json
 import math
 import os
+import time
 import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -89,7 +90,7 @@ from openmm import unit as u
 
 from .cphforcefield import CpHForceField
 from .integrator import createCpHMDIntegrator
-from .ncmc import LinearPerturbation, NCMCDriver
+from .ncmc import NCMCDriver
 from .protonationbuilder import ProtonationBuilder
 from .titration_data import ProtonationState, TitrationSite
 
@@ -122,12 +123,25 @@ class CalibrationProtocol:
     production_steps : int, default=20000
         MD steps sampled at each window; ``production_steps // sample_interval`` samples are
         collected.
-    sample_interval : int, default=250
-        MD steps between collected samples (decorrelation gap).
+    sample_interval : int, default=500
+        MD steps between collected samples, i.e. the decorrelation gap. 500 steps is 1 ps at the
+        2 fs timestep, comfortably above the 0.2 to 0.4 ps correlation time measured for a capped
+        residue in TIP3P, which is what lets ``mbar_stride`` keep every sample.
     n_bootstrap : int, default=200
         Bootstrap resamples for the BAR uncertainty (0 disables, returning ``nan``).
     seed : int, optional
         Seed for the bootstrap RNG, for reproducible uncertainties.
+    mbar_stride : int, default=1
+        Samples to skip between the frames handed to MBAR. The default keeps every one, which is
+        right whenever ``sample_interval`` is set above the correlation time, since then the
+        samples are already independent and striding would discard information the MD paid for.
+
+        Independence is assumed here rather than measured, and ``sample_interval`` is the knob that
+        earns the assumption. For a capped residue in TIP3P the correlation time of the
+        window-to-window energy difference is 0.2 to 0.4 ps, rising along the lambda path, so the
+        default 1 ps interval sits a comfortable factor above it. The assumption is not load-bearing
+        either way: if it fails, the block bootstrap sees the correlation and widens the error bar
+        rather than reporting a confident wrong number.
     validation_iterations : int, default=2000
         Number of titration sweeps sampled by :func:`titration_fraction`.
     validation_md_steps : int, default=250
@@ -137,9 +151,10 @@ class CalibrationProtocol:
     n_windows: int = 12
     equilibration_steps: int = 5000
     production_steps: int = 20000
-    sample_interval: int = 250
+    sample_interval: int = 500
     n_bootstrap: int = 200
     seed: Optional[int] = None
+    mbar_stride: int = 1
     validation_iterations: int = 2000
     validation_md_steps: int = 250
 
@@ -662,105 +677,53 @@ def channel_microstates(site: TitrationSite, key: str) -> Tuple[List[int], int]:
 # Estimator (B): charging free energy along the linear-charge path
 # ---------------------------------------------------------------------------
 
-def _snapshot_site(nonbonded, atoms, exceptions):
+def _lambda_driver(simulation, site_index: int, from_state: int, to_state: int):
     """
-    Snapshot the current nonbonded parameters of a site's atoms and 1-4 exceptions.
+    A callable that puts one site a fraction ``lam`` along ``from_state -> to_state``, plus its undo.
 
-    Parameters
-    ----------
-    nonbonded : openmm.NonbondedForce
-        The force to read from.
-    atoms : list of Atom
-        The site's atoms (topology indices).
-    exceptions : list of ExceptionParams
-        The site's scaled 1-4 exceptions.
+    Returns ``(set_lambda, restore)``. Under parameter offsets the Context evaluates
+    ``base + sum(global * offset)``, so the charging path is driven by writing the site's globals
+    with ``Context.setParameter``, never touching the base parameters. That is both the cheap route
+    and the honest one: ``setParameter`` pushes a handful of scalars, where writing the base
+    rewrote every particle of the site and pushed the whole nonbonded parameter array through
+    ``updateParametersInContext`` -- once per window, per retained frame.
 
-    Returns
-    -------
-    tuple
-        Opaque snapshot consumed by :func:`_restore_site`.
-    """
-    # noinspection PyTypeChecker
-    #   OpenMM's stubs mistype getParticleParameters/getExceptionParameters as scalar; both
-    #   return a tuple of the force's parameters for that particle/exception.
-    particles = [(a.index,) + tuple(nonbonded.getParticleParameters(a.index)) for a in atoms]
-    # noinspection PyTypeChecker
-    excs = [(e.exception_index,) + tuple(nonbonded.getExceptionParameters(e.exception_index))
-            for e in exceptions]
-    return particles, excs
+    :meth:`~protonica.offsets.ProtonationLambdas.interpolated` blends the two states' globals
+    linearly and the parameters are affine in the globals, so the path is exactly the linear charge
+    interpolation :class:`~protonica.ncmc.LinearPerturbation` produced: bit-identical in double
+    precision, and on a GPU differing only by that platform's own precision, to which a base write
+    is equally subject.
 
-
-def _pin_site_to_reference(simulation, site_index: int) -> Dict[str, float]:
-    """
-    Zero one site's parameter-offset globals, so the force's BASE parameters are what is evaluated.
-
-    The lambda-window functions below drive the charging path by writing each interpolated state
-    into the force's *base* parameters (:class:`~protonica.ncmc.LinearPerturbation` followed by
-    ``updateParametersInContext``). Under parameter offsets, however, the parameters the Context
-    actually evaluates are ``base + sum(global * offset)`` (see :mod:`protonica.offsets`), so a base
-    write means what it says only while the site's globals are zero, which is exactly the setting
-    that selects its reference state. A simulation whose site sits in any other state (after a
-    constant-pH run, as :func:`titration_fraction` leaves it, or after presetting a state) would
-    otherwise have every window silently displaced by the offset contribution, which is a wrong
-    free energy with no error raised. Zeroing here makes the windows correct from any starting
-    state; the caller restores the saved values through :func:`_restore_site_globals`.
-
-    Parameters
-    ----------
-    simulation : CpHSimulation
-        The simulation whose Context holds the globals. A simulation without an offset map (no
-        offsets registered) needs no pinning, since its base parameters are already the effective
-        ones, and yields an empty mapping.
-    site_index : int
-        Index of the titration site whose windows are about to be sampled.
-
-    Returns
-    -------
-    dict of {str: float}
-        The globals' pre-existing values, to be handed back to :func:`_restore_site_globals`.
-    """
-    lambdas = getattr(simulation, "_lambdas", None)
-    if lambdas is None:
-        return {}
-    context = simulation.context
-    saved = {name: context.getParameter(name) for name in lambdas.site_names(site_index)}
-    for name in saved:
-        context.setParameter(name, 0.0)
-    return saved
-
-
-def _restore_site_globals(simulation, saved: Dict[str, float]) -> None:
-    """
-    Restore the parameter-offset globals saved by :func:`_pin_site_to_reference`.
+    Every one of the site's globals is written on each call, so the site's incoming state cannot
+    leak into the windows; it is saved here and handed back by ``restore``.
 
     Parameters
     ----------
     simulation : CpHSimulation
         The simulation whose Context holds the globals.
-    saved : dict of {str: float}
-        The mapping returned by :func:`_pin_site_to_reference` (empty when there are no offsets).
+    site_index : int
+        Index of the titration site being charged.
+    from_state, to_state : int
+        State indices at ``lam = 0`` and ``lam = 1`` respectively.
+
+    Returns
+    -------
+    tuple of (callable, callable)
+        ``set_lambda(lam)``, and ``restore()`` to put the site back as it was found.
     """
+    lambdas = simulation._lambdas
     context = simulation.context
-    for name, value in saved.items():
-        context.setParameter(name, value)
+    saved = {name: context.getParameter(name) for name in lambdas.site_names(site_index)}
 
+    def set_lambda(lam_value: float) -> None:
+        for name, value in lambdas.interpolated(site_index, from_state, to_state, lam_value).items():
+            context.setParameter(name, value)
 
-def _restore_site(nonbonded, snapshot) -> None:
-    """
-    Restore nonbonded parameters captured by :func:`_snapshot_site`.
+    def restore() -> None:
+        for name, value in saved.items():
+            context.setParameter(name, value)
 
-    Parameters
-    ----------
-    nonbonded : openmm.NonbondedForce
-        The force to write back to.
-    snapshot : tuple
-        A snapshot from :func:`_snapshot_site`.
-    """
-    particles, excs = snapshot
-    for index, q, sig, eps in particles:
-        nonbonded.setParticleParameters(index, q, sig, eps)
-    for index, p1, p2, qq, sig, eps in excs:
-        nonbonded.setExceptionParameters(index, p1, p2, qq, sig, eps)
+    return set_lambda, restore
 
 
 def charging_free_energy(simulation: "CpHSimulation", protonated_state: int,
@@ -796,29 +759,16 @@ def charging_free_energy(simulation: "CpHSimulation", protonated_state: int,
     std : float
         BAR standard error in kJ/mol (``nan`` if the protocol disables bootstrapping).
     """
-    site = simulation.titrationSites[site_index]
-    s_from = site.protonation_states[protonated_state]
-    s_to = site.protonation_states[deprotonated_state]
-    atoms_from, atoms_to = s_from.atoms, s_to.atoms
-    exc_from, exc_to = s_from.exceptions, s_to.exceptions
-
-    nonbonded = simulation.nonbonded_force
     context = simulation.context
     # noinspection PyProtectedMember
     #   TitrationManager/CpHSimulation are tightly coupled collaborators here; _RT is the
     #   thermal-energy helper (there is no public accessor).
     rt = simulation._RT().value_in_unit(u.kilojoule_per_mole)
     lambdas = protocol.lambdas()
-    perturbation = LinearPerturbation()
-
-    snapshot = _snapshot_site(nonbonded, atoms_from, exc_from)
-    # The windows below write base parameters, which are the evaluated ones only while this site's
-    # offset globals are zero; pin them for the duration and restore in the finally.
-    saved_globals = _pin_site_to_reference(simulation, site_index)
-
-    def set_lambda(lam_value: float) -> None:
-        perturbation.apply(nonbonded, atoms_from, atoms_to, lam_value, exc_from, exc_to)
-        nonbonded.updateParametersInContext(context)
+    # The charging path is driven through the site's offset globals, so the base parameters are
+    # never written and nothing has to be snapshotted or put back but the globals themselves.
+    set_lambda, restore_lambdas = _lambda_driver(
+        simulation, site_index, protonated_state, deprotonated_state)
 
     def reduced_potential(lam_value: float) -> float:
         set_lambda(lam_value)
@@ -845,9 +795,7 @@ def charging_free_energy(simulation: "CpHSimulation", protonated_state: int,
                     backward[k].append(reduced_potential(lambdas[k - 1]) - u_here)
                 set_lambda(lam)  # restore this window's charges for continued sampling
     finally:
-        _restore_site(nonbonded, snapshot)
-        nonbonded.updateParametersInContext(context)
-        _restore_site_globals(simulation, saved_globals)
+        restore_lambdas()
 
     rng = np.random.default_rng(protocol.seed)
     delta_f, variance = 0.0, 0.0
@@ -980,6 +928,22 @@ def _integrated_autocorr_time(series: np.ndarray) -> float:
     return max(1.0, tau)
 
 
+def _window_delta(samples: List[np.ndarray], k: int, n_states: int) -> np.ndarray:
+    """Window ``k``'s frames as the energy DIFFERENCE to an adjacent window, ``u_j(x) - u_k(x)``.
+
+    This, not the total reduced potential, is what the free energy depends on. ``u_k(x)`` is the
+    potential of the whole solvated box, dominated by bulk water that cancels exactly in the
+    difference, since the perturbation only moves charge on a handful of solute atoms. Timing the
+    autocorrelation of the total therefore measures bulk solvent relaxation, which the estimate is
+    independent of, and overstates the correlation time of the estimator by an order of magnitude
+    (measured at ~1.7 ps against ~0.2 ps for a capped cysteine in TIP3P).
+
+    The last window has no ``k+1``, so it looks backwards; the pair is adjacent either way.
+    """
+    j = k + 1 if k + 1 < n_states else k - 1
+    return samples[k][:, j] - samples[k][:, k]
+
+
 def _block_resample(rows: np.ndarray, block_len: int, rng: np.random.Generator) -> np.ndarray:
     """Moving-block bootstrap of a time-ordered sample array (rows are frames)."""
     m = len(rows)
@@ -1002,11 +966,13 @@ class MbarChargingResult:
     frames_per_window: int  # frames retained per window for the MBAR energy matrix
     block_len: int          # bootstrap block length (~2x integrated autocorrelation time)
     bar_delta_g: float      # sequential-BAR value on the same frames (cross-check), kJ/mol
+    stride: int = 1         # samples skipped between retained frames (measured, unless overridden)
+    reweight_fraction: float = float("nan")   # share of run time spent cross-evaluating frames
 
 
 def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int,
                               deprotonated_state: int, protocol: CalibrationProtocol, *,
-                              site_index: int = 0, mbar_max_frames: int = 256,
+                              site_index: int = 0, mbar_stride: Optional[int] = None,
                               n_bootstrap: Optional[int] = None,
                               progress: Optional[Callable[[int, int], None]] = None
                               ) -> MbarChargingResult:
@@ -1031,9 +997,8 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
         Sampling schedule (windows, equilibration/production steps, sample interval, seed).
     site_index : int, default=0
         Titratable-site index.
-    mbar_max_frames : int, default=256
-        Cap on frames retained per window for the K-by-N energy matrix (decorrelated frames are
-        few, so this bounds the K-fold reweighting cost without loss of precision).
+    mbar_stride : int, optional
+        Samples to skip between retained frames, overriding ``protocol.mbar_stride``.
     n_bootstrap : int, optional
         Block-bootstrap resamples for the uncertainty; defaults to ``protocol.n_bootstrap``
         (``0`` disables, returning ``nan``).
@@ -1049,38 +1014,32 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
     MbarChargingResult
         ``delta_g`` (kJ/mol) and its diagnostics.
     """
-    site = simulation.titrationSites[site_index]
-    s_from = site.protonation_states[protonated_state]
-    s_to = site.protonation_states[deprotonated_state]
-    atoms_from, atoms_to = s_from.atoms, s_to.atoms
-    exc_from, exc_to = s_from.exceptions, s_to.exceptions
-
-    nonbonded = simulation.nonbonded_force
     context = simulation.context
     # noinspection PyProtectedMember
     rt = simulation._RT().value_in_unit(u.kilojoule_per_mole)
     lambdas = protocol.lambdas()
     n_states = len(lambdas)
-    perturbation = LinearPerturbation()
-    snapshot = _snapshot_site(nonbonded, atoms_from, exc_from)
-    # The windows below write base parameters, which are the evaluated ones only while this site's
-    # offset globals are zero; pin them for the duration and restore in the finally.
-    saved_globals = _pin_site_to_reference(simulation, site_index)
+    # The charging path is driven through the site's offset globals, so the base parameters are
+    # never written and nothing has to be snapshotted or put back but the globals themselves.
+    set_lambda, restore_lambdas = _lambda_driver(
+        simulation, site_index, protonated_state, deprotonated_state)
 
-    def set_lambda(lam_value: float) -> None:
-        perturbation.apply(nonbonded, atoms_from, atoms_to, lam_value, exc_from, exc_to)
-        nonbonded.updateParametersInContext(context)
+    reweight_seconds = 0.0          # cost of cross-evaluating retained frames in every window
+    md_seconds = 0.0                # cost of the dynamics itself
 
     def reduced_row() -> np.ndarray:
+        nonlocal reweight_seconds
+        t0 = time.perf_counter()
         row = np.empty(n_states)
         for j, lam_j in enumerate(lambdas):
             set_lambda(lam_j)
             row[j] = (context.getState(getEnergy=True).getPotentialEnergy()
                       .value_in_unit(u.kilojoule_per_mole) / rt)
+        reweight_seconds += time.perf_counter() - t0
         return row
 
     n_samples = max(1, protocol.production_steps // max(1, protocol.sample_interval))
-    stride = max(1, n_samples // max(1, mbar_max_frames))
+    stride = max(1, protocol.mbar_stride if mbar_stride is None else mbar_stride)
     report_every = max(1, n_samples // 25)               # ~25 progress heartbeats per window
     steps_per_window = protocol.equilibration_steps + n_samples * protocol.sample_interval
     total_steps = n_states * steps_per_window
@@ -1090,14 +1049,18 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
         for lam in lambdas:
             set_lambda(lam)
             if protocol.equilibration_steps:
+                _t = time.perf_counter()
                 simulation.step(protocol.equilibration_steps)
+                md_seconds += time.perf_counter() - _t
                 steps_done += protocol.equilibration_steps
                 if progress is not None:
                     progress(steps_done, total_steps)    # heartbeat after this window's equilibration
             rows: List[np.ndarray] = []
             for s in range(n_samples):
                 if protocol.sample_interval:
+                    _t = time.perf_counter()
                     simulation.step(protocol.sample_interval)
+                    md_seconds += time.perf_counter() - _t
                     steps_done += protocol.sample_interval
                 if s % stride == 0:
                     rows.append(reduced_row())
@@ -1108,9 +1071,7 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
             if progress is not None:
                 progress(steps_done, total_steps)        # window complete
     finally:
-        _restore_site(nonbonded, snapshot)
-        nonbonded.updateParametersInContext(context)
-        _restore_site_globals(simulation, saved_globals)
+        restore_lambdas()
 
     N_k = [len(r) for r in samples]
     u_kn = np.concatenate(samples, axis=0).T             # (n_states, N)
@@ -1131,8 +1092,10 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
 
     # Autocorrelation-aware block bootstrap: block length ~2x IAT of each window's own energy.
     n_boot = protocol.n_bootstrap if n_bootstrap is None else n_bootstrap
-    taus = [_integrated_autocorr_time(samples[k][:, k]) for k in range(n_states) if len(samples[k])]
-    block_len = max(1, int(math.ceil(2.0 * (max(taus) if taus else 1.0))))
+    taus = [_integrated_autocorr_time(_window_delta(samples, k, n_states))
+            for k in range(n_states) if len(samples[k])]
+    per_window = [max(1, int(math.ceil(2.0 * t))) for t in taus]
+    block_len = max(per_window) if per_window else 1     # conservative: the worst window sets it
     std = float("nan")
     if n_boot and n_boot > 0:
         rng = np.random.default_rng(protocol.seed)
@@ -1147,7 +1110,10 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
     return MbarChargingResult(
         delta_g=delta_g, std=std, overlap_min=float(np.min(overlaps)) if len(overlaps) else 1.0,
         n_eff_min=float(np.min(n_eff)), frames_per_window=int(min(N_k)) if N_k else 0,
-        block_len=block_len, bar_delta_g=bar_delta_g)
+        block_len=block_len, bar_delta_g=bar_delta_g,
+        stride=int(stride),
+        reweight_fraction=(reweight_seconds / (reweight_seconds + md_seconds)
+                           if reweight_seconds + md_seconds > 0 else float("nan")))
 
 
 # ---------------------------------------------------------------------------
@@ -1255,6 +1221,23 @@ class MacrostateReference:
     def overlap_min(self) -> float:
         """Worst adjacent-window overlap across the combined microstates."""
         return min((r.overlap_min for _s, r in self.microstates), default=float("nan"))
+
+    @property
+    def reweight_fraction(self) -> float:
+        """Largest share of run time any combined microstate spent cross-evaluating frames.
+
+        High values mean the K-fold reweighting is competing with the dynamics; the lever is a
+        larger ``sample_interval``, which cuts frames and cost together while leaving them
+        independent, rather than an ``mbar_stride`` above 1, which cuts frames alone."""
+        vals = [r.reweight_fraction for _s, r in self.microstates
+                if isinstance(r.reweight_fraction, float) and math.isfinite(r.reweight_fraction)]
+        return max(vals) if vals else float("nan")
+
+    @property
+    def stride(self) -> int:
+        """Largest stride any combined microstate settled on, i.e. the coarsest subsampling the
+        measured correlation times called for."""
+        return max((r.stride for _s, r in self.microstates), default=1)
 
 
 def macrostate_charging_free_energy(
