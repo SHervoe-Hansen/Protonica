@@ -855,6 +855,7 @@ FodyWeavers.xsd
 # Working output of the calibration and validation drivers. The TOML configs are NOT ignored:
 # a committed config is what makes a set of released reference energies reproducible.
 dev/calibration/calibration_tasks/
+dev/calibration/replicate_results/
 dev/calibration/calibrated_reference_energies.json
 dev/validation/validation_report.json
 dev/*/*_dGref.json

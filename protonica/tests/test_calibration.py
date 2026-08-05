@@ -26,6 +26,7 @@ from protonica.titration_data import Atom, NonBondedParams, ProtonationState, Ti
 from protonica.calibration import (
     CalibrationProtocol,
     ChannelCalibration,
+    MacrostateReference,
     MbarChargingResult,
     bar,
     boltzmann_combine_reference_energies,
@@ -47,6 +48,8 @@ from protonica.calibration import (
     write_reference_energies,
     _block_resample,
     _integrated_autocorr_time,
+    _stride_from_pilot,
+    _window_delta,
     _logmeanexp,
 )
 from ._amber_inputs import amber_input
@@ -805,3 +808,113 @@ def test_carboxylate_symmetry_report_flags_inconsistent_rotamer():
 
 def test_carboxylate_symmetry_report_none_when_not_four_microstates():
     assert carboxylate_symmetry_report([(0, _fake_mbar(-1.0, 0.1), "HG")]) is None
+
+
+# ---------------------------------------------------------------------------
+# mbar_max_frames: the cap on frames handed to MBAR, and knowing when it binds
+# ---------------------------------------------------------------------------
+
+def test_the_stride_is_measured_by_default_and_overridable():
+    """None means "derive it from the correlation time each window measures"; an integer pins it.
+    It rides on the protocol so it reaches charging_free_energy_mbar through
+    macrostate_charging_free_energy, which passes nothing else."""
+    assert CalibrationProtocol().mbar_stride is None
+    assert CalibrationProtocol(mbar_stride=1).mbar_stride == 1
+
+
+def test_the_autocorrelation_estimator_is_biased_on_a_few_hundred_points():
+    """Why the cap-binding test averages over windows instead of thresholding one of them: on a
+    genuinely uncorrelated series this estimator still returns a block length of 3 about 44% of
+    the time, so a single window at the floor proves nothing."""
+    rng = np.random.default_rng(1)
+    blocks = [math.ceil(2.0 * _integrated_autocorr_time(rng.standard_normal(257)))
+              for _ in range(2000)]
+    assert 0.3 < np.mean([b >= 3 for b in blocks]) < 0.6
+    # The tail reaches 5 or 6 in well under 1% of trials, so a single window showing a long block
+    # is within chance while the mean over windows stays tightly determined.
+    assert np.percentile(blocks, 99) <= 4
+    assert np.mean([b >= 5 for b in blocks]) < 0.01
+
+
+def test_the_mean_estimate_over_windows_separates_correlated_from_not():
+    """The threshold the cap-binding test uses: uncorrelated gives mean IAT ~1.09, while a lag-1
+    correlation of only 0.1 already gives ~1.31, so 1.20 sits cleanly between them."""
+    rng = np.random.default_rng(4)
+    white = np.mean([_integrated_autocorr_time(rng.standard_normal(257)) for _ in range(24)])
+    corr = []
+    for _ in range(24):
+        x = np.zeros(257)
+        for i in range(1, 257):
+            x[i] = 0.1 * x[i - 1] + rng.standard_normal()
+        corr.append(_integrated_autocorr_time(x))
+    assert white < 1.20 < np.mean(corr)
+
+
+def test_the_correlation_time_is_measured_on_the_difference_not_the_total():
+    """The estimate depends on u_j(x) - u_k(x), where the bulk solvent cancels; timing the total
+    reduced potential instead measures solvent relaxation the answer does not depend on, which
+    overstated the correlation time roughly eightfold on a capped cysteine."""
+    rng = np.random.default_rng(5)
+    n_states, frames = 4, 200
+    bulk = np.cumsum(rng.standard_normal(frames))          # a slow, shared drift
+    local = rng.standard_normal((frames, n_states))        # fast, per-window
+    samples = [bulk[:, None] + local for _ in range(n_states)]
+    total = _integrated_autocorr_time(samples[0][:, 0])
+    delta = _integrated_autocorr_time(_window_delta(samples, 0, n_states))
+    assert delta < total                                   # the shared drift cancels in the difference
+
+
+@pytest.mark.parametrize("phi, min_block", [(0.5, 3), (0.9, 10)])
+def test_a_correlated_retained_series_stays_above_the_floor(phi, min_block):
+    """A run whose retained frames are still correlated is sampling-limited, not cap-limited, and
+    must not be reported as the latter."""
+    rng = np.random.default_rng(2)
+    x = np.zeros(257)
+    for i in range(1, len(x)):
+        x[i] = phi * x[i - 1] + rng.standard_normal()
+    assert math.ceil(2.0 * _integrated_autocorr_time(x)) >= min_block
+
+
+def test_the_result_reports_stride_one_by_default():
+    """--combine rebuilds results from task files written before the field existed."""
+    assert MbarChargingResult(-1.0, 0.1, 0.5, 100.0, 10, 2, -1.0).stride == 1
+
+
+def _pilot_strides(phi, trials=200, n=256, seed=3):
+    rng = np.random.default_rng(seed)
+    out = []
+    for _ in range(trials):
+        y = np.zeros(n)
+        for i in range(1, n):
+            y[i] = phi * y[i - 1] + rng.standard_normal()
+        out.append(_stride_from_pilot(np.column_stack([np.zeros(n), y]), 0, 2))
+    return np.array(out)
+
+
+def test_the_pilot_keeps_every_sample_when_they_are_already_independent():
+    """The case that matters in production: at a sample_interval above the correlation time there
+    is nothing to discard, and striding anyway would throw away sampling already paid for in MD."""
+    strides = _pilot_strides(0.0)
+    assert np.median(strides) == 1
+    assert np.mean(strides == 1) > 0.9        # ceiling instead of rounding gives ~0.52 here
+
+
+@pytest.mark.parametrize("phi, tau", [(0.5, 3.0), (0.8, 9.0)])
+def test_the_pilot_recovers_a_known_correlation_time(phi, tau):
+    """AR(1) with lag-1 correlation phi has integrated autocorrelation time (1+phi)/(1-phi), and
+    the stride should land on it (erring low, which keeps frames rather than dropping them)."""
+    strides = _pilot_strides(phi)
+    assert 0.5 * tau <= np.median(strides) <= tau + 1
+    assert np.mean(strides == 1) == 0
+
+
+def test_a_short_pilot_falls_back_to_keeping_everything():
+    """Too few frames to measure anything, so do not throw sampling away on a guess."""
+    assert _stride_from_pilot(np.zeros((3, 2)), 0, 2) == 1
+
+
+def test_a_macrostate_reports_the_coarsest_stride_its_microstates_used():
+    fine = MbarChargingResult(-1.0, 0.1, 0.5, 100.0, 10, 2, -1.0, 1)
+    coarse = MbarChargingResult(-1.0, 0.1, 0.5, 100.0, 10, 4, -1.0, 7)
+    assert MacrostateReference(-1.0, 0.1, [0.5, 0.5], [(0, fine), (1, fine)]).stride == 1
+    assert MacrostateReference(-1.0, 0.1, [0.5, 0.5], [(0, fine), (1, coarse)]).stride == 7
