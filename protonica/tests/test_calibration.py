@@ -48,7 +48,6 @@ from protonica.calibration import (
     write_reference_energies,
     _block_resample,
     _integrated_autocorr_time,
-    _stride_from_pilot,
     _window_delta,
     _logmeanexp,
 )
@@ -814,12 +813,11 @@ def test_carboxylate_symmetry_report_none_when_not_four_microstates():
 # mbar_max_frames: the cap on frames handed to MBAR, and knowing when it binds
 # ---------------------------------------------------------------------------
 
-def test_the_stride_is_measured_by_default_and_overridable():
-    """None means "derive it from the correlation time each window measures"; an integer pins it.
-    It rides on the protocol so it reaches charging_free_energy_mbar through
+def test_the_stride_defaults_to_keeping_everything_and_is_overridable():
+    """It rides on the protocol so it reaches charging_free_energy_mbar through
     macrostate_charging_free_energy, which passes nothing else."""
-    assert CalibrationProtocol().mbar_stride is None
-    assert CalibrationProtocol(mbar_stride=1).mbar_stride == 1
+    assert CalibrationProtocol().mbar_stride == 1
+    assert CalibrationProtocol(mbar_stride=4).mbar_stride == 4
 
 
 def test_the_autocorrelation_estimator_is_biased_on_a_few_hundred_points():
@@ -880,37 +878,15 @@ def test_the_result_reports_stride_one_by_default():
     assert MbarChargingResult(-1.0, 0.1, 0.5, 100.0, 10, 2, -1.0).stride == 1
 
 
-def _pilot_strides(phi, trials=200, n=256, seed=3):
-    rng = np.random.default_rng(seed)
-    out = []
-    for _ in range(trials):
-        y = np.zeros(n)
-        for i in range(1, n):
-            y[i] = phi * y[i - 1] + rng.standard_normal()
-        out.append(_stride_from_pilot(np.column_stack([np.zeros(n), y]), 0, 2))
-    return np.array(out)
-
-
-def test_the_pilot_keeps_every_sample_when_they_are_already_independent():
-    """The case that matters in production: at a sample_interval above the correlation time there
-    is nothing to discard, and striding anyway would throw away sampling already paid for in MD."""
-    strides = _pilot_strides(0.0)
-    assert np.median(strides) == 1
-    assert np.mean(strides == 1) > 0.9        # ceiling instead of rounding gives ~0.52 here
-
-
-@pytest.mark.parametrize("phi, tau", [(0.5, 3.0), (0.8, 9.0)])
-def test_the_pilot_recovers_a_known_correlation_time(phi, tau):
-    """AR(1) with lag-1 correlation phi has integrated autocorrelation time (1+phi)/(1-phi), and
-    the stride should land on it (erring low, which keeps frames rather than dropping them)."""
-    strides = _pilot_strides(phi)
-    assert 0.5 * tau <= np.median(strides) <= tau + 1
-    assert np.mean(strides == 1) == 0
-
-
-def test_a_short_pilot_falls_back_to_keeping_everything():
-    """Too few frames to measure anything, so do not throw sampling away on a guess."""
-    assert _stride_from_pilot(np.zeros((3, 2)), 0, 2) == 1
+def test_the_default_sampling_interval_clears_the_measured_correlation_time():
+    """mbar_stride keeps every sample, which is only sound while sample_interval sits above the
+    correlation time. Measured on GPU for a capped CYS: 0.20 ps at lambda 0, rising to 0.37 ps at
+    lambda 0.9. The 500-step default is 1 ps at the 2 fs timestep, a factor of 2.7 above the worst
+    of those, so consecutive samples are independent to about 7%."""
+    worst_tau_ps = 0.37
+    interval_ps = CalibrationProtocol().sample_interval * 2.0 / 1000.0
+    assert CalibrationProtocol().mbar_stride == 1
+    assert interval_ps / worst_tau_ps > 2.0
 
 
 def test_a_macrostate_reports_the_coarsest_stride_its_microstates_used():

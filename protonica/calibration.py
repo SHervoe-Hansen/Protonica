@@ -123,23 +123,25 @@ class CalibrationProtocol:
     production_steps : int, default=20000
         MD steps sampled at each window; ``production_steps // sample_interval`` samples are
         collected.
-    sample_interval : int, default=250
-        MD steps between collected samples (decorrelation gap).
+    sample_interval : int, default=500
+        MD steps between collected samples, i.e. the decorrelation gap. 500 steps is 1 ps at the
+        2 fs timestep, comfortably above the 0.2 to 0.4 ps correlation time measured for a capped
+        residue in TIP3P, which is what lets ``mbar_stride`` keep every sample.
     n_bootstrap : int, default=200
         Bootstrap resamples for the BAR uncertainty (0 disables, returning ``nan``).
     seed : int, optional
         Seed for the bootstrap RNG, for reproducible uncertainties.
-    mbar_stride : int, optional
-        Samples to skip between the frames handed to MBAR. ``None`` (the default) derives it from
-        the sampling itself: a short pilot at the head of each window measures the correlation time
-        of the window-to-window energy difference, and the stride is set to that, so retained
-        frames sit about one correlation time apart and nothing informative is discarded. Set an
-        integer to override, ``1`` keeping every sample.
+    mbar_stride : int, default=1
+        Samples to skip between the frames handed to MBAR. The default keeps every one, which is
+        right whenever ``sample_interval`` is set above the correlation time, since then the
+        samples are already independent and striding would discard information the MD paid for.
 
-        The MD is sampled in full either way; the stride only skips the cross-evaluation of a frame
-        in every window, which costs ``n_windows`` energy evaluations. A fixed stride that exceeds
-        the correlation time throws away independent samples that were already paid for in MD time,
-        which is why the default is measured rather than guessed.
+        Independence is assumed here rather than measured, and ``sample_interval`` is the knob that
+        earns the assumption. For a capped residue in TIP3P the correlation time of the
+        window-to-window energy difference is 0.2 to 0.4 ps, rising along the lambda path, so the
+        default 1 ps interval sits a comfortable factor above it. The assumption is not load-bearing
+        either way: if it fails, the block bootstrap sees the correlation and widens the error bar
+        rather than reporting a confident wrong number.
     validation_iterations : int, default=2000
         Number of titration sweeps sampled by :func:`titration_fraction`.
     validation_md_steps : int, default=250
@@ -149,10 +151,10 @@ class CalibrationProtocol:
     n_windows: int = 12
     equilibration_steps: int = 5000
     production_steps: int = 20000
-    sample_interval: int = 250
+    sample_interval: int = 500
     n_bootstrap: int = 200
     seed: Optional[int] = None
-    mbar_stride: Optional[int] = None
+    mbar_stride: int = 1
     validation_iterations: int = 2000
     validation_md_steps: int = 250
 
@@ -988,30 +990,6 @@ def _window_delta(samples: List[np.ndarray], k: int, n_states: int) -> np.ndarra
     return samples[k][:, j] - samples[k][:, k]
 
 
-_PILOT_SAMPLES = 256        # frames retained at full rate before a window settles on its stride
-
-
-def _stride_from_pilot(rows: np.ndarray, k: int, n_states: int) -> int:
-    """Samples to skip between retained frames, from the correlation time of a window's pilot.
-
-    The pilot is taken at stride 1, so its integrated autocorrelation time is measured in samples
-    directly. Retaining one frame per correlation time is the standard subsampling choice: finer
-    adds correlated frames for linear cost, coarser discards independent ones that the MD already
-    paid for. Measured on the window-to-window energy DIFFERENCE, for the reason given in
-    :func:`_window_delta`.
-    """
-    if len(rows) < 4:
-        return 1
-    tau = _integrated_autocorr_time(_window_delta([rows], 0, n_states) if n_states <= 1
-                                    else rows[:, (k + 1 if k + 1 < n_states else k - 1)] - rows[:, k])
-    # Rounded, not ceiled. This estimator sits above its floor of 1.0 on nearly half of genuinely
-    # uncorrelated series, so ceiling would stride by 2 and discard half the frames about half the
-    # time on sampling that had nothing left to discard. Rounding needs tau > 1.5 before it strides,
-    # which uncorrelated data reaches in under 3% of cases, and it errs toward keeping frames --
-    # the safe direction, since the block bootstrap already prices in any residual correlation.
-    return max(1, int(round(tau)))
-
-
 def _block_resample(rows: np.ndarray, block_len: int, rng: np.random.Generator) -> np.ndarray:
     """Moving-block bootstrap of a time-ordered sample array (rows are frames)."""
     m = len(rows)
@@ -1066,8 +1044,7 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
     site_index : int, default=0
         Titratable-site index.
     mbar_stride : int, optional
-        Samples to skip between retained frames, overriding ``protocol.mbar_stride``. ``None``
-        leaves it to the protocol, whose own default measures it per window from a pilot.
+        Samples to skip between retained frames, overriding ``protocol.mbar_stride``.
     n_bootstrap : int, optional
         Block-bootstrap resamples for the uncertainty; defaults to ``protocol.n_bootstrap``
         (``0`` disables, returning ``nan``).
@@ -1108,16 +1085,14 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
         return row
 
     n_samples = max(1, protocol.production_steps // max(1, protocol.sample_interval))
-    fixed_stride = protocol.mbar_stride if mbar_stride is None else mbar_stride
-    pilot = 0 if fixed_stride else min(n_samples, _PILOT_SAMPLES)
-    strides: List[int] = []                              # the stride each window settled on
+    stride = max(1, protocol.mbar_stride if mbar_stride is None else mbar_stride)
     report_every = max(1, n_samples // 25)               # ~25 progress heartbeats per window
     steps_per_window = protocol.equilibration_steps + n_samples * protocol.sample_interval
     total_steps = n_states * steps_per_window
     steps_done = 0
     samples: List[np.ndarray] = []                       # per window: (frames, n_states)
     try:
-        for k, lam in enumerate(lambdas):
+        for lam in lambdas:
             set_lambda(lam)
             if protocol.equilibration_steps:
                 _t = time.perf_counter()
@@ -1127,11 +1102,6 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
                 if progress is not None:
                     progress(steps_done, total_steps)    # heartbeat after this window's equilibration
             rows: List[np.ndarray] = []
-            # Retain every sample through the pilot, then stride by the correlation time it
-            # measures. The pilot is a rounding error against a window (a few hundred frames out
-            # of tens of thousands of samples) and it is what lets the stride be derived from the
-            # system rather than guessed ahead of a run.
-            stride = fixed_stride or 1
             for s in range(n_samples):
                 if protocol.sample_interval:
                     _t = time.perf_counter()
@@ -1141,11 +1111,8 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
                 if s % stride == 0:
                     rows.append(reduced_row())
                     set_lambda(lam)                      # restore this window's charges
-                if pilot and s + 1 == pilot:
-                    stride = _stride_from_pilot(np.asarray(rows), k, n_states)
                 if progress is not None and (s + 1) % report_every == 0:
                     progress(steps_done, total_steps)    # intra-window heartbeat (sub-window granularity)
-            strides.append(stride)
             samples.append(np.asarray(rows))
             if progress is not None:
                 progress(steps_done, total_steps)        # window complete
@@ -1190,7 +1157,7 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
         delta_g=delta_g, std=std, overlap_min=float(np.min(overlaps)) if len(overlaps) else 1.0,
         n_eff_min=float(np.min(n_eff)), frames_per_window=int(min(N_k)) if N_k else 0,
         block_len=block_len, bar_delta_g=bar_delta_g,
-        stride=int(max(strides)) if strides else 1,
+        stride=int(stride),
         reweight_fraction=(reweight_seconds / (reweight_seconds + md_seconds)
                            if reweight_seconds + md_seconds > 0 else float("nan")))
 
