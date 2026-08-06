@@ -11,8 +11,11 @@ Moves:
 * SingleSiteMove -- change one given site's protonation (uniform macrostate incl. the
   current one, then uniform microstate). Degeneracy-free, ergodic, log_q = 0.
 * PairTransferMove -- move a proton between two given sites (donor direction randomized),
-  conserving total protons. log_q = 0; the asymmetric-proposal-left-uncorrected divides
-  out the microstate degeneracy so the two exchanged configurations are equiprobable.
+  conserving total protons. The asymmetric-proposal-left-uncorrected divides out the
+  microstate degeneracy so the two exchanged configurations are equiprobable. log_q = 0
+  only where every proton count hosts ONE macrostate (every shipped residue but
+  histidine, whose pc=1 holds the distinct HID / HIE tautomers, so a transfer touching it
+  reports the ln 2 macrostate-selection asymmetry instead).
 
 The Scheduler generates each stage's proposals: it partitions the sites (single-site,
 plus neighbor pair-transfers at a configurable probability) and dispatches singletons to
@@ -41,6 +44,7 @@ from protonica.moves import (
     Scheduler,
     Proposal,
     _macrostate_groups,
+    _macrostates_by_proton_count,
 )
 from protonica.titration import assign_macrostates
 
@@ -215,6 +219,9 @@ def test_moves_report_zero_log_q(ff):
     # structure (uniform-macro / uniform-within-target), NOT by a proposal-density correction.
     # Reporting the true density ratio (the nearly-shipped +ln(g) formula) would leak the
     # degeneracy into the sampled populations -- so this pins the design against re-adding it.
+    # Scope: residues whose every proton count hosts ONE macrostate, which is what makes the
+    # transfer's macrostate-selection term vanish here. Histidine is the exception, covered by
+    # test_pair_transfer_reports_macrostate_selection_log_q_for_histidine.
     single = TitrationData([_site_from_forcefield("HIP", ff)])
     for _ in range(50):
         p = SingleSiteMove.propose(single, 0)
@@ -787,6 +794,32 @@ def test_kernel_is_not_balanced_with_uniform_microstate_target(ff):
 
 
 # --- 4. tautomer-resolved: HID != HIE inside a pair transfer (macrostate grouping + log_q) ---
+
+def test_macrostates_by_proton_count_buckets_labeled_tautomers_separately(ff):
+    # A transfer builds its candidate sets from here: {proton_count: [macrostate_group, ...]}.
+    # Labeled histidine must give pc1 -> TWO macrostates (HID, HIE) against pc2 -> ONE (HIP), and
+    # that 2-vs-1 asymmetry is precisely what the log_q below reports. Pinned separately from the
+    # arithmetic that consumes it, because an unlabeled site takes the proton-count fallback in
+    # _macrostate_groups, lumps HID/HIE, and would zero log_q SILENTLY rather than fail loudly.
+    his = _site_from_forcefield("HIP", ff, 0)
+    assign_macrostates([his], {"residues": {"HIP": {"HD1": 6.5, "HE2": 7.1}}})
+    assert {pc: len(g) for pc, g in _macrostates_by_proton_count(his).items()} == {1: 2, 2: 1}
+
+    # The fallback: an unlabeled site keys on proton count, lumping HID/HIE into one pc1
+    # macrostate and zeroing the transfer's log_q SILENTLY rather than failing loudly. A site
+    # built after the labeling above is unlabeled only because getResidueStates deep-copies, so
+    # this doubles as a guard on that (pinned directly in test_cphforcefield.py).
+    unlabeled = _site_from_forcefield("HIP", ff, 0)
+    assert {pc: len(g) for pc, g in _macrostates_by_proton_count(unlabeled).items()} == {1: 1, 2: 1}
+
+    # Contrast: a carboxylate's four syn/anti placements are ONE macrostate at pc1, not four, so
+    # its counts stay at 1 and a transfer between carboxylates keeps log_q = 0.
+    car = _site_from_forcefield("AS4", ff, 1)
+    assign_macrostates([car], {"residues": {"AS4": {"default": 3.9}}})
+    by_pc = _macrostates_by_proton_count(car)
+    assert {pc: len(g) for pc, g in by_pc.items()} == {0: 1, 1: 1}
+    assert len(by_pc[1][0]) == 4                             # ...and that one macrostate holds all 4
+
 
 def test_pair_transfer_reports_macrostate_selection_log_q_for_histidine(ff):
     # With HID and HIE labeled as DISTINCT macrostates (pKa 6.5 vs 7.1), a histidine donor going HIP
