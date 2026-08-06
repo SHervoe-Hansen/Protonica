@@ -852,8 +852,10 @@ FodyWeavers.xsd
 # End of https://www.toptal.com/developers/gitignore/api/macos,linux,emacs,vim,windows,python,visualstudiocode,visualstudio,jupyternotebooks,pycharm,notepadpp
 
 ### Protonica dev drivers ###
-# Working output of the calibration and validation drivers. The TOML configs are NOT ignored:
-# a committed config is what makes a set of released reference energies reproducible.
+# Working output of the calibration and validation drivers. A config that produced released
+# reference energies belongs in the tree, since it is what makes them reproducible; the default
+# scratch config at the bottom of this block is ignored because it is overwritten every time
+# configure.py runs. Commit a campaign's config under a name of its own.
 dev/calibration/calibration_tasks/
 dev/calibration/replicate_results/
 dev/calibration/calibrated_reference_energies.json
