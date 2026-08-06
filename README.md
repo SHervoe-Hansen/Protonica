@@ -100,7 +100,7 @@ cd docs && make html          # → docs/_build/html/index.html
 
 They cover installation, a quickstart, a user guide (running CpHMD, calibrating ΔG_ref, the
 anniversary systems), the theory (the semi-grand ensemble, the acceptance criterion, NCMC switching,
-move selection, and ΔG_ref calibration), and a full API reference generated from the source. Read the Docs hosting is configured (`.readthedocs.yaml`).
+move selection, and $\Delta G_\mathrm{ref}$ calibration), and a full API reference generated from the source. Read the Docs hosting is configured (`.readthedocs.yaml`).
 
 ## Examples
 
