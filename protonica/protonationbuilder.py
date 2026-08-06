@@ -49,7 +49,6 @@ __author__ = "Stefan Hervø-Hansen"
 #      * carboxyl hydrogen orientation rules (checkCarboxylHydrogenOrientation)
 # -----------------------------------------------------------------------------
 
-import copy
 import warnings
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple, Any
@@ -1069,11 +1068,10 @@ class ProtonationBuilder:
         """
         Construct a single :class:`TitrationSite` from a residue in the Modeller topology.
 
-        The residue's protonation states are looked up in the force field and deep-copied,
-        then each state atom is bound to its concrete topology index on the copy. The copy
-        matters: the force field hands out the same :class:`ProtonationState` objects for
-        every residue of a given type, so without it two sites of the same type would alias
-        one another's atom indices.
+        The residue's protonation states are looked up in the force field, which returns a
+        fresh deep copy on every call, and each state atom is then bound to its concrete
+        topology index on that copy. The copy is what stops two sites of the same type (two
+        ASP, say) from aliasing one another's atom indices.
 
         Parameters
         ----------
@@ -1094,15 +1092,11 @@ class ProtonationBuilder:
             references an atom that is absent from the topology (e.g. a dummy proton that
             was never added).
         """
-        # Get the residue-specific protonation state definitions from the FF, and DEEP-COPY
-        # them: the force field returns the SAME ProtonationState/Atom objects for every
-        # residue of a given type, so binding topology indices onto the shared objects below
-        # would make two sites of the same type (e.g. two ASP) alias one another -- the
-        # second site built would overwrite the first's indices. Each site owns its states.
-        shared_states = self.forcefield.getResidueStates(residue.name)
-        if len(shared_states) == 0:
+        # getResidueStates deep-copies per call, so binding topology indices onto these states
+        # below cannot reach the force field or any site built earlier: each site owns its own.
+        states: List[ProtonationState] = self.forcefield.getResidueStates(residue.name)
+        if len(states) == 0:
             raise ValueError(f"No protonation states found for residue '{residue.name}'.")
-        states: List[ProtonationState] = copy.deepcopy(shared_states)
 
         # Map atom name -> Atom
         residue_atoms = {a.name: a for a in residue.atoms()}

@@ -63,6 +63,36 @@ def test_get_states_unknown_residue_returns_empty(xml_file):
     assert ff.getResidueStates("NOTARESIDUE") == []
 
 
+def test_get_states_returns_an_independent_copy_each_call(xml_file):
+    """Each call owns its states: a ProtonationState is mutable and written in place.
+
+    assign_macrostates sets .macrostate and bindNonbondedExceptions fills .exceptions with
+    indices belonging to one specific System, so handing out the stored objects would alias
+    every site of a residue type onto one another -- the second site built would silently
+    inherit (and overwrite) the first's labels, exceptions and atom indices.
+    """
+    ff = CpHForceField(xml_file)
+    first = ff.getResidueStates("ASP")
+    second = ff.getResidueStates("ASP")
+    assert first is not second
+    assert all(a is not b for a, b in zip(first, second))                  # states not shared
+    assert all(a.atoms[0] is not b.atoms[0] for a, b in zip(first, second))  # nor their atoms
+
+    # Mutate a caller's copy the way the real writers do, then confirm nothing leaked.
+    first[0].macrostate = ("sentinel",)
+    first[0].exceptions.append("sentinel")
+    first[0].atoms[0].index = 12345
+    first[0].atoms[0].nonbonded_params.charge = 99.0
+
+    third = ff.getResidueStates("ASP")
+    assert third[0].macrostate is None
+    assert third[0].exceptions == []
+    assert third[0].atoms[0].index != 12345
+    assert third[0].atoms[0].nonbonded_params.charge == -0.8
+    assert second[0].macrostate is None                                    # nor into a live handle
+    assert ff.protonation_states["ASP"][0].macrostate is None              # nor the stored originals
+
+
 # Protons atom with neither explicit sigma/epsilon nor a resolvable type default.
 TEST_XML_MISSING_LJ = """
 <ForceField>

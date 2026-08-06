@@ -40,6 +40,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+import copy
 import warnings
 import xml.etree.ElementTree as ET
 from typing import Dict, List
@@ -202,6 +203,20 @@ class CpHForceField(ForceField):
         """
         Retrieve the protonation states for a given residue type.
 
+        Every call returns a fresh deep copy, so the caller owns what it gets and may
+        bind topology indices, assign macrostate labels, or attach exceptions to it
+        without disturbing the force field or any site built earlier. This matters
+        because a :class:`~protonica.titration_data.ProtonationState` is mutable and
+        several of those writes happen in place: ``assign_macrostates`` sets
+        :attr:`~protonica.titration_data.ProtonationState.macrostate`, and
+        ``bindNonbondedExceptions`` fills
+        :attr:`~protonica.titration_data.ProtonationState.exceptions` with indices that
+        belong to one specific ``System``. Handing out the stored objects would alias
+        every site of a given residue type onto one another.
+
+        The copy costs roughly a millisecond per residue and is taken a handful of times
+        per site, which is immaterial against the rest of a build.
+
         Parameters
         ----------
         res_name : str
@@ -210,10 +225,10 @@ class CpHForceField(ForceField):
         Returns
         -------
         list of ProtonationState
-            The residue's protonation states, or an empty list if the residue is not
-            titratable (has no ``<Protons>`` block).
+            A fresh deep copy of the residue's protonation states, or an empty list if
+            the residue is not titratable (has no ``<Protons>`` block).
         """
-        return self.protonation_states.get(res_name, [])
+        return copy.deepcopy(self.protonation_states.get(res_name, []))
 
     def listTitratableResidues(self) -> List[str]:
         """
