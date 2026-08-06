@@ -9,14 +9,15 @@ does not, and why the sampled distribution is nonetheless the one the previous p
 
 ## The trajectory is chaotic
 
-A molecular system has a positive maximal Lyapunov exponent, so two trajectories started from
-configurations differing by $\delta_0$ separate as
+A molecular system has a positive maximal Lyapunov exponent $\Lambda$, written with a capital to keep it
+clear of the switching parameter $\lambda$, so that two trajectories started from configurations
+differing by $\delta_0$ separate as
 
 $$
-\delta(t) \sim \delta_0\, e^{\lambda t},
+\delta(t) \sim \delta_0\, e^{\Lambda t},
 $$
 
-with $\lambda$ of order a few inverse picoseconds for a solvated biomolecule. A difference introduced at
+with $\Lambda$ of order a few inverse picoseconds for a solvated biomolecule. A difference introduced at
 the level of double-precision round-off, $\delta_0 \sim 10^{-16}$, therefore grows to order unity within
 a few tens of picoseconds, which is comparable to the length of one NCMC switch at the default settings.
 Any change that perturbs the arithmetic will consequently produce a completely different trajectory
@@ -33,7 +34,7 @@ trajectory.
 
 The useful conclusion is that a trajectory is not a reproducible object and was never intended to be
 treated as one. What must be reproducible, to within statistical error, are the ensemble averages,
-namely the protonation-state populations and the p$K_a$ values derived from them.
+namely the protonation-state populations and the $\mathrm{p}K_a$ values derived from them.
 
 ## The trajectory is not reversible either
 
@@ -45,7 +46,7 @@ which is not what any production engine uses. The RATTLE projections in the swit
 so the reverse leg need not converge to the same point. The nondeterministic reduction order noted above
 applies equally to the reverse leg.
 
-Each of these is an $O(10^{-16})$ effect per step, but the Lyapunov factor $e^{\lambda t}$ acts on them
+Each of these is an $O(10^{-16})$ effect per step, but the Lyapunov factor $e^{\Lambda t}$ acts on them
 too. Integrating forward for a full switch, reversing the momenta, and integrating forward again would
 not return anywhere near the starting configuration. In the strict sense, then, the answer to whether
 the trajectory is reversible in our floating-point representation is no.
@@ -58,19 +59,26 @@ A symplectic integrator with timestep $\Delta t$ does not conserve the Hamiltoni
 conserves a nearby *shadow* (or modified) Hamiltonian,
 
 $$
-\tilde H = H + \Delta t^2 H_2 + \Delta t^4 H_4 + \dots,
+\tilde H = H + \Delta t^2 H_2 + \Delta t^4 H_4 + \dots.
 $$
 
-where the residual is exponentially small in $\Delta t$ and remains so over exponentially long times.
-The discrete trajectory is therefore very nearly an exact trajectory of a slightly perturbed Hamiltonian.
+The series is asymptotic rather than convergent, so the statement to be precise about is that a suitable
+truncation of it is conserved to within a residual of order $e^{-c/\Delta t}$, and that the bound holds
+over times exponentially long in $1/\Delta t$. The discrete trajectory is therefore very nearly an exact
+trajectory of a slightly perturbed Hamiltonian.
 
-Two consequences follow.
+Three consequences follow.
 First, the energy error oscillates within a bounded envelope rather than accumulating secularly, which is
 the reason symplectic integrators are employed for long simulations.
 Second, the sampled distribution is the equilibrium distribution of $\tilde H$ rather than that of $H$.
 The discretization therefore enters as a systematic displacement of order $\Delta t^2$, controlled by the
 timestep and reduced by shortening it, rather than as an uncontrolled drift away from the target
 distribution.
+Third, the propagation segments of a switch do not conserve $H$ exactly, and the difference is the shadow
+work that the {doc}`ncmc-detailed-balance` sets aside. Because the accumulated $W$ counts the
+perturbation steps alone, that residual is left out of the acceptance argument. The bounded envelope of
+the first consequence is what keeps it from growing with the length of the switch, so it remains a
+timestep-controlled $O(\Delta t^2)$ term rather than one that worsens as segments are added.
 
 The chaotic divergence discussed above has a corresponding statement in the *shadowing* property.
 Although the computed trajectory departs from the exact trajectory of its own initial condition, it

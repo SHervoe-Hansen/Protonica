@@ -4,8 +4,9 @@ The {doc}`acceptance-criterion` and {doc}`ncmc-switching` fix the rule for accep
 to the protonation state vector $\mathbf{n}$, but they leave open how the proposals themselves are made.
 Moreover, they rely on an assumption stated but not justified there, namely that the proposal density
 cancels from the acceptance, so that a bare Metropolis test suffices. This page constructs the moves
-that generate the proposals and shows why that cancellation holds, which proves to be a more
-interesting statement than plain proposal symmetry. Two features must be handled. A single protonation
+that generate the proposals and establishes when that cancellation holds, which proves to be a more
+interesting statement than plain proposal symmetry, along with what the acceptance has to carry in the
+one case where it does not. Two features must be handled. A single protonation
 form is usually represented by several interchangeable microstates, and a move that couples two sites
 must be made reversible by construction.
 
@@ -52,6 +53,9 @@ the reason the {doc}`acceptance-criterion` could be written with no degeneracy t
 To demonstrate that the balance is exact, write the target weight of a macrostate $\mathbf{n}$ as
 $P(\mathbf{n})$, the semi-grand weight of the previous pages, shared equally by each of its
 $g(\mathbf{n})$ microstates, so that a single microstate $s$ carries weight $P(\mathbf{n})/g(\mathbf{n})$.
+Only one site changes in the move considered here, so $\mathbf{n}$ may be read throughout as the
+macrostate of that site, the remaining sites being spectators whose factors are common to both
+directions and cancel.
 The balanced proposal reaches a microstate $s'$ in macrostate $\mathbf{n}'$ with density
 $q(s \to s') = 1/[K\,g(\mathbf{n}')]$, and the acceptance uses the plain Metropolis ratio
 $P(\mathbf{n}')/P(\mathbf{n})$, with no proposal term. Detailed balance then fixes the sampled microstate
@@ -73,18 +77,20 @@ $$
 
 The degeneracy therefore cancels. The factor $1/g(\mathbf{n}')$ that the proposal spreads over the
 target microstates is undone exactly by summing the $g(\mathbf{n})$ source microstates back up, leaving
-the population proportional to $P(\mathbf{n})$ alone. The moves consequently report
-$\log q_\text{fwd} = \log q_\text{rev} = 0$, not because the proposal is symmetric, which it is not
-whenever $g(\mathbf{n}) \neq g(\mathbf{n}')$, but because this particular asymmetry, left uncorrected,
-is precisely what a degeneracy-free population requires.
+the population proportional to $P(\mathbf{n})$ alone. A single-site move therefore hands the acceptance
+no proposal correction at all. Writing $\log q_\text{fwd}$ and $\log q_\text{rev}$ for that correction,
+which is the part of the proposal density that has to be compensated rather than the density itself, the
+move reports $\log q_\text{fwd} = \log q_\text{rev} = 0$, not because the proposal is symmetric, which it
+is not whenever $g(\mathbf{n}) \neq g(\mathbf{n}')$, but because this particular asymmetry, left
+uncorrected, is precisely what a degeneracy-free population requires.
 
 ```{seealso}
 The macrostate signature is assigned by `assign_macrostates` in {mod}`protonica.titration`, and the two
 groupings it feeds are `_macrostate_groups` (by macrostate, for single-site moves) and
-`_proton_count_groups` (by proton count, for transfers) in {mod}`protonica.moves`. The balanced
-single-site proposal is {class}`~protonica.moves.SingleSiteMove`. The acceptance that reads it,
-including the general $\log q_\text{rev} - \log q_\text{fwd}$ term that vanishes here, is `_acceptMove`
-in {mod}`protonica.titration`.
+`_macrostates_by_proton_count` (the $K_x(c)$ above, for transfers) in {mod}`protonica.moves`. The
+balanced single-site proposal is {class}`~protonica.moves.SingleSiteMove`. The acceptance that reads it,
+including the general $\log q_\text{rev} - \log q_\text{fwd}$ term that vanishes for the single-site
+move, is `_acceptMove` in {mod}`protonica.titration`.
 ```
 
 ## The move base: single-site changes and proton transfers
@@ -101,16 +107,38 @@ exchange, in which one site gives up the proton another takes on. Because a tran
 charge by one and raises the acceptor charge by one, it leaves the net charge of the cell unchanged,
 unlike a single-site change, and therefore perturbs none of the long-range electrostatics as it runs.
 
-Coupling two sites makes the proposal asymmetric in a second way, and reversibility must be arranged
-deliberately. The move first draws a donor direction at random, each site donating with probability
-$1/2$, and then sends the donor to a form with one fewer proton and the acceptor to one with one more,
-choosing a microstate uniformly within each target. Randomizing the direction is what makes the reverse
-transfer, from acceptor back to donor, proposable by the same move, and the factor of $1/2$ is common to
-both directions and cancels. If the drawn direction cannot proceed, because the donor has no proton to
-give or the acceptor cannot accept another, the move returns a null stay rather than flipping to the
-other direction, since flipping would spoil that symmetry. The uniform-within-target choice carries the
-same degeneracy balance as the single-site move, now on each of the two sites, so the transfer also
-reports $\log q = 0$.
+Coupling two sites makes the proposal asymmetric in two further ways, and reversibility must be arranged
+deliberately. The first is the choice of direction. The move draws a donor at random, each site donating
+with probability $1/2$, and then sends the donor to a form with one fewer proton and the acceptor to one
+with one more. Randomizing the direction is what makes the reverse transfer, from acceptor back to
+donor, proposable by the same move, and the factor of $1/2$ is common to both directions and cancels. If
+the drawn direction cannot proceed, because the donor has no proton to give or the acceptor cannot
+accept another, the move returns a null stay rather than flipping to the other direction, since flipping
+would spoil that symmetry.
+
+The second asymmetry does not cancel, and it is the one the single-site move avoids. Within each of the
+two sites the transfer again chooses a target macrostate uniformly and then a microstate uniformly
+within it, so the within-macrostate $1/g$ is left uncorrected exactly as before and the representational
+degeneracy divides out on both sites. The macrostate choice itself, however, ranges only over the target
+proton count rather than over the whole site. Write $K_x(c)$ for the number of distinct macrostates site
+$x$ possesses at proton count $c$, and $c_\text{d}$ and $c_\text{a}$ for the current proton counts of
+donor and acceptor. The forward proposal then selects among $K_\text{d}(c_\text{d}-1)$ and
+$K_\text{a}(c_\text{a}+1)$ macrostates, whereas the reverse selects among $K_\text{d}(c_\text{d})$ and
+$K_\text{a}(c_\text{a})$. These candidate sets differ in general, so the transfer reports
+
+$$
+\log q_\text{fwd} = -\big[\ln K_\text{d}(c_\text{d}-1) + \ln K_\text{a}(c_\text{a}+1)\big],
+\qquad
+\log q_\text{rev} = -\big[\ln K_\text{d}(c_\text{d}) + \ln K_\text{a}(c_\text{a})\big],
+$$
+
+which the acceptance carries as the $\log q_\text{rev} - \log q_\text{fwd}$ term of the
+{doc}`acceptance-criterion`. The single-site move escapes this because it draws its macrostate from the
+whole site in both directions, so the same $1/K$ appears forward and reverse. The correction vanishes
+whenever every proton count of both sites hosts a single macrostate, which among the shipped residues
+means everything except histidine, whose one-proton count hosts the two distinct tautomers HID and HIE.
+A transfer between two carboxylates, or between a carboxylate and a lysine, therefore reports
+$\log q = 0$ like the single-site move, and histidine is the case that genuinely needs the term.
 
 ## Sweeping the sites without breaking detailed balance
 

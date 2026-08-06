@@ -18,6 +18,11 @@ compound. It is a *relative* free energy referenced to the protonated form. The 
 chemical potential is carried separately by the experimental $\mathrm{p}K_a$ term, which is exactly the
 split the {doc}`acceptance-criterion` makes when it eliminates $\mu^\circ_{\mathrm{H}^+}$.
 
+That page writes the same quantity $\Delta G^\text{ref}_{\mathrm{A}^-}$, naming the deprotonated form in
+the subscript so that the direction stays visible where its sign enters an acceptance. The two notations
+denote one number and are used interchangeably below, with the subscript retained wherever the direction
+is at issue.
+
 In this model the (de)protonation is a pure charge transformation. The Lennard-Jones $\sigma$ and
 $\epsilon$ are identical across states, because the dummy protons are charge-free point sites, so there
 is no softcore and no endpoint singularity. Consequently $\Delta G_\text{ref}$ is the clean
@@ -26,8 +31,10 @@ electrostatic *charging* free energy along the same linear-charge path the {doc}
 ## The environmental correction and the acceptance criterion
 
 The reference free energy is not used on its own. It enters the {doc}`acceptance criterion
-<acceptance-criterion>` as one part of the free-energy change that drives a titration. For a single
-site, that effective free energy separates into two physically distinct contributions,
+<acceptance-criterion>` as one part of the free-energy change that drives a titration. Take a single
+site being protonated, which is $\nu_i = +1$ in the notation of that page, the deprotonation direction
+being the same expression with its sign reversed. That effective free energy separates into two
+physically distinct contributions,
 
 $$
 \Delta G_\text{eff} =

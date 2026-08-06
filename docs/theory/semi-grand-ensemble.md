@@ -2,7 +2,7 @@
 
 In a classical force field the chemical bonds are harmonic, so bonds neither form nor break during a
 simulation. Every titratable group is therefore locked into whichever protonation state it was assigned
-at the outset. Because a titratable group held near its p$K_\text{a}$ populates both its protonated and
+at the outset. Because a titratable group held near its $\mathrm{p}K_a$ populates both its protonated and
 its deprotonated form, reproducing an experimental pH requires more than a single fixed assignment.
 What is required instead is an ensemble in which protons are free to leave and rejoin the solute,
 exchanged with a reservoir held at a fixed chemical potential.
@@ -19,8 +19,9 @@ $$
 e^{-\beta U(\psi,\mathbf{X},\mathbf{R}) + \beta\mu_s N_s + \beta\mu_w N_w + \beta\mu_{\mathrm{H}^+} N_{\mathrm{H}^+}}.
 $$
 
-This ensemble allows the number of every species to fluctuate and carries the protons as explicit
-particles. Neither feature is convenient for a molecular simulation. The solute and solvent counts
+in which $\beta = 1/k_\mathrm{B}T$ is the inverse temperature, a convention kept throughout the theory
+section. This ensemble allows the number of every species to fluctuate and carries the protons as
+explicit particles. Neither feature is convenient for a molecular simulation. The solute and solvent counts
 should remain fixed, and explicit protons would have to form and break covalent bonds, which the force
 field cannot represent.
 
@@ -51,6 +52,16 @@ pattern of occupancies. These regions are disjoint ($\Omega_\mathbf{n} \cap \Ome
 \varnothing$ for $\mathbf{n} \neq \mathbf{n}'$) and complete, in the sense that their union is the whole
 space. Consequently every proton configuration maps to exactly one protonation state, and no proton
 exists outside this mapping.
+
+A *site* in this construction is a single proton-binding position, which is what makes $n_i$ binary, and
+a titratable residue need not present exactly one. Histidine presents two, its $\delta$ and
+$\varepsilon$ ring nitrogens, which carry different reference $\mathrm{p}K_a$ values and therefore enter
+as two independent entries, with the doubly protonated form having both set to one. A carboxylate
+presents a single binding position, although the force field may place its one bound proton in any of
+several equivalent positions. The sampling of {doc}`move-selection` gathers the binding positions of a
+residue back together and proposes changes residue by residue, calling that second multiplicity the
+microstate degeneracy, but the index $i$ in every acceptance expression of the following pages runs over
+binding positions, one $\mathrm{p}K_a$ and one reference free energy apiece.
 
 The total number of titratable sites is fixed while their protonated and deprotonated composition
 fluctuates, so this is properly a *semi-grand* ensemble, denoted $(\Delta\mu, V, T)$. The conjugate

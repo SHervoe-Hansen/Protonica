@@ -89,14 +89,19 @@ of an instantaneous titration,
 
 $$
 P_\text{acc}(\mathbf{n} \to \mathbf{n}') = \min\!\left\{1,\; \exp\!\left[-\beta\left(\Delta U
-+ \sum_i \nu_i \Big[ k_\mathrm{B}T \ln 10\,(\mathrm{pH} - \mathrm{p}K_{a,i}) + \Delta G^\text{ref}_{\mathrm{A}^-,i} \Big]\right)\right]\right\}.
++ \sum_i \nu_i \Big[ k_\mathrm{B}T \ln 10\,(\mathrm{pH} - \mathrm{p}K^\text{ref}_{a,i}) + \Delta G^\text{ref}_{\mathrm{A}^-,i} \Big]\right)\right]\right\}.
 $$
 
-The driving force for a protonation change is the offset between the solution pH and the intrinsic
-$\mathrm{p}K_a$, corrected by an environmental contribution. The configurational energy change $\Delta U$,
-together with the reference term $\Delta G^\text{ref}$, measures how the surroundings shift the
-protonation free energy relative to the model compound. It is exactly this shift that a constant-pH
-simulation reports as the effective $\mathrm{p}K_a$ of a site in its environment.
+Both quantities in the bracket are model-compound properties supplied before the run, and the
+superscript is worth keeping in view. The criterion takes the experimental $\mathrm{p}K_a$ of the
+isolated model compound as input, never the $\mathrm{p}K_a$ of the site in the protein, which is the
+quantity the simulation exists to predict.
+
+The driving force for a protonation change is thus the offset between the solution pH and the model
+compound's $\mathrm{p}K^\text{ref}_a$, corrected by an environmental contribution. The configurational
+energy change $\Delta U$, together with the reference term $\Delta G^\text{ref}$, measures how the
+surroundings shift the protonation free energy relative to that model compound. It is exactly this shift
+that a constant-pH simulation reports as the effective $\mathrm{p}K_a$ of a site in its environment.
 
 The criterion above assumes the state is toggled instantaneously, so $\Delta U$ is the energy change at
 frozen coordinates. In explicit solvent a sudden change of charge is almost always rejected, because the

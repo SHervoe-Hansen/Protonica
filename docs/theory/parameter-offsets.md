@@ -32,54 +32,61 @@ attempted titration.
 
 OpenMM provides a second route. A global parameter can be attached to a particle or to an exception
 with a fixed offset scale, after which the effective parameters become an affine function of the global
-parameters. Writing $g = (g_1, \dots, g_K)$ for the global values and $c_{i,k}$ for the fixed scale of
-global $k$ on particle $i$, each effective parameter (charge, sigma, epsilon) is
+parameters. Writing $\boldsymbol\lambda = (\lambda_1, \dots, \lambda_L)$ for the global values and
+$c_{i,k}$ for the fixed scale of global $k$ on particle $i$, each effective parameter $\theta_i$, being
+a charge, a sigma, or an epsilon, is
 
 $$
-p_i(g) = p_i^\text{base} + \sum_k g_k\, c_{i,k},
+\theta_i(\boldsymbol\lambda) = \theta_i^\text{base} + \sum_k \lambda_k\, c_{i,k},
 $$
 
-or, stacking every particle and exception into a single vector, $P(g) = P^\text{base} + C\,g$. The
+or, stacking every particle and exception into a single vector,
+$\boldsymbol\theta(\boldsymbol\lambda) = \boldsymbol\theta^\text{base} + C\,\boldsymbol\lambda$. The
 offset matrix $C$ is registered once, before the context is created, and is never modified thereafter.
-Driving the switch is then only a matter of moving $g$, which requires a call to `Context.setParameter`:
-a host-side check over the globals, a small upload of their values, and a device kernel that recomputes
-the effective parameters. There is no base-parameter upload, no dispersion recompute, and no molecule
-invalidation.
+Driving the switch is then only a matter of moving $\boldsymbol\lambda$, which requires a call to
+`Context.setParameter`: a host-side check over the globals, a small upload of their values, and a device
+kernel that recomputes the effective parameters. There is no base-parameter upload, no dispersion
+recompute, and no molecule invalidation.
 
 ## Why the delivery is exact
 
-The affine structure is what makes this more than an optimization. For any two global settings $g_a$ and
-$g_b$ and any $t \in [0,1]$,
+The affine structure is what makes this more than an optimization. For any two global settings
+$\boldsymbol\lambda$ and $\boldsymbol\lambda'$ and any $t \in [0,1]$,
 
 $$
-P\big((1-t)\,g_a + t\,g_b\big) = P^\text{base} + C\big((1-t)\,g_a + t\,g_b\big)
-= (1-t)\,P(g_a) + t\,P(g_b).
+\boldsymbol\theta\big((1-t)\,\boldsymbol\lambda + t\,\boldsymbol\lambda'\big)
+= \boldsymbol\theta^\text{base} + C\big((1-t)\,\boldsymbol\lambda + t\,\boldsymbol\lambda'\big)
+= (1-t)\,\boldsymbol\theta(\boldsymbol\lambda) + t\,\boldsymbol\theta(\boldsymbol\lambda').
 $$
 
 A straight line in global-parameter space is therefore *exact* linear interpolation of every particle
 and exception parameter, and it reproduces both endpoints exactly at $t = 0$ and $t = 1$. That is
 precisely the protocol assumed by the work sum of the {doc}`ncmc-switching`. The offset route is
 consequently not an approximation of the direct one, since it computes the same $\lambda$ path by a
-different mechanism. All that is required is a global setting $g_s$ for each protonation state $s$ whose
-image $P(g_s)$ is that state's exact parameters.
+different mechanism. All that is required is one setting $\mathbf{e}_s$ of the globals for each
+protonation state $s$ whose image $\boldsymbol\theta(\mathbf{e}_s)$ is that state's exact parameters.
 
 ## One global per extra state
 
 The encoding that supplies those settings, and the single idea that makes fixed offsets sufficient for
 multi-state residues, is to use one global parameter per *extra* state of a site rather than one global
 per site. Choose a reference state $r$, which Protonica takes to be state 0 of each site, and set the
-force's base parameters to that state. For every other state $s$, add one global $\lambda_s$ carrying
-the offset $P_s - P_r$ on every changing atom and every switchable scaled 1-4 exception. Then
+force's base parameters to that state, so that $\boldsymbol\theta^\text{base} = \boldsymbol\theta_r$.
+For every other state $s$, add one global $\lambda_s$ carrying the offset
+$\boldsymbol\theta_s - \boldsymbol\theta_r$ on every changing atom and every switchable scaled 1-4
+exception. Then
 
 $$
-P(g) = P_r + \sum_{s \neq r} \lambda_s \big( P_s - P_r \big),
+\boldsymbol\theta(\boldsymbol\lambda)
+= \boldsymbol\theta_r + \sum_{s \neq r} \lambda_s \big( \boldsymbol\theta_s - \boldsymbol\theta_r \big),
 $$
 
-so that the reference state corresponds to all globals at zero, and state $s$ corresponds to
-$\lambda_s = 1$ with the site's other globals at zero. A site with $M$ states uses $M - 1$ globals, and
-its states occupy the vertices of a simplex in that global space.
+so that the reference state corresponds to all globals at zero, $\mathbf{e}_r = \mathbf{0}$, and state
+$s$ corresponds to $\mathbf{e}_s$, the setting with $\lambda_s = 1$ and the site's other globals at
+zero. A site with $S$ states uses $S - 1$ globals, and its states occupy the vertices of a simplex in
+that global space.
 
-| Residue           | States                                        | Globals ($M-1$) |
+| Residue           | States                                        | Globals ($S-1$) |
 |-------------------|-----------------------------------------------|-----------------|
 | Cys, Tyr, Lys     | 2                                             | 1               |
 | His               | 3 (HIP and the two neutral tautomers)         | 2               |
@@ -104,7 +111,8 @@ Because the vertices are the states, the geometry classifies the transitions. Sw
 reference state ramp a single global from 0 to 1 or back. This covers every two-state residue and every
 carboxylate move between the deprotonated form and one of its protonated microstates. Switches between
 two non-reference states instead cross-fade two globals, with $\lambda_s$ ramping from 1 to 0 while
-$\lambda_u$ ramps from 0 to 1, and the midpoint is the exact blend $\tfrac12 P_s + \tfrac12 P_u$. A
+$\lambda_u$ ramps from 0 to 1, and the midpoint is the exact blend
+$\tfrac12 \boldsymbol\theta_s + \tfrac12 \boldsymbol\theta_u$. A
 histidine tautomer interconversion and a carboxylate microstate swap are both of this kind. A
 proton-transfer move is two such walks performed at once, with the donor traversing its edge and the
 acceptor traversing its edge, each in its own site's globals.
@@ -114,7 +122,8 @@ acceptor traversing its edge, each in its own site's globals.
 The first concerns how a protonation state is read back.
 
 ```{warning}
-Under offsets the live state is $P^\text{base} + C g$, and the base parameters remain pinned at the
+Under offsets the live state is $\boldsymbol\theta^\text{base} + C\boldsymbol\lambda$, and the base
+parameters remain pinned at the
 reference state for the whole run. `getParticleParameters` and `getExceptionParameters` therefore
 return the *reference* state rather than the state the system currently occupies, whatever switches
 have taken place. Read the current state from the global parameters through `Context.getParameter`, or
