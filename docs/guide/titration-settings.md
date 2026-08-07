@@ -12,8 +12,8 @@ constructed, and a few reside on the integrator.
 
 ## The reference scheme
 
-The acceptance criterion combines the solution pH, each residue's experimental model-compound pKa, and a
-calibrated reference free energy $\Delta G_\text{ref}$ (see {doc}`../theory/acceptance-criterion`). Two
+The {doc}`acceptance criterion <../theory/acceptance-criterion>` combines the solution pH, each residue's
+experimental model-compound pKa, and a calibrated reference free energy $\Delta G_\text{ref}$. Two
 constructor arguments select where those reference energies come from. `forcefield_water` names the
 force-field and water-model combination, and `reference_model` names the charge-neutrality scheme:
 

@@ -22,9 +22,9 @@ sim.closeProtonationLog()
 ```
 
 A sweep visits every site exactly once. A site with no titrating neighbor changes state on its own,
-whereas a neighboring pair may instead exchange a proton (see {doc}`titration-settings`). Each attempt
-is accepted or rejected by the semi-grand criterion described in
-{doc}`../theory/acceptance-criterion`, and the outcome is written to the protonation log.
+whereas a neighboring pair may instead exchange a proton (see {doc}`titration-settings`). Each attempt is
+accepted or rejected by the semi-grand {doc}`acceptance criterion <../theory/acceptance-criterion>`, and
+the outcome is written to the protonation log.
 
 ## Building a system
 

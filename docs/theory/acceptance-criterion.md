@@ -1,11 +1,11 @@
 # The acceptance criterion of an instantaneous titration
 
-{doc}`semi-grand-ensemble` gives the equilibrium distribution over protonation states. A constant-pH
-simulation samples that distribution by proposing changes to the protonation state vector $\mathbf{n}$ and
-accepting or rejecting each change against it. The simplest scheme changes the protonation state
-*instantaneously*, at fixed solute and solvent coordinates, and decides the move with a Metropolis
-criterion. This page derives that criterion. The {doc}`ncmc-switching` subsequently relaxes the
-instantaneous assumption.
+The {doc}`semi-grand ensemble <semi-grand-ensemble>` gives the equilibrium distribution over
+protonation states. A constant-pH simulation samples that distribution by proposing changes to the
+protonation state vector $\mathbf{n}$ and accepting or rejecting each change against it. The
+simplest scheme changes the protonation state *instantaneously*, at fixed solute and solvent
+coordinates, and decides the move with a Metropolis criterion. This page derives that criterion.
+{doc}`NCMC switching <ncmc-switching>` subsequently relaxes the instantaneous assumption.
 
 ## The probability ratio of a move
 
@@ -59,8 +59,8 @@ $$
 $$
 
 where $\Delta G^\text{ref}_{\mathrm{A}^-,i}$ is the deprotonation free energy of the model compound in
-bulk solvent (defined and calibrated in {doc}`dgref-calibration`). Equating the experimental and
-statistical-mechanical expressions eliminates the standard state,
+bulk solvent (defined and calibrated under {doc}`reference free energies <dgref-calibration>`). Equating
+the experimental and statistical-mechanical expressions eliminates the standard state,
 
 $$
 \mu^\circ_{\mathrm{H}^+} = k_\mathrm{B}T \ln 10\; \mathrm{p}K^\text{ref}_{a,i} - \Delta G^\text{ref}_{\mathrm{A}^-,i}.
@@ -70,7 +70,8 @@ Every unknown the simulation cannot compute is now folded into two quantities su
 run, namely the model-compound $\mathrm{p}K_a$ from experiment and $\Delta G^\text{ref}$ from a separate
 reference calculation. The same result may be read as a free-energy decomposition, in which
 $\Delta U + \Delta G^\text{ref}$ is the environmental correction that carries the model compound's bulk
-titration into the site's environment. That decomposition is laid out in {doc}`dgref-calibration`.
+titration into the site's environment. That decomposition is laid out under {doc}`reference free
+energies <dgref-calibration>`.
 
 ## The Metropolis criterion
 
@@ -105,10 +106,11 @@ that a constant-pH simulation reports as the effective $\mathrm{p}K_a$ of a site
 
 The criterion above assumes the state is toggled instantaneously, so $\Delta U$ is the energy change at
 frozen coordinates. In explicit solvent a sudden change of charge is almost always rejected, because the
-solvent has had no opportunity to respond. The {doc}`ncmc-switching` therefore replaces the
+solvent has had no opportunity to respond. {doc}`NCMC switching <ncmc-switching>` therefore replaces the
 instantaneous $\Delta U$ with the work accumulated over a gradual switch, recovering a usable acceptance
 rate while preserving this same criterion. The assumption of symmetric proposals is likewise revisited
-in {doc}`move-selection`, once the microstate degeneracy is brought into the proposal ratio.
+under {doc}`move selection <move-selection>`, once the microstate degeneracy is brought into the
+proposal ratio.
 
 ```{seealso}
 The chemical bias summed over the changing protons is `protonation_bias`, and the assembled Metropolis

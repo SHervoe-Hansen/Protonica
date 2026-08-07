@@ -1,12 +1,12 @@
 # Delivering the switch: parameter offsets
 
-The {doc}`ncmc-switching` introduces a switching parameter $\lambda$ that carries the titrating atoms'
-nonbonded parameters from their old-state values to their new-state values, and accumulates the work
-done by each parameter update. It says nothing about how that update reaches the molecular dynamics
-engine, which is the subject of this page. The delivery merits separate treatment for two reasons.
-First, it is where nearly all of the switch's bookkeeping overhead formerly resided. Second, the work
-estimator is valid only if the delivery reproduces the two endpoints exactly and interpolates linearly
-between them.
+The {doc}`NCMC switch <ncmc-switching>` introduces a switching parameter $\lambda$ that carries the
+titrating atoms' nonbonded parameters from their old-state values to their new-state values, and
+accumulates the work done by each parameter update. It says nothing about how that update reaches
+the molecular dynamics engine, which is the subject of this page. The delivery merits separate
+treatment for two reasons. First, it is where nearly all of the switch's bookkeeping overhead
+formerly resided. Second, the work estimator is valid only if the delivery reproduces the two
+endpoints exactly and interpolates linearly between them.
 
 ## The direct route, and what it costs
 
@@ -61,9 +61,9 @@ $$
 
 A straight line in global-parameter space is therefore *exact* linear interpolation of every particle
 and exception parameter, and it reproduces both endpoints exactly at $t = 0$ and $t = 1$. That is
-precisely the protocol assumed by the work sum of the {doc}`ncmc-switching`. The offset route is
-consequently not an approximation of the direct one, since it computes the same $\lambda$ path by a
-different mechanism. All that is required is one setting $\mathbf{e}_s$ of the globals for each
+precisely the protocol assumed by the work sum of the {doc}`NCMC switch <ncmc-switching>`. The offset
+route is consequently not an approximation of the direct one, since it computes the same $\lambda$ path
+by a different mechanism. All that is required is one setting $\mathbf{e}_s$ of the globals for each
 protonation state $s$ whose image $\boldsymbol\theta(\mathbf{e}_s)$ is that state's exact parameters.
 
 ## One global per extra state

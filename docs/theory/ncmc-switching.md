@@ -1,13 +1,13 @@
 # NCMC switching: a non-instantaneous titration
 
-The {doc}`acceptance-criterion` accepts or rejects a protonation change from the energy difference
-$\Delta U$ evaluated at frozen coordinates. In explicit solvent this assumption is fatal. The solvent
-around a titratable site is equilibrated to the site's current charges, so changing them instantaneously
-leaves every neighboring water molecule oriented incorrectly. Consequently $\Delta U$ is large and
-positive, and the move is almost always rejected. Nonequilibrium candidate Monte Carlo (NCMC) removes
-this bottleneck by allowing the environment to relax *while* the charges change, and it does so without
-sacrificing the exact sampling of the previous page. It is best understood as a generalization of the
-instantaneous titration.
+The {doc}`acceptance criterion <acceptance-criterion>` accepts or rejects a protonation change from
+the energy difference $\Delta U$ evaluated at frozen coordinates. In explicit solvent this
+assumption is fatal. The solvent around a titratable site is equilibrated to the site's current
+charges, so changing them instantaneously leaves every neighboring water molecule oriented
+incorrectly. Consequently $\Delta U$ is large and positive, and the move is almost always rejected.
+Nonequilibrium candidate Monte Carlo (NCMC) removes this bottleneck by allowing the environment to
+relax *while* the charges change, and it does so without sacrificing the exact sampling of the
+previous page. It is best understood as a generalization of the instantaneous titration.
 
 ## A switching coordinate
 
@@ -71,24 +71,27 @@ against cost, but they do not change the distribution that is sampled.
 
 ## Why the switch is exact
 
-Replacing $\Delta U$ with $W$ is not an approximation. The protocol work obeys the Crooks fluctuation
-theorem, which relates the work distributions of the forward and time-reversed switches, and it is this
-relation that makes the Metropolis test satisfy detailed balance for *any* switch length. Two
-ingredients complete the argument. First, the propagation uses a symplectic (velocity Verlet)
-integrator, and a rejected move restores the pre-switch configuration with its momenta reversed, so the
-reverse switch is the exact time-reversal of the forward one. Second, the solute is held fixed
-throughout the switch, so the geometry that defines the proposal is identical in the forward and reverse
-directions. With both in place, the switch length is only a question of efficiency. A longer switch
-dissipates less work and is accepted more often, a shorter switch is cheaper, and both sample the same
-constant-pH ensemble. The full detailed-balance derivation, for the deterministic switch used here, is
-set out in {doc}`ncmc-detailed-balance`.
+Replacing $\Delta U$ with $W$ is not an approximation. The switch is a deterministic,
+volume-preserving map of phase space whose time-reversal carries the work $-W$, and it is that
+symmetry, rather than any property of the work distribution, that makes the Metropolis test satisfy
+detailed balance for *any* switch length. The Crooks fluctuation theorem, which relates the work
+distributions of the forward and time-reversed switches, rests on the same symmetry and quantifies
+what a slower switch buys. Two ingredients of the implementation deliver the symmetry. First, the
+propagation uses a symplectic (velocity Verlet) integrator, and a rejected move restores the
+pre-switch configuration with its momenta reversed, so the reverse switch is the exact time-reversal
+of the forward one. Second, the titrating residues are held fixed throughout the switch, so the
+geometry that defines the proposal is identical in the forward and reverse directions. With both in
+place, the switch length is only a question of efficiency. A longer switch dissipates less work and
+is accepted more often, a shorter switch is cheaper, and both sample the same constant-pH ensemble.
+The full detailed-balance derivation, for the deterministic switch used here, is set out in
+{doc}`ncmc-detailed-balance`.
 
 ```{seealso}
 The switch is driven by {mod}`protonica.ncmc` (the driver that runs the segments and the work
 accumulator) and propagated by the second integrator built in {mod}`protonica.integrator`. The parameter
-path itself is delivered through {mod}`protonica.offsets`, as described in {doc}`parameter-offsets`. The
-number of segments and the steps per segment, which set the switch length, are configured through the
-driver (see {doc}`../guide/titration-settings`).
+path itself is delivered through {mod}`protonica.offsets`, as described under {doc}`parameter offsets
+<parameter-offsets>`. The number of segments and the steps per segment, which set the switch length, are
+configured through the driver (see {doc}`../guide/titration-settings`).
 ```
 
 ```{toctree}

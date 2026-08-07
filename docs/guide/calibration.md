@@ -2,11 +2,11 @@
 
 Every titratable proton carries a *reference free energy* $\Delta G_\text{ref}$, namely the free energy
 of (de)protonating the *model compound*, a capped single residue, in bulk solvent. It is the
-environmental term that, together with the experimental model-compound pKa, anchors the acceptance
-criterion (see {doc}`../theory/acceptance-criterion`). Protonica ships $\Delta G_\text{ref}$ calibrated
-for the amber10/TIP3P combination in `protonica/data/reference_energies/`, so runs that use it are
-quantitative as delivered. For any other force field or water model, calibration produces the values
-fitted to that explicit-solvent model.
+environmental term that, together with the experimental model-compound pKa, anchors the
+{doc}`acceptance criterion <../theory/acceptance-criterion>`. Protonica ships $\Delta G_\text{ref}$
+calibrated for the amber10/TIP3P combination in `protonica/data/reference_energies/`, so runs that use
+it are quantitative as delivered. For any other force field or water model, calibration produces the
+values fitted to that explicit-solvent model.
 
 A new model cannot skip this step, because $\Delta G_\text{ref}$ is *solvent-model-specific*. The AMBER
 `cpin` constant-pH energies are calibrated for implicit (GB) solvent and do *not* transfer to an
@@ -85,6 +85,7 @@ Histidine has no `"default"` channel at all. It deprotonates through two paralle
 so it requires two calibrations, and the pair is what the titration later selects between:
 
 ```python
+# with sim (and its site) built from ACE-HIS-NME, i.e. residue = "HIS" in step 1 above
 for key in ("HD1", "HE2"):
     protonated, deprotonated = channel_microstates(site, key)
     result = macrostate_charging_free_energy(sim, protonated, deprotonated, protocol)

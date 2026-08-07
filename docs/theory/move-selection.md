@@ -1,14 +1,15 @@
 # Move selection and detailed balance
 
-The {doc}`acceptance-criterion` and {doc}`ncmc-switching` fix the rule for accepting a proposed change
-to the protonation state vector $\mathbf{n}$, but they leave open how the proposals themselves are made.
-Moreover, they rely on an assumption stated but not justified there, namely that the proposal density
-cancels from the acceptance, so that a bare Metropolis test suffices. This page constructs the moves
-that generate the proposals and establishes when that cancellation holds, which proves to be a more
-interesting statement than plain proposal symmetry, along with what the acceptance has to carry in the
-one case where it does not. Two features must be handled. A single protonation
-form is usually represented by several interchangeable microstates, and a move that couples two sites
-must be made reversible by construction.
+The {doc}`acceptance criterion <acceptance-criterion>` and {doc}`NCMC switching <ncmc-switching>`
+fix the rule for accepting a proposed change to the protonation state vector $\mathbf{n}$, but they
+leave open how the proposals themselves are made. Moreover, they rely on an assumption stated but
+not justified there, namely that the proposal density cancels from the acceptance, so that a bare
+Metropolis test suffices. This page constructs the moves that generate the proposals and establishes
+when that cancellation holds, which proves to be a more interesting statement than plain proposal
+symmetry, along with what the acceptance has to carry in the one case where it does not. Two
+features must be handled. A single protonation form is usually represented by several
+interchangeable microstates, and a move that couples two sites must be made reversible by
+construction.
 
 ## Macrostates, microstates, and degeneracy
 
@@ -48,7 +49,8 @@ a microstate uniformly across the whole site and then repairing the imbalance in
 adding $\ln g_\text{old} - \ln g_\text{new}$ to its exponent. The second shapes the proposal so that no
 correction is needed, choosing a macrostate uniformly with probability $1/K$ over the site's $K$
 macrostates, and then a microstate uniformly within it. Protonica uses the balanced proposal, which is
-the reason the {doc}`acceptance-criterion` could be written with no degeneracy term.
+the reason the {doc}`acceptance criterion <acceptance-criterion>` could be written with no degeneracy
+term.
 
 To demonstrate that the balance is exact, write the target weight of a macrostate $\mathbf{n}$ as
 $P(\mathbf{n})$, the semi-grand weight of the previous pages, shared equally by each of its
@@ -75,8 +77,8 @@ $$
 = g(\mathbf{n})\,\frac{P(\mathbf{n})}{g(\mathbf{n})} = P(\mathbf{n}).
 $$
 
-The degeneracy therefore cancels. The factor $1/g(\mathbf{n}')$ that the proposal spreads over the
-target microstates is undone exactly by summing the $g(\mathbf{n})$ source microstates back up, leaving
+The degeneracy therefore cancels. The factor $1/g(\mathbf{n})$ that the proposal spreads over a
+macrostate's microstates is undone exactly by summing those $g(\mathbf{n})$ microstates back up, leaving
 the population proportional to $P(\mathbf{n})$ alone. A single-site move therefore hands the acceptance
 no proposal correction at all. Writing $\log q_\text{fwd}$ and $\log q_\text{rev}$ for that correction,
 which is the part of the proposal density that has to be compensated rather than the density itself, the
@@ -87,7 +89,7 @@ uncorrected, is precisely what a degeneracy-free population requires.
 ```{seealso}
 The macrostate signature is assigned by `assign_macrostates` in {mod}`protonica.titration`, and the two
 groupings it feeds are `_macrostate_groups` (by macrostate, for single-site moves) and
-`_macrostates_by_proton_count` (the $K_x(c)$ above, for transfers) in {mod}`protonica.moves`. The
+`_macrostates_by_proton_count` (the $K_x(c)$ below, for transfers) in {mod}`protonica.moves`. The
 balanced single-site proposal is {class}`~protonica.moves.SingleSiteMove`. The acceptance that reads it,
 including the general $\log q_\text{rev} - \log q_\text{fwd}$ term that vanishes for the single-site
 move, is `_acceptMove` in {mod}`protonica.titration`.
@@ -133,10 +135,11 @@ $$
 $$
 
 which the acceptance carries as the $\log q_\text{rev} - \log q_\text{fwd}$ term of the
-{doc}`acceptance-criterion`. The single-site move escapes this because it draws its macrostate from the
-whole site in both directions, so the same $1/K$ appears forward and reverse. The correction vanishes
-whenever every proton count of both sites hosts a single macrostate, which among the shipped residues
-means everything except histidine, whose one-proton count hosts the two distinct tautomers HID and HIE.
+{doc}`acceptance criterion <acceptance-criterion>`. The single-site move escapes this because it draws
+its macrostate from the whole site in both directions, so the same $1/K$ appears forward and reverse.
+The correction vanishes whenever every proton count of both sites hosts a single macrostate, which among
+the shipped residues means everything except histidine, whose one-proton count hosts the two distinct
+tautomers HID and HIE.
 A transfer between two carboxylates, or between a carboxylate and a lysine, therefore reports
 $\log q = 0$ like the single-site move, and histidine is the case that genuinely needs the term.
 
@@ -155,11 +158,13 @@ hydrogens are present as particles in every protonation state. Their positions a
 structural property that does not depend on which state each site occupies. The probability of forming
 any particular pair is consequently identical in the forward and reverse directions and cancels from the
 acceptance, with no graph-formation (Swendsen-Wang) correction and no contribution to $\log q$. This
-rests on the solute being held fixed during the NCMC switch, the same condition the
-{doc}`ncmc-detailed-balance` requires for the reverse switch to mirror the forward one. Only the solvent
-relaxes, so the geometry that defines the pairing is the same at both ends of the move. Letting the
-solute move mid-switch, or letting the pairing depend on the protonation state, would break the symmetry
-and demand an explicit correction.
+rests on the titrating residues being held fixed during the NCMC switch, the same condition the
+{doc}`detailed-balance derivation <ncmc-detailed-balance>` requires for the reverse switch to mirror the
+forward one. The default `freeze="solute"` pins the whole solute and lets only the solvent relax, while
+`freeze="titratable"` pins no more than the residues hosting a site, which is the least that leaves the
+pairing geometry the same at both ends of the move. Letting a titrating hydrogen move mid-switch, or
+letting the pairing depend on the protonation state, would break the symmetry and demand an explicit
+correction.
 
 ```{seealso}
 The transfer move is {class}`~protonica.moves.PairTransferMove` and the sweep is

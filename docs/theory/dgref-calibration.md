@@ -16,7 +16,8 @@ $$
 which is the free energy of the deprotonated state relative to the protonated state of the model
 compound. It is a *relative* free energy referenced to the protonated form. The proton's standard
 chemical potential is carried separately by the experimental $\mathrm{p}K_a$ term, which is exactly the
-split the {doc}`acceptance-criterion` makes when it eliminates $\mu^\circ_{\mathrm{H}^+}$.
+split the {doc}`acceptance criterion <acceptance-criterion>` makes when it eliminates
+$\mu^\circ_{\mathrm{H}^+}$.
 
 That page writes the same quantity $\Delta G^\text{ref}_{\mathrm{A}^-}$, naming the deprotonated form in
 the subscript so that the direction stays visible where its sign enters an acceptance. The two notations
@@ -26,7 +27,8 @@ is at issue.
 In this model the (de)protonation is a pure charge transformation. The Lennard-Jones $\sigma$ and
 $\epsilon$ are identical across states, because the dummy protons are charge-free point sites, so there
 is no softcore and no endpoint singularity. Consequently $\Delta G_\text{ref}$ is the clean
-electrostatic *charging* free energy along the same linear-charge path the {doc}`ncmc-switching` drives.
+electrostatic *charging* free energy along the same linear-charge path the {doc}`NCMC switch
+<ncmc-switching>` drives.
 
 ## The environmental correction and the acceptance criterion
 
@@ -48,14 +50,15 @@ fixed entirely by its experimental $\mathrm{p}K_a$. The second is the correction
 its real environment rather than in bulk. Here $\Delta G^\text{ref}_{\mathrm{A}^-}$ is the model
 compound's bulk deprotonation free energy, the quantity this page calibrates, and $\Delta U$ is the
 additional energy change the surroundings impose. Their sum is the environmental term the
-{doc}`acceptance-criterion` weights, and it is what a constant-pH simulation reports as the shifted,
-in-environment $\mathrm{p}K_a$ of the site.
+{doc}`acceptance criterion <acceptance-criterion>` weights, and it is what a constant-pH simulation
+reports as the shifted, in-environment $\mathrm{p}K_a$ of the site.
 
 The reference energy therefore plays one specific role. It is the bulk baseline against which $\Delta U$
 measures the environment, so that a known model-compound $\mathrm{p}K_a$ and a computed $\Delta U$
 together fix the site's titration in place. Building the reference in this way also cancels the
 standard-state proton chemical potential $\mu^\circ_{\mathrm{H}^+}$, which a classical force field
-cannot evaluate. That cancellation is worked through in the {doc}`acceptance-criterion`.
+cannot evaluate. That cancellation is worked through in the {doc}`acceptance criterion
+<acceptance-criterion>`.
 
 ## The charging free energy
 
@@ -103,10 +106,10 @@ $\Delta G_{\text{ref},i} = \Delta G$, the sum collapses to $\Delta G + k_\mathrm
 interchangeable rotamers give the protonated macrostate a $-k_\mathrm{B}T \ln N$ entropic stabilization,
 which raises the deprotonation free energy by $k_\mathrm{B}T \ln N$ above any single rotamer. Away from
 that limit the sum is dominated by the most stable protonated microstate, namely the one with the
-largest $\Delta G_{\text{ref},i}$. This is the same macrostate-versus-microstate bookkeeping the
-{doc}`move-selection` applies to the sampling, carried over to the reference free energy, so that the
-calibrated number reproduces the one experimental $\mathrm{p}K_a$ regardless of how many microstates
-represent the form.
+largest $\Delta G_{\text{ref},i}$. This is the same macrostate-versus-microstate bookkeeping that
+{doc}`move selection <move-selection>` applies to the sampling, carried over to the reference free
+energy, so that the calibrated number reproduces the one experimental $\mathrm{p}K_a$ regardless of how
+many microstates represent the form.
 
 ## The calibration target
 
@@ -127,12 +130,15 @@ scheme, so runs on that combination are quantitative as delivered. Any other for
 is calibrated in the same way.
 
 ```{note}
-The shipped amber10/TIP3P aspartate (AS4) reference carries a small residual sampling asymmetry. Its two
-anti carboxyl microstates agree within error, but the two syn microstates differ by about 1.3 kJ/mol
-(near 2 sigma), so the OD1/OD2 symmetry check is recorded as not fully consistent in the file's
-`metadata.calibration.microstate_symmetry_check`. The macrostate value is dominated by the
-well-converged microstates, and glutamate (GL4) passes the same check. Extending the AS4 syn sampling
-would remove the residual.
+The shipped amber10/TIP3P glutamate (GL4) reference carries a small residual sampling asymmetry. Its two
+syn carboxyl microstates agree within error, but the two anti microstates, which differ only in which
+carboxyl oxygen carries the proton and are therefore related by the residue's local symmetry, differ by
+about 1.3 kJ/mol (just past 2 sigma). The oxygen-swap check is accordingly recorded as not fully
+consistent in the file's `metadata.calibration.microstate_symmetry_check`. The macrostate value is
+insensitive to this, because the log-sum-exp above depends on the pair's combined weight rather than on
+how that weight is split between the two, and symmetrizing them moves
+$\Delta G_\text{ref}^\text{macro}$ by well under its reported uncertainty. Aspartate (AS4) passes the
+same check. Extending the GL4 anti sampling would remove the residual.
 ```
 
 ```{seealso}

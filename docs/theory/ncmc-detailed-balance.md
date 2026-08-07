@@ -1,16 +1,16 @@
 # Detailed balance of the NCMC switch
 
-The {doc}`ncmc-switching` accepts a move with the accumulated work $W$ in place of the instantaneous
-energy difference, and states that this preserves the sampled distribution for any switch length. This
-page derives that statement from detailed balance, for the deterministic velocity-Verlet switch used
-here. The chemical bias plays no part in the argument and is taken over unchanged from the
-{doc}`acceptance-criterion`, so only the configurational term is at issue.
+The {doc}`NCMC switch <ncmc-switching>` accepts a move with the accumulated work $W$ in place of the
+instantaneous energy difference, and states that this preserves the sampled distribution for any switch
+length. This page derives that statement from detailed balance, for the deterministic velocity-Verlet
+switch used here. The chemical bias plays no part in the argument and is taken over unchanged from the
+{doc}`acceptance criterion <acceptance-criterion>`, so only the configurational term is at issue.
 
 ## The move as a phase-space map
 
 We work in the full phase space, with a point $z = (x, p)$ collecting positions and momenta, and write
-$\bar z = (x, -p)$ for the momentum-reversed point. The target is the semi-grand distribution of the
-{doc}`semi-grand-ensemble`, extended to momenta,
+$\bar z = (x, -p)$ for the momentum-reversed point. The target is the {doc}`semi-grand distribution
+<semi-grand-ensemble>`, extended to momenta,
 
 $$
 \pi(z, \mathbf{n}) \propto e^{-\beta H(z,\mathbf{n})} \prod_i e^{\beta\mu_{\mathrm{H}^+} n_i},
@@ -31,7 +31,7 @@ whose endpoint lies in state $\mathbf{n}'$ and is accepted with probability $A(z
 the same construction with the schedule reversed, $\lambda: 1 \to 0$, defines a second deterministic map
 $\Phi_\text{rev}$, which is the one the reverse move follows. That reverse move starts from the
 momentum-reversed endpoint $\bar z_M$ in state $\mathbf{n}'$. The occupancy change
-$\nu_i = n_i' - n_i$ is the quantity defined in the {doc}`acceptance-criterion`.
+$\nu_i = n_i' - n_i$ is the quantity defined in the {doc}`acceptance criterion <acceptance-criterion>`.
 
 ## Two properties of the propagation
 
@@ -48,7 +48,8 @@ The only randomness in the move is therefore the initial draw of $z_0$ from the 
 accept/reject decision.
 
 Both properties are statements about exact arithmetic, and neither holds exactly in floating point.
-{doc}`finite-precision` sets out what this does and does not change, and why the chain remains unbiased.
+{doc}`Finite precision <finite-precision>` sets out what this does and does not change, and why the
+chain remains unbiased.
 
 ## The energy change is the work
 
@@ -70,8 +71,8 @@ $$
 Conservation under the propagation is a property of the continuous dynamics. A finite timestep leaves a
 residual, the shadow work, which the accumulated $W$ does not contain, so the identity above holds to
 within that residual rather than identically. Symplecticity keeps the residual bounded rather than
-allowing it to accumulate over the switch, and {doc}`finite-precision` takes up its size and its
-consequences.
+allowing it to accumulate over the switch, and {doc}`finite precision <finite-precision>` takes up its
+size and its consequences.
 
 ## Detailed balance fixes the acceptance
 
@@ -92,8 +93,8 @@ $$
 $$
 
 using the result above. The remaining chemical factor is the one that appeared in the instantaneous
-derivation, and it becomes the chemical bias by the same reference-compound argument (see
-{doc}`acceptance-criterion`). The Metropolis choice
+derivation, and it becomes the chemical bias by the same reference-compound argument (see the
+{doc}`acceptance criterion <acceptance-criterion>`). The Metropolis choice
 
 $$
 A(z_0 \to z_M) = \min\!\left\{1,\; e^{-\beta\left(W + \sum_i \nu_i\left[k_\mathrm{B}T\ln 10\,(\mathrm{pH}-\mathrm{p}K^\text{ref}_{a,i}) + \Delta G^\text{ref}_{\mathrm{A}^-,i}\right]\right)}\right\}
@@ -117,13 +118,14 @@ from the detailed balance above.
 
 Two requirements complete the picture. First, a rejected move returns the system to the
 momentum-reversed starting point rather than discarding the switch, which is the reason the default
-protocol reverses the momenta on rejection. Second, the solute is held fixed during the switch, so the
-neighbor geometry that defines the proposal is identical in the forward and reverse directions, keeping
-the proposal ratio symmetric as assumed in the {doc}`acceptance-criterion`.
+protocol reverses the momenta on rejection. Second, the titrating residues are held fixed during the
+switch, so the neighbor geometry that defines the proposal is identical in the forward and reverse
+directions, keeping the proposal ratio symmetric as assumed in the {doc}`acceptance criterion
+<acceptance-criterion>`.
 
 ```{seealso}
 The deterministic switch integrator and its momentum handling are in {mod}`protonica.integrator`. The
 protocol and the work accumulator are in {mod}`protonica.ncmc`, and the parameter path they drive is
-delivered by {mod}`protonica.offsets` (see {doc}`parameter-offsets`). The velocity treatment on
-rejection is the `rejection_velocities` option (see {doc}`../guide/titration-settings`).
+delivered by {mod}`protonica.offsets` (see {doc}`parameter offsets <parameter-offsets>`). The velocity
+treatment on rejection is the `rejection_velocities` option (see {doc}`../guide/titration-settings`).
 ```

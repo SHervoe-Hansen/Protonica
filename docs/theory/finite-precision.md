@@ -1,11 +1,12 @@
 # Finite precision: chaos, the shadow Hamiltonian, and the chain
 
-The {doc}`ncmc-detailed-balance` derives the acceptance criterion from two properties of the switching
-propagator. It is symplectic, so the forward map has unit Jacobian, and it is time-reversible, so
-reversing the momenta and running the protocol backwards retraces the forward trajectory exactly. Both
-statements are theorems about exact arithmetic. Neither holds exactly in floating point, and molecular
-dynamics is chaotic, so the departures do not remain small. This page sets out what actually fails, what
-does not, and why the sampled distribution is nonetheless the one the previous page derived.
+The {doc}`detailed balance of the NCMC switch <ncmc-detailed-balance>` derives the acceptance
+criterion from two properties of the switching propagator. It is symplectic, so the forward map has
+unit Jacobian, and it is time-reversible, so reversing the momenta and running the protocol
+backwards retraces the forward trajectory exactly. Both statements are theorems about exact
+arithmetic. Neither holds exactly in floating point, and molecular dynamics is chaotic, so the
+departures do not remain small. This page sets out what actually fails, what does not, and why the
+sampled distribution is nonetheless the one the previous page derived.
 
 ## The trajectory is chaotic
 
@@ -23,8 +24,8 @@ a few tens of picoseconds, which is comparable to the length of one NCMC switch 
 Any change that perturbs the arithmetic will consequently produce a completely different trajectory
 within a switch or two.
 
-Several such changes are unavoidable, and none of them constitutes a defect. The parameter-offset
-delivery of {doc}`parameter-offsets` computes an effective charge as $q^\text{base} + \lambda\,\Delta q$,
+Several such changes are unavoidable, and none of them constitutes a defect. The {doc}`parameter-offset
+delivery <parameter-offsets>` computes an effective charge as $q^\text{base} + \lambda\,\Delta q$,
 whereas the direct route stored the state's charge outright. The two agree to about one unit in the last
 place, so the two implementations are not bit-identical, and a run performed before the migration will
 not reproduce step for step afterwards. Single and mixed precision alter the arithmetic more coarsely
@@ -75,10 +76,11 @@ The discretization therefore enters as a systematic displacement of order $\Delt
 timestep and reduced by shortening it, rather than as an uncontrolled drift away from the target
 distribution.
 Third, the propagation segments of a switch do not conserve $H$ exactly, and the difference is the shadow
-work that the {doc}`ncmc-detailed-balance` sets aside. Because the accumulated $W$ counts the
-perturbation steps alone, that residual is left out of the acceptance argument. The bounded envelope of
-the first consequence is what keeps it from growing with the length of the switch, so it remains a
-timestep-controlled $O(\Delta t^2)$ term rather than one that worsens as segments are added.
+work that the {doc}`detailed-balance derivation <ncmc-detailed-balance>` sets aside. Because the
+accumulated $W$ counts the perturbation steps alone, that residual is left out of the acceptance
+argument. The bounded envelope of the first consequence is what keeps it from growing with the length of
+the switch, so it remains a timestep-controlled $O(\Delta t^2)$ term rather than one that worsens as
+segments are added.
 
 The chaotic divergence discussed above has a corresponding statement in the *shadowing* property.
 Although the computed trajectory departs from the exact trajectory of its own initial condition, it

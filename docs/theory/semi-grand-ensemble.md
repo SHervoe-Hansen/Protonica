@@ -16,7 +16,7 @@ $\psi$, number $N_s$), the solvent (coordinates $\mathbf{X}$, number $N_w$), and
 $$
 \Omega(\mu_s,\mu_w,\mu_{\mathrm{H}^+},V,T) = \sum_{N_s,N_w,N_{\mathrm{H}^+}} \int d\psi \int d\mathbf{X}
 \int d\mathbf{R}\; \frac{1}{N_s!\,N_w!\,N_{\mathrm{H}^+}!}\,
-e^{-\beta U(\psi,\mathbf{X},\mathbf{R}) + \beta\mu_s N_s + \beta\mu_w N_w + \beta\mu_{\mathrm{H}^+} N_{\mathrm{H}^+}}.
+e^{-\beta U(\psi,\mathbf{X},\mathbf{R}) + \beta\mu_s N_s + \beta\mu_w N_w + \beta\mu_{\mathrm{H}^+} N_{\mathrm{H}^+}},
 $$
 
 in which $\beta = 1/k_\mathrm{B}T$ is the inverse temperature, a convention kept throughout the theory
@@ -58,10 +58,10 @@ a titratable residue need not present exactly one. Histidine presents two, its $
 $\varepsilon$ ring nitrogens, which carry different reference $\mathrm{p}K_a$ values and therefore enter
 as two independent entries, with the doubly protonated form having both set to one. A carboxylate
 presents a single binding position, although the force field may place its one bound proton in any of
-several equivalent positions. The sampling of {doc}`move-selection` gathers the binding positions of a
-residue back together and proposes changes residue by residue, calling that second multiplicity the
-microstate degeneracy, but the index $i$ in every acceptance expression of the following pages runs over
-binding positions, one $\mathrm{p}K_a$ and one reference free energy apiece.
+several equivalent positions. The moves of {doc}`move selection <move-selection>` gather the binding
+positions of a residue back together and propose changes residue by residue, calling that second
+multiplicity the microstate degeneracy, but the index $i$ in every acceptance expression of the
+following pages runs over binding positions, one $\mathrm{p}K_a$ and one reference free energy apiece.
 
 The total number of titratable sites is fixed while their protonated and deprotonated composition
 fluctuates, so this is properly a *semi-grand* ensemble, denoted $(\Delta\mu, V, T)$. The conjugate
@@ -128,7 +128,7 @@ $$
 is the ordinary acid-base equilibrium of the titratable group. At equilibrium the chemical potentials of
 the two site forms and the released proton therefore balance,
 $\mu_\mathrm{AH} = \mu_{\mathrm{A}^-} + \mu_{\mathrm{H}^+}$. The change in chemical potential upon
-deprotonation is consequently exactly the proton chemical potential,
+protonation is consequently exactly the proton chemical potential,
 
 $$
 \Delta\mu = \mu_\mathrm{AH} - \mu_{\mathrm{A}^-} = \mu_{\mathrm{H}^+}.
@@ -146,13 +146,13 @@ so that choosing a pH fixes the single thermodynamic variable of the ensemble. T
 pH through $\mu_{\mathrm{H}^+}$, and a simulation that samples the ensemble at a fixed pH is by
 construction constant-pH molecular dynamics. Each fixed $\mathbf{n}$ is an ordinary $NVT$ ensemble with
 its own conformational distribution, and the simulation moves between these ensembles as the occupancies
-change. The {doc}`acceptance-criterion` derives the rule that generates those moves, and in doing so
-replaces the standard-state $\mu^\circ_{\mathrm{H}^+}$ with the experimentally anchored
-$\mathrm{p}K_a$.
+change. The {doc}`acceptance criterion <acceptance-criterion>` derives the rule that generates those
+moves, and in doing so replaces the standard-state $\mu^\circ_{\mathrm{H}^+}$ with the experimentally
+anchored $\mathrm{p}K_a$.
 
 ```{seealso}
 The protonation state vector $\mathbf{n}$ is realized site by site as the
 {class}`~protonica.titration_data.TitrationSite` objects (each $n_i$ an occupancy of one site), and the
 sampling of $\mathbf{n}$ at fixed $\mu_{\mathrm{H}^+}$ is driven by {mod}`protonica.titration`. The rule
-that sets the state populations is derived in {doc}`acceptance-criterion`.
+that sets the state populations is derived in the {doc}`acceptance criterion <acceptance-criterion>`.
 ```
