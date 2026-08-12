@@ -53,6 +53,7 @@ import numpy as np
 import openmm as mm
 from openmm import unit as u
 
+from .integrator import MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX
 from .titration_data import Atom, ExceptionParams
 # ============================================================
 # Utility helpers
@@ -583,9 +584,6 @@ class NCMCDriver:
         """
         lambdas = self.lambda_schedule()
 
-        MD = 0
-        NCMC = 1
-
         # Snapshot the structural-sampling clock before the switch: its propagation steps are Monte
         # Carlo machinery, not production MD, so the context step count and time are restored in the
         # finally below (on accept, reject, and error alike).
@@ -601,7 +599,7 @@ class NCMCDriver:
         # the rejected-move protocol undoes.
         with suspend_barostats(context), suspend_thermostats(context):
 
-            compound_integrator.setCurrentIntegrator(NCMC)
+            compound_integrator.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
 
             try:
                 # Assert the lambda=0 endpoint before the first segment so the switch is correct
@@ -630,7 +628,7 @@ class NCMCDriver:
                         compound_integrator.step(self.propagation_kernel.steps_per_segment)
 
             finally:
-                compound_integrator.setCurrentIntegrator(MD)
+                compound_integrator.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
                 context.setStepCount(step_count_before)
                 context.setTime(time_before)
 

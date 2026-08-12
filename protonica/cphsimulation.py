@@ -48,7 +48,8 @@ from .titration_data import TitrationData
 from .protonation import ProtonationController
 from .titration import TitrationManager
 from .ncmc import NCMCDriver, PropagationKernel
-from .integrator import selectFrozenAtoms, setFrozenAtoms, NCMC_INTEGRATOR_INDEX
+from .integrator import (selectFrozenAtoms, setFrozenAtoms,
+                         MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from .protonationbuilder import bindNonbondedExceptions
 from .io import CpHMDLogWriter
 from .offsets import ProtonationLambdas
@@ -215,13 +216,15 @@ class CpHSimulation(Simulation):
 
         # Search for temperature
         try:
-            self.temperature = self.compoundIntegrator.getIntegrator(0).getTemperature()
+            self.temperature = self.compoundIntegrator.getIntegrator(
+                MD_INTEGRATOR_INDEX).getTemperature()
         except AttributeError:
             raise RuntimeError('Molecular dynamics integrator for structural sampling must expose getTemperature().')
 
         # Check if propagation integrator expose temperature and if so it must be equal to the structural sampling one
         try:
-            propagation_integrator_temperature = self.compoundIntegrator.getIntegrator(1).getTemperature()
+            propagation_integrator_temperature = self.compoundIntegrator.getIntegrator(
+                NCMC_INTEGRATOR_INDEX).getTemperature()
         except AttributeError:  # We are expecting the integrator to be NVE when getTemperature() is missing.
             pass
         else:

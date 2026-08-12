@@ -7,7 +7,7 @@ from openmm import app, unit, Vec3
 
 from protonica.cphforcefield import CpHForceField
 from protonica.protonationbuilder import ProtonationBuilder
-from protonica.integrator import createCpHMDIntegrator
+from protonica.integrator import createCpHMDIntegrator, MD_INTEGRATOR_INDEX
 from protonica.cphsimulation import CpHSimulation
 from protonica.protonationbuilder import _dihedral_deg
 from protonica.tests._amber_inputs import amber_input, TITRATABLE_PROTONS, STANDARD_NAME_CASES
@@ -386,7 +386,8 @@ def _count_basin_flips(builder, cph_ff, temperature, n_blocks=2500, steps_per_bl
     system = cph_ff.createSystem(topology)  # native force field only; no restraints added
 
     integrator = createCpHMDIntegrator(langevin_temperature=temperature * unit.kelvin)
-    integrator.getIntegrator(0).setRandomNumberSeed(seed)   # reproducible thermostat noise
+    # reproducible thermostat noise
+    integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(seed)
     platform = mm.Platform.getPlatformByName("Reference")
     simulation = CpHSimulation(topology, system, integrator, sites, platform)
     simulation.context.setPositions(positions)

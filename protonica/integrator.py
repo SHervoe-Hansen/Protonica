@@ -47,8 +47,15 @@ from openmm import unit as u
 from openmm import CompoundIntegrator, LangevinMiddleIntegrator, CustomIntegrator, Vec3
 
 
-# Index of the NCMC switching propagator within the CompoundIntegrator built below.
-# Index 0 is the structural-sampling MD integrator.
+# Indices of the two integrators within a CpHMD CompoundIntegrator. They are the contract every
+# such compound follows, not merely a property of the one built below: CpHSimulation accepts a
+# caller's own CompoundIntegrator, so the ordering is an agreement between it, the NCMC driver,
+# and the caller. Import these rather than writing the literals.
+
+#: Index of the structural-sampling MD integrator within a CpHMD ``CompoundIntegrator``.
+MD_INTEGRATOR_INDEX = 0
+
+#: Index of the NCMC switching propagator within a CpHMD ``CompoundIntegrator``.
 NCMC_INTEGRATOR_INDEX = 1
 
 # Residue names treated as solvent water. Everything else is "solute" for the purposes of
@@ -155,7 +162,8 @@ def createCpHMDIntegrator(
     ncmc_integrator = _createNCMCPropagator(vv_stepsize, vv_constraint_tolerance)
 
     cphmd_compound = CompoundIntegrator()
-    cphmd_compound.addIntegrator(md_integrator)    # index 0
+    # addIntegrator appends, so the call order is what fixes the two indices.
+    cphmd_compound.addIntegrator(md_integrator)    # index MD_INTEGRATOR_INDEX (0)
     cphmd_compound.addIntegrator(ncmc_integrator)  # index NCMC_INTEGRATOR_INDEX (1)
     return cphmd_compound
 

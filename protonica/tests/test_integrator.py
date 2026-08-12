@@ -24,6 +24,7 @@ from protonica.integrator import (
     createCpHMDIntegrator,
     selectFrozenAtoms,
     setFrozenAtoms,
+    MD_INTEGRATOR_INDEX,
     NCMC_INTEGRATOR_INDEX,
 )
 from protonica.titration_data import TitrationSite, ProtonationState
@@ -113,7 +114,7 @@ def _barostatted_lj_context(compound, box=2.5, n=64):
     barostat.setRandomNumberSeed(31)
     system.addForce(barostat)
 
-    compound.getIntegrator(0).setRandomNumberSeed(17)
+    compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
     ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions(positions * u.nanometer)
     ctx.setVelocitiesToTemperature(298.15 * u.kelvin, 5)
@@ -168,7 +169,7 @@ def test_md_integrator_ignores_ncmc_freeze_mask():
     ctx.setVelocities([mm.Vec3(20, 0, 0), mm.Vec3(20, 0, 0)] * u.nanometer / u.picosecond)
     setFrozenAtoms(compound.getIntegrator(NCMC_INTEGRATOR_INDEX), {0}, system.getNumParticles())
 
-    compound.setCurrentIntegrator(0)
+    compound.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
     compound.step(30)
 
     assert abs(_x(ctx, 0)) > 1e-3                       # moved under MD despite the NCMC freeze
@@ -211,6 +212,23 @@ def test_selectFrozenAtoms_titratable_missing_residue_index_raises():
         selectFrozenAtoms(_titratable_topology(), "titratable", titration_sites=[_site(999)])
 
 
+def test_integrator_indices_match_the_compound_layout():
+    # Every other test names the two integrators through these constants, so this is the one place
+    # their values are pinned: index 0 holds the Langevin structural sampler and index 1 the
+    # freeze-capable velocity-Verlet propagator. Renumbering the constants without renumbering
+    # addIntegrator (or the reverse) fails here rather than silently writing the freeze mask onto
+    # the MD integrator, which would hold the solute fixed during structural sampling and raise
+    # nothing at all.
+    assert (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX) == (0, 1)
+
+    compound = createCpHMDIntegrator()
+    assert isinstance(compound.getIntegrator(MD_INTEGRATOR_INDEX), mm.LangevinMiddleIntegrator)
+    ncmc = compound.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    assert isinstance(ncmc, mm.CustomIntegrator)
+    assert "mobile" in [ncmc.getPerDofVariableName(i)
+                        for i in range(ncmc.getNumPerDofVariables())]
+
+
 def test_createCpHMDIntegrator_applies_non_default_parameters():
     # The defaults are exercised everywhere else; pin that the non-default knobs actually reach both
     # integrators of the compound (index 0 Langevin MD, index 1 NCMC velocity-Verlet).
@@ -222,7 +240,7 @@ def test_createCpHMDIntegrator_applies_non_default_parameters():
         vv_stepsize=0.5 * u.femtosecond,
         vv_constraint_tolerance=1e-7,
     )
-    md = integ.getIntegrator(0)
+    md = integ.getIntegrator(MD_INTEGRATOR_INDEX)
     ncmc = integ.getIntegrator(NCMC_INTEGRATOR_INDEX)
     assert md.getTemperature().value_in_unit(u.kelvin) == pytest.approx(310.0)
     assert md.getFriction().value_in_unit(u.picosecond**-1) == pytest.approx(2.0)
@@ -294,7 +312,7 @@ def test_barostat_does_not_move_the_box_during_ncmc_propagation():
     compound.step(200)
     assert _volume(ctx) == pytest.approx(volume_before, rel=1e-12)   # switch stays at fixed volume
 
-    compound.setCurrentIntegrator(0)                                 # positive control
+    compound.setCurrentIntegrator(MD_INTEGRATOR_INDEX)               # positive control
     volume_before = _volume(ctx)
     compound.step(200)
     assert _volume(ctx) != pytest.approx(volume_before, rel=1e-12)   # MD really is barostatted

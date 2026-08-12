@@ -31,7 +31,8 @@ from protonica.ncmc import (
     NCMCDriver,
     NCMCMove,
 )
-from protonica.integrator import createCpHMDIntegrator
+from protonica.integrator import (createCpHMDIntegrator,
+                                  MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from protonica.cphsimulation import CpHSimulation
 from protonica.offsets import ProtonationLambdas
 from protonica.titration_data import (
@@ -114,7 +115,7 @@ def _barostat_context(kind="isotropic", ncmc_integrator=None, box=2.5, n=64):
         compound.addIntegrator(mm.LangevinMiddleIntegrator(
             298.15 * u.kelvin, 1.0 / u.picosecond, 2.0 * u.femtosecond))
         compound.addIntegrator(ncmc_integrator)
-    compound.getIntegrator(0).setRandomNumberSeed(17)
+    compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
 
     ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions(positions * u.nanometer)
@@ -151,7 +152,7 @@ def _thermostat_context(ncmc_integrator=None, collision_frequency=1000.0, n=32):
         compound.addIntegrator(mm.LangevinMiddleIntegrator(
             298.15 * u.kelvin, 1.0 / u.picosecond, 2.0 * u.femtosecond))
         compound.addIntegrator(ncmc_integrator)
-    compound.getIntegrator(0).setRandomNumberSeed(17)
+    compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
 
     ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions(np.zeros((n, 3)) * u.nanometer)
@@ -263,7 +264,7 @@ def test_suspend_barostats_reaches_the_live_context():
     # so the same barostatted MD steps must leave the box alone inside the block and resize it
     # outside. This also pins that zeroing the frequency needs no Context.reinitialize.
     _, _, compound, ctx = _barostat_context()
-    compound.setCurrentIntegrator(0)
+    compound.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
 
     with suspend_barostats(ctx):
         volume_before = _volume(ctx)
@@ -328,7 +329,7 @@ def test_suspend_thermostats_reaches_the_live_context():
     # forces, so velocity-Verlet leaves the velocities untouched and any change is a collision.
     _, _, compound, ctx = _thermostat_context(ncmc_integrator=mm.VerletIntegrator(
         2.0 * u.femtosecond))
-    compound.setCurrentIntegrator(1)
+    compound.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
 
     with suspend_thermostats(ctx):
         before = _velocities(ctx).copy()
@@ -484,7 +485,7 @@ def test_ncmc_driver_restores_md_integrator_and_applies_final_state():
     _, nb, integ, ctx = _two_charge_context()
     a_from = [_atom("A", 0, 0.8), _atom("B", 1, 0.8)]
     a_to = [_atom("A", 0, -0.5), _atom("B", 1, -0.5)]
-    integ.setCurrentIntegrator(1)                        # pretend we were mid-NCMC
+    integ.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)                # pretend we were mid-NCMC
     NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=2)).run(
         ctx, integ, _linear_apply_at(ctx, nb, a_from, a_to))
     assert integ.getCurrentIntegrator() == 0             # switched back to MD (via finally)
@@ -521,11 +522,11 @@ def test_ncmc_driver_holds_the_volume_fixed_under_a_barostat():
         2.0 * u.femtosecond))
     driver = NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=40))
 
-    compound.setCurrentIntegrator(1)                                 # positive control
+    compound.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)             # positive control
     volume_before = _volume(ctx)
     compound.step(160)                                               # the same 4 x 40 steps
     assert _volume(ctx) != pytest.approx(volume_before, rel=1e-12)   # unguarded: box moves
-    compound.setCurrentIntegrator(0)
+    compound.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
 
     volume_before = _volume(ctx)
     driver.run(ctx, compound, lambda lam: None)                      # an empty switch, real steps
@@ -543,11 +544,11 @@ def test_ncmc_driver_leaves_the_momenta_to_the_switch_under_a_thermostat():
         2.0 * u.femtosecond))
     driver = NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=40))
 
-    compound.setCurrentIntegrator(1)                                 # positive control
+    compound.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)             # positive control
     before = _velocities(ctx).copy()
     compound.step(160)                                               # the same 4 x 40 steps
     assert not np.allclose(_velocities(ctx), before)                 # unguarded: momenta redrawn
-    compound.setCurrentIntegrator(0)
+    compound.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
 
     before = _velocities(ctx).copy()
     driver.run(ctx, compound, lambda lam: None)                      # an empty switch, real steps

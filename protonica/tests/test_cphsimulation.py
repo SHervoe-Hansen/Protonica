@@ -8,7 +8,8 @@ import openmm.app as app
 from openmm import Platform, unit
 
 from protonica.cphsimulation import CpHSimulation, _resolve_ncmc_driver
-from protonica.integrator import createCpHMDIntegrator, NCMC_INTEGRATOR_INDEX
+from protonica.integrator import (createCpHMDIntegrator,
+                                  MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from protonica.ncmc import NCMCDriver, PropagationKernel
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 from protonica.moves import Scheduler
@@ -473,7 +474,7 @@ def _npt_as4_sim(pH=7.0, ncmc_driver=None, barostat_frequency=25, box=2.5, n_sol
     )
 
     integrator = createCpHMDIntegrator(langevin_temperature=300 * unit.kelvin)
-    integrator.getIntegrator(0).setRandomNumberSeed(17)
+    integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
     sim = CpHSimulation(top, system, integrator, [site],
                         Platform.getPlatformByName("Reference"),
                         scheduler=Scheduler(pair_probability=0.0),
