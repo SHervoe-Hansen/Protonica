@@ -9,7 +9,7 @@ from openmm import Platform, unit
 
 from protonica.cphsimulation import CpHSimulation, _resolve_ncmc_driver
 from protonica.integrator import createCpHMDIntegrator, NCMC_INTEGRATOR_INDEX
-from protonica.ncmc import NCMCDriver
+from protonica.ncmc import NCMCDriver, PropagationKernel
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 from protonica.moves import Scheduler
 from protonica.io import load_log
@@ -403,6 +403,111 @@ def test_runCpHMD_fires_md_reporters_on_the_clean_clock():
     reported = [int(line) for line in buf.getvalue().splitlines()
                 if line and not line.startswith("#")]
     assert reported == [10, 20, 30, 40]
+
+
+# ---------------------------------------------------------------------------
+# runCpHMD under a barostat: NPT structural sampling, fixed-volume switches
+# ---------------------------------------------------------------------------
+
+def _volume(context):
+    a, b, c = context.getState().getPeriodicBoxVectors()
+    return (a[0] * b[1] * c[2]).value_in_unit(unit.nanometer ** 3)
+
+
+class _VolumeRecordingDriver(NCMCDriver):
+    """An NCMCDriver that records the box volume before and after every switch it runs."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.volumes = []
+
+    def run(self, context, compound_integrator, apply_at):
+        before = _volume(context)
+        try:
+            return super().run(context, compound_integrator, apply_at)
+        finally:
+            self.volumes.append((before, _volume(context)))
+
+
+def _npt_as4_sim(pH=7.0, ncmc_driver=None, barostat_frequency=25, box=2.5, n_solvent=60):
+    """
+    The live AS4 site above, made periodic and coupled to a MonteCarloBarostat.
+
+    The solvent is a dilute Lennard-Jones gas of one-site HOH residues, far enough from its
+    equilibrium density that the barostat readily expands the box during the MD portion of a run
+    (which is what makes "the volume never moved during a switch" a meaningful statement).
+    """
+    system = mm.System()
+    system.setDefaultPeriodicBoxVectors(mm.Vec3(box, 0, 0), mm.Vec3(0, box, 0), mm.Vec3(0, 0, box))
+    nb = mm.NonbondedForce()
+    nb.setNonbondedMethod(mm.NonbondedForce.CutoffPeriodic)
+    nb.setCutoffDistance(0.6 * unit.nanometer)
+
+    top = app.Topology()
+    chain = top.addChain(id="A")
+    res = top.addResidue("AS4", chain, id="1")
+    top.addAtom("OD1", app.element.oxygen, res)
+    top.addAtom("HD11", app.element.hydrogen, res)
+    for _ in range(2):                                       # OD1, HD11
+        system.addParticle(12.0)
+        nb.addParticle(0.0, 0.3, 0.5)
+    for i in range(n_solvent):
+        hoh = top.addResidue("HOH", chain, id=str(i + 2))
+        top.addAtom("O", app.element.oxygen, hoh)
+        system.addParticle(39.948 * unit.amu)
+        nb.addParticle(0.0, 0.34 * unit.nanometer, 0.996 * unit.kilojoule_per_mole)
+    system.addForce(nb)
+
+    barostat = mm.MonteCarloBarostat(1.0 * unit.bar, 300 * unit.kelvin, barostat_frequency)
+    barostat.setRandomNumberSeed(31)
+    system.addForce(barostat)
+
+    site = TitrationSite(
+        residue_index=0, residue_name="AS4", current_state=0,
+        protonation_states=[
+            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.8, 0.3, 0.5)),
+                                    Atom("HD11", 1, NonBondedParams(0.0, 0.3, 0.5))], proton_count=0),
+            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.5, 0.3, 0.5)),
+                                    Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], proton_count=1),
+        ],
+    )
+
+    integrator = createCpHMDIntegrator(langevin_temperature=300 * unit.kelvin)
+    integrator.getIntegrator(0).setRandomNumberSeed(17)
+    sim = CpHSimulation(top, system, integrator, [site],
+                        Platform.getPlatformByName("Reference"),
+                        scheduler=Scheduler(pair_probability=0.0),
+                        ncmc_driver=ncmc_driver)
+    sim.setpH(pH)
+    positions = np.empty((system.getNumParticles(), 3))
+    positions[0] = [0.0, 0.0, 0.0]
+    positions[1] = [0.1, 0.0, 0.0]
+    positions[2:] = np.random.default_rng(0).uniform(0.3, box, size=(n_solvent, 3))
+    sim.context.setPositions(positions * unit.nanometer)
+    sim.context.setVelocitiesToTemperature(300 * unit.kelvin, 7)
+    return sim, barostat
+
+
+def test_runCpHMD_under_a_barostat_switches_at_fixed_volume():
+    # End to end in NPT: the barostat samples the box during the structural MD, but every NCMC
+    # switch runs at the volume it started from, and the barostat is handed back untouched.
+    #
+    # The proposals are seeded because a single two-state site can propose "stay" in every sweep
+    # of a short run (a null proposal runs no switch), which would leave nothing to assert on.
+    import random
+    random.seed(1234)
+    driver = _VolumeRecordingDriver(n_segments=4,
+                                    propagation_kernel=PropagationKernel(steps_per_segment=10))
+    sim, barostat = _npt_as4_sim(ncmc_driver=driver)
+    volume_start = _volume(sim.context)
+
+    sim.runCpHMD(4, 50)
+
+    assert driver.volumes                                              # switches really ran
+    for before, after in driver.volumes:
+        assert after == pytest.approx(before, rel=1e-12)               # fixed volume per switch
+    assert _volume(sim.context) != pytest.approx(volume_start, rel=1e-12)   # MD is barostatted
+    assert barostat.getFrequency() == 25                               # left as the caller set it
 
 
 def test_acceptance_rate_is_nan_before_any_move():

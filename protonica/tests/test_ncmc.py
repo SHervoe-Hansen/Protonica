@@ -10,6 +10,8 @@ directly:
 - the lambda schedule,
 - NCMCDriver.run -- including the exact identity that with NO propagation the accumulated
   work telescopes to Delta U = U(final) - U(initial),
+- suspend_barostats / suspend_thermostats and the fixed-volume, own-momenta switch they
+  guarantee, whatever propagator sits at index 1,
 - NCMCMove.run/reject and its restore-on-exception guard,
 and finally a live run_ncmc_stage that drives a real switch + acceptance + apply/reject.
 """
@@ -21,6 +23,8 @@ from openmm import unit as u
 from protonica.ncmc import (
     cache_state,
     restore_state,
+    suspend_barostats,
+    suspend_thermostats,
     WorkAccumulator,
     LinearPerturbation,
     PropagationKernel,
@@ -60,6 +64,108 @@ def _two_charge_context(q0=0.8, q1=0.8, r=0.4):
     ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(r, 0, 0)] * u.nanometer)
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 1234)
     return system, nb, integ, ctx
+
+
+def _make_barostat(kind):
+    """One barostat of each flavour OpenMM ships, all attempting a volume move every step."""
+    if kind == "isotropic":
+        return mm.MonteCarloBarostat(1.0 * u.bar, 298.15 * u.kelvin, 1)
+    if kind == "anisotropic":
+        return mm.MonteCarloAnisotropicBarostat(
+            mm.Vec3(1.0, 1.0, 1.0) * u.bar, 298.15 * u.kelvin, True, True, True, 1)
+    if kind == "membrane":
+        return mm.MonteCarloMembraneBarostat(
+            1.0 * u.bar, 0.0 * u.bar * u.nanometer, 298.15 * u.kelvin,
+            mm.MonteCarloMembraneBarostat.XYIsotropic, mm.MonteCarloMembraneBarostat.ZFree, 1)
+    if kind == "flexible":
+        return mm.MonteCarloFlexibleBarostat(1.0 * u.bar, 298.15 * u.kelvin, 1)
+    raise AssertionError(f"unknown barostat kind {kind!r}")
+
+
+def _barostat_context(kind="isotropic", ncmc_integrator=None, box=2.5, n=64):
+    """
+    A periodic Lennard-Jones gas under a seeded barostat, on a two-integrator compound.
+
+    A dilute gas far from its equilibrium density, so an active barostat resizes the box
+    unmistakably within a couple of hundred steps. ``ncmc_integrator`` replaces the propagator at
+    index 1: pass a stock OpenMM integrator (or any CustomIntegrator carrying
+    ``addUpdateContextState``) to model a user-supplied propagator that does let a barostat act,
+    which is exactly the case suspend_barostats has to cover.
+    """
+    system = mm.System()
+    system.setDefaultPeriodicBoxVectors(mm.Vec3(box, 0, 0), mm.Vec3(0, box, 0), mm.Vec3(0, 0, box))
+    nb = mm.NonbondedForce()
+    nb.setNonbondedMethod(mm.NonbondedForce.CutoffPeriodic)
+    nb.setCutoffDistance(0.9 * u.nanometer)
+    positions = np.random.default_rng(0).uniform(0.0, box, size=(n, 3))
+    for _ in range(n):
+        system.addParticle(39.948 * u.amu)                     # argon
+        nb.addParticle(0.0, 0.34 * u.nanometer, 0.996 * u.kilojoule_per_mole)
+    system.addForce(nb)
+
+    barostat = _make_barostat(kind)
+    barostat.setRandomNumberSeed(31)
+    system.addForce(barostat)
+
+    if ncmc_integrator is None:
+        compound = createCpHMDIntegrator()
+    else:
+        compound = mm.CompoundIntegrator()
+        compound.addIntegrator(mm.LangevinMiddleIntegrator(
+            298.15 * u.kelvin, 1.0 / u.picosecond, 2.0 * u.femtosecond))
+        compound.addIntegrator(ncmc_integrator)
+    compound.getIntegrator(0).setRandomNumberSeed(17)
+
+    ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
+    ctx.setPositions(positions * u.nanometer)
+    ctx.setVelocitiesToTemperature(298.15 * u.kelvin, 5)
+    return system, barostat, compound, ctx
+
+
+def _volume(ctx):
+    a, b, c = ctx.getState().getPeriodicBoxVectors()
+    return (a[0] * b[1] * c[2]).value_in_unit(u.nanometer ** 3)
+
+
+def _thermostat_context(ncmc_integrator=None, collision_frequency=1000.0, n=32):
+    """
+    Free particles under a seeded AndersenThermostat, on a two-integrator compound.
+
+    The system carries no forces beyond the thermostat itself, so a plain velocity-Verlet
+    propagator leaves the velocities EXACTLY unchanged and any difference is a thermostat
+    collision and nothing else. The collision frequency is deliberately extreme (1000/ps against a
+    2 fs step is a ~86% chance per particle per step) to make that difference unmissable.
+    ``ncmc_integrator`` replaces the propagator at index 1, as in ``_barostat_context``.
+    """
+    system = mm.System()
+    for _ in range(n):
+        system.addParticle(12.0)
+    thermostat = mm.AndersenThermostat(298.15 * u.kelvin, collision_frequency / u.picosecond)
+    thermostat.setRandomNumberSeed(31)
+    system.addForce(thermostat)
+
+    if ncmc_integrator is None:
+        compound = createCpHMDIntegrator()
+    else:
+        compound = mm.CompoundIntegrator()
+        compound.addIntegrator(mm.LangevinMiddleIntegrator(
+            298.15 * u.kelvin, 1.0 / u.picosecond, 2.0 * u.femtosecond))
+        compound.addIntegrator(ncmc_integrator)
+    compound.getIntegrator(0).setRandomNumberSeed(17)
+
+    ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
+    ctx.setPositions(np.zeros((n, 3)) * u.nanometer)
+    ctx.setVelocitiesToTemperature(298.15 * u.kelvin, 5)
+    return system, thermostat, compound, ctx
+
+
+def _collision_frequency(ctx):
+    return ctx.getParameter(mm.AndersenThermostat.CollisionFrequency())
+
+
+def _velocities(ctx):
+    return (ctx.getState(getVelocities=True).getVelocities(asNumpy=True)
+            .value_in_unit(u.nanometer / u.picosecond))
 
 
 def _potential(ctx, nb, atoms, lam):
@@ -135,6 +241,129 @@ def test_cache_and_restore_state_restores_box_vectors():
     restore_state(ctx, cached)
     box1 = ctx.getState().getPeriodicBoxVectors(asNumpy=True).value_in_unit(u.nanometer)
     assert np.allclose(box1, box0)
+
+
+# ---------------------------------------------------------------------------
+# suspend_barostats
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kind", ["isotropic", "anisotropic", "membrane", "flexible"])
+def test_suspend_barostats_disables_and_restores_every_flavour(kind):
+    # All four barostats OpenMM ships are recognized, not just the isotropic one.
+    _, barostat, _, ctx = _barostat_context(kind)
+    assert barostat.getFrequency() == 1
+    with suspend_barostats(ctx) as suspended:
+        assert len(suspended) == 1
+        assert barostat.getFrequency() == 0
+    assert barostat.getFrequency() == 1
+
+
+def test_suspend_barostats_reaches_the_live_context():
+    # The suspension has to reach the RUNNING context, not merely a Python-side copy of the force,
+    # so the same barostatted MD steps must leave the box alone inside the block and resize it
+    # outside. This also pins that zeroing the frequency needs no Context.reinitialize.
+    _, _, compound, ctx = _barostat_context()
+    compound.setCurrentIntegrator(0)
+
+    with suspend_barostats(ctx):
+        volume_before = _volume(ctx)
+        compound.step(200)
+        assert _volume(ctx) == pytest.approx(volume_before, rel=1e-12)
+
+    volume_before = _volume(ctx)
+    compound.step(200)
+    assert _volume(ctx) != pytest.approx(volume_before, rel=1e-12)
+
+
+def test_suspend_barostats_restores_frequency_on_exception():
+    # A switch that dies mid-protocol must not leave the barostat switched off for the rest of
+    # the run, which would silently turn the remaining sampling into NVT.
+    _, barostat, _, ctx = _barostat_context()
+    with pytest.raises(RuntimeError):
+        with suspend_barostats(ctx):
+            raise RuntimeError("switch failed mid-protocol")
+    assert barostat.getFrequency() == 1
+
+
+def test_suspend_barostats_restores_the_original_frequency():
+    _, barostat, _, ctx = _barostat_context()
+    barostat.setFrequency(25)
+    with suspend_barostats(ctx):
+        assert barostat.getFrequency() == 0
+    assert barostat.getFrequency() == 25
+
+
+def test_suspend_barostats_leaves_an_already_disabled_barostat_alone():
+    # Frequency 0 already means "off". It is not reported as suspended and, more importantly, the
+    # restore must not switch it on -- that would start sampling the box in a run whose barostat
+    # was deliberately disabled.
+    _, barostat, _, ctx = _barostat_context()
+    barostat.setFrequency(0)
+    with suspend_barostats(ctx) as suspended:
+        assert suspended == []
+        assert barostat.getFrequency() == 0
+    assert barostat.getFrequency() == 0
+
+
+def test_suspend_barostats_without_a_barostat_is_a_noop():
+    _, _, _, ctx = _two_charge_context()
+    with suspend_barostats(ctx) as suspended:
+        assert suspended == []
+
+
+# ---------------------------------------------------------------------------
+# suspend_thermostats
+# ---------------------------------------------------------------------------
+
+def test_suspend_thermostats_disables_and_restores_the_collision_frequency():
+    _, _, _, ctx = _thermostat_context()
+    with suspend_thermostats(ctx) as suspended:
+        assert len(suspended) == 1
+        assert _collision_frequency(ctx) == pytest.approx(0.0)
+    assert _collision_frequency(ctx) == pytest.approx(1000.0)
+
+
+def test_suspend_thermostats_reaches_the_live_context():
+    # As for the barostat, the suspension has to reach the RUNNING context. The system carries no
+    # forces, so velocity-Verlet leaves the velocities untouched and any change is a collision.
+    _, _, compound, ctx = _thermostat_context(ncmc_integrator=mm.VerletIntegrator(
+        2.0 * u.femtosecond))
+    compound.setCurrentIntegrator(1)
+
+    with suspend_thermostats(ctx):
+        before = _velocities(ctx).copy()
+        compound.step(160)
+        assert np.allclose(_velocities(ctx), before)
+
+    before = _velocities(ctx).copy()
+    compound.step(160)
+    assert not np.allclose(_velocities(ctx), before)
+
+
+def test_suspend_thermostats_restores_frequency_on_exception():
+    _, _, _, ctx = _thermostat_context()
+    with pytest.raises(RuntimeError):
+        with suspend_thermostats(ctx):
+            raise RuntimeError("switch failed mid-protocol")
+    assert _collision_frequency(ctx) == pytest.approx(1000.0)
+
+
+def test_suspend_thermostats_leaves_an_already_idle_thermostat_alone():
+    # Collision frequency 0 already means "off": it is not reported as suspended, and the restore
+    # must not switch it on in a run that deliberately left it idle.
+    _, _, _, ctx = _thermostat_context(collision_frequency=0.0)
+    with suspend_thermostats(ctx) as suspended:
+        assert suspended == []
+        assert _collision_frequency(ctx) == pytest.approx(0.0)
+    assert _collision_frequency(ctx) == pytest.approx(0.0)
+
+
+def test_suspend_thermostats_without_a_thermostat_is_a_noop():
+    # No thermostat means no AndersenCollisionFrequency parameter either, so the guard must not
+    # reach for it: touching it would raise on every switch of an ordinary Langevin run.
+    _, _, _, ctx = _two_charge_context()
+    with suspend_thermostats(ctx) as suspended:
+        assert suspended == []
 
 
 # ---------------------------------------------------------------------------
@@ -283,6 +512,84 @@ def test_ncmc_driver_restores_step_count_and_time():
     assert ctx.getState().getTime().value_in_unit(u.picosecond) == pytest.approx(time0)
 
 
+def test_ncmc_driver_holds_the_volume_fixed_under_a_barostat():
+    # The switch must run at fixed volume whatever propagator sits at index 1. Here it is a stock
+    # VerletIntegrator, which updates the context state at every step and therefore DOES let the
+    # barostat act -- the positive control below stumps for that -- so the fixed volume across
+    # driver.run is the guard's doing, not the propagator's.
+    _, barostat, compound, ctx = _barostat_context(ncmc_integrator=mm.VerletIntegrator(
+        2.0 * u.femtosecond))
+    driver = NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=40))
+
+    compound.setCurrentIntegrator(1)                                 # positive control
+    volume_before = _volume(ctx)
+    compound.step(160)                                               # the same 4 x 40 steps
+    assert _volume(ctx) != pytest.approx(volume_before, rel=1e-12)   # unguarded: box moves
+    compound.setCurrentIntegrator(0)
+
+    volume_before = _volume(ctx)
+    driver.run(ctx, compound, lambda lam: None)                      # an empty switch, real steps
+    assert _volume(ctx) == pytest.approx(volume_before, rel=1e-12)   # guarded: box held fixed
+    assert barostat.getFrequency() == 1                              # and resumed for the MD
+
+
+def test_ncmc_driver_leaves_the_momenta_to_the_switch_under_a_thermostat():
+    # The momenta during a switch belong to the switch: the propagation is deterministic and
+    # time-reversible, which is what the momentum flip on rejection undoes. A thermostat redrawing
+    # velocities mid-protocol would break that, and with a stock VerletIntegrator at index 1 it
+    # can -- the positive control below does exactly that. The system carries no forces, so Verlet
+    # conserves the velocities exactly and every difference is a collision.
+    _, _, compound, ctx = _thermostat_context(ncmc_integrator=mm.VerletIntegrator(
+        2.0 * u.femtosecond))
+    driver = NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=40))
+
+    compound.setCurrentIntegrator(1)                                 # positive control
+    before = _velocities(ctx).copy()
+    compound.step(160)                                               # the same 4 x 40 steps
+    assert not np.allclose(_velocities(ctx), before)                 # unguarded: momenta redrawn
+    compound.setCurrentIntegrator(0)
+
+    before = _velocities(ctx).copy()
+    driver.run(ctx, compound, lambda lam: None)                      # an empty switch, real steps
+    assert np.allclose(_velocities(ctx), before)                     # guarded: no collisions
+    assert _collision_frequency(ctx) == pytest.approx(1000.0)        # and resumed for the MD
+
+
+def test_ncmc_driver_restores_the_thermostat_when_the_switch_fails():
+    _, _, compound, ctx = _thermostat_context()
+    seen_mid_switch = []
+
+    def _boom(lam):
+        seen_mid_switch.append(_collision_frequency(ctx))
+        raise RuntimeError("perturbation failed")
+
+    with pytest.raises(RuntimeError):
+        NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=2)).run(
+            ctx, compound, _boom)
+
+    assert seen_mid_switch == [pytest.approx(0.0)]         # suspended while the switch ran
+    assert _collision_frequency(ctx) == pytest.approx(1000.0)   # and resumed despite the failure
+
+
+def test_ncmc_driver_restores_the_barostat_when_the_switch_fails():
+    # The barostat is resumed through the same finally that restores the integrator index and the
+    # clock, so a switch that raises leaves the run barostatted as it found it.
+    _, barostat, compound, ctx = _barostat_context()
+    seen_mid_switch = []
+
+    def _boom(lam):
+        seen_mid_switch.append(barostat.getFrequency())    # read from inside the protocol
+        raise RuntimeError("perturbation failed")
+
+    with pytest.raises(RuntimeError):
+        NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=2)).run(
+            ctx, compound, _boom)
+
+    assert seen_mid_switch == [0]                          # suspended while the switch ran
+    assert barostat.getFrequency() == 1                    # and resumed despite the failure
+    assert compound.getCurrentIntegrator() == 0
+
+
 # ---------------------------------------------------------------------------
 # NCMCMove
 # ---------------------------------------------------------------------------
@@ -371,11 +678,6 @@ def test_ncmc_move_restores_state_on_driver_exception():
 # ---------------------------------------------------------------------------
 # NCMCMove rejection velocity protocol (momentum flip vs Maxwell-Boltzmann)
 # ---------------------------------------------------------------------------
-
-def _velocities(ctx):
-    return (ctx.getState(getVelocities=True).getVelocities(asNumpy=True)
-            .value_in_unit(u.nanometer / u.picosecond))
-
 
 def test_ncmc_move_default_rejection_is_reverse():
     _, _, integ, ctx = _two_charge_context()

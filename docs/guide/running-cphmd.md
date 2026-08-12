@@ -128,8 +128,11 @@ print(f"acceptance rate: {sim.acceptance_rate:.2f}")
 
 The argument `iterations` sets how many MD-then-titration cycles run, and `md_steps_per_iteration` sets
 how much dynamics separates one sweep from the next. With the default 2 fs step, 1000 steps corresponds
-to 2 ps. The keyword `record` decides whether each sweep is written to the open log, and is set to
-`False` during equilibration. The acceptance rate over the run is available from
+to 2 ps. A barostat added to the `System` in the usual way (`system.addForce(MonteCarloBarostat(...))`)
+needs no further attention, and neither does an `AndersenThermostat`: both act during the MD portion
+of each cycle and are held inactive for the duration of every switch, which runs at constant volume
+and with momenta of its own. The keyword `record` decides whether each sweep is written to the open
+log, and is set to `False` during equilibration. The acceptance rate over the run is available from
 {attr}`~protonica.cphsimulation.CpHSimulation.acceptance_rate` and is the first quantity to check, since
 a low value points to a poorly tuned switch rather than to the physics (see {doc}`titration-settings`).
 {meth}`~protonica.cphsimulation.CpHSimulation.resetAcceptanceCounts` zeroes the counters, which is

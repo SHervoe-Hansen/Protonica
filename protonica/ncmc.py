@@ -4,7 +4,8 @@ dynamics (CpHMD) simulations in OpenMM. Provides the linear charge/Lennard-Jones
 perturbation, the driver that runs the switching protocol while accumulating nonequilibrium
 work, the NCMCMove wrapping a single protonation-state proposal (including the rejected-move
 velocity protocol -- momentum flip or Maxwell-Boltzmann reinitialization), and small helpers
-for swapping integrators and caching/restoring Context state.
+for swapping integrators, caching/restoring Context state, and holding any barostat or thermostat
+inactive so the switch runs at fixed volume with momenta of its own.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -44,8 +45,9 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Iterator, List, Optional, Tuple
 
 import numpy as np
 import openmm as mm
@@ -107,6 +109,175 @@ def restore_state(context: mm.Context, cached_state: Tuple[np.ndarray, np.ndarra
     context.setPeriodicBoxVectors(*box)
     context.setPositions(pos)
     context.setVelocities(vel)
+
+
+# ============================================================
+# Barostat / thermostat suspension
+# ============================================================
+#
+# Both are Forces that act through OpenMM's updateContextState hook, which a stock integrator
+# calls once per step: the barostat attempts a volume move there, the thermostat its velocity
+# collisions. Neither belongs inside an NCMC switch, and the two helpers below hold each of them
+# inactive for its duration (see NCMCDriver.run).
+
+# OpenMM's Monte Carlo barostats, resolved by name so the tuple stays valid on builds that predate
+# one of them. They are named explicitly rather than duck-typed on getFrequency/setFrequency,
+# because CMMotionRemover carries the same two methods and is not a barostat.
+_BAROSTAT_TYPES = tuple(
+    force_type for force_type in (
+        getattr(mm, name, None) for name in (
+            "MonteCarloBarostat",
+            "MonteCarloAnisotropicBarostat",
+            "MonteCarloMembraneBarostat",
+            "MonteCarloFlexibleBarostat",
+        )
+    )
+    if force_type is not None
+)
+
+
+@contextmanager
+def suspend_barostats(context: mm.Context) -> Iterator[List[mm.Force]]:
+    """
+    Hold every Monte Carlo barostat in a Context's System inactive for the duration of a block.
+
+    An NCMC switch must run at fixed volume, so a barostat that samples the box during
+    conformational sampling has to be suspended for the switch and resumed afterwards. Three
+    things break if it is left running:
+
+    * The volume move rescales the centroid of every molecule, including the atoms the NCMC
+      propagator's freeze mask pins (see :func:`protonica.integrator.setFrozenAtoms`). The
+      titrating residues would then move mid-switch, and with them the inter-site geometry that
+      makes each proposal's formation probability identical forward and reverse
+      (``PairTransferMove``'s ``log_q = 0``).
+    * :class:`NCMCDriver` accumulates the protocol work as the potential-energy change at fixed
+      coordinates alone. It carries no ``P dV`` or ``N kT ln(V'/V)`` term, so work accumulated
+      across a box change would not be the work the acceptance criterion expects.
+    * The switch would no longer be the deterministic, volume-preserving map of phase space whose
+      time-reversal carries the work ``-W``, which is what makes the momentum-flip rejection
+      protocol exact (Nilmeier et al., PNAS 2011).
+
+    Because the volume is the same before and after the move, the isobaric-isothermal ensemble
+    needs no further correction: the ``PV`` terms cancel between the two states, and the
+    fixed-volume acceptance evaluated by :class:`protonica.titration.TitrationManager` is the
+    correct one under a barostat as well.
+
+    Suspension is done by setting each barostat's frequency to zero, which takes effect on a live
+    Context (the barostat reads its frequency at every attempt, so no ``Context.reinitialize`` is
+    needed) and is undone in a ``finally``, on normal exit and on an exception alike. A barostat
+    that was already disabled (frequency 0) is left untouched.
+
+    Parameters
+    ----------
+    context : openmm.Context
+        The context whose ``System`` is searched for barostats. Its forces are mutated in place
+        for the duration of the block.
+
+    Yields
+    ------
+    list of openmm.Force
+        The barostats that were actually suspended (empty in the usual NVT case), bound by the
+        ``with`` statement for callers that want to report or assert on them.
+
+    Notes
+    -----
+    This covers the barostats OpenMM ships. A pressure-coupling scheme implemented some other way,
+    for example as steps inside a ``CustomIntegrator``, is invisible here and must be kept off the
+    NCMC propagator by construction. That is also the first line of defence for the barostats
+    handled here: the propagator built by :func:`protonica.integrator.createCpHMDIntegrator`
+    deliberately omits ``addUpdateContextState``, so a barostat cannot act during its steps even
+    without this guard. The guard is what makes the invariant hold for a user-supplied propagator
+    at index 1, which -- if it is a stock OpenMM integrator, or a ``CustomIntegrator`` carrying
+    ``addUpdateContextState`` -- would otherwise let the barostat resize the box mid-switch. The
+    companion guard, for the velocity collisions of a thermostat, is :func:`suspend_thermostats`.
+    """
+    system = context.getSystem()
+    suspended: List[Tuple[mm.Force, int]] = []
+
+    for index in range(system.getNumForces()):
+        force = system.getForce(index)
+        if isinstance(force, _BAROSTAT_TYPES) and force.getFrequency() != 0:
+            suspended.append((force, force.getFrequency()))
+            force.setFrequency(0)
+
+    try:
+        yield [force for force, _ in suspended]
+    finally:
+        for force, frequency in suspended:
+            force.setFrequency(frequency)
+
+
+@contextmanager
+def suspend_thermostats(context: mm.Context) -> Iterator[List[mm.Force]]:
+    """
+    Hold every Andersen thermostat in a Context's System inactive for the duration of a block.
+
+    The momenta during a switch belong to the switch. An ``AndersenThermostat`` left running would
+    redraw them from the Maxwell-Boltzmann distribution at points inside the protocol, which is
+    wrong here on two counts:
+
+    * The propagation is deliberately a deterministic, time-reversible velocity-Verlet kernel, and
+      that is what makes the rejection protocol of :meth:`NCMCMove.reject` exact: a rejected move
+      returns to ``(x_0, -v_0)`` because the reverse switch is the exact time-reversal of the
+      forward one (Nilmeier et al., PNAS 2011). Velocity collisions injected at unspecified points
+      along the protocol are not part of that construction, so the accumulated work would be paired
+      with a switch the acceptance criterion does not describe.
+    * The NCMC propagator's freeze mask multiplies the velocity kicks by ``mobile``, so a pinned
+      atom keeps the momentum the structural sampling handed over, and an accepted switch returns
+      the frozen selection exactly as it found it. A collision overwrites that momentum, so the
+      selection is no longer inert and the solute resumes dynamics with velocities it never earned.
+
+    Temperature control belongs to the structural sampling at index 0, where the Langevin
+    integrator of :func:`protonica.integrator.createCpHMDIntegrator` provides it. The switch is
+    short and its propagator is NVE by design, so nothing is lost by suspending the thermostat
+    across it.
+
+    Suspension is done by setting the ``AndersenCollisionFrequency`` global parameter to zero,
+    which disables the collisions on a live Context (the collision probability per step is built
+    from that parameter at every attempt) and is undone in a ``finally``, on normal exit and on an
+    exception alike. A thermostat whose collision frequency is already zero is left untouched.
+
+    Parameters
+    ----------
+    context : openmm.Context
+        The context whose ``System`` is searched for thermostats. Its collision-frequency
+        parameter is set for the duration of the block.
+
+    Yields
+    ------
+    list of openmm.Force
+        The thermostats that were actually suspended (empty in the usual Langevin-only case),
+        bound by the ``with`` statement.
+
+    Notes
+    -----
+    The Andersen thermostat is the only thermostat OpenMM implements as a Force, and therefore the
+    only one that can act through the ``updateContextState`` hook. Langevin and Nose-Hoover
+    thermostatting live in the integrator instead, so putting one of those at index 1 makes the
+    switch thermostatted by construction; that is a choice of propagator, not something this guard
+    can undo. As with :func:`suspend_barostats`, the propagator built by
+    :func:`protonica.integrator.createCpHMDIntegrator` already keeps a thermostat out of the switch
+    by omitting ``addUpdateContextState``, and this guard extends that to a user-supplied
+    propagator at index 1.
+    """
+    system = context.getSystem()
+    forces = [system.getForce(index) for index in range(system.getNumForces())]
+    thermostats = [force for force in forces if isinstance(force, mm.AndersenThermostat)]
+
+    # The collision frequency is one global parameter shared by the System's thermostat, so it is
+    # read and written once rather than per force.
+    parameter = mm.AndersenThermostat.CollisionFrequency()
+    frequency = context.getParameter(parameter) if thermostats else 0.0
+    suspended = thermostats if frequency != 0.0 else []
+
+    if suspended:
+        context.setParameter(parameter, 0.0)
+
+    try:
+        yield suspended
+    finally:
+        if suspended:
+            context.setParameter(parameter, frequency)
 
 
 # ============================================================
@@ -387,6 +558,13 @@ class NCMCDriver:
         clock (``Simulation.currentStep`` is ``context.getStepCount()``, and both it and the context
         time would otherwise accumulate NCMC steps, including those of rejected switches).
 
+        The whole switch runs at fixed volume, with the momenta left to the protocol. Any barostat
+        or Andersen thermostat in the system is suspended for its duration and resumed on exit (see
+        :func:`suspend_barostats` and :func:`suspend_thermostats`), so a run whose structural
+        sampling sets the box or the temperature through those forces still gets a switch whose
+        frozen atoms really stay frozen, whose accumulated work is the fixed-volume work the
+        acceptance criterion expects, and whose time-reversal the rejection protocol can undo.
+
         Parameters
         ----------
         context : openmm.Context
@@ -414,38 +592,47 @@ class NCMCDriver:
         step_count_before = context.getStepCount()
         time_before = context.getState().getTime()
 
-        compound_integrator.setCurrentIntegrator(NCMC)
-
         work = WorkAccumulator()
 
-        try:
-            # Assert the lambda=0 endpoint before the first segment so the switch is correct even if
-            # the caller left the context in another state. In production the context is already at
-            # lambda=0, so this is a no-op and adds nothing to the accumulated work.
-            apply_at(lambdas[0])
+        # The switch is a fixed-volume move whose momenta are its own, so any barostat and any
+        # Andersen thermostat are held inactive from here until the end of the protocol and resumed
+        # on the way out: volume moves would displace the frozen atoms and add box work the
+        # accumulator below does not measure, and velocity collisions would break the time-reversal
+        # the rejected-move protocol undoes.
+        with suspend_barostats(context), suspend_thermostats(context):
 
-            for lam_i, lam_j in zip(lambdas[:-1], lambdas[1:]):
+            compound_integrator.setCurrentIntegrator(NCMC)
 
-                # Perturbation: advance lambda (lam_i -> lam_j) at FIXED coordinates and record the
-                # work increment U_{lam_j}(x) - U_{lam_i}(x). This is the only step that does protocol
-                # work, and it is evaluated before the propagation below moves the coordinates.
-                U_old = context.getState(getEnergy=True).getPotentialEnergy()
+            try:
+                # Assert the lambda=0 endpoint before the first segment so the switch is correct
+                # even if the caller left the context in another state. In production the context
+                # is already at lambda=0, so this is a no-op and adds nothing to the work.
+                apply_at(lambdas[0])
 
-                apply_at(lam_j)
+                for lam_i, lam_j in zip(lambdas[:-1], lambdas[1:]):
 
-                U_new = context.getState(getEnergy=True).getPotentialEnergy()
+                    # Perturbation: advance lambda (lam_i -> lam_j) at FIXED coordinates and record
+                    # the work increment U_{lam_j}(x) - U_{lam_i}(x). This is the only step that
+                    # does protocol work, and it is evaluated before the propagation below moves
+                    # the coordinates.
+                    U_old = context.getState(getEnergy=True).getPotentialEnergy()
 
-                work.add(U_new - U_old)
+                    apply_at(lam_j)
 
-                # Propagation: relax the coordinates at the NEW lambda (does no protocol work). It
-                # follows the perturbation and work, so each segment is perturb -> work -> propagate.
-                if self.propagation_kernel.steps_per_segment > 0:
-                    compound_integrator.step(self.propagation_kernel.steps_per_segment)
+                    U_new = context.getState(getEnergy=True).getPotentialEnergy()
 
-        finally:
-            compound_integrator.setCurrentIntegrator(MD)
-            context.setStepCount(step_count_before)
-            context.setTime(time_before)
+                    work.add(U_new - U_old)
+
+                    # Propagation: relax the coordinates at the NEW lambda (does no protocol work).
+                    # It follows the perturbation and work, so each segment is
+                    # perturb -> work -> propagate.
+                    if self.propagation_kernel.steps_per_segment > 0:
+                        compound_integrator.step(self.propagation_kernel.steps_per_segment)
+
+            finally:
+                compound_integrator.setCurrentIntegrator(MD)
+                context.setStepCount(step_count_before)
+                context.setTime(time_before)
 
         return work.value()
 

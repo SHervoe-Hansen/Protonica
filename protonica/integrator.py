@@ -91,6 +91,9 @@ def createCpHMDIntegrator(
           via :func:`setFrozenAtoms` holds them fixed for the whole switch so only the
           chosen complement (the solvent) relaxes; the mask lives on this integrator only,
           so regular MD at index 0 is unaffected.
+        - Deliberately omits ``addUpdateContextState``, so neither a barostat nor an
+          Andersen thermostat can act during a switch (see the note under
+          :func:`_createNCMCPropagator`).
         - Constraint tolerance can be configured.
 
     Parameters
@@ -120,10 +123,18 @@ def createCpHMDIntegrator(
     Notes
     -----
     This function centralizes CpHMD integrator construction to ensure that:
+
     - the integrator ordering is always correct,
     - constraint tolerances are consistent,
     - users cannot accidentally misconfigure integrator indices,
-    - NCMC propagation uses a clean, minimal, reproducible VV+RATTLE kernel.
+    - NCMC propagation uses a clean, minimal, reproducible VV+RATTLE kernel,
+    - the switch runs at fixed volume, with momenta of its own, even when the system
+      carries a barostat or an Andersen thermostat.
+
+    Both are perfectly welcome on a CpHMD system: they act during the structural sampling
+    at index 0, and the propagator here, together with
+    :func:`protonica.ncmc.suspend_barostats` and
+    :func:`protonica.ncmc.suspend_thermostats`, keeps them out of every switch.
 
     Examples
     --------
@@ -174,6 +185,20 @@ def _createNCMCPropagator(
     CustomIntegrator
         The switching propagator, ready to be added to a ``CompoundIntegrator`` at
         :data:`NCMC_INTEGRATOR_INDEX`.
+
+    Notes
+    -----
+    The program below deliberately contains no ``addUpdateContextState`` step. That step is what
+    lets a Force update the Context between time steps, and it is where a Monte Carlo barostat
+    attempts its volume moves and an Andersen thermostat its velocity collisions, so leaving it
+    out means neither can act while this propagator runs (unlike a stock OpenMM integrator, which
+    updates the context state at every step). The switch has to run at fixed volume with momenta of
+    its own: a volume move would displace the atoms the ``mobile`` mask pins and add box work that
+    :class:`~protonica.ncmc.NCMCDriver` does not measure, and a velocity collision would overwrite
+    the momenta the mask is there to preserve and break the time-reversal that the rejected-move
+    protocol undoes. Do not add the step. :func:`protonica.ncmc.suspend_barostats` and
+    :func:`protonica.ncmc.suspend_thermostats` enforce the same invariants from the driver side,
+    for propagators this module did not build.
     """
     integrator = CustomIntegrator(stepsize)
     integrator.setConstraintTolerance(constraint_tolerance)

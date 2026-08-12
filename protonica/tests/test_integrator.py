@@ -7,6 +7,12 @@ protocol can hold the solute fixed while only the solvent water relaxes during a
 The mask lives on that integrator alone, so structural MD (index 0) still moves everything.
 ``selectFrozenAtoms`` resolves the ``freeze`` selection ("solute" -> non-water) to atom
 indices and rejects the unimplemented whole-system-relaxes mode.
+
+The propagator also has to leave the box and the momenta alone: it omits ``addUpdateContextState``,
+which is where a Monte Carlo barostat attempts its volume moves and an Andersen thermostat its
+velocity collisions, so neither can act during a switch (the driver-side guards for propagators
+built elsewhere are ``protonica.ncmc.suspend_barostats`` and ``suspend_thermostats``, tested in
+test_ncmc.py).
 """
 import numpy as np
 import pytest
@@ -81,6 +87,42 @@ def _titratable_topology():
 def _site(residue_index):
     return TitrationSite(residue_index=residue_index, residue_name="AS4",
                          protonation_states=[ProtonationState(proton_count=0)], current_state=0)
+
+
+def _barostatted_lj_context(compound, box=2.5, n=64):
+    """
+    A periodic Lennard-Jones gas under a seeded MonteCarloBarostat that attempts every step.
+
+    Deliberately a dilute gas well away from its equilibrium density, so the barostat's volume
+    moves are accepted readily and a barostat that is allowed to act shows up as an unmistakable
+    box change within a couple of hundred steps. Every random stream (barostat, Langevin, initial
+    velocities) is seeded, so the box trajectory is reproducible on the Reference platform.
+    """
+    system = mm.System()
+    system.setDefaultPeriodicBoxVectors(mm.Vec3(box, 0, 0), mm.Vec3(0, box, 0), mm.Vec3(0, 0, box))
+    nb = mm.NonbondedForce()
+    nb.setNonbondedMethod(mm.NonbondedForce.CutoffPeriodic)
+    nb.setCutoffDistance(0.9 * u.nanometer)
+    positions = np.random.default_rng(0).uniform(0.0, box, size=(n, 3))
+    for _ in range(n):
+        system.addParticle(39.948 * u.amu)                     # argon
+        nb.addParticle(0.0, 0.34 * u.nanometer, 0.996 * u.kilojoule_per_mole)
+    system.addForce(nb)
+
+    barostat = mm.MonteCarloBarostat(1.0 * u.bar, 298.15 * u.kelvin, 1)
+    barostat.setRandomNumberSeed(31)
+    system.addForce(barostat)
+
+    compound.getIntegrator(0).setRandomNumberSeed(17)
+    ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
+    ctx.setPositions(positions * u.nanometer)
+    ctx.setVelocitiesToTemperature(298.15 * u.kelvin, 5)
+    return system, barostat, ctx
+
+
+def _volume(ctx):
+    a, b, c = ctx.getState().getPeriodicBoxVectors()
+    return (a[0] * b[1] * c[2]).value_in_unit(u.nanometer ** 3)
 
 
 # ---------------------------------------------------------------------------
@@ -219,6 +261,91 @@ def test_ncmc_freeze_holds_atom_under_force():
     assert np.allclose(pos[0], [0, 0, 0])            # frozen: no drift despite the force
     assert np.allclose(vel[0], [0, 0, 0])            # frozen: no velocity kicked in either
     assert pos[1][0] < 1.0                           # mobile atom accelerated by the force
+
+
+# ---------------------------------------------------------------------------
+# The propagator vs. a barostat and a thermostat: fixed volume, untouched momenta
+# ---------------------------------------------------------------------------
+
+def test_ncmc_propagator_has_no_update_context_state_step():
+    # The structural invariant behind the tests below: UpdateContextState is the step that lets a
+    # Force act between time steps, and it is where a Monte Carlo barostat attempts its volume
+    # moves and an Andersen thermostat its velocity collisions. The propagator must not carry it.
+    # Bind the compound to a name: the integrators belong to it, so reading a step off
+    # createCpHMDIntegrator().getIntegrator(...) inline would introspect a freed object and report
+    # an empty program, which passes this assertion for the wrong reason.
+    compound = createCpHMDIntegrator()
+    ncmc = compound.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    step_types = [ncmc.getComputationStep(i)[0] for i in range(ncmc.getNumComputations())]
+    assert step_types                                            # the program was really read
+    assert mm.CustomIntegrator.UpdateContextState not in step_types
+
+
+def test_barostat_does_not_move_the_box_during_ncmc_propagation():
+    # A barostat attempting a volume move every single step still leaves the box untouched while
+    # the NCMC propagator runs. The positive control below shows the barostat is live and eager:
+    # the same barostat, same context, resizes the box under the structural-MD integrator.
+    compound = createCpHMDIntegrator()
+    _, barostat, ctx = _barostatted_lj_context(compound)
+    assert barostat.getFrequency() == 1
+
+    compound.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
+    volume_before = _volume(ctx)
+    compound.step(200)
+    assert _volume(ctx) == pytest.approx(volume_before, rel=1e-12)   # switch stays at fixed volume
+
+    compound.setCurrentIntegrator(0)                                 # positive control
+    volume_before = _volume(ctx)
+    compound.step(200)
+    assert _volume(ctx) != pytest.approx(volume_before, rel=1e-12)   # MD really is barostatted
+
+
+def test_ncmc_propagator_freeze_mask_holds_under_a_barostat():
+    # The physical reason the box must not move: a volume move rescales the centroid of every
+    # molecule, frozen ones included, so a barostat acting during a switch would drag the pinned
+    # solute along with it and change the inter-site geometry the proposal densities assume.
+    compound = createCpHMDIntegrator()
+    system, _, ctx = _barostatted_lj_context(compound)
+    frozen = {0, 1, 2}
+    setFrozenAtoms(compound.getIntegrator(NCMC_INTEGRATOR_INDEX), frozen,
+                   system.getNumParticles())
+    before = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
+
+    compound.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
+    compound.step(200)
+
+    after = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
+    assert np.allclose(after[sorted(frozen)], before[sorted(frozen)])   # pinned atoms never moved
+    assert not np.allclose(after, before)                              # the rest did
+
+
+def test_thermostat_does_not_redraw_velocities_during_ncmc_propagation():
+    # The momenta a switch starts from are its own: an Andersen thermostat, which collides through
+    # the same UpdateContextState hook, cannot redraw them while the NCMC propagator runs. The
+    # system carries no forces, so the propagator conserves the velocities exactly and any
+    # difference at all would be a collision. There is no positive control here -- the Langevin MD
+    # at index 0 changes velocities on its own account, so it would prove nothing -- but the live
+    # collision-frequency parameter shows the thermostat is attached and armed rather than absent;
+    # that it is eager enough to fire at this rate is the business of test_ncmc.py, which lets it.
+    system = mm.System()
+    for _ in range(32):
+        system.addParticle(12.0)
+    thermostat = mm.AndersenThermostat(298.15 * u.kelvin, 1000.0 / u.picosecond)
+    thermostat.setRandomNumberSeed(31)
+    system.addForce(thermostat)
+    compound = createCpHMDIntegrator(langevin_temperature=298.15 * u.kelvin)
+    ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
+    ctx.setPositions(np.zeros((32, 3)) * u.nanometer)
+    ctx.setVelocitiesToTemperature(298.15 * u.kelvin, 5)
+    assert ctx.getParameter(mm.AndersenThermostat.CollisionFrequency()) == pytest.approx(1000.0)
+
+    compound.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
+    before = (ctx.getState(getVelocities=True).getVelocities(asNumpy=True)
+              .value_in_unit(u.nanometer / u.picosecond).copy())
+    compound.step(200)                                   # 0.4 ps at 1000 collisions/ps
+    after = (ctx.getState(getVelocities=True).getVelocities(asNumpy=True)
+             .value_in_unit(u.nanometer / u.picosecond))
+    assert np.allclose(after, before)                    # not one collision during the switch
 
 
 def test_ncmc_propagator_conserves_energy_with_constraints():
