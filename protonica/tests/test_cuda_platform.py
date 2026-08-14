@@ -321,7 +321,13 @@ def _load_hewl_pdb():
 
 
 @pytest.mark.skipif(not os.path.exists(_HEWL_PDB), reason="HEWL structure not available")
-def test_cuda_offset_switch_on_solvated_hewl_telescopes():
+@pytest.mark.parametrize("on_device,tol", [(False, 2.0), (True, 1e-2)])
+def test_cuda_offset_switch_on_solvated_hewl_telescopes(on_device, tol):
+    # Run once with the switch driven segment by segment from Python and once with it carried by
+    # the propagator (createCpHMDIntegrator(titration_sites=..., steps_per_segment=...)). Both must
+    # telescope, but not equally well: the on-device path reuses each segment's final energy as the
+    # next one's starting energy, so the sum cancels term by term instead of accumulating
+    # mixed-precision round-off twice per segment, and it holds a ~100x tighter tolerance here.
     cph_ff = CpHForceField(_XML)
     cph_ff.loadFile("tip3p.xml")
     builder = ProtonationBuilder(_load_hewl_pdb(), cph_ff, hydrodef_xml=_HDEF)
@@ -335,8 +341,10 @@ def test_cuda_offset_switch_on_solvated_hewl_telescopes():
                                  nonbondedCutoff=1.0 * u.nanometer,
                                  constraints=app.HBonds, rigidWater=True)
 
+    switch_kwargs = dict(titration_sites=sites, steps_per_segment=0) if on_device else {}
     sim = CpHSimulation(
-        modeller.topology, system, createCpHMDIntegrator(langevin_temperature=298.15 * u.kelvin),
+        modeller.topology, system,
+        createCpHMDIntegrator(langevin_temperature=298.15 * u.kelvin, **switch_kwargs),
         sites, platform=CUDA, platform_properties={"Precision": "mixed"}, freeze="solute",
         ncmc_driver=NCMCDriver(n_segments=50,
                                propagation_kernel=PropagationKernel(steps_per_segment=0)))
@@ -365,14 +373,18 @@ def test_cuda_offset_switch_on_solvated_hewl_telescopes():
         Proposal(sites=[0], old_states=[old], new_states=[new]))[0]
     work_kJ = work.value_in_unit(u.kilojoule_per_mole)
 
-    print(f"\n[CUDA mixed] solvated HEWL: {system.getNumParticles()} atoms, "
-          f"{len(sim.titrationSites)} sites, {len(sim._lambdas.names())} globals\n"
-          f"  switch work = {work_kJ:.4f} kJ/mol, Delta U = {delta_u:.4f} kJ/mol "
-          f"(|diff| = {abs(work_kJ - delta_u):.6f})")
+    print(f"\n[CUDA mixed] solvated HEWL ({'on-device' if on_device else 'host-driven'} switch): "
+          f"{system.getNumParticles()} atoms, {len(sim.titrationSites)} sites, "
+          f"{len(sim._lambdas.names())} globals\n"
+          f"  switch work = {work_kJ:.6f} kJ/mol, Delta U = {delta_u:.6f} kJ/mol "
+          f"(|diff| = {abs(work_kJ - delta_u):.3e}, tol {tol})")
 
     assert math.isfinite(work_kJ)
     # With no propagation the work telescopes to Delta U exactly in exact arithmetic; the tolerance
     # covers mixed-precision round-off on a system of this size (tune it to your hardware).
-    assert abs(work_kJ - delta_u) < 2.0
+    assert abs(work_kJ - delta_u) < tol
     # The sites that were not proposed must be untouched by the switch.
     assert sim.protonation.getStateVector()[1:] == before[1:]
+    if on_device:
+        # lambda = ncmc_index/ncmc_nseg lands on the target vertex exactly, not a few ulp short.
+        assert sim.context.getParameter(sim._lambdas.global_name(0, new)) == 1.0

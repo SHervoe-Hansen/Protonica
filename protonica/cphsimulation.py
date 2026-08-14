@@ -48,7 +48,7 @@ from .titration_data import TitrationData
 from .protonation import ProtonationController
 from .titration import TitrationManager
 from .ncmc import NCMCDriver, PropagationKernel
-from .integrator import (selectFrozenAtoms, setFrozenAtoms,
+from .integrator import (selectFrozenAtoms, setFrozenAtoms, ncmcOnDeviceSwitch,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from .protonationbuilder import bindNonbondedExceptions
 from .io import CpHMDLogWriter
@@ -79,6 +79,46 @@ def _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps):
             raise ValueError(f"propagation_steps must be >= 0, got {propagation_steps}.")
         driver.propagation_kernel = PropagationKernel(steps_per_segment=int(propagation_steps))
     return driver
+
+
+def _checkOnDeviceSwitch(ncmc_integrator, lambdas, driver):
+    """Check that an on-device switching propagator matches this system and this protocol.
+
+    A propagator built by ``createCpHMDIntegrator(titration_sites=..., steps_per_segment=...)``
+    carries the whole NCMC segment in its own program, with the propagation written out
+    ``steps_per_segment`` times and one ``addComputeGlobal`` step per switching global. Neither can
+    be changed once the ``Context`` exists, so a propagator built for a different protocol, or from
+    different titration sites, has to fail here rather than at the first titration attempt.
+
+    A propagator without the program (the default, and any caller-supplied integrator) is accepted
+    and drives its switches from Python, exactly as before.
+
+    Raises
+    ------
+    ValueError
+        If the propagator's baked-in ``steps_per_segment`` differs from the driver's, or it cannot
+        drive every global parameter this system's sites own.
+    """
+    switch = ncmcOnDeviceSwitch(ncmc_integrator)
+    if switch is None:
+        return
+    steps_per_segment, driveable = switch
+    wanted = driver.propagation_kernel.steps_per_segment
+    if steps_per_segment != wanted:
+        raise ValueError(
+            f"The NCMC propagator carries an on-device switching program unrolled for "
+            f"steps_per_segment={steps_per_segment}, but this simulation's driver propagates "
+            f"{wanted} steps per segment. Build the integrator with "
+            f"createCpHMDIntegrator(titration_sites=..., steps_per_segment={wanted})."
+        )
+    missing = sorted(set(lambdas.names()) - driveable)
+    if missing:
+        raise ValueError(
+            f"The NCMC propagator cannot drive {len(missing)} of this system's switching global "
+            f"parameters (e.g. {missing[0]!r}), so it was built from different titration sites. "
+            f"Pass the same sites to createCpHMDIntegrator(titration_sites=...) and to "
+            f"CpHSimulation."
+        )
 
 
 class CpHSimulation(Simulation):
@@ -266,6 +306,9 @@ class CpHSimulation(Simulation):
         # defaults to the two-move base -- single-site + 25% neighbor pair transfers;
         # reference_model/forcefield_water select the Delta G_ref reference-energy file)
         ncmc_driver = _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps)
+        _checkOnDeviceSwitch(
+            self.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX),
+            lambdas, ncmc_driver or NCMCDriver())
         self.titration = TitrationManager(self, scheduler=scheduler,
                                           reference_model=reference_model,
                                           forcefield_water=forcefield_water,

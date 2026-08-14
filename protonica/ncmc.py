@@ -53,7 +53,8 @@ import numpy as np
 import openmm as mm
 from openmm import unit as u
 
-from .integrator import MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX
+from .integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
+                         armNCMCSwitch, ncmcOnDeviceSwitch, readNCMCWork)
 from .titration_data import Atom, ExceptionParams
 # ============================================================
 # Utility helpers
@@ -518,6 +519,16 @@ class NCMCDriver:
         compute U_new            (at the new λ)
         W += U_new − U_old       (the work increment)
         propagate dynamics       (relax the coordinates at the new λ)
+
+    The same protocol runs by either of two routes, chosen by which propagator sits at
+    :data:`~protonica.integrator.NCMC_INTEGRATOR_INDEX`. A propagator built with
+    ``createCpHMDIntegrator(titration_sites=..., steps_per_segment=...)`` carries the whole segment
+    in its own program, and the switch is one ``step(n_segments)`` call; anything else is driven
+    here, segment by segment, from Python. The two produce the same work and the same trajectory
+    (on a deterministic platform, to round-off), but the first costs three fewer force/energy
+    evaluations per segment, because the two potential energies the work needs are the evaluations
+    the propagation performs rather than three extra ones. See
+    :func:`protonica.integrator._createNCMCPropagator`.
     """
 
     propagation_kernel: PropagationKernel = field(default_factory=PropagationKernel)
@@ -545,7 +556,7 @@ class NCMCDriver:
         return [i / self.n_segments for i in range(self.n_segments + 1)]
 
     def run(self, context: mm.Context, compound_integrator: mm.CompoundIntegrator,
-            apply_at) -> u.Quantity:
+            apply_at, arm=None) -> u.Quantity:
         """
         Execute the NCMC switching protocol, applying the perturbation via ``apply_at(lam)``.
 
@@ -576,12 +587,53 @@ class NCMCDriver:
             ``apply_at(lam: float) -> None`` puts the system at fraction ``lam`` of the switch
             (``lam=0`` the initial state, ``lam=1`` the target). Called once per segment at fixed
             coordinates, immediately before each work evaluation.
+        arm : callable, optional
+            ``arm() -> {global parameter name: (start, delta)}`` returns this move's edge, in the
+            affine form the on-device program replays (see
+            :func:`protonica.integrator.armNCMCSwitch`). Supplied by :class:`NCMCMove`. When it is
+            given *and* the propagator carries the on-device switching program (see
+            :func:`protonica.integrator.ncmcOnDeviceSwitch`), the whole switch runs as a single
+            ``step()`` call and ``apply_at`` is used only to assert the ``lam = 0`` endpoint;
+            otherwise the segment-by-segment loop below runs unchanged.
 
         Returns
         -------
         openmm.unit.Quantity
             The total accumulated protocol work.
+
+        Raises
+        ------
+        ValueError
+            If the propagator carries an on-device program built for a different
+            ``steps_per_segment`` than this driver's (the propagation is unrolled inside the
+            integrator, so the two cannot be reconciled at run time: rebuild the integrator, and
+            its Context, for the protocol you want), or if it carries one and no ``arm`` was given
+            (the loop below would step a whole segment where it means to take one MD step).
         """
+        switch = ncmcOnDeviceSwitch(compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
+        if switch is not None:
+            baked, _ = switch
+            if baked != self.propagation_kernel.steps_per_segment:
+                raise ValueError(
+                    f"the NCMC propagator carries an on-device switching program unrolled for "
+                    f"steps_per_segment={baked}, but this driver runs "
+                    f"{self.propagation_kernel.steps_per_segment}. The propagation is written into "
+                    f"the integrator's program, so it cannot be changed on a live Context; rebuild "
+                    f"the integrator with createCpHMDIntegrator(titration_sites=..., "
+                    f"steps_per_segment={self.propagation_kernel.steps_per_segment}) and a new "
+                    f"CpHSimulation."
+                )
+            if arm is None:
+                raise ValueError(
+                    "the NCMC propagator carries the on-device switching program, so one step() "
+                    "advances a whole segment (and perturbs the switching globals). It cannot be "
+                    "driven by the segment-by-segment loop, which would step it n_segments times "
+                    "per segment. Run the switch through NCMCMove, which supplies the edge "
+                    "coefficients, or build the propagator without titration_sites/"
+                    "steps_per_segment."
+                )
+            return self._run_on_device(context, compound_integrator, apply_at, arm)
+
         lambdas = self.lambda_schedule()
 
         # Snapshot the structural-sampling clock before the switch: its propagation steps are Monte
@@ -633,6 +685,47 @@ class NCMCDriver:
                 context.setTime(time_before)
 
         return work.value()
+
+    def _run_on_device(self, context: mm.Context, compound_integrator: mm.CompoundIntegrator,
+                       apply_at, arm) -> u.Quantity:
+        """
+        Run the whole switch inside the propagator, as a single ``step(n_segments)`` call.
+
+        Same protocol as :meth:`run`'s loop -- perturb at fixed coordinates, accumulate
+        ``U_new - U_old`` as work, propagate at the new lambda -- but expressed as the propagator's
+        program (see :func:`protonica.integrator._createNCMCPropagator`), so the energies the work
+        needs are the force evaluations the propagation performs rather than three extra ones per
+        segment. Every guarantee of the host-driven path is preserved: the barostat and thermostat
+        stay suspended, the structural-sampling integrator and the context clock are restored on
+        every exit, and the switch still lands exactly on the target vertex.
+
+        Parameters are as for :meth:`run`; ``arm`` supplies the move's edge coefficients and
+        ``apply_at`` asserts the ``lam = 0`` endpoint before the switch starts.
+        """
+        propagator = compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+
+        step_count_before = context.getStepCount()
+        time_before = context.getState().getTime()
+
+        with suspend_barostats(context), suspend_thermostats(context):
+            compound_integrator.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
+            try:
+                # Assert the lambda=0 endpoint exactly as the host-driven loop does, and before
+                # arming: arm() reads the context's current values to pin the sites that are NOT
+                # switching, so it has to see the settled starting state.
+                apply_at(0.0)
+                armNCMCSwitch(propagator, arm(), self.n_segments)
+
+                # One integrator step is one whole segment, so the entire protocol is this call.
+                compound_integrator.step(self.n_segments)
+
+                work = readNCMCWork(propagator)
+            finally:
+                compound_integrator.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
+                context.setStepCount(step_count_before)
+                context.setTime(time_before)
+
+        return work * u.kilojoule_per_mole
 
 
 # ============================================================
@@ -742,10 +835,24 @@ class NCMCMove:
                         site_index, from_state, to_state, lam).items():
                     self.context.setParameter(name, value)
 
+        def arm():
+            # The same edges, in the affine form an on-device propagator replays: every global
+            # follows value(lam) = start + lam*delta for the whole switch, so the program is fixed
+            # at build time and one move costs two writes per global rather than one
+            # Context.setParameter per global per segment. Sites outside the proposal stand still
+            # (delta = 0) at whatever value they currently hold -- they must still be listed, or
+            # they would keep the previous move's edge.
+            coefficients = {name: (self.context.getParameter(name), 0.0)
+                            for name in self._lambdas.names()}
+            for site_index, from_state, to_state in plan:
+                coefficients.update(
+                    self._lambdas.edge(site_index, from_state, to_state))
+            return coefficients
+
         cached = cache_state(self.context)
 
         try:
-            work = self.driver.run(self.context, self.compound_integrator, apply_at)
+            work = self.driver.run(self.context, self.compound_integrator, apply_at, arm)
 
         except Exception:
             # Undo the whole switch, not just the coordinates: the protocol may have failed with the

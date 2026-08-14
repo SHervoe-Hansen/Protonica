@@ -278,6 +278,79 @@ def _live_as4_sim(pH=7.0):
     return sim
 
 
+# ---------------------------------------------------------------------------
+# The on-device switching propagator has to match the system and the protocol
+#
+# createCpHMDIntegrator(titration_sites=..., steps_per_segment=...) unrolls the propagation into
+# the integrator's program and gives every switching global its own step, and neither can be
+# changed once the Context exists. CpHSimulation therefore checks the fit at build time, where the
+# fix is still one argument away.
+# ---------------------------------------------------------------------------
+
+def _as4_pieces():
+    """The system, topology and site of ``_live_as4_sim``, before the simulation is built."""
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    for _ in range(3):
+        system.addParticle(12.0)
+        nb.addParticle(0.0, 0.3, 0.5)
+    system.addForce(nb)
+    top = app.Topology()
+    chain = top.addChain(id="A")
+    res = top.addResidue("AS4", chain, id="1")
+    top.addAtom("OD1", app.element.oxygen, res)
+    top.addAtom("HD11", app.element.hydrogen, res)
+    hoh = top.addResidue("HOH", chain, id="2")
+    top.addAtom("O", app.element.oxygen, hoh)
+    site = TitrationSite(
+        residue_index=0, residue_name="AS4", current_state=0,
+        protonation_states=[
+            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.8, 0.3, 0.5)),
+                                    Atom("HD11", 1, NonBondedParams(0.0, 0.3, 0.5))],
+                             proton_count=0),
+            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.5, 0.3, 0.5)),
+                                    Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))],
+                             proton_count=1),
+        ],
+    )
+    return system, top, site
+
+
+def test_cphsimulation_accepts_a_matching_on_device_propagator():
+    system, top, site = _as4_pieces()
+    sim = CpHSimulation(top, system,
+                        createCpHMDIntegrator(titration_sites=[site], steps_per_segment=4),
+                        [site], Platform.getPlatformByName("Reference"),
+                        propagation_steps=4, scheduler=Scheduler(pair_probability=0.0))
+    assert sim.titration.ncmc_move.driver.propagation_kernel.steps_per_segment == 4
+
+
+def test_cphsimulation_rejects_an_on_device_propagator_built_for_another_protocol():
+    system, top, site = _as4_pieces()
+    with pytest.raises(ValueError, match="steps_per_segment"):
+        CpHSimulation(top, system,
+                      createCpHMDIntegrator(titration_sites=[site], steps_per_segment=4),
+                      [site], Platform.getPlatformByName("Reference"),
+                      propagation_steps=9)
+
+
+def test_cphsimulation_rejects_an_on_device_propagator_built_from_other_sites():
+    # The integrator gets one addComputeGlobal per switching global, so it has to be built from the
+    # sites the simulation actually carries. Here it was built before a third protonation state was
+    # added, so it cannot drive that state's global -- and the switch would silently never reach it.
+    system, top, site = _as4_pieces()
+    two_state = TitrationSite(residue_index=0, residue_name="AS4", current_state=0,
+                              protonation_states=list(site.protonation_states))
+    site.protonation_states.append(
+        ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.6, 0.3, 0.5)),
+                                Atom("HD11", 1, NonBondedParams(0.3, 0.3, 0.5))],
+                         proton_count=1))
+    with pytest.raises(ValueError, match="different titration sites"):
+        CpHSimulation(top, system,
+                      createCpHMDIntegrator(titration_sites=[two_state], steps_per_segment=50),
+                      [site], Platform.getPlatformByName("Reference"))
+
+
 @pytest.mark.parametrize("iterations, md_steps", [(-1, 10), (5, -1)])
 def test_runCpHMD_rejects_negative_arguments(dummy_simulation, iterations, md_steps):
     dummy_simulation.setpH(7.0)
@@ -422,10 +495,10 @@ class _VolumeRecordingDriver(NCMCDriver):
         super().__post_init__()
         self.volumes = []
 
-    def run(self, context, compound_integrator, apply_at):
+    def run(self, context, compound_integrator, apply_at, arm=None):
         before = _volume(context)
         try:
-            return super().run(context, compound_integrator, apply_at)
+            return super().run(context, compound_integrator, apply_at, arm)
         finally:
             self.volumes.append((before, _volume(context)))
 

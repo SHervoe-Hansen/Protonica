@@ -54,7 +54,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-from typing import Dict, List, Sequence
+from typing import Dict, List, Sequence, Tuple
 
 import openmm as mm
 
@@ -314,6 +314,32 @@ class ProtonationLambdas:
         for site_index, state_index in enumerate(state_vector):
             self.set_state(context, site_index, int(state_index))
 
+    def edge(self, site_index: int, from_state: int,
+             to_state: int) -> Dict[str, Tuple[float, float]]:
+        """
+        Return the ``from_state -> to_state`` edge as ``{global_name: (start, delta)}``.
+
+        The walk along the edge is affine in the protocol coordinate,
+        ``value(lam) = start + lam * delta``, with ``start`` the ``from_state`` vertex and
+        ``delta`` the step to the ``to_state`` vertex. Because the vertices are the simplex
+        corners, ``start`` is 0 or 1 and ``delta`` is -1, 0, or +1, so ``lam = 1`` reproduces the
+        target vertex *exactly* in floating point.
+
+        This is the form the NCMC switch needs when it is driven inside the propagator
+        (:func:`protonica.integrator.createCpHMDIntegrator` with ``titration_sites``): the two
+        coefficients are written to the integrator once per move, and its ``addComputeGlobal`` step
+        rebuilds ``value(lam)`` on every segment without crossing back into Python.
+        :meth:`interpolated` is the same expression evaluated on the host.
+
+        Raises
+        ------
+        IndexError
+            If either state index is not a valid state of the site.
+        """
+        start = self.vertex(site_index, from_state)
+        end = self.vertex(site_index, to_state)
+        return {name: (start[name], end[name] - start[name]) for name in start}
+
     def interpolated(self, site_index: int, from_state: int, to_state: int,
                      lam: float) -> Dict[str, float]:
         """
@@ -322,10 +348,14 @@ class ProtonationLambdas:
         ``lam = 0`` gives the ``from_state`` vertex and ``lam = 1`` the ``to_state`` vertex; in
         between, each global is the linear blend of the two vertices. Feeding these to
         ``Context.setParameter`` interpolates the site's parameters exactly linearly.
+
+        Evaluated as ``start + lam * delta`` from :meth:`edge`, which is the expression the
+        on-device switch computes, so the two delivery paths agree to the last bit rather than
+        merely to round-off. (With vertices at 0 and 1 this is exact either way, so the choice of
+        form costs nothing here and removes a way for the two paths to drift apart.)
         """
-        start = self.vertex(site_index, from_state)
-        end = self.vertex(site_index, to_state)
-        return {name: (1.0 - lam) * start[name] + lam * end[name] for name in start}
+        return {name: start + lam * delta
+                for name, (start, delta) in self.edge(site_index, from_state, to_state).items()}
 
     # ------------------------------------------------------------------ helpers
 
