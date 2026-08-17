@@ -242,9 +242,13 @@ def test_selectFrozenAtoms_titratable_requires_sites():
         selectFrozenAtoms(_titratable_topology(), "titratable")
 
 
-def test_selectFrozenAtoms_none_is_not_implemented():
-    with pytest.raises(NotImplementedError):
-        selectFrozenAtoms(_solute_water_topology(), None)
+def test_selectFrozenAtoms_none_freezes_nothing():
+    # freeze=None pins nothing, so the whole system relaxes during the switch. NCMC itself is
+    # indifferent to the selection; what constrains this setting is the move set, and that is
+    # enforced by CpHSimulation and TitrationManager, which know it -- not here, which sees only
+    # the topology.
+    assert selectFrozenAtoms(_solute_water_topology(), None) == set()
+    assert selectFrozenAtoms(None, None) == set()          # no topology needed to pin nothing
 
 
 def test_selectFrozenAtoms_unknown_selection_raises():

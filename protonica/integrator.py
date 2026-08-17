@@ -567,9 +567,11 @@ def selectFrozenAtoms(topology: Any, freeze: Optional[str],
           relaxes" protocol).
         * ``"titratable"`` -- only the residues that host a titratable site; everything
           else, including bulk protein, ions, and water, relaxes. This is the *minimum*
-          freeze that keeps the proposal detailed balance valid, since the neighbor graph
+          freeze that keeps a geometry-dependent proposal valid, since the neighbor graph
           depends only on the titrating hydrogens' positions being fixed.
-        * ``None`` -- not implemented (see Raises).
+        * ``None`` -- nothing is held fixed and the whole system relaxes around the changing
+          charges. Legal only when no proposal reads the geometry, i.e. when the move set
+          cannot produce a proton transfer (see Notes).
     titration_sites : list of TitrationSite, optional
         Required when ``freeze == "titratable"``: their ``residue_index`` values select
         which residues to freeze. Ignored otherwise.
@@ -577,28 +579,37 @@ def selectFrozenAtoms(topology: Any, freeze: Optional[str],
     Returns
     -------
     set of int
-        Zero-based indices of the atoms to freeze.
+        Zero-based indices of the atoms to freeze; empty for ``freeze=None``.
 
     Raises
     ------
-    NotImplementedError
-        If ``freeze`` is ``None``. Letting the whole system relax during the switch changes
-        the inter-site geometry mid-switch, which breaks the proposal detailed balance the
-        frozen-solute protocol relies on: PairTransferMove's ``log_q = 0`` assumes the
-        neighbor graph is identical forward and reverse. Use ``freeze="solute"`` or
-        ``freeze="titratable"``.
     ValueError
         If ``freeze`` is an unknown string, ``"titratable"`` is requested without
         ``titration_sites``, or a titration site references a residue index absent from
         ``topology``.
+
+    Notes
+    -----
+    What freezing buys is *proposal* validity, not NCMC validity. The switch is a
+    deterministic, volume-preserving, time-reversible map of phase space whichever atoms are
+    pinned -- the mobile subsystem evolves under a Hamiltonian in which the frozen positions
+    are fixed parameters, and the frozen coordinates get the identity map -- so the
+    detailed-balance argument holds regardless of the selection. So does the Jarzynski
+    identity, by conditioning on the frozen coordinates and averaging over their equilibrium
+    distribution.
+
+    What does depend on the selection is any proposal whose density reads the geometry.
+    Protonica has exactly one: :class:`~protonica.moves.Scheduler` pairs sites for a proton
+    transfer by the minimum distance between their titrating hydrogens, and that pairing
+    probability cancels between the forward and reverse moves only if the graph is the same at
+    both ends of the switch. Freezing the titratable residues guarantees that; ``freeze=None``
+    does not, so it is legal only when no transfer can be proposed. That condition is enforced
+    where the move set is known -- by :class:`~protonica.cphsimulation.CpHSimulation` at build
+    time and by :meth:`~protonica.titration.TitrationManager.run_ncmc_stage` on every sweep --
+    rather than here, since this function sees only the topology.
     """
     if freeze is None:
-        raise NotImplementedError(
-            "freeze=None (the whole system relaxes during the NCMC switch) is not "
-            "implemented. The frozen-solute protocol needs the titratable species fixed "
-            "during the switch so that inter-site geometry -- and thus the proposal detailed "
-            "balance -- is unchanged. Use freeze='solute' or freeze='titratable'."
-        )
+        return set()
 
     if freeze == "solute":
         frozen: Set[int] = set()

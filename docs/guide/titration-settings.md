@@ -87,11 +87,35 @@ scheduler tunes only how often pairs are attempted and how a neighbor is defined
 
 During each nonequilibrium switch, part of the system is held fixed while the rest relaxes around the
 changing charges, and the `freeze` argument chooses which part. The default, `"solute"`, holds every
-non-water atom fixed so that only the solvent responds, which is the strict protocol assumed by the
-calibration. Setting it to `"titratable"` freezes only the residues that host a titrating site and lets
-the bulk protein, the ions, and the water all relax. This is the smallest freeze that still keeps the
-proposal's detailed balance valid. Letting the whole system relax is not offered, because it would break
-that balance. The choice affects the switch alone, since ordinary structural MD always moves every atom.
+non-water atom fixed so that only the solvent responds. Setting it to `"titratable"` freezes only the
+residues that host a titrating site and lets the bulk protein, the ions, and the water all relax. The
+choice affects the switch alone, since ordinary structural MD always moves every atom.
+
+It does not affect what is sampled. $\Delta G_\text{ref}$ is a thermodynamic quantity, obtained from
+alchemical $\lambda$-window BAR calculations on a model compound rather than from any switch (see
+{doc}`calibration`), so it does not depend on the freeze setting and none of these choices calls for a
+recalibration. What the setting changes is the switch's efficiency: how far from reversible it runs, and
+therefore how much work it dissipates and how often it is accepted. A calibration is confirmed the same
+way whichever setting is in force — titrate the model compound at `pH = pKa` and check that it sits at
+50% protonated.
+
+What freezing protects is the *proposal*, not the switch. The nonequilibrium construction is exact
+whichever atoms are pinned. What needs them pinned is the proton-transfer move: the scheduler pairs
+sites on the distance between their titrating hydrogens, and that pairing probability cancels between
+the forward and reverse moves only if the neighbour graph is the same at both ends of the switch.
+`"titratable"` is therefore the smallest freeze that keeps a transfer valid.
+
+`freeze=None` pins nothing at all, and is accepted only for a move set that cannot propose a transfer:
+
+```python
+sim = CpHSimulation(topology, system, integrator, sites,
+                    freeze=None, scheduler=Scheduler(pair_probability=0.0))
+```
+
+A single-site proposal never reads the geometry, so nothing is left to invalidate. Combining
+`freeze=None` with a scheduler that pairs is refused when the simulation is built, and again on every
+sweep against the proposals actually produced — which also catches a `pair_probability` raised after
+construction, or a scheduler of your own that pairs by another rule.
 
 ## The switch and the acceptance rate
 

@@ -47,6 +47,7 @@ from openmm import unit as u
 from .titration_data import TitrationData
 from .protonation import ProtonationController
 from .titration import TitrationManager
+from .moves import Scheduler
 from .ncmc import NCMCDriver, PropagationKernel
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
@@ -79,6 +80,49 @@ def _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps):
             raise ValueError(f"propagation_steps must be >= 0, got {propagation_steps}.")
         driver.propagation_kernel = PropagationKernel(steps_per_segment=int(propagation_steps))
     return driver
+
+
+def _checkFreezeAgainstMoveSet(freeze, scheduler):
+    """Reject ``freeze=None`` when the move set can propose a geometry-dependent transfer.
+
+    Nothing about NCMC needs atoms held fixed: the switch is a deterministic, volume-preserving,
+    time-reversible map whatever the freeze selection (see
+    :func:`protonica.integrator.selectFrozenAtoms`). What needs it is the *proposal*. The
+    Scheduler pairs sites for a proton transfer on the minimum distance between their titrating
+    hydrogens, and that pairing probability cancels between the forward and reverse moves only if
+    the neighbor graph is identical at both ends of the switch. With nothing frozen the titrating
+    hydrogens move as the charges change, the graph moves with them, and the cancellation --
+    PairTransferMove's ``log_q = 0`` -- no longer holds.
+
+    So ``freeze=None`` is legal exactly when no transfer can be proposed. This is the fail-fast
+    half of that check, made against the scheduler handed to the constructor; the guarantee is
+    :meth:`~protonica.titration.TitrationManager.run_ncmc_stage`, which inspects the proposals
+    themselves and so also catches a ``pair_probability`` mutated afterwards or a scheduler of the
+    caller's own.
+
+    Raises
+    ------
+    ValueError
+        If ``freeze`` is ``None`` and the scheduler is known to pair sites.
+    """
+    if freeze is not None:
+        return
+    # A scheduler of the caller's own may not expose pair_probability at all; there is nothing to
+    # check here then, and run_ncmc_stage will catch it on the first sweep.
+    pair_probability = (Scheduler().pair_probability if scheduler is None
+                        else getattr(scheduler, "pair_probability", 0.0))
+    if pair_probability:
+        raise ValueError(
+            f"freeze=None lets the whole system relax during the switch, which moves the "
+            f"titrating hydrogens the Scheduler pairs sites by, so a proton transfer's pairing "
+            f"probability no longer cancels between the forward and reverse moves. This "
+            f"scheduler pairs with probability {pair_probability}"
+            f"{' (the default)' if scheduler is None else ''}. Either pass "
+            f"Scheduler(pair_probability=0.0) for a pure single-site titration, whose proposal "
+            f"never reads the geometry, or keep freeze='titratable', which pins only the "
+            f"residues hosting a site and so leaves the neighbor graph fixed while the rest of "
+            f"the system relaxes."
+        )
 
 
 def _switchOnDevice(compound_integrator, titration_sites, driver):
@@ -169,14 +213,21 @@ class CpHSimulation(Simulation):
         freeze : {"solute", "titratable", None}, default="solute"
             Which atoms are held fixed during each NCMC switch (only the complement relaxes).
             ``"solute"`` freezes every non-water atom so only the solvent water responds to
-            the charge change (the strict "only water relaxes" protocol). ``"titratable"``
-            freezes only the residues that host a titratable site -- the minimum that keeps
-            the proposal detailed balance valid (the neighbor graph depends only on the
-            titrating hydrogens being fixed) -- letting bulk protein, ions, and water relax.
-            ``None`` (whole system relaxes) raises ``NotImplementedError``; see
-            :func:`protonica.integrator.selectFrozenAtoms`. The mask is applied to the NCMC
-            integrator (index 1) only, so regular MD moves everything. Requires ``topology``;
-            a topology-less context leaves nothing frozen.
+            the charge change ("only water relaxes"). ``"titratable"`` freezes only the
+            residues that host a titratable site -- the minimum that keeps a proton transfer's
+            proposal valid, since the neighbor graph depends only on the titrating hydrogens
+            being fixed -- letting bulk protein, ions, and water relax. ``None`` freezes
+            nothing, and is accepted only when ``scheduler`` cannot propose a transfer
+            (``pair_probability=0.0``), because with the hydrogens free the pairing probability
+            no longer cancels forward against reverse; see
+            :func:`protonica.integrator.selectFrozenAtoms`.
+
+            The choice does not affect what is sampled, and never calls for a recalibration:
+            ``Delta G_ref`` comes from alchemical lambda-window BAR on a model compound, not
+            from a switch. It changes how far from reversible the switch runs, and so the work
+            it dissipates and how often it is accepted. The mask is applied to the NCMC
+            integrator (index 1) only, so regular MD moves everything. A named selection
+            requires ``topology``; a topology-less context leaves nothing frozen.
         reference_model : str, default="charge_accumulation"
             Charge-neutrality scheme selecting the reference-energy (Delta G_ref) file:
             ``"charge_accumulation"`` (Ewald background) is the calibrated default;
@@ -201,6 +252,11 @@ class CpHSimulation(Simulation):
             Convenience for the number of MD propagation steps after each perturbation step
             (``PropagationKernel.steps_per_segment``). Mutually exclusive with ``ncmc_driver``.
         """
+        # Checked before anything is touched: registering the parameter offsets below mutates the
+        # caller's System, so an argument combination that cannot work must be rejected while the
+        # System is still pristine and the call can simply be retried.
+        _checkFreezeAgainstMoveSet(freeze, scheduler)
+
         # Locate the NonbondedForce up front: the per-state scaled 1-4 exceptions must be
         # reconstructed and the parameter offsets registered BEFORE the Context freezes.
         nonbonded_force = None
@@ -268,19 +324,20 @@ class CpHSimulation(Simulation):
                 raise ValueError(
                     "The temperature for the propagation integrator does not match the temperature for the structural sampling integrator.")
 
-        # Freeze the chosen selection during each NCMC switch so only the complement (the
-        # solvent water) relaxes. The mask lives on the NCMC integrator (index 1) alone, so
-        # regular MD at index 0 still moves every atom. freeze=None raises NotImplementedError
-        # (handled in selectFrozenAtoms); a topology-less context can't resolve the selection
-        # so nothing is frozen there (only meaningful for synthetic test systems).
+        # Freeze the chosen selection during each NCMC switch so only the complement (by default
+        # the solvent water) relaxes. The mask lives on the NCMC integrator (index 1) alone, so
+        # regular MD at index 0 still moves every atom. freeze=None pins nothing, which is legal
+        # only for a move set that never reads the geometry -- checked just below. A topology-less
+        # context can't resolve a named selection, so nothing is frozen there (only meaningful for
+        # synthetic test systems).
         self.freeze = freeze
         self.frozen_atoms = None
         if topology is None:
-            # No topology to resolve the selection against, so nothing is frozen -- but still reject
-            # None (NotImplementedError) and any unknown token (ValueError) here, so an invalid freeze
-            # fails the same way with or without a topology. selectFrozenAtoms rejects None and unknown
-            # tokens before it dereferences the (absent) topology; the valid 'solute'/'titratable'
-            # tokens need a topology to resolve, so they are simply left unfrozen.
+            # No topology to resolve the selection against, so nothing is frozen -- but still
+            # reject an unknown token here (ValueError), so an invalid freeze fails the same way
+            # with or without a topology. selectFrozenAtoms rejects unknown tokens before it
+            # dereferences the (absent) topology; the valid 'solute'/'titratable' tokens need a
+            # topology to resolve, so they are simply left unfrozen.
             if freeze not in ("solute", "titratable"):
                 # noinspection PyTypeChecker
                 selectFrozenAtoms(topology, freeze)   # validate only
