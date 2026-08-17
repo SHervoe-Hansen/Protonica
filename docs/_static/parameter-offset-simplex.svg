@@ -22,7 +22,6 @@
     .stA   { font-size: 13px; font-weight: 600; fill: #5C79D6; }
     .stB   { font-size: 13px; font-weight: 600; fill: #E86A44; }
     .edge  { stroke: #6b7684; stroke-width: 2; fill: none; }
-    .axis  { stroke: #6b7684; stroke-width: 1; stroke-dasharray: 3 3; fill: none; opacity: .5; }
   </style>
 
   <!-- ================= Panel A: two states, one global ================= -->
@@ -36,8 +35,6 @@
 
   <circle cx="90"  cy="210" r="8.5" fill="#12A594"/>
   <circle cx="290" cy="210" r="8.5" fill="#5C79D6"/>
-  <circle cx="190" cy="210" r="4" fill="none" stroke="#6b7684" stroke-width="1.5"/>
-  <text class="coord" x="190" y="234" text-anchor="middle">&#955;</text>
 
   <text class="ref"   x="90"  y="242" text-anchor="middle">protonated</text>
   <text class="coord" x="90"  y="260" text-anchor="middle">&#955; = 0</text>
@@ -53,12 +50,6 @@
   <!-- ================= Panel B: three states, two globals ================= -->
   <text class="panel" x="430" y="34">Three states (His): two globals</text>
   <text class="lbl"   x="430" y="56">a 2-simplex, every switch walks one edge</text>
-
-  <!-- faint global-parameter axes from the reference vertex -->
-  <line class="axis" x1="500" y1="250" x2="742" y2="250"/>
-  <line class="axis" x1="500" y1="250" x2="500" y2="106"/>
-  <text class="coord" x="750" y="254">&#955;<tspan class="sub" dy="3">HID</tspan></text>
-  <text class="coord" x="500" y="94" text-anchor="middle">&#955;<tspan class="sub" dy="3">HIE</tspan></text>
 
   <!-- triangle -->
   <path class="edge" d="M 500 250 L 700 250 L 500 120 Z"/>
@@ -81,5 +72,5 @@
   <!-- edge annotations -->
   <text class="lbl" x="600" y="270" text-anchor="middle">ramp &#955;<tspan class="sub" dy="3">HID</tspan></text>
   <text class="lbl" x="512" y="192" text-anchor="start">ramp &#955;<tspan class="sub" dy="3">HIE</tspan></text>
-  <text class="lbl" x="628" y="162" text-anchor="start">cross-fade both</text>
+  <text class="lbl" x="602" y="166" text-anchor="start">cross-fade both</text>
 </svg>

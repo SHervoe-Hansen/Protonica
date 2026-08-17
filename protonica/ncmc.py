@@ -521,10 +521,11 @@ class NCMCDriver:
         propagate dynamics       (relax the coordinates at the new λ)
 
     The same protocol runs by either of two routes, chosen by which propagator sits at
-    :data:`~protonica.integrator.NCMC_INTEGRATOR_INDEX`. A propagator built with
-    ``createCpHMDIntegrator(titration_sites=..., steps_per_segment=...)`` carries the whole segment
-    in its own program, and the switch is one ``step(n_segments)`` call; anything else is driven
-    here, segment by segment, from Python. The two produce the same work and the same trajectory
+    :data:`~protonica.integrator.NCMC_INTEGRATOR_INDEX`. The propagator
+    :class:`~protonica.cphsimulation.CpHSimulation` builds carries the whole segment in its own
+    program, and the switch is one ``step(n_segments)`` call; a caller's own compound integrator,
+    which cannot be rebuilt for the protocol, is driven here segment by segment from Python. The
+    two produce the same work and the same trajectory
     (on a deterministic platform, to round-off), but the first costs three fewer force/energy
     evaluations per segment, because the two potential energies the work needs are the evaluations
     the propagation performs rather than three extra ones. See
@@ -618,10 +619,9 @@ class NCMCDriver:
                     f"the NCMC propagator carries an on-device switching program unrolled for "
                     f"steps_per_segment={baked}, but this driver runs "
                     f"{self.propagation_kernel.steps_per_segment}. The propagation is written into "
-                    f"the integrator's program, so it cannot be changed on a live Context; rebuild "
-                    f"the integrator with createCpHMDIntegrator(titration_sites=..., "
-                    f"steps_per_segment={self.propagation_kernel.steps_per_segment}) and a new "
-                    f"CpHSimulation."
+                    f"the integrator's program, so it cannot be changed on a live Context; build a "
+                    f"new CpHSimulation with this driver, which writes the program for the "
+                    f"protocol it is given."
                 )
             if arm is None:
                 raise ValueError(
@@ -629,8 +629,7 @@ class NCMCDriver:
                     "advances a whole segment (and perturbs the switching globals). It cannot be "
                     "driven by the segment-by-segment loop, which would step it n_segments times "
                     "per segment. Run the switch through NCMCMove, which supplies the edge "
-                    "coefficients, or build the propagator without titration_sites/"
-                    "steps_per_segment."
+                    "coefficients."
                 )
             return self._run_on_device(context, compound_integrator, apply_at, arm)
 

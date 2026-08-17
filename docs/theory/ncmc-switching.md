@@ -67,7 +67,11 @@ recovering the instantaneous criterion exactly. Switching the propagation back o
 telescoping. The environment now follows the changing charges segment by segment, so the accumulated
 work remains small and its fluctuations are modest, and the exponential no longer drives the acceptance
 to zero. The number of segments and the amount of propagation per segment therefore trade acceptance
-against cost, but they do not change the distribution that is sampled.
+against cost, but they do not change the distribution that is sampled. The two are not equivalent
+levers, however. Because the parameter path is delivered so that $U(\lambda)$ is exactly quadratic at
+fixed coordinates, the price of a coarse $\lambda$ grid falls as $1/M$ and is spent within a few
+hundred segments, whereas the propagation sets the duration of the switch and is what buying a slower
+one amounts to (see {doc}`parameter-offsets`).
 
 ## Why the switch is exact
 

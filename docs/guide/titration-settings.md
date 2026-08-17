@@ -122,49 +122,30 @@ A longer switch dissipates less work and so accepts more often, at a proportiona
 equivalent levers, and a 4000-switch scan settles how they trade
 (`dev/protocol_scan/run_protocol_scan.py`, and {doc}`../theory/parameter-offsets` for why).
 
-`perturbation_steps` is a **floor to clear, not a knob to tune**. The penalty for a coarse charge path
-falls as $1/$`perturbation_steps` — about 170 kJ/mol divided by it, measured the same on a protein and on
-a model compound — so it is roughly 1 $k_\mathrm{B}T$ at 70 steps, 0.2 at the default of 400, and
-immeasurable beyond. Below ~100 it bites hard: at 10 perturbation steps the switch dissipates 18 kJ/mol
-more. Above ~400 there is nothing left to buy, and every split from 1 to 250 propagation steps per
-perturbation gave the same work and the same acceptance. Keep it at 400 and spend elsewhere.
+`perturbation_steps` is a floor to clear rather than a knob to tune. It is the number of segments $M$
+into which the switch is divided, and the penalty for a coarse charge path falls as $1/M$, about
+170 kJ/mol divided by $M$, measured the same on a protein and on a model compound. That is roughly
+1 $k_\mathrm{B}T$ at 70 steps, 0.2 at the default of 400, and immeasurable beyond. Below about 100 it
+bites hard, and at 10 perturbation steps the switch dissipates 18 kJ/mol more. Above about 400 there is
+nothing left to buy, and every split from 1 to 250 propagation steps per perturbation gave the same
+work and the same acceptance.
+
+A finer split is not merely useless, however, but expensive, which is the other half of that result.
+Each segment carries two energy-carrying force evaluations, a fixed cost amounting to about what one MD
+step costs: 615 microseconds against 625 on solvated lysozyme, and 280 against 275 on the model
+compound. A switch is therefore priced at roughly its MD steps plus its segments. At the default the
+overhead is 2%, being 400 segments alongside 20000 MD steps. Dividing that same 40 ps into 20000
+perturbations of one MD step each, which is the Chen-Roux arrangement, costs about twice as much for
+precisely the acceptance measured above. Coarsening instead to 80 perturbations of 250 steps saves only
+1.6%, while the $1/M$ dissipation rises from 0.17 to 0.86 $k_\mathrm{B}T$. The count is bounded from
+both sides and the default sits between them: keep it at 400 and spend elsewhere.
 
 `propagation_steps` is where the budget belongs, because it is what sets the *duration*. On solvated
 lysozyme each doubling of the switch length still lowered the mean work by 4.4 kJ/mol at the default 40
-ps, and raised the observed acceptance roughly eightfold, for twice the cost — so if a run's acceptance
-rate is low, lengthening the switch is the lever, and it was still strongly net-positive at the current
-default. The gain flattens once acceptance is high: on the model compound, at ~16% acceptance, a
-doubling bought only about twofold.
-
-## Running the switch inside the integrator
-
-Passing the sites and the propagation length to the integrator builds a propagator that carries the
-whole switch, which removes three force/energy evaluations per segment:
-
-```python
-integrator = createCpHMDIntegrator(langevin_temperature=298.15 * u.kelvin,
-                                   titration_sites=sites, steps_per_segment=50)
-
-sim = CpHSimulation(topology, system, integrator, sites, propagation_steps=50)
-```
-
-The `steps_per_segment` given here must equal the simulation's `propagation_steps`, and the sites must
-be the same ones, because both are compiled into the integrator's program; `CpHSimulation` checks this
-when it is built. Changing either afterward means rebuilding the integrator and the simulation. Omit
-both arguments for the standard propagator, which drives the switch from Python instead and is what any
-caller-supplied `CompoundIntegrator` gets.
-
-The saving is a few percent at the default 50 propagation steps (2 to 6% measured) and grows as the
-propagation shortens: 1.3x at 5 steps per segment, 1.9x at one, 2.5x at none. It is a fixed three
-force/energy evaluations per segment, so it is worth most where a segment is cheapest. It costs nothing
-in accuracy: the two paths run the same protocol and, at zero propagation, the on-device work is the
-more accurate of the two.
-
-The integrator is otherwise separate. Its Langevin parameters govern the structural MD between sweeps, and
-`vv_stepsize` (from {func}`~protonica.integrator.createCpHMDIntegrator`) is the step used inside the
-switch. The Langevin temperature also fixes the temperature that enters the acceptance criterion.
-Because there is no separate runtime temperature setter, changing the temperature requires rebuilding
-the integrator and the simulation.
+ps, and raised the observed acceptance roughly eightfold, for twice the cost. If a run's acceptance rate
+is low, lengthening the switch is therefore the lever, and it was still strongly net-positive at the
+current default. The gain flattens once acceptance is high: on the model compound, at about 16%
+acceptance, a doubling bought only about twofold.
 
 The health of a run is read from {attr}`~protonica.cphsimulation.CpHSimulation.acceptance_rate`, and it
 is the first diagnostic to consult. A low rate usually means the switch dissipates too much work for the
@@ -173,3 +154,24 @@ generous switch is more often a sign that the reference energy is incorrect for 
 which is a calibration question (see {doc}`calibration`). When a rejected move restores the previous
 state, `rejection_velocities` decides what happens to the velocities. The default, `"reverse"`, flips
 the momenta, whereas `"reinitialize"` redraws them from the Maxwell-Boltzmann distribution.
+
+## What the integrator contributes
+
+The settings above shape the switch, and the integrator carries a few of its own. Its Langevin
+parameters govern the structural MD between sweeps, and `vv_stepsize` (from
+{func}`~protonica.integrator.createCpHMDIntegrator`) is the step used inside the switch. The Langevin
+temperature also fixes the temperature that enters the acceptance criterion. Because there is no
+separate runtime temperature setter, changing the temperature requires rebuilding the integrator and
+the simulation.
+
+One thing happens to the integrator on the way in. The switch itself runs inside the switching
+propagator, which advances the charges and accumulates the work in its own program rather than from
+Python, and that program has to be written for the protocol in force and for the sites of this system.
+{class}`~protonica.cphsimulation.CpHSimulation` therefore rebuilds the integrator it is given, keeping
+every setting, and the rebuilt one is what runs. Nothing needs to be passed for this, but the
+integrator held by the caller is consequently not the integrator in use, so reach for it through
+{attr}`sim.compoundIntegrator <protonica.cphsimulation.CpHSimulation.compoundIntegrator>`. A
+`CompoundIntegrator` assembled by hand cannot be reproduced this way and is used exactly as given,
+its switches driven from Python. The arrangement is described in {doc}`../theory/parameter-offsets`;
+it costs nothing in accuracy and saves three force evaluations per segment, which is a few percent of
+a switch at the default propagation length and up to 2.5 times for a very short one.

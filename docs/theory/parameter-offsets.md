@@ -160,19 +160,19 @@ need to disable the correction on the offset path.
 
 The saving per segment is fixed, because it removes one parameter re-upload, so the benefit is largest
 when the propagation per segment is short and the re-upload dominates. Measured on CUDA with solvated
-hen egg-white lysozyme (23084 atoms, 19 titratable sites), the switch is 3.9 times faster with no
-propagation and 2.5 times faster at one MD step per segment. At the default of 50 steps per segment the
-molecular dynamics dominates the cost, so the same fixed saving should amount to only a few percent of
-the switch, although that regime was not measured directly. The speedup grows with system size, as
-expected from a cost proportional to the particle count.
+hen egg-white lysozyme (23084 atoms at 1.2 nm padding, 19 titratable sites), the switch is 3.9 times
+faster with no propagation and 2.5 times faster at one MD step per segment. At the default of 50 steps
+per segment the molecular dynamics dominates the cost, so the same fixed saving should amount to only
+a few percent of the switch, although that regime was not measured directly. The speedup grows with
+system size, as expected from a cost proportional to the particle count.
 
 What remains, once the re-upload is gone, is not bookkeeping at all: it is three force/energy
 evaluations per segment. Two of them are the potential energies the work increment is built from, whose
 forces the switch then throws away, and the third is the first velocity kick of the propagation, which
 cannot reuse the forces from the previous segment because the parameter change invalidated them. The
 Python side of a segment, by contrast, measures about 5 microseconds against a segment cost of 31
-milliseconds. Those three evaluations are what the
-[on-device switch](#running-the-switch-inside-the-integrator) removes.
+milliseconds. Those three evaluations are what
+[fusing the segment into the propagator](#fusing-the-segment-into-the-propagator) removes.
 
 ## The encoding also fixes the shape of $U(\lambda)$
 
@@ -197,63 +197,48 @@ The corollary is that the work of one segment of width $d$ is exactly $d\,U'(\la
 price of a coarse $\lambda$ grid is $O(1/M)$ in the number of segments $M$ and nothing else about the
 split enters. The $\lambda$ grid therefore stops mattering once $M$ is large, and a perturbation step
 being cheap does *not* mean a switch should be divided into ever more segments. Measured across 4000
-switches on solvated lysozyme and on a model compound (`dev/protocol_scan/`), the excess is about
-$170\ \mathrm{kJ/mol}\,/\,M$ — the same in both, although their values of $C$ differ 3.4-fold, so the
-$d^2C$ term sets the scale but the surviving contribution is the discretization error of the
-$d\,U'(\lambda)$ sum along the trajectory. That is $0.2\,k_\mathrm{B}T$ at the default of 400 segments
-and reaches $1\,k_\mathrm{B}T$ only around $M \approx 70$: keep a few hundred segments and spend any
-further budget on propagation instead.
+switches on a 20627-atom build of the same protein and on a model compound (`dev/protocol_scan/`), the
+excess is about $170\ \mathrm{kJ/mol}\,/\,M$, and the same in both although their values of $C$ differ
+3.4-fold, so the $d^2C$ term sets the scale while the surviving contribution is the discretization
+error of the $d\,U'(\lambda)$ sum along the trajectory. That is $0.2\,k_\mathrm{B}T$ at the default of
+400 segments and reaches $1\,k_\mathrm{B}T$ only around $M \approx 70$, which makes the number of
+segments a floor to clear rather than a quantity to tune. Where the budget belongs instead is a
+practical question, taken up in {doc}`../guide/titration-settings`.
 
-## Running the switch inside the integrator
+## Fusing the segment into the propagator
 
-The three surplus evaluations can be removed, but only by moving the whole segment into the NCMC
-propagator's own program, where the energies the work needs are the force evaluations the propagation
-performs. Building the compound integrator with the titration sites and the propagation length,
+Those three evaluations are a property of where the segment runs rather than of the delivery. Driven
+from the host, the two energies the work increment needs are separate reads whose forces are then
+discarded, and the propagation that follows cannot reuse them. Executed inside the switching
+propagator's own program they are instead the evaluations the propagation performs anyway: the segment
+reads $U(\lambda_k, \mathbf{x}_k)$, which the previous segment's last force evaluation already
+computed, advances every switching global, reads $U(\lambda_{k+1}, \mathbf{x}_k)$, which is the
+evaluation the first velocity kick requires, and accumulates the difference. The work accumulation and
+the $\lambda$ advance then cost nothing measurable, and a switch costs what its own dynamics costs:
+measured on solvated lysozyme it runs at 617 microseconds per MD step against 611 for the bare
+velocity-Verlet propagator.
 
-```python
-integrator = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=50)
-```
+Generality over sites needs no per-move rebuild, and for the same reason that makes the delivery exact.
+Every global's path along an edge is affine in the protocol coordinate, so two coefficients per global
+specify any move whatever, and the program can be fixed once when the integrator is built. The
+coordinate itself is taken as $k/M$ rather than accumulated by addition, so the last segment lands on
+$\lambda = 1$ exactly and the globals reach the target vertex to the last bit. The remaining details of
+that program, in particular why its propagation is written out rather than looped, are load-bearing and
+documented at `_createNCMCPropagator` in {mod}`protonica.integrator`.
 
-gives a propagator that carries one whole segment per `step()`: it reads $U(\lambda_k, \mathbf{x}_k)$,
-advances every switching global, reads $U(\lambda_{k+1}, \mathbf{x}_k)$, accumulates the difference as
-work, and propagates. A switch is then a single `step(n_segments)` call. The first energy read is free
-because the previous segment's last force evaluation already computed it, and the second is the
-evaluation the first velocity kick needs anyway, so the work accumulation and the $\lambda$ advance cost
-nothing: measured on solvated lysozyme the switch runs at 617 microseconds per MD step against 611 for
-the bare velocity-Verlet propagator.
+This is an arrangement rather than a method. Both routes run the same protocol and accumulate the same
+work, and with the propagation off the fused route accumulates it the more accurately of the two, since
+consecutive segments reuse one cached energy instead of rounding two. What it saves is three
+evaluations against the MD steps the propagation performs, so it is worth most where a segment is
+cheapest: measured on CUDA against the host-driven route, 2.5 times with no propagation,
+1.9 at one MD step per segment, 1.3 at five, and a few percent at the default of fifty, where the
+molecular dynamics is nearly the whole cost.
 
-Two details of that program are load-bearing rather than incidental, and both are documented at
-{func}`protonica.integrator._createNCMCPropagator`. The propagation is *written out*
-`steps_per_segment` times rather than looped, because OpenMM decides per program step whether a force
-evaluation must also compute the energy and errs on the side of computing both whenever any path from
-that step reaches an `energy` read, including the path that wraps into the next call; a program holding
-a single propagation step therefore computes the energy on every step and gives back the entire saving.
-And the protocol coordinate is `ncmc_index/ncmc_nseg` rather than an accumulated sum, so the last
-segment lands on $\lambda = 1$ exactly and the globals reach the target vertex to the last bit.
-
-Because the program is built around a specific `steps_per_segment` and a specific set of globals, the
-propagator is tied to one protocol and one system; {class}`~protonica.cphsimulation.CpHSimulation`
-checks the fit when it is constructed. Omitting either argument gives the plain propagator and the
-segment-by-segment Python loop, which is what a caller-supplied `CompoundIntegrator` gets.
-
-Measured on CUDA, one single-site switch on solvated lysozyme, against the host-driven path:
-
-| MD steps per segment | speedup      |
-|---------------------:|-------------:|
-| 0                    | 2.5x         |
-| 1                    | 1.9x         |
-| 2                    | 1.6x         |
-| 5                    | 1.3x         |
-| 20                   | 1.1x         |
-| 50 (the default)     | 1.02 to 1.06x |
-
-The gain is largest exactly where the surplus evaluations are a large fraction of a segment, and the
-figures are the same on a 716-particle model compound as on a 20627-particle protein, since what is
-being counted is force evaluations rather than particles. The saving is a fixed three evaluations per
-segment against the `steps_per_segment` the propagation performs, so it should be
-$3.4/(3.4 + \text{steps per segment})$ of the switch on any hardware; at the default that is 6%, and
-the measured range reflects how hard a few percent is to resolve against clock variation on a
-13-second switch rather than a real spread.
+Because the program is written for one protocol and one set of sites, it can only be built once both
+are known, which is when the simulation is constructed rather than when the caller builds the
+integrator. {class}`~protonica.cphsimulation.CpHSimulation` therefore rebuilds the propagator it is
+given, and the switch runs this way whether or not the caller knew to ask (see
+{doc}`../guide/titration-settings`).
 
 ```{seealso}
 The encoding is implemented by `ProtonationLambdas` in {mod}`protonica.offsets`, which registers the
