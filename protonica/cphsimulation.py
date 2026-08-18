@@ -48,7 +48,7 @@ from .titration_data import TitrationData
 from .protonation import ProtonationController
 from .titration import TitrationManager
 from .ncmc import NCMCDriver, PropagationKernel
-from .integrator import (selectFrozenAtoms, setFrozenAtoms,
+from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from .protonationbuilder import bindNonbondedExceptions
 from .io import CpHMDLogWriter
@@ -79,6 +79,22 @@ def _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps):
             raise ValueError(f"propagation_steps must be >= 0, got {propagation_steps}.")
         driver.propagation_kernel = PropagationKernel(steps_per_segment=int(propagation_steps))
     return driver
+
+
+def _switchOnDevice(compound_integrator, titration_sites, driver):
+    """Return the compound integrator to run with, its propagator carrying the NCMC segment.
+
+    The switching program is unrolled for one ``steps_per_segment`` and carries one compute step
+    per switching global, so it cannot be built where the caller builds the integrator: neither the
+    sites nor the protocol are settled until here. It is built here instead, before the ``Context``
+    freezes, so that every switch runs on the device whether or not the caller knew to ask.
+
+    A compound integrator this package did not build cannot be reproduced faithfully and is
+    returned untouched, to be driven segment by segment from Python.
+    """
+    rebuilt = rebuildWithNCMCSwitch(compound_integrator, titration_sites,
+                                    driver.propagation_kernel.steps_per_segment)
+    return compound_integrator if rebuilt is None else rebuilt
 
 
 class CpHSimulation(Simulation):
@@ -137,6 +153,13 @@ class CpHSimulation(Simulation):
             Must contain **exactly two integrators**:
                 index 0 → structural sampling MD
                 index 1 → propagation integrator for NCMC segments
+            One from :func:`~protonica.integrator.createCpHMDIntegrator` is rebuilt here, with its
+            settings preserved, so that its propagator carries the whole switching segment and the
+            switch runs on the device (see :func:`~protonica.integrator.rebuildWithNCMCSwitch`).
+            The rebuilt compound is the one bound to the ``Context`` and the one
+            :attr:`compoundIntegrator` holds, so a reference kept to the integrator passed in is
+            not the integrator in use. A compound assembled by the caller is used as it is, and
+            its switches are driven segment by segment from Python.
         titration_sites : list of TitrationSite
             Metadata for each titratable residue.
         platform : openmm.Platform, optional
@@ -203,6 +226,14 @@ class CpHSimulation(Simulation):
         lambdas = ProtonationLambdas(titration_sites)
         lambdas.register(nonbonded_force)
 
+        # Settle the switching protocol before the Context does, because the propagator's program
+        # is written for one steps_per_segment and one set of switching globals, and neither can be
+        # changed on a live Context. The integrator handed in carries the plain propagator; the one
+        # that runs carries the whole segment (see _switchOnDevice).
+        ncmc_driver = _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps)
+        compound_integrator = _switchOnDevice(compound_integrator, titration_sites,
+                                              ncmc_driver or NCMCDriver())
+
         super().__init__(topology, system, compound_integrator, platform, platform_properties)
         self.nonbonded_force = nonbonded_force
         self._lambdas = lambdas
@@ -213,6 +244,11 @@ class CpHSimulation(Simulation):
 
         # store integrator
         self.compoundIntegrator = compound_integrator
+        """The ``CompoundIntegrator`` bound to the ``Context``: index 0 propagates the structural
+        MD, index 1 the NCMC switches. This is the compound rebuilt for the switching protocol (see
+        :func:`~protonica.integrator.rebuildWithNCMCSwitch`) rather than the object passed to the
+        constructor, so read the integrator in use from here.
+        """
 
         # Search for temperature
         try:
@@ -265,7 +301,6 @@ class CpHSimulation(Simulation):
         # store titration control (scheduler builds each NCMC stage's proposal sweep;
         # defaults to the two-move base -- single-site + 25% neighbor pair transfers;
         # reference_model/forcefield_water select the Delta G_ref reference-energy file)
-        ncmc_driver = _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps)
         self.titration = TitrationManager(self, scheduler=scheduler,
                                           reference_model=reference_model,
                                           forcefield_water=forcefield_water,

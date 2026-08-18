@@ -8,7 +8,7 @@ import openmm.app as app
 from openmm import Platform, unit
 
 from protonica.cphsimulation import CpHSimulation, _resolve_ncmc_driver
-from protonica.integrator import (createCpHMDIntegrator,
+from protonica.integrator import (createCpHMDIntegrator, ncmcOnDeviceSwitch,
                                   MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from protonica.ncmc import NCMCDriver, PropagationKernel
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
@@ -175,12 +175,15 @@ def test_freeze_defaults_to_solute(dummy_system, dummy_titration_sites):
 
 
 def test_freeze_applies_mask_to_the_ncmc_integrator(dummy_system, dummy_titration_sites):
-    # End-to-end: the resolved frozen set is actually written onto NCMC integrator index 1.
+    # End-to-end: the resolved frozen set is actually written onto NCMC integrator index 1. Read it
+    # from the simulation, not from the integrator handed in: the propagator that runs the switch is
+    # the one CpHSimulation rebuilt for the protocol.
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
                         dummy_titration_sites, platform, freeze="solute")
-    mask = integrator.getIntegrator(NCMC_INTEGRATOR_INDEX).getPerDofVariableByName("mobile")
+    mask = sim.compoundIntegrator.getIntegrator(
+        NCMC_INTEGRATOR_INDEX).getPerDofVariableByName("mobile")
     for i in range(dummy_system.getNumParticles()):
         want = 0.0 if i in sim.frozen_atoms else 1.0        # frozen -> (0,0,0), mobile -> (1,1,1)
         assert (mask[i].x, mask[i].y, mask[i].z) == (want, want, want)
@@ -276,6 +279,130 @@ def _live_as4_sim(pH=7.0):
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * unit.nanometer)
     sim.context.setVelocitiesToTemperature(300 * unit.kelvin, 7)
     return sim
+
+
+# ---------------------------------------------------------------------------
+# CpHSimulation builds the on-device switching propagator
+#
+# The program unrolls the propagation and gives every switching global its own step, so it can only
+# be written once the sites and the protocol are known, and neither can be changed once the Context
+# exists. CpHSimulation therefore rebuilds the propagator it is handed, before the Context, and the
+# caller never has to ask for the on-device switch or keep an integrator in step with a driver.
+# ---------------------------------------------------------------------------
+
+def _as4_pieces():
+    """The system, topology and site of ``_live_as4_sim``, before the simulation is built."""
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    for _ in range(3):
+        system.addParticle(12.0)
+        nb.addParticle(0.0, 0.3, 0.5)
+    system.addForce(nb)
+    top = app.Topology()
+    chain = top.addChain(id="A")
+    res = top.addResidue("AS4", chain, id="1")
+    top.addAtom("OD1", app.element.oxygen, res)
+    top.addAtom("HD11", app.element.hydrogen, res)
+    hoh = top.addResidue("HOH", chain, id="2")
+    top.addAtom("O", app.element.oxygen, hoh)
+    site = TitrationSite(
+        residue_index=0, residue_name="AS4", current_state=0,
+        protonation_states=[
+            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.8, 0.3, 0.5)),
+                                    Atom("HD11", 1, NonBondedParams(0.0, 0.3, 0.5))],
+                             proton_count=0),
+            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.5, 0.3, 0.5)),
+                                    Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))],
+                             proton_count=1),
+        ],
+    )
+    return system, top, site
+
+
+def test_cphsimulation_gives_a_plain_integrator_the_on_device_switch():
+    # The default path: nothing is passed to createCpHMDIntegrator, and the switch still runs on
+    # the device, unrolled for this simulation's propagation length and able to drive its globals.
+    system, top, site = _as4_pieces()
+    sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
+                        Platform.getPlatformByName("Reference"),
+                        propagation_steps=4, scheduler=Scheduler(pair_probability=0.0))
+    switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
+    assert switch is not None
+    steps_per_segment, driveable = switch
+    assert steps_per_segment == 4
+    assert set(sim._lambdas.names()) <= driveable
+
+
+def test_cphsimulation_rebuild_preserves_the_integrator_settings():
+    # The rebuilt compound is configured from readbacks of the one handed in, so every setting the
+    # caller chose survives the substitution.
+    system, top, site = _as4_pieces()
+    integrator = createCpHMDIntegrator(langevin_temperature=310.0 * unit.kelvin,
+                                       langevin_friction_coefficient=5.0 / unit.picosecond,
+                                       langevin_stepsize=1.5 * unit.femtosecond,
+                                       langevin_constraint_tolerance=1e-7,
+                                       vv_stepsize=0.5 * unit.femtosecond,
+                                       vv_constraint_tolerance=1e-8)
+    sim = CpHSimulation(top, system, integrator, [site],
+                        Platform.getPlatformByName("Reference"))
+    md = sim.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX)
+    ncmc = sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    assert md.getTemperature() == 310.0 * unit.kelvin
+    assert md.getFriction() == 5.0 / unit.picosecond
+    assert md.getStepSize() == 1.5 * unit.femtosecond
+    assert md.getConstraintTolerance() == 1e-7
+    assert ncmc.getStepSize() == 0.5 * unit.femtosecond
+    assert ncmc.getConstraintTolerance() == 1e-8
+    assert sim.temperature == 310.0 * unit.kelvin
+
+
+def test_cphsimulation_rebuilds_a_propagator_built_for_another_protocol():
+    # The propagation is written into the program, so an integrator built for another
+    # steps_per_segment cannot run this driver's switch. It is rebuilt for the driver rather than
+    # rejected: the driver states the protocol, and the integrator argument no longer votes.
+    system, top, site = _as4_pieces()
+    sim = CpHSimulation(top, system,
+                        createCpHMDIntegrator(titration_sites=[site], steps_per_segment=4),
+                        [site], Platform.getPlatformByName("Reference"),
+                        propagation_steps=9)
+    steps_per_segment, _ = ncmcOnDeviceSwitch(
+        sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
+    assert steps_per_segment == 9
+
+
+def test_cphsimulation_rebuilds_a_propagator_built_from_other_sites():
+    # The program gets one addComputeGlobal per switching global, so an integrator built before a
+    # third protonation state was added cannot drive that state's global, and the switch would
+    # silently never reach it. The rebuild takes the sites from the simulation, so it always can.
+    system, top, site = _as4_pieces()
+    two_state = TitrationSite(residue_index=0, residue_name="AS4", current_state=0,
+                              protonation_states=list(site.protonation_states))
+    site.protonation_states.append(
+        ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.6, 0.3, 0.5)),
+                                Atom("HD11", 1, NonBondedParams(0.3, 0.3, 0.5))],
+                         proton_count=1))
+    sim = CpHSimulation(top, system,
+                        createCpHMDIntegrator(titration_sites=[two_state], steps_per_segment=50),
+                        [site], Platform.getPlatformByName("Reference"))
+    _, driveable = ncmcOnDeviceSwitch(
+        sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
+    assert set(sim._lambdas.names()) <= driveable
+    assert len(sim._lambdas.names()) == 2               # the three-state site, not the two-state one
+
+
+def test_cphsimulation_leaves_a_caller_assembled_compound_alone(dummy_system,
+                                                                dummy_titration_sites):
+    # Nothing can be read back off an arbitrary compound to reproduce it, so it is used as it is
+    # and its switches are driven from Python. (No topology, since a propagator without the freeze
+    # mask cannot carry one.)
+    compound = mm.CompoundIntegrator()
+    compound.addIntegrator(
+        mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
+    compound.addIntegrator(mm.VerletIntegrator(1 * unit.femtosecond))
+    sim = CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
+                        Platform.getPlatformByName("Reference"))
+    assert sim.compoundIntegrator is compound
+    assert ncmcOnDeviceSwitch(compound.getIntegrator(NCMC_INTEGRATOR_INDEX)) is None
 
 
 @pytest.mark.parametrize("iterations, md_steps", [(-1, 10), (5, -1)])
@@ -422,10 +549,10 @@ class _VolumeRecordingDriver(NCMCDriver):
         super().__post_init__()
         self.volumes = []
 
-    def run(self, context, compound_integrator, apply_at):
+    def run(self, context, compound_integrator, apply_at, arm=None):
         before = _volume(context)
         try:
-            return super().run(context, compound_integrator, apply_at)
+            return super().run(context, compound_integrator, apply_at, arm)
         finally:
             self.volumes.append((before, _volume(context)))
 

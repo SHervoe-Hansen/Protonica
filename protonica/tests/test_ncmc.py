@@ -661,7 +661,7 @@ def test_ncmc_move_restores_state_on_driver_exception():
     _, nb, integ, ctx, lambdas, move = _offset_move_context()
     before = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer).copy()
 
-    def _boom(context, compound_integrator, apply_at):
+    def _boom(context, compound_integrator, apply_at, arm=None):
         apply_at(0.5)                                       # get half way along the edge...
         ctx.setPositions([mm.Vec3(7, 7, 7), mm.Vec3(8, 8, 8)] * u.nanometer)   # ...and move atoms
         raise RuntimeError("driver failed mid-switch")      # ...then fail
@@ -703,6 +703,184 @@ def test_ncmc_move_requires_lambdas():
     _, _, integ, ctx = _two_charge_context()
     with pytest.raises(ValueError, match="ProtonationLambdas"):
         NCMCMove(ctx, integ, None)
+
+
+# ---------------------------------------------------------------------------
+# The on-device switch
+#
+# A propagator built with titration_sites/steps_per_segment carries the whole segment, so the
+# driver runs a switch with one step() call instead of a Python loop over segments. It must be the
+# SAME protocol: same lambda schedule, same work, same trajectory. On the Reference platform in
+# double precision the two paths are deterministic and agree to round-off, so these compare them
+# directly rather than to a tolerance argued from physics.
+# ---------------------------------------------------------------------------
+
+def _three_state_move_context(steps_per_segment=0, n_segments=4, on_device=False):
+    """
+    ``_offset_move_context``'s three-state twin, optionally with the switch inside the propagator.
+
+    Three states so both kinds of edge can be exercised: 0 -> 1 ramps a single global up from the
+    reference vertex, 0 -> 2 walks to the other non-reference vertex. The two variants differ
+    ONLY in how the switch is delivered, so anything they disagree about is a real difference.
+    """
+    site = TitrationSite(
+        residue_index=0, residue_name="X", current_state=0,
+        protonation_states=[
+            ProtonationState(atoms=[_atom("A", 0, 0.8), _atom("B", 1, 0.8)], proton_count=1),
+            ProtonationState(atoms=[_atom("A", 0, -0.8), _atom("B", 1, -0.8)], proton_count=0),
+            ProtonationState(atoms=[_atom("A", 0, 0.2), _atom("B", 1, -0.5)], proton_count=0),
+        ],
+    )
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    for _ in range(2):
+        system.addParticle(12.0)
+        nb.addParticle(0.0, 0.3, 0.5)
+    lambdas = ProtonationLambdas([site])
+    lambdas.register(nb)
+    system.addForce(nb)
+    integ = (createCpHMDIntegrator(titration_sites=[site], steps_per_segment=steps_per_segment)
+             if on_device else createCpHMDIntegrator())
+    ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
+    ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
+    ctx.setVelocitiesToTemperature(300 * u.kelvin, 1234)
+    lambdas.set_state_vector(ctx, [site.current_state])
+    move = NCMCMove(
+        ctx, integ, lambdas,
+        driver=NCMCDriver(n_segments=n_segments,
+                          propagation_kernel=PropagationKernel(steps_per_segment=steps_per_segment)))
+    return system, nb, integ, ctx, lambdas, move
+
+
+def _run_switch(steps_per_segment, n_segments, new_state, on_device):
+    """Run one switch and report the work, the final globals, and the final positions."""
+    _, _, _, ctx, lambdas, move = _three_state_move_context(
+        steps_per_segment=steps_per_segment, n_segments=n_segments, on_device=on_device)
+    work, _ = move.run(Proposal(sites=[0], old_states=[0], new_states=[new_state]))
+    globals_after = tuple(ctx.getParameter(name) for name in lambdas.site_names(0))
+    positions = (ctx.getState(getPositions=True).getPositions(asNumpy=True)
+                 .value_in_unit(u.nanometer).copy())
+    return work.value_in_unit(u.kilojoule_per_mole), globals_after, positions
+
+
+@pytest.mark.parametrize("steps_per_segment", [0, 1, 5, 20])
+@pytest.mark.parametrize("new_state", [1, 2])
+def test_on_device_switch_reproduces_the_host_driven_one(steps_per_segment, new_state):
+    # Both edges matter: 0 -> 1 ramps a single global from the reference vertex, 0 -> 2 walks to
+    # the other non-reference vertex. Same protocol, so on Reference the two paths produce the same
+    # work AND the same trajectory, not merely a compatible one.
+    host = _run_switch(steps_per_segment, 8, new_state, on_device=False)
+    device = _run_switch(steps_per_segment, 8, new_state, on_device=True)
+    assert device[0] == pytest.approx(host[0], abs=1e-9)
+    assert device[1] == host[1]
+    assert np.allclose(device[2], host[2], atol=1e-12)
+
+
+@pytest.mark.parametrize("n_segments", [1, 3, 7, 64])
+def test_on_device_switch_lands_exactly_on_the_target_vertex(n_segments):
+    # lambda is ncmc_index/ncmc_nseg precisely so the last segment gives exactly 1.0 and the
+    # globals land on the vertex to the last bit. An accumulated lambda += dlambda would leave the
+    # Context a few ulp short, i.e. at a fractional protonation state.
+    _, _, _, ctx, lambdas, move = _three_state_move_context(steps_per_segment=0, on_device=True,
+                                                                 n_segments=n_segments)
+    move.run(Proposal(sites=[0], old_states=[0], new_states=[2]))
+    assert ctx.getParameter(lambdas.global_name(0, 2)) == 1.0       # exactly, not approx
+    assert ctx.getParameter(lambdas.global_name(0, 1)) == 0.0
+
+
+def test_on_device_switch_work_telescopes_to_delta_U():
+    # With no propagation the coordinates are fixed, so the accumulated work must be exactly
+    # U(new) - U(old). The on-device path reuses each segment's final energy as the next one's
+    # starting energy, so the sum telescopes term by term instead of accumulating round-off twice
+    # per segment -- it is the sharper version of the host-driven check.
+    _, _, _, ctx, lambdas, move = _three_state_move_context(steps_per_segment=0, on_device=True,
+                                                                 n_segments=64)
+
+    def energy():
+        return ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
+
+    lambdas.set_state(ctx, 0, 0)
+    u_old = energy()
+    lambdas.set_state(ctx, 0, 1)
+    u_new = energy()
+    lambdas.set_state(ctx, 0, 0)
+
+    work = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))[0]
+    assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(u_new - u_old, abs=1e-9)
+
+
+def test_on_device_switch_restores_the_context_clock():
+    # One step() is one SEGMENT here, so the context clock advances differently from the
+    # host-driven path -- and, as there, the switch is a Monte Carlo move whose propagation must
+    # not show up in the structural-sampling clock at all.
+    _, _, integ, ctx, _, move = _three_state_move_context(steps_per_segment=5, n_segments=6, on_device=True)
+    integ.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
+    integ.step(3)
+    steps_before = ctx.getStepCount()
+    time_before = ctx.getState().getTime()
+    move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    assert ctx.getStepCount() == steps_before
+    assert ctx.getState().getTime() == time_before
+
+
+def test_on_device_driver_rejects_a_mismatched_protocol():
+    # The propagation is unrolled into the integrator's program, so it cannot be renegotiated on a
+    # live Context. Swapping in a driver with a different steps_per_segment has to say so rather
+    # than quietly running the wrong protocol (or quietly losing the speedup).
+    _, _, _, _, _, move = _three_state_move_context(steps_per_segment=5, n_segments=4, on_device=True)
+    move.driver = NCMCDriver(n_segments=4,
+                             propagation_kernel=PropagationKernel(steps_per_segment=9))
+    with pytest.raises(ValueError, match="unrolled for steps_per_segment=5"):
+        move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+
+
+def test_driver_refuses_to_hand_drive_an_on_device_propagator():
+    # One step() of that propagator is a whole SEGMENT, and it perturbs the switching globals from
+    # its own coefficients. Driving it with the segment-by-segment loop would step n_segments
+    # segments per segment and drag every site to its reference state on the way, so the driver has
+    # to refuse rather than produce a plausible-looking number.
+    _, _, integ, ctx, lambdas, _ = _three_state_move_context(steps_per_segment=2, n_segments=4,
+                                                             on_device=True)
+    driver = NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=2))
+    with pytest.raises(ValueError, match="on-device switching program"):
+        driver.run(ctx, integ, lambda lam: None)          # no arm: the host loop would be wrong
+
+
+def test_on_device_switch_leaves_other_sites_alone():
+    # Every global is written on every segment, so a site outside the proposal has to be pinned by
+    # a zero delta rather than simply omitted -- otherwise it would keep the previous move's edge.
+    sites = [
+        TitrationSite(residue_index=0, residue_name="X", current_state=0,
+                      protonation_states=[
+                          ProtonationState(atoms=[_atom("A", 0, 0.8)], proton_count=1),
+                          ProtonationState(atoms=[_atom("A", 0, -0.8)], proton_count=0)]),
+        TitrationSite(residue_index=1, residue_name="Y", current_state=1,
+                      protonation_states=[
+                          ProtonationState(atoms=[_atom("B", 1, 0.5)], proton_count=1),
+                          ProtonationState(atoms=[_atom("B", 1, -0.5)], proton_count=0)]),
+    ]
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    for _ in range(2):
+        system.addParticle(12.0)
+        nb.addParticle(0.0, 0.3, 0.5)
+    lambdas = ProtonationLambdas(sites)
+    lambdas.register(nb)
+    system.addForce(nb)
+    integ = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=2)
+    ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
+    ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
+    ctx.setVelocitiesToTemperature(300 * u.kelvin, 1234)
+    lambdas.set_state_vector(ctx, [0, 1])
+    move = NCMCMove(ctx, integ, lambdas,
+                    driver=NCMCDriver(n_segments=5,
+                                      propagation_kernel=PropagationKernel(steps_per_segment=2)))
+
+    # Site 1 sits on its state-1 vertex; switching site 0 must leave it there, twice running.
+    for _ in range(2):
+        move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+        assert ctx.getParameter(lambdas.global_name(1, 1)) == 1.0
+        lambdas.set_state(ctx, 0, 0)
 
 
 def test_ncmc_move_reject_reverses_velocities():
