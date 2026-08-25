@@ -85,6 +85,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
+import openmm as mm
 import openmm.app as app
 from openmm import unit as u
 
@@ -195,6 +196,9 @@ def build_solvated_model_compound(
     timestep: u.Quantity = 2.0 * u.femtoseconds,
     minimize: bool = True,
     minimize_iterations: int = 0,
+    pressure_bar: Optional[float] = None,
+    barostat_interval: int = 25,
+    equilibration_steps: int = 0,
     freeze: Optional[str] = "solute",
     ncmc_driver: Optional[NCMCDriver] = None,
     perturbation_steps: Optional[int] = None,
@@ -251,6 +255,20 @@ def build_solvated_model_compound(
         Whether to energy-minimize after building.
     minimize_iterations : int, default=0
         ``maxIterations`` for the minimizer (``0`` = until convergence).
+    pressure_bar : float, optional
+        Pressure, in bar, for a ``MonteCarloBarostat`` added to the System before the Context
+        is built. ``None`` (the default) leaves the box at whatever density ``addSolvent``
+        packed, which is several percent under-packed and worth about 4.3 kJ/mol -- 0.75 pKa
+        units -- in the reference energy. Set it (1.0) to sample the lambda windows at constant
+        pressure. **A reference energy calibrated with a barostat is only comparable to a
+        production run that also has one**; the errors largely cancel when both sides carry
+        them, and fixing one alone is worse than fixing neither.
+    barostat_interval : int, default=25
+        Steps between the barostat's volume-move attempts. Ignored without ``pressure_bar``.
+    equilibration_steps : int, default=0
+        MD steps run once after minimization, before the simulation is returned, so the density
+        is relaxed and every lambda window starts from the same equilibrated box. With
+        ``pressure_bar`` set this is the constant-pressure relaxation; without it, plain NVT.
     freeze : {"solute", "titratable", None}, default="solute"
         NCMC freeze selection (only affects the validation NCMC switch, not the estimator MD).
     ncmc_driver : NCMCDriver, optional
@@ -300,6 +318,24 @@ def build_solvated_model_compound(
         constraints=constraints, rigidWater=rigid_water,
     )
 
+    # The barostat has to be on the System BEFORE the Context is built, and it is added here
+    # rather than left to the caller because the density it fixes is not a detail: Modeller's
+    # addSolvent under-packs the box by several percent, which is worth ~4.3 kJ/mol (0.75 pKa
+    # units) in Delta G_ref and is the single largest systematic in a calibration. It stays out
+    # of every NCMC switch -- the switching propagator omits addUpdateContextState and
+    # protonica.ncmc.suspend_barostats pins the frequency to zero for the duration -- so the
+    # switch remains the fixed-volume, volume-preserving map the work accounting assumes.
+    #
+    # Sampling the lambda windows at constant pressure rather than pinning the box afterwards is
+    # deliberate. For a volume-preserving switch drawn from the isothermal-isobaric ensemble the
+    # fluctuation theorem still holds exactly: conditioning on V gives
+    # P_f(W|V)/P_r(-W|V) = exp[beta(W - dF(V))], the volume distributions of the two end states
+    # satisfy P_A(V)/P_B(V) = exp[beta dF(V)] exp[-beta dG], and the dF(V) cancel to leave
+    # P_f(W)/P_r(-W) = exp[beta(W - dG)]. What comes out is the constant-pressure free energy.
+    if pressure_bar is not None:
+        system.addForce(mm.MonteCarloBarostat(pressure_bar * u.bar, temperature,
+                                              barostat_interval))
+
     integrator = createCpHMDIntegrator(
         langevin_temperature=temperature,
         langevin_friction_coefficient=friction,
@@ -315,6 +351,10 @@ def build_solvated_model_compound(
     if minimize:
         simulation.minimizeEnergy(maxIterations=minimize_iterations)
     simulation.context.setVelocitiesToTemperature(temperature)
+    # Relax the density ONCE here, so every lambda window starts from the same equilibrated box
+    # rather than each one paying its own transient.
+    if equilibration_steps:
+        simulation.step(equilibration_steps)
     return simulation
 
 
