@@ -199,6 +199,7 @@ def build_solvated_model_compound(
     pressure_bar: Optional[float] = None,
     barostat_interval: int = 25,
     equilibration_steps: int = 0,
+    pin_box_after_equilibration: bool = False,
     freeze: Optional[str] = "solute",
     ncmc_driver: Optional[NCMCDriver] = None,
     perturbation_steps: Optional[int] = None,
@@ -269,6 +270,13 @@ def build_solvated_model_compound(
         MD steps run once after minimization, before the simulation is returned, so the density
         is relaxed and every lambda window starts from the same equilibrated box. With
         ``pressure_bar`` set this is the constant-pressure relaxation; without it, plain NVT.
+    pin_box_after_equilibration : bool, default=False
+        Disable the barostat once ``equilibration_steps`` is done, so sampling runs at fixed
+        volume at the relaxed density. What must match between a calibration and the production
+        run that uses it is the density, not the ensemble -- at 1 bar the two free energies
+        differ by ``p dV``, about 0.0015 kJ/mol against a 4.3 kJ/mol density error -- so
+        relaxing at NPT and then pinning is a legitimate production protocol. Ignored without
+        ``pressure_bar``.
     freeze : {"solute", "titratable", None}, default="solute"
         NCMC freeze selection (only affects the validation NCMC switch, not the estimator MD).
     ncmc_driver : NCMCDriver, optional
@@ -332,9 +340,10 @@ def build_solvated_model_compound(
     # P_f(W|V)/P_r(-W|V) = exp[beta(W - dF(V))], the volume distributions of the two end states
     # satisfy P_A(V)/P_B(V) = exp[beta dF(V)] exp[-beta dG], and the dF(V) cancel to leave
     # P_f(W)/P_r(-W) = exp[beta(W - dG)]. What comes out is the constant-pressure free energy.
+    barostat = None
     if pressure_bar is not None:
-        system.addForce(mm.MonteCarloBarostat(pressure_bar * u.bar, temperature,
-                                              barostat_interval))
+        barostat = mm.MonteCarloBarostat(pressure_bar * u.bar, temperature, barostat_interval)
+        system.addForce(barostat)
 
     integrator = createCpHMDIntegrator(
         langevin_temperature=temperature,
@@ -355,6 +364,16 @@ def build_solvated_model_compound(
     # rather than each one paying its own transient.
     if equilibration_steps:
         simulation.step(equilibration_steps)
+    # Optionally stop sampling the box once it is relaxed. What has to match between a
+    # calibration and the production run that uses it is the DENSITY, not the ensemble: at 1 bar
+    # the two differ by p dV, and electrostriction on charging is of order 15 cm^3/mol, so
+    # p dV is about 0.0015 kJ/mol against a 4.3 kJ/mol density error. Relaxing at NPT and then
+    # pinning is therefore as good as sampling at NPT throughout, and slightly cleaner: the
+    # box-dependent lattice term in the reference energy (~ -197 dq^2 / L) becomes a constant
+    # rather than something that fluctuates with the volume. Frequency zero takes effect on the
+    # live Context, exactly as protonica.ncmc.suspend_barostats relies on.
+    if barostat is not None and pin_box_after_equilibration:
+        barostat.setFrequency(0)
     return simulation
 
 
