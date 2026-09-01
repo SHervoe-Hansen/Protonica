@@ -1027,11 +1027,14 @@ class MbarChargingResult:
     bar_delta_g: float      # sequential-BAR value on the same frames (cross-check), kJ/mol
     stride: int = 1         # samples skipped between retained frames (measured, unless overridden)
     reweight_fraction: float = float("nan")   # share of run time spent cross-evaluating frames
+    volume_mean_nm3: float = float("nan")     # mean box volume over retained frames (NPT receipt)
+    volume_sd_nm3: float = float("nan")       # its standard deviation; ~0 under NVT or a pinned box
 
 
 def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int,
                               deprotonated_state: int, protocol: CalibrationProtocol, *,
                               site_index: int = 0, mbar_stride: Optional[int] = None,
+                              ukn_path: Optional[str] = None,
                               n_bootstrap: Optional[int] = None,
                               progress: Optional[Callable[[int, int], None]] = None
                               ) -> MbarChargingResult:
@@ -1058,6 +1061,13 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
         Titratable-site index.
     mbar_stride : int, optional
         Samples to skip between retained frames, overriding ``protocol.mbar_stride``.
+    ukn_path : str, optional
+        If given, the retained frames' reduced-potential matrix (with each frame shifted by its
+        own first-column value -- MBAR, BAR, the bootstrap and any autocorrelation estimate are
+        invariant to a per-frame constant, and the shift keeps the entries exactly representable
+        in float32 at half the size), together with ``N_k``, the lambda schedule and the sampled
+        box volumes, is written there as a compressed ``.npz``. This is what lets block lengths
+        and error models be re-validated offline instead of re-running days of MD.
     n_bootstrap : int, optional
         Block-bootstrap resamples for the uncertainty; defaults to ``protocol.n_bootstrap``
         (``0`` disables, returning ``nan``).
@@ -1086,14 +1096,19 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
     reweight_seconds = 0.0          # cost of cross-evaluating retained frames in every window
     md_seconds = 0.0                # cost of the dynamics itself
 
+    volumes: List[float] = []               # box volume per retained frame (the NPT receipt)
+
     def reduced_row() -> np.ndarray:
         nonlocal reweight_seconds
         t0 = time.perf_counter()
         row = np.empty(n_states)
         for j, lam_j in enumerate(lambdas):
             set_lambda(lam_j)
-            row[j] = (context.getState(getEnergy=True).getPotentialEnergy()
-                      .value_in_unit(u.kilojoule_per_mole) / rt)
+            state = context.getState(getEnergy=True)
+            if j == 0:                      # box vectors ride along on any State, so this is free
+                a, b, c = state.getPeriodicBoxVectors().value_in_unit(u.nanometer)
+                volumes.append(float(np.linalg.det(np.array([a, b, c], dtype=float))))
+            row[j] = state.getPotentialEnergy().value_in_unit(u.kilojoule_per_mole) / rt
         reweight_seconds += time.perf_counter() - t0
         return row
 
@@ -1149,12 +1164,32 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
         bar_df += _bar_point(np.asarray(fwd), np.asarray(rev))
     bar_delta_g = bar_df * rt
 
-    # Autocorrelation-aware block bootstrap: block length ~2x IAT of each window's own energy.
+    # Autocorrelation-aware block bootstrap: block length ~2x the worst IAT seen in each window's
+    # perturbation energies. The adjacent-window difference alone proved blind to a slow
+    # orthogonal mode of the carboxylate anti (second-numbered proton) microstates: across two
+    # production calibrations, their exactly-degenerate OD1/OD2 pairs scattered ~2x wider than
+    # the bootstrap error claimed while the syn pairs were calibrated (x0.87), so the end-to-end
+    # difference -- the full charging perturbation, and the cheapest series with a chance of
+    # projecting on such a mode -- is timed as well and the longer of the two wins per window.
     n_boot = protocol.n_bootstrap if n_bootstrap is None else n_bootstrap
-    taus = [_integrated_autocorr_time(_window_delta(samples, k, n_states))
+    taus = [max(_integrated_autocorr_time(_window_delta(samples, k, n_states)),
+                _integrated_autocorr_time(samples[k][:, -1] - samples[k][:, 0]))
             for k in range(n_states) if len(samples[k])]
     per_window = [max(1, int(math.ceil(2.0 * t))) for t in taus]
     block_len = max(per_window) if per_window else 1     # conservative: the worst window sets it
+
+    if ukn_path:
+        # Offline re-analysis dump (see the ukn_path parameter). u_kn minus its first row is the
+        # same estimator input up to a per-frame constant; entries are then O(10^2), exact in
+        # float32.
+        np.savez_compressed(
+            ukn_path,
+            u_kn=(u_kn - u_kn[0]).astype(np.float32),
+            N_k=np.asarray(N_k, dtype=np.int64),
+            lambdas=np.asarray(lambdas, dtype=np.float64),
+            volumes_nm3=np.asarray(volumes, dtype=np.float32),
+            rt_kJ_per_mol=np.float64(rt),
+            stride=np.int64(stride), block_len=np.int64(block_len))
     std = float("nan")
     if n_boot and n_boot > 0:
         rng = np.random.default_rng(protocol.seed)
@@ -1172,7 +1207,9 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
         block_len=block_len, bar_delta_g=bar_delta_g,
         stride=int(stride),
         reweight_fraction=(reweight_seconds / (reweight_seconds + md_seconds)
-                           if reweight_seconds + md_seconds > 0 else float("nan")))
+                           if reweight_seconds + md_seconds > 0 else float("nan")),
+        volume_mean_nm3=float(np.mean(volumes)) if volumes else float("nan"),
+        volume_sd_nm3=float(np.std(volumes)) if volumes else float("nan"))
 
 
 # ---------------------------------------------------------------------------
@@ -1393,29 +1430,47 @@ def titratable_proton_name(state: ProtonationState, atom_names: Sequence[str],
 
 
 def carboxylate_symmetry_report(
-        named_microstates: Sequence[Tuple[int, MbarChargingResult, Optional[str]]]
+        named_microstates: Sequence[Tuple[int, MbarChargingResult, Optional[str]]],
+        *, threshold_sigma: float = 2.5,
 ) -> Optional[Dict[str, Any]]:
     """
     OD1/OD2 symmetry convergence check for a four-microstate carboxylate macrostate.
 
     The two microstates that differ ONLY in which carboxyl oxygen carries the proton (same
     syn/anti rotamer) are related by the residue's local symmetry, so their charging free
-    energies must agree within error; a difference beyond ~2 sigma flags under-converged sampling
-    rather than physics (the real syn-vs-anti split is carried by the Boltzmann weights, not this
-    check). Returns ``None`` when the input is not a resolvable four-microstate carboxylate.
+    energies must agree within error; a difference beyond the threshold flags under-converged
+    sampling rather than physics (the real syn-vs-anti split is carried by the Boltzmann
+    weights, not this check). Returns ``None`` when the input is not a resolvable
+    four-microstate carboxylate.
+
+    **Rotamer naming.** ``syn``/``anti`` here are the chemists' labels, read off the
+    ``H-O-C=O`` dihedral: syn (Z) is the proton eclipsing the carbonyl (~0 deg), anti (E)
+    points away (~180 deg). Measured on the AMBER/tleap reference structures and reproduced by
+    the builder (see ``protonationbuilder.CARBOXYL_GEOMETRY`` and
+    ``tests/test_hydrogen_placement.py``), the FIRST-numbered proton on each oxygen
+    (HD11/HD21, HE11/HE21) is the syn one -- the rotamer ~2 kcal/mol more stable that carries
+    ~95% of the macrostate weight -- and the second-numbered is anti. Beware the builder's own
+    ``cis``/``trans`` vocabulary: it classifies by the ``C-C-O-H`` dihedral, which for a planar
+    carboxyl differs from ``H-O-C=O`` by exactly 180 deg, so the builder's "trans" IS syn.
+    Mixing the two conventions is how these labels were once swapped here.
 
     Parameters
     ----------
     named_microstates : sequence of (int, MbarChargingResult, str or None)
         ``(state_index, charging_result, real_proton_name)`` per protonated microstate; the
         proton name (e.g. ``"HD11"``) supplies the syn/anti x OD1/OD2 label -- its 4th character
-        is ``"1"`` for the anti (~180 deg) proton, ``"2"`` for syn (~0 deg).
+        is ``"1"`` for the syn proton (H-O-C=O ~0 deg), ``"2"`` for anti (~180 deg).
+    threshold_sigma : float, default=2.5
+        Flagging threshold in combined-SEM units. A calibration runs four of these tests
+        (2 carboxylates x 2 rotamers), so the Sidak-corrected 5% family-wise threshold is
+        ``2.50`` -- a bare 2.0 would flag one healthy calibration in six.
 
     Returns
     -------
     dict or None
-        ``{"consistent": bool, "anti": {...}, "syn": {...}}`` -- per rotamer the OD1-OD2 free
-        energy difference, its combined SEM, and whether it lies within 2 sigma.
+        ``{"consistent": bool, "threshold_sigma": float, "syn": {...}, "anti": {...}}`` -- per
+        rotamer the OD1-OD2 free energy difference, its combined SEM, and whether it lies
+        within the threshold.
     """
     if len(named_microstates) != 4:
         return None
@@ -1423,20 +1478,20 @@ def carboxylate_symmetry_report(
     for state_index, result, name in named_microstates:
         if not name or len(name) < 4:
             return None
-        rotamer = "anti" if name[3] == "1" else "syn"     # HD11/HD21 ~180 (anti); HD12/HD22 ~0 (syn)
+        rotamer = "syn" if name[3] == "1" else "anti"     # HD11/HD21: H-O-C=O ~0 (syn, dominant)
         by_rotamer.setdefault(rotamer, []).append((state_index, result))
     if sorted(len(v) for v in by_rotamer.values()) != [2, 2]:
         return None
 
-    report: Dict[str, Any] = {"consistent": True}
+    report: Dict[str, Any] = {"consistent": True, "threshold_sigma": threshold_sigma}
     for rotamer, members in by_rotamer.items():
         (s1, r1), (s2, r2) = members
         diff = r1.delta_g - r2.delta_g
         sem = (math.sqrt(r1.std ** 2 + r2.std ** 2)
                if math.isfinite(r1.std) and math.isfinite(r2.std) else float("nan"))
-        ok = bool(math.isfinite(sem) and abs(diff) <= 2.0 * sem)
+        ok = bool(math.isfinite(sem) and abs(diff) <= threshold_sigma * sem)
         report[rotamer] = {"states": [s1, s2], "diff_kJ_per_mol": round(diff, 4),
-                           "sem_kJ_per_mol": round(sem, 4), "within_2sigma": ok}
+                           "sem_kJ_per_mol": round(sem, 4), "within_tolerance": ok}
         if math.isfinite(sem) and not ok:
             report["consistent"] = False
     return report

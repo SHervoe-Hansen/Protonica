@@ -751,7 +751,8 @@ def test_macrostate_charging_free_energy_combines_degenerate_microstates():
 
 def _carboxylate_site():
     """AS4-like: a deprotonated state plus four protonated microstates, each with exactly one of
-    the four carboxyl dummy protons charged (anti: HD11/HD21 ~180; syn: HD12/HD22 ~0)."""
+    the four carboxyl dummy protons charged (syn: HD11/HD21, H-O-C=O ~0 deg, the dominant
+    rotamer; anti: HD12/HD22, ~180 deg -- see carboxylate_symmetry_report's naming note)."""
     protons = ["HD11", "HD12", "HD21", "HD22"]
     states = [ProtonationState(atoms=[_atom(p, i, 0.0) for i, p in enumerate(protons)], proton_count=0)]
     for on in protons:
@@ -787,22 +788,24 @@ def test_titratable_proton_name_identifies_the_charged_proton():
 
 def test_carboxylate_symmetry_report_groups_rotamers_and_passes_when_consistent():
     # OD1 (HD11/HD12) vs OD2 (HD21/HD22) agree within each rotamer -> consistent.
-    named = [(1, _fake_mbar(-150.0, 0.5), "HD11"), (3, _fake_mbar(-150.2, 0.5), "HD21"),   # anti
-             (2, _fake_mbar(-148.0, 0.5), "HD12"), (4, _fake_mbar(-148.1, 0.5), "HD22")]   # syn
+    named = [(1, _fake_mbar(-150.0, 0.5), "HD11"), (3, _fake_mbar(-150.2, 0.5), "HD21"),   # syn
+             (2, _fake_mbar(-148.0, 0.5), "HD12"), (4, _fake_mbar(-148.1, 0.5), "HD22")]   # anti
     rep = carboxylate_symmetry_report(named)
     assert rep["consistent"] is True
-    assert set(rep["anti"]["states"]) == {1, 3}
-    assert set(rep["syn"]["states"]) == {2, 4}
-    assert rep["anti"]["within_2sigma"] and rep["syn"]["within_2sigma"]
+    assert set(rep["syn"]["states"]) == {1, 3}
+    assert set(rep["anti"]["states"]) == {2, 4}
+    assert rep["syn"]["within_tolerance"] and rep["anti"]["within_tolerance"]
+    assert rep["threshold_sigma"] == 2.5
 
 
 def test_carboxylate_symmetry_report_flags_inconsistent_rotamer():
-    # The anti OD1/OD2 pair differs by 10 kJ/mol >> 2 sigma -> flagged as under-converged.
+    # The syn OD1/OD2 pair differs by 10 kJ/mol >> threshold -> flagged as under-converged.
     named = [(1, _fake_mbar(-150.0, 0.3), "HD11"), (3, _fake_mbar(-160.0, 0.3), "HD21"),
              (2, _fake_mbar(-148.0, 0.3), "HD12"), (4, _fake_mbar(-148.1, 0.3), "HD22")]
     rep = carboxylate_symmetry_report(named)
     assert rep["consistent"] is False
-    assert rep["anti"]["within_2sigma"] is False
+    assert rep["syn"]["within_tolerance"] is False
+    assert rep["anti"]["within_tolerance"] is True
 
 
 def test_carboxylate_symmetry_report_none_when_not_four_microstates():

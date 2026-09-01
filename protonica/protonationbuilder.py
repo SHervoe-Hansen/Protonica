@@ -129,6 +129,14 @@ HISTIDINE_CPH_NAME = "HIP"
 # this assignment, so a structure re-protonated by this builder reproduces the AMBER
 # dummy-proton placement. The two positions are energetically degenerate in this
 # model, so the choice is purely a convention -- we adopt AMBER's.
+#
+# Vocabulary trap: "cis"/"trans" HERE read the C-C-O-H dihedral. Chemistry's syn/anti
+# for a carboxylic acid reads H-O-C=O instead, and for the planar carboxyl the two
+# dihedrals differ by exactly 180 deg -- so this table's "trans" protons (the
+# first-numbered HD11/HD21, HE11/HE21) are chemistry's syn (Z), the rotamer ~2 kcal/mol
+# more stable in water that carries ~95% of the titration macrostate, and "cis" is
+# anti (E). calibration.carboxylate_symmetry_report labels by the chemistry convention;
+# mixing the two conventions is how its labels were once swapped.
 # ---------------------------------------------------------------------------
 CARBOXYL_GEOMETRY: Dict[str, Dict[str, Any]] = {
     "AS4": {
