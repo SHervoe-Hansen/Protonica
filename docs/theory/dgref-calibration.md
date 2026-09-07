@@ -156,15 +156,20 @@ scheme, so runs on that combination are quantitative as delivered. Any other for
 is calibrated in the same way.
 
 ```{note}
-The shipped amber10/TIP3P glutamate (GL4) reference carries a small residual sampling asymmetry. Its two
-syn carboxyl microstates agree within error, but the two anti microstates, which differ only in which
-carboxyl oxygen carries the proton and are therefore related by the residue's local symmetry, differ by
-about 1.3 kJ/mol (just past 2 sigma). The oxygen-swap check is accordingly recorded as not fully
-consistent in the file's `metadata.calibration.microstate_symmetry_check`. The macrostate value is
-insensitive to this, because the log-sum-exp above depends on the pair's combined weight rather than on
-how that weight is split between the two, and symmetrizing them moves
-$\Delta G_\text{ref}^\text{macro}$ by well under its reported uncertainty. Aspartate (AS4) passes the
-same check. Extending the GL4 anti sampling would remove the residual.
+The oxygen-swap check is an exact null and therefore the calibration's sharpest self-test: the two
+microstates that differ only in which carboxyl oxygen carries the proton are related by the residue's
+local symmetry, so their reference energies must agree. Both shipped carboxylates pass it with margin,
+each pair agreeing to better than 0.04 kJ/mol against a Šidák-corrected 2.5 sigma threshold, as recorded
+in `metadata.calibration.microstate_symmetry_check`. An earlier release carried a GL4 anti pair that
+missed the check by about 1.3 kJ/mol; recalibrating at constant pressure removed it, and an independent
+Crooks measurement of the same edges agrees with the current values.
+
+Read the quoted uncertainties generously. The bootstrap is autocorrelation-aware but the window energy
+differences carry a slow *conformational* component, on nanosecond scales that no short-lag estimate
+sees, so the reported standard errors under-cover by roughly a factor of two; run-to-run scatter between
+independent calibrations is the honest gauge. The macrostate value is in any case insensitive to how a
+symmetric pair splits, since the log-mean-exp above depends on the pair's combined weight rather than on
+its division between the two.
 ```
 
 ```{seealso}

@@ -47,7 +47,11 @@ sim = build_solvated_model_compound(
     app.PDBFile(os.path.join(DATA_DIR, "pdbs", f"ACE-{residue}-NME.pdb")), ff,
     hydrodef_xml=os.path.join(DATA_DIR, "carboxylprotons.xml"),
     extra_forcefield_files=["tip3p.xml"],
-    temperature=298.15 * u.kelvin, minimize=True)
+    temperature=298.15 * u.kelvin, minimize=True,
+    # Relax the density at 1 bar before sampling, and keep the barostat on through it. What has to
+    # match between a calibration and the runs that use it is the DENSITY: the solvation step packs
+    # the box a few percent short, which is worth several kJ/mol in every anionic reference energy.
+    pressure_bar=1.0, equilibration_steps=50000)
 
 # 2. Resolve the reference channel: which protonated microstates against which deprotonated state.
 site = sim.titrationSites[0]
@@ -81,6 +85,14 @@ Boltzmann-combines them into the macrostate reference energy with propagated err
 roughly four times as much as Cys. Calibrating a single representative rotamer instead is faster, but it
 is biased whenever the rotamers differ in energy.
 
+The combination is the Boltzmann *average*, $k_\mathrm{B}T \ln \frac{1}{N}\sum_i e^{+\Delta G_{\text{ref},i}/k_\mathrm{B}T}$,
+and the average rather than the sum is load-bearing: it pairs with a proposal kernel that already
+divides the representational degeneracy out, so the stored reference is degeneracy-free and the
+degenerate limit returns the single-microstate value unchanged. If you compare one of these numbers
+against a macrostate-resolved measurement from elsewhere, add $k_\mathrm{B}T \ln N$ back first. See
+{doc}`../theory/dgref-calibration` for the derivation and for what goes wrong when the two halves
+disagree.
+
 Histidine has no `"default"` channel at all. It deprotonates through two parallel microscopic channels,
 so it requires two calibrations, and the pair is what the titration later selects between:
 
@@ -104,8 +116,11 @@ with open("my_reference_energies.json", encoding="utf-8") as fh:
 
 Then confirm it by titrating the same compound at `pH = pKa`, where a correct $\Delta G_\text{ref}$
 gives approximately 50% protonated (see {doc}`running-cphmd`, and
-`examples/model_compound_titration/` for a script that does exactly this). A fraction that sits well off
-the half-point measures how far the calibration is in error. The free energy that would have given
+`examples/model_compound_titration/` for a script that does exactly this). Build and run that titration
+in the same ensemble as the calibration, sampling the box rather than holding it fixed at whatever
+volume the relaxation happened to end on: a box frozen a percent off the calibration density shifts an
+anionic reference energy by more than a kJ/mol, which reads as a calibration error and is not one. A
+fraction that sits well off the half-point measures how far the calibration is in error. The free energy that would have given
 50/50 is $\Delta G_\text{ref} + RT \ln[f / (1 - f)]$, which is worth quoting with its confidence
 interval rather than treating as a pass or a failure.
 
