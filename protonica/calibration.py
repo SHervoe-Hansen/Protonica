@@ -201,6 +201,7 @@ def build_solvated_model_compound(
     equilibration_steps: int = 0,
     pin_box_after_equilibration: bool = False,
     freeze: Optional[str] = "solute",
+    scheduler=None,
     ncmc_driver: Optional[NCMCDriver] = None,
     perturbation_steps: Optional[int] = None,
     propagation_steps: Optional[int] = None,
@@ -279,6 +280,12 @@ def build_solvated_model_compound(
         ``pressure_bar``.
     freeze : {"solute", "titratable", None}, default="solute"
         NCMC freeze selection (only affects the validation NCMC switch, not the estimator MD).
+    scheduler : Scheduler, optional
+        Proposal scheduler forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
+        Required in practice for ``freeze=None``: the default scheduler pairs sites
+        (``pair_probability=0.25``), which the constructor rejects with mobile hydrogens --
+        pass ``Scheduler(pair_probability=0.0)`` for the single-site-only titration that
+        ``freeze=None`` is legal with.
     ncmc_driver : NCMCDriver, optional
         The nonequilibrium switching protocol; ``None`` uses ``NCMCDriver()`` (400 perturbation
         steps of 50 propagation steps each). Forwarded to
@@ -353,6 +360,7 @@ def build_solvated_model_compound(
     simulation = CpHSimulation(
         modeller.topology, system, integrator, sites,
         platform=platform, platform_properties=platform_properties, freeze=freeze,
+        scheduler=scheduler,
         ncmc_driver=ncmc_driver,
         perturbation_steps=perturbation_steps, propagation_steps=propagation_steps,
     )

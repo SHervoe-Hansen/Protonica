@@ -44,6 +44,7 @@ from protonica.cphforcefield import CpHForceField
 from protonica.protonationbuilder import ProtonationBuilder
 from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
+from protonica.moves import Scheduler
 
 _DATA = DATA_DIR                                      # bundled inputs: force field, hydrogen defs
 
@@ -90,6 +91,13 @@ system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME,
                                  nonbondedCutoff=1.0 * u.nanometers,
                                  constraints=app.HBonds, rigidWater=True)
 
+# Constant pressure. The shipped dG_ref were calibrated at 1 bar with the box sampling NPT, and
+# a reference energy is only comparable to a production run in the same ensemble: without the
+# barostat this box would stay at Modeller's under-packed density, which is worth several
+# kJ/mol in every titration. The NCMC switches are unaffected -- suspend_barostats pins the
+# frequency to zero for each switch's duration, so they remain fixed-volume maps.
+system.addForce(mm.MonteCarloBarostat(1.0 * u.bar, temperature, 25))
+
 # The CpHMD integrator is a CompoundIntegrator: a Langevin integrator for the structural MD plus an
 # NCMC propagation integrator for the titration switches.
 integrator = createCpHMDIntegrator(langevin_temperature=temperature,
@@ -104,10 +112,16 @@ except Exception:
     platform, properties = None, None
 
 # The constant-pH simulation ties topology, system, integrator and titratable sites together.
-# freeze="solute" holds everything but the water fixed during each NCMC switch (only the solvent
-# relaxes as a site (de)protonates).
+# freeze=None lets the WHOLE system relax during each NCMC switch -- the narrowest work
+# distributions and the highest acceptance -- and is legal exactly because the scheduler
+# proposes single-site moves only (pair_probability=0): a single-site proposal density reads
+# no geometry, so nothing the switch moves can break detailed balance. This is the combination
+# the Crooks fluctuation-theorem campaign certified on all six reference compounds.
+# PairTransfer moves under freeze=None are an open methods question; to trade this for paired
+# proton transfers, use freeze="solute" (or "titratable") with the default scheduler instead.
 sim = CpHSimulation(modeller.topology, system, integrator, sites,
-                    platform=platform, platform_properties=properties, freeze="solute")
+                    platform=platform, platform_properties=properties, freeze=None,
+                    scheduler=Scheduler(pair_probability=0.0))
 sim.context.setPositions(modeller.positions)
 
 # ---- Reference energies (dG_ref) ----------------------------------------
@@ -129,6 +143,12 @@ sim.setpH(pH)
 print("Minimizing energy")
 sim.minimizeEnergy()
 sim.context.setVelocitiesToTemperature(temperature)
+
+# Relax the density once before any titration is attempted, matching the calibration's own
+# 100 ps constant-pressure relaxation, so the box the acceptance ratios see is the equilibrated
+# one rather than the packing transient.
+print("Relaxing the box at 1 bar (50000 steps, 100 ps)")
+sim.step(50000)
 
 print(f"Equilibrating ({equilibration_sweeps} unlogged sweeps at pH {pH:g})")
 sim.runCpHMD(equilibration_sweeps, md_steps_per_sweep, record=False)
