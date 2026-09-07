@@ -1224,26 +1224,39 @@ def boltzmann_combine_reference_energies(
 
     A titratable macrostate can be represented by several microstates that share the same
     deprotonated endpoint -- most importantly a protonated carboxylic acid (Asp/Glu), whose
-    ``-COOH`` has four microstates (proton on either oxygen :math:`\times` syn/anti). Its
-    reference energy is the free energy of the **macrostate**, i.e. a Boltzmann sum over the
-    microstates, and is *not* equal to any single microstate's charging free energy unless the
-    microstates happen to be degenerate. Picking one representative microstate therefore biases
-    :math:`\Delta G_{\mathrm{ref}}` whenever the rotamers differ in energy.
+    ``-COOH`` has four microstates (proton on either oxygen :math:`\times` syn/anti). The
+    microstates need not be degenerate (syn and anti differ by several kJ/mol), so picking one
+    representative would bias :math:`\Delta G_{\mathrm{ref}}`; they are combined as the
+    **Boltzmann average** (log-mean-exp) instead.
+
+    **Convention -- degeneracy-free reference (2026-09).** The average (``mean``), not the sum,
+    is deliberate and is one half of a two-part contract with the titration move base: Protonica's
+    :class:`~protonica.moves.SingleSiteMove` proposes a macrostate uniformly and then a microstate
+    uniformly *within* it, reporting ``log_q = 0``. That kernel's within-target ``1/g`` factor
+    divides the representational degeneracy out of the sampled macrostate populations, so the
+    reference paired with it must be degeneracy-free too -- one ``dG_ref`` per experimental pKa,
+    reducing to the common microstate value in the degenerate limit. Pairing that kernel with the
+    Boltzmann *sum* (which carries the :math:`+k_BT\ln N` rotamer entropy) removes the entropy
+    twice: every carboxylate then titrates :math:`k_BT\ln 4 = 3.44` kJ/mol (0.60 pKa) too acidic,
+    which is exactly what the pH = pKa validation measured before this convention was fixed.
+    The price is a bookkeeping offset for OUTSIDE comparisons: the *physical* macrostate
+    deprotonation free energy (what a macrostate-resolved MBAR or Crooks measurement returns)
+    equals this reference **plus** :math:`k_BT\ln N`. Per-microstate comparisons need no offset.
 
     With ``dG_i = G(deprotonated) - G(microstate i)`` (each from
     :func:`charging_free_energy_mbar`, all referenced to the *same* deprotonated state) the
     macrostate reference energy is
 
     .. math::  \Delta G_{\mathrm{ref}}^{\mathrm{macro}}
-               = k_BT \, \ln \sum_i e^{+\Delta G_{\mathrm{ref},i}/k_BT}.
+               = k_BT \, \ln \Big( \tfrac{1}{N} \sum_i e^{+\Delta G_{\mathrm{ref},i}/k_BT} \Big).
 
     The **positive** exponent and prefactor are correct (not the textbook
-    :math:`-k_BT\ln\sum e^{-G/k_BT}`): ``dG_i`` is defined in the *deprotonation* direction
-    (:math:`G_\mathrm{deprot}-G_i`) and enters the macrostate quantity with a leading minus, so
-    both signs flip. In the degenerate limit (all ``dG_i = d``) it gives
-    :math:`d + k_BT\ln N` -- the single-microstate value made *less* negative by the
-    :math:`-k_BT\ln N` configurational entropy of the equivalent rotamers -- and in general it is
-    dominated by the most stable microstate (largest ``dG_i``).
+    :math:`-k_BT\ln\,\mathrm{mean}\, e^{-G/k_BT}`): ``dG_i`` is defined in the *deprotonation*
+    direction (:math:`G_\mathrm{deprot}-G_i`) and enters the macrostate quantity with a leading
+    minus, so both signs flip. In the degenerate limit (all ``dG_i = d``) it gives exactly
+    :math:`d` -- no spurious :math:`k_BT\ln N` from how many microstates represent the
+    macrostate -- and in general it is dominated by the most stable microstate (largest
+    ``dG_i``).
 
     **Error propagation.** The result is a weighted log-sum-exp with
     :math:`\partial \Delta G^{\mathrm{macro}}/\partial \Delta G_i = w_i`, the Boltzmann weight
@@ -1283,7 +1296,10 @@ def boltzmann_combine_reference_energies(
     x = deltas / kt
     shift = float(np.max(x))                                   # log-sum-exp stabilization
     log_z = shift + math.log(float(np.sum(np.exp(x - shift))))
-    dg_macro = kt * log_z
+    # log-MEAN-exp: the degeneracy-free convention (see the docstring). The physical macrostate
+    # free energy is this value + kT ln N; the -ln N here is what pairs the reference with
+    # SingleSiteMove's degeneracy-dividing uniform-macro/uniform-micro proposal (log_q = 0).
+    dg_macro = kt * (log_z - math.log(deltas.size))
     weights = np.exp(x - log_z)                                # w_i = e^{x_i}/Z, sums to 1
     if np.any(~np.isfinite(stds)):
         std_macro = float("nan")

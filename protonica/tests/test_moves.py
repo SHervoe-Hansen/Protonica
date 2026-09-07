@@ -235,6 +235,48 @@ def test_moves_report_zero_log_q(ff):
 
 
 @pytest.mark.stochastic
+def test_reference_convention_gives_half_protonation_at_pka(ff):
+    """END-TO-END contract between the calibration combination and the move base.
+
+    Synthetic per-microstate dG_ref_i with a real syn/anti split -> the shipped
+    boltzmann_combine_reference_energies -> the SingleSiteMove kernel with the semi-grand
+    acceptance (perfect-switch work + the reference bias, pH = pKa) -> the protonated
+    MACROSTATE must sit at 50/50, and the microstates within it at their own Boltzmann ratio.
+
+    This is the interface the kT ln 4 carboxylate bias slipped through in 2026-09: the
+    degeneracy-dividing kernel and the (then entropy-including) combination were each
+    self-consistent in isolation, and only a test that runs them TOGETHER can see their
+    conventions disagree. If either side's degeneracy bookkeeping changes, this fails.
+    """
+    from protonica.calibration import boltzmann_combine_reference_energies
+
+    kt = 8.31446261815324e-3 * 298.15
+    site = _site_from_forcefield("AS4", ff)
+    dgi = [-2.0, -10.0, -2.0, -10.0]                 # syn/syn/anti/anti-style split, kJ/mol
+    R, _std, _w = boltzmann_combine_reference_energies(dgi, [0.0] * 4, temperature=298.15)
+    G = [0.0] + [-d for d in dgi]                    # G_deprot = 0; dG_i = G_deprot - G_i
+
+    data = TitrationData([site])
+    counts = Counter()
+    for _ in range(400_000):
+        p = SingleSiteMove.propose(data, 0)
+        old, new = p.old_states[0], p.new_states[0]
+        nu = (1 if new != 0 else 0) - (1 if old != 0 else 0)
+        work = G[new] - G[old]                       # perfect-switch NCMC work
+        la = -(work + nu * R) / kt + (p.log_q_rev - p.log_q_fwd)
+        if la >= 0.0 or math.log(random.random()) < la:
+            site.current_state = new
+        counts[site.current_state] += 1
+
+    n = sum(counts.values())
+    protonated = sum(counts[k] for k in (1, 2, 3, 4)) / n
+    assert protonated == pytest.approx(0.5, abs=0.015)
+    # Within the macrostate the syn/anti split must survive untouched: Boltzmann in dG_i.
+    ratio = (counts[2] + counts[4]) / max(1, counts[1] + counts[3])
+    assert ratio == pytest.approx(math.exp((dgi[1] - dgi[0]) / kt), rel=0.25)
+
+
+@pytest.mark.stochastic
 def test_pair_transfer_direction_is_randomized(ff):
     # From a total-1 state only the protonated site can donate, so exactly half the
     # (1/2-randomized) direction picks land on the non-donor -> a null.
