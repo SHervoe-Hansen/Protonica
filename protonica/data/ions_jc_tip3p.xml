@@ -1,0 +1,39 @@
+<!-- Monovalent ions for TIP3P: Joung & Cheatham, J. Phys. Chem. B 112, 9020 (2008) -->
+<!-- (the AMBER ionsjc_tip3p set). The shipped tip3p.xml is water-only and         -->
+<!-- amber10-constph.xml carries no ions, so any salted box or the                 -->
+<!-- charge_neutralization_K+ scheme needs this file loaded alongside them.        -->
+<!-- sigma = Rmin/2^(1/6): K+ Rmin/2 = 1.705 A, eps = 0.1936829 kcal/mol;          -->
+<!-- Na+ 1.212 A, 0.3526418; Cl- 2.513 A, 0.0355910. Residues are declared under   -->
+<!-- both naming conventions Modeller has used for added ions.                     -->
+<ForceField>
+ <AtomTypes>
+  <Type name="K+jc" class="K+jc" element="K" mass="39.0983"/>
+  <Type name="Na+jc" class="Na+jc" element="Na" mass="22.98977"/>
+  <Type name="Cl-jc" class="Cl-jc" element="Cl" mass="35.453"/>
+ </AtomTypes>
+ <Residues>
+  <Residue name="K">
+   <Atom name="K" type="K+jc"/>
+  </Residue>
+  <Residue name="K+">
+   <Atom name="K+" type="K+jc"/>
+  </Residue>
+  <Residue name="NA">
+   <Atom name="NA" type="Na+jc"/>
+  </Residue>
+  <Residue name="Na+">
+   <Atom name="Na+" type="Na+jc"/>
+  </Residue>
+  <Residue name="CL">
+   <Atom name="CL" type="Cl-jc"/>
+  </Residue>
+  <Residue name="Cl-">
+   <Atom name="Cl-" type="Cl-jc"/>
+  </Residue>
+ </Residues>
+ <NonbondedForce coulomb14scale="0.8333333333333334" lj14scale="0.5">
+  <Atom type="K+jc" charge="1.0" sigma="0.30379646" epsilon="0.81036925"/>
+  <Atom type="Na+jc" charge="1.0" sigma="0.21595385" epsilon="1.47545329"/>
+  <Atom type="Cl-jc" charge="-1.0" sigma="0.44776570" epsilon="0.14891274"/>
+ </NonbondedForce>
+</ForceField>

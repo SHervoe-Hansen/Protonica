@@ -94,22 +94,48 @@ and substituting into the definition gives the macrostate reference energy as a 
 microstates,
 
 $$
-\Delta G_\text{ref}^\text{macro}
+\Delta G_\text{ref}^\text{phys}
 = -k_\mathrm{B}T \ln \frac{Z_\text{ref}(\mathrm{A}^-)}{\sum_i Z_\text{ref}(\mathrm{AH}_i)}
 = k_\mathrm{B}T \,\ln \sum_i e^{+\Delta G_{\text{ref},i}/k_\mathrm{B}T}.
 $$
 
 The exponent is positive rather than the textbook $-k_\mathrm{B}T\ln\sum_i e^{-G_i/k_\mathrm{B}T}$,
 because the reference energy is defined in the deprotonation direction, with the protonated partition
-function in the denominator. When the microstates are equivalent, so that all
-$\Delta G_{\text{ref},i} = \Delta G$, the sum collapses to $\Delta G + k_\mathrm{B}T \ln N$. The $N$
-interchangeable rotamers give the protonated macrostate a $-k_\mathrm{B}T \ln N$ entropic stabilization,
-which raises the deprotonation free energy by $k_\mathrm{B}T \ln N$ above any single rotamer. Away from
-that limit the sum is dominated by the most stable protonated microstate, namely the one with the
-largest $\Delta G_{\text{ref},i}$. This is the same macrostate-versus-microstate bookkeeping that
-{doc}`move selection <move-selection>` applies to the sampling, carried over to the reference free
-energy, so that the calibrated number reproduces the one experimental $\mathrm{p}K_a$ regardless of how
-many microstates represent the form.
+function in the denominator. This log-sum-exp is the *physical* macrostate value: when the microstates
+are equivalent it collapses to $\Delta G + k_\mathrm{B}T \ln N$, the $N$ interchangeable rotamers
+stabilizing the protonated macrostate by the configurational entropy $-k_\mathrm{B}T \ln N$.
+
+**The stored reference divides that degeneracy out.** {doc}`Move selection <move-selection>` keeps the
+sampled macrostate populations degeneracy-free by construction — the proposal chooses a macrostate
+uniformly and then a microstate uniformly *within* it, and the uncorrected within-target $1/g$ factor
+is exactly what divides the representational degeneracy out of the acceptance. The reference paired
+with that kernel must be degeneracy-free too, so Protonica stores the **Boltzmann average**
+(log-mean-exp):
+
+$$
+\Delta G_\text{ref}^\text{macro}
+= k_\mathrm{B}T \,\ln \frac{1}{N}\sum_i e^{+\Delta G_{\text{ref},i}/k_\mathrm{B}T}
+= \Delta G_\text{ref}^\text{phys} - k_\mathrm{B}T \ln N .
+$$
+
+In the degenerate limit this returns $\Delta G$ exactly — one reference value per experimental
+$\mathrm{p}K_a$, independent of how many microstates represent the form — and away from it the average
+is dominated by the most stable protonated microstate (largest $\Delta G_{\text{ref},i}$). The syn and
+anti rotamers need not, and do not, share a $\Delta G_{\text{ref},i}$; their Boltzmann weights carry
+the real split, and only the OD1/OD2 mirror pairs are required to agree (the calibration's symmetry
+QC).
+
+```{warning}
+The kernel and the combination are two halves of one contract, and each is only correct with the
+other. Pairing the degeneracy-dividing kernel with the entropy-*including* sum removes the rotamer
+entropy twice: every carboxylate then titrates $k_\mathrm{B}T\ln 4 = 3.44\ \mathrm{kJ/mol}$
+($0.60\ \mathrm{p}K_a$) too acidic — measured at $23$–$27\sigma$ by the $\mathrm{pH}=\mathrm{p}K_a$
+validation when exactly that mismatch shipped briefly in 2026-09 (histidine, whose tautomers are
+distinct singleton macrostates, was unaffected — which is what localized it). When comparing the
+stored value against an external macrostate-resolved measurement (MBAR over the lumped state, a
+Crooks estimate of the macrostate edge, another code's reference), add $k_\mathrm{B}T \ln N$ back;
+per-microstate comparisons need no offset.
+```
 
 ## The calibration target
 
@@ -130,15 +156,20 @@ scheme, so runs on that combination are quantitative as delivered. Any other for
 is calibrated in the same way.
 
 ```{note}
-The shipped amber10/TIP3P glutamate (GL4) reference carries a small residual sampling asymmetry. Its two
-syn carboxyl microstates agree within error, but the two anti microstates, which differ only in which
-carboxyl oxygen carries the proton and are therefore related by the residue's local symmetry, differ by
-about 1.3 kJ/mol (just past 2 sigma). The oxygen-swap check is accordingly recorded as not fully
-consistent in the file's `metadata.calibration.microstate_symmetry_check`. The macrostate value is
-insensitive to this, because the log-sum-exp above depends on the pair's combined weight rather than on
-how that weight is split between the two, and symmetrizing them moves
-$\Delta G_\text{ref}^\text{macro}$ by well under its reported uncertainty. Aspartate (AS4) passes the
-same check. Extending the GL4 anti sampling would remove the residual.
+The oxygen-swap check is an exact null and therefore the calibration's sharpest self-test: the two
+microstates that differ only in which carboxyl oxygen carries the proton are related by the residue's
+local symmetry, so their reference energies must agree. Both shipped carboxylates pass it with margin,
+each pair agreeing to better than 0.04 kJ/mol against a Šidák-corrected 2.5 sigma threshold, as recorded
+in `metadata.calibration.microstate_symmetry_check`. An earlier release carried a GL4 anti pair that
+missed the check by about 1.3 kJ/mol; recalibrating at constant pressure removed it, and an independent
+Crooks measurement of the same edges agrees with the current values.
+
+Read the quoted uncertainties generously. The bootstrap is autocorrelation-aware but the window energy
+differences carry a slow *conformational* component, on nanosecond scales that no short-lag estimate
+sees, so the reported standard errors under-cover by roughly a factor of two; run-to-run scatter between
+independent calibrations is the honest gauge. The macrostate value is in any case insensitive to how a
+symmetric pair splits, since the log-mean-exp above depends on the pair's combined weight rather than on
+its division between the two.
 ```
 
 ```{seealso}

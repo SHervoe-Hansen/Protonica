@@ -100,11 +100,59 @@ def _solute_water_topology():
     return top
 
 
-def test_freeze_none_raises_not_implemented(dummy_system, dummy_titration_sites):
+def test_freeze_none_rejected_with_a_pairing_scheduler(dummy_system, dummy_titration_sites):
+    # freeze=None lets the titrating hydrogens move during the switch, so the Scheduler's
+    # neighbor graph -- and with it a transfer's pairing probability -- differs between the
+    # forward and reverse moves. The DEFAULT scheduler pairs (25%), so this is the easy way to
+    # get it wrong and it must fail at construction, not silently sample the wrong ensemble.
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(ValueError, match="pair"):
         CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform, freeze=None)
+    with pytest.raises(ValueError, match="pair"):
+        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
+                      freeze=None, scheduler=Scheduler(pair_probability=0.25))
+
+
+def test_freeze_none_allowed_for_a_pure_single_site_titration(dummy_system,
+                                                              dummy_titration_sites):
+    # With no transfers there is no geometry-dependent proposal left, so nothing is frozen and
+    # the whole system relaxes around the changing charges.
+    integrator = createCpHMDIntegrator()
+    platform = Platform.getPlatformByName("Reference")
+    sim = CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
+                        freeze=None, scheduler=Scheduler(pair_probability=0.0))
+    assert sim.freeze is None
+    assert not sim.frozen_atoms                            # nothing pinned
+
+
+def test_freeze_none_rejects_a_transfer_proposed_at_run_time(dummy_system,
+                                                             dummy_titration_sites):
+    # The build-time check reads only the scheduler it was handed, so it cannot see a
+    # pair_probability raised afterwards, or a scheduler of the caller's own that pairs by some
+    # other rule. The guarantee is on the proposals themselves, every sweep.
+    from protonica.moves import Proposal
+
+    integrator = createCpHMDIntegrator()
+    platform = Platform.getPlatformByName("Reference")
+    sim = CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
+                        freeze=None, scheduler=Scheduler(pair_probability=0.0))
+    sim.titration.scheduler.pair_probability = 0.25        # the hole a build-time check leaves
+
+    single = Proposal(sites=[0], old_states=[0], new_states=[0])
+    sim.titration._checkProposalsAgainstFreeze([single])   # single-site reads no geometry
+    pair = Proposal(sites=[0, 1], old_states=[0, 0], new_states=[0, 0])
+    with pytest.raises(ValueError, match="freeze=None"):
+        sim.titration._checkProposalsAgainstFreeze([single, pair])
+
+
+def test_freeze_titratable_still_allows_transfers(dummy_system, dummy_titration_sites):
+    # The guard must key on freeze=None alone: 'titratable' pins the residues hosting a site, so
+    # the neighbor graph is invariant and pairing stays legal.
+    integrator = createCpHMDIntegrator()
+    platform = Platform.getPlatformByName("Reference")
+    CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
+                  freeze="titratable", scheduler=Scheduler(pair_probability=0.25))
 
 
 def test_invalid_freeze_token_rejected_without_topology(dummy_system, dummy_titration_sites):

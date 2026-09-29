@@ -23,10 +23,17 @@ PairTransferMove proposals -- and returns the list the titration driver consumes
         run(proposal)
 
 Two sites are neighbors when their titrating hydrogens come within ``cutoff_nm`` (2 A).
-That neighbor test reads only the (frozen) geometry, never the protonation state, so the
-probability of forming a pair is identical forward and reverse and cancels in the
-acceptance, so pairing needs no graph-formation correction (a transfer's only ``log_q`` term is
-the macrostate-selection asymmetry within the chosen pair, nonzero only for histidine).
+That neighbor test reads only the geometry, never the protonation state, so the probability of
+forming a pair is identical forward and reverse and cancels in the acceptance, and pairing needs
+no graph-formation correction (a transfer's only ``log_q`` term is the macrostate-selection
+asymmetry within the chosen pair, nonzero only for histidine).
+
+That cancellation assumes the graph is the same at both ends of the switch, which holds because
+the titrating hydrogens are held fixed while it runs (``CpHSimulation``'s ``freeze``). It is the
+one thing in Protonica that depends on freezing, and it is why ``freeze=None`` is accepted only
+for a move set that cannot pair -- ``pair_probability=0.0``, whose partition never reads the
+positions at all. ``SingleSiteMove`` is unaffected either way: it reads only the site's own
+protonation states.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.

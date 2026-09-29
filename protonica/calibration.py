@@ -85,6 +85,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
+import openmm as mm
 import openmm.app as app
 from openmm import unit as u
 
@@ -195,7 +196,12 @@ def build_solvated_model_compound(
     timestep: u.Quantity = 2.0 * u.femtoseconds,
     minimize: bool = True,
     minimize_iterations: int = 0,
+    pressure_bar: Optional[float] = None,
+    barostat_interval: int = 25,
+    equilibration_steps: int = 0,
+    pin_box_after_equilibration: bool = False,
     freeze: Optional[str] = "solute",
+    scheduler=None,
     ncmc_driver: Optional[NCMCDriver] = None,
     perturbation_steps: Optional[int] = None,
     propagation_steps: Optional[int] = None,
@@ -251,8 +257,35 @@ def build_solvated_model_compound(
         Whether to energy-minimize after building.
     minimize_iterations : int, default=0
         ``maxIterations`` for the minimizer (``0`` = until convergence).
+    pressure_bar : float, optional
+        Pressure, in bar, for a ``MonteCarloBarostat`` added to the System before the Context
+        is built. ``None`` (the default) leaves the box at whatever density ``addSolvent``
+        packed, which is several percent under-packed and worth about 4.3 kJ/mol -- 0.75 pKa
+        units -- in the reference energy. Set it (1.0) to sample the lambda windows at constant
+        pressure. **A reference energy calibrated with a barostat is only comparable to a
+        production run that also has one**; the errors largely cancel when both sides carry
+        them, and fixing one alone is worse than fixing neither.
+    barostat_interval : int, default=25
+        Steps between the barostat's volume-move attempts. Ignored without ``pressure_bar``.
+    equilibration_steps : int, default=0
+        MD steps run once after minimization, before the simulation is returned, so the density
+        is relaxed and every lambda window starts from the same equilibrated box. With
+        ``pressure_bar`` set this is the constant-pressure relaxation; without it, plain NVT.
+    pin_box_after_equilibration : bool, default=False
+        Disable the barostat once ``equilibration_steps`` is done, so sampling runs at fixed
+        volume at the relaxed density. What must match between a calibration and the production
+        run that uses it is the density, not the ensemble -- at 1 bar the two free energies
+        differ by ``p dV``, about 0.0015 kJ/mol against a 4.3 kJ/mol density error -- so
+        relaxing at NPT and then pinning is a legitimate production protocol. Ignored without
+        ``pressure_bar``.
     freeze : {"solute", "titratable", None}, default="solute"
         NCMC freeze selection (only affects the validation NCMC switch, not the estimator MD).
+    scheduler : Scheduler, optional
+        Proposal scheduler forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
+        Required in practice for ``freeze=None``: the default scheduler pairs sites
+        (``pair_probability=0.25``), which the constructor rejects with mobile hydrogens --
+        pass ``Scheduler(pair_probability=0.0)`` for the single-site-only titration that
+        ``freeze=None`` is legal with.
     ncmc_driver : NCMCDriver, optional
         The nonequilibrium switching protocol; ``None`` uses ``NCMCDriver()`` (400 perturbation
         steps of 50 propagation steps each). Forwarded to
@@ -300,6 +333,25 @@ def build_solvated_model_compound(
         constraints=constraints, rigidWater=rigid_water,
     )
 
+    # The barostat has to be on the System BEFORE the Context is built, and it is added here
+    # rather than left to the caller because the density it fixes is not a detail: Modeller's
+    # addSolvent under-packs the box by several percent, which is worth ~4.3 kJ/mol (0.75 pKa
+    # units) in Delta G_ref and is the single largest systematic in a calibration. It stays out
+    # of every NCMC switch -- the switching propagator omits addUpdateContextState and
+    # protonica.ncmc.suspend_barostats pins the frequency to zero for the duration -- so the
+    # switch remains the fixed-volume, volume-preserving map the work accounting assumes.
+    #
+    # Sampling the lambda windows at constant pressure rather than pinning the box afterwards is
+    # deliberate. For a volume-preserving switch drawn from the isothermal-isobaric ensemble the
+    # fluctuation theorem still holds exactly: conditioning on V gives
+    # P_f(W|V)/P_r(-W|V) = exp[beta(W - dF(V))], the volume distributions of the two end states
+    # satisfy P_A(V)/P_B(V) = exp[beta dF(V)] exp[-beta dG], and the dF(V) cancel to leave
+    # P_f(W)/P_r(-W) = exp[beta(W - dG)]. What comes out is the constant-pressure free energy.
+    barostat = None
+    if pressure_bar is not None:
+        barostat = mm.MonteCarloBarostat(pressure_bar * u.bar, temperature, barostat_interval)
+        system.addForce(barostat)
+
     integrator = createCpHMDIntegrator(
         langevin_temperature=temperature,
         langevin_friction_coefficient=friction,
@@ -308,6 +360,7 @@ def build_solvated_model_compound(
     simulation = CpHSimulation(
         modeller.topology, system, integrator, sites,
         platform=platform, platform_properties=platform_properties, freeze=freeze,
+        scheduler=scheduler,
         ncmc_driver=ncmc_driver,
         perturbation_steps=perturbation_steps, propagation_steps=propagation_steps,
     )
@@ -315,6 +368,20 @@ def build_solvated_model_compound(
     if minimize:
         simulation.minimizeEnergy(maxIterations=minimize_iterations)
     simulation.context.setVelocitiesToTemperature(temperature)
+    # Relax the density ONCE here, so every lambda window starts from the same equilibrated box
+    # rather than each one paying its own transient.
+    if equilibration_steps:
+        simulation.step(equilibration_steps)
+    # Optionally stop sampling the box once it is relaxed. What has to match between a
+    # calibration and the production run that uses it is the DENSITY, not the ensemble: at 1 bar
+    # the two differ by p dV, and electrostriction on charging is of order 15 cm^3/mol, so
+    # p dV is about 0.0015 kJ/mol against a 4.3 kJ/mol density error. Relaxing at NPT and then
+    # pinning is therefore as good as sampling at NPT throughout, and slightly cleaner: the
+    # box-dependent lattice term in the reference energy (~ -197 dq^2 / L) becomes a constant
+    # rather than something that fluctuates with the volume. Frequency zero takes effect on the
+    # live Context, exactly as protonica.ncmc.suspend_barostats relies on.
+    if barostat is not None and pin_box_after_equilibration:
+        barostat.setFrequency(0)
     return simulation
 
 
@@ -968,11 +1035,14 @@ class MbarChargingResult:
     bar_delta_g: float      # sequential-BAR value on the same frames (cross-check), kJ/mol
     stride: int = 1         # samples skipped between retained frames (measured, unless overridden)
     reweight_fraction: float = float("nan")   # share of run time spent cross-evaluating frames
+    volume_mean_nm3: float = float("nan")     # mean box volume over retained frames (NPT receipt)
+    volume_sd_nm3: float = float("nan")       # its standard deviation; ~0 under NVT or a pinned box
 
 
 def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int,
                               deprotonated_state: int, protocol: CalibrationProtocol, *,
                               site_index: int = 0, mbar_stride: Optional[int] = None,
+                              ukn_path: Optional[str] = None,
                               n_bootstrap: Optional[int] = None,
                               progress: Optional[Callable[[int, int], None]] = None
                               ) -> MbarChargingResult:
@@ -999,6 +1069,13 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
         Titratable-site index.
     mbar_stride : int, optional
         Samples to skip between retained frames, overriding ``protocol.mbar_stride``.
+    ukn_path : str, optional
+        If given, the retained frames' reduced-potential matrix (with each frame shifted by its
+        own first-column value -- MBAR, BAR, the bootstrap and any autocorrelation estimate are
+        invariant to a per-frame constant, and the shift keeps the entries exactly representable
+        in float32 at half the size), together with ``N_k``, the lambda schedule and the sampled
+        box volumes, is written there as a compressed ``.npz``. This is what lets block lengths
+        and error models be re-validated offline instead of re-running days of MD.
     n_bootstrap : int, optional
         Block-bootstrap resamples for the uncertainty; defaults to ``protocol.n_bootstrap``
         (``0`` disables, returning ``nan``).
@@ -1027,14 +1104,19 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
     reweight_seconds = 0.0          # cost of cross-evaluating retained frames in every window
     md_seconds = 0.0                # cost of the dynamics itself
 
+    volumes: List[float] = []               # box volume per retained frame (the NPT receipt)
+
     def reduced_row() -> np.ndarray:
         nonlocal reweight_seconds
         t0 = time.perf_counter()
         row = np.empty(n_states)
         for j, lam_j in enumerate(lambdas):
             set_lambda(lam_j)
-            row[j] = (context.getState(getEnergy=True).getPotentialEnergy()
-                      .value_in_unit(u.kilojoule_per_mole) / rt)
+            state = context.getState(getEnergy=True)
+            if j == 0:                      # box vectors ride along on any State, so this is free
+                a, b, c = state.getPeriodicBoxVectors().value_in_unit(u.nanometer)
+                volumes.append(float(np.linalg.det(np.array([a, b, c], dtype=float))))
+            row[j] = state.getPotentialEnergy().value_in_unit(u.kilojoule_per_mole) / rt
         reweight_seconds += time.perf_counter() - t0
         return row
 
@@ -1090,12 +1172,32 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
         bar_df += _bar_point(np.asarray(fwd), np.asarray(rev))
     bar_delta_g = bar_df * rt
 
-    # Autocorrelation-aware block bootstrap: block length ~2x IAT of each window's own energy.
+    # Autocorrelation-aware block bootstrap: block length ~2x the worst IAT seen in each window's
+    # perturbation energies. The adjacent-window difference alone proved blind to a slow
+    # orthogonal mode of the carboxylate anti (second-numbered proton) microstates: across two
+    # production calibrations, their exactly-degenerate OD1/OD2 pairs scattered ~2x wider than
+    # the bootstrap error claimed while the syn pairs were calibrated (x0.87), so the end-to-end
+    # difference -- the full charging perturbation, and the cheapest series with a chance of
+    # projecting on such a mode -- is timed as well and the longer of the two wins per window.
     n_boot = protocol.n_bootstrap if n_bootstrap is None else n_bootstrap
-    taus = [_integrated_autocorr_time(_window_delta(samples, k, n_states))
+    taus = [max(_integrated_autocorr_time(_window_delta(samples, k, n_states)),
+                _integrated_autocorr_time(samples[k][:, -1] - samples[k][:, 0]))
             for k in range(n_states) if len(samples[k])]
     per_window = [max(1, int(math.ceil(2.0 * t))) for t in taus]
     block_len = max(per_window) if per_window else 1     # conservative: the worst window sets it
+
+    if ukn_path:
+        # Offline re-analysis dump (see the ukn_path parameter). u_kn minus its first row is the
+        # same estimator input up to a per-frame constant; entries are then O(10^2), exact in
+        # float32.
+        np.savez_compressed(
+            ukn_path,
+            u_kn=(u_kn - u_kn[0]).astype(np.float32),
+            N_k=np.asarray(N_k, dtype=np.int64),
+            lambdas=np.asarray(lambdas, dtype=np.float64),
+            volumes_nm3=np.asarray(volumes, dtype=np.float32),
+            rt_kJ_per_mol=np.float64(rt),
+            stride=np.int64(stride), block_len=np.int64(block_len))
     std = float("nan")
     if n_boot and n_boot > 0:
         rng = np.random.default_rng(protocol.seed)
@@ -1113,7 +1215,9 @@ def charging_free_energy_mbar(simulation: "CpHSimulation", protonated_state: int
         block_len=block_len, bar_delta_g=bar_delta_g,
         stride=int(stride),
         reweight_fraction=(reweight_seconds / (reweight_seconds + md_seconds)
-                           if reweight_seconds + md_seconds > 0 else float("nan")))
+                           if reweight_seconds + md_seconds > 0 else float("nan")),
+        volume_mean_nm3=float(np.mean(volumes)) if volumes else float("nan"),
+        volume_sd_nm3=float(np.std(volumes)) if volumes else float("nan"))
 
 
 # ---------------------------------------------------------------------------
@@ -1128,26 +1232,39 @@ def boltzmann_combine_reference_energies(
 
     A titratable macrostate can be represented by several microstates that share the same
     deprotonated endpoint -- most importantly a protonated carboxylic acid (Asp/Glu), whose
-    ``-COOH`` has four microstates (proton on either oxygen :math:`\times` syn/anti). Its
-    reference energy is the free energy of the **macrostate**, i.e. a Boltzmann sum over the
-    microstates, and is *not* equal to any single microstate's charging free energy unless the
-    microstates happen to be degenerate. Picking one representative microstate therefore biases
-    :math:`\Delta G_{\mathrm{ref}}` whenever the rotamers differ in energy.
+    ``-COOH`` has four microstates (proton on either oxygen :math:`\times` syn/anti). The
+    microstates need not be degenerate (syn and anti differ by several kJ/mol), so picking one
+    representative would bias :math:`\Delta G_{\mathrm{ref}}`; they are combined as the
+    **Boltzmann average** (log-mean-exp) instead.
+
+    **Convention -- degeneracy-free reference (2026-09).** The average (``mean``), not the sum,
+    is deliberate and is one half of a two-part contract with the titration move base: Protonica's
+    :class:`~protonica.moves.SingleSiteMove` proposes a macrostate uniformly and then a microstate
+    uniformly *within* it, reporting ``log_q = 0``. That kernel's within-target ``1/g`` factor
+    divides the representational degeneracy out of the sampled macrostate populations, so the
+    reference paired with it must be degeneracy-free too -- one ``dG_ref`` per experimental pKa,
+    reducing to the common microstate value in the degenerate limit. Pairing that kernel with the
+    Boltzmann *sum* (which carries the :math:`+k_BT\ln N` rotamer entropy) removes the entropy
+    twice: every carboxylate then titrates :math:`k_BT\ln 4 = 3.44` kJ/mol (0.60 pKa) too acidic,
+    which is exactly what the pH = pKa validation measured before this convention was fixed.
+    The price is a bookkeeping offset for OUTSIDE comparisons: the *physical* macrostate
+    deprotonation free energy (what a macrostate-resolved MBAR or Crooks measurement returns)
+    equals this reference **plus** :math:`k_BT\ln N`. Per-microstate comparisons need no offset.
 
     With ``dG_i = G(deprotonated) - G(microstate i)`` (each from
     :func:`charging_free_energy_mbar`, all referenced to the *same* deprotonated state) the
     macrostate reference energy is
 
     .. math::  \Delta G_{\mathrm{ref}}^{\mathrm{macro}}
-               = k_BT \, \ln \sum_i e^{+\Delta G_{\mathrm{ref},i}/k_BT}.
+               = k_BT \, \ln \Big( \tfrac{1}{N} \sum_i e^{+\Delta G_{\mathrm{ref},i}/k_BT} \Big).
 
     The **positive** exponent and prefactor are correct (not the textbook
-    :math:`-k_BT\ln\sum e^{-G/k_BT}`): ``dG_i`` is defined in the *deprotonation* direction
-    (:math:`G_\mathrm{deprot}-G_i`) and enters the macrostate quantity with a leading minus, so
-    both signs flip. In the degenerate limit (all ``dG_i = d``) it gives
-    :math:`d + k_BT\ln N` -- the single-microstate value made *less* negative by the
-    :math:`-k_BT\ln N` configurational entropy of the equivalent rotamers -- and in general it is
-    dominated by the most stable microstate (largest ``dG_i``).
+    :math:`-k_BT\ln\,\mathrm{mean}\, e^{-G/k_BT}`): ``dG_i`` is defined in the *deprotonation*
+    direction (:math:`G_\mathrm{deprot}-G_i`) and enters the macrostate quantity with a leading
+    minus, so both signs flip. In the degenerate limit (all ``dG_i = d``) it gives exactly
+    :math:`d` -- no spurious :math:`k_BT\ln N` from how many microstates represent the
+    macrostate -- and in general it is dominated by the most stable microstate (largest
+    ``dG_i``).
 
     **Error propagation.** The result is a weighted log-sum-exp with
     :math:`\partial \Delta G^{\mathrm{macro}}/\partial \Delta G_i = w_i`, the Boltzmann weight
@@ -1187,7 +1304,10 @@ def boltzmann_combine_reference_energies(
     x = deltas / kt
     shift = float(np.max(x))                                   # log-sum-exp stabilization
     log_z = shift + math.log(float(np.sum(np.exp(x - shift))))
-    dg_macro = kt * log_z
+    # log-MEAN-exp: the degeneracy-free convention (see the docstring). The physical macrostate
+    # free energy is this value + kT ln N; the -ln N here is what pairs the reference with
+    # SingleSiteMove's degeneracy-dividing uniform-macro/uniform-micro proposal (log_q = 0).
+    dg_macro = kt * (log_z - math.log(deltas.size))
     weights = np.exp(x - log_z)                                # w_i = e^{x_i}/Z, sums to 1
     if np.any(~np.isfinite(stds)):
         std_macro = float("nan")
@@ -1334,29 +1454,47 @@ def titratable_proton_name(state: ProtonationState, atom_names: Sequence[str],
 
 
 def carboxylate_symmetry_report(
-        named_microstates: Sequence[Tuple[int, MbarChargingResult, Optional[str]]]
+        named_microstates: Sequence[Tuple[int, MbarChargingResult, Optional[str]]],
+        *, threshold_sigma: float = 2.5,
 ) -> Optional[Dict[str, Any]]:
     """
     OD1/OD2 symmetry convergence check for a four-microstate carboxylate macrostate.
 
     The two microstates that differ ONLY in which carboxyl oxygen carries the proton (same
     syn/anti rotamer) are related by the residue's local symmetry, so their charging free
-    energies must agree within error; a difference beyond ~2 sigma flags under-converged sampling
-    rather than physics (the real syn-vs-anti split is carried by the Boltzmann weights, not this
-    check). Returns ``None`` when the input is not a resolvable four-microstate carboxylate.
+    energies must agree within error; a difference beyond the threshold flags under-converged
+    sampling rather than physics (the real syn-vs-anti split is carried by the Boltzmann
+    weights, not this check). Returns ``None`` when the input is not a resolvable
+    four-microstate carboxylate.
+
+    **Rotamer naming.** ``syn``/``anti`` here are the chemists' labels, read off the
+    ``H-O-C=O`` dihedral: syn (Z) is the proton eclipsing the carbonyl (~0 deg), anti (E)
+    points away (~180 deg). Measured on the AMBER/tleap reference structures and reproduced by
+    the builder (see ``protonationbuilder.CARBOXYL_GEOMETRY`` and
+    ``tests/test_hydrogen_placement.py``), the FIRST-numbered proton on each oxygen
+    (HD11/HD21, HE11/HE21) is the syn one -- the rotamer ~2 kcal/mol more stable that carries
+    ~95% of the macrostate weight -- and the second-numbered is anti. Beware the builder's own
+    ``cis``/``trans`` vocabulary: it classifies by the ``C-C-O-H`` dihedral, which for a planar
+    carboxyl differs from ``H-O-C=O`` by exactly 180 deg, so the builder's "trans" IS syn.
+    Mixing the two conventions is how these labels were once swapped here.
 
     Parameters
     ----------
     named_microstates : sequence of (int, MbarChargingResult, str or None)
         ``(state_index, charging_result, real_proton_name)`` per protonated microstate; the
         proton name (e.g. ``"HD11"``) supplies the syn/anti x OD1/OD2 label -- its 4th character
-        is ``"1"`` for the anti (~180 deg) proton, ``"2"`` for syn (~0 deg).
+        is ``"1"`` for the syn proton (H-O-C=O ~0 deg), ``"2"`` for anti (~180 deg).
+    threshold_sigma : float, default=2.5
+        Flagging threshold in combined-SEM units. A calibration runs four of these tests
+        (2 carboxylates x 2 rotamers), so the Sidak-corrected 5% family-wise threshold is
+        ``2.50`` -- a bare 2.0 would flag one healthy calibration in six.
 
     Returns
     -------
     dict or None
-        ``{"consistent": bool, "anti": {...}, "syn": {...}}`` -- per rotamer the OD1-OD2 free
-        energy difference, its combined SEM, and whether it lies within 2 sigma.
+        ``{"consistent": bool, "threshold_sigma": float, "syn": {...}, "anti": {...}}`` -- per
+        rotamer the OD1-OD2 free energy difference, its combined SEM, and whether it lies
+        within the threshold.
     """
     if len(named_microstates) != 4:
         return None
@@ -1364,20 +1502,20 @@ def carboxylate_symmetry_report(
     for state_index, result, name in named_microstates:
         if not name or len(name) < 4:
             return None
-        rotamer = "anti" if name[3] == "1" else "syn"     # HD11/HD21 ~180 (anti); HD12/HD22 ~0 (syn)
+        rotamer = "syn" if name[3] == "1" else "anti"     # HD11/HD21: H-O-C=O ~0 (syn, dominant)
         by_rotamer.setdefault(rotamer, []).append((state_index, result))
     if sorted(len(v) for v in by_rotamer.values()) != [2, 2]:
         return None
 
-    report: Dict[str, Any] = {"consistent": True}
+    report: Dict[str, Any] = {"consistent": True, "threshold_sigma": threshold_sigma}
     for rotamer, members in by_rotamer.items():
         (s1, r1), (s2, r2) = members
         diff = r1.delta_g - r2.delta_g
         sem = (math.sqrt(r1.std ** 2 + r2.std ** 2)
                if math.isfinite(r1.std) and math.isfinite(r2.std) else float("nan"))
-        ok = bool(math.isfinite(sem) and abs(diff) <= 2.0 * sem)
+        ok = bool(math.isfinite(sem) and abs(diff) <= threshold_sigma * sem)
         report[rotamer] = {"states": [s1, s2], "diff_kJ_per_mol": round(diff, 4),
-                           "sem_kJ_per_mol": round(sem, 4), "within_2sigma": ok}
+                           "sem_kJ_per_mol": round(sem, 4), "within_tolerance": ok}
         if math.isfinite(sem) and not ok:
             report["consistent"] = False
     return report

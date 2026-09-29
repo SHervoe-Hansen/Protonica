@@ -28,7 +28,7 @@
         "python": "3.14.6",
         "numpy": "2.5.1",
         "openmm": "8.5.2.dev-36a30cb",
-        "protonica_git": "0e57ada"
+        "protonica_git": "e38c745-dirty"
       },
       "compounds": [
         "AS4",
@@ -38,7 +38,7 @@
         "LYS",
         "TYR"
       ],
-      "date_utc": "2026-08-08T03:17:29+00:00",
+      "date_utc": "2026-09-04T05:08:17+00:00",
       "forcefield": "amber10 / tip3p",
       "platform": "CUDA",
       "precision": "mixed",
@@ -61,106 +61,133 @@
         "box_padding_nm": 1.2,
         "nonbonded_cutoff_nm": 1.0,
         "temperature_K": 298.15,
-        "ionic_strength_M": 0.0
+        "ionic_strength_M": 0.0,
+        "pressure_bar": 1.0,
+        "barostat_interval": 25,
+        "npt_equil_steps": 50000,
+        "box_edge_nm": {
+          "ASP": 2.3478,
+          "CYS": 2.3598,
+          "GLU": 2.3261,
+          "HIS": 2.3409,
+          "LYS": 2.3487,
+          "TYR": 2.3171
+        },
+        "box_edge_npt_nm": {
+          "ASP": 2.3497,
+          "CYS": 2.3488,
+          "GLU": 2.3422,
+          "HIS": 2.3403,
+          "LYS": 2.3393,
+          "TYR": 2.3383
+        }
       },
       "bootstrap_std_kJ_per_mol": {
         "AS4": {
-          "default": 0.0169
+          "default": 0.0168
         },
         "CYS": {
-          "default": 0.0252
+          "default": 0.0249
         },
         "GL4": {
-          "default": 0.0169
+          "default": 0.0163
         },
         "HIP": {
-          "HD1": 0.0246,
-          "HE2": 0.0192
+          "HD1": 0.0208,
+          "HE2": 0.0224
         },
         "LYS": {
-          "default": 0.0227
+          "default": 0.0231
         },
         "TYR": {
-          "default": 0.0217
+          "default": 0.0225
         }
       },
       "min_adjacent_overlap": {
         "AS4": {
-          "default": 0.8069
+          "default": 0.8038
         },
         "CYS": {
-          "default": 0.859
+          "default": 0.8587
         },
         "GL4": {
-          "default": 0.8101
+          "default": 0.8085
         },
         "HIP": {
-          "HD1": 0.8361,
-          "HE2": 0.8431
+          "HD1": 0.8347,
+          "HE2": 0.8398
         },
         "LYS": {
-          "default": 0.8172
+          "default": 0.8145
         },
         "TYR": {
-          "default": 0.8409
+          "default": 0.8407
         }
       },
       "microstates": {
         "AS4": {
           "default": {
-            "combination": "Boltzmann macrostate: dG_ref = kT ln sum_i exp(dG_ref_i / kT), delta-method error propagation",
+            "combination": "degeneracy-free Boltzmann average: dG_ref = kT ln mean_i exp(dG_ref_i / kT) (pairs with the uniform-macrostate proposal kernel; physical macrostate dG = this + kT ln N), delta-method error propagation",
             "microstates": [
               {
                 "state_index": 1,
-                "dG_ref_kJ_per_mol": -156.2143,
-                "bootstrap_std_kJ_per_mol": 0.0228,
-                "weight": 0.4875,
+                "dG_ref_kJ_per_mol": -159.1833,
+                "bootstrap_std_kJ_per_mol": 0.0243,
+                "weight": 0.4853,
                 "min_adjacent_overlap": 0.8069,
                 "mbar_frames_per_window": 100000,
                 "block_bootstrap_frames": 3,
                 "mbar_stride_used": 1,
-                "reweight_fraction_of_runtime": 0.0566,
-                "n_eff_min": 218359.7,
-                "bar_cross_check_kJ_per_mol": -156.2124
+                "reweight_fraction_of_runtime": 0.0522,
+                "n_eff_min": 218253.5,
+                "bar_cross_check_kJ_per_mol": -159.182,
+                "volume_mean_nm3": 12.975,
+                "volume_sd_nm3": 0.1743
               },
               {
                 "state_index": 2,
-                "dG_ref_kJ_per_mol": -165.2559,
-                "bootstrap_std_kJ_per_mol": 0.0242,
-                "weight": 0.0127,
-                "min_adjacent_overlap": 0.8071,
-                "mbar_frames_per_window": 100000,
-                "block_bootstrap_frames": 5,
-                "mbar_stride_used": 1,
-                "reweight_fraction_of_runtime": 0.0573,
-                "n_eff_min": 218627.5,
-                "bar_cross_check_kJ_per_mol": -165.2588
-              },
-              {
-                "state_index": 3,
-                "dG_ref_kJ_per_mol": -156.2144,
-                "bootstrap_std_kJ_per_mol": 0.026,
-                "weight": 0.4874,
-                "min_adjacent_overlap": 0.8071,
-                "mbar_frames_per_window": 100000,
-                "block_bootstrap_frames": 3,
-                "mbar_stride_used": 1,
-                "reweight_fraction_of_runtime": 0.0567,
-                "n_eff_min": 218545.6,
-                "bar_cross_check_kJ_per_mol": -156.2156
-              },
-              {
-                "state_index": 4,
-                "dG_ref_kJ_per_mol": -165.3174,
-                "bootstrap_std_kJ_per_mol": 0.0248,
-                "weight": 0.0124,
-                "min_adjacent_overlap": 0.8081,
+                "dG_ref_kJ_per_mol": -167.9443,
+                "bootstrap_std_kJ_per_mol": 0.025,
+                "weight": 0.0142,
+                "min_adjacent_overlap": 0.8038,
                 "mbar_frames_per_window": 100000,
                 "block_bootstrap_frames": 4,
                 "mbar_stride_used": 1,
-                "reweight_fraction_of_runtime": 0.0573,
-                "n_eff_min": 218944.1,
-                "bar_cross_check_kJ_per_mol": -165.3182
+                "reweight_fraction_of_runtime": 0.0527,
+                "n_eff_min": 217177.3,
+                "bar_cross_check_kJ_per_mol": -167.9442,
+                "volume_mean_nm3": 12.971,
+                "volume_sd_nm3": 0.1738
+              },
+              {
+                "state_index": 3,
+                "dG_ref_kJ_per_mol": -159.1774,
+                "bootstrap_std_kJ_per_mol": 0.0246,
+                "weight": 0.4864,
+                "min_adjacent_overlap": 0.8063,
+                "mbar_frames_per_window": 100000,
+                "block_bootstrap_frames": 3,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.052,
+                "n_eff_min": 218079.8,
+                "bar_cross_check_kJ_per_mol": -159.1759,
+                "volume_mean_nm3": 12.975,
+                "volume_sd_nm3": 0.174
+              },
+              {
+                "state_index": 4,
+                "dG_ref_kJ_per_mol": -167.9482,
+                "bootstrap_std_kJ_per_mol": 0.0243,
+                "weight": 0.0141,
+                "min_adjacent_overlap": 0.8043,
+                "mbar_frames_per_window": 100000,
+                "block_bootstrap_frames": 4,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0526,
+                "n_eff_min": 217492.5,
+                "bar_cross_check_kJ_per_mol": -167.9492,
+                "volume_mean_nm3": 12.971,
+                "volume_sd_nm3": 0.1738
               }
             ]
           }
@@ -171,75 +198,85 @@
             "microstates": [
               {
                 "state_index": 0,
-                "dG_ref_kJ_per_mol": -377.7539,
-                "bootstrap_std_kJ_per_mol": 0.0252,
+                "dG_ref_kJ_per_mol": -381.9823,
+                "bootstrap_std_kJ_per_mol": 0.0249,
                 "weight": 1.0,
-                "min_adjacent_overlap": 0.859,
+                "min_adjacent_overlap": 0.8587,
                 "mbar_frames_per_window": 100000,
                 "block_bootstrap_frames": 3,
                 "mbar_stride_used": 1,
-                "reweight_fraction_of_runtime": 0.0558,
-                "n_eff_min": 241329.0,
-                "bar_cross_check_kJ_per_mol": -377.7546
+                "reweight_fraction_of_runtime": 0.0513,
+                "n_eff_min": 241490.0,
+                "bar_cross_check_kJ_per_mol": -381.98,
+                "volume_mean_nm3": 12.958,
+                "volume_sd_nm3": 0.1748
               }
             ]
           }
         },
         "GL4": {
           "default": {
-            "combination": "Boltzmann macrostate: dG_ref = kT ln sum_i exp(dG_ref_i / kT), delta-method error propagation",
+            "combination": "degeneracy-free Boltzmann average: dG_ref = kT ln mean_i exp(dG_ref_i / kT) (pairs with the uniform-macrostate proposal kernel; physical macrostate dG = this + kT ln N), delta-method error propagation",
             "microstates": [
               {
                 "state_index": 1,
-                "dG_ref_kJ_per_mol": -81.0001,
-                "bootstrap_std_kJ_per_mol": 0.0239,
-                "weight": 0.4839,
-                "min_adjacent_overlap": 0.8106,
+                "dG_ref_kJ_per_mol": -84.3319,
+                "bootstrap_std_kJ_per_mol": 0.025,
+                "weight": 0.4816,
+                "min_adjacent_overlap": 0.8096,
                 "mbar_frames_per_window": 100000,
                 "block_bootstrap_frames": 3,
                 "mbar_stride_used": 1,
-                "reweight_fraction_of_runtime": 0.0563,
-                "n_eff_min": 220167.2,
-                "bar_cross_check_kJ_per_mol": -80.9989
+                "reweight_fraction_of_runtime": 0.0516,
+                "n_eff_min": 220126.5,
+                "bar_cross_check_kJ_per_mol": -84.3327,
+                "volume_mean_nm3": 12.851,
+                "volume_sd_nm3": 0.1732
               },
               {
                 "state_index": 2,
-                "dG_ref_kJ_per_mol": -88.8242,
-                "bootstrap_std_kJ_per_mol": 0.0246,
-                "weight": 0.0206,
-                "min_adjacent_overlap": 0.8114,
+                "dG_ref_kJ_per_mol": -91.9545,
+                "bootstrap_std_kJ_per_mol": 0.0219,
+                "weight": 0.0222,
+                "min_adjacent_overlap": 0.8085,
                 "mbar_frames_per_window": 100000,
                 "block_bootstrap_frames": 4,
                 "mbar_stride_used": 1,
-                "reweight_fraction_of_runtime": 0.0561,
-                "n_eff_min": 221198.3,
-                "bar_cross_check_kJ_per_mol": -88.8247
+                "reweight_fraction_of_runtime": 0.0514,
+                "n_eff_min": 219730.0,
+                "bar_cross_check_kJ_per_mol": -91.9552,
+                "volume_mean_nm3": 12.847,
+                "volume_sd_nm3": 0.1729
               },
               {
                 "state_index": 3,
-                "dG_ref_kJ_per_mol": -81.048,
-                "bootstrap_std_kJ_per_mol": 0.0259,
-                "weight": 0.4746,
-                "min_adjacent_overlap": 0.8101,
+                "dG_ref_kJ_per_mol": -84.3717,
+                "bootstrap_std_kJ_per_mol": 0.023,
+                "weight": 0.4739,
+                "min_adjacent_overlap": 0.8099,
                 "mbar_frames_per_window": 100000,
                 "block_bootstrap_frames": 3,
                 "mbar_stride_used": 1,
-                "reweight_fraction_of_runtime": 0.0567,
-                "n_eff_min": 220232.2,
-                "bar_cross_check_kJ_per_mol": -81.0455
+                "reweight_fraction_of_runtime": 0.0518,
+                "n_eff_min": 220049.7,
+                "bar_cross_check_kJ_per_mol": -84.3759,
+                "volume_mean_nm3": 12.851,
+                "volume_sd_nm3": 0.1733
               },
               {
                 "state_index": 4,
-                "dG_ref_kJ_per_mol": -88.7827,
-                "bootstrap_std_kJ_per_mol": 0.0232,
-                "weight": 0.021,
-                "min_adjacent_overlap": 0.8107,
+                "dG_ref_kJ_per_mol": -91.9566,
+                "bootstrap_std_kJ_per_mol": 0.0226,
+                "weight": 0.0222,
+                "min_adjacent_overlap": 0.8085,
                 "mbar_frames_per_window": 100000,
-                "block_bootstrap_frames": 4,
+                "block_bootstrap_frames": 3,
                 "mbar_stride_used": 1,
-                "reweight_fraction_of_runtime": 0.0567,
-                "n_eff_min": 220751.7,
-                "bar_cross_check_kJ_per_mol": -88.7768
+                "reweight_fraction_of_runtime": 0.052,
+                "n_eff_min": 219452.1,
+                "bar_cross_check_kJ_per_mol": -91.9532,
+                "volume_mean_nm3": 12.847,
+                "volume_sd_nm3": 0.1729
               }
             ]
           }
@@ -250,16 +287,18 @@
             "microstates": [
               {
                 "state_index": 0,
-                "dG_ref_kJ_per_mol": -79.8003,
-                "bootstrap_std_kJ_per_mol": 0.0246,
+                "dG_ref_kJ_per_mol": -79.874,
+                "bootstrap_std_kJ_per_mol": 0.0208,
                 "weight": 1.0,
-                "min_adjacent_overlap": 0.8361,
+                "min_adjacent_overlap": 0.8347,
                 "mbar_frames_per_window": 100000,
-                "block_bootstrap_frames": 19,
+                "block_bootstrap_frames": 15,
                 "mbar_stride_used": 1,
-                "reweight_fraction_of_runtime": 0.0555,
-                "n_eff_min": 231117.5,
-                "bar_cross_check_kJ_per_mol": -79.7979
+                "reweight_fraction_of_runtime": 0.0517,
+                "n_eff_min": 230137.1,
+                "bar_cross_check_kJ_per_mol": -79.8738,
+                "volume_mean_nm3": 12.819,
+                "volume_sd_nm3": 0.1728
               }
             ]
           },
@@ -268,16 +307,18 @@
             "microstates": [
               {
                 "state_index": 0,
-                "dG_ref_kJ_per_mol": -66.4323,
-                "bootstrap_std_kJ_per_mol": 0.0192,
+                "dG_ref_kJ_per_mol": -66.5857,
+                "bootstrap_std_kJ_per_mol": 0.0224,
                 "weight": 1.0,
-                "min_adjacent_overlap": 0.8431,
+                "min_adjacent_overlap": 0.8398,
                 "mbar_frames_per_window": 100000,
                 "block_bootstrap_frames": 3,
                 "mbar_stride_used": 1,
-                "reweight_fraction_of_runtime": 0.0561,
-                "n_eff_min": 233657.0,
-                "bar_cross_check_kJ_per_mol": -66.428
+                "reweight_fraction_of_runtime": 0.0514,
+                "n_eff_min": 232306.6,
+                "bar_cross_check_kJ_per_mol": -66.5861,
+                "volume_mean_nm3": 12.818,
+                "volume_sd_nm3": 0.1731
               }
             ]
           }
@@ -288,16 +329,18 @@
             "microstates": [
               {
                 "state_index": 0,
-                "dG_ref_kJ_per_mol": 20.5796,
-                "bootstrap_std_kJ_per_mol": 0.0227,
+                "dG_ref_kJ_per_mol": 20.6017,
+                "bootstrap_std_kJ_per_mol": 0.0231,
                 "weight": 1.0,
-                "min_adjacent_overlap": 0.8172,
+                "min_adjacent_overlap": 0.8145,
                 "mbar_frames_per_window": 100000,
                 "block_bootstrap_frames": 4,
                 "mbar_stride_used": 1,
-                "reweight_fraction_of_runtime": 0.0559,
-                "n_eff_min": 218871.7,
-                "bar_cross_check_kJ_per_mol": 20.5754
+                "reweight_fraction_of_runtime": 0.0517,
+                "n_eff_min": 217461.0,
+                "bar_cross_check_kJ_per_mol": 20.6063,
+                "volume_mean_nm3": 12.802,
+                "volume_sd_nm3": 0.1728
               }
             ]
           }
@@ -308,16 +351,18 @@
             "microstates": [
               {
                 "state_index": 0,
-                "dG_ref_kJ_per_mol": -314.9888,
-                "bootstrap_std_kJ_per_mol": 0.0217,
+                "dG_ref_kJ_per_mol": -318.722,
+                "bootstrap_std_kJ_per_mol": 0.0225,
                 "weight": 1.0,
-                "min_adjacent_overlap": 0.8409,
+                "min_adjacent_overlap": 0.8407,
                 "mbar_frames_per_window": 100000,
                 "block_bootstrap_frames": 3,
                 "mbar_stride_used": 1,
-                "reweight_fraction_of_runtime": 0.056,
-                "n_eff_min": 235267.0,
-                "bar_cross_check_kJ_per_mol": -314.9879
+                "reweight_fraction_of_runtime": 0.0517,
+                "n_eff_min": 234752.5,
+                "bar_cross_check_kJ_per_mol": -318.7246,
+                "volume_mean_nm3": 12.784,
+                "volume_sd_nm3": 0.173
               }
             ]
           }
@@ -327,87 +372,89 @@
         "AS4": {
           "default": {
             "consistent": true,
-            "anti": {
+            "threshold_sigma": 2.5,
+            "syn": {
               "states": [
                 1,
                 3
               ],
-              "diff_kJ_per_mol": 0.0001,
+              "diff_kJ_per_mol": -0.0059,
               "sem_kJ_per_mol": 0.0346,
-              "within_2sigma": true
+              "within_tolerance": true
             },
-            "syn": {
+            "anti": {
               "states": [
                 2,
                 4
               ],
-              "diff_kJ_per_mol": 0.0615,
-              "sem_kJ_per_mol": 0.0346,
-              "within_2sigma": true
+              "diff_kJ_per_mol": 0.0039,
+              "sem_kJ_per_mol": 0.0349,
+              "within_tolerance": true
             }
           }
         },
         "GL4": {
           "default": {
             "consistent": true,
-            "anti": {
+            "threshold_sigma": 2.5,
+            "syn": {
               "states": [
                 1,
                 3
               ],
-              "diff_kJ_per_mol": 0.0479,
-              "sem_kJ_per_mol": 0.0352,
-              "within_2sigma": true
+              "diff_kJ_per_mol": 0.0398,
+              "sem_kJ_per_mol": 0.034,
+              "within_tolerance": true
             },
-            "syn": {
+            "anti": {
               "states": [
                 2,
                 4
               ],
-              "diff_kJ_per_mol": -0.0415,
-              "sem_kJ_per_mol": 0.0338,
-              "within_2sigma": true
+              "diff_kJ_per_mol": 0.0021,
+              "sem_kJ_per_mol": 0.0315,
+              "within_tolerance": true
             }
           }
         }
       },
       "performance": {
         "n_microstate_tasks": 13,
-        "wall_gpu_hours": 532.666,
+        "wall_gpu_hours": 579.386,
         "ns_per_day_per_task": {
-          "min": 1363.09,
-          "max": 1474.67,
-          "mean": 1407.03,
-          "median": 1406.1
+          "min": 1256.25,
+          "max": 1348.84,
+          "mean": 1293.58,
+          "median": 1288.39
         },
         "md_seconds_per_task": {
-          "min": 140671.1,
-          "max": 152185.8,
-          "mean": 147503.58,
-          "median": 147531.1
+          "min": 153793.4,
+          "max": 165128.2,
+          "mean": 160438.2,
+          "median": 161010.0
         }
       }
     }
   },
   "residues": {
     "AS4": {
-      "default": -154.433048279447
+      "default": -160.82745406463746
     },
     "CYS": {
-      "default": -377.75387289065065
+      "default": -381.98226316426405
     },
     "GL4": {
-      "default": -79.20044976030486
+      "default": -85.95720159029882
     },
     "HIP": {
-      "HD1": -79.8002686559631,
-      "HE2": -66.4322818481524
+      "HD1": -79.87398524343416,
+      "HE2": -66.58570105426483
     },
     "LYS": {
-      "default": 20.579612612465148
+      "default": 20.601741360205324
     },
     "TYR": {
-      "default": -314.9887689901142
+      "default": -318.72195407888273
     }
   }
 }

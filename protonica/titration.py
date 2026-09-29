@@ -407,12 +407,18 @@ class TitrationManager:
         Notes
         -----
         During each NCMC switch the chosen selection (by default the non-water solute) is held
-        FROZEN by the NCMC integrator's per-DOF mask, so only the solvent relaxes; the selection
-        is configured by ``CpHSimulation``'s ``freeze`` argument. This does not affect the
-        proposal detailed balance: SingleSiteMove's ``log_q`` is position-independent, and the
-        neighbor pairing reads only geometry (not the protonation state), so with the solute
-        frozen the neighbor graph -- and thus each pair's formation probability -- is identical
-        forward and reverse and cancels in the acceptance (PairTransferMove keeps ``log_q = 0``).
+        FROZEN by the NCMC integrator's per-DOF mask, so only the complement relaxes; the
+        selection is configured by ``CpHSimulation``'s ``freeze`` argument. The whole sweep is
+        proposed up front, from one reading of the positions, which is sound because neither
+        proposal changes underneath itself: SingleSiteMove's ``log_q`` is position-independent,
+        and the neighbor pairing reads only geometry (never the protonation state), so with the
+        titratable residues frozen the neighbor graph -- and thus each pair's formation
+        probability -- is identical forward and reverse and cancels in the acceptance
+        (PairTransferMove keeps ``log_q = 0``).
+
+        With ``freeze=None`` nothing is pinned and that last argument lapses, so a transfer may
+        no longer be proposed; :meth:`_checkProposalsAgainstFreeze` enforces it on every sweep.
+        Single-site moves remain valid, because their proposal reads no geometry at all.
 
         Returns
         -------
@@ -428,6 +434,7 @@ class TitrationManager:
             .value_in_unit(u.nanometer)
         )
         proposals = self.scheduler.propose_sweep(self.titration_data, positions=positions)
+        self._checkProposalsAgainstFreeze(proposals)
         for proposal in proposals:
             self._run_proposal(proposal)
 
@@ -437,6 +444,40 @@ class TitrationManager:
             # live current_state here keeps the record aligned with the returned vector.
             self.simulation.recordProtonationState()
         return state_vector
+
+    def _checkProposalsAgainstFreeze(self, proposals) -> None:
+        """Reject a multi-site proposal when nothing is frozen during the switch.
+
+        A proton transfer's pairing probability cancels between the forward and reverse moves
+        only if the Scheduler's neighbor graph is the same at both ends of the switch, and that
+        graph is built from the titrating hydrogens' positions. With ``freeze=None`` those
+        hydrogens move as the charges change, so the cancellation fails and the sweep would no
+        longer satisfy detailed balance.
+
+        :class:`~protonica.cphsimulation.CpHSimulation` already refuses that combination at build
+        time, but only from the scheduler it was handed. This check reads the proposals actually
+        produced, so it also covers a ``pair_probability`` raised after construction and a
+        scheduler of the caller's own that pairs by some other rule. Single-site proposals read no
+        geometry at all and are always allowed.
+
+        Raises
+        ------
+        ValueError
+            If any proposal names more than one site while ``freeze`` is ``None``.
+        """
+        if getattr(self.simulation, "freeze", "solute") is not None:
+            return
+        for proposal in proposals:
+            if len(proposal.sites) > 1:
+                raise ValueError(
+                    f"The scheduler proposed a {len(proposal.sites)}-site transfer for sites "
+                    f"{list(proposal.sites)}, but this simulation was built with freeze=None, so "
+                    f"the titrating hydrogens move during the switch and a transfer's pairing "
+                    f"probability no longer cancels between the forward and reverse moves. Set "
+                    f"pair_probability=0.0 on the scheduler for a pure single-site titration, or "
+                    f"rebuild with freeze='titratable', which pins only the residues hosting a "
+                    f"site and so keeps the neighbor graph fixed."
+                )
 
     def _run_proposal(self, proposal: Proposal) -> bool:
         """

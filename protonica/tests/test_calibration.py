@@ -328,17 +328,18 @@ def test_calibrate_site_orchestrates_default_channel():
 
 
 def test_calibrate_site_default_channel_combines_microstates_not_single_rotamer():
-    # Guards the single-rotamer-bias fix: calibrate_site must route a multi-microstate "default"
-    # channel through the macrostate combiner (channel_microstates + macrostate_charging_free_energy),
-    # not pick one representative rotamer. With two identical protonated microstates the macrostate is
-    # more stable by exactly kT ln 2, so a single-rotamer result would be off by that amount.
+    # Guards the multi-microstate routing: calibrate_site must send a multi-microstate "default"
+    # channel through the macrostate combiner (channel_microstates + macrostate_charging_free_energy).
+    # Under the degeneracy-free (log-MEAN-exp) convention two identical protonated microstates
+    # combine to exactly the single-microstate value -- the check here is that the combiner ran
+    # over BOTH states (their two independent estimates average, so the combined value matches
+    # either one within its noise) rather than any +kT ln 2 appearing.
     sim, _nb = _degenerate_microstate_sim(r=0.3)
     protocol = _fixed_config_protocol()
     single = macrostate_charging_free_energy(sim, [0], 2, protocol).delta_g
-    kt = _kt(sim.temperature.value_in_unit(u.kelvin))
 
     dg, _std = calibrate_site(sim, protocol, keys=["default"])["default"]
-    assert dg == pytest.approx(single + kt * math.log(2), abs=1e-2)   # Boltzmann-combined, not single
+    assert dg == pytest.approx(single, abs=1e-2)   # degeneracy-free: equals the microstate value
 
 
 # ---------------------------------------------------------------------------
@@ -455,34 +456,38 @@ def test_boltzmann_combine_single_microstate_is_identity():
     assert list(w) == pytest.approx([1.0])
 
 
-def test_boltzmann_combine_degenerate_adds_entropy_and_shrinks_error():
+def test_boltzmann_combine_degenerate_is_entropy_free_and_shrinks_error():
     T = 298.15
     d, sigma = -154.0, 0.4
     dg, std, w = boltzmann_combine_reference_energies([d] * 4, [sigma] * 4, temperature=T)
-    # Degenerate limit: d + kT ln N -- LESS negative by the configurational entropy of 4 rotamers.
-    assert dg == pytest.approx(d + _kt(T) * math.log(4))
+    # Degeneracy-free convention (log-MEAN-exp): the degenerate limit returns d EXACTLY -- no
+    # +kT ln N from how many microstates represent the macrostate. The rotamer entropy lives in
+    # SingleSiteMove's uniform-macro/uniform-micro proposal, not in the reference (pairing the
+    # entropy-including sum with that kernel double-counted it: the kT ln 4 carboxylate bias the
+    # pH = pKa validation caught, 2026-09).
+    assert dg == pytest.approx(d)
     assert list(w) == pytest.approx([0.25, 0.25, 0.25, 0.25])
     # Equal weights 1/4 => sigma_macro = sqrt(4 (sigma/4)^2) = sigma/2 (averaging shrinks error).
     assert std == pytest.approx(sigma / 2.0)
 
 
-def test_boltzmann_combine_matches_direct_macrostate_free_energy():
-    # Independent ground truth via the textbook macrostate G = -kT ln sum exp(-G_i/kT), with a
-    # NON-zero deprotonated reference so the G_deprot cancellation is actually exercised.
+def test_boltzmann_combine_matches_direct_macrostate_free_energy_minus_entropy():
+    # Independent ground truth: the textbook macrostate G = -kT ln sum exp(-G_i/kT) with a
+    # NON-zero deprotonated reference (so the G_deprot cancellation is exercised), then the
+    # convention's bookkeeping: the stored reference is the PHYSICAL macrostate value minus
+    # kT ln N (see boltzmann_combine_reference_energies' docstring).
     T = 298.15
     kt = _kt(T)
     G_deprot = 5.0
     G = np.array([10.0, 12.0, 10.0, 13.5])                 # microstate free energies
     G_prot_macro = -kt * math.log(float(np.sum(np.exp(-G / kt))))
-    truth = G_deprot - G_prot_macro                        # what dG_ref_macro should equal
+    physical = G_deprot - G_prot_macro                     # macrostate-resolved deprotonation FE
     dgref_i = G_deprot - G                                 # per-microstate charging FEs
     dg, _std, w = boltzmann_combine_reference_energies(dgref_i, [0.0] * 4, temperature=T)
-    assert dg == pytest.approx(truth)
-    # Dominated by the two most stable (lowest-G, equal) microstates; macrostate is more stable
-    # (less negative dG_ref) than the best single microstate.
+    assert dg == pytest.approx(physical - kt * math.log(4))
+    # Dominated by the two most stable (lowest-G, equal) microstates.
     assert w[0] == pytest.approx(w[2])
     assert w[0] + w[2] > 0.7
-    assert dg > dgref_i.max()
 
 
 def test_boltzmann_combine_nan_error_propagates():
@@ -496,10 +501,10 @@ def test_boltzmann_combine_weights_sum_to_one_and_bounds():
     dg, _s, w = boltzmann_combine_reference_energies(deltas, [0.0] * 4, temperature=298.15)
     assert w.sum() == pytest.approx(1.0)
     assert np.all(w > 0.0) and np.all(w <= 1.0)
-    # The macrostate is more stable than (or equal to) the best microstate, but by no more than
-    # the full configurational entropy kT ln N.
+    # Degeneracy-free (log-mean-exp) bounds: no lower than the full-degeneracy discount below
+    # the best microstate, no higher than the best microstate itself.
     kt = _kt(298.15)
-    assert max(deltas) <= dg <= max(deltas) + kt * math.log(len(deltas)) + 1e-9
+    assert max(deltas) - kt * math.log(len(deltas)) - 1e-9 <= dg <= max(deltas) + 1e-9
 
 
 def test_boltzmann_combine_order_invariant():
@@ -511,11 +516,12 @@ def test_boltzmann_combine_order_invariant():
 
 
 def test_boltzmann_combine_dominated_by_most_stable_microstate():
-    # One microstate far more stable (much larger dG_ref) than the rest -> it carries ~all weight.
+    # One microstate far more stable (much larger dG_ref) than the rest -> it carries ~all weight;
+    # the degeneracy-free value is that microstate minus the kT ln N mean-normalization.
     dg, std, w = boltzmann_combine_reference_energies(
         [-100.0, -160.0, -162.0], [0.5, 0.4, 0.3], temperature=298.15)
     assert w[0] > 0.999
-    assert dg == pytest.approx(-100.0, abs=0.05)             # macrostate ~ the stable microstate
+    assert dg == pytest.approx(-100.0 - _kt(298.15) * math.log(3), abs=0.05)
     assert std == pytest.approx(0.5, abs=0.05)               # ... and inherits its error
 
 
@@ -739,9 +745,9 @@ def test_macrostate_charging_free_energy_combines_degenerate_microstates():
     protocol = _fixed_config_protocol()
     single = macrostate_charging_free_energy(sim, [0], 2, protocol).delta_g
     m = macrostate_charging_free_energy(sim, [0, 1], 2, protocol)
-    kt = _kt(sim.temperature.value_in_unit(u.kelvin))
-    # Two identical microstates -> macrostate is more stable by exactly kT ln 2, weights 50/50.
-    assert m.delta_g == pytest.approx(single + kt * math.log(2), abs=1e-2)
+    # Two identical microstates -> the degeneracy-free combination returns the microstate value
+    # itself (log-MEAN-exp: no +kT ln 2), with 50/50 weights.
+    assert m.delta_g == pytest.approx(single, abs=1e-2)
     assert [s for s, _r in m.microstates] == [0, 1]
     assert m.weights == pytest.approx([0.5, 0.5], abs=1e-3)
     assert sum(m.weights) == pytest.approx(1.0)
@@ -751,7 +757,8 @@ def test_macrostate_charging_free_energy_combines_degenerate_microstates():
 
 def _carboxylate_site():
     """AS4-like: a deprotonated state plus four protonated microstates, each with exactly one of
-    the four carboxyl dummy protons charged (anti: HD11/HD21 ~180; syn: HD12/HD22 ~0)."""
+    the four carboxyl dummy protons charged (syn: HD11/HD21, H-O-C=O ~0 deg, the dominant
+    rotamer; anti: HD12/HD22, ~180 deg -- see carboxylate_symmetry_report's naming note)."""
     protons = ["HD11", "HD12", "HD21", "HD22"]
     states = [ProtonationState(atoms=[_atom(p, i, 0.0) for i, p in enumerate(protons)], proton_count=0)]
     for on in protons:
@@ -787,22 +794,24 @@ def test_titratable_proton_name_identifies_the_charged_proton():
 
 def test_carboxylate_symmetry_report_groups_rotamers_and_passes_when_consistent():
     # OD1 (HD11/HD12) vs OD2 (HD21/HD22) agree within each rotamer -> consistent.
-    named = [(1, _fake_mbar(-150.0, 0.5), "HD11"), (3, _fake_mbar(-150.2, 0.5), "HD21"),   # anti
-             (2, _fake_mbar(-148.0, 0.5), "HD12"), (4, _fake_mbar(-148.1, 0.5), "HD22")]   # syn
+    named = [(1, _fake_mbar(-150.0, 0.5), "HD11"), (3, _fake_mbar(-150.2, 0.5), "HD21"),   # syn
+             (2, _fake_mbar(-148.0, 0.5), "HD12"), (4, _fake_mbar(-148.1, 0.5), "HD22")]   # anti
     rep = carboxylate_symmetry_report(named)
     assert rep["consistent"] is True
-    assert set(rep["anti"]["states"]) == {1, 3}
-    assert set(rep["syn"]["states"]) == {2, 4}
-    assert rep["anti"]["within_2sigma"] and rep["syn"]["within_2sigma"]
+    assert set(rep["syn"]["states"]) == {1, 3}
+    assert set(rep["anti"]["states"]) == {2, 4}
+    assert rep["syn"]["within_tolerance"] and rep["anti"]["within_tolerance"]
+    assert rep["threshold_sigma"] == 2.5
 
 
 def test_carboxylate_symmetry_report_flags_inconsistent_rotamer():
-    # The anti OD1/OD2 pair differs by 10 kJ/mol >> 2 sigma -> flagged as under-converged.
+    # The syn OD1/OD2 pair differs by 10 kJ/mol >> threshold -> flagged as under-converged.
     named = [(1, _fake_mbar(-150.0, 0.3), "HD11"), (3, _fake_mbar(-160.0, 0.3), "HD21"),
              (2, _fake_mbar(-148.0, 0.3), "HD12"), (4, _fake_mbar(-148.1, 0.3), "HD22")]
     rep = carboxylate_symmetry_report(named)
     assert rep["consistent"] is False
-    assert rep["anti"]["within_2sigma"] is False
+    assert rep["syn"]["within_tolerance"] is False
+    assert rep["anti"]["within_tolerance"] is True
 
 
 def test_carboxylate_symmetry_report_none_when_not_four_microstates():

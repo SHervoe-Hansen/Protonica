@@ -71,13 +71,21 @@ pytestmark = [
 ]
 
 
-def _cys_model_compound(precision="mixed", padding_nm=1.0):
-    """A small solvated ACE-CYS-NME model compound on CUDA at the given precision."""
+def _cys_model_compound(precision="mixed", padding_nm=1.0, **switch_kwargs):
+    """A small solvated ACE-CYS-NME model compound on CUDA at the given precision.
+
+    Extra keyword arguments go on to ``build_solvated_model_compound``, which is how a test picks
+    the switching protocol (``perturbation_steps`` / ``propagation_steps`` / ``ncmc_driver``).
+    That has to be settled here rather than afterwards: :class:`CpHSimulation` builds the
+    propagator's switching program to match the driver it is given, and the program is unrolled
+    for one ``steps_per_segment``, so a driver reassigned later would disagree with it.
+    """
     cph_ff = CpHForceField(_XML)
     sim = build_solvated_model_compound(
         amber_input("CYS"), cph_ff, hydrodef_xml=_HDEF,
         extra_forcefield_files=["tip3p.xml"], padding_nm=padding_nm,
         platform=CUDA, platform_properties={"Precision": precision},
+        **switch_kwargs,
     )
     sim.setpH(8.3)                                          # CYS pKa
     return sim
@@ -274,9 +282,10 @@ def test_cuda_offset_switch_work_telescopes_to_delta_U():
     # are fixed, so the offset switch's accumulated protocol work must equal Delta U = U(new) - U(old)
     # for that configuration. This exercises the real production switch (Context.setParameter per
     # segment) and the work accumulation together, on CUDA mixed precision.
-    sim = _cys_model_compound(precision="mixed")
-    sim.titration.ncmc_move.driver = NCMCDriver(
-        n_segments=50, propagation_kernel=PropagationKernel(steps_per_segment=0))
+    # The protocol is chosen at construction, not by reassigning the driver afterwards: the
+    # propagator's switching program is built to match the driver and unrolled for its
+    # steps_per_segment, so the two cannot be made to disagree on a live Context.
+    sim = _cys_model_compound(precision="mixed", perturbation_steps=50, propagation_steps=0)
 
     old, new = 0, 1
     sim.protonation.setStateVector([old])

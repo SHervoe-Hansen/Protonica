@@ -158,13 +158,16 @@ hydrogens are present as particles in every protonation state. Their positions a
 structural property that does not depend on which state each site occupies. The probability of forming
 any particular pair is consequently identical in the forward and reverse directions and cancels from the
 acceptance, with no graph-formation (Swendsen-Wang) correction and no contribution to $\log q$. This
-rests on the titrating residues being held fixed during the NCMC switch, the same condition the
-{doc}`detailed-balance derivation <ncmc-detailed-balance>` requires for the reverse switch to mirror the
-forward one. The default `freeze="solute"` pins the whole solute and lets only the solvent relax, while
+rests on the titrating residues being held fixed during the NCMC switch. That is a condition on the
+*proposal*, and it is the only place in the method where freezing is load-bearing: the
+{doc}`detailed-balance derivation <ncmc-detailed-balance>` itself needs the switch to be a
+deterministic, volume-preserving, time-reversible map, which it is whichever atoms are pinned. The
+default `freeze="solute"` pins the whole solute and lets only the solvent relax, while
 `freeze="titratable"` pins no more than the residues hosting a site, which is the least that leaves the
 pairing geometry the same at both ends of the move. Letting a titrating hydrogen move mid-switch, or
 letting the pairing depend on the protonation state, would break the symmetry and demand an explicit
-correction.
+correction — which is why `freeze=None` is admitted only for a move set that proposes no transfers at
+all, where there is no pairing probability left to cancel.
 
 ```{seealso}
 The transfer move is {class}`~protonica.moves.PairTransferMove` and the sweep is
