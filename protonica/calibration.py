@@ -301,11 +301,9 @@ def build_solvated_model_compound(
         :mod:`protonica.hybrid`); :func:`calibrate_site` then estimates the hybrid (GB) reference
         energies. Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
     reference_energies : dict, optional
-        An in-memory reference-energy map to use instead of the shipped file. When ``hybrid`` is
-        set and no map is given, an empty one is used, since the point of building a hybrid
-        model compound is usually to calibrate the file that does not exist yet; the validator
-        (:func:`titration_fraction`) injects the value under test. Forwarded to
-        :class:`~protonica.cphsimulation.CpHSimulation`.
+        An in-memory reference-energy map to use instead of the shipped file (for a calibration of
+        settings no file exists for yet, an empty map; :func:`calibrate_reference_energies` passes
+        one for the hybrid engine). Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
     platform : openmm.Platform, optional
         Compute platform (e.g. the CUDA platform) for hydrogen addition and the simulation.
     platform_properties : dict, optional
@@ -370,11 +368,6 @@ def build_solvated_model_compound(
         langevin_friction_coefficient=friction,
         langevin_stepsize=timestep,
     )
-    if hybrid is not None and reference_energies is None:
-        reference_energies = {"metadata": {"units": "kJ/mol",
-                                           "model": hybrid.reference_model,
-                                           "note": "empty: under calibration"},
-                              "residues": {}}
     simulation = CpHSimulation(
         modeller.topology, system, integrator, sites,
         platform=platform, platform_properties=platform_properties, freeze=freeze,
@@ -2161,8 +2154,14 @@ def calibrate_reference_energies(
 
     protocol = protocol or CalibrationProtocol()
     solvation = dict(solvation or {})
-    if solvation.get("hybrid") is not None and model == "charge_accumulation":
-        model = solvation["hybrid"].reference_model      # label the file the hybrid engine reads
+    if solvation.get("hybrid") is not None:
+        if model == "charge_accumulation":
+            model = solvation["hybrid"].reference_model  # label the file the hybrid engine reads
+        # Calibrate from a blank table: the settings being calibrated may have no file yet, or one
+        # (salt, radius) the run's guards would refuse. The validator injects the value under test.
+        solvation.setdefault("reference_energies", {
+            "metadata": {"units": "kJ/mol", "model": model, "note": "empty: under calibration"},
+            "residues": {}})
     results: Dict[str, Dict[str, ChannelCalibration]] = {}
 
     for name, path in structures.items():

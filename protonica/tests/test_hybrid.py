@@ -565,3 +565,17 @@ def test_hybrid_checks_the_carboxylate_radius_only_where_it_matters(tmp_path, mo
             build()
     else:
         build()
+
+
+def test_hybrid_model_compound_titrates_with_the_shipped_reference_energies():
+    # build_solvated_model_compound(hybrid=...) loads the shipped hybrid file like any simulation,
+    # so a hybrid model compound runs out of the box (HIS: both channels must be there).
+    sim = build_solvated_model_compound(
+        amber_input("HIP"), CpHForceField(XML), hydrodef_xml=HDEF,
+        extra_forcefield_files=["tip3p.xml"], padding_nm=0.8, nonbonded_cutoff_nm=0.7,
+        minimize_iterations=20, hybrid=HybridGBOptions(relaxation_steps=2), platform=REFERENCE,
+    )
+    assert sim.titration.gref_map["metadata"]["model"] == "hybrid_obc1"
+    assert set(sim.titration.gref_map["residues"]["HIP"]) == {"HD1", "HE2"}
+    sim.setpH(6.4)
+    sim.runCpHMD(3, 2, record=False)
