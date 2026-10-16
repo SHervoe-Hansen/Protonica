@@ -864,6 +864,14 @@ class NCMCMove:
 
         return work, cached
 
+    def accept(self, proposal, cached_state):
+        """
+        Nothing to do on acceptance: :meth:`run` already left the Context in the switched state.
+
+        Present so :class:`~protonica.titration.TitrationManager` can finish every accepted move
+        the same way, whichever engine ran it (the hybrid move applies its move here).
+        """
+
     def reject(self, cached_state):
         """
         Restore the system after a rejected move, applying the velocity protocol.

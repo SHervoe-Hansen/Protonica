@@ -15,6 +15,7 @@ titration_data
 protonation
 moves
 ncmc
+hybrid
 offsets
 integrator
 io

@@ -6,8 +6,10 @@ loop.
 {doc}`running-cphmd` takes a system of your own, whether a model compound or a full protein, through
 the build, the run, and reading the sampled results back. {doc}`titration-settings` covers what shapes
 the titration, namely the reference scheme and reference energies, the pKa values, the set of moves,
-and the nonequilibrium switch. {doc}`protonation-states` explains what the state indices mean and how
-to read or preset them. {doc}`calibration` fits $\Delta G_\text{ref}$ to a force field and water model,
+and the nonequilibrium switch. {doc}`hybrid-solvent` describes the alternative to that switch, Amber's
+hybrid scheme, which decides each move in Generalized Born and applies it instantaneously.
+{doc}`protonation-states` explains what the state indices mean and how to read or preset them.
+{doc}`calibration` fits $\Delta G_\text{ref}$ to a force field and water model,
 which is the prerequisite for quantitative pKa. {doc}`net-charge` covers how the net-charge change from
 (de)protonation is handled under Ewald. {doc}`anniversary` presents the systems put through the code
 each year on the project's birthday, of which year one is the HEWL titration.
@@ -18,6 +20,7 @@ each year on the project's birthday, of which year one is the HEWL titration.
 
 running-cphmd
 titration-settings
+hybrid-solvent
 protonation-states
 calibration
 net-charge

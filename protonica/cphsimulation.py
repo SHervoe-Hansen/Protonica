@@ -40,7 +40,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-from typing import Optional, Sequence
+from typing import Any, Dict, Optional, Sequence
 from openmm.app import Simulation
 import openmm as mm
 from openmm import unit as u
@@ -54,6 +54,7 @@ from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitc
 from .protonationbuilder import bindNonbondedExceptions
 from .io import CpHMDLogWriter
 from .offsets import ProtonationLambdas
+from .hybrid import HybridGBOptions
 
 
 def _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps):
@@ -125,7 +126,7 @@ def _checkFreezeAgainstMoveSet(freeze, scheduler):
         )
 
 
-def _switchOnDevice(compound_integrator, titration_sites, driver):
+def _switchOnDevice(compound_integrator, titration_sites, driver, thermostat=False):
     """Return the compound integrator to run with, its propagator carrying the NCMC segment.
 
     The switching program is unrolled for one ``steps_per_segment`` and carries one compute step
@@ -137,7 +138,8 @@ def _switchOnDevice(compound_integrator, titration_sites, driver):
     returned untouched, to be driven segment by segment from Python.
     """
     rebuilt = rebuildWithNCMCSwitch(compound_integrator, titration_sites,
-                                    driver.propagation_kernel.steps_per_segment)
+                                    driver.propagation_kernel.steps_per_segment,
+                                    thermostat=thermostat)
     return compound_integrator if rebuilt is None else rebuilt
 
 
@@ -178,12 +180,14 @@ class CpHSimulation(Simulation):
 
     def __init__(self, topology, system, compound_integrator, titration_sites, platform=None,
                  platform_properties=None, scheduler=None, freeze: Optional[str] = "solute",
-                 reference_model: str = "charge_accumulation",
+                 reference_model: Optional[str] = None,
                  forcefield_water: str = "amber10_tip3p",
                  rejection_velocities: str = "reverse",
                  ncmc_driver: Optional[NCMCDriver] = None,
                  perturbation_steps: Optional[int] = None,
-                 propagation_steps: Optional[int] = None) -> None:
+                 propagation_steps: Optional[int] = None,
+                 hybrid: Optional[HybridGBOptions] = None,
+                 reference_energies: Optional[Dict[str, Any]] = None) -> None:
         """
         Construct a CpH simulation object.
 
@@ -228,11 +232,17 @@ class CpHSimulation(Simulation):
             it dissipates and how often it is accepted. The mask is applied to the NCMC
             integrator (index 1) only, so regular MD moves everything. A named selection
             requires ``topology``; a topology-less context leaves nothing frozen.
-        reference_model : str, default="charge_accumulation"
-            Charge-neutrality scheme selecting the reference-energy (Delta G_ref) file:
-            ``"charge_accumulation"`` (Ewald background) is the calibrated default;
-            ``"charge_neutralization_K+"`` (explicit K+ co-ion) is under construction and raises
-            :class:`NotImplementedError`. Forwarded to :class:`TitrationManager`.
+
+            Under the hybrid engine (``hybrid``) there is no switch, and this is the selection
+            held fixed during the solvent relaxation that follows an accepted move. The default
+            ``"solute"`` is Amber's choice.
+        reference_model : str, optional
+            Scheme selecting the reference-energy (Delta G_ref) file:
+            ``"charge_accumulation"`` (Ewald background) is the calibrated default of the NCMC
+            engine; ``"charge_neutralization_K+"`` (explicit K+ co-ion) is under construction and
+            raises :class:`NotImplementedError`. The hybrid engine defaults to its own GB scheme,
+            ``hybrid.reference_model`` (e.g. ``"hybrid_obc1"``). Forwarded to
+            :class:`TitrationManager`.
         forcefield_water : str, default="amber10_tip3p"
             Force-field + water-model combination naming the reference-energy folder.
         rejection_velocities : {"reverse", "reinitialize"}, default="reverse"
@@ -251,11 +261,36 @@ class CpHSimulation(Simulation):
         propagation_steps : int, optional
             Convenience for the number of MD propagation steps after each perturbation step
             (``PropagationKernel.steps_per_segment``). Mutually exclusive with ``ncmc_driver``.
+        hybrid : HybridGBOptions, optional
+            Titrate by the hybrid explicit/implicit-solvent scheme of Amber (see
+            :mod:`protonica.hybrid`) instead of NCMC: each move is decided on the Generalized Born
+            energy change of the solute stripped of its solvent, instantaneously, and only an
+            accepted move touches the explicit system -- its charges switch and the solvent
+            relaxes for ``hybrid.relaxation_steps`` with the ``freeze`` selection held fixed.
+            The switching-protocol arguments (``ncmc_driver``, ``perturbation_steps``,
+            ``propagation_steps``) do not apply and must be left unset, and
+            ``rejection_velocities`` is unused (a rejected hybrid move changes nothing). Needs
+            ``topology``.
+        reference_energies : dict, optional
+            An in-memory reference-energy map, in the schema of the shipped files, used instead
+            of the file ``forcefield_water`` / ``reference_model`` name. Forwarded to
+            :class:`TitrationManager`.
         """
         # Checked before anything is touched: registering the parameter offsets below mutates the
         # caller's System, so an argument combination that cannot work must be rejected while the
         # System is still pristine and the call can simply be retried.
         _checkFreezeAgainstMoveSet(freeze, scheduler)
+        if hybrid is not None:
+            if (ncmc_driver is not None or perturbation_steps is not None
+                    or propagation_steps is not None):
+                raise ValueError(
+                    "The hybrid engine has no switching protocol, so ncmc_driver, "
+                    "perturbation_steps and propagation_steps do not apply to it; set the "
+                    "post-acceptance solvent relaxation with HybridGBOptions.relaxation_steps.")
+            if topology is None:
+                raise ValueError(
+                    "The hybrid engine needs a topology, to strip the solvent and assign the GB "
+                    "radii.")
 
         # Locate the NonbondedForce up front: the per-state scaled 1-4 exceptions must be
         # reconstructed and the parameter offsets registered BEFORE the Context freezes.
@@ -287,8 +322,13 @@ class CpHSimulation(Simulation):
         # changed on a live Context. The integrator handed in carries the plain propagator; the one
         # that runs carries the whole segment (see _switchOnDevice).
         ncmc_driver = _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps)
-        compound_integrator = _switchOnDevice(compound_integrator, titration_sites,
-                                              ncmc_driver or NCMCDriver())
+        if hybrid is not None:
+            # The propagator then carries the hybrid move's post-acceptance step: one
+            # instantaneous segment followed by the frozen-solute relaxation.
+            ncmc_driver = hybrid.relaxationDriver()
+        compound_integrator = _switchOnDevice(
+            compound_integrator, titration_sites, ncmc_driver or NCMCDriver(),
+            thermostat=hybrid is not None and hybrid.relaxation_thermostat)
 
         super().__init__(topology, system, compound_integrator, platform, platform_properties)
         self.nonbonded_force = nonbonded_force
@@ -362,7 +402,9 @@ class CpHSimulation(Simulation):
                                           reference_model=reference_model,
                                           forcefield_water=forcefield_water,
                                           rejection_velocities=rejection_velocities,
-                                          ncmc_driver=ncmc_driver)
+                                          ncmc_driver=ncmc_driver,
+                                          hybrid=hybrid,
+                                          reference_energies=reference_energies)
 
         # Crash-safe protonation-state log (opt-in). None until openProtonationLog is
         # called; once open, each completed titration sweep appends one record (see
