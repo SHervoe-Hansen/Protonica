@@ -9,7 +9,8 @@ Protonica is under active development. None of the API calls are final.
 A constant-pH run interleaves two samplers. Structural MD first propagates ordinary dynamics at fixed
 protonation, using integrator 0 with all atoms mobile. An NCMC titration sweep then lets every titratable
 site attempt one change of protonation state, each through a short nonequilibrium switch during which,
-by default, only the solvent relaxes.
+by default, only the solvent relaxes. (With the {doc}`hybrid engine <hybrid-solvent>` each attempt is
+decided instead in Generalized Born and applied instantly; everything on this page holds for both.)
 {meth}`~protonica.cphsimulation.CpHSimulation.runCpHMD` drives both, alternating
 `md_steps_per_iteration` steps of dynamics with one titration sweep for the requested number of
 iterations:
@@ -141,6 +142,37 @@ context manager, so `with build_solvated_model_compound(...) as sim:` closes the
 exit.
 
 ## Reading the results
+
+### Titration curves and pKa
+
+{mod}`protonica.analysis` turns any set of protonation logs into titration curves and fitted pKa:
+runs at several pH values, one log each, or the replica logs of a {doc}`pH replica-exchange
+<replica-exchange>` run. Records are grouped by the pH stored in each record, so both kinds read the
+same way:
+
+```python
+from protonica.analysis import TitrationCurves
+
+curves = TitrationCurves.from_logs("results/*.pro")   # paths or glob patterns
+curves.print_table()                                  # fitted pKa and Hill n per site
+curves.write_csv("titration.csv")                     # fraction and block error per site and pH
+curves.write_json("pka.json")
+curves.plot("titration.png")                          # one panel per site; needs matplotlib
+
+for site in curves.sites:
+    print(site.label, site.pKa, [(p.pH, p.fraction) for p in site.points])
+```
+
+For each site and pH the protonated fraction is the share of sweeps spent in the site's most
+protonated macrostate, after a burn-in (`burnin=0.4` of each pH's series by default), with a
+block-averaged standard error and a convergence verdict. The curves are fitted to the Hill equation
+$f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$. The same analysis runs from the command line:
+
+```bash
+python -m protonica.analysis "results/*.pro" --out-prefix my_protein
+```
+
+### The raw log
 
 The protonation log is a crash-safe binary file, and its `.pro` extension is a convention rather than a
 requirement. {func}`~protonica.io.load_log` reads the whole file into memory, whereas

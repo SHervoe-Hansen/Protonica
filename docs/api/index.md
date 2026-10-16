@@ -20,5 +20,6 @@ replica_exchange
 offsets
 integrator
 io
+analysis
 calibration
 ```

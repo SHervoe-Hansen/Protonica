@@ -1,0 +1,570 @@
+"""
+analysis.py: Titration curves and pKa values from Protonica protonation logs.
+
+Every constant-pH run writes a protonation log (see :mod:`protonica.io`) with one record per titration
+sweep: the protonation state of every site and the pH the sweep ran at. This module turns any set of
+such logs into titration curves and fitted pKa values:
+
+    from protonica.analysis import TitrationCurves
+
+    curves = TitrationCurves.from_logs("results/*.pro")      # one run per pH, or pH-REMD replicas
+    curves.print_table()                                      # fitted pKa and Hill n per site
+    curves.write_csv("titration.csv")
+    curves.write_json("pka.json")
+    curves.plot("titration.png")                              # needs matplotlib
+
+or, from the command line,
+
+    python -m protonica.analysis "results/*.pro" --out-prefix hewl
+
+Records are grouped by the pH stored in each record, across all logs, and ordered by MD step within
+a pH. For independent runs (one log per pH) that is simply each file; for pH replica exchange, whose
+replicas each visit many pH values, it reassembles one continuous time series per pH from whichever
+replica held that pH at each sweep.
+
+For each site and pH the protonated fraction is the time fraction spent in the site's most
+protonated macrostate (AS4/GL4: any of the syn/anti microstates; HIP: the doubly protonated ring;
+LYS, CYS, TYR: the acid), after discarding a burn-in, with a block-averaged standard error. The
+curves are fitted to the Hill equation
+
+    f_protonated(pH) = 1 / (1 + 10^( n (pH - pKa) ))
+
+by weighted least squares (pure NumPy).
+
+This software is part of the Protonica project, which provides a Python-based
+implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
+
+Authors:
+    Stefan Hervø-Hansen
+Contributors:
+    Nobuyuki Matubayasi
+
+Institution: The University of Osaka
+
+Copyright (c) 2025 Stefan Hervø-Hansen, Nobuyuki Matubayasi.
+All rights reserved.
+
+License: MIT License
+See the LICENSE file for details.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+For citation details, see the `CITATION` file in the root directory.
+"""
+__author__ = "Stefan Hervø-Hansen"
+
+import argparse
+import csv
+import glob
+import json
+import math
+import os
+import statistics
+import sys
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+
+import numpy as np
+
+from .io import load_log
+
+PathOrPattern = Union[str, os.PathLike]
+
+
+# ============================================================
+# Time series
+# ============================================================
+
+def block_average(sequence: Sequence[int], *, burnin: float = 0.4, blocks: int = 10) -> Dict[str, Any]:
+    """
+    Fraction of a 0/1 series that is 1, after a burn-in, with a block-averaged standard error.
+
+    Parameters
+    ----------
+    sequence : sequence of int
+        One 0/1 flag per sweep (1 = protonated).
+    burnin : float, default=0.4
+        Fraction of the series discarded from the start.
+    blocks : int, default=10
+        Number of blocks for the standard error.
+
+    Returns
+    -------
+    dict
+        ``f`` (fraction), ``sem`` (block standard error), ``n_kept``, ``n_transitions`` (0/1
+        changes after burn-in), ``drift`` (|first half - second half|) and ``verdict``:
+        ``"UNDER-SAMPLED"`` below 30 transitions, ``"STILL DRIFTING"`` when the two halves differ by
+        more than three standard errors, else ``"equilibrated within error"``.
+    """
+    n = len(sequence)
+    kept = list(sequence[int(burnin * n):])
+    if not kept:
+        return {"f": float("nan"), "sem": float("nan"), "n_kept": 0,
+                "n_transitions": 0, "drift": float("nan"), "verdict": "no samples"}
+    f = sum(kept) / len(kept)
+    sem = float("nan")                                  # undefined from a single sample
+    if len(kept) >= 2:
+        n_blocks = min(blocks, max(2, len(kept) // 2))
+        size = len(kept) // n_blocks
+        fractions = [sum(kept[i * size:(i + 1) * size]) / size for i in range(n_blocks)]
+        sem = statistics.pstdev(fractions) / math.sqrt(len(fractions))
+    half = len(kept) // 2
+    drift = abs(sum(kept[:half]) / max(1, half) - sum(kept[half:]) / max(1, len(kept) - half))
+    transitions = sum(1 for a, b in zip(kept, kept[1:]) if a != b)
+    if transitions < 30:
+        verdict = f"UNDER-SAMPLED ({transitions} transitions)"
+    elif math.isfinite(sem) and drift > 3 * sem:
+        verdict = "STILL DRIFTING"
+    else:
+        verdict = "equilibrated within error"
+    return {"f": f, "sem": sem, "n_kept": len(kept), "n_transitions": transitions,
+            "drift": drift, "verdict": verdict}
+
+
+def _expand(paths: Union[PathOrPattern, Iterable[PathOrPattern]]) -> List[str]:
+    """Paths and glob patterns -> sorted, de-duplicated list of files."""
+    if isinstance(paths, (str, os.PathLike)):
+        paths = [paths]
+    files = set()
+    for item in paths:
+        item = os.fspath(item)
+        matches = glob.glob(item)
+        files.update(matches if matches else ([item] if os.path.exists(item) else []))
+    return sorted(files)
+
+
+def series_by_pH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
+                 ) -> Tuple[Dict[str, Dict[str, Any]], Dict[float, List[Dict[str, int]]]]:
+    """
+    Read protonation logs and regroup their records into one time series per pH.
+
+    Parameters
+    ----------
+    paths : path, glob pattern, or iterable of them
+        The logs: one per pH for independent runs, one per replica for pH replica exchange.
+
+    Returns
+    -------
+    residues : dict
+        The logs' shared residue header, ``{residue_id: {name, chain, resSeq, possible_states}}``.
+    series : dict of {float: list of dict}
+        ``{pH: [states, ...]}``, each ``states`` a ``{residue_id: state_index}`` record, ordered by
+        MD step.
+
+    Raises
+    ------
+    FileNotFoundError
+        If nothing matches.
+    ValueError
+        If the logs describe different residues.
+    """
+    files = _expand(paths)
+    if not files:
+        raise FileNotFoundError(f"No protonation logs match {paths!r}.")
+    residues: Optional[Dict[str, Any]] = None
+    timed: Dict[float, List[Tuple[int, Dict[str, int]]]] = {}
+    for path in files:
+        data = load_log(path)
+        if not data["records"]:
+            continue
+        if residues is not None and data["residues"] != residues:
+            raise ValueError(f"{os.path.basename(path)} titrates other residues than the other logs.")
+        residues = data["residues"]
+        for record in data["records"]:
+            timed.setdefault(float(record["pH"]), []).append((record["step"], record["states"]))
+    series = {pH: [states for _, states in sorted(items, key=lambda x: x[0])]
+              for pH, items in sorted(timed.items())}
+    return residues or {}, series
+
+
+def protonated_flags(forcefield_xml: Optional[str] = None) -> Dict[str, List[int]]:
+    """
+    ``{residue name: [1 if state is the most protonated macrostate else 0, per state index]}``.
+
+    Read from the constant-pH force field (the shipped ``amber10-constph.xml`` by default), so it
+    matches the state indices the simulation logs.
+    """
+    from . import DATA_DIR
+    from .cphforcefield import CpHForceField
+    forcefield = CpHForceField(forcefield_xml or os.path.join(str(DATA_DIR), "amber10-constph.xml"))
+    flags = {}
+    for name in forcefield.listTitratableResidues():
+        counts = [state.proton_count for state in forcefield.getResidueStates(name)]
+        top = max(counts)
+        flags[name] = [1 if c == top else 0 for c in counts]
+    return flags
+
+
+# ============================================================
+# Hill fit
+# ============================================================
+
+def hill(pH, pKa: float, n: float):
+    """The Hill titration curve ``1 / (1 + 10^(n (pH - pKa)))``."""
+    return 1.0 / (1.0 + 10.0 ** (n * (np.asarray(pH, float) - pKa)))
+
+
+def fit_hill(pH: Sequence[float], fraction: Sequence[float],
+             sem: Sequence[float]) -> Tuple[float, float, float, str]:
+    """
+    Weighted least-squares fit of the Hill equation.
+
+    A grid seed over (pKa, n) followed by a damped Gauss-Newton refine. Each point is weighted by its
+    inverse variance, floored so an exact 0 or 1 (zero error) does not dominate. The pKa standard
+    error is the weighted-least-squares one scaled by the reduced chi-square.
+
+    Returns
+    -------
+    pKa, pKa_sd, n : float
+    note : str
+        ``"too few pH points"``, ``"barely titrates in range"``, ``"pKa outside sampled pH
+        (extrapolated)"``, or empty.
+    """
+    pH = np.asarray(pH, float)
+    f = np.asarray(fraction, float)
+    ok = np.isfinite(pH) & np.isfinite(f)
+    pH, f = pH[ok], f[ok]
+    sem = np.asarray(sem, float)[ok]
+    if pH.size < 3:
+        return float("nan"), float("nan"), float("nan"), "too few pH points"
+    w = 1.0 / np.clip(np.where(np.isfinite(sem), sem, 0.05), 0.02, None) ** 2
+    span = f.max() - f.min()
+    crosses = f.min() < 0.5 < f.max()
+
+    best, best_sse = (float(np.median(pH)), 1.0), np.inf
+    for pk in np.arange(pH.min() - 3.0, pH.max() + 3.0 + 1e-9, 0.1):
+        for nn in np.arange(0.3, 2.51, 0.1):
+            r = hill(pH, pk, nn) - f
+            sse = float(np.sum(w * r * r))
+            if sse < best_sse:
+                best_sse, best = sse, (pk, nn)
+    pka, n = best
+
+    ln10 = math.log(10.0)
+    lam = 1e-3
+    for _ in range(100):
+        fm = hill(pH, pka, n)
+        g = fm * (1.0 - fm) * ln10
+        j_pka, j_n = g * n, -g * (pH - pka)
+        r = f - fm
+        jtwj = np.array([[np.sum(w * j_pka * j_pka), np.sum(w * j_pka * j_n)],
+                         [np.sum(w * j_pka * j_n), np.sum(w * j_n * j_n)]])
+        jtwr = np.array([np.sum(w * j_pka * r), np.sum(w * j_n * r)])
+        try:
+            step = np.linalg.solve(jtwj + lam * np.diag(np.diag(jtwj) + 1e-12), jtwr)
+        except np.linalg.LinAlgError:
+            break
+        pka_new, n_new = pka + step[0], np.clip(n + step[1], 0.1, 5.0)
+        if np.sum(w * (hill(pH, pka_new, n_new) - f) ** 2) <= np.sum(w * r * r):
+            pka, n, lam = pka_new, n_new, max(lam * 0.5, 1e-6)
+            if abs(step[0]) < 1e-5 and abs(step[1]) < 1e-5:
+                break
+        else:
+            lam = min(lam * 4.0, 1e3)
+
+    fm = hill(pH, pka, n)
+    g = fm * (1.0 - fm) * ln10
+    j_pka, j_n = g * n, -g * (pH - pka)
+    jtwj = np.array([[np.sum(w * j_pka * j_pka), np.sum(w * j_pka * j_n)],
+                     [np.sum(w * j_pka * j_n), np.sum(w * j_n * j_n)]])
+    chi2_red = float(np.sum(w * (f - fm) ** 2)) / max(1, pH.size - 2)
+    try:
+        pka_sd = float(math.sqrt(abs((np.linalg.inv(jtwj) * chi2_red)[0, 0])))
+    except np.linalg.LinAlgError:
+        pka_sd = float("nan")
+
+    note = ""
+    if span < 0.3:
+        note = "barely titrates in range"
+    elif not crosses:
+        note = "pKa outside sampled pH (extrapolated)"
+    return float(pka), pka_sd, float(n), note
+
+
+# ============================================================
+# Titration curves
+# ============================================================
+
+@dataclass
+class CurvePoint:
+    """One site at one pH: protonated fraction, its block error, and the sampling behind it."""
+
+    pH: float
+    fraction: float
+    sem: float
+    n_transitions: int
+    n_samples: int
+    verdict: str
+
+
+@dataclass
+class SiteCurve:
+    """The titration curve of one site and, once fitted, its Hill parameters."""
+
+    residue_id: str
+    resname: str
+    resSeq: int
+    chain: str
+    points: List[CurvePoint] = field(default_factory=list)
+    pKa: float = float("nan")
+    pKa_sd: float = float("nan")
+    hill_n: float = float("nan")
+    note: str = ""
+
+    @property
+    def label(self) -> str:
+        """``"AS4 52 (A)"`` style label."""
+        return f"{self.resname} {self.resSeq}" + (f" ({self.chain})" if self.chain else "")
+
+
+class TitrationCurves:
+    """
+    Titration curves and Hill-fit pKa of every site, from a set of protonation logs.
+
+    Build with :meth:`from_logs`; the curves are fitted on construction.
+
+    Attributes
+    ----------
+    sites : list of SiteCurve
+        One per titratable site, ordered by residue number.
+    pH_values : list of float
+        The pH values sampled.
+    n_logs : int
+        Number of logs read.
+    burnin : float
+        Burn-in fraction discarded at each pH.
+    """
+
+    def __init__(self, sites: List[SiteCurve], pH_values: List[float], n_logs: int,
+                 burnin: float) -> None:
+        self.sites = sites
+        self.pH_values = pH_values
+        self.n_logs = n_logs
+        self.burnin = burnin
+        for site in self.sites:
+            site.pKa, site.pKa_sd, site.hill_n, site.note = fit_hill(
+                [p.pH for p in site.points], [p.fraction for p in site.points],
+                [p.sem for p in site.points])
+
+    @classmethod
+    def from_logs(cls, paths: Union[PathOrPattern, Iterable[PathOrPattern]], *,
+                  burnin: float = 0.4, forcefield_xml: Optional[str] = None) -> "TitrationCurves":
+        """
+        Read protonation logs (one per pH, or pH-REMD replicas) and fit every site.
+
+        Parameters
+        ----------
+        paths : path, glob pattern, or iterable of them
+            The logs.
+        burnin : float, default=0.4
+            Fraction of each pH's time series discarded as equilibration.
+        forcefield_xml : str, optional
+            Constant-pH force field defining the states (the shipped one by default).
+        """
+        files = _expand(paths)
+        residues, series = series_by_pH(files)
+        flags = protonated_flags(forcefield_xml)
+        sites: Dict[str, SiteCurve] = {}
+        for pH, records in series.items():
+            for residue_id, meta in residues.items():
+                site_flags = flags.get(meta["name"])
+                if site_flags is None:
+                    continue
+                stats = block_average([site_flags[r[residue_id]] for r in records], burnin=burnin)
+                site = sites.setdefault(residue_id, SiteCurve(
+                    residue_id, meta["name"], int(meta["resSeq"]), meta.get("chain", "")))
+                site.points.append(CurvePoint(pH, stats["f"], stats["sem"], stats["n_transitions"],
+                                              len(records), stats["verdict"]))
+        ordered = sorted(sites.values(), key=lambda s: (s.chain, s.resSeq))
+        return cls(ordered, sorted(series), len(files), burnin)
+
+    # ------------------------------------------------------------------ results
+
+    def pka(self) -> Dict[str, float]:
+        """``{label: fitted pKa}``."""
+        return {site.label: site.pKa for site in self.sites}
+
+    def compare(self, reference: Mapping[int, Optional[float]]) -> Dict[str, float]:
+        """
+        Compare the fitted pKa with reference values keyed by residue number.
+
+        Returns
+        -------
+        dict
+            ``{"n": sites compared, "mae": ..., "rmse": ...}`` in pKa units.
+        """
+        deltas = [site.pKa - reference[site.resSeq] for site in self.sites
+                  if reference.get(site.resSeq) is not None and math.isfinite(site.pKa)]
+        if not deltas:
+            return {"n": 0, "mae": float("nan"), "rmse": float("nan")}
+        return {"n": len(deltas), "mae": float(np.mean(np.abs(deltas))),
+                "rmse": float(math.sqrt(np.mean(np.square(deltas))))}
+
+    # ------------------------------------------------------------------ output
+
+    def print_table(self, reference: Optional[Mapping[int, Optional[float]]] = None,
+                    title: str = "pKa", file=None) -> None:
+        """Print the fitted pKa (and, given ``reference``, the deviation from it)."""
+        file = file or sys.stdout
+        print(f"\n━━━ {title} ━━━", file=file)
+        ref_head = f"{'pKa (ref)':>11}{'Δ':>8}" if reference is not None else ""
+        print(f"  {'residue':<14}{'pKa (fit)':>14}{ref_head}{'Hill n':>8}   note", file=file)
+        for site in self.sites:
+            pka = f"{site.pKa:.2f}" if math.isfinite(site.pKa) else "--"
+            sd = f"±{site.pKa_sd:.2f}" if math.isfinite(site.pKa_sd) and site.pKa_sd < 10 else ""
+            row = f"  {site.label:<14}{(pka + ' ' + sd).strip():>14}"
+            if reference is not None:
+                ref = reference.get(site.resSeq)
+                row += f"{ref:>11.2f}" if ref is not None else f"{'--':>11}"
+                row += (f"{site.pKa - ref:>+8.2f}" if ref is not None and math.isfinite(site.pKa)
+                        else f"{'':>8}")
+            hill_n = f"{site.hill_n:.2f}" if math.isfinite(site.hill_n) else "--"
+            print(f"{row}{hill_n:>8}   {site.note}", file=file)
+        if reference is not None:
+            stats = self.compare(reference)
+            if stats["n"]:
+                print(f"\n  vs reference over {stats['n']} sites:  MAE {stats['mae']:.2f}  ·  "
+                      f"RMSE {stats['rmse']:.2f} pKa units", file=file)
+
+    def write_csv(self, path: str) -> None:
+        """One row per site and pH: fraction, block error, transitions, samples, verdict."""
+        with open(path, "w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["residue", "resname", "resSeq", "chain", "pH", "protonated_fraction",
+                             "block_sem", "n_transitions", "n_samples", "verdict"])
+            for site in self.sites:
+                for p in site.points:
+                    writer.writerow([site.label, site.resname, site.resSeq, site.chain, f"{p.pH:g}",
+                                     f"{p.fraction:.4f}",
+                                     "" if not math.isfinite(p.sem) else f"{p.sem:.4f}",
+                                     p.n_transitions, p.n_samples, p.verdict])
+
+    def write_json(self, path: str, reference: Optional[Mapping[int, Optional[float]]] = None,
+                   **metadata: Any) -> None:
+        """Fitted pKa, Hill n and the curve of every site (plus any ``metadata`` given)."""
+        def clean(value, digits=4):
+            return round(value, digits) if isinstance(value, float) and math.isfinite(value) else (
+                None if isinstance(value, float) else value)
+        sites = []
+        for site in self.sites:
+            ref = reference.get(site.resSeq) if reference is not None else None
+            sites.append({
+                "residue": site.label, "resname": site.resname, "resSeq": site.resSeq,
+                "chain": site.chain, "pka_fit": clean(site.pKa, 2),
+                "pka_sd": clean(site.pKa_sd, 2) if site.pKa_sd < 10 else None,
+                "hill_n": clean(site.hill_n, 2), "pka_ref": ref,
+                "delta": (round(site.pKa - ref, 2) if ref is not None and math.isfinite(site.pKa)
+                          else None),
+                "note": site.note,
+                "curve": [{"pH": p.pH, "f": clean(p.fraction), "sem": clean(p.sem),
+                           "n_transitions": p.n_transitions} for p in site.points],
+            })
+        payload = {"model": "Hill fit  f_prot(pH) = 1 / (1 + 10^(n (pH - pKa)))",
+                   "pH_values": self.pH_values, "n_logs": self.n_logs,
+                   "analysis_burnin": self.burnin, **metadata, "sites": sites}
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
+            handle.write("\n")
+
+    def plot(self, path: str, reference: Optional[Mapping[int, Optional[float]]] = None,
+             title: str = "Titration curves", columns: int = 4) -> bool:
+        """
+        One panel per site: the data with error bars, the Hill fit, and the fitted (and reference)
+        pKa. Returns False, writing nothing, if matplotlib is not installed.
+        """
+        try:
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+        except Exception:
+            return False
+        rows = math.ceil(len(self.sites) / columns)
+        fig, axes = plt.subplots(rows, columns, figsize=(3.4 * columns, 2.5 * rows), squeeze=False)
+        all_pH = [p.pH for s in self.sites for p in s.points]
+        grid = np.linspace(min(all_pH) - 0.5, max(all_pH) + 0.5, 200)
+        for i, site in enumerate(self.sites):
+            ax = axes[i // columns][i % columns]
+            ax.errorbar([p.pH for p in site.points], [p.fraction for p in site.points],
+                        yerr=[p.sem if math.isfinite(p.sem) else 0.0 for p in site.points],
+                        fmt="o", ms=4, color="#1f77b4", capsize=2, zorder=3)
+            if math.isfinite(site.pKa):
+                ax.plot(grid, hill(grid, site.pKa, site.hill_n), "-", color="#1f77b4", lw=1.5)
+                ax.axvline(site.pKa, color="#1f77b4", ls="--", lw=0.8, alpha=0.7)
+            ref = reference.get(site.resSeq) if reference is not None else None
+            if ref is not None:
+                ax.axvline(ref, color="#d62728", ls=":", lw=1.0, alpha=0.8)
+            ax.set_title(site.label + (f"  pKa {site.pKa:.1f}" if math.isfinite(site.pKa) else ""),
+                         fontsize=9)
+            ax.set_ylim(-0.05, 1.05)
+            ax.axhline(0.5, color="0.7", lw=0.6, zorder=0)
+            ax.tick_params(labelsize=7)
+            if i % columns == 0:
+                ax.set_ylabel("prot. frac.", fontsize=8)
+            if i // columns == rows - 1:
+                ax.set_xlabel("pH", fontsize=8)
+        for i in range(len(self.sites), rows * columns):
+            axes[i // columns][i % columns].axis("off")
+        fig.suptitle(title + "  (blue = fit, dashed = fitted pKa"
+                     + (", red dotted = reference pKa)" if reference is not None else ")"),
+                     fontsize=11)
+        fig.tight_layout(rect=(0, 0, 1, 0.98))
+        fig.savefig(path, dpi=150)
+        plt.close(fig)
+        return True
+
+
+# ============================================================
+# Command line
+# ============================================================
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """``python -m protonica.analysis LOGS... [--out-prefix P] [--burnin B] [--reference JSON]``."""
+    parser = argparse.ArgumentParser(
+        prog="python -m protonica.analysis",
+        description="Titration curves and Hill-fit pKa from Protonica protonation logs "
+                    "(one log per pH, or pH replica-exchange replicas).")
+    parser.add_argument("logs", nargs="+", help="log files or glob patterns (quote the patterns)")
+    parser.add_argument("--burnin", type=float, default=0.4, help="fraction discarded per pH")
+    parser.add_argument("--out-prefix", default=None,
+                        help="write <prefix>_titration.csv, <prefix>_pka.json and, with "
+                             "matplotlib, <prefix>_titration_curves.png")
+    parser.add_argument("--reference", default=None,
+                        help="JSON {residue number: reference pKa} to compare against")
+    args = parser.parse_args(argv)
+
+    reference = None
+    if args.reference:
+        with open(args.reference, encoding="utf-8") as handle:
+            reference = {int(k): v for k, v in json.load(handle).items()}
+    curves = TitrationCurves.from_logs(args.logs, burnin=args.burnin)
+    print(f"{curves.n_logs} logs · pH {', '.join(f'{v:g}' for v in curves.pH_values)} · "
+          f"{len(curves.sites)} sites")
+    curves.print_table(reference)
+    if args.out_prefix:
+        curves.write_csv(f"{args.out_prefix}_titration.csv")
+        curves.write_json(f"{args.out_prefix}_pka.json", reference)
+        wrote = ["_titration.csv", "_pka.json"]
+        if curves.plot(f"{args.out_prefix}_titration_curves.png", reference):
+            wrote.append("_titration_curves.png")
+        print("\nwrote " + ", ".join(args.out_prefix + w for w in wrote))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
