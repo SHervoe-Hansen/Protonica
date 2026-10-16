@@ -16,6 +16,7 @@ protonation
 moves
 ncmc
 hybrid
+replica_exchange
 offsets
 integrator
 io
