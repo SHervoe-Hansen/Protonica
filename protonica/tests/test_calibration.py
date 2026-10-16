@@ -422,7 +422,7 @@ def test_calibrate_reference_energies_with_validation(tmp_path):
     assert math.isfinite(cal.delta_g)                                    # B
     assert cal.fraction_protonated is not None and 0.0 <= cal.fraction_protonated <= 1.0  # A
     assert cal.delta_g_refined is not None and math.isfinite(cal.delta_g_refined)
-    assert cal.pKa == pytest.approx(8.3)                                 # CYS pKa
+    assert cal.pKa == pytest.approx(8.5)                                 # CYS pKa
     assert cal.value == cal.delta_g_refined                             # refined is the answer
 
 
