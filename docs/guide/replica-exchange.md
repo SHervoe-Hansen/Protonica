@@ -44,10 +44,16 @@ print(remd.acceptance)                                     # swap acceptance per
 
 Launch it with one rank per GPU, e.g. `mpirun -n 12 python run.py`; `mpi4py` must be built against
 the MPI that launches it. Each replica's log records the pH of every sweep, and
-`examples/anniversary_hewl/analyze_hewl.py --pattern 'replica_*.pro'` regroups the records by pH,
-ordered by MD step, into one time series per pH before fitting the titration curves.
-`dev/hybrid/hewl/run_hewl_swails.py --mpi --remd` runs HEWL this way, after Swails, York and Roitberg
-(*J. Chem. Theory Comput.* 2014, **10**, 1341).
+{mod}`protonica.analysis` regroups the records by pH, ordered by MD step, into one time series per pH
+before fitting the titration curves:
+
+```bash
+python -m protonica.analysis "replica_*.pro" --out-prefix my_protein
+```
+
+The example `examples/protein_ph_remd/` runs lysozyme this way, after Swails, York and Roitberg
+(*J. Chem. Theory Comput.* 2014, **10**, 1341), and reaches an RMSE of about 1.1 pKa against
+experiment (theirs, with Amber: 0.9).
 
 The swap acceptance falls as the ladder spacing and the number of titrating sites grow. If a pair's
 acceptance in `remd.acceptance` drops toward zero, the ladder is too coarse there and the replicas

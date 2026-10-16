@@ -15,13 +15,15 @@ ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
 
 # 2. Build a solvated, energy-minimized titratable system (capped ACE-ASP-NME here).
 #    The builder finds the titratable sites, adds the titratable protons, solvates in a
-#    PME water box, and returns a ready-to-run CpHSimulation.
+#    PME water box, relaxes its density at 1 bar (the shipped reference energies were
+#    calibrated at 1 bar), and returns a ready-to-run CpHSimulation.
 sim = build_solvated_model_compound(
     app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")), ff,
     hydrodef_xml=str(DATA_DIR / "carboxylprotons.xml"),
     extra_forcefield_files=["tip3p.xml"],
     padding_nm=1.2,
     temperature=298.15 * u.kelvin,
+    pressure_bar=1.0, equilibration_steps=50_000,
 )
 
 # 3. Set the solution pH and run: each iteration is `md_steps_per_iteration` steps of MD
@@ -36,14 +38,18 @@ for site in sim.titrationSites:
     print(site.residue_name, "current state index:", site.current_state)
 ```
 
-Read the sampled protonation states back from the crash-safe log:
+Read the sampled protonation states back from the crash-safe log. At pH 4.0, the model-compound pKa
+of aspartate, the protonated fraction should come out near one half:
 
 ```python
-from protonica.io import load_log
+from protonica.analysis import TitrationCurves
 
-data = load_log("asp_states.pro")
-print(len(data["records"]), "frames at pH", data["records"][0]["pH"])
+point = TitrationCurves.from_logs("asp_states.pro").sites[0].points[0]
+print(f"protonated fraction at pH {point.pH:g}: {point.fraction:.2f} +/- {point.sem:.2f}")
 ```
+
+Runs at several pH values (or a pH replica-exchange run) give titration curves and fitted pKa the same
+way; see {doc}`guide/running-cphmd`.
 
 ```{important}
 The protonation free energies $\Delta G_\text{ref}$ ship calibrated for the amber10/TIP3P

@@ -6,14 +6,15 @@ own folder together with a short description.
 
 ## Getting started
 
-These are small, focused calculations on compact systems that illustrate the core constant-pH
-workflow: building a solvated system, setting the solution pH, running constant-pH molecular
-dynamics, and recording the sampled protonation states. Each is intended as a skeleton that can be
+These are focused calculations that illustrate the core constant-pH workflow: building a solvated
+system, setting the solution pH, running constant-pH molecular dynamics, recording the sampled
+protonation states, and turning them into titration curves and pKa (`protonica.analysis`). Each is intended as a skeleton that can be
 copied and modified for a new system.
 
 | example                                                  | system                                                      |
 |----------------------------------------------------------|-------------------------------------------------------------|
-| [`model_compound_titration/`](model_compound_titration/) | capped model compound (`ASP` `CYS` `GLU` `HIS` `LYS` `TYR`) |
+| [`model_compound_titration/`](model_compound_titration/) | capped model compound (`ASP` `CYS` `GLU` `HIS` `LYS` `TYR`), either engine |
+| [`protein_ph_remd/`](protein_ph_remd/)                   | lysozyme over pH −3 to 8 by pH replica exchange (hybrid engine) |
 
 ## Anniversary systems
 

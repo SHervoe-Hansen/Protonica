@@ -17,11 +17,11 @@
 **Protonica** performs constant-pH molecular dynamics on top of [OpenMM](https://openmm.org). Rather
 than assigning fixed protonation states, it treats protonation as a fluctuating thermodynamic degree
 of freedom within a semi-grand canonical ensemble: blocks of ordinary structural dynamics are
-interleaved with nonequilibrium candidate Monte Carlo (NCMC) titration sweeps that add or remove
-protons at the titratable sites while the solution pH is held fixed. The sampling is carried out in
-explicit solvent, so that the protonation state of each ionizable group evolves in response to the
-pH, to its intrinsic p*K*ₐ, and to the electrostatic environment imposed by the surrounding structure
-and water.
+interleaved with titration sweeps that add or remove protons at the titratable sites while the solution
+pH is held fixed. The sampling is carried out in explicit solvent, so that the protonation state of
+each ionizable group evolves in response to the pH, to its intrinsic p*K*ₐ, and to the electrostatic
+environment imposed by the surrounding structure and water. Runs at many pH values can be coupled by
+pH replica exchange, and the sampled protonation states turned into titration curves and p*K*ₐ.
 
 ## What it does
 
@@ -33,13 +33,26 @@ titration. Each titration attempt is accepted or rejected under a semi-grand can
 constructed from the experimental model-compound p*K*ₐ, a reference free energy $\Delta G_\mathrm{ref}$ calibrated for
 the chosen force field and water model, and the nonequilibrium work expended during the NCMC switch.
 
-Two kinds of move are available: a single-site protonation change, and a proton-transfer move that
-relocates a proton between two sites. Both are constructed to obey detailed balance without
+Two titration engines decide whether a change is accepted:
+
+- **NCMC** (the default): each change is carried out as a nonequilibrium candidate Monte Carlo switch,
+  the charges moving gradually while the surroundings relax, and is accepted on the work done. It
+  samples the explicit-solvent ensemble exactly.
+- **Hybrid explicit/implicit solvent**: Amber's scheme (Swails, York and Roitberg, 2014). Each change is
+  decided instantly on its Generalized Born energy, with the water stripped, and an accepted change is
+  followed by a short relaxation of the solvent. Much cheaper per attempt, and a model rather than an
+  exact sampler.
+
+Both come with reference energies calibrated for amber10/TIP3P. Two kinds of move are available: a
+single-site protonation change, and a proton-transfer move that relocates a proton between two sites. Both are constructed to obey detailed balance without
 introducing a bias from the number of representational microstates. Electrostatics are treated with
 particle-mesh Ewald in explicit solvent, and the atoms allowed to relax during a switch may be
 restricted to the solvent alone or extended to the entire non-titrating system. The sampled
 protonation states are recorded in a crash-safe log, and a top-level `runCpHMD` driver interleaves
-the molecular dynamics with the titration attempts.
+the molecular dynamics with the titration attempts. pH replica exchange runs one simulation per pH
+(one MPI rank each) and lets neighbouring pH values swap, so that a protein samples its conformations
+across the whole titration; `protonica.analysis` turns the logs of either kind of run into titration
+curves and fitted p*K*ₐ.
 
 ## Installation
 
@@ -57,6 +70,8 @@ pytest -q                             # verify (add -m 'not slow' to skip the sl
 ```
 
 The editable flag (`-e`) links the install to the source tree; omit it for an ordinary installation.
+pH replica exchange also needs `mpi4py`, built against the MPI you launch jobs with (see
+`environment.yml`).
 The bundled data (force field, model-compound structures, reference p*K*ₐ, and calibrated reference
 energies) lives inside the package and is exposed as `protonica.DATA_DIR`.
 
@@ -75,19 +90,42 @@ sim = build_solvated_model_compound(
     app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")), ff,
     hydrodef_xml=str(DATA_DIR / "carboxylprotons.xml"), extra_forcefield_files=["tip3p.xml"],
     padding_nm=1.2, temperature=298.15 * u.kelvin,
+    pressure_bar=1.0, equilibration_steps=50_000,   # the 1 bar the reference energies assume
 )
 sim.setpH(4.0)
 sim.openProtonationLog("asp_states.pro", system_name="ACE-ASP-NME", overwrite=True)
 sim.runCpHMD(iterations=500, md_steps_per_iteration=1000)   # 500 sweeps · 2 ps MD each
 sim.closeProtonationLog()
 print(f"acceptance: {sim.acceptance_rate:.2f}")
+
+from protonica.analysis import TitrationCurves
+point = TitrationCurves.from_logs("asp_states.pro").sites[0].points[0]
+print(f"protonated at pH 4.0: {point.fraction:.2f}")     # ~0.5: pH 4.0 is aspartate's pKa
 ```
+
+Pass `hybrid=HybridGBOptions()` (from `protonica.hybrid`) to `build_solvated_model_compound`, or to
+`CpHSimulation`, to titrate with the hybrid engine instead.
 
 The reference free energies $\Delta G_\mathrm{ref}$ that enter the acceptance criterion are distributed with the
 package, calibrated for the AMBER10/TIP3P combination used above, so the example titrates
 quantitatively as written. Applying Protonica with a different force field or water model requires
 ΔG_ref to be calibrated for that combination beforehand; the procedure is described in the
 documentation.
+
+## Where to start
+
+1. Run the quickstart above, then [`examples/model_compound_titration/`](examples/model_compound_titration/):
+   one residue, either engine, a protonated fraction of about one half at its p*K*ₐ.
+2. Read the user guide's *Running constant-pH MD* page: building a protein, running, and reading
+   titration curves back with `protonica.analysis`.
+3. For a protein, start from [`examples/protein_ph_remd/`](examples/protein_ph_remd/) (lysozyme, hybrid
+   engine, pH replica exchange, about 1.1 p*K*ₐ RMSE against experiment), or
+   [`examples/anniversary_hewl/`](examples/anniversary_hewl/) for one run per pH with the NCMC engine.
+4. The theory pages explain what the acceptance criterion, the switches and the reference energies are.
+
+The calibration and validation drivers that produced the shipped reference energies, and the research
+campaigns behind the method, are maintainer tools in [`dev/`](dev/README.md), outside the installed
+package.
 
 ## Documentation
 
@@ -98,15 +136,16 @@ pip install -r docs/requirements.txt
 cd docs && make html          # → docs/_build/html/index.html
 ```
 
-They cover installation, a quickstart, a user guide (running CpHMD, calibrating ΔG_ref, the
-anniversary systems), the theory (the semi-grand ensemble, the acceptance criterion, NCMC switching,
+They cover installation, a quickstart, a user guide (running CpHMD and reading the results, the
+titration settings, the hybrid engine, pH replica exchange, calibrating ΔG_ref, the anniversary
+systems), the theory (the semi-grand ensemble, the acceptance criterion, NCMC switching,
 move selection, and $\Delta G_\mathrm{ref}$ calibration), and a full API reference generated from the source. Read the Docs hosting is configured (`.readthedocs.yaml`).
 
 ## Examples
 
 The [`examples/`](examples/) directory collects runnable scripts written in an instructive style,
-ranging from a single capped model compound to a complete protein. Among them are the *anniversary
-systems*: each year, on the anniversary of the project, a new system is put through the current
+ranging from a single capped model compound to a complete protein titrated by pH replica exchange.
+Among them are the *anniversary systems*: each year, on the anniversary of the project, a new system is put through the current
 version of the code. The first of these (2026) is a constant-pH titration of hen egg-white lysozyme
 (HEWL) across the range pH 0–10, from which the per-residue p*K*ₐ are recovered.
 
