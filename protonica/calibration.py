@@ -97,6 +97,7 @@ from .titration_data import ProtonationState, TitrationSite
 
 if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
     from .cphsimulation import CpHSimulation
+    from .hybrid import HybridGBOptions
 
 
 # ---------------------------------------------------------------------------
@@ -205,6 +206,8 @@ def build_solvated_model_compound(
     ncmc_driver: Optional[NCMCDriver] = None,
     perturbation_steps: Optional[int] = None,
     propagation_steps: Optional[int] = None,
+    hybrid: Optional["HybridGBOptions"] = None,
+    reference_energies: Optional[Dict[str, Any]] = None,
     platform=None,
     platform_properties=None,
 ) -> "CpHSimulation":
@@ -293,6 +296,16 @@ def build_solvated_model_compound(
     perturbation_steps, propagation_steps : int, optional
         Scalar shortcuts for the perturbation-step and propagation-step counts, mutually exclusive
         with ``ncmc_driver``. Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
+    hybrid : HybridGBOptions, optional
+        Build the simulation with the hybrid explicit/implicit-solvent engine (see
+        :mod:`protonica.hybrid`); :func:`calibrate_site` then estimates the hybrid (GB) reference
+        energies. Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
+    reference_energies : dict, optional
+        An in-memory reference-energy map to use instead of the shipped file. When ``hybrid`` is
+        set and no map is given, an empty one is used, since the point of building a hybrid
+        model compound is usually to calibrate the file that does not exist yet; the validator
+        (:func:`titration_fraction`) injects the value under test. Forwarded to
+        :class:`~protonica.cphsimulation.CpHSimulation`.
     platform : openmm.Platform, optional
         Compute platform (e.g. the CUDA platform) for hydrogen addition and the simulation.
     platform_properties : dict, optional
@@ -357,12 +370,18 @@ def build_solvated_model_compound(
         langevin_friction_coefficient=friction,
         langevin_stepsize=timestep,
     )
+    if hybrid is not None and reference_energies is None:
+        reference_energies = {"metadata": {"units": "kJ/mol",
+                                           "model": hybrid.reference_model,
+                                           "note": "empty: under calibration"},
+                              "residues": {}}
     simulation = CpHSimulation(
         modeller.topology, system, integrator, sites,
         platform=platform, platform_properties=platform_properties, freeze=freeze,
         scheduler=scheduler,
         ncmc_driver=ncmc_driver,
         perturbation_steps=perturbation_steps, propagation_steps=propagation_steps,
+        hybrid=hybrid, reference_energies=reference_energies,
     )
     simulation.context.setPositions(modeller.positions)
     if minimize:
@@ -1521,6 +1540,186 @@ def carboxylate_symmetry_report(
     return report
 
 
+# ---------------------------------------------------------------------------
+# Estimator for the hybrid (explicit/GB) engine
+# ---------------------------------------------------------------------------
+
+def _isHybrid(simulation: "CpHSimulation") -> bool:
+    """Whether the simulation titrates by the hybrid explicit/implicit-solvent engine."""
+    from .hybrid import HybridGBMove  # local import: keeps this module importable standalone
+    titration = getattr(simulation, "titration", None)
+    return isinstance(getattr(titration, "move", None), HybridGBMove)
+
+
+def hybrid_charging_free_energy(simulation: "CpHSimulation", protonated_state: int,
+                                deprotonated_state: int, protocol: CalibrationProtocol, *,
+                                site_index: int = 0) -> Tuple[float, float]:
+    r"""
+    Reference deprotonation free energy of one microstate pair under the hybrid engine.
+
+    The hybrid move accepts on the GB energy change of the stripped solute, evaluated at
+    explicit-solvent configurations, so its reference energy is the free energy of that same
+    perturbation over the same configurations. Both end states are sampled by explicit-solvent MD
+    with the site held in them, the GB energy of switching to the other end state is recorded
+    every ``sample_interval`` steps, and the two work sets are combined by the Bennett acceptance
+    ratio (:func:`bar`):
+
+    .. math:: \Delta G_\mathrm{ref} = k_BT\,\mathrm{BAR}\big(
+              \beta\Delta E_\mathrm{GB}^{\mathrm{AH}\to\mathrm{A^-}}\,|\,\mathrm{AH};\;
+              \beta\Delta E_\mathrm{GB}^{\mathrm{A^-}\to\mathrm{AH}}\,|\,\mathrm{A^-}\big).
+
+    No lambda windows are needed: the perturbation is a charge swap in a continuum solvent, whose
+    energy change fluctuates by a few kT, not the hundreds of an explicit-solvent swap. The
+    explicit Context is never switched part way -- it is held in one end state or the other --
+    and the GB evaluations do not touch it.
+
+    This is the estimate of the ensemble the hybrid chain would sample if its protonation moves
+    were exact; they are not (the post-acceptance relaxation lies outside the acceptance test),
+    so validate the result by titration at ``pH = pKa`` (:func:`titration_fraction`), which
+    measures the chain actually run, and refine if needed.
+
+    Parameters
+    ----------
+    simulation : CpHSimulation
+        A model-compound simulation built with the hybrid engine (positions and velocities set).
+    protonated_state, deprotonated_state : int
+        The pair's state indices.
+    protocol : CalibrationProtocol
+        Uses ``equilibration_steps`` (MD discarded in each end state before sampling),
+        ``production_steps`` and ``sample_interval`` (``production_steps // sample_interval``
+        samples per end state), ``n_bootstrap`` and ``seed``. ``n_windows`` is not used.
+    site_index : int, default=0
+        Index of the titratable site.
+
+    Returns
+    -------
+    delta_g : float
+        ``G(A-) - G(AH)`` in kJ/mol, the reference-energy sign convention.
+    std : float
+        Bootstrap standard error in kJ/mol (``nan`` when ``protocol.n_bootstrap == 0``).
+
+    Raises
+    ------
+    ValueError
+        If the simulation was not built with the hybrid engine, or the protocol samples nothing.
+    """
+    if not _isHybrid(simulation):
+        raise ValueError(
+            "hybrid_charging_free_energy needs a simulation built with the hybrid engine "
+            "(CpHSimulation(..., hybrid=HybridGBOptions())); for the NCMC engine use "
+            "charging_free_energy_mbar.")
+    n_samples = protocol.production_steps // protocol.sample_interval
+    if n_samples < 1:
+        raise ValueError(
+            f"production_steps ({protocol.production_steps}) must be at least sample_interval "
+            f"({protocol.sample_interval}) to collect a sample.")
+
+    gb_model = simulation.titration.move.gb_model
+    context = simulation.context
+    kt = (u.MOLAR_GAS_CONSTANT_R * simulation.temperature).value_in_unit(u.kilojoule_per_mole)
+    saved = simulation.protonation.getStateVector()
+
+    works: Dict[int, np.ndarray] = {}
+    try:
+        for start, end in ((protonated_state, deprotonated_state),
+                           (deprotonated_state, protonated_state)):
+            vector = list(saved)
+            vector[site_index] = int(start)
+            simulation.protonation.setStateVector(vector)
+            if protocol.equilibration_steps:
+                simulation.step(protocol.equilibration_steps)
+            samples = np.empty(n_samples)
+            for n in range(n_samples):
+                simulation.step(protocol.sample_interval)
+                state = context.getState(getPositions=True)
+                samples[n] = gb_model.switchEnergy(
+                    state.getPositions(asNumpy=True), state.getPeriodicBoxVectors(asNumpy=True),
+                    vector, [(site_index, int(end))]) / kt
+            works[start] = samples
+    finally:
+        simulation.protonation.setStateVector(saved)
+
+    rng = np.random.default_rng(protocol.seed)
+    delta_f, std = bar(works[protonated_state], works[deprotonated_state],
+                       n_bootstrap=protocol.n_bootstrap, rng=rng)
+    return kt * delta_f, kt * std
+
+
+@dataclass
+class HybridMacrostateReference:
+    """
+    A hybrid-engine macrostate reference energy and the microstate values it was combined from.
+
+    Attributes
+    ----------
+    delta_g : float
+        Macrostate ``Delta G_ref`` (kJ/mol) from :func:`boltzmann_combine_reference_energies`.
+    std : float
+        Propagated bootstrap standard error (kJ/mol).
+    weights : list of float
+        Boltzmann weight of each protonated microstate.
+    micro : list of (int, float, float)
+        ``(state, delta_g, std)`` per protonated microstate.
+    """
+
+    delta_g: float
+    std: float
+    weights: List[float]
+    micro: List[Tuple[int, float, float]]
+
+
+def hybrid_macrostate_free_energy(
+        simulation: "CpHSimulation", protonated_states: Sequence[int], deprotonated_state: int,
+        protocol: CalibrationProtocol, *, site_index: int = 0,
+        common_equilibration_steps: int = 0) -> HybridMacrostateReference:
+    """
+    Hybrid-engine macrostate reference energy: :func:`hybrid_charging_free_energy` per protonated
+    microstate, combined by :func:`boltzmann_combine_reference_energies`.
+
+    The counterpart of :func:`macrostate_charging_free_energy` for the hybrid engine, with the same
+    degeneracy-free (log-mean-exp) convention -- the hybrid move proposes through the same
+    :class:`~protonica.moves.SingleSiteMove` -- and the same shared starting configuration for
+    every microstate.
+
+    Parameters
+    ----------
+    simulation : CpHSimulation
+        A model-compound simulation built with the hybrid engine.
+    protonated_states : sequence of int
+        The protonated microstates, all sharing ``deprotonated_state``.
+    deprotonated_state : int
+        The common deprotonated state.
+    protocol : CalibrationProtocol
+        Sampling schedule, see :func:`hybrid_charging_free_energy`.
+    site_index : int, default=0
+        Titratable-site index.
+    common_equilibration_steps : int, default=0
+        MD steps run once before the shared starting configuration is taken.
+
+    Returns
+    -------
+    HybridMacrostateReference
+    """
+    context = simulation.context
+    if common_equilibration_steps:
+        simulation.step(common_equilibration_steps)
+    start = context.getState(getPositions=True, getVelocities=True)
+    temperature = simulation.temperature.value_in_unit(u.kelvin)
+
+    micro: List[Tuple[int, float, float]] = []
+    for state in protonated_states:
+        context.setPeriodicBoxVectors(*start.getPeriodicBoxVectors())
+        context.setPositions(start.getPositions())
+        context.setVelocities(start.getVelocities())
+        dg, std = hybrid_charging_free_energy(simulation, state, deprotonated_state, protocol,
+                                              site_index=site_index)
+        micro.append((int(state), dg, std))
+
+    dg, std, weights = boltzmann_combine_reference_energies(
+        [m[1] for m in micro], [m[2] for m in micro], temperature)
+    return HybridMacrostateReference(dg, std, [float(w) for w in weights], micro)
+
+
 def calibrate_site(simulation: "CpHSimulation", protocol: CalibrationProtocol, *,
                    site_index: int = 0,
                    keys: Optional[Sequence[str]] = None) -> Dict[str, Tuple[float, float]]:
@@ -1534,6 +1733,11 @@ def calibrate_site(simulation: "CpHSimulation", protocol: CalibrationProtocol, *
     ``Delta G_ref`` whenever the rotamers differ in energy (see
     :func:`boltzmann_combine_reference_energies`). A single-microstate channel (histidine
     ``"HD1"`` / ``"HE2"``, CYS, LYS, TYR) reduces to one :func:`charging_free_energy_mbar` call.
+
+    A simulation built with the hybrid engine (``hybrid=HybridGBOptions(...)``) is calibrated for
+    that engine instead: each microstate's value comes from :func:`hybrid_charging_free_energy`
+    and the combination is :func:`hybrid_macrostate_free_energy`, so the result is a GB
+    reference energy for the file the hybrid engine reads.
 
     Parameters
     ----------
@@ -1558,13 +1762,20 @@ def calibrate_site(simulation: "CpHSimulation", protocol: CalibrationProtocol, *
         residues = simulation.titration.pka_map.get("residues", {})
         keys = list(residues.get(site.residue_name, {"default": None}).keys())
 
+    hybrid = _isHybrid(simulation)
     results: Dict[str, Tuple[float, float]] = {}
     for key in keys:
         protonated_states, deprotonated_state = channel_microstates(site, key)
-        macro = macrostate_charging_free_energy(
-            simulation, protonated_states, deprotonated_state, protocol,
-            site_index=site_index,
-        )
+        if hybrid:
+            macro = hybrid_macrostate_free_energy(
+                simulation, protonated_states, deprotonated_state, protocol,
+                site_index=site_index,
+            )
+        else:
+            macro = macrostate_charging_free_energy(
+                simulation, protonated_states, deprotonated_state, protocol,
+                site_index=site_index,
+            )
         results[key] = (macro.delta_g, macro.std)
     return results
 
@@ -1930,7 +2141,9 @@ def calibrate_reference_energies(
         Extra keyword arguments for :func:`build_solvated_model_compound` (``padding_nm``,
         ``nonbonded_cutoff_nm``, ``positive_ion``, ``minimize``, ``freeze``, ...). Do not
         include ``neutralize`` / ``temperature`` / ``ionic_strength_M`` (set via the dedicated
-        arguments above).
+        arguments above). Passing ``hybrid=HybridGBOptions(...)`` here calibrates the hybrid
+        engine's GB reference energies instead, and labels the output with its
+        ``reference_model`` unless ``model`` is given.
     output_path : str, optional
         If given, write the collected reference energies to this JSON file.
     forcefield, water_model, model : str
@@ -1948,6 +2161,8 @@ def calibrate_reference_energies(
 
     protocol = protocol or CalibrationProtocol()
     solvation = dict(solvation or {})
+    if solvation.get("hybrid") is not None and model == "charge_accumulation":
+        model = solvation["hybrid"].reference_model      # label the file the hybrid engine reads
     results: Dict[str, Dict[str, ChannelCalibration]] = {}
 
     for name, path in structures.items():
@@ -1966,6 +2181,14 @@ def calibrate_reference_energies(
         pka_residues = simulation.titration.pka_map.get("residues", {})
         for site_index, site in enumerate(simulation.titrationSites):
             estimates = calibrate_site(simulation, protocol, site_index=site_index)  # step B
+            # The validator injects only the channel under test; any other channel of the site
+            # (histidine's second tautomer) must still have a value for its moves. A map built
+            # without one -- the empty map a hybrid calibration starts from -- takes the fresh
+            # estimate; a shipped value is left alone.
+            channel_values = (simulation.titration.gref_map.setdefault("residues", {})
+                              .setdefault(site.residue_name, {}))
+            for key, (delta_g, _std) in estimates.items():
+                channel_values.setdefault(key, delta_g)
             transforms = {t.key: t for t in
                           identify_transformations(site, list(estimates.keys()))}
             pka_res = pka_residues.get(site.residue_name, {})

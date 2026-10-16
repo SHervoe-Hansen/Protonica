@@ -8,6 +8,11 @@
 # 8.2.x rejects updateParametersInContext moving an exception across that partition, while
 # 8.5.x is lenient; the floor makes both behave identically. If you pin an OpenMM below 8.2,
 # run the test suite first to confirm.
+#
+# Optional: mpi4py, for pH replica exchange (protonica.replica_exchange). Not listed below: on a
+# cluster it must be built against the MPI that launches the job, not conda's own, e.g.
+#     MPICC=$(which mpicc) pip install --no-binary=mpi4py mpi4py
+# (with an NVIDIA HPC-X mpicc, prefix OMPI_CC=gcc so Python's gcc flags are understood).
 name: protonica
 channels:
   - conda-forge

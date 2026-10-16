@@ -1,0 +1,51 @@
+{
+  "metadata": {
+    "model": "hybrid_obc1",
+    "model_description": "Hybrid explicit/implicit-solvent engine: protonation energies in GB (OBC1, no cutoff, no SA term, saltcon 0.1 M) of the solvent-stripped solute, explicit box with 0.0 M added salt, 200-step Langevin frozen-solute relaxation after acceptance. BAR over explicit-TIP3P end-state sampling at 1 bar, refined by titration at pH = pKa (HIP: estimator only). Carboxylate-oxygen GB radius 0.13 nm (AS4/GL4 only; the other compounds do not depend on it).",
+    "forcefield": "amber10",
+    "water_model": "tip3p",
+    "units": "kJ/mol",
+    "quantity": {
+      "symbol": "Delta G_ref(A-,i)",
+      "name": "reference deprotonation free energy (per titratable proton)",
+      "definition": "G_ref(A-) - G_ref(AH): free energy of the deprotonated model compound relative to the protonated form.",
+      "sign_convention": "Positive => deprotonation disfavored (AH more stable than A-)."
+    },
+    "conditions": {
+      "temperature": 298.15,
+      "ionic_strength": 0.1,
+      "units": {
+        "temperature": "K",
+        "ionic_strength": "mol/L"
+      }
+    },
+    "gb": {
+      "model": "OBC1",
+      "saltcon_M": 0.1,
+      "carboxylate_radius_nm": 0.13,
+      "relaxation_steps": 200,
+      "relaxation_thermostat": true
+    }
+  },
+  "residues": {
+    "AS4": {
+      "default": -141.1707119770296
+    },
+    "CYS": {
+      "default": -324.47757535358613
+    },
+    "GL4": {
+      "default": -64.43463713839711
+    },
+    "HIP": {
+      "HD1": -26.758812468451254,
+      "HE2": -11.708883944372333
+    },
+    "LYS": {
+      "default": 63.17985927778201
+    },
+    "TYR": {
+      "default": -271.9740253647428
+    }
+  }
+}

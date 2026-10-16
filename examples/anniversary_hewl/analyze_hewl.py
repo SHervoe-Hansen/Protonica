@@ -86,54 +86,70 @@ def protonated_flag_map(ff):
     return out
 
 
-def read_log(path, flag_map, burnin):
-    """One log -> (pH, {residue_index: site_stats}) using the max-proton protonated fraction."""
+def read_log(path):
+    """One log -> (residues header, records). A record carries the pH it was sampled at."""
     data = load_log(path)
-    residues = data["residues"]           # idx_str -> {name, chain, resSeq, possible_states}
-    records = data["records"]
-    if not records:
-        return None, {}
-    ph = float(records[0]["pH"])
-    sites = {}
-    for idx_str, meta in residues.items():
-        flags = flag_map.get(meta["name"])
-        if flags is None:
-            continue
-        seq = [rec["states"][idx_str] for rec in records]
-        stats = analyze_binary([flags[s] for s in seq], burnin=burnin)
-        chain = meta.get("chain", "")
-        sites[int(idx_str)] = {
-            "label": f"{meta['name']} {meta['resSeq']}" + (f" ({chain})" if chain else ""),
-            "resname": meta["name"], "resSeq": int(meta["resSeq"]), "chain": chain,
-            "f": stats["f"], "sem": stats["sem"], "n_transitions": stats["n_transitions"],
-            "verdict": stats["verdict"], "n_samples": len(seq),
-        }
-    return ph, sites
+    return data["residues"], data["records"]
 
 
-def collate(results_dir, burnin):
-    """Read every protonation_data_pH_*.pro -> per-site titration curve, sorted by pH."""
-    logs = sorted(glob.glob(os.path.join(results_dir, "protonation_data_pH_*.pro")))
+def site_stats(residues, series_by_ph, flag_map, burnin):
+    """Per-pH state series -> {pH: {residue_index: site_stats}} using the max-proton fraction."""
+    out = {}
+    for ph, states in series_by_ph.items():
+        sites = {}
+        for idx_str, meta in residues.items():
+            flags = flag_map.get(meta["name"])
+            if flags is None:
+                continue
+            seq = [rec[idx_str] for rec in states]
+            stats = analyze_binary([flags[s] for s in seq], burnin=burnin)
+            chain = meta.get("chain", "")
+            sites[int(idx_str)] = {
+                "label": f"{meta['name']} {meta['resSeq']}" + (f" ({chain})" if chain else ""),
+                "resname": meta["name"], "resSeq": int(meta["resSeq"]), "chain": chain,
+                "f": stats["f"], "sem": stats["sem"], "n_transitions": stats["n_transitions"],
+                "verdict": stats["verdict"], "n_samples": len(seq),
+            }
+        out[ph] = sites
+    return out
+
+
+def collate(results_dir, burnin, pattern="protonation_data_pH_*.pro"):
+    """Read every log matching ``pattern`` -> per-site titration curve, sorted by pH.
+
+    Records are grouped by the pH each was sampled at, across all logs, and ordered by MD step
+    within a pH. For one constant-pH run per pH (run_hewl.py) that is simply each file; for pH
+    replica exchange, whose replicas each visit many pH values, it reassembles each pH's time series
+    from whichever replica held that pH at each sweep.
+    """
+    logs = sorted(glob.glob(os.path.join(results_dir, pattern)))
     if not logs:
-        sys.exit(f"No .pro logs found in {results_dir!r} (expected protonation_data_pH_*.pro). "
+        sys.exit(f"No logs found in {results_dir!r} (expected {pattern}). "
                  f"Run run_hewl.py first, once per pH.")
     ff = CpHForceField(_XML)
     flag_map = protonated_flag_map(ff)
-    curves = {}   # residue_index -> {meta..., points: [(pH, f, sem, n_tr, verdict, n_samples)]}
-    phs = []
+    residues, timed = None, {}
     for path in logs:
-        ph, sites = read_log(path, flag_map, burnin)
-        if ph is None:
+        header, records = read_log(path)
+        if not records:
             print(_yellow(f"  (skipped empty log {os.path.basename(path)})"))
             continue
-        phs.append(ph)
+        if residues is not None and header != residues:
+            sys.exit(f"{os.path.basename(path)} titrates other residues than the other logs.")
+        residues = header
+        for rec in records:
+            timed.setdefault(float(rec["pH"]), []).append((rec["step"], rec["states"]))
+    series = {ph: [states for _, states in sorted(items, key=lambda x: x[0])]
+              for ph, items in timed.items()}
+    curves = {}   # residue_index -> {meta..., points: [(pH, f, sem, n_tr, verdict, n_samples)]}
+    for ph, sites in site_stats(residues or {}, series, flag_map, burnin).items():
         for idx, s in sites.items():
             c = curves.setdefault(idx, {"label": s["label"], "resname": s["resname"],
                                         "resSeq": s["resSeq"], "chain": s["chain"], "points": []})
             c["points"].append((ph, s["f"], s["sem"], s["n_transitions"], s["verdict"], s["n_samples"]))
     for c in curves.values():
         c["points"].sort(key=lambda r: r[0])
-    return curves, sorted(phs), len(logs)
+    return curves, sorted(series), len(logs)
 
 
 # ---------------------------------------------------------------------------
@@ -363,10 +379,13 @@ def main(argv=None):
                    help="folder with the protonation_data_pH_*.pro logs (also where the CSV/JSON/PNG are written)")
     p.add_argument("--burnin", type=float, default=0.4, help="analysis burn-in fraction per pH")
     p.add_argument("--out-prefix", default="hewl", help="basename prefix for the CSV/JSON/PNG")
+    p.add_argument("--pattern", default="protonation_data_pH_*.pro",
+                   help="log filename glob; for pH replica exchange use the replica logs, e.g. "
+                        "'protonation_data_replica_*.pro' (records are grouped by their own pH)")
     args = p.parse_args(argv)
 
     print(_bold(_cyan("━━━ Protonica · HEWL titration analysis ━━━")))
-    curves, phs, n_logs = collate(args.results_dir, args.burnin)
+    curves, phs, n_logs = collate(args.results_dir, args.burnin, args.pattern)
     print(_dim(f"  {n_logs} logs · pH {', '.join(f'{v:g}' for v in phs)} · {len(curves)} sites"))
 
     rows = build_pka_table(curves)

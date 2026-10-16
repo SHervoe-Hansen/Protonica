@@ -49,6 +49,9 @@ setup(
     include_package_data=True,
     python_requires=">=3.12",
     install_requires=["numpy"],
+    # pH replica exchange (protonica.replica_exchange) talks over MPI. On a cluster, build mpi4py
+    # against the MPI that launches the job (MPICC=$(which mpicc) pip install --no-binary=mpi4py mpi4py).
+    extras_require={"remd": ["mpi4py"]},
     classifiers=[
         "Development Status :: 3 - Alpha",
         "Intended Audience :: Science/Research",

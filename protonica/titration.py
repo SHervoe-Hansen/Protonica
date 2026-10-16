@@ -43,6 +43,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+import copy
 import json
 import math
 import random
@@ -51,6 +52,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from openmm import unit as u
 from .titration_data import TitrationSite, ProtonationState
 from .ncmc import NCMCMove, NCMCDriver
+from .hybrid import GBSoluteModel, HybridGBMove, HybridGBOptions, defaultGBPlatform
 from .moves import Scheduler, Proposal
 
 
@@ -236,10 +238,12 @@ class TitrationManager:
     """
 
     def __init__(self, simulation: Any, scheduler: Optional[Scheduler] = None,
-                 reference_model: str = "charge_accumulation",
+                 reference_model: Optional[str] = None,
                  forcefield_water: str = "amber10_tip3p",
                  rejection_velocities: str = "reverse",
-                 ncmc_driver: Optional[NCMCDriver] = None) -> None:
+                 ncmc_driver: Optional[NCMCDriver] = None,
+                 hybrid: Optional[HybridGBOptions] = None,
+                 reference_energies: Optional[Dict[str, Any]] = None) -> None:
         """
         Initializes the TitrationManager with a given simulation context.
 
@@ -255,13 +259,16 @@ class TitrationManager:
             the context positions). Pass a configured ``Scheduler`` to change the move base
             or its probability, e.g. ``Scheduler(pair_probability=0.0)`` for single-site
             only, or ``Scheduler(pair_probability=0.4, cutoff_nm=0.25)``.
-        reference_model : str, default="charge_accumulation"
-            Charge-neutrality scheme selecting the reference-energy file
+        reference_model : str, optional
+            Scheme selecting the reference-energy file
             ``protonica/data/reference_energies/{forcefield_water}/{reference_model}.json``.
-            ``"charge_accumulation"`` uses the uniform Ewald neutralizing background (the
-            calibrated default). ``"charge_neutralization_K+"`` (explicit K+ co-ion) is under
-            construction: it is not yet calibrated (no reference-energy file is shipped) and
-            currently raises :class:`NotImplementedError` at construction.
+            Defaults to ``"charge_accumulation"`` for the NCMC engine, which uses the uniform
+            Ewald neutralizing background (the calibrated default), and to
+            ``hybrid.reference_model`` (e.g. ``"hybrid_obc1"``) for the hybrid engine, whose
+            reference energies are GB charging free energies. ``"charge_neutralization_K+"``
+            (explicit K+ co-ion) is under construction: it is not yet calibrated (no
+            reference-energy file is shipped) and currently raises :class:`NotImplementedError`
+            at construction, as does a hybrid scheme with no calibrated file.
         forcefield_water : str, default="amber10_tip3p"
             Force-field + water-model combination naming the reference-energy folder.
         rejection_velocities : {"reverse", "reinitialize"}, default="reverse"
@@ -276,6 +283,18 @@ class TitrationManager:
             ``steps_per_segment`` MD propagation steps (default 50). Pass a configured
             ``NCMCDriver`` to change the switch length, e.g.
             ``NCMCDriver(n_segments=28, propagation_kernel=PropagationKernel(steps_per_segment=20))``.
+            Under the hybrid engine this is the post-acceptance relaxation instead, and defaults
+            to ``hybrid.relaxationDriver()``.
+        hybrid : HybridGBOptions, optional
+            Select the hybrid explicit/implicit-solvent engine (see :mod:`protonica.hybrid`):
+            each move is decided on the GB energy change of the stripped solute and applied
+            instantaneously, with a frozen-solute solvent relaxation after an acceptance.
+            ``None`` (the default) keeps the NCMC engine. Requires the simulation's topology.
+        reference_energies : dict, optional
+            An in-memory reference-energy map in the file schema (``{"metadata": {"units":
+            "kJ/mol", ...}, "residues": {...}}``), used instead of the file named by
+            ``forcefield_water`` / ``reference_model``. It is deep-copied. For a calibration of
+            your own, or to build a simulation whose reference energies are about to be fitted.
         """
         self.simulation = simulation
         self.scheduler = scheduler or Scheduler()
@@ -293,14 +312,32 @@ class TitrationManager:
 
         # Reference deprotonation free energies (Delta G_ref), selected by force field +
         # water model (folder) and charge-neutrality scheme (file); paired 1:1 with the pKa
-        # map by residue + titratable-proton name.
+        # map by residue + titratable-proton name. The hybrid engine's reference energies are GB
+        # charging free energies, a different quantity, so its default file is its own.
+        if reference_model is None:
+            reference_model = (hybrid.reference_model if hybrid is not None
+                               else "charge_accumulation")
         self.reference_model = reference_model
         self.forcefield_water = forcefield_water
         gref_path = data_dir / "reference_energies" / forcefield_water / f"{reference_model}.json"
         try:
-            with open(gref_path, 'r', encoding='utf-8') as file:
-                self.gref_map = json.load(file)
+            if reference_energies is not None:
+                self.gref_map = copy.deepcopy(reference_energies)
+                gref_path = "the reference_energies map passed in"
+            else:
+                with open(gref_path, 'r', encoding='utf-8') as file:
+                    self.gref_map = json.load(file)
         except FileNotFoundError as exc:
+            if reference_model.startswith("hybrid_"):
+                raise NotImplementedError(
+                    f"No reference energies are calibrated for the hybrid scheme "
+                    f"{reference_model!r} with forcefield_water={forcefield_water!r} (looked for "
+                    f"{gref_path}). Hybrid reference energies are GB charging free energies and "
+                    f"cannot be borrowed from the explicit NCMC calibration; calibrate them with "
+                    f"protonica.calibration.calibrate_site on a hybrid model-compound simulation "
+                    f"(see the hybrid-solvent guide), and pass the result as reference_energies "
+                    f"or ship it as that file."
+                ) from exc
             if reference_model in _UNCALIBRATED_REFERENCE_MODELS:
                 raise NotImplementedError(
                     f"The {reference_model!r} reference-energy scheme (explicit K+ co-ion) is under "
@@ -313,6 +350,40 @@ class TitrationManager:
                 f"No reference-energy file for forcefield_water={forcefield_water!r}, "
                 f"reference_model={reference_model!r} (looked for {gref_path})."
             ) from exc
+        if hybrid is not None and reference_energies is None:
+            # The GB salt is part of what a hybrid reference energy is, and the file name does not
+            # carry it, so a file calibrated at another salt would be silently wrong.
+            calibrated = (self.gref_map.get("metadata", {}).get("conditions", {})
+                          .get("ionic_strength"))
+            if calibrated is not None and not math.isclose(
+                    float(calibrated), hybrid.salt_concentration_M, abs_tol=1e-9):
+                raise ValueError(
+                    f"The hybrid reference energies in {gref_path} were calibrated at a GB salt of "
+                    f"{calibrated} M, but this run screens at {hybrid.salt_concentration_M} M "
+                    f"(HybridGBOptions.salt_concentration_M). Match the calibration, or calibrate "
+                    f"for this salt and pass the result as reference_energies.")
+        if hybrid is not None and reference_energies is None:
+            # The carboxylate oxygens' GB radius is part of what an AS4/GL4 hybrid reference energy
+            # is, and nothing else depends on it. A file without the record predates the option and
+            # was calibrated at the model's standard radius.
+            from .hybrid import CARBOXYLATE_RESIDUES
+            titrates_carboxylates = any(site.residue_name in CARBOXYLATE_RESIDUES
+                                        for site in self.titration_data.titration_sites)
+            calibrated = self.gref_map.get("metadata", {}).get("gb", {}).get(
+                "carboxylate_radius_nm")
+            wanted = hybrid.carboxylate_radius_nm
+            same = (calibrated is None and wanted is None) or (
+                calibrated is not None and wanted is not None
+                and math.isclose(float(calibrated), wanted, abs_tol=1e-9))
+            if titrates_carboxylates and not same:
+                raise ValueError(
+                    f"The hybrid reference energies in {gref_path} were calibrated with the "
+                    f"carboxylate-oxygen GB radius at "
+                    f"{'the standard value' if calibrated is None else f'{calibrated} nm'}, but this "
+                    f"run uses {'the standard value' if wanted is None else f'{wanted} nm'} "
+                    f"(HybridGBOptions.carboxylate_radius_nm), and it titrates AS4/GL4, whose "
+                    f"reference energies depend on it. Match the calibration, or calibrate for "
+                    f"this radius and pass the result as reference_energies.")
         gref_units = self.gref_map.get("metadata", {}).get("units")
         if gref_units != "kJ/mol":
             raise ValueError(
@@ -327,6 +398,11 @@ class TitrationManager:
 
         # NCMC engine responsible for the physical charge-changing work protocol; it also
         # applies the rejected-move velocity protocol (momentum flip or MB reinitialization).
+        # Under the hybrid engine the same machinery carries an ACCEPTED move into the explicit
+        # system instead: one instantaneous segment plus the frozen-solute solvent relaxation.
+        self.hybrid = hybrid
+        if hybrid is not None and ncmc_driver is None:
+            ncmc_driver = hybrid.relaxationDriver()
         self.ncmc_move = NCMCMove(
             context=simulation.context,
             compound_integrator=simulation.compoundIntegrator,
@@ -335,6 +411,27 @@ class TitrationManager:
             rejection_velocities=rejection_velocities,
             temperature=simulation.temperature,
         )
+
+        # The move every proposal runs through: the NCMC switch itself, or the hybrid move, which
+        # decides on the GB energy of the stripped solute and uses the NCMC move above only to
+        # apply what it accepts.
+        self.move = self.ncmc_move
+        if hybrid is not None:
+            if getattr(simulation, "topology", None) is None:
+                raise ValueError(
+                    "The hybrid engine needs the simulation's topology, to strip the solvent and "
+                    "assign the GB radii.")
+            platform, properties = (hybrid.platform, hybrid.platform_properties)
+            if platform is None:
+                platform, default_properties = defaultGBPlatform(simulation.context)
+                properties = properties if properties is not None else default_properties
+            gb_model = GBSoluteModel(
+                simulation.system, simulation.topology, self.titration_data.titration_sites,
+                hybrid, temperature=simulation.temperature,
+                platform=platform, platform_properties=properties,
+            )
+            self.move = HybridGBMove(simulation.context, gb_model,
+                                     self.titration_data.titration_sites, self.ncmc_move)
 
         # Move statistics: non-null proposals attempted and accepted (see acceptance_rate).
         # A low acceptance rate signals a poorly tuned NCMC protocol, so this is the primary
@@ -485,9 +582,11 @@ class TitrationManager:
 
         Workflow:
         1. Snapshot the current programmatic state (for reversion).
-        2. Run the NCMC integrator to physically alter charges while accumulating work.
+        2. Run the move: the NCMC integrator physically alters the charges while accumulating
+           work, or the hybrid move evaluates the GB energy change of the stripped solute.
         3. Evaluate the acceptance criterion.
-        4. Revert the parameters and coordinates if rejected.
+        4. On acceptance, let the move finish (the hybrid move switches the explicit charges and
+           relaxes the solvent); on rejection, revert the parameters and coordinates.
 
         A null proposal (every site stays; :attr:`Proposal.is_null`) is a no-op stay: it
         needs no NCMC switch or acceptance test, and is skipped here. Without this guard the
@@ -519,19 +618,23 @@ class TitrationManager:
         # Snapshot programmatic state vector to allow easy reversion
         state_vector_snapshot = self.protonation.getStateVector()
 
-        # Execute NCMC protocol (modifies OpenMM parameters internally)
-        work, cached_context = self.ncmc_move.run(proposal)
+        # Execute the move: the NCMC switch (which modifies the OpenMM parameters and coordinates
+        # as it goes), or the hybrid move's GB evaluation (which touches neither).
+        work, cached_context = self.move.run(proposal)
 
         accepted = self._acceptMove(proposal, work)
 
         if accepted:
+            # Nothing for the NCMC switch to do, the Context is already there; the hybrid move
+            # switches the explicit charges and relaxes the solvent now.
+            self.move.accept(proposal, cached_context)
             self._applyProposal(proposal)
             self.n_accepted += 1
             return True
 
         # Move rejected: restore the original particle parameters and coordinate states
         self.protonation.setStateVector(state_vector_snapshot)
-        self.ncmc_move.reject(cached_context)
+        self.move.reject(cached_context)
 
         return False
 

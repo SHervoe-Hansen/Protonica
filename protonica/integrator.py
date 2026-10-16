@@ -87,6 +87,10 @@ NCMC_LAMBDA_VARIABLE = "ncmc_lambda"
 #: Integrator global variable recording the ``steps_per_segment`` the program was unrolled for.
 NCMC_STEPS_PER_SEGMENT_VARIABLE = "ncmc_steps_per_segment"
 
+#: Integrator global variable holding the friction (1/ps) of a thermostatted propagator; present only
+#: on one built with ``propagator_friction`` (the hybrid engine's post-acceptance relaxation).
+NCMC_FRICTION_VARIABLE = "ncmc_friction"
+
 #: Per-DOF variable carrying the switching propagator's freeze mask, and this module's signature
 #: on a propagator: 1.0 for a degree of freedom that relaxes during a switch, 0.0 for a frozen one.
 NCMC_MOBILE_VARIABLE = "mobile"
@@ -122,6 +126,7 @@ def createCpHMDIntegrator(
         vv_constraint_tolerance: float = 1e-5,
         titration_sites: Optional[Sequence[Any]] = None,
         steps_per_segment: Optional[int] = None,
+        propagator_friction: Optional[u.Quantity] = None,
 ) -> CompoundIntegrator:
     """
     Construct the CompoundIntegrator used for constant-pH MD (CpHMD).
@@ -179,6 +184,13 @@ def createCpHMDIntegrator(
         out this many times in the integrator's program, so the value is baked in and the
         propagator can only be used with a matching :class:`~protonica.ncmc.NCMCDriver`. Supplied
         together with ``titration_sites``, and for the same reason.
+    propagator_friction : openmm.unit.Quantity, optional
+        Make the propagator a Langevin one (the LFMiddle discretization of index 0, at
+        ``langevin_temperature``) with this friction, acting on the mobile degrees of freedom only.
+        ``None`` (the default) keeps the velocity-Verlet propagator an NCMC switch needs. Only the
+        hybrid engine's post-acceptance solvent relaxation asks for it, as Amber relaxes under its
+        thermostat; :class:`~protonica.cphsimulation.CpHSimulation` supplies it through
+        :func:`rebuildWithNCMCSwitch`.
 
     Returns
     -------
@@ -250,7 +262,9 @@ def createCpHMDIntegrator(
 
     ncmc_integrator = _createNCMCPropagator(vv_stepsize, vv_constraint_tolerance,
                                             switching_globals=switching_globals,
-                                            steps_per_segment=steps_per_segment)
+                                            steps_per_segment=steps_per_segment,
+                                            friction=propagator_friction,
+                                            temperature=langevin_temperature)
 
     cphmd_compound = CompoundIntegrator()
     # addIntegrator appends, so the call order is what fixes the two indices.
@@ -264,6 +278,8 @@ def _createNCMCPropagator(
         constraint_tolerance: float,
         switching_globals: Sequence[str] = (),
         steps_per_segment: Optional[int] = None,
+        friction: Optional[u.Quantity] = None,
+        temperature: Optional[u.Quantity] = None,
 ) -> CustomIntegrator:
     """
     Build the NCMC switching propagator: Velocity Verlet + RATTLE with a per-DOF freeze mask.
@@ -297,6 +313,12 @@ def _createNCMCPropagator(
         integrator variables, written once per move by :class:`~protonica.ncmc.NCMCMove`.
     steps_per_segment : int, optional
         Number of propagation steps per segment, written out that many times in the program.
+    friction, temperature : openmm.unit.Quantity, optional
+        Given a friction, each propagation step is a Langevin step instead -- the LFMiddle
+        discretization OpenMM's ``LangevinMiddleIntegrator`` uses, at ``temperature`` -- with the
+        kicks, drifts and the Ornstein-Uhlenbeck velocity update all masked by ``mobile``, so frozen
+        atoms stay put and keep their velocities. For the hybrid engine's post-acceptance relaxation
+        only, whose work is discarded; an NCMC switch keeps the deterministic velocity Verlet.
 
     Returns
     -------
@@ -356,6 +378,16 @@ def _createNCMCPropagator(
     # for rather than silently falling back to the plain propagator. createCpHMDIntegrator has
     # already rejected one argument without the other.
     on_device = steps_per_segment is not None
+    langevin = friction is not None
+    if langevin:
+        if temperature is None:
+            raise ValueError("A thermostatted propagator needs a temperature.")
+        integrator.addGlobalVariable(NCMC_FRICTION_VARIABLE,
+                                     friction.value_in_unit(u.picosecond ** -1))
+        integrator.addGlobalVariable(
+            'kT', (u.MOLAR_GAS_CONSTANT_R * temperature).value_in_unit(u.kilojoule_per_mole))
+        integrator.addGlobalVariable('a', 0.0)
+        integrator.addGlobalVariable('b', 0.0)
     if on_device:
         integrator.addGlobalVariable(NCMC_WORK_VARIABLE, 0.0)
         integrator.addGlobalVariable(NCMC_INDEX_VARIABLE, 0.0)
@@ -382,7 +414,25 @@ def _createNCMCPropagator(
     # The propagation: one velocity-Verlet + RATTLE step, written out once per MD step of the
     # segment (once, for the plain propagator). Relaxing the coordinates at the new lambda does no
     # protocol work, so each segment is perturb -> work -> propagate.
+    if langevin:
+        # The Ornstein-Uhlenbeck coefficients, from dt as it stands at each call (it can be reset).
+        integrator.addComputeGlobal('a', f'exp(-{NCMC_FRICTION_VARIABLE}*dt)')
+        integrator.addComputeGlobal('b', 'sqrt(1 - a*a)')
     for _ in range(steps_per_segment if on_device else 1):
+        if langevin:
+            # LFMiddle, as LangevinMiddleIntegrator: kick, half drift, thermostat, half drift, then
+            # SHAKE with the velocity correction. Every update is masked, so a frozen DOF keeps its
+            # position and its velocity.
+            integrator.addComputePerDof('v', 'v + mobile*dt*f/m')
+            integrator.addConstrainVelocities()
+            integrator.addComputePerDof('x', 'x + mobile*0.5*dt*v')
+            integrator.addComputePerDof('v', 'v + mobile*((a - 1)*v + b*sqrt(kT/m)*gaussian)')
+            integrator.addComputePerDof('x', 'x + mobile*0.5*dt*v')
+            integrator.addComputePerDof('x1', 'x')
+            integrator.addConstrainPositions()
+            integrator.addComputePerDof('v', 'v + mobile*(x - x1)/dt')
+            continue
+
         # first half-step velocity update (mobile DOFs only)
         integrator.addComputePerDof('v', 'v + mobile*0.5*dt*f/m')
 
@@ -442,7 +492,8 @@ def ncmcOnDeviceSwitch(
 
 def rebuildWithNCMCSwitch(compound_integrator: Any,
                           titration_sites: Sequence[Any],
-                          steps_per_segment: int) -> Optional[CompoundIntegrator]:
+                          steps_per_segment: int,
+                          thermostat: bool = False) -> Optional[CompoundIntegrator]:
     """
     Rebuild a compound integrator so that its propagator carries the on-device switching program.
 
@@ -467,6 +518,10 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
         :class:`~protonica.offsets.ProtonationLambdas` registers for them.
     steps_per_segment : int
         The driver's ``PropagationKernel.steps_per_segment``, written into the program.
+    thermostat : bool, default=False
+        Give the propagator the structural-MD integrator's Langevin thermostat (its temperature and
+        friction), for the hybrid engine's post-acceptance relaxation. See
+        :func:`createCpHMDIntegrator` (``propagator_friction``).
 
     Returns
     -------
@@ -497,6 +552,8 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
         )
     except AttributeError:                       # not the pair createCpHMDIntegrator builds
         return None
+    if thermostat:
+        settings["propagator_friction"] = settings["langevin_friction_coefficient"]
     return createCpHMDIntegrator(titration_sites=titration_sites,
                                  steps_per_segment=steps_per_segment, **settings)
 

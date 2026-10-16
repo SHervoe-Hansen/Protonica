@@ -1,34 +1,41 @@
 {
-  "_comment": "Experimental intrinsic pKa values in water (reference conditions).",
+  "_comment": "Experimental model-compound pKa values in water: the reference set of Amber's constant-pH implementation (cpin PKA_CORR).",
+
+  "sources": [
+    "Y. Nozaki and C. Tanford, Examination of titration behavior, Methods Enzymol. 11, 715-734 (Elsevier, 1967).",
+    "D. Bashford, D. A. Case, C. Dalvit, L. Tennant and P. E. Wright, Electrostatic calculations of side-chain pKa values in myoglobin and comparison with NMR data for histidines, Biochemistry 32, 8045-8056 (1993) -- histidine tautomer channels.",
+    "J. Kyte, Structure in Protein Chemistry, 2nd ed. (Garland Science, 2006)."
+  ],
 
   "conditions": {
     "temperature": 298.15,
-    "ionic_strength": 0.0,
+    "ionic_strength": 0.1,
     "units": {
       "temperature": "K",
       "ionic_strength": "mol/L"
-    }
+    },
+    "note": "Amber calibrates its GB reference energies against these values at saltcon = 0.1 M; the hybrid engine's reference energies are calibrated at the same GB salt."
   },
 
   "residues": {
     "AS4": {
-      "default": 3.9
+      "default": 4.0
     },
     "GL4": {
-      "default": 4.2
+      "default": 4.4
     },
     "HIP": {
       "HD1": 6.5,
       "HE2": 7.1
     },
     "LYS": {
-      "default": 10.5
+      "default": 10.4
     },
     "TYR": {
-      "default": 10.1
+      "default": 9.6
     },
     "CYS": {
-      "default": 8.3
+      "default": 8.5
     }
   }
 }
