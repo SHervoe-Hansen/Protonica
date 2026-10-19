@@ -58,7 +58,8 @@ molecular dynamics with the titration attempts.
 
 ## Quick links
 
-- If you are new to Protonica, begin with {doc}`installation` and {doc}`quickstart`.
+- If you are new to Protonica, begin with {doc}`installation` and {doc}`quickstart`; to titrate a
+  protein with the hybrid explicit/GB engine, follow {doc}`hybrid-quickstart`.
 - For running a complete system or calibrating a force field, see the {doc}`guide/index`.
 - The {doc}`theory/index` describes the method: the acceptance criterion, NCMC switching, and
   $\Delta G_\text{ref}$ calibration.
@@ -70,6 +71,7 @@ molecular dynamics with the titration attempts.
 
 installation
 quickstart
+hybrid-quickstart
 ```
 
 ```{toctree}

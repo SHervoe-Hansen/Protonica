@@ -3,7 +3,7 @@ analysis.py: Titration curves and pKa values from Protonica protonation logs.
 
 Every constant-pH run writes a protonation log (see :mod:`protonica.io`) with one record per titration
 sweep: the protonation state of every site and the pH the sweep ran at. This module turns any set of
-such logs into titration curves and fitted pKa values:
+such logs into titration curves and fitted pKa values::
 
     from protonica.analysis import TitrationCurves
 
@@ -13,7 +13,7 @@ such logs into titration curves and fitted pKa values:
     curves.write_json("pka.json")
     curves.plot("titration.png")                              # needs matplotlib
 
-or, from the command line,
+or, from the command line::
 
     python -m protonica.analysis "results/*.pro" --out-prefix hewl
 
@@ -108,9 +108,10 @@ def block_average(sequence: Sequence[int], *, burnin: float = 0.4, blocks: int =
     -------
     dict
         ``f`` (fraction), ``sem`` (block standard error), ``n_kept``, ``n_transitions`` (0/1
-        changes after burn-in), ``drift`` (|first half - second half|) and ``verdict``:
-        ``"UNDER-SAMPLED"`` below 30 transitions, ``"STILL DRIFTING"`` when the two halves differ by
-        more than three standard errors, else ``"equilibrated within error"``.
+        changes after burn-in), ``drift`` (the absolute difference between the fractions of the
+        first and second halves) and ``verdict``: ``"UNDER-SAMPLED"`` below 30 transitions,
+        ``"STILL DRIFTING"`` when the two halves differ by more than three standard errors, else
+        ``"equilibrated within error"``.
     """
     n = len(sequence)
     kept = list(sequence[int(burnin * n):])
