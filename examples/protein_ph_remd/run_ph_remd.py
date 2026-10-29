@@ -26,6 +26,7 @@ EQUILIBRATION_NS = 116.0              # MD in the starting protonation states, p
 PRODUCTION_NS = 150.0                 # constant-pH MD with pH exchanges, per replica
 MD_STEPS_PER_SWEEP = 250              # 0.5 ps of MD between titration sweeps (and swap rounds)
 SALT_M = 0.1                          # NaCl added on top of the neutralizing ions
+GPUS_PER_NODE = None                  # GPUs per node: set it to refuse any other number of ranks per node
 # =================================================================
 
 import os
@@ -54,6 +55,15 @@ comm = MPI.COMM_WORLD
 if comm.size != len(PH_LADDER):
     sys.exit(f"Launch one MPI rank per pH value: mpirun -n {len(PH_LADDER)} python run_ph_remd.py")
 rank = comm.rank
+# One GPU per replica: the ranks sharing a node take its GPUs in the order of their node-local rank
+# (without this every rank would run on GPU 0). If the launcher already confined each rank to one GPU
+# through CUDA_VISIBLE_DEVICES, as Slurm's --gpus-per-task does, that GPU is device 0 as the rank sees it.
+node = comm.Split_type(MPI.COMM_TYPE_SHARED)
+if GPUS_PER_NODE is not None and node.size != GPUS_PER_NODE:
+    sys.exit(f"{node.size} ranks on this node ({MPI.Get_processor_name()}), but GPUS_PER_NODE = "
+             f"{GPUS_PER_NODE}: start {GPUS_PER_NODE} ranks per node")
+visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+device = "0" if visible is not None and "," not in visible else str(node.rank)
 temperature = 298.15 * u.kelvin
 _DATA = str(DATA_DIR)
 
@@ -98,9 +108,10 @@ integrator = createCpHMDIntegrator(langevin_temperature=temperature,
                                    langevin_friction_coefficient=1.0 / u.picoseconds,
                                    langevin_stepsize=2.0 * u.femtoseconds)
 try:
-    platform, properties = mm.Platform.getPlatformByName("CUDA"), {"Precision": "mixed"}
+    platform = mm.Platform.getPlatformByName("CUDA")
+    properties, where = {"Precision": "mixed", "DeviceIndex": device}, f"GPU {device}"
 except Exception:                                   # no GPU: correct, but far too slow for production
-    platform, properties = mm.Platform.getPlatformByName("CPU"), {}
+    platform, properties, where = mm.Platform.getPlatformByName("CPU"), {}, "the CPU"
     log("CUDA is not available; running on the CPU platform")
 if ENGINE == "hybrid":
     # Each move decided in Generalized Born (Amber's igb=2, saltcon 0.1 M), applied instantly, then
@@ -112,7 +123,8 @@ else:
 sim = CpHSimulation(solvated.topology, system, integrator, sites, platform=platform,
                     platform_properties=properties, **engine_options)
 sim.context.setPositions(solvated.positions)
-log(f"{system.getNumParticles()} atoms, {len(sites)} titratable sites, engine {ENGINE}")
+log(f"{system.getNumParticles()} atoms, {len(sites)} titratable sites, engine {ENGINE}, "
+    f"{where} of {MPI.Get_processor_name()}")
 
 # ---- Equilibrate in Amber's default states ---------------------------------
 # Carboxylates deprotonated, histidine doubly protonated, as the paper started.
