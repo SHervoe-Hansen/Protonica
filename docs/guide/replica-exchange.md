@@ -43,7 +43,9 @@ print(remd.acceptance)                                     # swap acceptance per
 ```
 
 Launch it with one rank per GPU, e.g. `mpirun -n 12 python run.py`; `mpi4py` must be built against
-the MPI that launches it. Each replica's log records the pH of every sweep, and
+the MPI that launches it, and on nodes with several GPUs each rank must pick its own (the
+{doc}`../supercomputers/index` pages have the launch lines and job scripts tested on each machine).
+Each replica's log records the pH of every sweep, and
 {mod}`protonica.analysis` regroups the records by pH, ordered by MD step, into one time series per pH
 before fitting the titration curves:
 
