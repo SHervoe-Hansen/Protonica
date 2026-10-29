@@ -14,7 +14,17 @@ the same pH.
 The pages in this section record, for each machine the group uses, what it took to make a run behave,
 with the job scripts that were tested on it. They are meant to be copied: take the scripts, change the
 group, the number of nodes and the driver's pH ladder, and submit the test job before the production
-one.
+one. Every page has the same three sections, so that a reader who knows one machine's page finds their
+way on the next:
+
+1. **Installation**: building the environment on that machine, in particular `mpi4py` compiled
+   against the site's MPI and an OpenMM build the nodes' driver supports, with the one-line checks
+   that prove each.
+2. **Running with the queueing system**: the scheduler and its directives, how each rank is pinned to
+   its own GPU, the launch line that spreads the ranks over the nodes, a test job of a few minutes
+   whose output proves the placement, and the production job script.
+3. **Good to know**: the queues and their limits, where the output goes, the speed to expect per
+   replica, and the symptoms of the mistakes made so far, each with its cause.
 
 ```{toctree}
 :maxdepth: 1
@@ -22,18 +32,33 @@ one.
 squid
 ```
 
-## Adding a machine
+## Writing a page for a new machine
 
-A page for a new machine answers, in this order, the questions whose wrong answers cost the most time:
+Copy the skeleton below to `docs/supercomputers/<machine>.md`, add the file to the list above, and
+fill it in the way the {doc}`squid` page does. Keep the three headings; add subsections under them as
+needed. Put in the scripts that ran, not scripts that should work, and say when they were checked,
+since modules and queues change. The launch line deserves a test on at least two nodes, because one
+node cannot tell a right launch line from a wrong one.
 
-1. how the scheduler hands out GPUs (whole nodes or single GPUs), and which queue is for short tests;
-2. how to build the environment, in particular against which MPI `mpi4py` is compiled, and how the job
-   is made to launch with that same MPI;
-3. how each rank is pinned to its own GPU (`DeviceIndex` from the node-local rank, or a
-   `CUDA_VISIBLE_DEVICES` the launcher sets), and the check that stops the run when the count is off;
-4. the launch line that spreads the ranks over the nodes, verified on at least two nodes, since one
-   node cannot tell a right launch line from a wrong one;
-5. a test job of a few minutes whose output proves the placement, and the production job script;
-6. the speed to expect per replica, so that a slow run is recognized as one.
+```markdown
+# <Machine> (<institution>)
 
-The {doc}`squid` page is the template.
+One paragraph: what the machine is, how its GPUs are handed out, when this page was
+checked, and a link to the site's own documentation.
+
+## Installation
+
+The commands that build the environment on this machine, ending with the two checks:
+`mpi4py` reports the MPI the jobs launch with, and OpenMM lists the CUDA platform.
+
+## Running with the queueing system
+
+The scheduler's commands and directives; how each rank takes its own GPU; the launch
+line and why it is written that way; the test job script and what its output must
+show; the production job script.
+
+## Good to know
+
+Queues and limits; where the output files go; the speed to expect per replica; the
+symptoms of each mistake made so far, and its cause.
+```

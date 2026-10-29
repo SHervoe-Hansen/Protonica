@@ -11,28 +11,10 @@ checked on the machine in October 2026, and the two job scripts are the ones tha
 [Cybermedia Center's pages](https://www.hpc.cmc.osaka-u.ac.jp/en/) have the current queues, limits and
 modules.
 
-## The machine
+## Installation
 
-The scheduler is NEC's NQSV: `qsub script.sh` submits a request, `qstat` lists yours, `qdel <id>`
-cancels one, and the directives in a script start with `#PBS`. A GPU node has eight A100 (40 GB,
-SXM4), 76 CPU cores and, at the time of writing, driver 590, which runs the CUDA 13 builds of OpenMM.
-Three queues matter here. `DBG` gives up to two whole GPU nodes for ten minutes after a wait of minutes
-to an hour, and is the one to test in. `SQUID` gives whole GPU nodes, `-b N` of them, for up to 120
-hours. `SQUID-S` shares a node and gives at most four GPUs, so it cannot hold a run of eight replicas
-per node and is not used here.
-
-Two MPI stacks are installed, and both provide an `mpirun`: OpenMPI 4.1 comes with
-`module load BaseGPU/2025` and Intel MPI 2021.11 with `module load BaseCPU/2026`. The `#PBS -T` option
-tells NQSV which one a job uses, and `mpi4py` must have been built against that same one. The scripts
-below use Intel MPI throughout.
-
-A request with `-b N` writes `<name>.o<id>` and `<name>.e<id>` into the submission directory, each with
-a `job:0000` … `job:000N` section per node. The `.e` file collects stderr, which includes the modules'
-loading messages and Python's error messages, so a job that stops at once has its reason there.
-
-## The environment
-
-Build the environment as in {doc}`../installation`, then add `mpi4py` compiled against Intel MPI:
+Build the environment as in {doc}`../installation`, then add `mpi4py` compiled against Intel MPI,
+the MPI the jobs below are launched with:
 
 ```bash
 git clone https://github.com/SHervoe-Hansen/Protonica.git
@@ -58,12 +40,21 @@ if conda resolves a build for a CUDA newer than the driver, pin `cuda-version` i
 python -c "import openmm as mm; print([mm.Platform.getPlatform(i).getName() for i in range(mm.Platform.getNumPlatforms())])"
 ```
 
-must list `CUDA`. The job scripts activate the environment with `source ~/.bashrc` followed by
+must list `CUDA`. The job scripts below activate the environment with `source ~/.bashrc` followed by
 `conda activate protonica`, that is, through the block `conda init` writes into `~/.bashrc`; if your
 shell is set up differently, change those two lines.
 
+## Running with the queueing system
+
+The scheduler is NEC's NQSV: `qsub script.sh` submits a request, `qstat` lists yours, `qdel <id>`
+cancels one, and the directives in a script start with `#PBS`. `#PBS -b N` asks for `N` whole GPU
+nodes of eight A100 each, so a request runs `8 × N` replicas, eight per node. Two MPI stacks are
+installed, and both provide an `mpirun`: OpenMPI 4.1 comes with `module load BaseGPU/2025` and Intel
+MPI 2021.11 with `module load BaseCPU/2026`. `#PBS -T intmpi` tells NQSV that the job uses the latter,
+the one `mpi4py` above was built against.
+
 (squid-one-replica-per-gpu)=
-## One replica per GPU
+### One replica per GPU
 
 OpenMM runs on GPU 0 unless told otherwise. Eight ranks on a node then share one A100 and run at an
 eighth of the speed each while seven GPUs idle, and nothing reports it; the first runs on SQUID did
@@ -92,7 +83,7 @@ is a multiple of eight; for the example's range of −3 to 8, two nodes take
 `PH_LADDER = [-3 + 11 * i / 15 for i in range(16)]` (0.73 pH units apart) and four nodes the same with
 `/ 31` and `range(32)` (0.35 apart). The driver refuses to start when the count does not match.
 
-## Launching: eight ranks per node
+### The launch line
 
 With `#PBS -T intmpi`, NQSV sets `NQSV_MPIOPTS` to `-machinefile <file>`, and the manual's
 `mpirun ${NQSV_MPIOPTS} -np N` is right for a CPU job that uses every core. That file lists each node
@@ -110,13 +101,12 @@ sets it through `I_MPI_HYDRA_BOOTSTRAP_EXEC`, not through `NQSV_MPIOPTS`). Verif
 first form put 16 of 16 ranks on one node, this one 8 and 8. A one-node test cannot tell the two
 apart, which is why the test job below takes two.
 
-## The job scripts
+### The test job
 
 Both scripts expect the driver and its structure (`run_ph_remd.py` and `3LZT.pdb` from the example, or
 your own) in the submission directory, read the number of nodes from the allocation, and start eight
-ranks per node. Replace `hpXXXXXX` with your group.
-
-### The test: two nodes, ten minutes
+ranks per node. Replace `hpXXXXXX` with your group. The test takes two nodes of the `DBG` queue for
+about two minutes:
 
 ```bash
 #!/bin/bash
@@ -163,7 +153,7 @@ In its `.o` file, the `compute apps` block must list eight `python` processes wi
 `gpu_uuid`, and the last block 16 lines, `GPU 0 of gpu0705` to `GPU 7 of gpu0706`, each with a count
 of 1. The `.e` file must not contain `ranks on this node`.
 
-### Production
+### The production job
 
 ```bash
 #!/bin/bash
@@ -201,7 +191,23 @@ nvidia-smi --query-gpu=index,name,driver_version,compute_mode --format=csv
 mpirun -hostfile "$PBS_NODEFILE" -np $NP -ppn 8 python run_ph_remd.py
 ```
 
-## Speed
+## Good to know
+
+### Queues
+
+`DBG` gives up to two whole GPU nodes for ten minutes after a wait of minutes to an hour, and is the
+one to test in. `SQUID` gives whole GPU nodes, `-b N` of them, for up to 120 hours. `SQUID-S` shares a
+node and gives at most four GPUs, so it cannot hold a run of eight replicas per node and is not used
+here. A GPU node has eight A100 (40 GB, SXM4), 76 CPU cores and, at the time of writing, driver 590,
+which runs the CUDA 13 builds of OpenMM.
+
+### Output files
+
+A request with `-b N` writes `<name>.o<id>` and `<name>.e<id>` into the submission directory, each with
+a `job:0000` … `job:000N` section per node. The `.e` file collects stderr, which includes the modules'
+loading messages and Python's error messages, so a job that stops at once has its reason there.
+
+### Speed
 
 Lysozyme in a 1 nm octahedron of TIP3P, about 16 000 atoms at a 2 fs step, runs at about 600 ns/day
 per replica on one A100 as plain MD, and at about 190 ns/day once the hybrid engine's titration sweeps
@@ -210,7 +216,7 @@ defaults (116 ns of equilibration, 150 ns of exchange per replica) a run therefo
 however many nodes it has, since every replica has its own GPU. Sharing shows as a clean division: two
 replicas on one GPU get about 280 ns/day each of plain MD, eight get an eighth.
 
-## When something is off
+### When something is off
 
 `N ranks on this node (gpu0705), but GPUS_PER_NODE = 8`
 : The launch line put more than eight ranks on a node. Use the `-hostfile "$PBS_NODEFILE" … -ppn 8`
