@@ -30,6 +30,7 @@ way on the next:
 :maxdepth: 1
 
 squid
+miyabi-g
 ```
 
 ## Writing a page for a new machine

@@ -62,7 +62,7 @@ molecular dynamics with the titration attempts.
   protein with the hybrid explicit/GB engine, follow {doc}`hybrid-quickstart`.
 - For running a complete system or calibrating a force field, see the {doc}`guide/index`.
 - To run on a cluster, the {doc}`supercomputers/index` pages record what each machine needs and the
-  job scripts tested on it, starting with {doc}`SQUID <supercomputers/squid>`.
+  job scripts tested on it: {doc}`SQUID <supercomputers/squid>` and {doc}`Miyabi-G <supercomputers/miyabi-g>`.
 - The {doc}`theory/index` describes the method: the acceptance criterion, NCMC switching, and
   $\Delta G_\text{ref}$ calibration.
 - The {doc}`api/index`, generated from the source, documents the individual classes and functions.
