@@ -30,6 +30,12 @@ cd $PBS_O_WORKDIR
 mpirun -n 12 python run_ph_remd.py
 ```
 
+On nodes with several GPUs, the ranks on a node take its GPUs in order (node-local rank →
+`DeviceIndex`), unless the launcher confines each rank to one GPU through `CUDA_VISIBLE_DEVICES`; set
+`GPUS_PER_NODE` to the node's GPU count and the run refuses any other number of ranks per node. The
+documentation's *Supercomputers* pages (`docs/supercomputers/`) hold job scripts tested on specific
+machines.
+
 The settings at the top of the script (the pH ladder, which residues titrate, the engine, and the
 equilibration and production lengths) are the ones to edit. With the defaults, 116 ns of equilibration
 and 150 ns of exchange per replica, the run takes about 20 hours on GH200 GPUs. For a first try, divide
