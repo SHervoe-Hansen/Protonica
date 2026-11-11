@@ -4,6 +4,7 @@
   "sources": [
     "Y. Nozaki and C. Tanford, Examination of titration behavior, Methods Enzymol. 11, 715-734 (Elsevier, 1967).",
     "D. Bashford, D. A. Case, C. Dalvit, L. Tennant and P. E. Wright, Electrostatic calculations of side-chain pKa values in myoglobin and comparison with NMR data for histidines, Biochemistry 32, 8045-8056 (1993) -- histidine tautomer channels.",
+    "M. Tanokura, 1H-NMR study on the tautomerism of the imidazole ring of histidine residues: I. Microscopic pK values and molar ratios of tautomers in histidine-containing peptides, Biochim. Biophys. Acta 742, 576-585 (1983) -- which tautomer each histidine channel forms; its values for N-acetyl-histidine methylamide, 6.53 to the N-epsilon2-H tautomer and 6.92 to the N-delta1-H one, as quoted by M. R. Preimesberger et al., Biochemistry 54, 6896 (2015).",
     "J. Kyte, Structure in Protein Chemistry, 2nd ed. (Garland Science, 2006)."
   ],
 
@@ -16,6 +17,8 @@
     },
     "note": "Amber calibrates its GB reference energies against these values at saltcon = 0.1 M; the hybrid engine's reference energies are calibrated at the same GB salt."
   },
+
+  "channel_keys": "Each value belongs to one deprotonation channel and is keyed by the titratable proton that channel removes ('default': every titratable proton of the residue). A histidine tautomer is named after the proton it KEEPS, so the names cross over: 'HD1' is the pKa of HIP -> HIE and 'HE2' that of HIP -> HID. Experiment finds HIE, the N-epsilon2-H tautomer, the favoured neutral form (Tanokura 1983), so the lower value belongs to 'HD1' and the model compound's neutral forms stand at HIE:HID = 4:1. Amber's cpin has the two the other way round: PKA_CORR 7.1, 0.6 and 0.0 for HIP, HID and HIE, i.e. 6.5 for HIP -> HID and 7.1 for HIP -> HIE, hence HID:HIE = 4:1. Exchange the two values to reproduce an Amber run.",
 
   "residues": {
     "AS4": {

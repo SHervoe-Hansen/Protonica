@@ -7,12 +7,23 @@ residues the builder can titrate, key for key: the acceptance criterion pairs ea
 1:1 with a reference energy, so a stray entry in one table without a match in the other (the old
 ARG/NTER/CTER placeholders) would either sit unused or, once made reachable, feed the criterion an
 uncalibrated 0.0. These tests pin that the three sources agree.
+
+They also pin which of histidine's two channels holds which pKa. The table is keyed by the proton a
+channel removes, while a tautomer is named after the proton it keeps, so the two values are easy to
+attach to the wrong tautomer, as Amber's reference set does.
 """
 import json
 import math
 
+import pytest
+from openmm import unit as u
+
 from protonica import DATA_DIR
+from protonica.cphforcefield import CpHForceField
+from protonica.moves import Proposal
 from protonica.protonationbuilder import TITRATABLE_NAME_MAP
+from protonica.titration import protonation_bias
+from protonica.titration_data import TitrationSite
 
 # The residues the builder can actually build (the values of the name map): AS4, GL4, HIP, CYS,
 # LYS, TYR. This is the single source of truth the data tables are checked against.
@@ -54,6 +65,48 @@ def test_experimental_pka_values_are_plausible():
     for res, channels in pka.items():
         for ch, value in channels.items():
             assert 0.0 < value < 14.0, f"{res}:{ch} pKa = {value}"
+
+
+def test_histidine_pka_values_are_keyed_by_the_proton_that_leaves():
+    # NMR finds the blocked amino acid's neutral form mostly in the N-epsilon2-H tautomer, HIE:
+    # Tanokura (Biochim. Biophys. Acta 742, 576, 1983) has the cation dissociate to it with a pK of
+    # 6.53 and to the N-delta1-H tautomer, HID, with 6.92, and the table's 6.5 and 7.1 stand in that
+    # order. Reaching HIE removes HD1 and reaching HID removes HE2, so each value sits under the
+    # OTHER tautomer's proton.
+    # Regression: Amber's cpin attaches the two values to the tautomer names instead (PKA_CORR 7.1,
+    # 0.6 and 0.0 for HIP, HID and HIE, i.e. 6.5 for HIP -> HID and 7.1 for HIP -> HIE). Copying it
+    # exchanges the tautomers' populations and moves the pKa of every histidine whose environment
+    # tells them apart.
+    pka = _load("pKa.json")["residues"]["HIP"]
+    assert pka["HD1"] == pytest.approx(6.5)      # HIP -> HIE
+    assert pka["HE2"] == pytest.approx(7.1)      # HIP -> HID
+
+
+def test_histidine_tautomers_titrate_at_their_experimental_channel_pka():
+    # The same assignment through the acceptance bias, on the HIP states of the shipped force field,
+    # each tautomer identified by the proton it still carries rather than by its state index. With
+    # the reference energy zeroed, a deprotonation's bias is -RT ln10 (pH - pKa).
+    states = CpHForceField(str(DATA_DIR / "amber10-constph.xml")).getResidueStates("HIP")
+    site = TitrationSite(residue_index=0, residue_name="HIP", protonation_states=states,
+                         current_state=0)
+    carried = [{atom.name for atom in state.atoms
+                if atom.name in ("HD1", "HE2") and atom.nonbonded_params.charge != 0}
+               for state in states]
+    hip, hid, hie = (carried.index(protons) for protons in ({"HD1", "HE2"}, {"HD1"}, {"HE2"}))
+
+    rt = u.MOLAR_GAS_CONSTANT_R * (298.15 * u.kelvin)
+    no_reference = {"residues": {"HIP": {"HD1": 0.0, "HE2": 0.0}}}
+
+    def bias(old, new, pH=7.0):
+        proposal = Proposal(sites=[0], old_states=[old], new_states=[new])
+        return float(protonation_bias(proposal, [site], _load("pKa.json"), no_reference,
+                                      pH=pH, rt_energy=rt) / rt)
+
+    ln10 = math.log(10.0)
+    assert 7.0 + bias(hip, hie) / ln10 == pytest.approx(6.5)
+    assert 7.0 + bias(hip, hid) / ln10 == pytest.approx(7.1)
+    # ...so the model compound's neutral forms split four to one in favour of HIE, as in experiment.
+    assert math.exp(-bias(hid, hie)) == pytest.approx(10.0 ** 0.6)
 
 
 def test_unsupported_residues_are_not_titratable():
