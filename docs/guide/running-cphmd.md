@@ -195,3 +195,22 @@ site at that sweep. The indices are small integers whose meaning is specific to 
 mapping, and how to read or preset it, is the subject of {doc}`protonation-states`. The header
 additionally records the system name, the temperature, the ionic strength, and, for each site, the
 residue name, chain, sequence number, and the list of possible state indices.
+
+### The protonation states of saved frames
+
+The log above has one record per titration sweep, which is not one per trajectory frame, and a
+trajectory file has no field for protonation states. To know the states a frame was sampled in, write
+the trajectory through a {class}`~protonica.reporters.FrameLogReporter`:
+
+```python
+from openmm import app
+from protonica.reporters import FrameLogReporter
+
+sim.reporters.append(FrameLogReporter(app.XTCReporter("traj.xtc", 5000), "traj.frames.pro"))
+```
+
+The wrapped reporter writes the trajectory as it always does, and each time it writes a frame, one
+record goes to the frame log `traj.frames.pro`. The file has the format of the protonation log and is
+read the same way, so `load_log("traj.frames.pro")["records"][i]` holds the step, time, pH and states
+of frame `i`. Attach the reporter after the pH is set. In a pH replica-exchange run the same file is
+what sorts the frames by pH, as described in {doc}`replica-exchange`.

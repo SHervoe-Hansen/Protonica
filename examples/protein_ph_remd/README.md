@@ -41,8 +41,19 @@ equilibration and production lengths) are the ones to edit. With the defaults, 1
 and 150 ns of exchange per replica, the run takes about 20 hours on GH200 GPUs. For a first try, divide
 both lengths by ten.
 
-Each replica writes `protonation_data_replica_<rank>.pro`. A replica follows its own trajectory, and
-each record notes the pH that sweep ran at.
+The run writes, with `<rank>` from 0 to 11:
+
+| file | what it holds |
+|------|---------------|
+| `protonation_data_replica_<rank>.pro` | The protonation states after every titration sweep. |
+| `trajectory_replica_<rank>.xtc` | A frame every `FRAME_EVERY_PS` (100 ps) of the production run. |
+| `trajectory_replica_<rank>.frames.pro` | The step, pH and protonation states of each frame. |
+| `exchange.log` | Which replica held which pH after every round of swaps. |
+| `solvated.pdb` | The solvated system, to load the trajectories with. |
+
+A replica follows its own trajectory while its pH changes with every accepted swap, so each of its
+files is a mixture of all the pH values it visited. Every record and every frame notes the pH it was
+sampled at, and the steps below sort by it.
 
 ## Analysing it
 
@@ -53,6 +64,26 @@ python -m protonica.analysis "protonation_data_replica_*.pro" --out-prefix hewl
 This regroups the records by pH into one time series per pH, fits a Hill curve to every site, prints the
 pKa table, and writes `hewl_titration.csv`, `hewl_pka.json` and, with matplotlib,
 `hewl_titration_curves.png`.
+
+To look at the structures sampled at one pH, sort the frames of the twelve trajectories by pH:
+
+```bash
+python -m protonica.demux "trajectory_replica_*.xtc"
+```
+
+This writes one trajectory for each pH, `pH_-3.0.xtc` to `pH_8.0.xtc`, each with a frame log
+`pH_<value>.frames.pro` that holds the protonation states of its frames. The frames are copied as they
+are, so nothing is lost to a second compression. Load them with `solvated.pdb` as the topology.
+
+How well the replicas moved along the ladder is in the exchange log:
+
+```bash
+python -m protonica.replica_exchange exchange.log
+```
+
+It prints the swap acceptance of every neighbour pair and the number of round trips each replica made
+from one end of the ladder to the other and back. The user guide's page on replica exchange
+(`docs/guide/replica-exchange.md`) describes both commands, and how to continue a run that stopped.
 
 ## What to expect
 

@@ -13,6 +13,13 @@ and afterwards turn the replica logs into titration curves and pKa:
 
     python -m protonica.analysis "protonation_data_replica_*.pro" --out-prefix hewl
 
+Each replica also writes a trajectory, in which the pH changes with every accepted swap. Sort the
+frames into one trajectory for each pH (to be loaded with solvated.pdb, which the run writes), and see
+how well the replicas moved along the ladder, with:
+
+    python -m protonica.demux "trajectory_replica_*.xtc"
+    python -m protonica.replica_exchange exchange.log
+
 On one GH200 per replica, the defaults below (116 ns of equilibration, 150 ns of exchange) take about
 20 hours, and give an RMSE of about 1.1 pKa against experiment, close to the paper's 0.9 with Amber.
 For a first try, cut EQUILIBRATION_NS and PRODUCTION_NS by a factor of ten.
@@ -25,6 +32,7 @@ ENGINE = "hybrid"                     # "hybrid" (Amber's explicit/GB scheme) or
 EQUILIBRATION_NS = 116.0              # MD in the starting protonation states, per replica
 PRODUCTION_NS = 150.0                 # constant-pH MD with pH exchanges, per replica
 MD_STEPS_PER_SWEEP = 250              # 0.5 ps of MD between titration sweeps (and swap rounds)
+FRAME_EVERY_PS = 100.0                # trajectory frames during production (None: no trajectory)
 SALT_M = 0.1                          # NaCl added on top of the neutralizing ions
 GPUS_PER_NODE = None                  # GPUs per node: set it to refuse any other number of ranks per node
 # =================================================================
@@ -50,6 +58,7 @@ from protonica.integrator import createCpHMDIntegrator            # noqa: E402
 from protonica.moves import Scheduler                             # noqa: E402
 from protonica.protonationbuilder import ProtonationBuilder, TITRATABLE_NAME_MAP  # noqa: E402
 from protonica.replica_exchange import PHReplicaExchange          # noqa: E402
+from protonica.reporters import FrameLogReporter                  # noqa: E402
 
 comm = MPI.COMM_WORLD
 if comm.size != len(PH_LADDER):
@@ -102,6 +111,14 @@ system = forcefield.createSystem(solvated.topology, nonbondedMethod=app.PME,
                                  nonbondedCutoff=1.0 * u.nanometers,
                                  constraints=app.HBonds, rigidWater=True)
 system.addForce(mm.MonteCarloBarostat(1.0 * u.bar, temperature, 25))
+if FRAME_EVERY_PS:
+    # The frames of all replicas are later sorted into one trajectory per pH, so the copies of the
+    # system the ranks built must have the same atoms. Where the ions start differs between them;
+    # their number, and that of the waters, should not.
+    if len(set(comm.allgather(solvated.topology.getNumAtoms()))) != 1:
+        sys.exit("The replicas were built with different numbers of atoms; start the run again.")
+    if rank == 0:                                   # the structure to load the trajectories with
+        app.PDBFile.writeFile(solvated.topology, solvated.positions, "solvated.pdb")
 
 # ---- The constant-pH simulation, one per replica ---------------------------
 integrator = createCpHMDIntegrator(langevin_temperature=temperature,
@@ -141,13 +158,26 @@ log(f"equilibrated {EQUILIBRATION_NS:g} ns")
 
 # ---- Constant-pH MD with pH replica exchange --------------------------------
 # Replica r starts at PH_LADDER[r]; after every sweep, replicas at neighbouring pH try to swap. Each
-# replica's log follows its own trajectory and records, sweep by sweep, the pH it ran at.
-remd = PHReplicaExchange(sim, PH_LADDER)
+# replica's log follows its own trajectory and records, sweep by sweep, the pH it ran at. Rank 0
+# writes which replica held which pH after every round of swaps to exchange.log.
+remd = PHReplicaExchange(sim, PH_LADDER, exchange_log="exchange.log", overwrite=True)
 sim.openProtonationLog(f"protonation_data_replica_{rank}.pro", system_name="HEWL_3LZT",
                        ionic_strength_M=SALT_M, overwrite=True, sync=False)
+# The trajectory goes through a FrameLogReporter, which notes the step, pH and protonation states of
+# every frame in a frame log beside it: an XTC file has no place for them, and protonica.demux needs
+# the pH to sort the frames. It is attached here, once the replica has its pH.
+frame_log = None
+if FRAME_EVERY_PS:
+    trajectory = app.XTCReporter(f"trajectory_replica_{rank}.xtc",
+                                 round(FRAME_EVERY_PS * steps_per_ns / 1000))
+    frame_log = FrameLogReporter(trajectory, f"trajectory_replica_{rank}.frames.pro")
+    sim.reporters.append(frame_log)
 sweeps = int(PRODUCTION_NS * steps_per_ns / MD_STEPS_PER_SWEEP)
 remd.run(sweeps, MD_STEPS_PER_SWEEP)
 sim.closeProtonationLog()
+if frame_log is not None:
+    frame_log.close()
+remd.close()
 
 log(f"done; ends at pH {remd.pH:g}; titration acceptance {sim.acceptance_rate:.3f}")
 if rank == 0:
