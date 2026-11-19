@@ -103,8 +103,9 @@ For every pH of the ladder it writes three files, named after the pH as in `pH_4
 | `pH_<value>.frames.pro` | Its frame log: the step, time and protonation states of each frame. |
 | `pH_<value>.pro` | The sweep records at that pH. |
 
-The option `--out-prefix` replaces the `pH_` and may hold a directory, and `--overwrite` replaces
-files that exist. The frames of the replicas are matched by their simulation step, and at every step
+The option `--out-prefix` replaces the `pH_` and may hold a directory, `--overwrite` replaces files
+that exist, and `--frame-log-suffix` names the frame logs when they were not given the usual
+`.frames.pro`. The frames of the replicas are matched by their simulation step, and at every step
 each pH of the ladder must be held by exactly one replica. If it is not, because the pattern misses a
 replica or also matches the files of another run, the command stops with an error instead of writing a
 trajectory with frames of another pH in it.

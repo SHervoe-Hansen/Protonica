@@ -7,6 +7,8 @@ states the frame was sampled at, stay paired with the trajectory when a run is c
 never leave a frame behind whose pH is unknown without saying so.
 """
 import os
+import struct
+import warnings
 
 import pytest
 import openmm as mm
@@ -21,14 +23,14 @@ from protonica.reporters import FrameLogReporter
 from protonica.tests.test_hybrid import _vacuum_compound
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
-_TABLE = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": -141.0}}}
 
 
-def _simulation():
-    """ACE-AS4-NME in vacuum with the hybrid engine: titrates within a few sweeps around pH 4."""
-    system, topology, positions, sites = _vacuum_compound("AS4")
+def _simulation(res="AS4"):
+    """ACE-<res>-NME in vacuum with the hybrid engine; AS4 titrates within a few sweeps around pH 4."""
+    system, topology, positions, sites = _vacuum_compound(res)
+    table = {"metadata": {"units": "kJ/mol"}, "residues": {res: {"default": -141.0}}}
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        hybrid=HybridGBOptions(relaxation_steps=2), reference_energies=_TABLE)
+                        hybrid=HybridGBOptions(relaxation_steps=2), reference_energies=table)
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(sim.temperature)
     return sim
@@ -36,6 +38,12 @@ def _simulation():
 
 def _states(sim):
     return {str(site.residue_index): int(site.current_state) for site in sim.titrationSites}
+
+
+def _dcd_frames(path):
+    """The frame count a DCD file's header holds, kept up to date by OpenMM's writer."""
+    with open(path, "rb") as handle:
+        return struct.unpack("<i", handle.read(12)[8:12])[0]
 
 
 def test_every_frame_gets_a_record_of_what_it_was_sampled_at(tmp_path):
@@ -71,6 +79,29 @@ def test_every_frame_gets_a_record_of_what_it_was_sampled_at(tmp_path):
     assert not is_frame_log(read_header(str(tmp_path / "run.pro")))
     for key in ("residues", "temperature_K", "system_name", "ionic_strength_M"):
         assert frames[key] == sweeps[key]
+
+
+def test_the_header_is_taken_from_the_arguments_or_the_open_sweep_log(tmp_path):
+    xtc, log = str(tmp_path / "run.xtc"), str(tmp_path / "run.frames.pro")
+    sim = _simulation()
+    sim.setpH(4.0)
+    sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log, sync=True))
+    sim.step(2)
+    sim.reporters.pop().close()
+    header = read_header(log)                 # no sweep log open: the defaults
+    assert header["system_name"] == "Protonica" and header["ionic_strength_M"] == 0.0
+    assert is_frame_log(header) and len(load_log(log)["records"]) == 1
+
+    sim.openProtonationLog(str(tmp_path / "run.pro"), system_name="AS4 in vacuum",
+                           ionic_strength_M=0.15, sync=False)
+    sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log, system_name="frames",
+                                          ionic_strength_M=0.3))
+    sim.step(2)
+    sim.reporters.pop().close()
+    sim.closeProtonationLog()
+    header = read_header(log)                 # the arguments win over the open sweep log
+    assert header["system_name"] == "frames" and header["ionic_strength_M"] == 0.3
+    assert header["residues"] == read_header(str(tmp_path / "run.pro"))["residues"]
 
 
 def test_a_new_reporter_starts_both_files_afresh(tmp_path):
@@ -156,6 +187,44 @@ def test_append_refuses_a_trajectory_that_does_not_fit_its_log(tmp_path):
                                           str(tmp_path / "sweeps.pro"), append=True))
     with pytest.raises(ValueError, match="not a frame log"):
         sim.step(2)
+
+
+def test_append_refuses_a_log_of_other_titratable_residues(tmp_path):
+    xtc, log = str(tmp_path / "run.xtc"), str(tmp_path / "run.frames.pro")
+    sim = _simulation("AS4")
+    sim.setpH(4.0)
+    sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log))
+    sim.step(4)
+    sim.reporters.pop().close()
+
+    other = _simulation("CYS")                # the same residue index, another residue
+    other.setpH(8.0)
+    other.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2, append=True), log, append=True))
+    with pytest.raises(ValueError, match="other titratable residues"):
+        other.step(2)
+    assert len(load_log(log)["records"]) == 2 # and the log is left as it was
+
+
+def test_a_dcd_trajectory_gets_a_frame_log_too(tmp_path):
+    dcd, log = str(tmp_path / "run.dcd"), str(tmp_path / "run.frames.pro")
+    sim = _simulation()
+    sim.setpH(4.0)
+    sim.reporters.append(FrameLogReporter(app.DCDReporter(dcd, 2), log))
+    sim.step(6)
+    sim.reporters.pop().close()
+    assert _dcd_frames(dcd) == len(load_log(log)["records"]) == 3
+
+    # Only XTC frames are counted when a log is continued. A DCD file is taken to fit its log,
+    # whether the reporter is told which file it writes or not.
+    for trajectory in (None, dcd):
+        sim.reporters.append(FrameLogReporter(app.DCDReporter(dcd, 2, append=True), log,
+                                              append=True, trajectory=trajectory))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            sim.step(2)
+        sim.reporters.pop().close()
+    assert _dcd_frames(dcd) == len(load_log(log)["records"]) == 5
+    assert [r["step"] for r in load_log(log)["records"]] == [2, 4, 6, 8, 10]
 
 
 def test_no_frame_is_written_while_the_ph_is_unknown(tmp_path):

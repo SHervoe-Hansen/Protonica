@@ -85,7 +85,7 @@ from .io import CpHMDLogWriter, is_frame_log, iter_records, read_header
 
 PathOrPattern = Union[str, "os.PathLike[str]"]
 
-#: What a trajectory's frame log is called: the trajectory's name with this in place of its extension.
+#: A trajectory's frame log is named after the trajectory, with this in place of the extension.
 FRAME_LOG_SUFFIX = ".frames.pro"
 
 XTC_MAGIC = 1995                # the classic XTC frame; 2023 marks the format for very large systems

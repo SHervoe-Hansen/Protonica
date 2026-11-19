@@ -73,11 +73,12 @@ from typing import Any, BinaryIO, Dict, Iterable, Iterator, List, Optional, Tupl
 FILE_MAGIC = b"CPHMDLG1"      # 8 bytes
 VERSION = 1
 
-# What the records of a log are, as its header's ``format`` string states. A sweep log has one record
-# per titration sweep: the states that sweep ended in, at the MD step it followed. A frame log has one
-# record per frame of the trajectory file it accompanies: the step, time, pH and protonation states
-# of the system as that frame was written, record i describing frame i.
+#: The header's ``format`` string of a sweep log, which has one record per titration sweep, holding
+#: the states that sweep ended in, at the MD step it followed.
 SWEEP_LOG_FORMAT = "CpHMD_protonation_states_v1"
+#: The header's ``format`` string of a frame log, which has one record per frame of the trajectory
+#: file it accompanies, holding the step, time, pH and protonation states of the system as that frame
+#: was written, record i describing frame i.
 FRAME_LOG_FORMAT = "CpHMD_trajectory_frames_v1"
 
 HEADER_COMMIT = b"HEND"

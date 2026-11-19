@@ -296,6 +296,39 @@ def test_rejected_swaps_are_counted_and_leave_the_replicas_in_place(tmp_path):
     assert log.round_trips().tolist() == [0, 0]
 
 
+def test_the_ladder_must_fit_the_replicas_and_the_options_each_other():
+    alone = _ThreadComm(_ThreadComm._Shared(3), 0)      # the checks come before any communication
+    with pytest.raises(ValueError, match="2 pH values for 3 replicas"):
+        PHReplicaExchange(_Stub(), [1.0, 2.0], comm=alone)
+    with pytest.raises(ValueError, match="repeated values"):
+        PHReplicaExchange(_Stub(), [1.0, 1.0, 2.0], comm=alone)
+    with pytest.raises(ValueError, match="needs the exchange_log"):
+        PHReplicaExchange(_Stub(), _LADDER, comm=alone, resume=True)
+    with pytest.raises(ValueError, match="set one of them"):
+        PHReplicaExchange(_Stub(), _LADDER, comm=alone, exchange_log="x.log", resume=True,
+                          overwrite=True)
+
+
+def test_swaps_every_so_many_cycles_are_logged_when_they_take_place(tmp_path):
+    path = str(tmp_path / "exchange.log")
+
+    def body(comm):
+        sim = _Stub()
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchange_log=path)
+        with pytest.raises(ValueError, match="exchange_every"):
+            remd.run(1, 5, exchange_every=0)
+        remd.run(6, 5, exchange_every=2)                 # six cycles of five steps, three rounds
+        remd.close()
+        return remd
+
+    results, errors = _run_as_ranks(len(_LADDER), body)
+    assert not errors, errors
+    log = load_exchange_log(path)
+    assert list(log.rounds) == [0, 1, 2, 3] and list(log.steps) == [0, 10, 20, 30]
+    assert log.ph_index.tolist() == _PATTERN[:4]
+    assert results[0].acceptance.tolist() == log.acceptance.tolist() == [1.0, 1.0]
+
+
 def test_resume_takes_the_ph_assignment_parity_and_counts_from_the_log(tmp_path):
     path = str(tmp_path / "exchange.log")
     assert not _stub_run(path, 7)[1]
@@ -376,6 +409,34 @@ def test_reading_tolerates_a_torn_last_line_but_no_other_damage(tmp_path):
     path.write_text(head)                                        # a run that never started
     log = load_exchange_log(str(path))
     assert len(log) == 0 and log.round_trips().sum() == 0 and log.attempts()[0].tolist() == [0]
+
+
+def test_a_log_without_a_ladder_or_without_rounds_is_said_to_be(tmp_path, capsys):
+    path = tmp_path / "exchange.log"
+    magic = "# Protonica pH replica exchange log, version 1\n"
+    path.write_text(magic + "# seed: 4\n0 0 0.0000 0 1\n")
+    with pytest.raises(ValueError, match="an unknown number of replicas"):
+        load_exchange_log(str(path))
+    path.write_text(magic + "# seed: 4\n")
+    with pytest.raises(ValueError, match="does not name its pH ladder"):
+        load_exchange_log(str(path))
+
+    # The ladder but no round: nothing to continue from, and no step has a pH in it.
+    path.write_text(magic + "# ladder: 2.0 3.0 4.0\n# seed: 3\n")
+    log = load_exchange_log(str(path))
+    with pytest.raises(ValueError, match="holds no round"):
+        log.index_at(5)
+    errors = _stub_run(str(path), 2, resume=True)[1]
+    assert len(errors) == len(_LADDER) and all("no round to continue from" in str(e) for e in errors)
+    assert main([str(path)]) == 0
+    assert "0 rounds of swaps" in capsys.readouterr().out
+
+    # One replica: a ladder without pairs, over which no round trip is possible.
+    path.write_text(magic + "# ladder: 4.0\n# seed: 3\n0 0 0.0000 0\n1 5 0.0100 0\n")
+    log = load_exchange_log(str(path))
+    assert log.attempts()[0].tolist() == [] and log.acceptance.tolist() == []
+    assert log.round_trips().tolist() == [0] and log.index_at(3).tolist() == [0]
+    assert main([str(path)]) == 0
 
 
 def test_command_line_prints_acceptance_and_round_trips(tmp_path, capsys):

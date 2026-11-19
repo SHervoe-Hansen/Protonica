@@ -93,7 +93,7 @@ class FrameLogReporter:
     reporter : reporter
         The reporter that writes the trajectory: OpenMM's ``XTCReporter`` or ``DCDReporter``, or any
         object with ``describeNextReport`` and ``report``.
-    file : str
+    file : str or path-like
         The frame log to write. By convention the trajectory's name with ``.frames.pro`` in place of
         its extension, which is where :mod:`protonica.demux` looks for it.
     append : bool, default=False
@@ -113,7 +113,7 @@ class FrameLogReporter:
     sync : bool, default=False
         ``fsync`` every record, which makes it survive a crash of the machine and not only of the
         process. Slower; rarely worth it, since the trajectory is not written that way either.
-    trajectory : str, optional
+    trajectory : str or path-like, optional
         The trajectory file ``reporter`` writes. Needed only for the frame count under
         ``append=True``, and found by itself for OpenMM's ``XTCReporter``.
 
@@ -182,6 +182,11 @@ class FrameLogReporter:
         ------
         AttributeError
             If the simulation's pH has not been set. Nothing is written then.
+        TypeError
+            If ``simulation`` is not a :class:`~protonica.cphsimulation.CpHSimulation`.
+        ValueError
+            On the first frame of a continued log (``append=True``) that does not fit its
+            trajectory or this simulation; see ``append``.
         """
         from openmm import unit
 

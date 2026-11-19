@@ -18,8 +18,9 @@ The replicas communicate through a communicator with ``rank``, ``size``, ``allga
 (an ``mpi4py`` ``COMM_WORLD`` by default, imported only when needed). Every rank gathers every
 replica's (pH index, proton count), and all ranks draw the same random numbers from a seed rank 0
 broadcasts, so each one reaches the same decisions without further messages. Each replica's
-protonation log records the pH of every sweep, so the per-pH time series are reassembled from the
-replica logs afterwards (see ``examples/anniversary_hewl/analyze_hewl.py``).
+protonation log records the pH of every sweep, so :mod:`protonica.analysis` reassembles the per-pH
+time series from the replica logs afterwards, and :mod:`protonica.demux` sorts the trajectories the
+replicas wrote (through a :class:`~protonica.reporters.FrameLogReporter`) into one per pH.
 
 Given ``exchange_log=``, rank 0 also writes the *exchange log*: a small text file with one line per
 round of swaps, holding the round, the MD step and time it took place at, and the ladder position of
@@ -485,11 +486,13 @@ class ExchangeLog:
         Raises
         ------
         ValueError
-            If a step is not after the start of the log, or the log's steps do not increase
-            throughout (a continued run that restarted its step counter), which leaves a step
-            without a single meaning.
+            If the log holds no round, if a step is not after the start of the log, or if the log's
+            steps do not increase throughout (a continued run that restarted its step counter),
+            which leaves a step without a single meaning.
         """
-        if len(self) == 0 or np.any(np.diff(self.steps) < 0):
+        if len(self) == 0:
+            raise ValueError("This exchange log holds no round, so no step has a pH in it.")
+        if np.any(np.diff(self.steps) < 0):
             raise ValueError("The steps of this exchange log do not increase throughout, so a step "
                              "does not identify a round.")
         steps = np.asarray(step, dtype=np.int64)

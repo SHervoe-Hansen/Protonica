@@ -122,6 +122,10 @@ def test_a_frame_cut_short_is_not_counted(tmp_path):
         handle.truncate(whole.offsets[3] + 20)
     index = index_xtc(path)
     assert len(index) == 3 and index.trailing == 20 and index.end == whole.offsets[3]
+    with open(path, "r+b") as handle:                    # and before the length of the coordinates
+        handle.truncate(whole.offsets[2] + 70)
+    index = index_xtc(path)
+    assert len(index) == 2 and index.trailing == 70 and index.end == whole.offsets[2]
 
     empty = tmp_path / "empty.xtc"
     empty.write_bytes(b"")
@@ -439,6 +443,25 @@ def test_command_line_says_what_it_cannot_sort(tmp_path, capsys):
     printed = capsys.readouterr()
     assert "note: replica_0.xtc: a half-written frame at its end left out" in printed.err
     assert "5 frames per pH" in printed.out
+
+
+def test_frame_logs_may_be_named_otherwise(tmp_path, capsys):
+    trajectories = _replica_trajectories(tmp_path)
+    for r in range(3):
+        os.rename(tmp_path / f"replica_{r}.frames.pro", tmp_path / f"replica_{r}.flog")
+    prefix = ["--out-prefix", str(tmp_path / "pH_")]
+    assert main(trajectories + prefix) == 1
+    assert "replica_0.xtc has no frame log" in capsys.readouterr().err
+    assert main(trajectories + prefix + ["--frame-log-suffix", ".flog"]) == 0
+    assert "each with its .flog" in capsys.readouterr().out
+    written = sorted(name for name in os.listdir(tmp_path) if name.startswith("pH_"))
+    assert written == sorted(f"pH_{label}{end}" for label in ("2.0", "3.0", "4.5")
+                             for end in (".xtc", ".flog"))
+    # The functions take path-like objects as well as strings.
+    plan, outputs = demux_xtc([tmp_path / f"replica_{r}.xtc" for r in range(3)],
+                              str(tmp_path / "again_"), frame_log_suffix=".flog")
+    assert outputs == [str(tmp_path / f"again_{label}.xtc") for label in ("2.0", "3.0", "4.5")]
+    assert plan.ph_index.tolist() == _SCHEDULE
 
 
 # ---------------------------------------------------------------------------
