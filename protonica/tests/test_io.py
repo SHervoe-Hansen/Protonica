@@ -12,6 +12,7 @@ Two layers:
   record is appended per completed ``run_ncmc_stage`` sweep (suppressible, and a no-op when
   no log is attached), with step / time / pH read from the running context.
 """
+import math
 import os
 
 import pytest
@@ -25,6 +26,10 @@ from protonica.io import (
     load_log,
     iter_records,
     read_header,
+    is_frame_log,
+    is_void_record,
+    FRAME_LOG_FORMAT,
+    SWEEP_LOG_FORMAT,
     REC_MAGIC,
     RECORD_FIXED,
     U64,
@@ -514,6 +519,49 @@ def test_sync_true_roundtrips(tmp_path):
         log.append(step=1, time=1.0, pH=7.0, states=[1, 2])
 
     assert load_log(path)["records"][0]["states"] == {"0": 1, "1": 2}
+
+
+def test_flush_makes_records_readable_while_the_log_is_open(tmp_path):
+    # With sync=False a record waits in the writer's buffer; a reader (or a process killed right
+    # after) sees it only once flushed. FrameLogReporter relies on this to keep log and
+    # trajectory in step without paying for an fsync per frame.
+    path = str(tmp_path / "open.logbin")
+    log = CpHMDLogWriter.create(path, _header(), sync=False)
+    log.append(step=1, time=0.002, pH=7.0, states=[1, 2])
+    assert load_log(path)["records"] == []
+    log.flush()
+    assert [r["step"] for r in load_log(path)["records"]] == [1]
+    log.append(step=2, time=0.004, pH=7.0, states=[0, 0])
+    log.flush()
+    assert [r["step"] for r in iter_records(path)] == [1, 2]
+    log.close()
+    log.flush()                                           # a no-op once closed
+    assert len(load_log(path)["records"]) == 2
+
+
+def test_frame_logs_are_told_from_sweep_logs_by_their_format(tmp_path):
+    # The strings are written into every log: changing one orphans the logs that hold the other.
+    assert SWEEP_LOG_FORMAT == "CpHMD_protonation_states_v1"
+    assert FRAME_LOG_FORMAT == "CpHMD_trajectory_frames_v1"
+    sweeps, frames = str(tmp_path / "run.pro"), str(tmp_path / "run.frames.pro")
+    CpHMDLogWriter.create(sweeps, _header(), sync=False).close()
+    CpHMDLogWriter.create(frames, _header(format=FRAME_LOG_FORMAT), sync=False).close()
+    assert is_frame_log(read_header(frames)) and is_frame_log(load_log(frames))
+    assert not is_frame_log(read_header(sweeps)) and not is_frame_log({})
+
+
+def test_a_record_without_a_ph_marks_an_unknown_frame(tmp_path):
+    # The placeholder FrameLogReporter writes for a frame it has no record of: it round-trips,
+    # keeps its place among the records, and is recognized by its pH alone.
+    path = str(tmp_path / "run.frames.pro")
+    with CpHMDLogWriter.create(path, _header(format=FRAME_LOG_FORMAT), sync=False) as log:
+        log.append(step=5, time=0.01, pH=4.0, states=[1, 2])
+        log.append(step=-1, time=math.nan, pH=math.nan, states=[0, 0])
+        log.append(step=15, time=0.03, pH=4.0, states=[0, 1])
+    records = load_log(path)["records"]
+    assert [is_void_record(r) for r in records] == [False, True, False]
+    assert records[1]["step"] == -1 and math.isnan(records[1]["time"])
+    assert [is_void_record(r) for r in iter_records(path, states_as_dict=False)] == [False, True, False]
 
 
 def test_multichunk_state_vector_and_possible_states_roundtrip(tmp_path, monkeypatch):

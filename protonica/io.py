@@ -12,6 +12,13 @@ before appending resumes (:class:`CpHMDLogWriter`). With ``sync=True`` every rec
 fsync'd, so the log survives a hard crash. :func:`load_log` reads a whole log eagerly and
 :func:`iter_records` streams it without holding every record in memory.
 
+Two kinds of log share this container, told apart by the ``format`` string of the header
+(:func:`is_frame_log`). A *sweep log* (:data:`SWEEP_LOG_FORMAT`) holds one record per titration
+sweep and is what the titration curves are computed from. A *frame log*
+(:data:`FRAME_LOG_FORMAT`) holds one record per frame of a trajectory file, written with that
+frame, and is what tells a frame's pH and protonation states afterwards (see
+:mod:`protonica.reporters` and :mod:`protonica.demux`).
+
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
 
@@ -65,6 +72,14 @@ from typing import Any, BinaryIO, Dict, Iterable, Iterator, List, Optional, Tupl
 # noinspection SpellCheckingInspection
 FILE_MAGIC = b"CPHMDLG1"      # 8 bytes
 VERSION = 1
+
+#: The header's ``format`` string of a sweep log, which has one record per titration sweep, holding
+#: the states that sweep ended in, at the MD step it followed.
+SWEEP_LOG_FORMAT = "CpHMD_protonation_states_v1"
+#: The header's ``format`` string of a frame log, which has one record per frame of the trajectory
+#: file it accompanies, holding the step, time, pH and protonation states of the system as that frame
+#: was written, record i describing frame i.
+FRAME_LOG_FORMAT = "CpHMD_trajectory_frames_v1"
 
 HEADER_COMMIT = b"HEND"
 REC_MAGIC = b"REC0"
@@ -1073,6 +1088,17 @@ class CpHMDLogWriter:
         if self.sync:
             _sync_file(f)
 
+    def flush(self) -> None:
+        """
+        Hand the records appended so far to the operating system, without an fsync.
+
+        With ``sync=False`` appended records wait in the process's write buffer, and a process
+        that is killed loses them. After a flush they survive the death of the process (though
+        not that of the machine, which only ``sync=True`` covers). A no-op once closed.
+        """
+        if not self.closed:
+            self._file.flush()
+
     def close(self) -> None:
         """
         Flush (and fsync, when ``sync`` is set) and close the log file.
@@ -1278,6 +1304,45 @@ def read_header(path: str) -> Dict[str, Any]:
         header, _, _ = _read_header_from_file(f)
 
     return header
+
+
+def is_frame_log(header: Dict[str, Any]) -> bool:
+    """
+    Whether a log holds one record per trajectory frame rather than one per titration sweep.
+
+    Parameters
+    ----------
+    header : dict
+        A decoded header, as :func:`read_header` or :func:`load_log` return it.
+
+    Returns
+    -------
+    bool
+        ``True`` for a frame log (:data:`FRAME_LOG_FORMAT`), ``False`` for anything else.
+    """
+    return header.get("format") == FRAME_LOG_FORMAT
+
+
+def is_void_record(record: Dict[str, Any]) -> bool:
+    """
+    Whether a frame-log record stands for a frame nothing is known about.
+
+    Record ``i`` of a frame log describes frame ``i`` of its trajectory. When a trajectory is
+    continued that holds more frames than its log has records (a run stopped between writing
+    a frame and its record), the gap is filled with records of this kind so that the later
+    ones keep their place. Their pH is not a number, and readers leave them out.
+
+    Parameters
+    ----------
+    record : dict
+        A record ``{"step", "time", "pH", "states"}`` as :func:`iter_records` yields it.
+
+    Returns
+    -------
+    bool
+        ``True`` if the record's pH is NaN.
+    """
+    return record["pH"] != record["pH"]
 
 
 def iter_records(

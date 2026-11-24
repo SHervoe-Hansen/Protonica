@@ -4,21 +4,25 @@ Tests for pH replica exchange (protonica.replica_exchange).
 The decision is checked on its own (sign, pairing, determinism), statistically (a ladder of exactly
 solvable one-site replicas must sample Henderson-Hasselbalch at every pH, which a wrong sign or a
 broken pairing would bias), and end to end on real CpHSimulations run as threads behind an
-in-process communicator, which stands in for MPI.
+in-process communicator, which stands in for MPI. The exchange log is checked on stand-in simulations
+whose swaps are all accepted, so the replicas move over the ladder in a pattern known beforehand, and
+against the replicas' own logs on real ones.
 """
 import math
 import threading
+import warnings
 
 import numpy as np
 import pytest
 import openmm as mm
+from openmm import unit
 
 from protonica.cphsimulation import CpHSimulation
 from protonica.hybrid import HybridGBOptions
 from protonica.integrator import createCpHMDIntegrator
 from protonica.io import load_log
-from protonica.replica_exchange import (LN10, PHReplicaExchange, attempt_exchanges,
-                                        exchange_log_probability)
+from protonica.replica_exchange import (LN10, ExchangeLog, PHReplicaExchange, attempt_exchanges,
+                                        exchange_log_probability, load_exchange_log, main)
 from protonica.tests.test_hybrid import _vacuum_compound
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
@@ -102,10 +106,10 @@ class _ThreadComm:
     """Per-rank view of an in-process communicator: allgather and bcast over threads."""
 
     class _Shared:
-        def __init__(self, size):
+        def __init__(self, size, timeout=None):
             self.size = size
             self.slots = [None] * size
-            self.barrier = threading.Barrier(size)
+            self.barrier = threading.Barrier(size, timeout=timeout)
 
     def __init__(self, shared, rank):
         self._shared, self.rank, self.size = shared, rank, shared.size
@@ -166,3 +170,316 @@ def test_replicas_swap_ph_consistently_and_log_it(tmp_path):
     assert all(len(records) == 30 for records in logs)
     for t in range(30):
         assert sorted(records[t]["pH"] for records in logs) == ladder
+
+
+# ---------------------------------------------------------------------------
+# The exchange log
+# ---------------------------------------------------------------------------
+
+def _run_as_ranks(size, body):
+    """Run ``body(comm)`` once per rank, each on a thread of its own. Returns the results by rank
+    and the exceptions raised.
+
+    A rank that fails does not abort the barrier, which would also break it for the ranks just
+    leaving it with the same error to raise. A rank left waiting for one that failed alone gives up
+    after the timeout instead."""
+    shared = _ThreadComm._Shared(size, timeout=30)
+    results, errors = {}, []
+
+    def rank_main(rank):
+        try:
+            results[rank] = body(_ThreadComm(shared, rank))
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=rank_main, args=(r,)) for r in range(size)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return results, errors
+
+
+class _Stub:
+    """What PHReplicaExchange asks of a simulation, with a proton count that never changes."""
+
+    def __init__(self, protons=1, step=0):
+        self.pH, self.protons, self.currentStep = None, protons, step
+        self.context = self.protonation = self
+
+    def setpH(self, pH):
+        self.pH = pH
+
+    def getTotalProtons(self):
+        return self.protons
+
+    def getState(self):
+        return self
+
+    def getTime(self):
+        return 0.002 * self.currentStep * unit.picosecond
+
+    def runCpHMD(self, cycles, md_steps, record=True):
+        self.currentStep += cycles * md_steps
+
+
+# Replicas with equal proton counts accept every swap. On three rungs the ladder positions of the
+# replicas then repeat every six rounds:
+_PATTERN = [[0, 1, 2], [1, 0, 2], [2, 0, 1], [2, 1, 0], [1, 2, 0], [0, 2, 1]]
+_LADDER = [2.0, 3.0, 4.0]
+
+
+def _stub_run(path, rounds, *, step=0, **options):
+    def body(comm):
+        sim = _Stub(step=step)
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchange_log=path, **options)
+        start = (remd.ph_index, sim.pH, remd._round, remd.n_attempted.copy())
+        remd.run(rounds, 5)
+        remd.close()
+        return start, remd
+    return _run_as_ranks(len(_LADDER), body)
+
+
+def test_exchange_log_holds_the_ladder_position_of_every_replica_after_each_round(tmp_path):
+    path = str(tmp_path / "exchange.log")
+    results, errors = _stub_run(path, 12)
+    assert not errors, errors
+
+    log = load_exchange_log(path)
+    assert len(log) == 13 and list(log.ladder) == _LADDER
+    assert list(log.rounds) == list(range(13))                  # round 0 is the start
+    assert list(log.steps) == [5 * r for r in range(13)]
+    assert log.times == pytest.approx([0.01 * r for r in range(13)])
+    assert log.ph_index.tolist() == [_PATTERN[r % 6] for r in range(13)]
+    assert list(log.pH[1]) == [3.0, 2.0, 4.0]
+    assert log.replica_at[2].tolist() == [1, 2, 0]              # replica 1 is at the lowest pH
+
+    # Six rounds tried each pair, all swaps went through, and every rank counted the same.
+    attempted, accepted = log.attempts()
+    assert attempted.tolist() == accepted.tolist() == [6, 6] and log.acceptance.tolist() == [1, 1]
+    for _, remd in results.values():
+        assert remd.n_attempted.tolist() == [6, 6] and remd.n_accepted.tolist() == [6, 6]
+        assert remd.ph_index == log.ph_index[-1, remd.comm.rank]
+    # Replicas 0 and 2 start at an end of the ladder and are back there, after the other end,
+    # every six rounds; replica 1 starts in the middle and has returned to its first end once.
+    assert log.round_trips().tolist() == [2, 1, 2]
+
+
+def test_a_step_belongs_to_the_round_before_it(tmp_path):
+    path = str(tmp_path / "exchange.log")
+    assert not _stub_run(path, 12)[1]
+    log = load_exchange_log(path)
+    # Round 1 took place at step 5, after the MD that led there: the configuration at step 5 was
+    # sampled at the starting pH, the one at step 6 at the pH from round 1.
+    assert log.index_at(5).tolist() == _PATTERN[0]
+    assert log.index_at(6).tolist() == _PATTERN[1]
+    assert log.index_at([1, 10, 11, 60, 99]).tolist() == [_PATTERN[k] for k in (0, 1, 2, 5, 0)]
+    with pytest.raises(ValueError, match="starts at step 0"):
+        log.index_at(0)
+
+
+def test_rejected_swaps_are_counted_and_leave_the_replicas_in_place(tmp_path):
+    path = str(tmp_path / "exchange.log")
+
+    def body(comm):
+        # Ten protons at pH 0 and none at pH 10: the swap would be accepted with 10^-100.
+        sim = _Stub(protons=[10, 0][comm.rank])
+        remd = PHReplicaExchange(sim, [0.0, 10.0], comm=comm, seed=1, exchange_log=path)
+        remd.run(4, 5)
+        remd.close()
+
+    assert not _run_as_ranks(2, body)[1]
+    log = load_exchange_log(path)
+    assert log.ph_index.tolist() == [[0, 1]] * 5
+    attempted, accepted = log.attempts()                         # one pair, tried every other round
+    assert attempted.tolist() == [2] and accepted.tolist() == [0]
+    assert log.round_trips().tolist() == [0, 0]
+
+
+def test_the_ladder_must_fit_the_replicas_and_the_options_each_other():
+    alone = _ThreadComm(_ThreadComm._Shared(3), 0)      # the checks come before any communication
+    with pytest.raises(ValueError, match="2 pH values for 3 replicas"):
+        PHReplicaExchange(_Stub(), [1.0, 2.0], comm=alone)
+    with pytest.raises(ValueError, match="repeated values"):
+        PHReplicaExchange(_Stub(), [1.0, 1.0, 2.0], comm=alone)
+    with pytest.raises(ValueError, match="needs the exchange_log"):
+        PHReplicaExchange(_Stub(), _LADDER, comm=alone, resume=True)
+    with pytest.raises(ValueError, match="set one of them"):
+        PHReplicaExchange(_Stub(), _LADDER, comm=alone, exchange_log="x.log", resume=True,
+                          overwrite=True)
+
+
+def test_swaps_every_so_many_cycles_are_logged_when_they_take_place(tmp_path):
+    path = str(tmp_path / "exchange.log")
+
+    def body(comm):
+        sim = _Stub()
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchange_log=path)
+        with pytest.raises(ValueError, match="exchange_every"):
+            remd.run(1, 5, exchange_every=0)
+        remd.run(6, 5, exchange_every=2)                 # six cycles of five steps, three rounds
+        remd.close()
+        return remd
+
+    results, errors = _run_as_ranks(len(_LADDER), body)
+    assert not errors, errors
+    log = load_exchange_log(path)
+    assert list(log.rounds) == [0, 1, 2, 3] and list(log.steps) == [0, 10, 20, 30]
+    assert log.ph_index.tolist() == _PATTERN[:4]
+    assert results[0].acceptance.tolist() == log.acceptance.tolist() == [1.0, 1.0]
+
+
+def test_resume_takes_the_ph_assignment_parity_and_counts_from_the_log(tmp_path):
+    path = str(tmp_path / "exchange.log")
+    assert not _stub_run(path, 7)[1]
+    with open(path, "a") as handle:                              # killed while writing round 8
+        handle.write("8 40 0.08")
+    assert len(load_exchange_log(path)) == 8
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                           # continued from where it stopped
+        results, errors = _stub_run(path, 5, step=35, resume=True)
+    assert not errors, errors
+    for rank, ((ph_index, pH, round_, attempted), remd) in results.items():
+        assert ph_index == _PATTERN[7 % 6][rank] and pH == _LADDER[ph_index]
+        assert round_ == 7 and attempted.tolist() == [4, 3]
+        assert remd.n_attempted.tolist() == [6, 6]
+    # The rounds carry on as if the run had never stopped: the pairs kept alternating.
+    log = load_exchange_log(path)
+    assert list(log.rounds) == list(range(13))
+    assert log.ph_index.tolist() == [_PATTERN[r % 6] for r in range(13)]
+    assert log.attempts()[0].tolist() == [6, 6]
+    assert list(log.steps) == [5 * r for r in range(13)]
+    text = open(path).read()
+    # The half-written line went before anything was added, so round 8 stands on a line of its own.
+    resumed = "\n# resumed after round 7 at MD step 35, time 0.0700 ps; seed: 3\n8 40 0.0800 2 0 1\n"
+    assert resumed in text
+    assert "0.08#" not in text and text.count("\n8 40 ") == 1
+
+    # Continued with the step counter starting over, a step no longer identifies a round.
+    with pytest.warns(UserWarning, match="ends with round 12 at MD step 60, and this run starts at "
+                                         "step 0, before it"):
+        assert not _stub_run(path, 2, step=0, resume=True)[1]
+    log = load_exchange_log(path)
+    assert list(log.rounds) == list(range(15)) and log.attempts()[0].tolist() == [7, 7]
+    with pytest.raises(ValueError, match="do not increase"):
+        log.index_at(12)
+
+
+def test_a_log_that_cannot_be_opened_stops_every_rank(tmp_path):
+    path = str(tmp_path / "exchange.log")
+    assert not _stub_run(path, 2)[1]
+
+    def everywhere(errors, kind):
+        return len(errors) == len(_LADDER) and all(isinstance(e, kind) for e in errors)
+
+    # Only rank 0 touches the file, but all ranks must hear of it, or the others wait forever.
+    assert everywhere(_stub_run(path, 2)[1], FileExistsError)
+    assert len(load_exchange_log(path)) == 3                     # and the log is left as it was
+    assert everywhere(_stub_run(str(tmp_path / "none.log"), 2, resume=True)[1], FileNotFoundError)
+
+    def other_ladder(comm):
+        PHReplicaExchange(_Stub(), [2.0, 3.0, 5.0], comm=comm, exchange_log=path, resume=True)
+    errors = _run_as_ranks(3, other_ladder)[1]
+    assert everywhere(errors, ValueError) and "not on 2, 3, 5" in str(errors[0])
+
+    assert everywhere(_stub_run(path, 2, resume=True, overwrite=True)[1], ValueError)
+    assert everywhere(_stub_run(None, 2, resume=True)[1], ValueError)
+    assert not _stub_run(path, 1, overwrite=True)[1]
+    assert len(load_exchange_log(path)) == 2
+
+
+def test_reading_tolerates_a_torn_last_line_but_no_other_damage(tmp_path):
+    path = tmp_path / "exchange.log"
+    head = "# Protonica pH replica exchange log, version 1\n# ladder: 1.0 2.5\n# seed: 4\n"
+    path.write_text(head + "0 0 0.0000 0 1\n1 250 0.5000 1 0\n2 500 1.00")
+    log = load_exchange_log(str(path))
+    assert isinstance(log, ExchangeLog) and list(log.rounds) == [0, 1] and list(log.ladder) == [1.0, 2.5]
+    assert log.times.tolist() == [0.0, 0.5]
+
+    path.write_text(head + "0 0 0.0000 0 1\n1 250 0.5000 1\n2 500 1.0000 0 1\n")
+    with pytest.raises(ValueError, match="line 5"):
+        load_exchange_log(str(path))
+    path.write_text(head + "0 0 0.0000 0 0\n")
+    with pytest.raises(ValueError, match="round 0"):
+        load_exchange_log(str(path))
+    path.write_text("round step\n0 0\n")
+    with pytest.raises(ValueError, match="not a Protonica exchange log"):
+        load_exchange_log(str(path))
+    path.write_text(head)                                        # a run that never started
+    log = load_exchange_log(str(path))
+    assert len(log) == 0 and log.round_trips().sum() == 0 and log.attempts()[0].tolist() == [0]
+
+
+def test_a_log_without_a_ladder_or_without_rounds_is_said_to_be(tmp_path, capsys):
+    path = tmp_path / "exchange.log"
+    magic = "# Protonica pH replica exchange log, version 1\n"
+    path.write_text(magic + "# seed: 4\n0 0 0.0000 0 1\n")
+    with pytest.raises(ValueError, match="an unknown number of replicas"):
+        load_exchange_log(str(path))
+    path.write_text(magic + "# seed: 4\n")
+    with pytest.raises(ValueError, match="does not name its pH ladder"):
+        load_exchange_log(str(path))
+
+    # The ladder but no round: nothing to continue from, and no step has a pH in it.
+    path.write_text(magic + "# ladder: 2.0 3.0 4.0\n# seed: 3\n")
+    log = load_exchange_log(str(path))
+    with pytest.raises(ValueError, match="holds no round"):
+        log.index_at(5)
+    errors = _stub_run(str(path), 2, resume=True)[1]
+    assert len(errors) == len(_LADDER) and all("no round to continue from" in str(e) for e in errors)
+    assert main([str(path)]) == 0
+    assert "0 rounds of swaps" in capsys.readouterr().out
+
+    # One replica: a ladder without pairs, over which no round trip is possible.
+    path.write_text(magic + "# ladder: 4.0\n# seed: 3\n0 0 0.0000 0\n1 5 0.0100 0\n")
+    log = load_exchange_log(str(path))
+    assert log.attempts()[0].tolist() == [] and log.acceptance.tolist() == []
+    assert log.round_trips().tolist() == [0] and log.index_at(3).tolist() == [0]
+    assert main([str(path)]) == 0
+
+
+def test_command_line_prints_acceptance_and_round_trips(tmp_path, capsys):
+    path = str(tmp_path / "exchange.log")
+    assert not _stub_run(path, 12)[1]
+    assert main([path]) == 0
+    printed = capsys.readouterr().out
+    assert "3 replicas · pH 2, 3, 4 · 12 rounds of swaps · steps 0 to 60" in printed
+    assert "pH 2 / 3" in printed and "(6 of 6)" in printed
+    assert "round trips" in printed and "in all" in printed
+    assert main([str(tmp_path / "none.log")]) == 1
+    assert "error:" in capsys.readouterr().err
+
+
+def test_exchange_log_agrees_with_what_the_replicas_logged(tmp_path):
+    table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": -141.0}}}
+    path = str(tmp_path / "exchange.log")
+
+    def body(comm):
+        system, topology, positions, sites = _vacuum_compound("AS4")
+        sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites,
+                            platform=REFERENCE, hybrid=HybridGBOptions(relaxation_steps=2),
+                            reference_energies=table)
+        sim.context.setPositions(positions)
+        sim.context.setVelocitiesToTemperature(sim.temperature)
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=99, exchange_log=path)
+        sim.openProtonationLog(str(tmp_path / f"replica_{comm.rank}.pro"), sync=False)
+        remd.run(30, 2)
+        sim.closeProtonationLog()
+        remd.close()
+        return remd
+
+    results, errors = _run_as_ranks(len(_LADDER), body)
+    assert not errors, errors
+    log = load_exchange_log(path)
+    assert list(log.steps) == [2 * r for r in range(31)]
+    assert log.times == pytest.approx([0.004 * r for r in range(31)])
+    attempted, accepted = log.attempts()
+    assert np.array_equal(attempted, results[0].n_attempted)
+    assert np.array_equal(accepted, results[0].n_accepted)
+    # The sweep of cycle c is recorded at step 2c, at the pH the replica held since round c - 1.
+    for r in range(len(_LADDER)):
+        records = load_log(str(tmp_path / f"replica_{r}.pro"))["records"]
+        assert [rec["pH"] for rec in records] == list(log.pH[:30, r])
+        assert [rec["pH"] for rec in records] == list(log.ladder[log.index_at(
+            [rec["step"] for rec in records])[:, r]])

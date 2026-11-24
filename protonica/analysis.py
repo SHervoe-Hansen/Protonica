@@ -22,6 +22,11 @@ a pH. For independent runs (one log per pH) that is simply each file; for pH rep
 replicas each visit many pH values, it reassembles one continuous time series per pH from whichever
 replica held that pH at each sweep.
 
+The curves are computed from sweep logs. A frame log (written beside a trajectory by
+:class:`~protonica.reporters.FrameLogReporter`) holds the states at the moments frames were saved,
+which would count those moments twice, so frame logs among the files are left out, and said to be.
+Given frame logs alone, the curves are those of the saved frames.
+
 For each site and pH the protonated fraction is the time fraction spent in the site's most
 protonated macrostate (AS4/GL4: any of the syn/anti microstates; HIP: the doubly protonated ring;
 LYS, CYS, TYR: the acid), after discarding a burn-in, with a block-averaged standard error. The
@@ -77,12 +82,13 @@ import math
 import os
 import statistics
 import sys
+import warnings
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from .io import load_log
+from .io import is_frame_log, is_void_record, load_log, read_header
 
 PathOrPattern = Union[str, os.PathLike]
 
@@ -150,6 +156,21 @@ def _expand(paths: Union[PathOrPattern, Iterable[PathOrPattern]]) -> List[str]:
     return sorted(files)
 
 
+def _sweep_logs(files: List[str]) -> Tuple[List[str], str]:
+    """
+    Leave the frame logs out of a list of logs, unless it holds nothing else.
+
+    Returns the logs to use and, if any were left out, a sentence that says so (otherwise ``""``).
+    """
+    frame_logs = [path for path in files if is_frame_log(read_header(path))]
+    if not frame_logs or len(frame_logs) == len(files):
+        return files, ""
+    note = (f"{len(frame_logs)} frame log{'' if len(frame_logs) == 1 else 's'} left out "
+            f"({os.path.basename(frame_logs[0])}{', ...' if len(frame_logs) > 1 else ''}): the curves "
+            f"are computed from the sweep logs.")
+    return [path for path in files if path not in frame_logs], note
+
+
 def series_by_pH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
                  ) -> Tuple[Dict[str, Dict[str, Any]], Dict[float, List[Dict[str, int]]]]:
     """
@@ -157,8 +178,9 @@ def series_by_pH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
 
     Parameters
     ----------
-    paths : path, glob pattern, or iterable of them
-        The logs: one per pH for independent runs, one per replica for pH replica exchange.
+    paths : str or path-like, glob pattern, or iterable of them
+        The logs: one per pH for independent runs, one per replica for pH replica exchange. Frame
+        logs among sweep logs are left out, with a warning.
 
     Returns
     -------
@@ -178,6 +200,9 @@ def series_by_pH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
     files = _expand(paths)
     if not files:
         raise FileNotFoundError(f"No protonation logs match {paths!r}.")
+    files, left_out = _sweep_logs(files)
+    if left_out:
+        warnings.warn(left_out, stacklevel=2)
     residues: Optional[Dict[str, Any]] = None
     timed: Dict[float, List[Tuple[int, Dict[str, int]]]] = {}
     for path in files:
@@ -188,6 +213,8 @@ def series_by_pH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
             raise ValueError(f"{os.path.basename(path)} titrates other residues than the other logs.")
         residues = data["residues"]
         for record in data["records"]:
+            if is_void_record(record):                  # a frame nothing is known about
+                continue
             timed.setdefault(float(record["pH"]), []).append((record["step"], record["states"]))
     series = {pH: [states for _, states in sorted(items, key=lambda x: x[0])]
               for pH, items in sorted(timed.items())}
@@ -371,14 +398,16 @@ class TitrationCurves:
 
         Parameters
         ----------
-        paths : path, glob pattern, or iterable of them
+        paths : str or path-like, glob pattern, or iterable of them
             The logs.
         burnin : float, default=0.4
             Fraction of each pH's time series discarded as equilibration.
         forcefield_xml : str, optional
             Constant-pH force field defining the states (the shipped one by default).
         """
-        files = _expand(paths)
+        files, left_out = _sweep_logs(_expand(paths))
+        if left_out:
+            warnings.warn(left_out, stacklevel=2)
         residues, series = series_by_pH(files)
         flags = protonated_flags(forcefield_xml)
         sites: Dict[str, SiteCurve] = {}
@@ -553,7 +582,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.reference:
         with open(args.reference, encoding="utf-8") as handle:
             reference = {int(k): v for k, v in json.load(handle).items()}
-    curves = TitrationCurves.from_logs(args.logs, burnin=args.burnin)
+    # A pattern such as "replica_*.pro" also matches the frame logs beside the trajectories.
+    logs, left_out = _sweep_logs(_expand(args.logs))
+    if left_out:
+        print(left_out)
+    curves = TitrationCurves.from_logs(logs or args.logs, burnin=args.burnin)
     print(f"{curves.n_logs} logs · pH {', '.join(f'{v:g}' for v in curves.pH_values)} · "
           f"{len(curves.sites)} sites")
     curves.print_table(reference)

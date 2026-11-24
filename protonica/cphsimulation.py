@@ -52,7 +52,7 @@ from .ncmc import NCMCDriver, PropagationKernel
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from .protonationbuilder import bindNonbondedExceptions
-from .io import CpHMDLogWriter
+from .io import SWEEP_LOG_FORMAT, CpHMDLogWriter
 from .offsets import ProtonationLambdas
 from .hybrid import HybridGBOptions
 
@@ -175,7 +175,9 @@ class CpHSimulation(Simulation):
       :class:`~protonica.io.CpHMDLogWriter` recording one frame per titration sweep.
 
     Standard OpenMM MD reporters attached to :attr:`reporters` fire during the MD portion of
-    each iteration, exactly as for a plain :class:`~openmm.app.Simulation`.
+    each iteration, exactly as for a plain :class:`~openmm.app.Simulation`. A trajectory file
+    stores neither the pH nor the protonation states of its frames; wrap its reporter in a
+    :class:`~protonica.reporters.FrameLogReporter` to have them written beside it, frame by frame.
     """
 
     def __init__(self, topology, system, compound_integrator, titration_sites, platform=None,
@@ -445,7 +447,8 @@ class CpHSimulation(Simulation):
     # ----------------------------------------------------------------------
     # Protonation-state logging
     # ----------------------------------------------------------------------
-    def _buildLogHeader(self, system_name: str, ionic_strength_M: float) -> dict:
+    def _buildLogHeader(self, system_name: str, ionic_strength_M: float,
+                        log_format: str = SWEEP_LOG_FORMAT) -> dict:
         """
         Assemble the :class:`~protonica.io.CpHMDLogWriter` header from the titratable sites.
 
@@ -463,6 +466,9 @@ class CpHSimulation(Simulation):
             Free-form label for the system, stored verbatim in the header.
         ionic_strength_M : float
             Ionic strength in molar, stored verbatim in the header (metadata only).
+        log_format : str, default=:data:`~protonica.io.SWEEP_LOG_FORMAT`
+            What the log's records are: one per titration sweep, or one per trajectory frame
+            (:data:`~protonica.io.FRAME_LOG_FORMAT`).
 
         Returns
         -------
@@ -494,7 +500,7 @@ class CpHSimulation(Simulation):
             }
 
         return {
-            "format": "CpHMD_protonation_states_v1",
+            "format": str(log_format),
             "system_name": str(system_name),
             "temperature_K": float(self.temperature.value_in_unit(u.kelvin)),
             "ionic_strength_M": float(ionic_strength_M),

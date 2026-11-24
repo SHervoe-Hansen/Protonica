@@ -17,6 +17,8 @@ moves
 ncmc
 hybrid
 replica_exchange
+reporters
+demux
 offsets
 integrator
 io

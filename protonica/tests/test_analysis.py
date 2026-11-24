@@ -7,13 +7,14 @@ log per pH, and from replica-exchange logs whose records switch pH from sweep to
 """
 import json
 import math
+import warnings
 
 import numpy as np
 import pytest
 
 from protonica.analysis import (TitrationCurves, block_average, fit_hill, hill, main,
                                 protonated_flags, series_by_pH)
-from protonica.io import CpHMDLogWriter
+from protonica.io import FRAME_LOG_FORMAT, CpHMDLogWriter
 
 # AS4: state 0 is the deprotonated carboxylate, states 1-4 the protonated syn/anti microstates;
 # CYS: state 0 protonated thiol, state 1 thiolate. Checked against the force field below.
@@ -65,8 +66,8 @@ def test_hill_fit_recovers_an_exact_curve():
     assert fit_hill([1.0, 2.0], [0.9, 0.1], [0.01, 0.01])[3] == "too few pH points"
 
 
-def _write(path, sweeps):
-    with CpHMDLogWriter.create(str(path), _HEADER, overwrite=True, sync=False) as log:
+def _write(path, sweeps, **header):
+    with CpHMDLogWriter.create(str(path), {**_HEADER, **header}, overwrite=True, sync=False) as log:
         for step, pH, states in sweeps:
             log.append(step=step, time=step * 0.002, pH=pH, states=states)
 
@@ -103,6 +104,38 @@ def test_replica_logs_are_regrouped_by_the_ph_of_each_record(tmp_path):
     # The pH-3 series takes replica 0's record at the steps it held pH 3, replica 1's otherwise.
     expected = [(a if (k // 2) % 2 == 0 else b)[k][2] for k in range(40)]
     assert series[3.0] == expected
+
+
+def test_frame_logs_among_sweep_logs_are_left_out(tmp_path, capsys):
+    # "replica_*.pro" also matches the frame logs written beside the trajectories. Their records
+    # are one per saved frame, a subset in time of what the sweep logs hold; counting them too
+    # would weight those sweeps twice.
+    sweeps = [(100 * (k + 1), 4.0, {"3": k % 2, "7": 0}) for k in range(20)]
+    _write(tmp_path / "replica_0.pro", sweeps)
+    _write(tmp_path / "replica_0.frames.pro", sweeps[4::5], format=FRAME_LOG_FORMAT)
+    with pytest.warns(UserWarning, match=r"1 frame log left out \(replica_0.frames.pro\)"):
+        residues, series = series_by_pH(str(tmp_path / "replica_*.pro"))
+    assert len(series[4.0]) == 20
+    with pytest.warns(UserWarning, match="frame log left out"):
+        curves = TitrationCurves.from_logs(str(tmp_path / "replica_*.pro"), burnin=0.0)
+    assert curves.n_logs == 1
+    # The command line says so in a line of its output, since there the pattern is the usual one.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert main([str(tmp_path / "replica_*.pro")]) == 0
+    printed = capsys.readouterr().out
+    assert printed.startswith("1 frame log left out (replica_0.frames.pro): the curves are")
+    assert "\n1 logs · pH 4 · " in printed
+
+    # Frame logs on their own are analysed like any log: the states of the saved frames. A record
+    # that marks a frame nothing is known about has no pH to be counted at.
+    _write(tmp_path / "replica_0.frames.pro",
+           sweeps[4::5] + [(-1, math.nan, {"3": 0, "7": 0})], format=FRAME_LOG_FORMAT)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        residues, series = series_by_pH(str(tmp_path / "replica_*.frames.pro"))
+        curves = TitrationCurves.from_logs(str(tmp_path / "replica_*.frames.pro"), burnin=0.0)
+    assert list(series) == [4.0] and len(series[4.0]) == 4 and curves.n_logs == 1
 
 
 def test_logs_of_different_systems_are_refused(tmp_path):

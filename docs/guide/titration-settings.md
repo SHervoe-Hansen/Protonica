@@ -54,6 +54,15 @@ The experimental model-compound pKa values are read from `protonica/data/pKa.jso
 sim.titration.pka_map["residues"]["CYS"]["default"] = 9.0
 ```
 
+Each value is keyed by the proton its deprotonation removes, with `"default"` standing for every
+titratable proton of the residue. Histidine has two channels and therefore two keys, and because a
+tautomer is named after the proton it keeps, the names cross over: `"HD1"` holds the pKa of HIP losing
+HD1 to become HIE (6.5), and `"HE2"` that of HIP losing HE2 to become HID (7.1). This is the
+experimental assignment, in which HIE, the Nε2-H tautomer, is the favoured neutral form (Tanokura,
+*Biochim. Biophys. Acta* 742, 576, 1983). Amber's constant-pH implementation has the two values the
+other way round, 6.5 for HIP to HID and 7.1 for HIP to HIE, so exchange them when a histidine is to be
+compared with an Amber run.
+
 One caveat is worth stating. The grouping of degenerate microstates into macrostates is computed once,
 when the simulation is constructed, from the pKa values in force at that moment. Overriding a pKa
 afterwards shifts the acceptance bias immediately, because it is read live, but it does not regroup the

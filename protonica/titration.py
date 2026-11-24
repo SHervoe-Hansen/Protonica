@@ -69,8 +69,10 @@ def assign_macrostates(sites: List[TitrationSite], pka_map: Dict[str, Any]) -> N
 
     * a carboxylate has one pKa, so all four syn/anti protonated microstates map to the
       single signature ``(pKa,)`` and collapse (the deprotonated state maps to ``()``);
-    * histidine has two pKa values (HIP->HID and HIP->HIE), so HID -> ``(pKa_d,)`` and
-      HIE -> ``(pKa_e,)`` are distinct, while HIP -> ``(pKa_d, pKa_e)``.
+    * histidine has two pKa values, keyed by the proton each channel removes (``HE2`` for
+      HIP->HID, ``HD1`` for HIP->HIE), so HID -> ``(pKa_HD1,)`` and HIE -> ``(pKa_HE2,)`` are
+      distinct, while HIP -> ``(pKa_HD1, pKa_HE2)``. A tautomer's label is thus the pKa of the
+      proton it KEEPS, which is the pKa of the channel leading to the OTHER tautomer.
 
     The pKa is resolved by titratable-atom name (falling back to the residue ``default``),
     the same lookup :func:`protonation_bias` uses, so the grouping and the acceptance bias

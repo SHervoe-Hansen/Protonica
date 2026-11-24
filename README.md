@@ -52,7 +52,8 @@ protonation states are recorded in a crash-safe log, and a top-level `runCpHMD` 
 the molecular dynamics with the titration attempts. pH replica exchange runs one simulation per pH
 (one MPI rank each) and lets neighbouring pH values swap, so that a protein samples its conformations
 across the whole titration; `protonica.analysis` turns the logs of either kind of run into titration
-curves and fitted p*K*ₐ.
+curves and fitted p*K*ₐ, and `protonica.demux` sorts the trajectories of a replica-exchange run into one
+per pH.
 
 ## Installation
 
