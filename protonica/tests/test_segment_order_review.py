@@ -76,7 +76,7 @@ def _site(dq):
 
 
 def _cluster(dq=0.4, n_solvent=8, steps_per_segment=None, segment_order=SEGMENT_ORDER_SYMMETRIC,
-             vv_dt_fs=1.0, friction=5.0):
+             vv_dt_fs=1.0, friction=5.0, seed=5):
     """
     Returns ``(system, site, lambdas, compound, context)``. ``steps_per_segment=None`` gives the plain
     propagator (the host-driven loop); otherwise the on-device program for that segment and order.
@@ -116,7 +116,13 @@ def _cluster(dq=0.4, n_solvent=8, steps_per_segment=None, segment_order=SEGMENT_
     else:
         compound = createCpHMDIntegrator(titration_sites=[site], steps_per_segment=steps_per_segment,
                                          segment_order=segment_order, **kwargs)
-    compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(5)
+    # The Reference platform serves every integrator from one random-number generator, which each
+    # stochastic integrator reseeds when the context is created, and a seed of zero means a fresh
+    # random one; so every sub-integrator gets a fixed seed here, before the context exists.
+    for i in range(compound.getNumIntegrators()):
+        setter = getattr(compound.getIntegrator(i), "setRandomNumberSeed", None)
+        if setter is not None:
+            setter(seed + i)
     context = mm.Context(system, compound, _REFERENCE)
     context.setPositions(positions * _NM)
     context.applyConstraints(_TOL)
@@ -397,8 +403,7 @@ def test_total_energy_change_is_the_protocol_work_up_to_shadow_work(segment_orde
 # ---------------------------------------------------------------------------
 
 def _equilibrium_works(dq, from_state, to_state, n_samples, md_steps, steps_per_segment, n_segments, seed):
-    system, site, lambdas, compound, context = _cluster(dq=dq, steps_per_segment=steps_per_segment)
-    compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(seed)
+    system, site, lambdas, compound, context = _cluster(dq=dq, steps_per_segment=steps_per_segment, seed=seed)
     lambdas.set_state_vector(context, [from_state])
     move = _move(context, compound, lambdas, steps_per_segment, n_segments, SEGMENT_ORDER_SYMMETRIC)
     compound.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
@@ -421,6 +426,18 @@ def _jarzynski(works):
     return -_KT * (m + np.log(np.mean(np.exp(x - m))))
 
 
+def _block_bootstrap_sigma(works_f, works_r, block, n_boot, rng):
+    """
+    Standard error of J(W_F) + J(W_R), the Jarzynski estimates of dF from the two directions, by a
+    block bootstrap: the works are consecutive samples of one chain and stay correlated over several
+    samples, which an independent-sample bootstrap would ignore.
+    """
+    def resample(works):
+        n_blocks = len(works) // block
+        return np.concatenate([works[j * block:(j + 1) * block] for j in rng.randint(0, n_blocks, n_blocks)])
+    return np.std([_jarzynski(resample(works_f)) + _jarzynski(resample(works_r)) for _ in range(n_boot)])
+
+
 def _bar(works_f, works_r):
     """Bennett's acceptance ratio, equal sample sizes, by bisection on its self-consistency equation."""
     def residual(dF):
@@ -440,15 +457,14 @@ def test_default_switch_is_crooks_consistent_on_the_cluster():
     # Forward and reverse switches sampled from the two equilibria (the protonation state restored
     # after every switch) must agree on the free-energy difference: Jarzynski in either direction
     # and BAR within the statistical error, and the second law in both directions. A small charge
-    # change keeps the work spread below kT so that the exponential averages are well conditioned.
+    # change keeps the work spread below kT so that the exponential averages are well conditioned;
+    # 1 ps of Langevin dynamics between samples leaves them correlated over a few samples, which the
+    # block bootstrap of the error accounts for.
     n, dq = 300, 0.06
-    works_f = _equilibrium_works(dq, 0, 1, n, 200, 4, 4, seed=21)
-    works_r = _equilibrium_works(dq, 1, 0, n, 200, 4, 4, seed=22)
+    works_f = _equilibrium_works(dq, 0, 1, n, 1000, 4, 4, seed=21)
+    works_r = _equilibrium_works(dq, 1, 0, n, 1000, 4, 4, seed=22)
     dF_f, dF_r, dF_bar = _jarzynski(works_f), -_jarzynski(works_r), _bar(works_f, works_r)
-    rng = np.random.RandomState(0)
-    boots = np.array([_jarzynski(works_f[rng.randint(0, n, n)]) + _jarzynski(works_r[rng.randint(0, n, n)])
-                      for _ in range(200)])
-    sigma = max(boots.std(), 0.05)                                    # of dF_f - dF_r
+    sigma = max(_block_bootstrap_sigma(works_f, works_r, 20, 200, np.random.RandomState(0)), 0.05)  # of dF_f - dF_r
     assert works_f.std() < _KT and works_r.std() < _KT                # the regime the test is built for
     assert abs(dF_f - dF_r) < 4 * sigma
     assert abs(dF_bar - 0.5 * (dF_f + dF_r)) < 4 * sigma
