@@ -168,8 +168,9 @@ system size, as expected from a cost proportional to the particle count.
 
 What remains, once the re-upload is gone, is not bookkeeping at all: it is three force/energy
 evaluations per segment. Two of them are the potential energies the work increment is built from, whose
-forces the switch then throws away, and the third is the first velocity kick of the propagation, which
-cannot reuse the forces from the previous segment because the parameter change invalidated them. The
+forces the switch then throws away, and the third is the first velocity kick of the propagation that
+follows the perturbation, which cannot reuse the forces from before it because the parameter change
+invalidated them. The
 Python side of a segment, by contrast, measures about 5 microseconds against a segment cost of 31
 milliseconds. Those three evaluations are what
 [fusing the segment into the propagator](#fusing-the-segment-into-the-propagator) removes.

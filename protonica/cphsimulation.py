@@ -79,6 +79,14 @@ def _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps):
     if propagation_steps is not None:
         if propagation_steps < 0:
             raise ValueError(f"propagation_steps must be >= 0, got {propagation_steps}.")
+        if int(propagation_steps) % 2:
+            raise ValueError(
+                f"propagation_steps={propagation_steps} is odd, and the default time-symmetric NCMC "
+                f"segment propagates the same number of steps before and after each perturbation. "
+                f"Use an even number, or keep an odd count under the original perturb-first order by "
+                f"passing ncmc_driver=NCMCDriver(n_segments=..., propagation_kernel=PropagationKernel("
+                f"steps_per_segment={int(propagation_steps)}, segment_order='perturb-first')) instead "
+                f"of the shortcuts.")
         driver.propagation_kernel = PropagationKernel(steps_per_segment=int(propagation_steps))
     return driver
 
@@ -139,7 +147,8 @@ def _switchOnDevice(compound_integrator, titration_sites, driver, thermostat=Fal
     """
     rebuilt = rebuildWithNCMCSwitch(compound_integrator, titration_sites,
                                     driver.propagation_kernel.steps_per_segment,
-                                    thermostat=thermostat)
+                                    thermostat=thermostat,
+                                    segment_order=driver.propagation_kernel.segment_order)
     return compound_integrator if rebuilt is None else rebuilt
 
 
@@ -253,16 +262,20 @@ class CpHSimulation(Simulation):
             Maxwell-Boltzmann distribution. Forwarded to :class:`TitrationManager`.
         ncmc_driver : NCMCDriver, optional
             The nonequilibrium switching protocol (the charge path and its length). Defaults to
-            ``NCMCDriver()``: ``n_segments`` perturbation steps (default 400), each followed by
-            ``steps_per_segment`` MD propagation steps (default 50). Pass a configured
-            ``NCMCDriver`` to change the switch length, or use the ``perturbation_steps`` /
-            ``propagation_steps`` shortcuts below. Forwarded to :class:`TitrationManager`.
+            ``NCMCDriver()``: ``n_segments`` perturbation steps (default 400), each embedded in
+            ``steps_per_segment`` MD propagation steps (default 50, half before and half after the
+            perturbation, the time-symmetric segment of
+            :data:`~protonica.integrator.SEGMENT_ORDER_SYMMETRIC`). Pass a configured
+            ``NCMCDriver`` to change the switch length or the segment order, or use the
+            ``perturbation_steps`` / ``propagation_steps`` shortcuts below. Forwarded to
+            :class:`TitrationManager`.
         perturbation_steps : int, optional
             Convenience for the number of perturbation steps along the charge path
             (``NCMCDriver.n_segments``). Mutually exclusive with ``ncmc_driver``.
         propagation_steps : int, optional
-            Convenience for the number of MD propagation steps after each perturbation step
-            (``PropagationKernel.steps_per_segment``). Mutually exclusive with ``ncmc_driver``.
+            Convenience for the number of MD propagation steps per perturbation step
+            (``PropagationKernel.steps_per_segment``), an even number under the default
+            time-symmetric segment order. Mutually exclusive with ``ncmc_driver``.
         hybrid : HybridGBOptions, optional
             Titrate by the hybrid explicit/implicit-solvent scheme of Amber (see
             :mod:`protonica.hybrid`) instead of NCMC: each move is decided on the Generalized Born

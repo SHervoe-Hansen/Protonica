@@ -78,7 +78,7 @@ from openmm import unit as u
 from openmm.app.internal import customgbforces
 
 from .integrator import WATER_RESIDUE_NAMES
-from .ncmc import NCMCDriver, NCMCMove, PropagationKernel
+from .ncmc import NCMCDriver, NCMCMove, PropagationKernel, SEGMENT_ORDER_PERTURB_FIRST
 from .offsets import ProtonationLambdas
 
 
@@ -262,8 +262,11 @@ class HybridGBOptions:
         The NCMC protocol that carries out an accepted move: one instantaneous segment followed by
         ``relaxation_steps`` of propagation (with the freeze mask), whose work is discarded.
         """
+        # Perturb-first by construction: the move is the instantaneous jump and the relaxation
+        # follows it, so there is nothing to make time-symmetric (the work is discarded).
         return NCMCDriver(
-            propagation_kernel=PropagationKernel(steps_per_segment=int(self.relaxation_steps)),
+            propagation_kernel=PropagationKernel(steps_per_segment=int(self.relaxation_steps),
+                                                 segment_order=SEGMENT_ORDER_PERTURB_FIRST),
             n_segments=1,
         )
 

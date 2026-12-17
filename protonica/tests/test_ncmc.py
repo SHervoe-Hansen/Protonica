@@ -32,7 +32,8 @@ from protonica.ncmc import (
     NCMCMove,
 )
 from protonica.integrator import (createCpHMDIntegrator,
-                                  MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
+                                  MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
+                                  SEGMENT_ORDER_PERTURB_FIRST, SEGMENT_ORDER_SYMMETRIC)
 from protonica.cphsimulation import CpHSimulation
 from protonica.offsets import ProtonationLambdas
 from protonica.titration_data import (
@@ -715,13 +716,15 @@ def test_ncmc_move_requires_lambdas():
 # directly rather than to a tolerance argued from physics.
 # ---------------------------------------------------------------------------
 
-def _three_state_move_context(steps_per_segment=0, n_segments=4, on_device=False):
+def _three_state_move_context(steps_per_segment=0, n_segments=4, on_device=False,
+                              segment_order=SEGMENT_ORDER_SYMMETRIC):
     """
     ``_offset_move_context``'s three-state twin, optionally with the switch inside the propagator.
 
     Three states so both kinds of edge can be exercised: 0 -> 1 ramps a single global up from the
     reference vertex, 0 -> 2 walks to the other non-reference vertex. The two variants differ
     ONLY in how the switch is delivered, so anything they disagree about is a real difference.
+    ``segment_order`` is handed to both the propagator and the driver's kernel.
     """
     site = TitrationSite(
         residue_index=0, residue_name="X", current_state=0,
@@ -739,7 +742,8 @@ def _three_state_move_context(steps_per_segment=0, n_segments=4, on_device=False
     lambdas = ProtonationLambdas([site])
     lambdas.register(nb)
     system.addForce(nb)
-    integ = (createCpHMDIntegrator(titration_sites=[site], steps_per_segment=steps_per_segment)
+    integ = (createCpHMDIntegrator(titration_sites=[site], steps_per_segment=steps_per_segment,
+                                   segment_order=segment_order)
              if on_device else createCpHMDIntegrator())
     ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
@@ -748,14 +752,17 @@ def _three_state_move_context(steps_per_segment=0, n_segments=4, on_device=False
     move = NCMCMove(
         ctx, integ, lambdas,
         driver=NCMCDriver(n_segments=n_segments,
-                          propagation_kernel=PropagationKernel(steps_per_segment=steps_per_segment)))
+                          propagation_kernel=PropagationKernel(steps_per_segment=steps_per_segment,
+                                                               segment_order=segment_order)))
     return system, nb, integ, ctx, lambdas, move
 
 
-def _run_switch(steps_per_segment, n_segments, new_state, on_device):
+def _run_switch(steps_per_segment, n_segments, new_state, on_device,
+                segment_order=SEGMENT_ORDER_SYMMETRIC):
     """Run one switch and report the work, the final globals, and the final positions."""
     _, _, _, ctx, lambdas, move = _three_state_move_context(
-        steps_per_segment=steps_per_segment, n_segments=n_segments, on_device=on_device)
+        steps_per_segment=steps_per_segment, n_segments=n_segments, on_device=on_device,
+        segment_order=segment_order)
     work, _ = move.run(Proposal(sites=[0], old_states=[0], new_states=[new_state]))
     globals_after = tuple(ctx.getParameter(name) for name in lambdas.site_names(0))
     positions = (ctx.getState(getPositions=True).getPositions(asNumpy=True)
@@ -763,14 +770,17 @@ def _run_switch(steps_per_segment, n_segments, new_state, on_device):
     return work.value_in_unit(u.kilojoule_per_mole), globals_after, positions
 
 
-@pytest.mark.parametrize("steps_per_segment", [0, 1, 5, 20])
+@pytest.mark.parametrize("segment_order, steps_per_segment", [
+    (SEGMENT_ORDER_SYMMETRIC, 0), (SEGMENT_ORDER_SYMMETRIC, 2), (SEGMENT_ORDER_SYMMETRIC, 4),
+    (SEGMENT_ORDER_SYMMETRIC, 20), (SEGMENT_ORDER_PERTURB_FIRST, 0), (SEGMENT_ORDER_PERTURB_FIRST, 1),
+    (SEGMENT_ORDER_PERTURB_FIRST, 5), (SEGMENT_ORDER_PERTURB_FIRST, 20)])
 @pytest.mark.parametrize("new_state", [1, 2])
-def test_on_device_switch_reproduces_the_host_driven_one(steps_per_segment, new_state):
+def test_on_device_switch_reproduces_the_host_driven_one(segment_order, steps_per_segment, new_state):
     # Both edges matter: 0 -> 1 ramps a single global from the reference vertex, 0 -> 2 walks to
     # the other non-reference vertex. Same protocol, so on Reference the two paths produce the same
-    # work AND the same trajectory, not merely a compatible one.
-    host = _run_switch(steps_per_segment, 8, new_state, on_device=False)
-    device = _run_switch(steps_per_segment, 8, new_state, on_device=True)
+    # work AND the same trajectory, not merely a compatible one -- under either segment order.
+    host = _run_switch(steps_per_segment, 8, new_state, on_device=False, segment_order=segment_order)
+    device = _run_switch(steps_per_segment, 8, new_state, on_device=True, segment_order=segment_order)
     assert device[0] == pytest.approx(host[0], abs=1e-9)
     assert device[1] == host[1]
     assert np.allclose(device[2], host[2], atol=1e-12)
@@ -813,7 +823,7 @@ def test_on_device_switch_restores_the_context_clock():
     # One step() is one SEGMENT here, so the context clock advances differently from the
     # host-driven path -- and, as there, the switch is a Monte Carlo move whose propagation must
     # not show up in the structural-sampling clock at all.
-    _, _, integ, ctx, _, move = _three_state_move_context(steps_per_segment=5, n_segments=6, on_device=True)
+    _, _, integ, ctx, _, move = _three_state_move_context(steps_per_segment=6, n_segments=6, on_device=True)
     integ.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
     integ.step(3)
     steps_before = ctx.getStepCount()
@@ -827,10 +837,21 @@ def test_on_device_driver_rejects_a_mismatched_protocol():
     # The propagation is unrolled into the integrator's program, so it cannot be renegotiated on a
     # live Context. Swapping in a driver with a different steps_per_segment has to say so rather
     # than quietly running the wrong protocol (or quietly losing the speedup).
-    _, _, _, _, _, move = _three_state_move_context(steps_per_segment=5, n_segments=4, on_device=True)
+    _, _, _, _, _, move = _three_state_move_context(steps_per_segment=6, n_segments=4, on_device=True)
     move.driver = NCMCDriver(n_segments=4,
-                             propagation_kernel=PropagationKernel(steps_per_segment=9))
-    with pytest.raises(ValueError, match="unrolled for steps_per_segment=5"):
+                             propagation_kernel=PropagationKernel(steps_per_segment=8))
+    with pytest.raises(ValueError, match="unrolled for steps_per_segment=6"):
+        move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+
+
+def test_on_device_driver_rejects_a_mismatched_segment_order():
+    # The order is written into the program too (the perturbation sits between two propagation
+    # blocks or before one), so a kernel asking for the other order cannot be served either.
+    _, _, _, _, _, move = _three_state_move_context(steps_per_segment=6, n_segments=4, on_device=True)
+    move.driver = NCMCDriver(n_segments=4,
+                             propagation_kernel=PropagationKernel(
+                                 steps_per_segment=6, segment_order=SEGMENT_ORDER_PERTURB_FIRST))
+    with pytest.raises(ValueError, match="segment_order"):
         move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
 
 
@@ -886,7 +907,7 @@ def test_on_device_switch_leaves_other_sites_alone():
 def test_ncmc_move_reject_reverses_velocities():
     # The standard NCMC momentum flip: reject -> (x_0, -v_0).
     _, nb, integ, ctx, lambdas, move = _offset_move_context(
-        steps_per_segment=5, rejection_velocities="reverse")
+        steps_per_segment=6, rejection_velocities="reverse")
     v0 = _velocities(ctx).copy()
     _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
     move.reject(cached)
@@ -896,7 +917,7 @@ def test_ncmc_move_reject_reverses_velocities():
 def test_ncmc_move_reject_reinitializes_velocities():
     # Maxwell-Boltzmann reinitialization: positions restored, velocities redrawn (not v_0, not -v_0).
     _, nb, integ, ctx, lambdas, move = _offset_move_context(
-        steps_per_segment=5, rejection_velocities="reinitialize", temperature=300 * u.kelvin)
+        steps_per_segment=6, rejection_velocities="reinitialize", temperature=300 * u.kelvin)
     pos0 = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer).copy()
     v0 = _velocities(ctx).copy()
     _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))

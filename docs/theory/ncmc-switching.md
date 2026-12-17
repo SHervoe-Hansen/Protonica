@@ -80,12 +80,16 @@ volume-preserving map of phase space whose time-reversal carries the work $-W$, 
 symmetry, rather than any property of the work distribution, that makes the Metropolis test satisfy
 detailed balance for *any* switch length. The Crooks fluctuation theorem, which relates the work
 distributions of the forward and time-reversed switches, rests on the same symmetry and quantifies
-what a slower switch buys. Two ingredients of the implementation deliver the symmetry. First, the
+what a slower switch buys. Three ingredients of the implementation deliver the symmetry. First, the
 propagation uses a symplectic (velocity Verlet) integrator, and a rejected move restores the
 pre-switch configuration with its momenta reversed, so the reverse switch is the exact time-reversal
-of the forward one. Second, the titrating residues are held fixed throughout the switch, so the
-geometry that defines the proposal is identical in the forward and reverse directions. With both in
-place, the switch length is only a question of efficiency. A longer switch dissipates less work and
+of the forward one. Second, each segment propagates half its steps before the perturbation and half
+after it, so that the sequence of propagations read backwards is the same sequence and the reversed
+protocol retraces the forward switch exactly; a segment that perturbs first retraces it only up to one
+propagation block shifted by one segment (see {doc}`ncmc-detailed-balance`). Third, the titrating
+residues are held fixed throughout the switch, so the geometry that defines the proposal is identical
+in the forward and reverse directions. With all three in place, the switch length is only a question
+of efficiency. A longer switch dissipates less work and
 is accepted more often, a shorter switch is cheaper, and both sample the same constant-pH ensemble.
 The full detailed-balance derivation, for the deterministic switch used here, is set out in
 {doc}`ncmc-detailed-balance`.

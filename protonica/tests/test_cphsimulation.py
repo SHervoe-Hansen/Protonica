@@ -376,9 +376,19 @@ def test_cphsimulation_gives_a_plain_integrator_the_on_device_switch():
                         propagation_steps=4, scheduler=Scheduler(pair_probability=0.0))
     switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert switch is not None
-    steps_per_segment, driveable = switch
-    assert steps_per_segment == 4
-    assert set(sim._lambdas.names()) <= driveable
+    assert switch.steps_per_segment == 4
+    assert switch.segment_order == "symmetric"             # the default: a time-symmetric segment
+    assert set(sim._lambdas.names()) <= switch.driveable
+
+
+def test_cphsimulation_refuses_an_odd_propagation_count_under_the_symmetric_order():
+    # Half the steps go before the perturbation and half after, so the count must be even; the
+    # shortcut argument is checked where the driver is built, before any Context exists.
+    system, top, site = _as4_pieces()
+    with pytest.raises(ValueError, match="odd"):
+        CpHSimulation(top, system, createCpHMDIntegrator(), [site],
+                      Platform.getPlatformByName("Reference"),
+                      propagation_steps=5, scheduler=Scheduler(pair_probability=0.0))
 
 
 def test_cphsimulation_rebuild_preserves_the_integrator_settings():
@@ -412,10 +422,9 @@ def test_cphsimulation_rebuilds_a_propagator_built_for_another_protocol():
     sim = CpHSimulation(top, system,
                         createCpHMDIntegrator(titration_sites=[site], steps_per_segment=4),
                         [site], Platform.getPlatformByName("Reference"),
-                        propagation_steps=9)
-    steps_per_segment, _ = ncmcOnDeviceSwitch(
-        sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
-    assert steps_per_segment == 9
+                        propagation_steps=8)
+    assert ncmcOnDeviceSwitch(
+        sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)).steps_per_segment == 8
 
 
 def test_cphsimulation_rebuilds_a_propagator_built_from_other_sites():
@@ -432,8 +441,8 @@ def test_cphsimulation_rebuilds_a_propagator_built_from_other_sites():
     sim = CpHSimulation(top, system,
                         createCpHMDIntegrator(titration_sites=[two_state], steps_per_segment=50),
                         [site], Platform.getPlatformByName("Reference"))
-    _, driveable = ncmcOnDeviceSwitch(
-        sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
+    driveable = ncmcOnDeviceSwitch(
+        sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)).driveable
     assert set(sim._lambdas.names()) <= driveable
     assert len(sim._lambdas.names()) == 2               # the three-state site, not the two-state one
 

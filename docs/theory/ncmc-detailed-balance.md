@@ -44,6 +44,23 @@ trajectories correspond exactly.
   retraces the forward trajectory and returns the momentum-reversed starting point,
   $\Phi_\text{rev}(\bar z_M) = \bar z_0$.
 
+The second property needs one more ingredient than the integrator. A perturbation changes the
+Hamiltonian, not the phase-space point, so $\Phi$ is the composition of the propagation blocks at the
+successive values of $\lambda$, and $\Phi_\text{rev}$ retraces it only if the sequence of blocks read
+backwards is the same sequence. Protonica's segment therefore propagates half its steps at the current
+$\lambda$, perturbs, and propagates the other half at the new one
+({data}`~protonica.integrator.SEGMENT_ORDER_SYMMETRIC`, the default), which makes the whole switch a
+palindrome: half a block at $\lambda_0$, full blocks at $\lambda_1,\dots,\lambda_{M-1}$, half a block at
+$\lambda_M$. A segment that perturbs first and then propagates the whole block
+({data}`~protonica.integrator.SEGMENT_ORDER_PERTURB_FIRST`, the original order) propagates at every
+$\lambda$ but $\lambda_0$, while its reversed protocol propagates at every $\lambda$ but $\lambda_M$; the
+reverse move is then the time reversal of the forward switch only up to one block moved from one end
+of the switch to the other. An equilibrium-sampled Crooks test cannot see this residual, because the
+misplaced block is a propagation at a fixed end state that preserves that state's distribution; it
+biases the chain only through the correlation between the end point of one move and the start of the
+next attempt, and the bias is small whenever the chain re-thermalizes between attempts. The test suite
+checks the round trip of both orders directly (`protonica/tests/test_segment_order.py`).
+
 The only randomness in the move is therefore the initial draw of $z_0$ from the target and the
 accept/reject decision.
 

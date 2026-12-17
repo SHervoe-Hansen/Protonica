@@ -6,8 +6,11 @@ during each NCMC switch.
 
 The NCMC propagator carries the whole switching segment -- the lambda advance and the protocol-work
 accumulation as well as the dynamics -- so that a switch is a single ``step()`` call and the energies
-the work is built from are the force evaluations the propagation already performs. The program is
-written for one propagation length and one set of switching globals, so
+the work is built from are the force evaluations the propagation already performs. By default a
+segment propagates half its steps, perturbs lambda at fixed coordinates, and propagates the other
+half, so that the switch read backwards is the same program and the reverse move the chain makes is
+the exact time reversal of the forward one (see :data:`SEGMENT_ORDER_SYMMETRIC`). The program is
+written for one propagation length, one segment order and one set of switching globals, so
 :class:`~protonica.cphsimulation.CpHSimulation` builds it, through :func:`rebuildWithNCMCSwitch`, once
 the sites and the protocol are both settled; what :func:`createCpHMDIntegrator` returns is the plain
 propagator. See :func:`_createNCMCPropagator`, and "Delivering the switch: parameter offsets" in the
@@ -51,7 +54,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-from typing import Any, FrozenSet, Iterable, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, FrozenSet, Iterable, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 from openmm import unit as u
 from openmm import CompoundIntegrator, LangevinMiddleIntegrator, CustomIntegrator, Vec3
 
@@ -95,6 +98,74 @@ NCMC_FRICTION_VARIABLE = "ncmc_friction"
 #: on a propagator: 1.0 for a degree of freedom that relaxes during a switch, 0.0 for a frozen one.
 NCMC_MOBILE_VARIABLE = "mobile"
 
+#: Integrator global variable recording the segment order the program was built with: 1.0 for
+#: :data:`SEGMENT_ORDER_SYMMETRIC`, 0.0 for :data:`SEGMENT_ORDER_PERTURB_FIRST`.
+NCMC_SYMMETRIC_VARIABLE = "ncmc_symmetric"
+
+#: Segment order: propagate half the steps, perturb lambda (and record the work) at fixed
+#: coordinates, propagate the other half. Every segment is then a palindrome, the switch read
+#: backwards is the same program, and the chain's reverse move -- the reversed protocol from the
+#: momentum-reversed end point -- is the exact time reversal of the forward switch, which is the
+#: symmetry the Metropolis test rests on (``docs/theory/ncmc-detailed-balance.md``). The default.
+SEGMENT_ORDER_SYMMETRIC = "symmetric"
+
+#: Segment order: perturb lambda first, then propagate the whole segment. The original program. Its
+#: reverse move is the time reversal of the forward switch only up to one propagation block moved
+#: from one end of the switch to the other. An equilibrium-sampled Crooks test cannot see that
+#: residual (the misplaced block is a propagation at a fixed end state, which preserves that state's
+#: distribution); it biases the chain only through the correlation between one move's end point and
+#: the next attempt's start, and is small whenever the chain re-thermalizes between attempts. Kept
+#: for the hybrid engine, whose instantaneous move must relax AFTER its jump, and for reproducing
+#: earlier runs.
+SEGMENT_ORDER_PERTURB_FIRST = "perturb-first"
+
+#: The segment orders :func:`_createNCMCPropagator` and :class:`~protonica.ncmc.PropagationKernel` accept.
+SEGMENT_ORDERS = (SEGMENT_ORDER_SYMMETRIC, SEGMENT_ORDER_PERTURB_FIRST)
+
+
+def splitPropagation(steps_per_segment: int, segment_order: str) -> Tuple[int, int]:
+    """
+    Resolve a segment order into the propagation steps before and after the perturbation.
+
+    Parameters
+    ----------
+    steps_per_segment : int
+        MD steps in the segment, ``>= 0``.
+    segment_order : str
+        One of :data:`SEGMENT_ORDERS`.
+
+    Returns
+    -------
+    tuple of (int, int)
+        ``(steps before the perturbation, steps after it)``; the two sum to ``steps_per_segment``.
+
+    Raises
+    ------
+    ValueError
+        For an unknown order, a negative step count, or an odd step count under
+        :data:`SEGMENT_ORDER_SYMMETRIC`: a segment is a palindrome only if the propagation on the
+        two sides of its perturbation is the same length, so an odd count cannot be made
+        time-symmetric. Choose an even count, or :data:`SEGMENT_ORDER_PERTURB_FIRST` to keep the
+        original order.
+    """
+    if segment_order not in SEGMENT_ORDERS:
+        raise ValueError(f"segment_order must be one of {SEGMENT_ORDERS}, got {segment_order!r}.")
+    steps_per_segment = int(steps_per_segment)
+    if steps_per_segment < 0:
+        raise ValueError(f"steps_per_segment must be >= 0 (got {steps_per_segment}).")
+    if segment_order == SEGMENT_ORDER_PERTURB_FIRST:
+        return 0, steps_per_segment
+    if steps_per_segment % 2:
+        raise ValueError(
+            f"steps_per_segment={steps_per_segment} is odd, and the time-symmetric segment order "
+            f"({SEGMENT_ORDER_SYMMETRIC!r}) needs the same number of propagation steps on both sides "
+            f"of the perturbation. Use an even number of steps per segment, or "
+            f"segment_order={SEGMENT_ORDER_PERTURB_FIRST!r} for the original perturb-then-propagate "
+            f"segment (whose reverse move retraces the forward switch only up to one propagation block)."
+        )
+    half = steps_per_segment // 2
+    return half, half
+
 
 def _startVariable(global_name: str) -> str:
     """Integrator variable holding a switching global's value at ``lambda = 0``."""
@@ -127,6 +198,7 @@ def createCpHMDIntegrator(
         titration_sites: Optional[Sequence[Any]] = None,
         steps_per_segment: Optional[int] = None,
         propagator_friction: Optional[u.Quantity] = None,
+        segment_order: str = SEGMENT_ORDER_SYMMETRIC,
 ) -> CompoundIntegrator:
     """
     Construct the CompoundIntegrator used for constant-pH MD (CpHMD).
@@ -191,6 +263,13 @@ def createCpHMDIntegrator(
         hybrid engine's post-acceptance solvent relaxation asks for it, as Amber relaxes under its
         thermostat; :class:`~protonica.cphsimulation.CpHSimulation` supplies it through
         :func:`rebuildWithNCMCSwitch`.
+    segment_order : str, optional
+        Where in a segment the perturbation sits: :data:`SEGMENT_ORDER_SYMMETRIC` (the default)
+        propagates half the steps, perturbs, and propagates the other half, which makes the switch
+        exactly time-reversible; :data:`SEGMENT_ORDER_PERTURB_FIRST` perturbs first and then
+        propagates the whole segment. The symmetric order needs an even ``steps_per_segment``.
+        Supplied by :class:`~protonica.cphsimulation.CpHSimulation` from the driver's
+        :class:`~protonica.ncmc.PropagationKernel`.
 
     Returns
     -------
@@ -221,7 +300,9 @@ def createCpHMDIntegrator(
     ------
     ValueError
         If only one of ``titration_sites`` / ``steps_per_segment`` is given (the on-device switch
-        needs both), or if ``steps_per_segment`` is negative.
+        needs both), if ``steps_per_segment`` is negative, if ``segment_order`` is unknown, or if
+        it is :data:`SEGMENT_ORDER_SYMMETRIC` with an odd ``steps_per_segment`` (see
+        :func:`splitPropagation`).
 
     Examples
     --------
@@ -242,6 +323,10 @@ def createCpHMDIntegrator(
         )
     if steps_per_segment is not None and steps_per_segment < 0:
         raise ValueError(f"steps_per_segment must be >= 0 (got {steps_per_segment}).")
+    if segment_order not in SEGMENT_ORDERS:
+        raise ValueError(f"segment_order must be one of {SEGMENT_ORDERS}, got {segment_order!r}.")
+    if steps_per_segment is not None:
+        splitPropagation(steps_per_segment, segment_order)      # rejects an odd symmetric segment
 
     # ============================================================
     # Langevin dynamics with LFMiddle discretization (index 0 -- structural MD)
@@ -264,7 +349,8 @@ def createCpHMDIntegrator(
                                             switching_globals=switching_globals,
                                             steps_per_segment=steps_per_segment,
                                             friction=propagator_friction,
-                                            temperature=langevin_temperature)
+                                            temperature=langevin_temperature,
+                                            segment_order=segment_order)
 
     cphmd_compound = CompoundIntegrator()
     # addIntegrator appends, so the call order is what fixes the two indices.
@@ -280,6 +366,7 @@ def _createNCMCPropagator(
         steps_per_segment: Optional[int] = None,
         friction: Optional[u.Quantity] = None,
         temperature: Optional[u.Quantity] = None,
+        segment_order: str = SEGMENT_ORDER_SYMMETRIC,
 ) -> CustomIntegrator:
     """
     Build the NCMC switching propagator: Velocity Verlet + RATTLE with a per-DOF freeze mask.
@@ -292,14 +379,25 @@ def _createNCMCPropagator(
 
     Given ``switching_globals`` and ``steps_per_segment``, the program additionally carries a whole
     NCMC segment, so one ``step()`` is one segment and :class:`~protonica.ncmc.NCMCDriver` runs a
-    switch with a single call::
+    switch with a single call. With the default :data:`SEGMENT_ORDER_SYMMETRIC`::
 
+        <velocity Verlet + RATTLE>  x steps_per_segment/2
         ncmc_work   = ncmc_work - energy          # U(lambda_k, x_k)
         ncmc_index  = ncmc_index + 1
         ncmc_lambda = ncmc_index/ncmc_nseg        # exactly 1.0 on the last segment
         <g = g_start + ncmc_lambda*g_delta>       # one step per switching global
         ncmc_work   = ncmc_work + energy          # U(lambda_k+1, x_k)
-        <velocity Verlet + RATTLE>  x steps_per_segment
+        <velocity Verlet + RATTLE>  x steps_per_segment/2
+
+    and with :data:`SEGMENT_ORDER_PERTURB_FIRST` the perturbation block comes first and the whole
+    propagation follows it. The perturbation changes the Hamiltonian, not the phase-space point, so
+    the switch is the composition of the propagations at successive lambda values. Read backwards,
+    the symmetric program is itself (half a block at the final lambda, full blocks at the
+    intermediate ones, half a block at the initial one), so the reversed protocol run from the
+    momentum-reversed end point retraces the forward switch exactly and ends at the momentum-reversed
+    start. The perturb-first program propagates a full block at every lambda but the initial one;
+    its reversed protocol propagates at every lambda but the final one, and the two differ by one
+    block moved from one end of the switch to the other.
 
     Parameters
     ----------
@@ -319,6 +417,10 @@ def _createNCMCPropagator(
         kicks, drifts and the Ornstein-Uhlenbeck velocity update all masked by ``mobile``, so frozen
         atoms stay put and keep their velocities. For the hybrid engine's post-acceptance relaxation
         only, whose work is discarded; an NCMC switch keeps the deterministic velocity Verlet.
+    segment_order : str, optional
+        :data:`SEGMENT_ORDER_SYMMETRIC` (default) or :data:`SEGMENT_ORDER_PERTURB_FIRST`; see
+        :func:`splitPropagation`, which also rejects an odd ``steps_per_segment`` under the
+        symmetric order.
 
     Returns
     -------
@@ -342,11 +444,12 @@ def _createNCMCPropagator(
     pure force evaluations -- which is why a per-step counter and a ``while`` block around the
     propagation both fail where this succeeds.
 
-    **The two energy reads sit before the propagation.** The first is free: it reads the energy at
-    ``(lambda_k, x_k)``, which the previous segment's last force evaluation already computed. The
-    second is the evaluation the first velocity kick needs anyway, at the new lambda and unchanged
-    coordinates. So the work costs no force evaluation of its own, and the switch runs at the cost
-    of its own molecular dynamics.
+    **The two energy reads sit between two propagation blocks.** The first is free: it reads the
+    energy at ``(lambda_k, x_k)``, which the last force evaluation before it already computed (the
+    preceding half block's last step under the symmetric order, the previous segment's last step
+    under perturb-first). The second is the evaluation the next velocity kick needs anyway, at the
+    new lambda and unchanged coordinates. So the work costs no force evaluation of its own, and the
+    switch runs at the cost of its own molecular dynamics, whichever order is used.
 
     **Lambda is ``ncmc_index/ncmc_nseg``, not an accumulated sum.** Integer over equal integer is
     exactly 1.0 on the last segment, and since a start is 0 or 1 and a delta is -1, 0 or +1,
@@ -389,36 +492,27 @@ def _createNCMCPropagator(
         integrator.addGlobalVariable('a', 0.0)
         integrator.addGlobalVariable('b', 0.0)
     if on_device:
+        before, after = splitPropagation(steps_per_segment, segment_order)
         integrator.addGlobalVariable(NCMC_WORK_VARIABLE, 0.0)
         integrator.addGlobalVariable(NCMC_INDEX_VARIABLE, 0.0)
         integrator.addGlobalVariable(NCMC_SEGMENTS_VARIABLE, 1.0)
         integrator.addGlobalVariable(NCMC_LAMBDA_VARIABLE, 0.0)
         integrator.addGlobalVariable(NCMC_STEPS_PER_SEGMENT_VARIABLE, float(steps_per_segment))
+        integrator.addGlobalVariable(NCMC_SYMMETRIC_VARIABLE,
+                                     1.0 if segment_order == SEGMENT_ORDER_SYMMETRIC else 0.0)
         for name in switching_globals:
             integrator.addGlobalVariable(_startVariable(name), 0.0)   # value at lambda = 0
             integrator.addGlobalVariable(_deltaVariable(name), 0.0)   # lambda = 1 value, minus it
+    else:
+        before, after = 0, 1                                         # the plain propagator
 
-        # Perturbation and work, at FIXED coordinates. Both energy reads precede the propagation
-        # (see Notes): the first is already cached from the previous segment's last force
-        # evaluation, and the second is the evaluation the first velocity kick needs anyway.
-        integrator.addComputeGlobal(NCMC_WORK_VARIABLE, f'{NCMC_WORK_VARIABLE} - energy')
-        integrator.addComputeGlobal(NCMC_INDEX_VARIABLE, f'{NCMC_INDEX_VARIABLE} + 1')
-        integrator.addComputeGlobal(NCMC_LAMBDA_VARIABLE,
-                                    f'{NCMC_INDEX_VARIABLE}/{NCMC_SEGMENTS_VARIABLE}')
-        for name in switching_globals:
-            integrator.addComputeGlobal(
-                name,
-                f'{_startVariable(name)} + {NCMC_LAMBDA_VARIABLE}*{_deltaVariable(name)}')
-        integrator.addComputeGlobal(NCMC_WORK_VARIABLE, f'{NCMC_WORK_VARIABLE} + energy')
-
-    # The propagation: one velocity-Verlet + RATTLE step, written out once per MD step of the
-    # segment (once, for the plain propagator). Relaxing the coordinates at the new lambda does no
-    # protocol work, so each segment is perturb -> work -> propagate.
     if langevin:
         # The Ornstein-Uhlenbeck coefficients, from dt as it stands at each call (it can be reset).
         integrator.addComputeGlobal('a', f'exp(-{NCMC_FRICTION_VARIABLE}*dt)')
         integrator.addComputeGlobal('b', 'sqrt(1 - a*a)')
-    for _ in range(steps_per_segment if on_device else 1):
+
+    def propagation_step() -> None:
+        """One MD step of the segment: velocity Verlet + RATTLE, or the LFMiddle Langevin step."""
         if langevin:
             # LFMiddle, as LangevinMiddleIntegrator: kick, half drift, thermostat, half drift, then
             # SHAKE with the velocity correction. Every update is masked, so a frozen DOF keeps its
@@ -431,7 +525,7 @@ def _createNCMCPropagator(
             integrator.addComputePerDof('x1', 'x')
             integrator.addConstrainPositions()
             integrator.addComputePerDof('v', 'v + mobile*(x - x1)/dt')
-            continue
+            return
 
         # first half-step velocity update (mobile DOFs only)
         integrator.addComputePerDof('v', 'v + mobile*0.5*dt*f/m')
@@ -451,11 +545,46 @@ def _createNCMCPropagator(
         integrator.addComputePerDof('v', 'v + mobile*((x - x1)/dt + 0.5*dt*f/m)')
         integrator.addConstrainVelocities()
 
+    # The propagation is written out once per MD step (once, for the plain propagator): the block
+    # before the perturbation, the perturbation and its work at FIXED coordinates, the block after.
+    # Under the symmetric order the two blocks are equal and the segment is a palindrome; under
+    # perturb-first the first block is empty and the segment is perturb -> work -> propagate.
+    for _ in range(before):
+        propagation_step()
+
+    if on_device:
+        # Both energy reads sit at fixed coordinates between the two blocks (see Notes): the first
+        # is already cached from the last force evaluation before it, and the second is the
+        # evaluation the next velocity kick needs anyway.
+        integrator.addComputeGlobal(NCMC_WORK_VARIABLE, f'{NCMC_WORK_VARIABLE} - energy')
+        integrator.addComputeGlobal(NCMC_INDEX_VARIABLE, f'{NCMC_INDEX_VARIABLE} + 1')
+        integrator.addComputeGlobal(NCMC_LAMBDA_VARIABLE,
+                                    f'{NCMC_INDEX_VARIABLE}/{NCMC_SEGMENTS_VARIABLE}')
+        for name in switching_globals:
+            integrator.addComputeGlobal(
+                name,
+                f'{_startVariable(name)} + {NCMC_LAMBDA_VARIABLE}*{_deltaVariable(name)}')
+        integrator.addComputeGlobal(NCMC_WORK_VARIABLE, f'{NCMC_WORK_VARIABLE} + energy')
+
+    for _ in range(after):
+        propagation_step()
+
     return integrator
 
 
+class OnDeviceSwitch(NamedTuple):
+    """What :func:`ncmcOnDeviceSwitch` reads back off a propagator carrying the switching program."""
+
+    #: The ``steps_per_segment`` the program was unrolled for.
+    steps_per_segment: int
+    #: The global parameters the program can drive.
+    driveable: FrozenSet[str]
+    #: The segment order the program was built with, one of :data:`SEGMENT_ORDERS`.
+    segment_order: str
+
+
 def ncmcOnDeviceSwitch(
-        ncmc_integrator: Any) -> Optional[Tuple[int, FrozenSet[str]]]:
+        ncmc_integrator: Any) -> Optional[OnDeviceSwitch]:
     """
     Describe the on-device switching program a propagator carries, if it carries one.
 
@@ -472,9 +601,9 @@ def ncmcOnDeviceSwitch(
 
     Returns
     -------
-    tuple of (int, frozenset of str), or None
-        The ``steps_per_segment`` the program was unrolled for, and the global parameters it can
-        drive; ``None`` if the propagator carries no such program.
+    OnDeviceSwitch or None
+        The ``steps_per_segment`` the program was unrolled for, the global parameters it can
+        drive, and its segment order; ``None`` if the propagator carries no such program.
     """
     try:
         names = {ncmc_integrator.getGlobalVariableName(i)
@@ -487,13 +616,18 @@ def ncmcOnDeviceSwitch(
         ncmc_integrator.getGlobalVariableByName(NCMC_STEPS_PER_SEGMENT_VARIABLE)))
     suffix = _startVariable("")
     driveable = frozenset(name[:-len(suffix)] for name in names if name.endswith(suffix))
-    return steps_per_segment, driveable
+    # A program without the marker predates the symmetric segment and is perturb-first.
+    symmetric = (NCMC_SYMMETRIC_VARIABLE in names
+                 and ncmc_integrator.getGlobalVariableByName(NCMC_SYMMETRIC_VARIABLE) > 0.5)
+    return OnDeviceSwitch(steps_per_segment, driveable,
+                          SEGMENT_ORDER_SYMMETRIC if symmetric else SEGMENT_ORDER_PERTURB_FIRST)
 
 
 def rebuildWithNCMCSwitch(compound_integrator: Any,
                           titration_sites: Sequence[Any],
                           steps_per_segment: int,
-                          thermostat: bool = False) -> Optional[CompoundIntegrator]:
+                          thermostat: bool = False,
+                          segment_order: str = SEGMENT_ORDER_SYMMETRIC) -> Optional[CompoundIntegrator]:
     """
     Rebuild a compound integrator so that its propagator carries the on-device switching program.
 
@@ -522,6 +656,9 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
         Give the propagator the structural-MD integrator's Langevin thermostat (its temperature and
         friction), for the hybrid engine's post-acceptance relaxation. See
         :func:`createCpHMDIntegrator` (``propagator_friction``).
+    segment_order : str, optional
+        The driver's ``PropagationKernel.segment_order``, written into the program. See
+        :func:`createCpHMDIntegrator`.
 
     Returns
     -------
@@ -555,7 +692,8 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
     if thermostat:
         settings["propagator_friction"] = settings["langevin_friction_coefficient"]
     return createCpHMDIntegrator(titration_sites=titration_sites,
-                                 steps_per_segment=steps_per_segment, **settings)
+                                 steps_per_segment=steps_per_segment,
+                                 segment_order=segment_order, **settings)
 
 
 def armNCMCSwitch(ncmc_integrator: Any,

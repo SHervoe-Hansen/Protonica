@@ -129,7 +129,7 @@ construction, or a scheduler of your own that pairs by another rule.
 ## The switch and the acceptance rate
 
 The nonequilibrium switch carries a site between protonation states along a linear charge path, divided
-into a number of perturbation steps, each followed by a stretch of MD propagation so that the
+into a number of perturbation steps, each embedded in a stretch of MD propagation so that the
 surroundings relax as the charges change. The two counts are set on the simulation:
 
 ```python
@@ -138,9 +138,13 @@ sim = CpHSimulation(topology, system, integrator, sites,
 ```
 
 `perturbation_steps` is the number of perturbation steps along the charge path, 400 by default, and
-`propagation_steps` is the number of MD steps taken after each of them, 50 by default. For full control,
-or to change the perturbation itself, a configured {class}`~protonica.ncmc.NCMCDriver` can be passed
-instead of the two shortcuts, and the two forms are mutually exclusive:
+`propagation_steps` is the number of MD steps per perturbation step, 50 by default. By default half of
+them are taken before the perturbation and half after it, which makes the switch exactly time-symmetric
+(its reverse move retraces it; see {doc}`../theory/ncmc-detailed-balance`), so the count must be even.
+The original order, the perturbation followed by the whole propagation, remains available as
+`PropagationKernel(steps_per_segment=..., segment_order="perturb-first")` and takes any count. For full
+control, or to change the perturbation itself, a configured {class}`~protonica.ncmc.NCMCDriver` can be
+passed instead of the two shortcuts, and the two forms are mutually exclusive:
 
 ```python
 from protonica.ncmc import NCMCDriver, PropagationKernel

@@ -616,15 +616,15 @@ def test_ncmc_driver_threads_through_to_the_move():
     assert default_driver.propagation_kernel.steps_per_segment == 50
 
     # A configured driver threads CpHSimulation -> TitrationManager -> NCMCMove unchanged.
-    driver = NCMCDriver(n_segments=7, propagation_kernel=PropagationKernel(steps_per_segment=3))
+    driver = NCMCDriver(n_segments=7, propagation_kernel=PropagationKernel(steps_per_segment=4))
     assert _sim(ncmc_driver=driver).titration.ncmc_move.driver is driver
 
     # The scalar shortcuts build the driver: perturbation_steps -> n_segments and
     # propagation_steps -> steps_per_segment, each overriding only its own field.
-    scaled = _sim(perturbation_steps=7, propagation_steps=3).titration.ncmc_move.driver
-    assert (scaled.n_segments, scaled.propagation_kernel.steps_per_segment) == (7, 3)
+    scaled = _sim(perturbation_steps=7, propagation_steps=4).titration.ncmc_move.driver
+    assert (scaled.n_segments, scaled.propagation_kernel.steps_per_segment) == (7, 4)
     assert _sim(perturbation_steps=7).titration.ncmc_move.driver.propagation_kernel.steps_per_segment == 50
-    assert _sim(propagation_steps=3).titration.ncmc_move.driver.n_segments == 400
+    assert _sim(propagation_steps=4).titration.ncmc_move.driver.n_segments == 400
 
     # A full driver and the scalar shortcuts are mutually exclusive.
     with pytest.raises(ValueError):

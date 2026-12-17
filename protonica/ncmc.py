@@ -54,7 +54,8 @@ import openmm as mm
 from openmm import unit as u
 
 from .integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
-                         armNCMCSwitch, ncmcOnDeviceSwitch, readNCMCWork)
+                         SEGMENT_ORDER_PERTURB_FIRST, SEGMENT_ORDER_SYMMETRIC,
+                         armNCMCSwitch, ncmcOnDeviceSwitch, readNCMCWork, splitPropagation)
 from .titration_data import Atom, ExceptionParams
 # ============================================================
 # Utility helpers
@@ -485,7 +486,7 @@ class LinearPerturbation:
 # Propagation kernel
 # ============================================================
 
-@dataclass
+@dataclass(frozen=True)
 class PropagationKernel:
     """
     Control MD propagation between NCMC perturbation steps.
@@ -493,12 +494,32 @@ class PropagationKernel:
     Attributes
     ----------
     steps_per_segment : int, default=50
-        Number of MD integration steps performed after each λ update. The default of 50
+        Number of MD integration steps in each segment, i.e. per λ update. The default of 50
         (paired with ``NCMCDriver.n_segments = 400``) is the ~40 ps switch validated to give a
         usable acceptance rate; shorten it to trade acceptance for speed.
+    segment_order : str, default=SEGMENT_ORDER_SYMMETRIC
+        Where in the segment the λ update sits. :data:`~protonica.integrator.SEGMENT_ORDER_SYMMETRIC`
+        propagates half the steps, perturbs at fixed coordinates, and propagates the other half, so
+        that the switch read backwards is the same program and the chain's reverse move is the
+        exact time reversal of the forward switch; it needs an even ``steps_per_segment``.
+        :data:`~protonica.integrator.SEGMENT_ORDER_PERTURB_FIRST` perturbs first and then
+        propagates the whole segment, the original order, whose reverse move is time-symmetric
+        only up to one propagation block shifted by one segment.
     """
 
     steps_per_segment: int = 50
+    segment_order: str = SEGMENT_ORDER_SYMMETRIC
+
+    def __post_init__(self):
+        # Frozen, so that a kernel validated here cannot be made invalid by a later assignment
+        # (an odd count under the symmetric order would otherwise surface only inside a switch).
+        object.__setattr__(self, "steps_per_segment", int(self.steps_per_segment))
+        splitPropagation(self.steps_per_segment, self.segment_order)   # validates both
+
+    @property
+    def split(self) -> Tuple[int, int]:
+        """MD steps before and after the perturbation, ``(before, after)``."""
+        return splitPropagation(self.steps_per_segment, self.segment_order)
 
 
 # ============================================================
@@ -510,15 +531,21 @@ class NCMCDriver:
     """
     Execute a nonequilibrium switching protocol.
 
-    Each segment is perturb -> accumulate work -> propagate: advance λ at fixed
-    coordinates and record the work increment, then relax the coordinates at the
-    new λ (which does no work):
+    Each segment propagates, perturbs λ at fixed coordinates while recording the work increment,
+    and propagates again; relaxing the coordinates does no work:
 
+        propagate dynamics       (the first half of the segment, at the current λ)
         compute U_old            (at the current λ)
         update parameters        (perturb λ_i -> λ_j, at fixed coordinates)
         compute U_new            (at the new λ)
         W += U_new − U_old       (the work increment)
-        propagate dynamics       (relax the coordinates at the new λ)
+        propagate dynamics       (the second half of the segment, at the new λ)
+
+    How the propagation is split is the kernel's ``segment_order``: equal halves by default
+    (:data:`~protonica.integrator.SEGMENT_ORDER_SYMMETRIC`), which makes the whole switch a
+    palindrome so that its reverse move is its exact time reversal, or nothing before and the
+    whole segment after (:data:`~protonica.integrator.SEGMENT_ORDER_PERTURB_FIRST`), the original
+    perturb -> work -> propagate order.
 
     The same protocol runs by either of two routes, chosen by which propagator sits at
     :data:`~protonica.integrator.NCMC_INTEGRATOR_INDEX`. The propagator
@@ -561,9 +588,10 @@ class NCMCDriver:
         """
         Execute the NCMC switching protocol, applying the perturbation via ``apply_at(lam)``.
 
-        Steps the switching integrator (index 1) through the λ schedule: at each segment it records
-        the instantaneous energy change as protocol work, then propagates for ``steps_per_segment``
-        steps. ``apply_at(lam)`` is the caller-supplied perturbation that puts the system at fraction
+        Steps the switching integrator (index 1) through the λ schedule: at each segment it propagates
+        the steps that precede the perturbation, records the instantaneous energy change of the
+        perturbation as protocol work, and propagates the rest (``PropagationKernel.segment_order``
+        sets the split). ``apply_at(lam)`` is the caller-supplied perturbation that puts the system at fraction
         ``lam`` of the switch; :class:`NCMCMove` supplies one that sets the switching sites' global
         parameters through their :class:`~protonica.offsets.ProtonationLambdas`. The structural-MD
         integrator (index 0) is always restored on exit, as are the context's step count and time:
@@ -606,14 +634,15 @@ class NCMCDriver:
         ------
         ValueError
             If the propagator carries an on-device program built for a different
-            ``steps_per_segment`` than this driver's (the propagation is unrolled inside the
-            integrator, so the two cannot be reconciled at run time: rebuild the integrator, and
-            its Context, for the protocol you want), or if it carries one and no ``arm`` was given
-            (the loop below would step a whole segment where it means to take one MD step).
+            ``steps_per_segment`` or ``segment_order`` than this driver's (the propagation is
+            unrolled inside the integrator, so the two cannot be reconciled at run time: rebuild
+            the integrator, and its Context, for the protocol you want), or if it carries one and
+            no ``arm`` was given (the loop below would step a whole segment where it means to take
+            one MD step).
         """
         switch = ncmcOnDeviceSwitch(compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
         if switch is not None:
-            baked, _ = switch
+            baked = switch.steps_per_segment
             if baked != self.propagation_kernel.steps_per_segment:
                 raise ValueError(
                     f"the NCMC propagator carries an on-device switching program unrolled for "
@@ -622,6 +651,13 @@ class NCMCDriver:
                     f"the integrator's program, so it cannot be changed on a live Context; build a "
                     f"new CpHSimulation with this driver, which writes the program for the "
                     f"protocol it is given."
+                )
+            if switch.segment_order != self.propagation_kernel.segment_order:
+                raise ValueError(
+                    f"the NCMC propagator carries an on-device switching program with "
+                    f"segment_order={switch.segment_order!r}, but this driver's kernel asks for "
+                    f"{self.propagation_kernel.segment_order!r}. The order is written into the "
+                    f"integrator's program; build a new CpHSimulation with this driver."
                 )
             if arm is None:
                 raise ValueError(
@@ -658,12 +694,18 @@ class NCMCDriver:
                 # is already at lambda=0, so this is a no-op and adds nothing to the work.
                 apply_at(lambdas[0])
 
+                before, after = self.propagation_kernel.split
                 for lam_i, lam_j in zip(lambdas[:-1], lambdas[1:]):
+
+                    # The first part of the segment's propagation, at the current lambda (does no
+                    # protocol work). Empty under the perturb-first order.
+                    if before > 0:
+                        compound_integrator.step(before)
 
                     # Perturbation: advance lambda (lam_i -> lam_j) at FIXED coordinates and record
                     # the work increment U_{lam_j}(x) - U_{lam_i}(x). This is the only step that
-                    # does protocol work, and it is evaluated before the propagation below moves
-                    # the coordinates.
+                    # does protocol work, and it is evaluated with the coordinates at rest between
+                    # the two propagation blocks.
                     U_old = context.getState(getEnergy=True).getPotentialEnergy()
 
                     apply_at(lam_j)
@@ -672,11 +714,9 @@ class NCMCDriver:
 
                     work.add(U_new - U_old)
 
-                    # Propagation: relax the coordinates at the NEW lambda (does no protocol work).
-                    # It follows the perturbation and work, so each segment is
-                    # perturb -> work -> propagate.
-                    if self.propagation_kernel.steps_per_segment > 0:
-                        compound_integrator.step(self.propagation_kernel.steps_per_segment)
+                    # The rest of the propagation, at the NEW lambda (does no protocol work).
+                    if after > 0:
+                        compound_integrator.step(after)
 
             finally:
                 compound_integrator.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
@@ -690,9 +730,9 @@ class NCMCDriver:
         """
         Run the whole switch inside the propagator, as a single ``step(n_segments)`` call.
 
-        Same protocol as :meth:`run`'s loop -- perturb at fixed coordinates, accumulate
-        ``U_new - U_old`` as work, propagate at the new lambda -- but expressed as the propagator's
-        program (see :func:`protonica.integrator._createNCMCPropagator`), so the energies the work
+        Same protocol as :meth:`run`'s loop -- propagate, perturb at fixed coordinates and
+        accumulate ``U_new - U_old`` as work, propagate at the new lambda -- but expressed as the
+        propagator's program (see :func:`protonica.integrator._createNCMCPropagator`), so the energies the work
         needs are the force evaluations the propagation performs rather than three extra ones per
         segment. Every guarantee of the host-driven path is preserved: the barostat and thermostat
         stay suspended, the structural-sampling integrator and the context clock are restored on

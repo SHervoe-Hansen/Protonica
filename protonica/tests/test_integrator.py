@@ -29,6 +29,8 @@ from protonica.integrator import (
     setFrozenAtoms,
     MD_INTEGRATOR_INDEX,
     NCMC_INTEGRATOR_INDEX,
+    SEGMENT_ORDER_PERTURB_FIRST,
+    SEGMENT_ORDER_SYMMETRIC,
 )
 from protonica.offsets import ProtonationLambdas
 from protonica.titration_data import Atom, NonBondedParams, TitrationSite, ProtonationState
@@ -473,13 +475,17 @@ def test_ncmcOnDeviceSwitch_ignores_a_stock_integrator():
 
 def test_on_device_propagator_reports_its_protocol_and_globals():
     sites = _switching_sites()
-    compound = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=7)
-    steps_per_segment, driveable = ncmcOnDeviceSwitch(
-        compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
-    assert steps_per_segment == 7
+    compound = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=8)
+    switch = ncmcOnDeviceSwitch(compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
+    assert switch.steps_per_segment == 8
+    assert switch.segment_order == SEGMENT_ORDER_SYMMETRIC                  # the default
     # One global per NON-reference state: 1 for the two-state site, 2 for the three-state one.
-    assert driveable == set(ProtonationLambdas(sites).names())
-    assert len(driveable) == 3
+    assert switch.driveable == set(ProtonationLambdas(sites).names())
+    assert len(switch.driveable) == 3
+    legacy = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=7,
+                                   segment_order=SEGMENT_ORDER_PERTURB_FIRST)
+    assert ncmcOnDeviceSwitch(legacy.getIntegrator(NCMC_INTEGRATOR_INDEX)).segment_order \
+        == SEGMENT_ORDER_PERTURB_FIRST
 
 
 def test_on_device_propagator_unrolls_the_propagation():
@@ -491,14 +497,18 @@ def test_on_device_propagator_unrolls_the_propagation():
     n_globals = len(ProtonationLambdas(sites).names())
     plain = createCpHMDIntegrator()
     per_step = len(_program(plain.getIntegrator(NCMC_INTEGRATOR_INDEX)))
-    for steps_per_segment in (1, 5, 25):
-        compound = createCpHMDIntegrator(titration_sites=sites,
-                                         steps_per_segment=steps_per_segment)
-        program = _program(compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
-        constrain_positions = program.count(mm.CustomIntegrator.ConstrainPositions)
-        assert constrain_positions == steps_per_segment
-        # 2 energy reads + index + lambda + one write per switching global, then the propagation.
-        assert len(program) == 4 + n_globals + steps_per_segment * per_step
+    for segment_order, counts in ((SEGMENT_ORDER_SYMMETRIC, (2, 6, 24)),
+                                  (SEGMENT_ORDER_PERTURB_FIRST, (1, 5, 25))):
+        for steps_per_segment in counts:
+            compound = createCpHMDIntegrator(titration_sites=sites,
+                                             steps_per_segment=steps_per_segment,
+                                             segment_order=segment_order)
+            program = _program(compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
+            constrain_positions = program.count(mm.CustomIntegrator.ConstrainPositions)
+            assert constrain_positions == steps_per_segment
+            # 2 energy reads + index + lambda + one write per switching global, and the propagation
+            # -- the same length whichever side of the perturbation the steps sit on.
+            assert len(program) == 4 + n_globals + steps_per_segment * per_step
 
 
 def test_on_device_propagator_with_zero_propagation_has_no_dynamics():
@@ -516,7 +526,7 @@ def test_on_device_propagator_with_zero_propagation_has_no_dynamics():
 def test_on_device_propagator_has_no_update_context_state_step():
     # The invariant of test_ncmc_propagator_has_no_update_context_state_step must survive the
     # bigger program: a barostat or thermostat still cannot act during a switch.
-    compound = createCpHMDIntegrator(titration_sites=_switching_sites(), steps_per_segment=5)
+    compound = createCpHMDIntegrator(titration_sites=_switching_sites(), steps_per_segment=6)
     program = _program(compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert program
     assert mm.CustomIntegrator.UpdateContextState not in program
@@ -525,7 +535,7 @@ def test_on_device_propagator_has_no_update_context_state_step():
 def test_on_device_propagator_keeps_the_freeze_mask():
     # setFrozenAtoms writes the per-DOF 'mobile' variable, which the bigger program still carries.
     sites = _switching_sites()
-    compound = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=3)
+    compound = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=4)
     system = _switching_system(sites)
     ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
@@ -541,7 +551,7 @@ def test_on_device_propagator_needs_the_globals_registered_first():
     # has to: offsets cannot be added to a live Context), so this only bites someone assembling a
     # Context by hand -- and it should bite loudly rather than silently not switching.
     sites = _switching_sites()
-    compound = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=1)
+    compound = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=2)
     bare = mm.System()                                   # no ProtonationLambdas registered
     nb = mm.NonbondedForce()
     for _ in sites:

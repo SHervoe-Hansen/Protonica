@@ -281,8 +281,9 @@ class TitrationManager:
             required if velocities are otherwise carried across moves.
         ncmc_driver : NCMCDriver, optional
             The nonequilibrium switching protocol. Defaults to ``NCMCDriver()`` -- a linear
-            charge path of ``n_segments`` perturbation steps (default 400), each followed by
-            ``steps_per_segment`` MD propagation steps (default 50). Pass a configured
+            charge path of ``n_segments`` perturbation steps (default 400), each embedded in
+            ``steps_per_segment`` MD propagation steps (default 50, half before and half after the
+            perturbation; see ``PropagationKernel.segment_order``). Pass a configured
             ``NCMCDriver`` to change the switch length, e.g.
             ``NCMCDriver(n_segments=28, propagation_kernel=PropagationKernel(steps_per_segment=20))``.
             Under the hybrid engine this is the post-acceptance relaxation instead, and defaults
