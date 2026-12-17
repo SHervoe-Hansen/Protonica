@@ -217,7 +217,7 @@ velocity protocol. Two settings tune it:
 - `leniency_kT` (default 0) relaxes the first stage by a factor $e^{c}$. Zero is the scheme of the
   literature; a product of two Metropolis factors is never larger than the single test on their sum,
   so at zero leniency the two stages give away acceptance whenever the chemical term and the work of
-  the switch pull in opposite directions (on lysozyme about a fifth of all accepted moves). A leniency
+  the switch pull in opposite directions. A leniency
   restores the one-piece test for the changes whose chemical term is within $c$ of zero, and one to
   two $k_\mathrm{B}T$ recovers most of what is lost at a small cost in switches run.
 - `inherent_pka` sets per-site values, keyed by site index, either one value per site or one per
@@ -230,9 +230,10 @@ prescreen = InherentPKaPrescreen(leniency_kT=1.0, inherent_pka={3: 6.2, 10: {"HD
 ```
 
 The pre-screen never changes what is sampled; it changes how many switches are run, which
-`sim.titration.n_switches` and `sim.titration.prescreen_rate` report next to the acceptance rate;
-`sim.titration.switch_acceptance_rate`, the acceptance per switch actually run, is then the number
-that diagnoses the switch protocol. It applies to single-site changes and proton transfers alike and to both engines, and it pays off where
+`sim.prescreen_rate` reports next to `sim.acceptance_rate` (the counts themselves are
+`sim.titration.n_attempts`, `n_switches` and `n_accepted`); `sim.switch_acceptance_rate`, the
+acceptance per switch actually run, is then the number that diagnoses the switch protocol. It
+applies to single-site changes and proton transfers alike and to both engines, and it pays off where
 the switch is expensive and the sites sit away from their p$K_\mathrm{a}$: in a sweep over a protein
 at neutral pH it removes most of the switches at almost no loss of acceptance. The construction and
 its exactness are set out in {doc}`../theory/ncmc-detailed-balance`.

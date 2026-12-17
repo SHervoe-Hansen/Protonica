@@ -313,6 +313,14 @@ class CpHSimulation(Simulation):
                 raise ValueError(
                     "The hybrid engine needs a topology, to strip the solvent and assign the GB "
                     "radii.")
+        if prescreen is not None:
+            # Also checked by TitrationManager, for direct construction; here so that a misnamed
+            # site or proton is refused before the System is mutated below.
+            if not isinstance(prescreen, InherentPKaPrescreen):
+                raise TypeError(
+                    f"prescreen must be an InherentPKaPrescreen or None, got "
+                    f"{type(prescreen).__name__}.")
+            prescreen.validate(titration_sites)
 
         # Locate the NonbondedForce up front: the per-state scaled 1-4 exceptions must be
         # reconstructed and the parameter offsets registered BEFORE the Context freezes.
@@ -685,9 +693,41 @@ class CpHSimulation(Simulation):
         """
         return self.titration.acceptance_rate
 
+    @property
+    def prescreen_rate(self) -> float:
+        """
+        Fraction of non-null titration moves stopped by the inherent-pKa pre-screen before their
+        switch (see :class:`~protonica.prescreen.InherentPKaPrescreen`).
+
+        Returns
+        -------
+        float
+            ``1 - n_switches / n_attempts`` of the titration manager; ``nan`` until the first
+            non-null move is attempted, zero without a ``prescreen``.
+        """
+        return self.titration.prescreen_rate
+
+    @property
+    def switch_acceptance_rate(self) -> float:
+        """
+        Fraction of the switches actually run that were accepted.
+
+        With a pre-screen this is the number that diagnoses the switching protocol, since the
+        moves the pre-screen stops never reach the switch; without one it equals
+        :attr:`acceptance_rate`.
+
+        Returns
+        -------
+        float
+            ``n_accepted / n_switches`` of the titration manager; ``nan`` until the first switch
+            has run.
+        """
+        return self.titration.switch_acceptance_rate
+
     def resetAcceptanceCounts(self) -> None:
         """
-        Reset the accepted/attempted move counters (:attr:`acceptance_rate`) to zero.
+        Reset the attempted, switched and accepted move counters (:attr:`acceptance_rate`,
+        :attr:`prescreen_rate`, :attr:`switch_acceptance_rate`) to zero.
 
         Use to measure a phase's acceptance in isolation -- typically right after
         equilibration, before the production :meth:`runCpHMD`.

@@ -17,7 +17,11 @@ Pinned here:
 - a proton-transfer proposal's inherent term,
 - the hybrid engine running stage 1 before its GB move.
 """
+import copy
+import dataclasses
+import json
 import math
+import pickle
 import random
 
 import numpy as np
@@ -41,31 +45,25 @@ LN10 = math.log(10.0)
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _state(names, charges, proton_count, first_index=0):
+    atoms = [Atom(name, first_index + i, NonBondedParams(q, 0.3, 0.5))
+             for i, (name, q) in enumerate(zip(names, charges))]
+    return ProtonationState(atoms=atoms, proton_count=proton_count)
+
+
 def _as4_site(q_deprot=(-0.8, 0.0), q_prot=(-0.5, 0.4)):
-    return TitrationSite(
-        residue_index=0, residue_name="AS4", current_state=0,
-        protonation_states=[
-            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(q_deprot[0], 0.3, 0.5)),
-                                    Atom("HD11", 1, NonBondedParams(q_deprot[1], 0.3, 0.5))], proton_count=0),
-            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(q_prot[0], 0.3, 0.5)),
-                                    Atom("HD11", 1, NonBondedParams(q_prot[1], 0.3, 0.5))], proton_count=1),
-        ],
-    )
+    names = ("OD1", "HD11")
+    return TitrationSite(residue_index=0, residue_name="AS4", current_state=0,
+                         protonation_states=[_state(names, q_deprot, 0), _state(names, q_prot, 1)])
 
 
 def _hip_site(index=1):
     """A histidine-like site with the two channels of pKa.json (HD1 / HE2)."""
-    return TitrationSite(
-        residue_index=index, residue_name="HIP", current_state=0,
-        protonation_states=[
-            ProtonationState(atoms=[Atom("HD1", 2 * index, NonBondedParams(0.3, 0.3, 0.5)),
-                                    Atom("HE2", 2 * index + 1, NonBondedParams(0.3, 0.3, 0.5))], proton_count=2),
-            ProtonationState(atoms=[Atom("HD1", 2 * index, NonBondedParams(0.0, 0.3, 0.5)),
-                                    Atom("HE2", 2 * index + 1, NonBondedParams(0.3, 0.3, 0.5))], proton_count=1),
-            ProtonationState(atoms=[Atom("HD1", 2 * index, NonBondedParams(0.3, 0.3, 0.5)),
-                                    Atom("HE2", 2 * index + 1, NonBondedParams(0.0, 0.3, 0.5))], proton_count=1),
-        ],
-    )
+    names = ("HD1", "HE2")
+    return TitrationSite(residue_index=index, residue_name="HIP", current_state=0,
+                         protonation_states=[_state(names, (0.3, 0.3), 2, 2 * index),     # HIP
+                                             _state(names, (0.0, 0.3), 1, 2 * index),     # HIE
+                                             _state(names, (0.3, 0.0), 1, 2 * index)])    # HID
 
 
 def _live_sim(site, pH, prescreen=None, reference_energies=None, rejection_velocities="reverse",
@@ -112,13 +110,15 @@ def _energy_jump_kT(sim):
     return float((u_p - u_d) / sim._RT())
 
 
-ZERO_GREF = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": 0.0}, "HIP": {"default": 0.0}}}
+ZERO_GREF = {"metadata": {"units": "kJ/mol"},
+             "residues": {"AS4": {"default": 0.0}, "HIP": {"default": 0.0}}}
 
 
 def _bias_kT(sim, proposal):
     rt = sim._RT()
-    return float(protonation_bias(proposal, sim.titration.titration_data.titration_sites, sim.titration.pka_map,
-                                  sim.titration.gref_map, float(sim.getpH()), rt) / rt)
+    tm = sim.titration
+    return float(protonation_bias(proposal, tm.titration_data.titration_sites, tm.pka_map, tm.gref_map,
+                                  float(sim.getpH()), rt) / rt)
 
 
 # ---------------------------------------------------------------------------
@@ -148,19 +148,19 @@ def test_per_site_and_per_proton_overrides():
     pka_map = {"residues": {"AS4": {"default": 4.0}, "HIP": {"HD1": 6.5, "HE2": 7.1}}}
     # a single value for a site applies to every channel; a mapping sets channels individually
     screen = InherentPKaPrescreen(inherent_pka={0: 3.2, 1: {"HD1": 6.0}})
-    prot = Proposal(sites=[0], old_states=[0], new_states=[1])
-    assert screen.inherent_bias_kT(prot, sites, pka_map, 7.0) == pytest.approx(LN10 * (7.0 - 3.2))
+    def term(site, old, new):
+        return screen.inherent_bias_kT(Proposal(sites=[site], old_states=[old], new_states=[new]),
+                                       sites, pka_map, 7.0)
+
+    assert term(0, 0, 1) == pytest.approx(LN10 * (7.0 - 3.2))
     # HIP -> HIE removes HD1 (nu = -1): the overridden channel
-    assert screen.inherent_bias_kT(Proposal(sites=[1], old_states=[0], new_states=[1]), sites, pka_map, 7.0) \
-        == pytest.approx(-LN10 * (7.0 - 6.0))
+    assert term(1, 0, 1) == pytest.approx(-LN10 * (7.0 - 6.0))
     # HIP -> HID removes HE2: not overridden, the reference value is used
-    assert screen.inherent_bias_kT(Proposal(sites=[1], old_states=[0], new_states=[2]), sites, pka_map, 7.0) \
-        == pytest.approx(-LN10 * (7.0 - 7.1))
+    assert term(1, 0, 2) == pytest.approx(-LN10 * (7.0 - 7.1))
     # a tautomer change keeps the difference of the two channels
-    assert screen.inherent_bias_kT(Proposal(sites=[1], old_states=[1], new_states=[2]), sites, pka_map, 7.0) \
-        == pytest.approx(LN10 * (7.0 - 6.0) - LN10 * (7.0 - 7.1))
+    assert term(1, 1, 2) == pytest.approx(LN10 * (7.0 - 6.0) - LN10 * (7.0 - 7.1))
     # an unchanged site contributes nothing
-    assert screen.inherent_bias_kT(Proposal(sites=[0], old_states=[1], new_states=[1]), sites, pka_map, 7.0) == 0.0
+    assert term(0, 1, 1) == 0.0
 
 
 def test_stage1_probabilities_and_the_chen_roux_factorization():
@@ -173,9 +173,9 @@ def test_stage1_probabilities_and_the_chen_roux_factorization():
             two_step = math.exp(log_g) * math.exp(min(0.0, log_r + log_g_rev - log_g))
             factorized = min(1.0, math.exp(-b)) * min(1.0, math.exp(log_r + b))   # Chen & Roux
             assert two_step == pytest.approx(factorized, rel=1e-12)
-            assert two_step <= min(1.0, math.exp(log_r)) + 1e-12                 # never more than the one-step test
+            assert two_step <= min(1.0, math.exp(log_r)) + 1e-12     # never more than the one-step test
     lenient = InherentPKaPrescreen(leniency_kT=1.5)
-    assert lenient.log_stage1(0.7) == (0.0, 0.0)                                  # within the leniency: always run
+    assert lenient.log_stage1(0.7) == (0.0, 0.0)                      # within the leniency: always run
     assert lenient.log_stage1(4.0)[0] == pytest.approx(1.5 - 4.0)
 
 
@@ -189,19 +189,45 @@ def test_settings_are_validated_and_frozen():
     with pytest.raises(ValueError, match="inherent_pka"):
         InherentPKaPrescreen(inherent_pka={0: {}})
     screen = InherentPKaPrescreen(inherent_pka={"2": 5, np.int64(3): {"HD1": 6.0}})
-    assert screen.inherent_pka == {2: 5.0, 3: {"HD1": 6.0}}                        # digit strings, numpy ints
+    assert screen.inherent_pka == {2: 5.0, 3: {"HD1": 6.0}}          # digit strings, numpy ints
     for bad in ({2.7: 5.0}, {True: 5.0}, {"HD1": 5.0}, {None: 5.0}):
         with pytest.raises(TypeError, match="site index"):
             InherentPKaPrescreen(inherent_pka=bad)
-    with pytest.raises(Exception):
-        screen.leniency_kT = 2.0                                                   # frozen
+    with pytest.raises(TypeError, match="mapping"):
+        InherentPKaPrescreen(inherent_pka=[5.0])
+    assert InherentPKaPrescreen(inherent_pka=None).inherent_pka == {}
+    with pytest.raises(ValueError, match="leniency"):
+        InherentPKaPrescreen(leniency_kT=True)                        # a bool is not a leniency
+    assert InherentPKaPrescreen(leniency_kT=2).leniency_kT == 2.0 and \
+        isinstance(InherentPKaPrescreen(leniency_kT=2).leniency_kT, float)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        screen.leniency_kT = 2.0
     with pytest.raises(TypeError):
         screen.inherent_pka[2] = 9.0                                               # read-only mapping
     with pytest.raises(TypeError):
         screen.inherent_pka[3]["HD1"] = 9.0
-    assert isinstance(hash(screen), int) and screen == InherentPKaPrescreen(inherent_pka={2: 5.0, 3: {"HD1": 6}})
+    assert screen == InherentPKaPrescreen(inherent_pka={2: 5.0, 3: {"HD1": 6}})
+    assert hash(screen) == hash(InherentPKaPrescreen(inherent_pka={2: 5.0, 3: {"HD1": 6}}))
+    assert hash(screen) != hash(InherentPKaPrescreen(inherent_pka={2: 5.5, 3: {"HD1": 6}}))
     with pytest.raises(ValueError, match="No pKa"):
         InherentPKaPrescreen().inherent_pka_of(0, "XYZ", "H", {"residues": {}})
+
+
+def test_settings_copy_pickle_and_serialize_as_plain_data():
+    # Settings travel: deep copies, pickles (replica exchange, multiprocessing), asdict / JSON for
+    # logging; each gives back equal, still read-only settings or plain data.
+    screen = InherentPKaPrescreen(leniency_kT=1.5, inherent_pka={0: 5.5, 1: {"HD1": 6.0, "HE2": 6.8}})
+    for other in (copy.deepcopy(screen), copy.copy(screen), pickle.loads(pickle.dumps(screen)),
+                  dataclasses.replace(screen, leniency_kT=1.5)):
+        assert other == screen and other.inherent_pka == {0: 5.5, 1: {"HD1": 6.0, "HE2": 6.8}}
+        with pytest.raises(TypeError):
+            other.inherent_pka[0] = 9.0
+        with pytest.raises(TypeError):
+            other.inherent_pka[1]["HD1"] = 9.0
+    assert dataclasses.replace(screen, leniency_kT=0.0) != screen
+    plain = json.loads(json.dumps(dataclasses.asdict(screen)))
+    assert plain == {"leniency_kT": 1.5, "inherent_pka": {"0": 5.5, "1": {"HD1": 6.0, "HE2": 6.8}}}
+    assert InherentPKaPrescreen(**json.loads(json.dumps(dataclasses.asdict(screen)))) == screen
 
 
 def test_overrides_are_checked_against_the_simulation():
@@ -221,7 +247,8 @@ def test_overrides_are_checked_against_the_simulation():
 # ---------------------------------------------------------------------------
 
 def _velocities(sim):
-    return sim.context.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(u.nanometer / u.picosecond)
+    state = sim.context.getState(getVelocities=True)
+    return state.getVelocities(asNumpy=True).value_in_unit(u.nanometer / u.picosecond)
 
 
 def test_stage1_rejection_flips_the_momenta_and_runs_no_switch(monkeypatch):
@@ -241,6 +268,7 @@ def test_stage1_rejection_flips_the_momenta_and_runs_no_switch(monkeypatch):
 
 
 def test_stage1_rejection_reinitializes_velocities_when_asked():
+    random.seed(20261217)
     sim = _live_sim(_as4_site(), pH=10.0, prescreen=InherentPKaPrescreen(), reference_energies=ZERO_GREF,
                     rejection_velocities="reinitialize")
     v0 = _velocities(sim).copy()
@@ -259,16 +287,25 @@ def test_favorable_moves_always_run_their_switch():
 
 
 def test_counters_and_plumbing():
-    sim = _live_sim(_as4_site(), pH=4.0, prescreen=InherentPKaPrescreen(leniency_kT=0.5), reference_energies=ZERO_GREF)
+    # One unit above the pKa with half a kT of leniency: protonation attempts pass stage 1 with
+    # probability 0.17, deprotonation attempts always run, so both branches are exercised.
+    random.seed(20261217)
+    sim = _live_sim(_as4_site(), pH=5.0, prescreen=InherentPKaPrescreen(leniency_kT=0.5),
+                    reference_energies=ZERO_GREF)
     assert sim.titration.prescreen is not None and sim.titration.prescreen.leniency_kT == 0.5
     assert math.isnan(sim.titration.prescreen_rate) and math.isnan(sim.titration.switch_acceptance_rate)
-    sim.runCpHMD(20, 1, record=False)
+    sim.runCpHMD(60, 1, record=False)
     tm = sim.titration
-    assert tm.n_accepted <= tm.n_switches <= tm.n_attempts
+    assert 1 <= tm.n_switches < tm.n_attempts and tm.n_accepted <= tm.n_switches
+    assert 0.0 < tm.prescreen_rate < 1.0
     assert tm.prescreen_rate == pytest.approx(1 - tm.n_switches / tm.n_attempts)
     assert tm.switch_acceptance_rate == pytest.approx(tm.n_accepted / tm.n_switches)
-    tm.resetCounts()
+    assert sim.prescreen_rate == tm.prescreen_rate
+    assert sim.switch_acceptance_rate == tm.switch_acceptance_rate
+    assert sim.acceptance_rate == tm.acceptance_rate
+    sim.resetAcceptanceCounts()
     assert tm.n_switches == 0 and math.isnan(tm.prescreen_rate) and math.isnan(tm.switch_acceptance_rate)
+    assert math.isnan(sim.prescreen_rate) and math.isnan(sim.switch_acceptance_rate)
     plain = _live_sim(_as4_site(), pH=4.0, reference_energies=ZERO_GREF)
     plain.runCpHMD(10, 1, record=False)
     assert plain.titration.prescreen is None and plain.titration.prescreen_rate == 0.0
@@ -288,19 +325,18 @@ def _protonated_fraction(sim, sweeps, burn=200):
     return float(np.mean(occ)), len(occ)
 
 
-@pytest.mark.parametrize("prescreen", [
-    None,
-    InherentPKaPrescreen(),
-    InherentPKaPrescreen(leniency_kT=1.0),
-    InherentPKaPrescreen(inherent_pka={0: 5.5}),           # an arbitrary inherent pKa: exact all the same
-])
-def test_prescreened_chains_reproduce_the_analytic_fraction(prescreen):
-    # Massless particles never move, so the energy jump dU of the instantaneous switch is a constant
-    # and the chain is a two-state Markov chain. Its total acceptances are min{g, R g'} for the
-    # protonation and min{g', g / R} for the deprotonation, R = exp(-(dU + b)/kT) and g, g' the two
-    # stage-1 probabilities (both 1 without a pre-screen); their ratio is R whatever g is, so the
-    # occupancy is 1/(1 + exp((dU + b)/kT)) exactly, b = kT ln10 (pH - pKa) at zero reference energy.
-    # Python's random module is the only source of randomness here, so the run is reproducible.
+def _chain_deviation_in_sigma(prescreen, sweeps=6000):
+    """
+    Run the two-state chain of the exactness test; return ``(deviation of the occupancy in standard
+    errors, sim, exact occupancy)``.
+
+    Massless particles never move, so the energy jump dU of the instantaneous switch is a constant
+    and the chain is a two-state Markov chain. Its total acceptances are min{g, R g'} for the
+    protonation and min{g', g / R} for the deprotonation, R = exp(-(dU + b)/kT) and g, g' the two
+    stage-1 probabilities (both 1 without a pre-screen); their ratio is R whatever g is, so the
+    occupancy is 1/(1 + exp((dU + b)/kT)) exactly, b = kT ln10 (pH - pKa) at zero reference energy.
+    Python's random module is the only source of randomness here, so the run is reproducible.
+    """
     random.seed(20261217)
     site = _as4_site(q_deprot=(-0.8, 0.0), q_prot=(-0.8, 0.1))
     sim = _live_sim(site, pH=4.65, prescreen=prescreen, reference_energies=ZERO_GREF, fixed=True)
@@ -308,7 +344,7 @@ def test_prescreened_chains_reproduce_the_analytic_fraction(prescreen):
     b = LN10 * (4.65 - 4.0)
     exact = 1.0 / (1.0 + math.exp(du + b))
     assert 0.2 < exact < 0.8, (du, b, exact)                 # a half-way case, where the test has power
-    f, n = _protonated_fraction(sim, sweeps=6000)
+    f, n = _protonated_fraction(sim, sweeps=sweeps)
     # Successive sweeps are correlated: the proposal is non-null with probability 1/2 and the
     # total acceptances are a01 = min{g, R g'} and a10 = min{g', g / R}, so the second eigenvalue
     # of the chain is lam = 1 - (a01 + a10) / 2 and its integrated autocorrelation time
@@ -325,13 +361,40 @@ def test_prescreened_chains_reproduce_the_analytic_fraction(prescreen):
     lam = 1.0 - (a01 + a10) / 2.0
     tau = (1.0 + lam) / (1.0 - lam)
     sigma = math.sqrt(exact * (1 - exact) * tau / n)
-    assert abs(f - exact) < 4 * sigma, (f, exact, sigma, tau, prescreen)
+    return (f - exact) / sigma, sim, exact
+
+
+@pytest.mark.parametrize("prescreen", [
+    None,
+    InherentPKaPrescreen(),
+    InherentPKaPrescreen(leniency_kT=1.0),
+    InherentPKaPrescreen(inherent_pka={0: 5.5}),           # an arbitrary inherent pKa: exact all the same
+])
+def test_prescreened_chains_reproduce_the_analytic_fraction(prescreen):
+    deviation, sim, exact = _chain_deviation_in_sigma(prescreen)
+    assert abs(deviation) < 4.0, (deviation, prescreen)
+    b = LN10 * (4.65 - 4.0)
     if prescreen is not None and prescreen.leniency_kT == 0.0 and not prescreen.inherent_pka:
         # Share of non-null attempts stopped at stage 1: the protonation attempts (made while
         # deprotonated, a fraction 1 - exact of the time) pass with probability exp(-b), the
         # deprotonation attempts always run.
         expected_skip = (1 - exact) * (1 - math.exp(-b))
         assert abs(sim.titration.prescreen_rate - expected_skip) < 0.05
+
+
+@pytest.mark.parametrize("wrong", ["negated", "dropped"])
+def test_exactness_test_has_teeth(monkeypatch, wrong):
+    # Negative control for the test above: with the stage-2 correction negated or dropped, the same
+    # chain lands more than ten standard errors from the analytic fraction (measured -25 and -17).
+    from protonica.titration import TitrationManager
+    original = TitrationManager._acceptMove
+
+    def broken(self, proposal, work, log_correction=0.0):
+        return original(self, proposal, work, -log_correction if wrong == "negated" else 0.0)
+
+    monkeypatch.setattr(TitrationManager, "_acceptMove", broken)
+    deviation, _, _ = _chain_deviation_in_sigma(InherentPKaPrescreen())
+    assert abs(deviation) > 10.0, deviation
 
 
 def test_the_energy_jump_is_constant_on_the_fixed_system():

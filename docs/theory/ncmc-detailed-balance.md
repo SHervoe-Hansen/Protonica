@@ -135,7 +135,8 @@ A_2 = \min\left\{1,\ \mathcal R(z_0)\,\frac{g(\mathbf n' \to \mathbf n)}{g(\math
 \qquad\text{(stage 2)}.
 $$
 
-The total acceptance $g\,A_2 = \min\{g,\ \mathcal R\, g'\}$ gives the flux
+The total acceptance $g\,A_2 = \min\{g,\ \mathcal R\, g'\}$, writing $g' = g(\mathbf n' \to \mathbf n)$ for
+the reverse move, gives the flux
 $\pi(z_0)\,g\,A_2 = \min\{\pi(z_0)\,g,\ \pi(\bar z_M)\,g'\}$, which is symmetric under the exchange of
 the two end points because $\pi(\bar z_M)/\pi(z_0) = \mathcal R(z_0)$; detailed balance therefore
 holds for every $g$, and $g$ only decides how many switches are run and what the correction costs in

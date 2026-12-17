@@ -51,7 +51,6 @@ __author__ = "Stefan Hervø-Hansen"
 import math
 import numbers
 from dataclasses import dataclass, field
-from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Tuple, Union
 
 from .moves import Proposal
@@ -63,6 +62,32 @@ LN10 = math.log(10.0)
 #: per proton name, with the keys of the residue's entry in ``pKa.json``
 #: (``{"HD1": 6.5, "HE2": 7.1}`` for histidine).
 InherentPKa = Union[float, Mapping[str, float]]
+
+
+class _FrozenDict(dict):
+    """
+    A dict that refuses every change after construction. It compares equal to a plain dict with
+    the same items, is hashable, serializes as a dict, and copies and pickles as itself.
+    """
+    __slots__ = ()
+
+    def __init__(self, *args, **kwargs):
+        if len(self):
+            self._frozen()
+        super().__init__(*args, **kwargs)
+
+    def _frozen(self, *args, **kwargs):
+        raise TypeError("InherentPKaPrescreen.inherent_pka is read-only; build a new "
+                        "InherentPKaPrescreen to change it.")
+
+    __setitem__ = __delitem__ = __ior__ = _frozen
+    clear = pop = popitem = setdefault = update = _frozen
+
+    def __hash__(self):
+        return hash(frozenset(self.items()))
+
+    def __reduce__(self):
+        return (self.__class__, (dict(self),))
 
 
 @dataclass(frozen=True)
@@ -102,12 +127,15 @@ class InherentPKaPrescreen:
         Per-site inherent pKa values, keyed by site index (the position of the site in the
         simulation's titration sites). A value applies to every titratable proton of the site; a
         mapping from proton name to value sets each channel (e.g. the two histidine channels). Sites
-        not listed use the reference pKa of their residue type. Any value leaves the sampled
+        not listed use the reference pKa of their residue type, and so does a proton of a listed
+        site that its per-proton mapping does not name. Keys may be digit strings (``{"3": 6.2}``,
+        as a JSON round trip gives them). Any value leaves the sampled
         ensemble unchanged; the true pKa of the site is the most efficient choice (Chen and Roux),
         which is why a per-site estimate from an equilibration is worth passing in. The mapping is
-        read-only once built, since changing the values while sampling would make the chain
-        adaptive; the titration manager checks that every key names one of its sites and every
-        proton name one of that site's titratable hydrogens.
+        read-only once built (it still copies, pickles and serializes as a dict), since changing the
+        values while sampling would make the chain adaptive; the titration manager checks that
+        every key names one of its sites and every proton name one of that site's titratable
+        hydrogens.
 
     Notes
     -----
@@ -120,14 +148,19 @@ class InherentPKaPrescreen:
     """
 
     leniency_kT: float = 0.0
-    inherent_pka: Mapping[int, InherentPKa] = field(default_factory=dict, hash=False)
+    inherent_pka: Mapping[int, InherentPKa] = field(default_factory=dict)
 
     def __post_init__(self):
-        if not math.isfinite(self.leniency_kT) or self.leniency_kT < 0.0:
-            raise ValueError(
-                f"leniency_kT must be a finite non-negative number, got {self.leniency_kT!r}.")
+        c = self.leniency_kT
+        if (isinstance(c, bool) or not isinstance(c, numbers.Real) or not math.isfinite(c)
+                or c < 0.0):
+            raise ValueError(f"leniency_kT must be a finite non-negative number, got {c!r}.")
+        object.__setattr__(self, "leniency_kT", float(c))
+        if self.inherent_pka is not None and not isinstance(self.inherent_pka, Mapping):
+            raise TypeError(f"inherent_pka must be a mapping from site index to inherent pKa, got "
+                            f"{type(self.inherent_pka).__name__}.")
         clean: Dict[int, InherentPKa] = {}
-        for site, value in dict(self.inherent_pka).items():
+        for site, value in dict(self.inherent_pka or {}).items():
             is_index = (isinstance(site, numbers.Integral) and not isinstance(site, bool)) or \
                        (isinstance(site, str) and site.isdigit())
             if not is_index:
@@ -138,13 +171,13 @@ class InherentPKaPrescreen:
                 if not entry or not all(math.isfinite(v) for v in entry.values()):
                     raise ValueError(f"inherent_pka[{site}] must map proton names to finite "
                                      f"values, got {value!r}.")
-                clean[site] = MappingProxyType(entry)
+                clean[site] = _FrozenDict(entry)
             else:
                 v = float(value)
                 if not math.isfinite(v):
                     raise ValueError(f"inherent_pka[{site}] must be finite, got {value!r}.")
                 clean[site] = v
-        object.__setattr__(self, "inherent_pka", MappingProxyType(clean))
+        object.__setattr__(self, "inherent_pka", _FrozenDict(clean))
 
     def validate(self, titration_sites: List[TitrationSite]) -> None:
         """

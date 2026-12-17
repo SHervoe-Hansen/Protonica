@@ -206,6 +206,18 @@ class TitrationManager:
     Coordinates protonation-state sampling during CpHMD simulations: it asks the
     Scheduler for one NCMC stage's worth of proposals (every site, once), runs each as
     an NCMC move, and evaluates the thermodynamic acceptance for each.
+
+    Attributes
+    ----------
+    n_attempts : int
+        Non-null titration moves attempted since construction or the last :meth:`resetCounts`.
+    n_switches : int
+        Those whose switch was run: every attempt without a pre-screen, the ones stage 1 let
+        through with one.
+    n_accepted : int
+        Those accepted.
+    prescreen : InherentPKaPrescreen or None
+        The inherent-pKa pre-screen in force, if any.
     """
 
     def __init__(self, simulation: Any, scheduler: Optional[Scheduler] = None,
@@ -478,7 +490,7 @@ class TitrationManager:
     @property
     def prescreen_rate(self) -> float:
         """
-        Fraction of non-null titration moves stopped by the pre-screen, i.e. whose switch was not run.
+        Fraction of non-null titration moves stopped by the pre-screen (switch not run).
 
         Returns
         -------
@@ -651,9 +663,11 @@ class TitrationManager:
         self.n_attempts += 1
 
         # Stage 1 of the two-step scheme, if a pre-screen is set: decide from the protonation states
-        # and the pH alone whether the switch is run. A move stopped here is a rejection, and gets
-        # the rejected-move velocity protocol (the momentum flip that detailed balance needs when
-        # velocities are carried across moves), exactly as a move rejected after the switch does.
+        # and the pH alone whether the switch is run. A move stopped here is a rejection and gets
+        # the same rejected-move velocity protocol as a move rejected after the switch. Exactness
+        # does not hinge on it (the stop probability is the same at z and at its momentum reversal,
+        # so leaving the velocities alone would be exact too); it keeps a stopped move
+        # indistinguishable from a rejected one.
         log_correction = 0.0
         if self.prescreen is not None:
             inherent = self.prescreen.inherent_bias_kT(
