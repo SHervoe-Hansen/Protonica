@@ -346,6 +346,19 @@ class CpHSimulation(Simulation):
             bindNonbondedExceptions(nonbonded_force, topology, titration_sites)
         lambdas = ProtonationLambdas(titration_sites)
         lambdas.register(nonbonded_force)
+        # Other forces may read the same globals (the state-dependent bonded and CMAP terms of
+        # protonica.ff19sb); OpenMM refuses a global defined with different defaults, so theirs
+        # follow the sites' current states exactly as the NonbondedForce's do.
+        defaults = {}
+        for site_index, site in enumerate(titration_sites):
+            defaults.update(lambdas.vertex(site_index, site.current_state))
+        for i in range(system.getNumForces()):
+            force = system.getForce(i)
+            if force is not nonbonded_force and hasattr(force, "setGlobalParameterDefaultValue"):
+                for j in range(force.getNumGlobalParameters()):
+                    name = force.getGlobalParameterName(j)
+                    if name in defaults:
+                        force.setGlobalParameterDefaultValue(j, defaults[name])
 
         # Settle the switching protocol before the Context does, because the propagator's program
         # is written for one steps_per_segment and one set of switching globals, and neither can be

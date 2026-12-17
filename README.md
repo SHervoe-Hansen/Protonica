@@ -47,7 +47,11 @@ Either engine can pre-screen each attempt on an inherent p*K*ₐ before the swit
 of Chen and Roux, as in NAMD), which skips most of the switches that stand little chance without changing what is
 sampled; see `protonica.prescreen`.
 
-Both come with reference energies calibrated for amber10/TIP3P. Two kinds of move are available: a
+With Amber ff19SB (`protonica.ff19sb`, from OpenMM's own XML) every term that differs between the protonation
+forms of a residue switches with the state: charges, Lennard-Jones parameters, bonds, angles, torsions and
+the CMAP map, so that each state is exactly the ff19SB residue of that form.
+
+Both engines come with reference energies calibrated for amber10/TIP3P (none are calibrated for ff19SB yet). Two kinds of move are available: a
 single-site protonation change, and a proton-transfer move that relocates a proton between two sites. Both are constructed to obey detailed balance without
 introducing a bias from the number of representational microstates. Electrostatics are treated with
 particle-mesh Ewald in explicit solvent, and the atoms allowed to relax during a switch may be

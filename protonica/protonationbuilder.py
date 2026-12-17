@@ -1274,6 +1274,16 @@ def _extract_nonbonded_14_scales(nonbonded_force, particle_params, tolerance):
     return _uniform(coulomb_scales, "Coulomb"), _uniform(lj_scales, "Lennard-Jones")
 
 
+def _lj_is_state_independent(site, atom_index: int) -> bool:
+    """Whether ``atom_index`` has the same sigma and epsilon in every state of ``site``."""
+    values = set()
+    for state in site.protonation_states:
+        for atom in state.atoms:
+            if atom.index == atom_index:
+                values.add((atom.nonbonded_params.sigma, atom.nonbonded_params.epsilon))
+    return len(values) <= 1
+
+
 def _changing_atom_indices(site) -> set:
     """
     Return the indices of a site's atoms whose non-bonded parameters vary across its states.
@@ -1383,6 +1393,7 @@ def _reconstruct_14_exception(idx1, idx2, particle_params, coulomb14scale, lj14s
 # in every NCMC / charging free-energy difference and adds only a negligible constant to the
 # potential.
 _EXCEPTION_EPSILON_FLOOR = 1e-10
+_E2 = elementary_charge ** 2
 
 
 def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
@@ -1470,6 +1481,14 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
         for idx in changing:
             site_of_changing[idx] = site_id
 
+    # Every atom of every site, changing or not: a pair that reaches into another site is
+    # recognised by membership, not by whether the other atom's parameters change.
+    site_of_atom: Dict[int, int] = {}
+    for site_id, site in enumerate(titration_sites):
+        for state in site.protonation_states:
+            for atom in state.atoms:
+                site_of_atom[atom.index] = site_id
+
     adjacency = _bond_adjacency(topology)
     coulomb14scale, lj14scale = _extract_nonbonded_14_scales(
         nonbonded_force, particle_params, tolerance)
@@ -1488,12 +1507,26 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
                 pair = frozenset((atom_index, other))
                 if pair not in exception_by_pair:
                     continue                       # excluded via a ring, or not an exception
-                if other in site_of_changing and site_of_changing[other] != site_id:
-                    raise NotImplementedError(
-                        "A scaled 1-4 exception couples titratable atoms of two different "
-                        f"sites (atoms {atom_index} and {other}); per-state exception binding "
-                        "across coupled sites is not supported."
-                    )
+                if other in site_of_atom and site_of_atom[other] != site_id:
+                    # A pair whose charge product is carried by another force (protonica.ff19sb
+                    # moves the Coulomb part of such pairs into a CustomBondForce that reads both
+                    # sites' globals) has a zero charge product here and state-independent
+                    # Lennard-Jones parameters on both atoms; it needs no per-state binding.
+                    exc_index = exception_by_pair[pair][0]
+                    _, _, qq, _, _ = nonbonded_force.getExceptionParameters(exc_index)
+                    lj_fixed = (_lj_is_state_independent(site, atom_index)
+                                and _lj_is_state_independent(titration_sites[site_of_atom[other]], other))
+                    if abs(qq.value_in_unit(_E2)) < 1e-12 and lj_fixed:
+                        continue
+                    if other in site_of_changing:
+                        raise NotImplementedError(
+                            "A scaled 1-4 exception couples titratable atoms of two different "
+                            f"sites (atoms {atom_index} and {other}); per-state exception binding "
+                            "across coupled sites is not supported (protonica.ff19sb handles the "
+                            "Coulomb part of such pairs with a custom force)."
+                        )
+                    # The other atom keeps its parameters in every state of its own site: the
+                    # pair depends on this site's state only and is reconstructed like any other.
                 relevant[exception_by_pair[pair][0]] = (atom_index, other)
 
         if not relevant:
