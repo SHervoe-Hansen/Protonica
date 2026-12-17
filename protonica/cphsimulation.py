@@ -49,6 +49,7 @@ from .protonation import ProtonationController
 from .titration import TitrationManager
 from .moves import Scheduler
 from .ncmc import NCMCDriver, PropagationKernel
+from .prescreen import InherentPKaPrescreen
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from .protonationbuilder import bindNonbondedExceptions
@@ -198,7 +199,8 @@ class CpHSimulation(Simulation):
                  perturbation_steps: Optional[int] = None,
                  propagation_steps: Optional[int] = None,
                  hybrid: Optional[HybridGBOptions] = None,
-                 reference_energies: Optional[Dict[str, Any]] = None) -> None:
+                 reference_energies: Optional[Dict[str, Any]] = None,
+                 prescreen: Optional[InherentPKaPrescreen] = None) -> None:
         """
         Construct a CpH simulation object.
 
@@ -290,6 +292,11 @@ class CpHSimulation(Simulation):
             An in-memory reference-energy map, in the schema of the shipped files, used instead
             of the file ``forcefield_water`` / ``reference_model`` name. Forwarded to
             :class:`TitrationManager`.
+        prescreen : InherentPKaPrescreen, optional
+            Pre-screen every titration move on its inherent pKa before the switch is run, the
+            two-step scheme of Chen and Roux (see :mod:`protonica.prescreen`). ``None`` (the
+            default) runs every switch. Exact for any inherent pKa and leniency; it only changes
+            how many switches are run. Forwarded to :class:`TitrationManager`.
         """
         # Checked before anything is touched: registering the parameter offsets below mutates the
         # caller's System, so an argument combination that cannot work must be rejected while the
@@ -419,7 +426,8 @@ class CpHSimulation(Simulation):
                                           rejection_velocities=rejection_velocities,
                                           ncmc_driver=ncmc_driver,
                                           hybrid=hybrid,
-                                          reference_energies=reference_energies)
+                                          reference_energies=reference_energies,
+                                          prescreen=prescreen)
 
         # Crash-safe protonation-state log (opt-in). None until openProtonationLog is
         # called; once open, each completed titration sweep appends one record (see

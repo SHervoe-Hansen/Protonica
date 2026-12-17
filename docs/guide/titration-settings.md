@@ -192,6 +192,51 @@ which is a calibration question (see {doc}`calibration`). When a rejected move r
 state, `rejection_velocities` decides what happens to the velocities. The default, `"reverse"`, flips
 the momenta, whereas `"reinitialize"` redraws them from the Maxwell-Boltzmann distribution.
 
+## Pre-screening on the inherent pKa
+
+Most of the switches of a titration end in rejection, and at a pH far from a site's p$K_\mathrm{a}$
+almost all of them do: the chemical term of the acceptance alone already decides the outcome. The
+two-step scheme of Chen and Roux (2015), which NAMD implements, runs the switch only after a cheap
+Metropolis test on that term with an *inherent* p$K_\mathrm{a}$, and corrects the acceptance of the
+switches that are run so that the sampled ensemble is unchanged. Protonica offers it through
+{class}`~protonica.prescreen.InherentPKaPrescreen`:
+
+```python
+from protonica.prescreen import InherentPKaPrescreen
+
+sim = CpHSimulation(topology, system, integrator, sites,
+                    prescreen=InherentPKaPrescreen())
+```
+
+With the defaults the inherent p$K_\mathrm{a}$ of every site is its reference value and the first
+stage runs a change with probability $\min\{1, 10^{-\sum_i \nu_i (\mathrm{pH} - \mathrm{p}K_{a,i})}\}$,
+i.e. a deprotonation two units below the p$K_\mathrm{a}$ runs one switch in a hundred, while a
+favorable change always runs. A move stopped there is a rejection and gets the usual rejected-move
+velocity protocol. Two settings tune it:
+
+- `leniency_kT` (default 0) relaxes the first stage by a factor $e^{c}$. Zero is the scheme of the
+  literature; a product of two Metropolis factors is never larger than the single test on their sum,
+  so at zero leniency the two stages give away acceptance whenever the chemical term and the work of
+  the switch pull in opposite directions (on lysozyme about a fifth of all accepted moves). A leniency
+  restores the one-piece test for the changes whose chemical term is within $c$ of zero, and one to
+  two $k_\mathrm{B}T$ recovers most of what is lost at a small cost in switches run.
+- `inherent_pka` sets per-site values, keyed by site index, either one value per site or one per
+  proton name for a residue with several channels (histidine). The true p$K_\mathrm{a}$ of the site
+  is the most efficient choice, and a per-site estimate from the equilibration is worth passing in;
+  any value is exact. Keep the values fixed during production.
+
+```python
+prescreen = InherentPKaPrescreen(leniency_kT=1.0, inherent_pka={3: 6.2, 10: {"HD1": 6.0, "HE2": 6.8}})
+```
+
+The pre-screen never changes what is sampled; it changes how many switches are run, which
+`sim.titration.n_switches` and `sim.titration.prescreen_rate` report next to the acceptance rate;
+`sim.titration.switch_acceptance_rate`, the acceptance per switch actually run, is then the number
+that diagnoses the switch protocol. It applies to single-site changes and proton transfers alike and to both engines, and it pays off where
+the switch is expensive and the sites sit away from their p$K_\mathrm{a}$: in a sweep over a protein
+at neutral pH it removes most of the switches at almost no loss of acceptance. The construction and
+its exactness are set out in {doc}`../theory/ncmc-detailed-balance`.
+
 ## What the integrator contributes
 
 The settings above shape the switch, and the integrator carries a few of its own. Its Langevin

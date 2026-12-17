@@ -50,8 +50,9 @@ import random
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from openmm import unit as u
-from .titration_data import TitrationSite, ProtonationState
-from .ncmc import NCMCMove, NCMCDriver
+from .titration_data import TitrationSite, _toggling_protons
+from .ncmc import cache_state, NCMCMove, NCMCDriver
+from .prescreen import InherentPKaPrescreen
 from .hybrid import GBSoluteModel, HybridGBMove, HybridGBOptions, defaultGBPlatform
 from .moves import Scheduler, Proposal
 
@@ -110,38 +111,6 @@ def assign_macrostates(sites: List[TitrationSite], pka_map: Dict[str, Any]) -> N
                         break
                     signature.append(float(pka))
             state.macrostate = tuple(sorted(signature)) if resolved else None
-
-
-def _toggling_protons(old_state: ProtonationState,
-                      new_state: ProtonationState) -> List[Tuple[str, int]]:
-    """
-    Identify the titratable protons that change between two protonation states.
-
-    A proton "toggles" when its partial charge switches between zero (deprotonated dummy,
-    ``n_i = 0``) and non-zero (real proton, ``n_i = 1``). A transition can toggle more than
-    one proton: a histidine HID<->HIE tautomerization swaps both HD1 and HE2.
-
-    Parameters
-    ----------
-    old_state, new_state : ProtonationState
-        The states before and after the proposed change; atoms are matched by name.
-
-    Returns
-    -------
-    list of (str, int)
-        ``(atom_name, nu)`` for every toggling proton, with ``nu = n'_i - n_i`` (+1 for a
-        proton added, zero -> non-zero; -1 for one removed). Sorted by atom name.
-    """
-    old_charges = {atom.name: atom.nonbonded_params.charge for atom in old_state.atoms}
-    new_charges = {atom.name: atom.nonbonded_params.charge for atom in new_state.atoms}
-
-    toggling: List[Tuple[str, int]] = []
-    for name in sorted(old_charges.keys() & new_charges.keys()):
-        old_zero = old_charges[name] == 0
-        new_zero = new_charges[name] == 0
-        if old_zero != new_zero:
-            toggling.append((name, 1 if old_zero else -1))
-    return toggling
 
 
 def protonation_bias(proposal: Proposal, titration_sites: List[TitrationSite],
@@ -245,7 +214,8 @@ class TitrationManager:
                  rejection_velocities: str = "reverse",
                  ncmc_driver: Optional[NCMCDriver] = None,
                  hybrid: Optional[HybridGBOptions] = None,
-                 reference_energies: Optional[Dict[str, Any]] = None) -> None:
+                 reference_energies: Optional[Dict[str, Any]] = None,
+                 prescreen: Optional[InherentPKaPrescreen] = None) -> None:
         """
         Initializes the TitrationManager with a given simulation context.
 
@@ -298,8 +268,18 @@ class TitrationManager:
             "kJ/mol", ...}, "residues": {...}}``), used instead of the file named by
             ``forcefield_water`` / ``reference_model``. It is deep-copied. For a calibration of
             your own, or to build a simulation whose reference energies are about to be fitted.
+        prescreen : InherentPKaPrescreen, optional
+            Pre-screen every non-null proposal on its inherent pKa before the switch is run (the
+            two-step scheme of Chen and Roux, see :mod:`protonica.prescreen`): the switch runs with
+            probability ``min{1, exp(c - b_i/kT)}`` from the chemical term ``b_i`` of the change,
+            a move stopped there is rejected with the ``rejection_velocities`` protocol, and the
+            acceptance of a switch that was run carries the stage-1 probability of the reverse move.
+            Exact for any inherent pKa and leniency; it changes how many switches are run, which
+            :attr:`n_switches` and :attr:`prescreen_rate` report, and nothing about the ensemble.
+            ``None`` (the default) runs every switch.
         """
         self.simulation = simulation
+        self.prescreen = prescreen
         self.scheduler = scheduler or Scheduler()
 
         self.protonation = simulation.protonation
@@ -399,6 +379,16 @@ class TitrationManager:
         # (e.g. histidine HID vs HIE) as separate macrostates.
         assign_macrostates(self.titration_data.titration_sites, self.pka_map)
 
+        # The pre-screen's overrides must name sites and protons of this simulation. Checked once,
+        # here, because a misnamed site or proton would otherwise fall back to the reference pKa
+        # in silence: the chain is exact for any value, so nothing else would notice.
+        if prescreen is not None:
+            if not isinstance(prescreen, InherentPKaPrescreen):
+                raise TypeError(
+                    f"prescreen must be an InherentPKaPrescreen or None, got "
+                    f"{type(prescreen).__name__}.")
+            prescreen.validate(self.titration_data.titration_sites)
+
         # NCMC engine responsible for the physical charge-changing work protocol; it also
         # applies the rejected-move velocity protocol (momentum flip or MB reinitialization).
         # Under the hybrid engine the same machinery carries an ACCEPTED move into the explicit
@@ -439,8 +429,11 @@ class TitrationManager:
         # Move statistics: non-null proposals attempted and accepted (see acceptance_rate).
         # A low acceptance rate signals a poorly tuned NCMC protocol, so this is the primary
         # health diagnostic of a running simulation. Counters accumulate until resetCounts.
+        # n_switches counts the moves that ran their switch (every attempt without a pre-screen),
+        # so n_attempts - n_switches is the number of switches the pre-screen saved.
         self.n_attempts = 0
         self.n_accepted = 0
+        self.n_switches = 0
 
     # ------------------------------------------------------------------
     # Move statistics
@@ -458,11 +451,44 @@ class TitrationManager:
             :meth:`resetCounts`, or ``nan`` before any non-null move has been attempted. Null
             "stay" proposals are not counted -- they run no NCMC switch and no acceptance
             test -- so this is the acceptance rate of the moves that actually attempted a
-            state change.
+            state change. With a pre-screen, :attr:`switch_acceptance_rate` gives the acceptance
+            per switch actually run.
         """
         if self.n_attempts == 0:
             return float("nan")
         return self.n_accepted / self.n_attempts
+
+    @property
+    def switch_acceptance_rate(self) -> float:
+        """
+        Fraction of the switches actually run that were accepted.
+
+        Returns
+        -------
+        float
+            ``n_accepted / n_switches`` since construction or the last :meth:`resetCounts`, or
+            ``nan`` before any switch has been run. Without a pre-screen this equals
+            :attr:`acceptance_rate`; with one it is the number that diagnoses the switch
+            protocol, since the moves the pre-screen stops never reach the switch.
+        """
+        if self.n_switches == 0:
+            return float("nan")
+        return self.n_accepted / self.n_switches
+
+    @property
+    def prescreen_rate(self) -> float:
+        """
+        Fraction of non-null titration moves stopped by the pre-screen, i.e. whose switch was not run.
+
+        Returns
+        -------
+        float
+            ``1 - n_switches / n_attempts`` since construction or the last :meth:`resetCounts`,
+            ``nan`` before any non-null move; zero without a pre-screen.
+        """
+        if self.n_attempts == 0:
+            return float("nan")
+        return 1.0 - self.n_switches / self.n_attempts
 
     def resetCounts(self) -> None:
         """
@@ -475,6 +501,7 @@ class TitrationManager:
         """
         self.n_attempts = 0
         self.n_accepted = 0
+        self.n_switches = 0
 
     # ------------------------------------------------------------------
     # NCMC stage: sweep every site once
@@ -584,11 +611,14 @@ class TitrationManager:
         Run one group proposal as an NCMC move with its own accept/reject.
 
         Workflow:
-        1. Snapshot the current programmatic state (for reversion).
-        2. Run the move: the NCMC integrator physically alters the charges while accumulating
+        1. With a pre-screen, decide from the protonation states and the pH whether the switch
+           is run at all (stage 1 of :mod:`protonica.prescreen`); a move stopped here is a
+           rejection, with the rejected-move velocity protocol, and runs no switch.
+        2. Snapshot the current programmatic state (for reversion).
+        3. Run the move: the NCMC integrator physically alters the charges while accumulating
            work, or the hybrid move evaluates the GB energy change of the stripped solute.
-        3. Evaluate the acceptance criterion.
-        4. On acceptance, let the move finish (the hybrid move switches the explicit charges and
+        4. Evaluate the acceptance criterion, with the pre-screen's correction if there is one.
+        5. On acceptance, let the move finish (the hybrid move switches the explicit charges and
            relaxes the solvent); on rejection, revert the parameters and coordinates.
 
         A null proposal (every site stays; :attr:`Proposal.is_null`) is a no-op stay: it
@@ -609,14 +639,39 @@ class TitrationManager:
 
         Notes
         -----
-        Every non-null proposal increments :attr:`n_attempts`, and an accepted one also
-        increments :attr:`n_accepted`, feeding :attr:`acceptance_rate`. Null stays are not
-        counted (they short-circuit before the acceptance test).
+        Every non-null proposal increments :attr:`n_attempts`, every one whose switch is run
+        increments :attr:`n_switches`, and an accepted one also increments :attr:`n_accepted`,
+        feeding :attr:`acceptance_rate`, :attr:`prescreen_rate` and
+        :attr:`switch_acceptance_rate`. Null stays are not counted (they short-circuit before
+        the acceptance test).
         """
         if proposal.is_null:
             return False
 
         self.n_attempts += 1
+
+        # Stage 1 of the two-step scheme, if a pre-screen is set: decide from the protonation states
+        # and the pH alone whether the switch is run. A move stopped here is a rejection, and gets
+        # the rejected-move velocity protocol (the momentum flip that detailed balance needs when
+        # velocities are carried across moves), exactly as a move rejected after the switch does.
+        log_correction = 0.0
+        if self.prescreen is not None:
+            inherent = self.prescreen.inherent_bias_kT(
+                proposal, self.titration_data.titration_sites, self.pka_map,
+                float(self.simulation.getpH()))
+            log_g, log_g_rev = self.prescreen.log_stage1(inherent)
+            if log_g < 0.0:
+                # Run the switch with probability g: stop when u >= g, i.e. ln u >= ln g (u = 0
+                # passes, its logarithm being minus infinity).
+                u = random.random()
+                if u > 0.0 and math.log(u) >= log_g:
+                    # The NCMC move's rejected-move protocol acts on the cached velocities; the
+                    # hybrid move's rejection is a no-op and needs no state read back.
+                    self.move.reject(cache_state(self.simulation.context)
+                                     if self.move is self.ncmc_move else None)
+                    return False
+            log_correction = log_g_rev - log_g
+        self.n_switches += 1
 
         # Snapshot programmatic state vector to allow easy reversion
         state_vector_snapshot = self.protonation.getStateVector()
@@ -625,7 +680,7 @@ class TitrationManager:
         # as it goes), or the hybrid move's GB evaluation (which touches neither).
         work, cached_context = self.move.run(proposal)
 
-        accepted = self._acceptMove(proposal, work)
+        accepted = self._acceptMove(proposal, work, log_correction)
 
         if accepted:
             # Nothing for the NCMC switch to do, the Context is already there; the hybrid move
@@ -641,7 +696,7 @@ class TitrationManager:
 
         return False
 
-    def _acceptMove(self, proposal: Proposal, work: Any) -> bool:
+    def _acceptMove(self, proposal: Proposal, work: Any, log_correction: float = 0.0) -> bool:
         """
         Evaluate the constant-pH Monte Carlo acceptance criterion for a proposal.
 
@@ -649,7 +704,7 @@ class TitrationManager:
 
             P_acc = min{ 1, exp[ -beta ( Delta U
                         + sum_i nu_i ( kT ln10 (pH - pKa_ref_i) + Delta G_ref(A-,i) ) )
-                        + ln q_rev - ln q_fwd ] },
+                        + ln q_rev - ln q_fwd + ln g_rev - ln g ] },
 
         where ``Delta U`` is the accumulated NCMC work, the sum (via :func:`protonation_bias`)
         runs over every titratable proton whose charge toggles (``nu_i = n'_i - n_i``), and the
@@ -663,6 +718,10 @@ class TitrationManager:
             The proposal containing the state changes and proposal log-densities.
         work : openmm.unit.Quantity
             The accumulated dimensional nonequilibrium work from the NCMC protocol.
+        log_correction : float, default=0.0
+            ``ln g_rev - ln g`` of a pre-screened move (see :mod:`protonica.prescreen`): the
+            stage-1 log-probability of the reverse move minus that of the move itself, which makes
+            the two stages together satisfy detailed balance. Zero without a pre-screen.
 
         Returns
         -------
@@ -688,6 +747,7 @@ class TitrationManager:
             -(work / rt_energy)
             - (bias / rt_energy)
             + (proposal.log_q_rev - proposal.log_q_fwd)
+            + log_correction
         )
 
         if log_accept >= 0.0:

@@ -43,6 +43,10 @@ Two titration engines decide whether a change is accepted:
   followed by a short relaxation of the solvent. Much cheaper per attempt, and a model rather than an
   exact sampler.
 
+Either engine can pre-screen each attempt on an inherent p*K*ₐ before the switch is run (the two-step scheme
+of Chen and Roux, as in NAMD), which skips most of the switches that stand little chance without changing what is
+sampled; see `protonica.prescreen`.
+
 Both come with reference energies calibrated for amber10/TIP3P. Two kinds of move are available: a
 single-site protonation change, and a proton-transfer move that relocates a proton between two sites. Both are constructed to obey detailed balance without
 introducing a bias from the number of representational microstates. Electrostatics are treated with

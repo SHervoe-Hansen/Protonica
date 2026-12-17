@@ -121,6 +121,55 @@ satisfies this ratio, because time-reversibility gives the reverse switch the wo
 reverse move carries the opposite occupancy change $-\nu_i$, so that its acceptance argument is the
 negative of the forward one. This is the criterion of the previous page.
 
+## A two-stage acceptance: the inherent-pKa pre-screen
+
+The criterion above runs the switch for every proposed change and tests it afterwards. Nothing in the
+derivation requires the test to come in one piece. Write the acceptance ratio as $\mathcal R(z_0)$,
+the exponential in the Metropolis choice, and let $g(\mathbf n \to \mathbf n')\in(0,1]$ be any
+function of the two protonation states and the pH. The two-stage move runs the switch with
+probability $g$ (stage 1; a move stopped here is a rejection, with the momentum flip) and accepts a
+switch that was run with
+
+$$
+A_2 = \min\left\{1,\ \mathcal R(z_0)\,\frac{g(\mathbf n' \to \mathbf n)}{g(\mathbf n \to \mathbf n')}\right\}
+\qquad\text{(stage 2)}.
+$$
+
+The total acceptance $g\,A_2 = \min\{g,\ \mathcal R\, g'\}$ gives the flux
+$\pi(z_0)\,g\,A_2 = \min\{\pi(z_0)\,g,\ \pi(\bar z_M)\,g'\}$, which is symmetric under the exchange of
+the two end points because $\pi(\bar z_M)/\pi(z_0) = \mathcal R(z_0)$; detailed balance therefore
+holds for every $g$, and $g$ only decides how many switches are run and what the correction costs in
+acceptance. This is delayed-acceptance Monte Carlo (Christen and Fox, J. Comput. Graph. Stat. 14, 795,
+2005) applied to the nonequilibrium switch.
+
+Protonica's {class}`~protonica.prescreen.InherentPKaPrescreen` takes $g$ from the chemical term of
+the move with an inherent p$K_\mathrm{a}$ in place of the reference one and without the reference
+free energies,
+
+$$
+g(\mathbf n \to \mathbf n') = \min\left\{1,\ e^{\,c}\exp\!\Big[-\sum_i \nu_i \ln 10\,\big(\mathrm{pH} - \mathrm{p}K^{(\mathrm{inh})}_{a,i}\big)\Big]\right\},
+$$
+
+with a leniency $c \ge 0$; writing
+$b = k_\mathrm{B}T\sum_i \nu_i \ln 10\,(\mathrm{pH} - \mathrm{p}K^{(\mathrm{inh})}_{a,i})$ for the
+inherent term, $g = \min\{1, e^{\,c - b/k_\mathrm{B}T}\}$. At $c = 0$ and with the reference
+p$K_\mathrm{a}$ as inherent value the two stages are $\min\{1, e^{-b/k_\mathrm{B}T}\}$ and
+$\min\{1, \mathcal R\, e^{+b/k_\mathrm{B}T}\}$, for either sign of $b$: the Metropolis test on the
+inherent term followed by the switch tested against a Hamiltonian shifted by the same term, which is
+the two-step inherent-p$K_\mathrm{a}$ algorithm of Chen and Roux (J. Chem. Theory Comput. 11, 3919,
+2015) as implemented in NAMD (Radak et al., J. Chem. Theory Comput. 13, 5933, 2017). As Chen and
+Roux state, the inherent p$K_\mathrm{a}$ cancels in the product, so the scheme is rigorously valid
+for an arbitrarily assigned value, and the true value of the site is the most efficient choice. The
+leniency is Protonica's addition: a product of two Metropolis factors is at most the single factor
+on their sum, so at $c = 0$ the split gives away acceptance whenever the chemical term and the work
+pull in opposite directions, an unfavorable change the switch would have carried and a favorable
+one the switch makes uphill. A leniency restores the one-piece test for $|b| \le c\,k_\mathrm{B}T$ on
+either side, and one to two $k_\mathrm{B}T$ recovers most of what is lost. Because $g$ depends on the
+states and the pH only, the correction $g'/g$ needs nothing from the end point of the switch, and the
+screen costs nothing to evaluate. A screen that depends on the configuration is possible under the
+same flux argument, with $g$ evaluated at the momentum-reversed end point for the reverse move, but is
+not part of the package.
+
 ## Why the switch length is only efficiency
 
 The derivation nowhere assumed a particular number of segments or amount of propagation. It holds for
