@@ -81,9 +81,10 @@ symmetry, rather than any property of the work distribution, that makes the Metr
 detailed balance for *any* switch length. The Crooks fluctuation theorem, which relates the work
 distributions of the forward and time-reversed switches, rests on the same symmetry and quantifies
 what a slower switch buys. Three ingredients of the implementation deliver the symmetry. First, the
-propagation uses a symplectic (velocity Verlet) integrator, and a rejected move restores the
-pre-switch configuration with its momenta reversed, so the reverse switch is the exact time-reversal
-of the forward one. Second, each segment propagates half its steps before the perturbation and half
+propagation uses a symplectic (velocity Verlet) integrator, started from the synchronous velocities of
+the structural sampling's half-step ones, and a rejected move restores the pre-switch configuration with
+its momenta reversed, so the reverse switch is the exact time-reversal of the forward one (the
+conversions and the reversal in the structural integrator's variables are in {doc}`ncmc-detailed-balance`). Second, each segment propagates half its steps before the perturbation and half
 after it, so that the sequence of propagations read backwards is the same sequence and the reversed
 protocol retraces the forward switch exactly; a segment that perturbs first retraces it only up to one
 propagation block shifted by one segment (see {doc}`ncmc-detailed-balance`). Third, the titrating

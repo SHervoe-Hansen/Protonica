@@ -33,6 +33,7 @@ from openmm import unit as u
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
 from protonica.moves import Proposal, Scheduler
+from protonica.ncmc import leapfrog_reversed_velocities
 from protonica.prescreen import InherentPKaPrescreen
 from protonica.titration import protonation_bias
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
@@ -260,9 +261,12 @@ def test_stage1_rejection_flips_the_momenta_and_runs_no_switch(monkeypatch):
     original = sim.titration.move.run
     monkeypatch.setattr(sim.titration.move, "run", lambda proposal: (ran.append(1), original(proposal))[1])
     v0 = _velocities(sim).copy()
+    md = sim.compoundIntegrator.getIntegrator(0)
+    reversal = leapfrog_reversed_velocities(sim.context, v0, md.getStepSize(),
+                                            groups=md.getIntegrationForceGroups()).value_in_unit(u.nanometer / u.picosecond)
     accepted = sim.titration._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[1]))
     assert not accepted and ran == []
-    assert np.allclose(_velocities(sim), -v0)                                    # the momentum flip
+    assert np.allclose(_velocities(sim), reversal, rtol=0, atol=1e-12)          # the momentum flip (leapfrog)
     assert sim.titration.n_attempts == 1 and sim.titration.n_switches == 0
     assert sim.titration.prescreen_rate == 1.0 and sim.protonation.getStateVector() == [0]
 

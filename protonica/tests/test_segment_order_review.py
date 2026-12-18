@@ -48,7 +48,8 @@ from protonica.integrator import (
     SEGMENT_ORDER_SYMMETRIC,
 )
 from protonica.moves import Proposal, Scheduler
-from protonica.ncmc import NCMCDriver, NCMCMove, PropagationKernel, cache_state, restore_state
+from protonica.ncmc import (NCMCDriver, NCMCMove, PropagationKernel, cache_state, restore_state,
+                            leapfrog_kick, leapfrog_reversed_velocities)
 from protonica.offsets import ProtonationLambdas
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 
@@ -150,15 +151,41 @@ def _move(context, compound, lambdas, steps_per_segment, n_segments, segment_ord
                                              segment_order=segment_order)))
 
 
+def _reverse(context, move):
+    """The momentum reversal of the structural (leapfrog) integrator's state, in place, projected."""
+    md = move.compound_integrator.getIntegrator(MD_INTEGRATOR_INDEX)
+    v = context.getState(getVelocities=True).getVelocities(asNumpy=True)
+    context.setVelocities(leapfrog_reversed_velocities(context, v, md.getStepSize(),
+                                                       groups=md.getIntegrationForceGroups()))
+    context.applyVelocityConstraints(md.getConstraintTolerance())
+
+
+def _reversed_velocities(context, move):
+    """The reversal of the context's velocities where it stands, leaving the context as it is."""
+    v = context.getState(getVelocities=True).getVelocities(asNumpy=True)
+    _reverse(context, move)
+    reversed_v = _phase(context)[1]
+    context.setVelocities(v)
+    return reversed_v
+
+
 def _round_trip(move, context):
-    """Forward 0 -> 1, momentum flip, reverse 1 -> 0; returns (dx, dv, W_F + W_R, x0, x2)."""
+    """
+    Forward 0 -> 1 kept, momentum reversal, reverse 1 -> 0 kept, in the structural integrator's
+    variables (the switch converts its half-step velocities at both ends); returns
+    (dx, dv, W_F + W_R, x0, x2), dv against the reversal of the start.
+    """
     x0, v0 = _phase(context)
-    work_f, _ = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
-    x1, v1 = _phase(context)
-    context.setVelocities((-v1).tolist() * _NMPS)
-    work_r, _ = move.run(Proposal(sites=[0], old_states=[1], new_states=[0]))
+    target = _reversed_velocities(context, move)
+    forward, back = (Proposal(sites=[0], old_states=[0], new_states=[1]),
+                     Proposal(sites=[0], old_states=[1], new_states=[0]))
+    work_f, cached = move.run(forward)
+    move.accept(forward, cached)
+    _reverse(context, move)
+    work_r, cached = move.run(back)
+    move.accept(back, cached)
     x2, v2 = _phase(context)
-    return (np.abs(x2 - x0).max(), np.abs(v2 + v0).max(),
+    return (np.abs(x2 - x0).max(), np.abs(v2 - target).max(),
             (work_f + work_r).value_in_unit(_KJ), x0, x2)
 
 
@@ -390,9 +417,22 @@ def test_total_energy_change_is_the_protocol_work_up_to_shadow_work(segment_orde
     compound.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
     compound.step(300)
     move = _move(context, compound, lambdas, 8, 6, segment_order)
-    h0 = _total_energy(context)
-    work, _ = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
-    h1 = _total_energy(context)
+    # H at the switch's own synchronous velocities: at the start the structural integrator's half-step
+    # velocity converted and projected, as the move starts the switch; at the end the switch's own
+    masses = np.array([system.getParticleMass(i).value_in_unit(u.dalton) for i in range(system.getNumParticles())])
+    def h(velocities):
+        kinetic = 0.5 * float((masses[:, None] * velocities ** 2).sum())
+        return context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(_KJ) + kinetic
+    md = compound.getIntegrator(MD_INTEGRATOR_INDEX)
+    u0 = _phase(context)[1]
+    context.setVelocities((u0 + 0.5 * leapfrog_kick(context, md.getStepSize())) * _NMPS)
+    context.applyVelocityConstraints(md.getConstraintTolerance())
+    h0 = h(_phase(context)[1])
+    context.setVelocities(u0 * _NMPS)
+    proposal = Proposal(sites=[0], old_states=[0], new_states=[1])
+    work, cached = move.run(proposal)
+    h1 = h(_phase(context)[1])
+    move.accept(proposal, cached)
     work = work.value_in_unit(_KJ)
     assert abs(work) > 50.0                                       # a real switch, not a no-op
     assert abs((h1 - h0) - work) < 0.05                           # shadow work at 1 fs: ~4e-3 here
@@ -596,21 +636,20 @@ def test_round_trip_from_langevin_velocities_projects_them_onto_the_constraint_m
     # Not a segment-order effect, but easy to mistake for one when measuring round trips in a
     # running simulation (dev/ai_ncmc/segment_order_gpu.py reports dv_max): the LFMiddle Langevin
     # integrator leaves the velocities slightly off the constraint manifold (its random kick comes
-    # after its velocity-constraint step), RATTLE's first ConstrainVelocities in the switch removes
-    # that component, and the reverse switch can only return the projected velocities. Positions
-    # and the work round-trip exactly; the velocities return to -P v0, not -v0. The work and the
-    # mobile positions never depend on the discarded component, so the acceptance test is unaffected.
+    # after its velocity-constraint step). Every velocity change of the move projects onto the
+    # constraints, so the round trip returns the projected reversal of v0, exactly, and not its raw
+    # reversal; positions and the work round-trip exactly, and never depend on the discarded component.
     sim, site = _live_simulation(propagation_steps=6, perturbation_steps=4)
     sim.setpH(4.0)
     sim.compoundIntegrator.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
     sim.compoundIntegrator.step(100)
+    move = sim.titration.ncmc_move
+    md = sim.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX)
     x0, v0 = _phase(sim.context)
-    dx, dv, dw, _, _ = _round_trip(sim.titration.ncmc_move, sim.context)
+    raw = leapfrog_reversed_velocities(sim.context, v0 * _NMPS, md.getStepSize(),
+                                       groups=md.getIntegrationForceGroups()).value_in_unit(_NMPS)
+    dx, dv, dw, _, _ = _round_trip(move, sim.context)
     x2, v2 = _phase(sim.context)
     assert dx < 1e-12 and abs(dw) < 1e-8
-    assert dv > 1e-3                                                   # the raw velocities do not return ...
-    sim.context.setPositions(x0 * _NM)
-    sim.context.setVelocities(v0 * _NMPS)
-    sim.context.applyVelocityConstraints(_TOL)
-    projected = _phase(sim.context)[1]
-    assert np.abs(v2 + projected).max() < 1e-10                        # ... but their projection does, exactly
+    assert dv < 1e-10                                                  # the projected reversal returns ...
+    assert np.abs(v2 - raw).max() > 1e-3                               # ... not the raw one

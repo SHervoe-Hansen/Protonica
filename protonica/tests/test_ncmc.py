@@ -30,6 +30,8 @@ from protonica.ncmc import (
     PropagationKernel,
     NCMCDriver,
     NCMCMove,
+    leapfrog_kick,
+    leapfrog_reversed_velocities,
 )
 from protonica.integrator import (createCpHMDIntegrator,
                                   MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
@@ -596,7 +598,7 @@ def test_ncmc_driver_restores_the_barostat_when_the_switch_fails():
 # NCMCMove
 # ---------------------------------------------------------------------------
 
-def _offset_move_context(steps_per_segment=0, n_segments=4, **move_kwargs):
+def _offset_move_context(steps_per_segment=0, n_segments=4, integrator=None, **move_kwargs):
     """
     A 2-particle context whose one 2-state site is switched through parameter offsets.
 
@@ -620,7 +622,7 @@ def _offset_move_context(steps_per_segment=0, n_segments=4, **move_kwargs):
     lambdas = ProtonationLambdas([site])
     lambdas.register(nb)                          # base := reference state 0; one global for state 1
     system.addForce(nb)
-    integ = createCpHMDIntegrator()
+    integ = integrator or createCpHMDIntegrator()
     ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 1234)
@@ -904,14 +906,200 @@ def test_on_device_switch_leaves_other_sites_alone():
         lambdas.set_state(ctx, 0, 0)
 
 
+def _positions(ctx):
+    return ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
+
+
+def _forces(ctx):
+    return (ctx.getState(getForces=True).getForces(asNumpy=True)
+            .value_in_unit(u.kilojoule_per_mole / u.nanometer))
+
+
 def test_ncmc_move_reject_reverses_velocities():
-    # The standard NCMC momentum flip: reject -> (x_0, -v_0).
+    # The NCMC momentum flip of a rejected move: (x_0, v_0) -> (x_0, reversed v_0). The structural
+    # LangevinMiddleIntegrator keeps v_0 half a step behind x_0, so the reversal is its time reversal
+    # -(v_0 + dt F(x_0)/m), with the forces of the old state, and not merely -v_0.
     _, nb, integ, ctx, lambdas, move = _offset_move_context(
         steps_per_segment=6, rejection_velocities="reverse")
-    v0 = _velocities(ctx).copy()
+    v0, f0 = _velocities(ctx).copy(), _forces(ctx).copy()
+    dt = integ.getIntegrator(MD_INTEGRATOR_INDEX).getStepSize().value_in_unit(u.picosecond)
     _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
     move.reject(cached)
-    assert np.allclose(_velocities(ctx), -v0)               # flipped to -v_0
+    assert np.abs(f0).max() > 1.0                           # the correction is not vanishing here
+    assert np.allclose(_velocities(ctx), -(v0 + dt * f0 / 12.0), rtol=0, atol=1e-12)
+    assert not np.allclose(_velocities(ctx), -v0)
+
+
+@pytest.mark.parametrize("stopped_before_the_switch", [False, True])
+def test_a_rejected_move_retraces_the_last_md_step(stopped_before_the_switch):
+    # A momentum reversal is a time reversal: after a rejection, one frictionless step of the
+    # structural integrator lands on the positions one step earlier -- whether the switch ran or the
+    # state was cached and rejected at once. Flipping the stored half-step velocity alone lands
+    # elsewhere, by dt^2 F/m.
+    integrator = createCpHMDIntegrator(langevin_friction_coefficient=0.0 / u.picosecond)
+    _, nb, integ, ctx, lambdas, move = _offset_move_context(steps_per_segment=6, integrator=integrator)
+    x_before = _positions(ctx).copy()
+    integ.step(1)                                           # (x_1, v_1/2)
+    if stopped_before_the_switch:
+        cached = cache_state(ctx)
+    else:
+        _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+        lambdas.set_state(ctx, 0, 0)                        # the titration manager restores the state first
+    move.reject(cached)
+    integ.step(1)
+    assert np.allclose(_positions(ctx), x_before, rtol=0, atol=1e-10)
+    restore_state(ctx, cached)
+    ctx.setVelocities(-cached[1])
+    integ.step(1)
+    assert np.abs(_positions(ctx) - x_before).max() > 1e-5
+
+
+def _two_state_context(charges, steps_per_segment=0, n_segments=4, integrator=None, **move_kwargs):
+    """Two particles (12 Da) at 0.4 nm whose one site switches their charges from charges[0] to charges[1]."""
+    site = TitrationSite(residue_index=0, residue_name="X", current_state=0, protonation_states=[
+        ProtonationState(atoms=[_atom("A", 0, charges[0][0]), _atom("B", 1, charges[0][1])], proton_count=1),
+        ProtonationState(atoms=[_atom("A", 0, charges[1][0]), _atom("B", 1, charges[1][1])], proton_count=0)])
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    for _ in range(2):
+        system.addParticle(12.0)
+        nb.addParticle(0.0, 0.3, 0.5)
+    lambdas = ProtonationLambdas([site])
+    lambdas.register(nb)
+    system.addForce(nb)
+    integ = integrator or createCpHMDIntegrator()
+    ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
+    ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
+    ctx.setVelocitiesToTemperature(300 * u.kelvin, 1234)
+    lambdas.set_state_vector(ctx, [0])
+    move = NCMCMove(ctx, integ, lambdas, driver=NCMCDriver(
+        n_segments=n_segments, propagation_kernel=PropagationKernel(steps_per_segment=steps_per_segment)),
+        **move_kwargs)
+    return integ, ctx, lambdas, move
+
+
+def _kick(ctx, integ):
+    return leapfrog_kick(ctx, integ.getIntegrator(MD_INTEGRATOR_INDEX).getStepSize())
+
+
+def test_a_switch_that_changes_nothing_is_indistinguishable_from_md():
+    # The switch's velocity Verlet and the frictionless leapfrog structural integrator generate the same
+    # trajectory when the switch starts from the synchronous velocity v + dt F/2m and an accepted switch
+    # hands it back as v - dt F/2m: MD, an accepted switch between two identical states and MD again
+    # retrace plain MD of as many steps. Without the conversions the switch's first and last steps are
+    # off by dt F/2m.
+    frictionless = dict(langevin_friction_coefficient=0.0 / u.picosecond)
+    same = [(0.5, -0.5), (0.5, -0.5)]
+    integ, ctx, lambdas, move = _two_state_context(same, steps_per_segment=4, n_segments=5,
+                                                   integrator=createCpHMDIntegrator(**frictionless))
+    reference_integ, reference, _, _ = _two_state_context(same, integrator=createCpHMDIntegrator(**frictionless))
+    integ.step(3)
+    proposal = Proposal(sites=[0], old_states=[0], new_states=[1])
+    _, cached = move.run(proposal)
+    move.accept(proposal, cached)
+    integ.step(3)
+    reference_integ.step(3 + 5 * 4 + 3)
+    assert np.allclose(_positions(ctx), _positions(reference), rtol=0, atol=1e-12)
+    assert np.allclose(_velocities(ctx), _velocities(reference), rtol=0, atol=1e-10)
+
+
+def test_an_accepted_switch_hands_back_half_step_velocities():
+    # with no propagation the positions stay at x_0: the switch starts from v_0 + dt F_old/2m and the
+    # accepted end point hands back v_0 + dt (F_old - F_new)/2m, the forces of both states at x_0
+    integ, ctx, lambdas, move = _two_state_context([(0.8, -0.8), (0.8, 0.8)], steps_per_segment=0)
+    v0, k_old = _velocities(ctx).copy(), _kick(ctx, integ)
+    proposal = Proposal(sites=[0], old_states=[0], new_states=[1])
+    _, cached = move.run(proposal)
+    k_new = _kick(ctx, integ)
+    assert np.abs(k_old - k_new).max() > 1e-3
+    move.accept(proposal, cached)
+    assert np.allclose(_velocities(ctx), v0 + 0.5 * (k_old - k_new), rtol=0, atol=1e-12)
+
+
+def test_the_reversal_uses_the_old_state_whatever_the_context_holds():
+    # the reversal is computed before the switch, from the forces of the old state at x_0; a caller that
+    # rejects before putting the globals back (the context still in the new state) gets the same one
+    integ, ctx, lambdas, move = _two_state_context([(0.8, -0.8), (0.8, 0.8)], steps_per_segment=6)
+    v0, k_old = _velocities(ctx).copy(), _kick(ctx, integ)
+    _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    move.reject(cached)                                       # globals still on the new state's vertex
+    assert np.allclose(_velocities(ctx), -(v0 + k_old), rtol=0, atol=1e-12)
+
+
+def test_a_snapshot_no_switch_took_is_reversed_where_it_stands():
+    # rejecting a snapshot other than the switch's own (here the switched end point itself) reverses it
+    # with the forces at its positions in the context's state, not with the switch's stored reversal
+    integ, ctx, lambdas, move = _two_state_context([(0.8, -0.8), (0.8, 0.8)], steps_per_segment=6)
+    move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    snapshot = cache_state(ctx)
+    v, k = _velocities(ctx).copy(), _kick(ctx, integ)
+    move.reject(snapshot)
+    assert np.allclose(_velocities(ctx), -(v + k), rtol=0, atol=1e-12)
+
+
+def test_massless_particles_take_no_kick():
+    # a massless particle (a virtual site) does not move; its velocity is only negated
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    for mass, charge in ((12.0, 0.5), (0.0, -0.5), (12.0, 0.2)):
+        system.addParticle(mass)
+        nb.addParticle(charge, 0.3, 0.5)
+    system.addForce(nb)
+    integ = createCpHMDIntegrator()
+    ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
+    ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.3, 0, 0), mm.Vec3(0, 0.35, 0)] * u.nanometer)
+    v = np.array([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6], [-0.1, 0.0, 0.2]])
+    dt = integ.getIntegrator(MD_INTEGRATOR_INDEX).getStepSize()
+    reversed_v = leapfrog_reversed_velocities(ctx, v, dt).value_in_unit(u.nanometer / u.picosecond)
+    assert np.all(np.isfinite(reversed_v)) and np.array_equal(reversed_v[1], -v[1])
+    assert not np.allclose(reversed_v[[0, 2]], -v[[0, 2]])
+
+
+def test_the_retrace_holds_under_a_constraint():
+    # a constrained pair: the reversal, projected onto the constraint, still retraces the last step
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    for mass, charge in ((12.0, 0.4), (1.0, 0.2), (14.0, -0.6)):
+        system.addParticle(mass)
+        nb.addParticle(charge, 0.25, 0.4)
+    nb.addException(0, 1, 0.0, 0.1, 0.0)
+    system.addConstraint(0, 1, 0.11)
+    system.addForce(nb)
+    integ = createCpHMDIntegrator(langevin_friction_coefficient=0.0 / u.picosecond,
+                                  langevin_constraint_tolerance=1e-10, vv_constraint_tolerance=1e-10)
+    ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
+    ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.11, 0, 0), mm.Vec3(0.05, 0.3, 0)] * u.nanometer)
+    ctx.applyConstraints(1e-10)
+    ctx.setVelocitiesToTemperature(300 * u.kelvin, 7)
+    ctx.applyVelocityConstraints(1e-10)
+    integ.step(5)
+    x_before = _positions(ctx).copy()
+    integ.step(1)
+    move = NCMCMove(ctx, integ, _LAMBDAS_STUB)
+    move.reject(cache_state(ctx))
+    integ.step(1)
+    assert np.allclose(_positions(ctx), x_before, rtol=0, atol=1e-8)
+
+
+def test_the_leapfrog_reversal_is_an_involution():
+    _, nb, integ, ctx, lambdas, move = _offset_move_context()
+    dt = integ.getIntegrator(MD_INTEGRATOR_INDEX).getStepSize()
+    v = _velocities(ctx)
+    twice = leapfrog_reversed_velocities(ctx, leapfrog_reversed_velocities(ctx, v, dt), dt)
+    assert np.allclose(twice.value_in_unit(u.nanometer / u.picosecond), v, rtol=0, atol=1e-12)
+
+
+def test_a_structural_integrator_that_is_not_leapfrog_gets_the_plain_flip():
+    # an integrator that keeps synchronous velocities reverses under -v
+    system = mm.System()
+    system.addParticle(12.0)
+    integ = mm.CompoundIntegrator()
+    integ.addIntegrator(mm.CustomIntegrator(0.002))
+    integ.addIntegrator(mm.VerletIntegrator(0.002))
+    ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
+    move = NCMCMove(ctx, integ, _LAMBDAS_STUB)
+    v = np.array([[1.0, -2.0, 0.5]]) * u.nanometer / u.picosecond
+    assert np.array_equal(move._reversed(v).value_in_unit(u.nanometer / u.picosecond), -np.array([[1.0, -2.0, 0.5]]))
 
 
 def test_ncmc_move_reject_reinitializes_velocities():

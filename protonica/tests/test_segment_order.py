@@ -22,6 +22,7 @@ import openmm as mm
 from openmm import unit as u
 
 from protonica.integrator import (
+    MD_INTEGRATOR_INDEX,
     createCpHMDIntegrator,
     ncmcOnDeviceSwitch,
     splitPropagation,
@@ -30,7 +31,7 @@ from protonica.integrator import (
     SEGMENT_ORDER_PERTURB_FIRST,
     SEGMENT_ORDER_SYMMETRIC,
 )
-from protonica.ncmc import NCMCDriver, NCMCMove, PropagationKernel
+from protonica.ncmc import NCMCDriver, NCMCMove, PropagationKernel, leapfrog_reversed_velocities
 from protonica.offsets import ProtonationLambdas
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 from protonica.moves import Proposal
@@ -114,21 +115,43 @@ def _phase_point(ctx):
             np.array(state.getVelocities(asNumpy=True).value_in_unit(u.nanometer / u.picosecond)))
 
 
+def _reverse(ctx, move):
+    """The momentum reversal of the structural (leapfrog) integrator's state, in place, projected."""
+    md = move.compound_integrator.getIntegrator(MD_INTEGRATOR_INDEX)
+    v = ctx.getState(getVelocities=True).getVelocities(asNumpy=True)
+    ctx.setVelocities(leapfrog_reversed_velocities(ctx, v, md.getStepSize(), groups=md.getIntegrationForceGroups()))
+    ctx.applyVelocityConstraints(md.getConstraintTolerance())
+
+
+def _reversed_velocities(ctx, move):
+    """The reversal of the context's velocities at its positions and state, leaving the context as it is."""
+    v = ctx.getState(getVelocities=True).getVelocities(asNumpy=True)
+    _reverse(ctx, move)
+    reversed_v = _phase_point(ctx)[1]
+    ctx.setVelocities(v)
+    return reversed_v
+
+
 def _round_trip(segment_order, steps_per_segment, n_segments, on_device, constrained=False):
     """
-    Forward switch 0 -> 1 from (x0, v0), momentum flip, reverse switch 1 -> 0 with the same
-    program. Returns the position and velocity mismatch of the end point against (x0, -v0) and
-    the sum of the two works, which is zero for an exact time reversal.
+    Forward switch 0 -> 1 from (x0, v0), kept, the momentum reversal, the reverse switch 1 -> 0 with
+    the same program, kept -- in the variables of the structural integrator, whose half-step velocities
+    the switch converts at its ends. Returns the position and velocity mismatch of the end point against
+    the reversal of the start, R(x0, v0), and the sum of the two works, zero for an exact time reversal.
     """
     ctx, lambdas, move = _move_context(segment_order, steps_per_segment, n_segments, on_device,
                                        constrained=constrained)
     x0, v0 = _phase_point(ctx)
-    work_forward, _ = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
-    _, v1 = _phase_point(ctx)
-    ctx.setVelocities((-v1).tolist() * (u.nanometer / u.picosecond))
-    work_back, _ = move.run(Proposal(sites=[0], old_states=[1], new_states=[0]))
+    target = _reversed_velocities(ctx, move)
+    forward, back = (Proposal(sites=[0], old_states=[0], new_states=[1]),
+                     Proposal(sites=[0], old_states=[1], new_states=[0]))
+    work_forward, cached = move.run(forward)
+    move.accept(forward, cached)
+    _reverse(ctx, move)
+    work_back, cached = move.run(back)
+    move.accept(back, cached)
     x2, v2 = _phase_point(ctx)
-    return (np.abs(x2 - x0).max(), np.abs(v2 + v0).max(),
+    return (np.abs(x2 - x0).max(), np.abs(v2 - target).max(),
             (work_forward + work_back).value_in_unit(u.kilojoule_per_mole))
 
 
@@ -203,8 +226,8 @@ def test_program_places_the_perturbation_where_the_order_says(segment_order, ste
 @pytest.mark.parametrize("steps_per_segment, n_segments", [(2, 8), (20, 8), (10, 1), (0, 8)])
 def test_symmetric_switch_is_its_own_time_reversal(on_device, steps_per_segment, n_segments):
     # Velocity Verlet is time-reversible and the symmetric program is a palindrome, so the reverse
-    # switch from the momentum-reversed end point lands back on (x0, -v0) to round-off, and its
-    # work is exactly minus the forward work. In double precision on this small system the only
+    # switch from the momentum-reversed end point lands back on the reversal of the start to
+    # round-off, and its work is exactly minus the forward work. In double precision on this small system the only
     # residue is floating-point noise.
     dx, dv, dw = _round_trip(SEGMENT_ORDER_SYMMETRIC, steps_per_segment, n_segments, on_device)
     assert dx < 1e-12
@@ -229,7 +252,7 @@ def test_perturb_first_with_no_propagation_is_trivially_reversible():
     # Without propagation there is no block to misplace: the instantaneous switch is reversible
     # under either order (and the work telescopes to the energy difference).
     dx, dv, dw = _round_trip(SEGMENT_ORDER_PERTURB_FIRST, 0, 8, on_device=True)
-    assert dx == 0.0 and dv == 0.0 and abs(dw) < 1e-9
+    assert dx == 0.0 and dv < 1e-12 and abs(dw) < 1e-9
 
 
 @pytest.mark.parametrize("on_device", [False, True])

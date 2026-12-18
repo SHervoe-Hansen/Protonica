@@ -52,6 +52,7 @@ from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
 from protonica.moves import Proposal, Scheduler
+from protonica.ncmc import leapfrog_reversed_velocities
 from protonica.offsets import ProtonationLambdas
 from protonica.protonationbuilder import ProtonationBuilder, bindNonbondedExceptions
 from protonica.stateterms import attachStateDependentTerms
@@ -1007,15 +1008,32 @@ def test_symmetric_switch_is_an_involution_with_a_cmap_change(ff, kind, target):
     sim, sites, positions = _simulation(ff, kind, perturbation_steps=4, propagation_steps=4)
     ctx = sim.context
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 5)
-    x0 = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
-    v0 = ctx.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(u.nanometer / u.picosecond)
-    w_f, _ = sim.titration.move.run(Proposal(sites=[0], old_states=[0], new_states=[target]))
-    v_end = ctx.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(u.nanometer / u.picosecond)
-    ctx.setVelocities((-v_end) * u.nanometer / u.picosecond)
-    w_b, _ = sim.titration.move.run(Proposal(sites=[0], old_states=[target], new_states=[0]))
+    md = sim.compoundIntegrator.getIntegrator(0)
+    nm_ps = u.nanometer / u.picosecond
+
+    def velocities():
+        return ctx.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(nm_ps)
+
+    def reverse():
+        # the momentum reversal of the structural (leapfrog) integrator's state, projected
+        ctx.setVelocities(leapfrog_reversed_velocities(ctx, velocities(), md.getStepSize(),
+                                                       groups=md.getIntegrationForceGroups()))
+        ctx.applyVelocityConstraints(md.getConstraintTolerance())
+
+    # forward switch kept, reversal, reverse switch kept: back on the reversal of the start
+    x0, v0 = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer), velocities()
+    reverse()
+    target_v = velocities()
+    ctx.setVelocities(v0 * nm_ps)
+    forward, back = (Proposal(sites=[0], old_states=[0], new_states=[target]),
+                     Proposal(sites=[0], old_states=[target], new_states=[0]))
+    w_f, cached = sim.titration.move.run(forward)
+    sim.titration.move.accept(forward, cached)
+    reverse()
+    w_b, cached = sim.titration.move.run(back)
+    sim.titration.move.accept(back, cached)
     x2 = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
-    v2 = ctx.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(u.nanometer / u.picosecond)
-    assert np.abs(x2 - x0).max() < 1e-9 and np.abs(v2 + v0).max() < 1e-7
+    assert np.abs(x2 - x0).max() < 1e-9 and np.abs(velocities() - target_v).max() < 1e-7
     assert (w_f + w_b).value_in_unit(u.kilojoule_per_mole) == pytest.approx(0.0, abs=1e-6)
 
 
