@@ -21,10 +21,23 @@ globals:
 
 The custom forces read the same ``protonica_lambda_<site>_<state>`` globals as the offsets, so
 the on-device NCMC program drives them without change, the work accumulated from the total
-energy includes them, and every vertex of a switch is the force field's own residue of that
-state. The original entries are zeroed in place, so the reference state is reproduced with every
-global at zero, as for the offsets. For a force field whose states differ in their charges only,
+energy includes them, and every vertex of a switch is the force field's residue of that state
+plus the dummy protons' bonded terms. The original entries are zeroed in place, so the reference
+state is reproduced with every global at zero, as for the offsets. For a force field whose states differ in their charges only,
 nothing here has anything to do, and the System is left as it was.
+
+The System is built from the residue template of the titration file, whose atom types need not
+be those of any one state: the four-placement carboxylates type both oxygens as hydroxyls so that
+every proton is bonded, while each state types them as the carboxylate or as the acid. The terms
+that do not change with the state are therefore reconciled with the states as well. A term among
+the residue's atoms that every state carries with the same parameters is set to them in the
+System; one the System lacks is added as the System's constraint policy would have built it (a
+constraint for a bond, or an HAngles angle, of a kind the System constrains, a harmonic term
+otherwise); one the System holds as a constraint keeps it, at the distance the states imply. An
+angle or torsion the System carries that no state has is zeroed, and a bond no state has is an
+error, except for terms that couple two or more titratable protons, such as the angle between
+the two dummies on one carboxyl oxygen: no state carries those (the protons are never real
+together), and the representation keeps them as the template builds them.
 
 The per-state terms come from :class:`~protonica.cphforcefield.CpHForceField`, which derives
 them from the force field whenever a residue's states change atom types, and travel on the
@@ -77,7 +90,7 @@ from openmm import app
 from openmm import unit as u
 
 from .offsets import ProtonationLambdas
-from .titration_data import TitrationSite, bonded_term_tables, state_dependent_terms
+from .titration_data import TitrationSite, bonded_term_tables, oriented_key, state_dependent_terms
 
 _TWO_PI = 2.0 * math.pi
 # 1/(4 pi eps0) in kJ/mol nm / e^2, as OpenMM's SimTKOpenMMRealType.h defines it
@@ -95,9 +108,12 @@ class ReplacedTerms:
     # (site, site) -> exception entries whose charge product moved to a custom force
     cross_site: Dict[Tuple[int, int], List[int]] = field(default_factory=dict)
     cross_site_forces: List[mm.Force] = field(default_factory=list)
+    # site -> (kind, atom names, action) of every state-independent term set, added or zeroed
+    reconciled: Dict[int, List[Tuple[str, Tuple[str, ...], str]]] = field(default_factory=dict)
 
     def isEmpty(self) -> bool:
-        return not (self.forces and any(self.forces.values())) and not self.cross_site_forces
+        return (not (self.forces and any(self.forces.values())) and not self.cross_site_forces
+                and not any(self.reconciled.values()))
 
 
 def _weights(names: Sequence[str], n_states: int, reference: int) -> List[str]:
@@ -140,7 +156,9 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
     """
     Move every bonded and CMAP term whose parameters differ between a site's states, and the
     Coulomb part of every scaled 1-4 pair shared by two sites whose atoms both change charge,
-    into custom forces that blend the per-state values with the lambda globals.
+    into custom forces that blend the per-state values with the lambda globals, and reconcile
+    the terms that do not change with the states (see the module notes): the System's template
+    may type the atoms differently from every state.
 
     Must run before the ``Context`` is created, before
     :func:`~protonica.protonationbuilder.bindNonbondedExceptions` and before
@@ -164,9 +182,18 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
 
     Raises
     ------
+    RuntimeError
+        If the System already carries the forces of an earlier call.
     ValueError
-        If a state-dependent term has no entry in the System's forces, or if a site has no
-        neighbour for a CMAP term that needs one.
+        If a state-dependent bond or angle is constrained (``constraints=AllBonds`` or
+        ``HAngles`` on histidine and the carboxylates); an angle shared by every state is held
+        as a constraint while one of its bonds changes with the state; a state lacks parameters
+        for a bond or angle that another state has, or a torsion periodicity appears twice in one
+        state; the System has no force of the kind a term needs, or no entry for a
+        state-dependent CMAP term; a CMAP term's two dihedrals do not share their middle atoms; a
+        site has no neighbour for a term that needs one; a bond of the System has parameters in
+        no state; or the 1-4 pairs shared by two sites do not carry one Coulomb scale, or none
+        can be recovered from their charges.
     NotImplementedError
         If a 1-4 pair shared by two sites changes a Lennard-Jones parameter on either atom.
     """
@@ -205,15 +232,19 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
     if cmap_force is not None:
         for t in range(cmap_force.getNumTorsions()):
             cmap_entries[tuple(cmap_force.getTorsionParameters(t)[1:9])] = t
+    constrained_pairs: Dict[Tuple[int, int], int] = {}
+    for c in range(system.getNumConstraints()):
+        p1, p2, _ = system.getConstraintParameters(c)
+        constrained_pairs[tuple(sorted((p1, p2)))] = c
     residues = {r.index: r for r in topology.residues()}
     replaced = ReplacedTerms()
     zero_map = None
     for site_index, site in enumerate(titration_sites):
-        keys = state_dependent_terms(site)
-        replaced.forces[site_index] = []
-        if not any(keys.values()):
-            continue
         states = site.protonation_states
+        replaced.forces[site_index] = []
+        if not any(s.bonds or s.angles or s.torsions or s.cmap is not None for s in states):
+            continue                                        # a charge-only definition
+        keys = state_dependent_terms(site)
         tables = [bonded_term_tables(s) for s in states]
         residue = residues[site.residue_index]
         index_of = {a.name: a.index for a in residue.atoms()}
@@ -248,18 +279,17 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
             zeroed = []
             for key in keys["bonds"]:
                 idx = tuple(sorted(indices(key)))
-                if idx not in bond_entries:
-                    constrained = any(set(system.getConstraintParameters(c)[:2]) == set(idx)
-                                      for c in range(system.getNumConstraints()))
+                if idx in constrained_pairs:
                     raise ValueError(
-                        f"{site.residue_name} {site.residue_index}: bond {key} is not in the "
-                        f"HarmonicBondForce" + (
-                            " because it is constrained; a bond whose parameters change with the "
-                            "protonation state must stay flexible (constraints=HBonds leaves the ring "
-                            "bonds of histidine free, AllBonds and HAngles do not)" if constrained else ""))
-                entry = bond_entries[idx]
-                p1, p2, r0, k = bond_force.getBondParameters(entry)
-                bond_force.setBondParameters(entry, p1, p2, r0, 0.0)
+                        f"{site.residue_name} {site.residue_index}: bond {key} is constrained; a bond "
+                        "whose parameters change with the protonation state must stay flexible "
+                        "(constraints=HBonds leaves the heavy-atom bonds free, AllBonds and HAngles "
+                        "do not)")
+                if idx in bond_entries:                     # the template may lack a parameter for it
+                    entry = bond_entries[idx]
+                    p1, p2, r0, k = bond_force.getBondParameters(entry)
+                    bond_force.setBondParameters(entry, p1, p2, r0, 0.0)
+                    zeroed.append(entry)
                 per = []
                 for s, t in enumerate(tables):
                     if key not in t["bonds"]:
@@ -268,7 +298,6 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
                     length, ks = t["bonds"][key]
                     per += [ks, length]
                 force.addBond(idx[0], idx[1], per)
-                zeroed.append(entry)
             force.setName(f"protonica_state_bonds_{site_index}")
             system.addForce(force)
             added.append(force)
@@ -287,11 +316,16 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
             for key in keys["angles"]:
                 idx = indices(key)
                 oriented = min(idx, idx[::-1])
-                if oriented not in angle_entries:
-                    raise ValueError(f"{site.residue_name} {site.residue_index}: angle {key} is not in the System")
-                entry = angle_entries[oriented]
-                p1, p2, p3, t0, k = angle_force.getAngleParameters(entry)
-                angle_force.setAngleParameters(entry, p1, p2, p3, t0, 0.0)
+                if tuple(sorted((idx[0], idx[2]))) in constrained_pairs:
+                    raise ValueError(
+                        f"{site.residue_name} {site.residue_index}: angle {key} is constrained; an angle "
+                        "whose parameters change with the protonation state must stay flexible "
+                        "(build the System with constraints=HBonds at most)")
+                if oriented in angle_entries:               # the template may lack a parameter for it
+                    entry = angle_entries[oriented]
+                    p1, p2, p3, t0, k = angle_force.getAngleParameters(entry)
+                    angle_force.setAngleParameters(entry, p1, p2, p3, t0, 0.0)
+                    zeroed.append(entry)
                 per = []
                 for s, t in enumerate(tables):
                     if key not in t["angles"]:
@@ -300,7 +334,6 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
                     angle, ks = t["angles"][key]
                     per += [ks, angle]
                 force.addAngle(idx[0], idx[1], idx[2], per)
-                zeroed.append(entry)
             force.setName(f"protonica_state_angles_{site_index}")
             system.addForce(force)
             added.append(force)
@@ -367,8 +400,209 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
             added.append(force)
             replaced.cmap[site_index] = entry
         replaced.forces[site_index] = added
+        replaced.reconciled[site_index] = _reconcileConstantTerms(
+            system, site, residue, tables, keys, (bond_force, angle_force, torsion_force),
+            (bond_entries, angle_entries, torsion_entries), constrained_pairs)
     _attachCrossSiteCoulomb(system, titration_sites, lambdas, replaced)
     return replaced
+
+
+def _close(a: Sequence[float], b: Sequence[float]) -> bool:
+    return all(math.isclose(x, y, rel_tol=1e-9, abs_tol=1e-12) for x, y in zip(a, b))
+
+
+def _reconcileConstantTerms(system: mm.System, site: TitrationSite, residue, tables, keys, forces,
+                            entries, constrained_pairs) -> List[Tuple[str, Tuple[str, ...], str]]:
+    """
+    Make the System's bonded terms among the residue's own atoms agree with the terms every
+    state carries with the same parameters, and zero the angles and torsions the System carries
+    that no state has, except those coupling two or more titratable protons (never real
+    together; the representation's own). Terms that reach a neighbouring residue are left alone:
+    the derivation checks that they are the same in every state, and the residue template gives
+    them the force field's backbone classes. Returns what was changed, as ``(kind, atom names,
+    action)``.
+
+    A term the System lacks (the template's types have no parameter for it) is added as the
+    System's constraint policy would have built it, read off the residue's own constraints:
+    a bond becomes a constraint if the System constrains bonds of its kind (to hydrogen, or every
+    bond), an angle of the kind ``constraints=HAngles`` holds (H-X-H, H-O-X) becomes a distance
+    constraint if the System holds such angles, and anything else a harmonic or periodic term.
+    """
+    bond_force, angle_force, torsion_force = forces
+    bond_entries, angle_entries, torsion_entries = entries
+    own = {a.index: a.name for a in residue.atoms()}
+    index_of = {name: index for index, name in own.items()}
+    element = {a.name: a.element for a in residue.atoms()}
+    protons = set(site.getTitratableHydrogens())
+    label = f"{site.residue_name} {site.residue_index}"
+    actions: List[Tuple[str, Tuple[str, ...], str]] = []
+
+    def is_h(name):
+        return element[name] is not None and element[name].symbol == "H"
+
+    # the System's constraint policy, read off the constraints among the residue's own atoms
+    bonded = {tuple(sorted((b[0].index, b[1].index))) for b in residue.internal_bonds()}
+    residue_constraints = [pair for pair in constrained_pairs if pair[0] in own and pair[1] in own]
+    constrains_h_bonds = any(pair in bonded and (is_h(own[pair[0]]) or is_h(own[pair[1]]))
+                             for pair in residue_constraints)
+    constrains_all_bonds = any(pair in bonded and not is_h(own[pair[0]]) and not is_h(own[pair[1]])
+                               for pair in residue_constraints)
+    constrains_h_angles = any(pair not in bonded for pair in residue_constraints)
+
+    def bond_policy_constrains(key):
+        return constrains_all_bonds or (constrains_h_bonds and (is_h(key[0]) or is_h(key[1])))
+
+    def angle_policy_constrains(key):
+        n_h = is_h(key[0]) + is_h(key[2])
+        oxygen = element[key[1]] is not None and element[key[1]].symbol == "O"
+        return constrains_h_angles and (n_h == 2 or (n_h == 1 and oxygen))
+
+    def implied_distance(key, angle):
+        """The 1-3 distance of an angle from its two bonds, as OpenMM constrains it (HAngles)."""
+        lengths = []
+        for bond in (tuple(sorted(key[:2])), tuple(sorted(key[1:]))):
+            values = {t["bonds"].get(bond) for t in tables}
+            if len(values) != 1 or None in values:
+                raise ValueError(
+                    f"{label}: the angle {key} is held as a constraint (constraints=HAngles), but its bond "
+                    f"{bond} changes with the protonation state, so no one distance fits every state; "
+                    "build the System with constraints=HBonds")
+            lengths.append(values.pop()[0])
+        l1, l2 = lengths
+        return math.sqrt(l1 * l1 + l2 * l2 - 2.0 * l1 * l2 * math.cos(angle))
+
+    def keep_constraint(kind, key, pair, distance):
+        c = constrained_pairs[pair]
+        p1, p2, d = system.getConstraintParameters(c)
+        if not math.isclose(d.value_in_unit(u.nanometer), distance, rel_tol=1e-9, abs_tol=1e-12):
+            system.setConstraintParameters(c, p1, p2, distance)
+            actions.append((kind, key, "constraint set"))
+
+    def add_constraint(kind, key, pair, distance):
+        constrained_pairs[pair] = system.addConstraint(pair[0], pair[1], distance)
+        actions.append((kind, key, "constraint added"))
+
+    def common(kind):
+        return {k: v for k, v in tables[0][kind].items()
+                if k not in keys[kind] and all(n in index_of for n in k)}
+
+    def in_some_state(kind, key):
+        return key in keys[kind] or any(key in t[kind] for t in tables)
+
+    def representation_only(key):
+        return len(set(key) & protons) >= 2
+
+    # bonds: set, keep as a constraint, or add; a bond no state has is an inconsistent template
+    system_bonds = {tuple(sorted((own[p1], own[p2]))): e for (p1, p2), e in bond_entries.items()
+                    if p1 in own and p2 in own}
+    for key, (length, k) in common("bonds").items():
+        idx = tuple(sorted(index_of[n] for n in key))
+        present = False
+        if key in system_bonds:                 # flexible (or flexibleConstraints alongside a constraint)
+            e = system_bonds[key]
+            p1, p2, r0, k0 = bond_force.getBondParameters(e)
+            if not _close((r0._value, k0._value), (length, k)):
+                bond_force.setBondParameters(e, p1, p2, length, k)
+                actions.append(("bond", key, "set"))
+            present = True
+        if idx in constrained_pairs:
+            keep_constraint("bond", key, idx, length)
+            present = True
+        if present:
+            continue
+        if bond_policy_constrains(key):
+            add_constraint("bond", key, idx, length)
+        else:
+            if bond_force is None:
+                raise ValueError(f"{label}: the System has no HarmonicBondForce for the bond {key}")
+            bond_entries[idx] = bond_force.addBond(idx[0], idx[1], length, k)
+            actions.append(("bond", key, "added"))
+    for key, e in system_bonds.items():
+        if not in_some_state("bonds", key) and not representation_only(key):
+            raise ValueError(f"{label}: the System's bond {key} has parameters in no state")
+    # angles: set, keep as a constraint (HAngles), or add
+    system_angles = {}
+    for (p1, p2, p3), e in angle_entries.items():
+        if p1 in own and p2 in own and p3 in own:
+            system_angles[oriented_key((own[p1], own[p2], own[p3]))] = e
+    for key, (angle, k) in common("angles").items():
+        idx = tuple(index_of[n] for n in key)
+        outer = tuple(sorted((idx[0], idx[2])))
+        present = False
+        if key in system_angles:
+            e = system_angles[key]
+            p1, p2, p3, t0, k0 = angle_force.getAngleParameters(e)
+            if not _close((t0._value, k0._value), (angle, k)):
+                angle_force.setAngleParameters(e, p1, p2, p3, angle, k)
+                actions.append(("angle", key, "set"))
+            present = True
+        if outer in constrained_pairs and outer not in bonded:
+            keep_constraint("angle", key, outer, implied_distance(key, angle))
+            present = True
+        if present:
+            continue
+        if angle_policy_constrains(key):
+            add_constraint("angle", key, outer, implied_distance(key, angle))
+        else:
+            if angle_force is None:
+                raise ValueError(f"{label}: the System has no HarmonicAngleForce for the angle {key}")
+            angle_entries[min(idx, idx[::-1])] = angle_force.addAngle(idx[0], idx[1], idx[2], angle, k)
+            actions.append(("angle", key, "added"))
+    for key, e in system_angles.items():
+        if not in_some_state("angles", key) and not representation_only(key):
+            p1, p2, p3, t0, k0 = angle_force.getAngleParameters(e)
+            if k0._value != 0.0:
+                angle_force.setAngleParameters(e, p1, p2, p3, t0, 0.0)
+                actions.append(("angle", key, "zeroed"))
+    # torsions: one entry per periodicity of the common value; others zeroed
+    system_torsions: Dict[Tuple[str, ...], List[int]] = {}
+    for (p1, p2, p3, p4), es in torsion_entries.items():
+        if p1 in own and p2 in own and p3 in own and p4 in own:
+            system_torsions.setdefault(oriented_key((own[p1], own[p2], own[p3], own[p4])), []).extend(es)
+    for key, terms in common("torsions").items():
+        idx = tuple(index_of[n] for n in key)
+        by_n: Dict[int, List[int]] = {}
+        for e in system_torsions.get(key, []):
+            by_n.setdefault(int(torsion_force.getTorsionParameters(e)[4]), []).append(e)
+        wanted: Dict[int, Tuple[float, float]] = {}
+        for n, phase, k in terms:
+            if n in wanted:
+                raise ValueError(f"{label}: {key}: periodicity {n} appears twice in one state")
+            wanted[n] = (phase, k)
+        changed = False
+        for n, (phase, k) in wanted.items():
+            if n in by_n:
+                for j, e in enumerate(by_n[n]):
+                    p1, p2, p3, p4, n0, ph0, k0 = torsion_force.getTorsionParameters(e)
+                    target = (phase, k) if j == 0 else (ph0._value, 0.0)
+                    if not _close((ph0._value, k0._value), target):
+                        torsion_force.setTorsionParameters(e, p1, p2, p3, p4, n0, target[0], target[1])
+                        changed = True
+            else:
+                if torsion_force is None:
+                    raise ValueError(f"{label}: the System has no PeriodicTorsionForce for the torsion {key}")
+                e = torsion_force.addTorsion(idx[0], idx[1], idx[2], idx[3], n, phase, k)
+                torsion_entries.setdefault(min(idx, idx[::-1]), []).append(e)
+                system_torsions.setdefault(key, []).append(e)
+                changed = True
+        for n, es in by_n.items():
+            if n not in wanted:
+                for e in es:
+                    p1, p2, p3, p4, n0, ph0, k0 = torsion_force.getTorsionParameters(e)
+                    if k0._value != 0.0:
+                        torsion_force.setTorsionParameters(e, p1, p2, p3, p4, n0, ph0, 0.0)
+                        changed = True
+        if changed:
+            actions.append(("torsion", key, "set"))
+    for key, es in system_torsions.items():
+        if not in_some_state("torsions", key) and not representation_only(key):
+            for e in es:
+                p1, p2, p3, p4, n0, ph0, k0 = torsion_force.getTorsionParameters(e)
+                if k0._value != 0.0:
+                    torsion_force.setTorsionParameters(e, p1, p2, p3, p4, n0, ph0, 0.0)
+                    if not actions or actions[-1] != ("torsion", key, "zeroed"):
+                        actions.append(("torsion", key, "zeroed"))
+    return actions
 
 
 def _attachCrossSiteCoulomb(system: mm.System, sites: Sequence[TitrationSite],

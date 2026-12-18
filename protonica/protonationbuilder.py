@@ -59,7 +59,7 @@ from openmm import (
 )
 # openmm.unit defines its units dynamically, so static analysis cannot see these names
 # noinspection PyUnresolvedReferences
-from openmm.unit import nanometer, elementary_charge, kilojoule_per_mole
+from openmm.unit import nanometer, elementary_charge, kilojoule_per_mole, Quantity
 from math import degrees, atan2, sqrt
 from .cphforcefield import CpHForceField
 from .titration_data import ProtonationState, TitrationSite, ExceptionParams
@@ -169,15 +169,22 @@ def _near_trans(angle: float, threshold_deg: float = 90.0) -> bool:
 # -------------------------
 # Internal helper functions
 # -------------------------
+def _as_array(point) -> np.ndarray:
+    """A point (a ``Vec3`` or a positions-array row, with or without its length unit) in nanometers."""
+    if isinstance(point, Quantity):
+        point = point.value_in_unit(nanometer)
+    return np.asarray(point, dtype=float)
+
+
 def _vec(a: Vec3, b: Vec3) -> np.ndarray:
     """
     Return the vector from point `a` to point `b` as a NumPy array.
 
     Parameters
     ----------
-    a : openmm.Vec3
-        Starting point.
-    b : openmm.Vec3
+    a : openmm.Vec3 or array_like
+        Starting point (a ``Vec3`` or a row of a positions array).
+    b : openmm.Vec3 or array_like
         Ending point.
 
     Returns
@@ -185,7 +192,7 @@ def _vec(a: Vec3, b: Vec3) -> np.ndarray:
     numpy.ndarray, shape (3,)
         The Cartesian vector `b - a` in nanometers.
     """
-    return np.array([b.x - a.x, b.y - a.y, b.z - a.z])
+    return _as_array(b) - _as_array(a)
 
 
 def _dihedral_deg(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> float:
@@ -197,8 +204,9 @@ def _dihedral_deg(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> float:
 
     Parameters
     ----------
-    p1, p2, p3, p4 : openmm.Vec3
-        Four points defining the dihedral angle.
+    p1, p2, p3, p4 : openmm.Vec3 or array_like
+        Four points defining the dihedral angle: ``Vec3`` or rows of a positions array, in
+        nanometers or carrying a length unit.
 
     Returns
     -------
@@ -242,9 +250,10 @@ def _rotate_about_axis(point: Vec3, axis_start: Vec3, axis_end: Vec3, angle_deg:
 
     Parameters
     ----------
-    point : openmm.Vec3
-        The point to rotate; its ``.x/.y/.z`` are read as plain numbers (nanometers).
-    axis_start, axis_end : openmm.Vec3
+    point : openmm.Vec3 or array_like
+        The point to rotate: a ``Vec3`` or a row of a positions array, in nanometers or
+        carrying a length unit.
+    axis_start, axis_end : openmm.Vec3 or array_like
         Two points defining the rotation axis. For the carboxyl dihedral flip these are the
         second carbon and the oxygen (``C(2)`` and ``O``).
     angle_deg : float
@@ -253,11 +262,12 @@ def _rotate_about_axis(point: Vec3, axis_start: Vec3, axis_end: Vec3, angle_deg:
     Returns
     -------
     openmm.Vec3
-        The rotated point, in the same length units as the inputs.
+        The rotated point as plain numbers in nanometers (an input carrying a length unit is
+        converted to nanometers first).
     """
-    p = np.array([point.x, point.y, point.z], dtype=float)
-    a = np.array([axis_start.x, axis_start.y, axis_start.z], dtype=float)
-    b = np.array([axis_end.x, axis_end.y, axis_end.z], dtype=float)
+    p = _as_array(point)
+    a = _as_array(axis_start)
+    b = _as_array(axis_end)
     axis = b - a
     axis = axis / np.linalg.norm(axis)
     v = p - a
@@ -1388,10 +1398,13 @@ def _reconstruct_14_exception(idx1, idx2, particle_params, coulomb14scale, lj14s
 # non-excluded exceptions has changed"); 8.5.x is lenient and allowed a non-excluded exception
 # to take all-zero values. Flooring epsilon to this tiny value keeps every captured switchable
 # exception non-excluded in EVERY state, so the partition never changes and both versions
-# behave identically. It is thermodynamically inert: epsilon is then a constant, state-
-# independent offset (only chargeProd changes across a residue's states), so it cancels exactly
-# in every NCMC / charging free-energy difference and adds only a negligible constant to the
-# potential.
+# behave identically. A floored exception is stored with sigma 0, so that the floor contributes
+# exactly nothing to the energy in that state: a pair without a Lennard-Jones well has no length
+# scale, and the sigma the atoms carry is arbitrary there (OpenMM gives a proton without a well
+# sigma = 1 nm, which would turn the floor into some 5e-5 kJ/mol per pair through (sigma/r)^12,
+# a constant for states that keep their Lennard-Jones parameters but a state-dependent one for a
+# residue whose heavy atoms change theirs). The floor is therefore thermodynamically inert in
+# every force field: it cancels exactly in every NCMC / charging free-energy difference.
 _EXCEPTION_EPSILON_FLOOR = 1e-10
 _E2 = elementary_charge ** 2
 
@@ -1538,14 +1551,19 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
             _, cp_force, sigma_force, eps_force = exception_by_pair[frozenset((p1, p2))]
             cp_recon, sigma_recon, eps_recon = _reconstruct_14_exception(
                 p1, p2, particle_params, coulomb14scale, lj14scale)
+            # A pair without a Lennard-Jones well has no length scale: its sigma is whatever the
+            # combining rule gives, or 0 once a binding has been registered (see the floor below).
+            no_well = eps_recon == 0.0 and eps_force <= _EXCEPTION_EPSILON_FLOOR
             if (abs(cp_recon - cp_force) > tolerance * max(1.0, abs(cp_force))
-                    or abs(sigma_recon - sigma_force) > tolerance * max(1.0, abs(sigma_force))
+                    or (not no_well and abs(sigma_recon - sigma_force) > tolerance * max(1.0, abs(sigma_force)))
                     or abs(eps_recon - eps_force) > tolerance * max(1.0, abs(eps_force))):
                 raise ValueError(
-                    f"Reconstructed 1-4 exception {exc_index} (atoms {p1}, {p2}) does not "
-                    f"match the force's build-state value (chargeProd {cp_recon:.6g} vs "
-                    f"{cp_force:.6g}). The force field does not follow the uniform 1-4 scale "
-                    f"with Lorentz-Berthelot combining that exception interpolation assumes."
+                    f"Reconstructed 1-4 exception {exc_index} (atoms {p1}, {p2}) does not match the "
+                    f"force's build-state value: (chargeProd, sigma, epsilon) = ({cp_recon:.6g}, "
+                    f"{sigma_recon:.6g}, {eps_recon:.6g}) reconstructed against ({cp_force:.6g}, "
+                    f"{sigma_force:.6g}, {eps_force:.6g}) in the force. The force field does not follow "
+                    f"the uniform 1-4 scale with Lorentz-Berthelot combining that exception "
+                    f"interpolation assumes."
                 )
 
         # Precompute each state's atom parameter map once, then reconstruct per state.
@@ -1566,7 +1584,10 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
                     p1, p2, particle_params, coulomb14scale, lj14scale, state_params)
                 # Floor epsilon so a proton-off exception (chargeProd == epsilon == 0) never
                 # becomes a pure exclusion; this keeps the Context's exclusion partition fixed
-                # across states (required on OpenMM 8.2, harmless on 8.5). See the constant.
+                # across states (required on OpenMM 8.2, harmless on 8.5). A pair without a well
+                # takes sigma 0, so the floor adds exactly nothing. See the constant.
+                if epsilon == 0.0:
+                    sigma = 0.0
                 state.exceptions.append(ExceptionParams(
                     exception_index=exc_index,
                     particle1=p1,

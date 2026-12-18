@@ -2,15 +2,23 @@
 Tests of protonation states that switch more than their charges: the per-state atom types and
 bonded terms of protonica.titration_data, their derivation by CpHForceField from a titration
 XML loaded next to a plain force field, and protonica.stateterms, which carries the terms that
-differ between states along the lambda globals. Amber ff19SB with ff19SB_titration.xml is the
-worked example (histidine, lysine, cysteine).
+differ between states along the lambda globals and reconciles the rest with the states. Amber
+ff19SB with ff19SB_titration.xml is the worked example: histidine, lysine, cysteine, and the
+four-placement carboxylates AS4 and GL4, whose template types neither of their forms.
 
 Pinned here:
 - the shipped force field has no state-dependent terms and the machinery leaves its systems alone,
 - the ff19SB states are derived from the templates (types, dummies, net charges, which terms differ),
+  the carboxylate placements being the acid template with its proton on each oxygen,
 - every vertex of a site reproduces the plain ff19SB energy of that state's template at the same
-  coordinates up to the constant terms of the dummy protons, in vacuum and in water under PME with
-  constrained hydrogens, and for two lysines next to each other in every combination of states,
+  coordinates plus the dummy protons' bonded terms, read independently from the plain template of
+  a state in which each dummy is real (and, for the carboxylates, Amber's HO-OH-HO angle between
+  the two protons on one oxygen), in vacuum and in water under PME with constrained hydrogens,
+  under every constraint mode a residue accepts, and for two titratable residues next to each
+  other in every combination,
+- the reconcile step changes only what the template's typing got wrong (the proton torsions of the
+  carboxylates) and nothing for the residues whose template is one of their forms, and each of its
+  branches restores a System whose state-independent terms were set, dropped or planted wrongly,
 - the CMAP blend reproduces OpenMM's CMAPTorsionForce,
 - the energy is continuous along a switch and the forces are its gradient, the work of an
   instantaneous switch is the energy jump and a symmetric switch an involution,
@@ -43,10 +51,26 @@ REFERENCE = mm.Platform.getPlatformByName("Reference")
 FF19SB = "amber19/protein.ff19SB.xml"
 TITRATION_XML = os.path.join(str(DATA_DIR), "ff19SB_titration.xml")
 CONSTPH_XML = os.path.join(str(DATA_DIR), "amber10-constph.xml")
-PDB_OF = {"HIP": "HIS", "LYS": "LYS", "CYS": "CYS"}
+KINDS = ["HIP", "LYS", "CYS", "AS4", "GL4"]
+PDB_OF = {"HIP": "HIS", "LYS": "LYS", "CYS": "CYS", "AS4": "ASP", "GL4": "GLU"}
+#: residues whose every state is one ff19SB template: (template, protons) per state, and the dummies
 TEMPLATES = {"HIP": [("HIP", 2), ("HID", 1), ("HIE", 1)], "LYS": [("LYS", 3), ("LYN", 2)], "CYS": [("CYS", 1), ("CYM", 0)]}
 DUMMIES = {"HIP": [(), ("HE2",), ("HD1",)], "LYS": [(), ("HZ1",)], "CYS": [(), ("HG",)]}
+#: the four-placement carboxylates: carboxylate and acid templates, the acid's hydroxyl oxygen and
+#: proton, and the placements (oxygen, proton) of states 1-4 in the shipped order
+CARBOXYLATES = {
+    "AS4": ("ASP", "ASH", "OD2", "HD2", [("OD2", "HD21"), ("OD2", "HD22"), ("OD1", "HD11"), ("OD1", "HD12")]),
+    "GL4": ("GLU", "GLH", "OE2", "HE2", [("OE2", "HE21"), ("OE2", "HE22"), ("OE1", "HE11"), ("OE1", "HE12")]),
+}
+PROTON_COUNTS = {"HIP": [2, 1, 1], "LYS": [3, 2], "CYS": [1, 0], "AS4": [0, 1, 1, 1, 1], "GL4": [0, 1, 1, 1, 1]}
+#: (bonds, angles, torsions, CMAP differs) that switch with the state, a property of ff19SB
+EXPECTED_COUNTS = {"HIP": (5, 2, 14, False), "LYS": (0, 0, 0, False), "CYS": (0, 0, 2, True),
+                   "AS4": (2, 3, 10, True), "GL4": (2, 3, 9, True)}
 SYSTEM_KWARGS = dict(nonbondedMethod=app.NoCutoff, constraints=None, rigidWater=False, removeCMMotion=False)
+#: the angle between the two protons on one carboxyl oxygen: Amber's constant-pH HO-OH-HO (theta0, k)
+HOH_ANGLE = (2.3387411976724017, 502.08000000000004)
+CARBOXYL_PAIRS = {"AS4": [("HD11", "OD1", "HD12"), ("HD21", "OD2", "HD22")],
+                  "GL4": [("HE11", "OE1", "HE12"), ("HE21", "OE2", "HE22")]}
 
 
 @pytest.fixture(scope="module")
@@ -63,13 +87,32 @@ def _gref(kind):
     return {"metadata": {"units": "kJ/mol"}, "residues": {kind: {"default": 0.0}}}
 
 
+def _plain_form(kind, state):
+    """
+    The plain ff19SB residue a site of ``kind`` is in ``state``: its template, the protons that
+    are dummies there, and the atom renames that make the topology's names the template's (the
+    acid template has its proton on OD2/OE2, so a placement on the other oxygen swaps the roles).
+    """
+    if kind in TEMPLATES:
+        return TEMPLATES[kind][state][0], set(DUMMIES[kind][state]), {}
+    base, acid, acid_oxygen, acid_proton, placements = CARBOXYLATES[kind]
+    protons = [h for _, h in placements]
+    if state == 0:
+        return base, set(protons), {}
+    oxygen, proton = placements[state - 1]
+    renames = {proton: acid_proton}
+    if oxygen != acid_oxygen:
+        renames.update({oxygen: acid_oxygen, acid_oxygen: oxygen})
+    return acid, set(protons) - {proton}, renames
+
+
 def _build(ff, kind, source=None, indices=(1,), add_hydrogen=True, **kwargs):
     """The builder path on a shipped PDB (or a given structure): topology, positions, system, sites."""
     if source is None:
         source = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", f"ACE-{PDB_OF[kind]}-NME.pdb"))
     builder = ProtonationBuilder(source, ff)
-    sites = builder.initializeTitrationSites(list(indices), add_hydrogen=add_hydrogen, auto_fix_h=False,
-                                             relax_hydrogens=False, verbose=False)
+    sites = builder.initializeTitrationSites(list(indices), add_hydrogen=add_hydrogen,
+                                             auto_fix_h=kind in CARBOXYLATES, relax_hydrogens=False, verbose=False)
     topology, positions = builder.getTopology(), builder.getPositions()
     system = ff.createSystem(topology, **(kwargs or SYSTEM_KWARGS))
     return topology, positions, system, sites
@@ -96,44 +139,134 @@ def _bound_context(system, topology, sites):
     return ctx, lambdas, replaced
 
 
-def _plain_template_system(plain, topology, positions, residue_index, template, dummies, **kwargs):
-    """The plain ff19SB system of one state's template: the dummies deleted and the residue renamed."""
+def _plain_system(plain, topology, positions, forms, **kwargs):
+    """
+    The plain ff19SB system in which each residue of ``forms`` (``{residue index: (template,
+    dummies, renames)}``) is that template: the dummies deleted, the residue renamed, the atoms
+    renamed where the template's names differ.
+    """
     modeller = app.Modeller(topology, positions)
-    residue = list(modeller.topology.residues())[residue_index]
-    modeller.delete([a for a in residue.atoms() if a.name in dummies])
-    list(modeller.topology.residues())[residue_index].name = template
+    residues = list(modeller.topology.residues())
+    modeller.delete([a for i, (_, dummies, _) in forms.items() for a in residues[i].atoms() if a.name in dummies])
+    residues = list(modeller.topology.residues())
+    for i, (template, _, renames) in forms.items():
+        residues[i].name = template
+        for atom in residues[i].atoms():
+            atom.name = renames.get(atom.name, atom.name)
     system = plain.createSystem(modeller.topology, **(kwargs or SYSTEM_KWARGS))
     return system, modeller.positions, modeller.topology
 
 
-def _dummy_terms_energy(union_system, dummy_indices, positions):
-    """Energy of the bonded terms of the untouched system that involve a dummy proton (a constant)."""
-    sub = mm.System()
-    for i in range(union_system.getNumParticles()):
-        sub.addParticle(1.0)
-    for force in union_system.getForces():
+def _real_state(kind, proton):
+    """The first state of ``kind`` in which ``proton`` is real."""
+    return next(s for s in range(len(PROTON_COUNTS[kind])) if proton not in _plain_form(kind, s)[1])
+
+
+_DUMMY_TERMS = {}
+
+
+def _dummy_terms(plain, topology, positions, kinds, residue_index, proton, **kwargs):
+    """
+    The bonded terms ``proton`` has in the plain ff19SB residue of the first state in which it is
+    real, as (kind, atom indices of ``topology``, parameters): what a dummy carries in every state,
+    read from the force field and not from the derivation under test. ``kinds`` maps every
+    titratable residue of the topology to its kind; the others are put in their state 0.
+    """
+    key = (id(plain), id(topology), residue_index, proton, repr(sorted(kwargs.items())))
+    if key in _DUMMY_TERMS:
+        return _DUMMY_TERMS[key]
+    forms = {i: _plain_form(kind, 0) for i, kind in kinds.items()}
+    forms[residue_index] = _plain_form(kinds[residue_index], _real_state(kinds[residue_index], proton))
+    system, _, plain_topology = _plain_system(plain, topology, positions, forms, **kwargs)
+    index_of = {(r.index, a.name): a.index for r in topology.residues() for a in r.atoms()}
+    to_topology = {}
+    for residue in plain_topology.residues():
+        inverse = {new: old for old, new in forms[residue.index][2].items()} if residue.index in forms else {}
+        for atom in residue.atoms():
+            to_topology[atom.index] = index_of[(residue.index, inverse.get(atom.name, atom.name))]
+    target = next(a.index for a in list(plain_topology.residues())[residue_index].atoms()
+                  if a.name == forms[residue_index][2].get(proton, proton))
+    def plain_numbers(params):
+        return tuple(v._value if isinstance(v, u.Quantity) else v for v in params)
+
+    terms = []
+    for force in system.getForces():
         if isinstance(force, mm.HarmonicBondForce):
-            f = mm.HarmonicBondForce()
             for b in range(force.getNumBonds()):
-                p = force.getBondParameters(b)
-                if p[0] in dummy_indices or p[1] in dummy_indices:
-                    f.addBond(*p)
-            sub.addForce(f)
+                p1, p2, *params = force.getBondParameters(b)
+                if target in (p1, p2):
+                    terms.append(("bond", (to_topology[p1], to_topology[p2]), plain_numbers(params)))
         elif isinstance(force, mm.HarmonicAngleForce):
-            f = mm.HarmonicAngleForce()
             for a in range(force.getNumAngles()):
-                p = force.getAngleParameters(a)
-                if any(i in dummy_indices for i in p[:3]):
-                    f.addAngle(*p)
-            sub.addForce(f)
+                p1, p2, p3, *params = force.getAngleParameters(a)
+                if target in (p1, p2, p3):
+                    terms.append(("angle", tuple(to_topology[p] for p in (p1, p2, p3)), plain_numbers(params)))
         elif isinstance(force, mm.PeriodicTorsionForce):
-            f = mm.PeriodicTorsionForce()
             for t in range(force.getNumTorsions()):
-                p = force.getTorsionParameters(t)
-                if any(i in dummy_indices for i in p[:4]):
-                    f.addTorsion(*p)
-            sub.addForce(f)
+                p1, p2, p3, p4, *params = force.getTorsionParameters(t)
+                if target in (p1, p2, p3, p4):
+                    terms.append(("torsion", tuple(to_topology[p] for p in (p1, p2, p3, p4)), plain_numbers(params)))
+    _DUMMY_TERMS[key] = terms
+    return terms
+
+
+def _dummy_energy(plain, topology, positions, states, **kwargs):
+    """
+    Energy of what the dummy protons add to a vertex: each dummy's bonded terms from the plain
+    template of a state in which it is real (:func:`_dummy_terms`), and, for a carboxylate, the
+    HO-OH-HO angle between the two protons on each oxygen, which no state carries (one of them is
+    a dummy in every state) and the titration file adds. ``states`` lists (residue index, kind,
+    state) for every titratable residue.
+    """
+    kinds = {residue_index: kind for residue_index, kind, _ in states}
+    index_of = {(r.index, a.name): a.index for r in topology.residues() for a in r.atoms()}
+    sub = mm.System()
+    for _ in range(topology.getNumAtoms()):
+        sub.addParticle(1.0)
+    bonds, angles, torsions = mm.HarmonicBondForce(), mm.HarmonicAngleForce(), mm.PeriodicTorsionForce()
+    for force in (bonds, angles, torsions):
+        sub.addForce(force)
+    seen = set()
+    for residue_index, kind, state in states:
+        for proton in sorted(_plain_form(kind, state)[1]):
+            for term in _dummy_terms(plain, topology, positions, kinds, residue_index, proton, **kwargs):
+                if term in seen:
+                    continue
+                seen.add(term)
+                kind_, atoms, params = term
+                {"bond": bonds.addBond, "angle": angles.addAngle, "torsion": torsions.addTorsion}[kind_](*atoms, *params)
+        for h1, oxygen, h2 in CARBOXYL_PAIRS.get(kind, []):
+            angles.addAngle(index_of[(residue_index, h1)], index_of[(residue_index, oxygen)],
+                            index_of[(residue_index, h2)], *HOH_ANGLE)
     return _energy(sub, positions)
+
+
+def _displaced(positions, seed=11, scale=0.01):
+    """The positions with every atom moved by Gaussian noise (nm), as a Quantity."""
+    x = np.array(u.Quantity(positions).value_in_unit(u.nanometer))
+    return (x + np.random.RandomState(seed).normal(scale=scale, size=x.shape)) * u.nanometer
+
+
+def _vertex_matches(ctx, lambdas, system, plain, topology, positions, states, tolerance=1e-6, **kwargs):
+    """
+    Assert that the bound context at the given states, ``[(residue index, kind, state)]`` in site
+    order, equals the plain templates plus what the dummies add (:func:`_dummy_energy`), at the
+    given positions and at a displaced copy of them: the builder puts hydrogens at ideal
+    positions, where some of a dummy's torsions sit at their minimum and would hide a wrong force
+    constant. The context is left at ``positions``.
+    """
+    forms = {}
+    for site_index, (residue_index, kind, state) in enumerate(states):
+        lambdas.set_state(ctx, site_index, state)
+        forms[residue_index] = _plain_form(kind, state)
+    for x in (positions, _displaced(positions)):
+        ctx.setPositions(x)
+        e_alch = ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
+        plain_system, plain_positions, _ = _plain_system(plain, topology, x, forms, **kwargs)
+        e_plain = _energy(plain_system, plain_positions)
+        e_dummy = _dummy_energy(plain, topology, x, states, **kwargs)
+        assert e_alch == pytest.approx(e_plain + e_dummy, abs=tolerance), (states, e_alch, e_plain, e_dummy)
+    ctx.setPositions(positions)
 
 
 def _simulation(ff, kind, **kwargs):
@@ -173,40 +306,88 @@ def test_shipped_force_field_has_charge_only_states_and_gets_no_custom_forces():
 # States derived from the ff19SB templates
 # ---------------------------------------------------------------------------
 
-EXPECTED_COUNTS = {"HIP": (5, 2, 14, False), "LYS": (0, 0, 0, False), "CYS": (0, 0, 2, True)}
-
-
-@pytest.mark.parametrize("kind", ["HIP", "LYS", "CYS"])
+@pytest.mark.parametrize("kind", KINDS)
 def test_ff19sb_states_are_derived_from_the_templates(ff, plain, kind):
     states = ff.getResidueStates(kind)
     assert ff.statesChangeAtomTypes(kind)
-    assert [s.proton_count for s in states] == [n for _, n in TEMPLATES[kind]]
-    for s, (template, _), dummies in zip(states, TEMPLATES[kind], DUMMIES[kind]):
+    assert [s.proton_count for s in states] == PROTON_COUNTS[kind]
+    for s, state in enumerate(states):
+        template, dummies, renames = _plain_form(kind, s)
         plain_template = plain._templates[template]
         plain_atoms = {a.name: a for a in plain_template.atoms}
-        net = sum(a.nonbonded_params.charge for a in s.atoms)
+        net = sum(a.nonbonded_params.charge for a in state.atoms)
         assert net == pytest.approx(sum(float(a.parameters["charge"]) for a in plain_template.atoms), abs=1e-6)
-        for atom in s.atoms:
+        assert {renames.get(a.name, a.name) for a in state.atoms if a.name not in dummies} == set(plain_atoms)
+        for atom in state.atoms:
             if atom.name in dummies:
                 assert atom.nonbonded_params.charge == 0.0 and atom.nonbonded_params.epsilon == 0.0
                 assert atom.name not in plain_atoms
             else:
-                assert atom.atom_type == plain_atoms[atom.name].type
-                assert atom.nonbonded_params.charge == pytest.approx(float(plain_atoms[atom.name].parameters["charge"]))
-        assert s.bonds and s.angles and s.torsions and s.cmap is not None and s.cmap.size == 24
+                plain_atom = plain_atoms[renames.get(atom.name, atom.name)]
+                assert atom.atom_type == plain_atom.type
+                assert atom.nonbonded_params.charge == pytest.approx(float(plain_atom.parameters["charge"]))
+        assert state.bonds and state.angles and state.torsions and state.cmap is not None and state.cmap.size == 24
     keys = state_dependent_terms(TitrationSite(0, kind, states))
     n_bonds, n_angles, n_torsions, cmap_differs = EXPECTED_COUNTS[kind]
     assert (len(keys["bonds"]), len(keys["angles"]), len(keys["torsions"]), bool(keys["cmap"])) == \
         (n_bonds, n_angles, n_torsions, cmap_differs)
-    # the dummies' own terms are the protonated template's in every state
-    for s, dummies in zip(states, DUMMIES[kind]):
-        for name in dummies:
-            own = [t for t in s.bonds if name in t.atoms]
-            assert own and own == [t for t in states[0].bonds if name in t.atoms]
+    # a dummy's own terms are those of a state in which it is real, the same in every state
+    protons = {n for s in range(len(states)) for n in _plain_form(kind, s)[1]}
+    for name in protons:
+        own = [sorted((tuple(t.atoms), t.length, t.k) for t in s.bonds if name in t.atoms) for s in states]
+        assert own[0] and all(o == own[0] for o in own[1:]), (kind, name)
+        angles = [sorted((tuple(t.atoms), t.angle, t.k) for t in s.angles if name in t.atoms) for s in states]
+        assert angles[0] and all(o == angles[0] for o in angles[1:]), (kind, name)
+
+
+@pytest.mark.parametrize("kind", ["AS4", "GL4"])
+def test_carboxylate_placements_are_the_acid_with_its_proton_on_each_oxygen(ff, plain, kind):
+    base, acid, acid_oxygen, acid_proton, placements = CARBOXYLATES[kind]
+    states = ff.getResidueStates(kind)
+    assert len(states) == 5 and states[0].proton_count == 0
+    acid_atoms = {a.name: a for a in plain._templates[acid].atoms}
+    carbonyl = next(n for n in {o for o, _ in placements} if n != acid_oxygen)
+    for s, (oxygen, proton) in enumerate(placements, start=1):
+        charge = {a.name: a.nonbonded_params.charge for a in states[s].atoms}
+        types = {a.name: a.atom_type for a in states[s].atoms}
+        other = next(o for o, _ in placements if o != oxygen)
+        # the protonated oxygen is the acid's hydroxyl, the other its carbonyl oxygen
+        assert types[oxygen] == acid_atoms[acid_oxygen].type == "protein-OH"
+        assert types[other] == acid_atoms[carbonyl].type == "protein-O"
+        assert charge[oxygen] == pytest.approx(float(acid_atoms[acid_oxygen].parameters["charge"]))
+        assert charge[other] == pytest.approx(float(acid_atoms[carbonyl].parameters["charge"]))
+        assert charge[proton] == pytest.approx(float(acid_atoms[acid_proton].parameters["charge"]))
+        assert all(charge[h] == 0.0 for _, h in placements if h != proton)
+        assert sum(charge.values()) == pytest.approx(0.0, abs=1e-6)
+    # the placements come in the order of the shipped force field's states, which the reference
+    # tables and the orientation conventions of the builder assume
+    def real_protons(states_):
+        return [[a.name for a in st.atoms if a.name in {h for _, h in placements}
+                 and a.nonbonded_params.charge != 0.0] for st in states_]
+    shipped = CpHForceField(CONSTPH_XML).getResidueStates(kind)
+    assert real_protons(states) == real_protons(shipped) == [[]] + [[h] for _, h in placements]
+    # no state carries a term between two placements (never real together); the dummy-dummy angle
+    # of the representation lives in the force field, not in the states
+    protons = {h for _, h in placements}
+    for state in states:
+        for kind_ in ("bonds", "angles", "torsions"):
+            assert not [t for t in getattr(state, kind_) if len(set(t.atoms) & protons) >= 2]
+    # ... and the System built from the template carries it, once per oxygen, with Amber's constants
+    topology, positions, system, sites = _build(ff, kind)
+    attachStateDependentTerms(system, topology, sites)
+    index_of = {a.name: a.index for a in list(topology.residues())[1].atoms()}
+    angle_force = next(f for f in system.getForces() if isinstance(f, mm.HarmonicAngleForce))
+    found = []
+    for a in range(angle_force.getNumAngles()):
+        p1, p2, p3, theta, k = angle_force.getAngleParameters(a)
+        if {p1, p3} <= {index_of[h] for h in protons}:
+            found.append(({p1, p3}, p2, theta.value_in_unit(u.radian), k.value_in_unit(u.kilojoule_per_mole / u.radian ** 2)))
+    expected = [({index_of[h1], index_of[h2]}, index_of[o], *HOH_ANGLE) for h1, o, h2 in CARBOXYL_PAIRS[kind]]
+    assert sorted(found, key=lambda t: t[1]) == sorted(expected, key=lambda t: t[1])
 
 
 def test_states_whose_types_do_not_change_stay_charge_only(tmp_path):
-    # the same file with HIP's types in every state: a charge-only definition, no derivation
+    # the same file with the template's types in every state: a charge-only definition, no derivation
     import xml.etree.ElementTree as ET
     tree = ET.parse(TITRATION_XML)
     for residue in tree.getroot().iter("Residue"):
@@ -217,40 +398,58 @@ def test_states_whose_types_do_not_change_stay_charge_only(tmp_path):
     path = tmp_path / "charge_only.xml"
     tree.write(path)
     ff2 = CpHForceField(FF19SB, str(path))
-    for kind in ("HIP", "LYS", "CYS"):
+    for kind in KINDS:
         assert not ff2.statesChangeAtomTypes(kind)
         states = ff2.getResidueStates(kind)
         assert all(not s.bonds and s.cmap is None for s in states)
-        assert [s.proton_count for s in states] == [n for _, n in TEMPLATES[kind]]
+        assert [s.proton_count for s in states] == PROTON_COUNTS[kind]
 
 
 # ---------------------------------------------------------------------------
 # The alchemical system reproduces each template at its vertex
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("kind", ["HIP", "LYS", "CYS"])
+@pytest.mark.parametrize("kind", KINDS)
 def test_vertices_reproduce_the_plain_ff19sb_templates(ff, plain, kind):
     topology, positions, system, sites = _build(ff, kind)
-    union_system = ff.createSystem(topology, **SYSTEM_KWARGS)
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     ctx.setPositions(positions)
-    site = sites[0]
-    residue = list(topology.residues())[site.residue_index]
-    index_of = {a.name: a.index for a in residue.atoms()}
     assert bool(replaced.forces[0]) == (kind != "LYS")
-    for s, ((template, _), dummies) in enumerate(zip(TEMPLATES[kind], DUMMIES[kind])):
-        lambdas.set_state(ctx, 0, s)
-        e_alch = ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
-        plain_system, plain_positions, _ = _plain_template_system(plain, topology, positions, site.residue_index,
-                                                                  template, dummies)
-        e_plain = _energy(plain_system, plain_positions)
-        dummy_indices = {index_of[n] for n in dummies}
-        e_dummy = _dummy_terms_energy(union_system, dummy_indices, positions) if dummy_indices else 0.0
-        assert e_alch == pytest.approx(e_plain + e_dummy, abs=1e-6), (kind, template, e_alch, e_plain, e_dummy)
+    for s in range(len(sites[0].protonation_states)):
+        _vertex_matches(ctx, lambdas, system, plain, topology, positions, [(1, kind, s)])
 
 
-def test_cysteine_cmap_blend_matches_openmm_cmap_torsion_force(ff):
-    topology, positions, system, sites = _build(ff, "CYS")
+@pytest.mark.parametrize("kind", KINDS)
+def test_reconciliation_touches_only_the_carboxylate_proton_torsions(ff, kind):
+    # the template of HIP, LYS and CYS is one of their forms, so the System already carries every
+    # state-independent term; the carboxylate template types both oxygens as hydroxyls, under which
+    # the proton torsion H-O-C-O matches the generic X-C-OH-X term and lacks the n=1 term of HO-OH-C-O
+    topology, positions, system, sites = _build(ff, kind)
+    replaced = attachStateDependentTerms(system, topology, sites)
+    if kind in TEMPLATES:
+        assert replaced.reconciled[0] == []
+        return
+    _, _, _, _, placements = CARBOXYLATES[kind]
+    carbon = {"AS4": "CG", "GL4": "CD"}[kind]
+    expected = []
+    for oxygen, proton in placements:
+        other = next(o for o, _ in placements if o != oxygen)
+        expected.append(("torsion", (proton, oxygen, carbon, other), "set"))
+    assert sorted(replaced.reconciled[0]) == sorted(expected)
+    torsion_force = next(f for f in system.getForces() if isinstance(f, mm.PeriodicTorsionForce))
+    index_of = {a.name: a.index for a in list(topology.residues())[1].atoms()}
+    for oxygen, proton in placements:
+        other = next(o for o, _ in placements if o != oxygen)
+        idx = {index_of[proton], index_of[oxygen], index_of[carbon], index_of[other]}
+        terms = sorted((int(p[4]), p[5]._value, p[6]._value) for p in
+                       (torsion_force.getTorsionParameters(t) for t in range(torsion_force.getNumTorsions()))
+                       if set(p[:4]) == idx and p[6]._value != 0.0)
+        assert terms == [(1, 0.0, pytest.approx(7.9496)), (2, pytest.approx(math.pi), pytest.approx(9.6232))]
+
+
+@pytest.mark.parametrize("kind", ["CYS", "AS4"])
+def test_cmap_blend_matches_openmm_cmap_torsion_force(ff, kind):
+    topology, positions, system, sites = _build(ff, kind)
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     cmap_custom = next(f for f in replaced.forces[0] if isinstance(f, mm.CustomCompoundBondForce))
     cmap_custom.setForceGroup(9)
@@ -298,12 +497,13 @@ def test_cysteine_cmap_blend_matches_openmm_cmap_torsion_force(ff):
         assert np.abs(fc - fr).max() < 1e-6
 
 
-def test_energy_is_continuous_and_forces_are_its_gradient(ff):
-    topology, positions, system, sites = _build(ff, "HIP")
+@pytest.mark.parametrize("kind, edges", [("HIP", ((0, 1), (1, 2))), ("AS4", ((0, 1), (1, 3)))])
+def test_energy_is_continuous_and_forces_are_its_gradient(ff, kind, edges):
+    topology, positions, system, sites = _build(ff, kind)
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     x = np.array(positions.value_in_unit(u.nanometer))
     ctx.setPositions(x * u.nanometer)
-    for from_state, to_state in ((0, 1), (1, 2)):                      # HIP -> HID, and the tautomer edge
+    for from_state, to_state in edges:               # a (de)protonation, and a tautomer / placement edge
         energies = []
         for lam in np.linspace(0.0, 1.0, 11):
             for name, value in lambdas.interpolated(0, from_state, to_state, lam).items():
@@ -334,135 +534,174 @@ def test_energy_is_continuous_and_forces_are_its_gradient(ff):
         ctx.setPositions(x * u.nanometer)
 
 
-def test_adjacent_lysines_reproduce_every_combination(ff, plain):
-    # two titratable residues next to each other: the backbone charges of both change, so the
-    # shared 1-4 pairs carry a charge product that depends on both states
+def _chain_from_templates(forcefield, names):
+    """A capped chain built from residue templates, minimized from random coordinates."""
     topology = app.Topology()
     chain = topology.addChain("A")
     previous = None
-    for name in ("ACE", "LYS", "LYS", "NME"):
-        template = plain._templates[name]
+    for name in names:
+        template = forcefield._templates[name]
         residue = topology.addResidue(name, chain)
-        atoms = [topology.addAtom(a.name, plain._atomTypes[a.type].element, residue) for a in template.atoms]
+        atoms = [topology.addAtom(a.name, forcefield._atomTypes[a.type].element, residue) for a in template.atoms]
         for i, j in template.bonds:
             topology.addBond(atoms[i], atoms[j])
         by_name = {a.name: a for a in atoms}
         if previous is not None:
             topology.addBond(previous["C"], by_name["N"])
         previous = by_name
-    # coordinates: a random start minimized on the plain system
-    seed_system = plain.createSystem(topology, **SYSTEM_KWARGS)
+    system = forcefield.createSystem(topology, **SYSTEM_KWARGS)
     rng = np.random.RandomState(0)
     n = topology.getNumAtoms()
     start = rng.uniform(-0.5, 0.5, size=(n, 3)) + np.arange(n)[:, None] * np.array([0.04, 0.0, 0.0])
-    ctx0 = mm.Context(seed_system, mm.VerletIntegrator(1.0 * u.femtosecond), REFERENCE)
-    ctx0.setPositions(start * u.nanometer)
-    mm.LocalEnergyMinimizer.minimize(ctx0, 1.0, 5000)
-    positions = ctx0.getState(getPositions=True).getPositions(asNumpy=True)
-    del ctx0
-    source = app.Modeller(topology, positions)
-    topology, positions, system, sites = _build(ff, "LYS", source=source, indices=(1, 2), add_hydrogen=False)
-    union_system = ff.createSystem(topology, **SYSTEM_KWARGS)
+    ctx = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtosecond), REFERENCE)
+    ctx.setPositions(start * u.nanometer)
+    mm.LocalEnergyMinimizer.minimize(ctx, 1.0, 5000)
+    positions = ctx.getState(getPositions=True).getPositions(asNumpy=True)
+    del ctx
+    return topology, positions
+
+
+def test_adjacent_lysines_reproduce_every_combination(ff, plain):
+    # two titratable residues next to each other: the backbone charges of both change, so the
+    # shared 1-4 pairs carry a charge product that depends on both states
+    topology, positions = _chain_from_templates(plain, ["ACE", "LYS", "LYS", "NME"])
+    topology, positions, system, sites = _build(ff, "LYS", source=app.Modeller(topology, positions),
+                                                indices=(1, 2), add_hydrogen=False)
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     ctx.setPositions(positions)
     assert len(replaced.cross_site_forces) == 1 and len(replaced.cross_site[(0, 1)]) == 10
-    residues = list(topology.residues())
-    index_of = {(r.index, a.name): a.index for r in residues for a in r.atoms()}
     for sa, sb in itertools.product(range(2), range(2)):
-        lambdas.set_state(ctx, 0, sa)
-        lambdas.set_state(ctx, 1, sb)
-        e_alch = ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
-        modeller = app.Modeller(topology, positions)
-        res = list(modeller.topology.residues())
-        modeller.delete([a for a in res[1].atoms() if a.name in DUMMIES["LYS"][sa]]
-                        + [a for a in res[2].atoms() if a.name in DUMMIES["LYS"][sb]])
-        res = list(modeller.topology.residues())
-        res[1].name, res[2].name = TEMPLATES["LYS"][sa][0], TEMPLATES["LYS"][sb][0]
-        e_plain = _energy(plain.createSystem(modeller.topology, **SYSTEM_KWARGS), modeller.positions)
-        dummies = {index_of[(1, nm)] for nm in DUMMIES["LYS"][sa]} | {index_of[(2, nm)] for nm in DUMMIES["LYS"][sb]}
-        e_dummy = _dummy_terms_energy(union_system, dummies, positions) if dummies else 0.0
-        assert e_alch == pytest.approx(e_plain + e_dummy, abs=1e-3), (sa, sb, e_alch, e_plain, e_dummy)
+        _vertex_matches(ctx, lambdas, system, plain, topology, positions, [(1, "LYS", sa), (2, "LYS", sb)])
 
 
-def test_solvated_pme_vertices_match_the_templates(plain):
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_histidine_next_to_cysteine_reproduces_every_combination(ff, plain, order):
+    # a three-state site next to a two-state one; the cysteine's N and H keep their charges, so
+    # four of the shared pairs depend on both states
+    topology, positions = _chain_from_templates(plain, ["ACE", "HIP", "CYS", "NME"])
+    topology, positions, system, sites = _build(ff, "HIP", source=app.Modeller(topology, positions),
+                                                indices=order, add_hydrogen=False)
+    ctx, lambdas, replaced = _bound_context(system, topology, sites)
+    ctx.setPositions(positions)
+    assert len(replaced.cross_site_forces) == 1 and len(replaced.cross_site[(0, 1)]) == 4
+    for sh, sc in itertools.product(range(3), range(2)):
+        states = [(1, "HIP", sh), (2, "CYS", sc)] if order == (1, 2) else [(2, "CYS", sc), (1, "HIP", sh)]
+        _vertex_matches(ctx, lambdas, system, plain, topology, positions, states)
+
+
+@pytest.mark.parametrize("order", [("AS4", "GL4"), ("GL4", "AS4")])
+def test_carboxylates_next_to_each_other_reproduce_every_combination(ff, plain, order):
+    # two five-state carboxylates next to each other: every placement of each against every
+    # placement of the other, with the shared backbone pairs depending on both states
+    topology, positions = _chain_from_templates(ff, ["ACE", *order, "NME"])
+    topology, positions, system, sites = _build(ff, "AS4", source=app.Modeller(topology, positions),
+                                                indices=(1, 2), add_hydrogen=False)
+    assert [s.residue_name for s in sites] == list(order)
+    ctx, lambdas, replaced = _bound_context(system, topology, sites)
+    ctx.setPositions(positions)
+    assert len(replaced.cross_site_forces) == 1 and len(replaced.cross_site[(0, 1)]) == 10
+    assert len(replaced.reconciled[0]) == 4 and len(replaced.reconciled[1]) == 4
+    for sa, sb in itertools.product(range(5), range(5)):
+        _vertex_matches(ctx, lambdas, system, plain, topology, positions, [(1, order[0], sa), (2, order[1], sb)])
+
+
+@pytest.mark.parametrize("kind", ["HIP", "AS4", "GL4"])
+def test_solvated_pme_vertices_match_the_templates(plain, kind):
     ff_water = CpHForceField(FF19SB, "amber14/tip3p.xml", TITRATION_XML)
     plain_water = app.ForceField(FF19SB, "amber14/tip3p.xml")
-    pdb = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", "ACE-HIS-NME.pdb"))
+    pdb = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", f"ACE-{PDB_OF[kind]}-NME.pdb"))
     builder = ProtonationBuilder(pdb, ff_water)
-    sites = builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=False, relax_hydrogens=False, verbose=False)
+    sites = builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=kind in CARBOXYLATES,
+                                             relax_hydrogens=False, verbose=False)
     modeller = app.Modeller(builder.getTopology(), builder.getPositions())
     modeller.addSolvent(ff_water, model="tip3p", padding=0.7 * u.nanometer)
     kwargs = dict(nonbondedMethod=app.PME, nonbondedCutoff=0.8 * u.nanometer, constraints=app.HBonds, rigidWater=True)
     topology, positions = modeller.topology, modeller.positions
     system = ff_water.createSystem(topology, **kwargs)
-    union_system = ff_water.createSystem(topology, **kwargs)
-    platform = mm.Platform.getPlatformByName("CPU")
+    platform = REFERENCE                                  # double precision: the vertices to 1e-6
     replaced = attachStateDependentTerms(system, topology, sites)
+    # under HBonds the proton bonds are constraints; the reconcile step keeps them so
+    assert all(action[0] == "torsion" for action in replaced.reconciled[0])
     nb = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
     bindNonbondedExceptions(nb, topology, sites)
     lambdas = ProtonationLambdas(sites)
     lambdas.register(nb)
-    ctx = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtosecond), platform)
-    ctx.setPositions(positions)
     residue = list(topology.residues())[sites[0].residue_index]
     index_of = {a.name: a.index for a in residue.atoms()}
+    n_states = len(sites[0].protonation_states)
+    initial = sites[0].current_state
 
-    def plain_energy(template, dummies, use_dispersion):
-        plain_mod = app.Modeller(topology, positions)
-        plain_res = list(plain_mod.topology.residues())[sites[0].residue_index]
-        plain_mod.delete([a for a in plain_res.atoms() if a.name in dummies])
-        list(plain_mod.topology.residues())[sites[0].residue_index].name = template
-        sys_ = plain_water.createSystem(plain_mod.topology, **kwargs)
+    def alchemical_energies(use_dispersion):
+        nb.setUseDispersionCorrection(use_dispersion)
+        ctx = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtosecond), platform)
+        ctx.setPositions(positions)
+        out = []
+        for s in range(n_states):
+            lambdas.set_state(ctx, 0, s)
+            out.append(ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole))
+        del ctx
+        return out
+
+    def plain_energy(state, use_dispersion):
+        sys_, pos_, _ = _plain_system(plain_water, topology, positions, {sites[0].residue_index: _plain_form(kind, state)},
+                                      **kwargs)
         next(f for f in sys_.getForces() if isinstance(f, mm.NonbondedForce)).setUseDispersionCorrection(use_dispersion)
         c = mm.Context(sys_, mm.VerletIntegrator(1.0 * u.femtosecond), platform)
-        c.setPositions(plain_mod.positions)
+        c.setPositions(pos_)
         e = c.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
         del c
         return e
-    # OpenMM evaluates the dispersion correction once for the initial state (the protonated
-    # template) and keeps it along a switch
-    dispersion = {t: plain_energy(t, d, True) - plain_energy(t, d, False)
-                  for (t, _), d in zip(TEMPLATES["HIP"], DUMMIES["HIP"])}
-    initial = TEMPLATES["HIP"][sites[0].current_state][0]
-    for s, ((template, _), dummies) in enumerate(zip(TEMPLATES["HIP"], DUMMIES["HIP"])):
-        lambdas.set_state(ctx, 0, s)
-        e_alch = ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
-        e_plain = plain_energy(template, dummies, True)
-        dummy_indices = {index_of[n] for n in dummies}
-        e_dummy = _dummy_terms_energy(union_system, dummy_indices, positions) if dummy_indices else 0.0
-        expected = e_plain + e_dummy + dispersion[initial] - dispersion[template]
-        assert e_alch == pytest.approx(expected, abs=1e-3), (template, e_alch, expected)
+
+    # every vertex is the template's energy
+    e_off = alchemical_energies(False)
+    for s in range(n_states):
+        e_dummy = _dummy_energy(plain_water, topology, positions, [(sites[0].residue_index, kind, s)], **kwargs)
+        assert e_off[s] == pytest.approx(plain_energy(s, False) + e_dummy, abs=1e-6), (kind, s)
+    # OpenMM evaluates the long-range dispersion correction once, from the initial state's parameters,
+    # and keeps it along a switch: a state-independent constant, which differs from the plain
+    # template's by the dummies' share of the particle-count prefactor (about 1e-3 kJ/mol here) and
+    # from the other states' corrections by much more
+    e_on = alchemical_energies(True)
+    constants = [on - off for on, off in zip(e_on, e_off)]
+    assert max(constants) - min(constants) < 1e-9
+    corrections = {s: plain_energy(s, True) - plain_energy(s, False) for s in range(n_states)}
+    assert constants[0] == pytest.approx(corrections[initial], abs=2e-3)
+    assert all(abs(constants[0] - corrections[s]) > 0.01 for s in range(n_states) if s != initial)
+    assert all(abs(corrections[s] - corrections[initial]) < 0.1 for s in range(n_states))
 
 
 # ---------------------------------------------------------------------------
 # The switch of CpHSimulation with the extra forces, and the bookkeeping
 # ---------------------------------------------------------------------------
 
-def test_instantaneous_switch_work_is_the_energy_jump(ff):
-    sim, sites, positions = _simulation(ff, "HIP", perturbation_steps=1, propagation_steps=0)
+@pytest.mark.parametrize("kind", ["HIP", "AS4"])
+def test_instantaneous_switch_work_is_the_energy_jump(ff, kind):
+    sim, sites, positions = _simulation(ff, kind, perturbation_steps=1, propagation_steps=0)
     ctx = sim.context
+    n_states = len(sites[0].protonation_states)
     energies = []
-    for s in range(3):
+    for s in range(n_states):
         sim._lambdas.set_state(ctx, 0, s)
         energies.append(ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole))
     sim._lambdas.set_state(ctx, 0, 0)
-    for target in (1, 2):
+    for target in range(1, n_states):
         work, cached = sim.titration.move.run(Proposal(sites=[0], old_states=[0], new_states=[target]))
         assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(energies[target] - energies[0], abs=1e-6)
         sim.titration.move.reject(cached)
         sim._lambdas.set_state(ctx, 0, 0)
 
 
-def test_symmetric_switch_is_an_involution_with_a_cmap_change(ff):
-    sim, sites, positions = _simulation(ff, "CYS", perturbation_steps=4, propagation_steps=4)
+@pytest.mark.parametrize("kind, target", [("CYS", 1), ("AS4", 3)])
+def test_symmetric_switch_is_an_involution_with_a_cmap_change(ff, kind, target):
+    sim, sites, positions = _simulation(ff, kind, perturbation_steps=4, propagation_steps=4)
     ctx = sim.context
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 5)
     x0 = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
     v0 = ctx.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(u.nanometer / u.picosecond)
-    w_f, _ = sim.titration.move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    w_f, _ = sim.titration.move.run(Proposal(sites=[0], old_states=[0], new_states=[target]))
     v_end = ctx.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(u.nanometer / u.picosecond)
     ctx.setVelocities((-v_end) * u.nanometer / u.picosecond)
-    w_b, _ = sim.titration.move.run(Proposal(sites=[0], old_states=[1], new_states=[0]))
+    w_b, _ = sim.titration.move.run(Proposal(sites=[0], old_states=[target], new_states=[0]))
     x2 = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
     v2 = ctx.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(u.nanometer / u.picosecond)
     assert np.abs(x2 - x0).max() < 1e-9 and np.abs(v2 + v0).max() < 1e-7
@@ -482,7 +721,7 @@ def _assert_consistent(sim):
     assert sim.context.getState(getEnergy=True).getPotentialEnergy() == e
 
 
-@pytest.mark.parametrize("kind, prescreen", [("HIP", False), ("CYS", False), ("LYS", True)])
+@pytest.mark.parametrize("kind, prescreen", [("HIP", False), ("CYS", False), ("LYS", True), ("AS4", False)])
 def test_bookkeeping_stays_consistent_through_the_moves(ff, kind, prescreen):
     from protonica.prescreen import InherentPKaPrescreen
     random.seed(20261218)
@@ -526,75 +765,25 @@ def test_the_hybrid_engine_refuses_these_states_before_touching_the_system(ff):
                   scheduler=Scheduler(pair_probability=0.0), reference_energies=_gref("HIP"))
 
 
-def test_the_builder_names_the_sites_for_the_pka_table(ff):
-    topology, positions, system, sites = _build(ff, "HIP")
-    assert sites[0].residue_name == "HIP" and list(topology.residues())[1].name == "HIP"
-    assert {a.name for a in list(topology.residues())[1].atoms()} >= {"HD1", "HE2"}
+@pytest.mark.parametrize("kind, hydrogens, n_macrostates", [
+    ("HIP", ["HD1", "HE2"], 3),
+    ("AS4", ["HD11", "HD12", "HD21", "HD22"], 2),
+    ("GL4", ["HE11", "HE12", "HE21", "HE22"], 2),
+])
+def test_the_builder_names_the_sites_for_the_pka_table(ff, kind, hydrogens, n_macrostates):
+    topology, positions, system, sites = _build(ff, kind)
+    assert sites[0].residue_name == kind and list(topology.residues())[1].name == kind
+    assert {a.name for a in list(topology.residues())[1].atoms()} >= set(hydrogens)
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                        scheduler=Scheduler(pair_probability=0.0), reference_energies=_gref("HIP"))
+                        scheduler=Scheduler(pair_probability=0.0), reference_energies=_gref(kind))
     site = sim.titration.titration_data.titration_sites[0]
-    assert sorted(site.getTitratableHydrogens()) == ["HD1", "HE2"]
-    assert len({s.macrostate for s in site.protonation_states}) == 3
+    assert sorted(site.getTitratableHydrogens()) == hydrogens
+    assert len({s.macrostate for s in site.protonation_states}) == n_macrostates
 
 
 # ---------------------------------------------------------------------------
-# Two kinds next to each other, idempotency, constraints, reference energies
+# Idempotency, constraints, reference energies
 # ---------------------------------------------------------------------------
-
-def _chain_from_templates(plain, names):
-    topology = app.Topology()
-    chain = topology.addChain("A")
-    previous = None
-    for name in names:
-        template = plain._templates[name]
-        residue = topology.addResidue(name, chain)
-        atoms = [topology.addAtom(a.name, plain._atomTypes[a.type].element, residue) for a in template.atoms]
-        for i, j in template.bonds:
-            topology.addBond(atoms[i], atoms[j])
-        by_name = {a.name: a for a in atoms}
-        if previous is not None:
-            topology.addBond(previous["C"], by_name["N"])
-        previous = by_name
-    system = plain.createSystem(topology, **SYSTEM_KWARGS)
-    rng = np.random.RandomState(0)
-    n = topology.getNumAtoms()
-    start = rng.uniform(-0.5, 0.5, size=(n, 3)) + np.arange(n)[:, None] * np.array([0.04, 0.0, 0.0])
-    ctx = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtosecond), REFERENCE)
-    ctx.setPositions(start * u.nanometer)
-    mm.LocalEnergyMinimizer.minimize(ctx, 1.0, 5000)
-    positions = ctx.getState(getPositions=True).getPositions(asNumpy=True)
-    del ctx
-    return topology, positions
-
-
-@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
-def test_histidine_next_to_cysteine_reproduces_every_combination(ff, plain, order):
-    # a three-state site next to a two-state one; the cysteine's N and H keep their charges, so
-    # four of the shared pairs depend on both states
-    topology, positions = _chain_from_templates(plain, ["ACE", "HIP", "CYS", "NME"])
-    topology, positions, system, sites = _build(ff, "HIP", source=app.Modeller(topology, positions),
-                                                indices=order, add_hydrogen=False)
-    union_system = ff.createSystem(topology, **SYSTEM_KWARGS)
-    ctx, lambdas, replaced = _bound_context(system, topology, sites)
-    ctx.setPositions(positions)
-    assert len(replaced.cross_site_forces) == 1 and len(replaced.cross_site[(0, 1)]) == 4
-    hip, cys = (0, 1) if order == (1, 2) else (1, 0)
-    index_of = {(r.index, a.name): a.index for r in topology.residues() for a in r.atoms()}
-    for sh, sc in itertools.product(range(3), range(2)):
-        lambdas.set_state(ctx, hip, sh)
-        lambdas.set_state(ctx, cys, sc)
-        e_alch = ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
-        modeller = app.Modeller(topology, positions)
-        res = list(modeller.topology.residues())
-        modeller.delete([a for a in res[1].atoms() if a.name in DUMMIES["HIP"][sh]]
-                        + [a for a in res[2].atoms() if a.name in DUMMIES["CYS"][sc]])
-        res = list(modeller.topology.residues())
-        res[1].name, res[2].name = TEMPLATES["HIP"][sh][0], TEMPLATES["CYS"][sc][0]
-        e_plain = _energy(plain.createSystem(modeller.topology, **SYSTEM_KWARGS), modeller.positions)
-        dummies = {index_of[(1, n)] for n in DUMMIES["HIP"][sh]} | {index_of[(2, n)] for n in DUMMIES["CYS"][sc]}
-        e_dummy = _dummy_terms_energy(union_system, dummies, positions) if dummies else 0.0
-        assert e_alch == pytest.approx(e_plain + e_dummy, abs=1e-6), (order, sh, sc, e_alch, e_plain, e_dummy)
-
 
 def test_attaching_twice_is_refused(ff):
     topology, positions, system, sites = _build(ff, "HIP")
@@ -606,11 +795,193 @@ def test_attaching_twice_is_refused(ff):
                       scheduler=Scheduler(pair_probability=0.0), reference_energies=_gref("HIP"))
 
 
-def test_a_constrained_state_dependent_bond_is_refused(ff):
-    topology, positions, system, sites = _build(ff, "HIP", nonbondedMethod=app.NoCutoff,
-                                                constraints=app.AllBonds, rigidWater=False, removeCMMotion=False)
-    with pytest.raises(ValueError, match="constrained"):
-        attachStateDependentTerms(system, topology, sites)
+#: the constraint modes each residue refuses: a bond that changes with the state must stay flexible, and
+#: OpenMM's HAngles constrains every bond as AllBonds does (plus the H-X-H and H-O-X angles)
+CONSTRAINT_REFUSALS = {"HBonds": set(), "AllBonds": {"HIP", "AS4", "GL4"}, "HAngles": {"HIP", "AS4", "GL4"}}
+
+
+@pytest.mark.parametrize("mode", ["HBonds", "AllBonds", "HAngles"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_each_constraint_mode_is_reproduced_or_refused(ff, plain, kind, mode):
+    # AllBonds and HAngles constrain the ring bonds of histidine and the C-O bonds of a carboxylate;
+    # every other combination is the plain template at every vertex, with the System's constraints
+    # kept (lysine and cysteine under HAngles: their H-X-H angles held at the distance the states imply)
+    kwargs = dict(nonbondedMethod=app.NoCutoff, constraints=getattr(app, mode), rigidWater=False,
+                  removeCMMotion=False)
+    topology, positions, system, sites = _build(ff, kind, **kwargs)
+    constraints = [system.getConstraintParameters(c) for c in range(system.getNumConstraints())]
+    if kind in CONSTRAINT_REFUSALS[mode]:
+        with pytest.raises(ValueError, match="constrain"):
+            attachStateDependentTerms(system, topology, sites)
+        return
+    ctx, lambdas, replaced = _bound_context(system, topology, sites)
+    assert [system.getConstraintParameters(c) for c in range(system.getNumConstraints())] == constraints
+    assert all(action[0] == "torsion" for action in replaced.reconciled[0])
+    ctx.setPositions(positions)
+    for s in range(len(sites[0].protonation_states)):
+        _vertex_matches(ctx, lambdas, system, plain, topology, positions, [(1, kind, s)], **kwargs)
+
+
+def _force(system, force_type):
+    return next(f for f in system.getForces() if isinstance(f, force_type))
+
+
+def _without(system, force_type, drop):
+    """Rebuild the System's force of ``force_type`` without the entries whose atoms ``drop`` accepts."""
+    index = next(i for i in range(system.getNumForces()) if isinstance(system.getForce(i), force_type))
+    old = system.getForce(index)
+    new = force_type()
+    if force_type is mm.HarmonicBondForce:
+        entries = [old.getBondParameters(i) for i in range(old.getNumBonds())]
+        add, n = new.addBond, 2
+    else:
+        entries = [old.getAngleParameters(i) for i in range(old.getNumAngles())]
+        add, n = new.addAngle, 3
+    for entry in entries:
+        if not drop(entry[:n]):
+            add(*entry)
+    system.removeForce(index)
+    system.addForce(new)
+
+
+def _constraint_between(system, a, b):
+    return next(c for c in range(system.getNumConstraints())
+                if set(system.getConstraintParameters(c)[:2]) == {a, b})
+
+
+def _set_bond(system, at):
+    force = _force(system, mm.HarmonicBondForce)
+    e = next(i for i in range(force.getNumBonds()) if set(force.getBondParameters(i)[:2]) == {at["CB"], at["HB2"]})
+    p1, p2, r0, k = force.getBondParameters(e)
+    force.setBondParameters(e, p1, p2, r0 * 1.1, k * 0.5)
+
+
+def _drop_bond(system, at):
+    _without(system, mm.HarmonicBondForce, lambda atoms: set(atoms) == {at["CB"], at["HB2"]})
+
+
+def _stretch_constraint(system, at, a="CB", b="HB2"):
+    c = _constraint_between(system, at[a], at[b])
+    p1, p2, d = system.getConstraintParameters(c)
+    system.setConstraintParameters(c, p1, p2, d * 1.05)
+
+
+def _drop_constraint(system, at):
+    system.removeConstraint(_constraint_between(system, at["CB"], at["HB2"]))
+
+
+def _set_angle(system, at):
+    force = _force(system, mm.HarmonicAngleForce)
+    e = next(i for i in range(force.getNumAngles())
+             if force.getAngleParameters(i)[1] == at["CB"] and {*force.getAngleParameters(i)[:3:2]} == {at["HB2"], at["HB3"]})
+    p1, p2, p3, theta, k = force.getAngleParameters(e)
+    force.setAngleParameters(e, p1, p2, p3, theta * 1.1, k)
+
+
+def _drop_angle(system, at):
+    _without(system, mm.HarmonicAngleForce, lambda atoms: atoms[1] == at["CB"] and {atoms[0], atoms[2]} == {at["HB2"], at["HB3"]})
+
+
+def _plant_angle(system, at):
+    _force(system, mm.HarmonicAngleForce).addAngle(at["HA"], at["CA"], at["HB2"], 1.9, 300.0)
+
+
+def _plant_torsion(system, at):
+    _force(system, mm.PeriodicTorsionForce).addTorsion(at["HB2"], at["CB"], at["CG"], at["HB3"], 3, 0.0, 2.0)
+
+
+def _duplicate_torsion(system, at):
+    force = _force(system, mm.PeriodicTorsionForce)
+    atoms = (at["HA"], at["CA"], at["CB"], at["HB2"])
+    e = next(i for i in range(force.getNumTorsions()) if tuple(force.getTorsionParameters(i)[:4]) in (atoms, atoms[::-1]))
+    force.addTorsion(*force.getTorsionParameters(e))
+
+
+def _plant_bond(system, at):
+    _force(system, mm.HarmonicBondForce).addBond(at["HB2"], at["HB3"], 0.18, 1000.0)
+
+
+def _drop_angle_constraint(system, at):
+    system.removeConstraint(_constraint_between(system, at["HB2"], at["HB3"]))
+
+
+def _constrain_carboxyl_angle(system, at):
+    # a 1-3 constraint across H-O-C, as HAngles would add, while the C-O bond stays flexible
+    system.addConstraint(at["HD21"], at["CG"], 0.19)
+
+
+def _constraints_by_pair(system):
+    return {frozenset(system.getConstraintParameters(c)[:2]):
+            system.getConstraintParameters(c)[2].value_in_unit(u.nanometer) for c in range(system.getNumConstraints())}
+
+
+@pytest.mark.parametrize("perturb, mode, expected", [
+    (_set_bond, None, ("bond", ("CB", "HB2"), "set")),
+    (_drop_bond, None, ("bond", ("CB", "HB2"), "added")),
+    (_stretch_constraint, "HBonds", ("bond", ("CB", "HB2"), "constraint set")),
+    (_drop_constraint, "HBonds", ("bond", ("CB", "HB2"), "constraint added")),
+    (_set_angle, None, ("angle", ("HB2", "CB", "HB3"), "set")),
+    (_drop_angle, None, ("angle", ("HB2", "CB", "HB3"), "added")),
+    (_plant_angle, None, ("angle", ("HA", "CA", "HB2"), "zeroed")),
+    (_plant_torsion, None, ("torsion", ("HB2", "CB", "CG", "HB3"), "zeroed")),
+    (_duplicate_torsion, None, ("torsion", ("HA", "CA", "CB", "HB2"), "set")),
+    (lambda system, at: _stretch_constraint(system, at, "HB2", "HB3"), "HAngles",
+     ("angle", ("HB2", "CB", "HB3"), "constraint set")),
+    (_drop_angle_constraint, "HAngles", ("angle", ("HB2", "CB", "HB3"), "constraint added")),
+    (_plant_bond, None, "has parameters in no state"),
+    (_constrain_carboxyl_angle, "HBonds", "changes with the protonation state"),
+], ids=["bond-set", "bond-added", "constraint-set", "constraint-added", "angle-set", "angle-added", "angle-zeroed",
+        "torsion-zeroed", "torsion-duplicate", "angle-constraint-set", "angle-constraint-added", "bond-in-no-state",
+        "constrained-angle-with-a-switching-bond"])
+def test_the_reconcile_step_restores_every_state_independent_term(ff, plain, perturb, mode, expected):
+    # a System whose state-independent terms were set wrongly, dropped or planted: the reconcile step
+    # puts back what every state carries, as the System's constraint policy builds it, and every vertex
+    # is the plain template again (lysine where HAngles is needed, which the carboxylates refuse)
+    kind = "LYS" if mode == "HAngles" else "AS4"
+    kwargs = dict(nonbondedMethod=app.NoCutoff, constraints=getattr(app, mode) if mode else None, rigidWater=False,
+                  removeCMMotion=False)
+    topology, positions, system, sites = _build(ff, kind, **kwargs)
+    at = {a.name: a.index for a in list(topology.residues())[1].atoms()}
+    constraints = _constraints_by_pair(system)                   # as createSystem built them
+    perturb(system, at)
+    if isinstance(expected, str):
+        with pytest.raises(ValueError, match=expected):
+            attachStateDependentTerms(system, topology, sites)
+        return
+    ctx, lambdas, replaced = _bound_context(system, topology, sites)
+    restored = _constraints_by_pair(system)
+    assert restored.keys() == constraints.keys()
+    assert all(restored[pair] == pytest.approx(d, rel=1e-12, abs=1e-15) for pair, d in constraints.items())
+    base = [a for a in replaced.reconciled[0] if not (kind == "AS4" and a[0] == "torsion" and a[2] == "set"
+                                                     and a[1][0].startswith("HD"))]
+    assert base == [expected], replaced.reconciled[0]
+    ctx.setPositions(positions)
+    for s in range(len(sites[0].protonation_states)):
+        _vertex_matches(ctx, lambdas, system, plain, topology, positions, [(1, kind, s)], **kwargs)
+
+
+@pytest.mark.parametrize("source", ["ff19SB", "shipped"])
+def test_binding_again_after_registration_reproduces_the_exceptions(ff, source):
+    # registration writes the reference state's exceptions into the force, a pair without a well with
+    # sigma 0; binding again reads them back as the build state and must agree with itself
+    forcefield = ff if source == "ff19SB" else CpHForceField(CONSTPH_XML)
+    topology, positions, system, sites = _build(forcefield, "AS4")
+    attachStateDependentTerms(system, topology, sites)
+    nb = _force(system, mm.NonbondedForce)
+
+    def exceptions():
+        return [[(e.exception_index, e.particle1, e.particle2, e.charge_product, e.sigma, e.epsilon)
+                 for e in state.exceptions] for state in sites[0].protonation_states]
+    bindNonbondedExceptions(nb, topology, sites)
+    before = exceptions()
+    assert any(e[4] == 0.0 for state in before for e in state)          # floored pairs carry sigma 0
+    ProtonationLambdas(sites).register(nb)
+    bindNonbondedExceptions(nb, topology, sites)
+    after = exceptions()
+    assert [[e[:3] for e in state] for state in after] == [[e[:3] for e in state] for state in before]
+    for state_after, state_before in zip(after, before):
+        for e_after, e_before in zip(state_after, state_before):
+            assert e_after[3:] == pytest.approx(e_before[3:], abs=1e-12)
 
 
 def test_reference_energies_are_required_for_these_states(ff):

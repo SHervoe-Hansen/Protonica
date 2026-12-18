@@ -503,7 +503,10 @@ class CpHForceField(ForceField):
         another state) keeps the bonded terms of a state in which it is real, the same in every
         state. Derived from the state's own types, its terms would depend on the types its
         neighbours take in that state, and for some combinations the force field has no
-        parameter at all, which would let the dummy drift away.
+        parameter at all, which would let the dummy drift away. A term that couples two such
+        protons that are never real together (the two placements on one carboxyl oxygen) belongs
+        to no state: it is dropped from every state and left to the System as the residue
+        template builds it, a property of the representation rather than of a state.
         """
         from .titration_data import oriented_key
 
@@ -526,8 +529,8 @@ class CpHForceField(ForceField):
                         continue
                     for t in getattr(donor, kind):
                         involved = set(t.atoms) & dummies[i]
-                        if not involved or (involved & dummies[j]):
-                            continue                       # not a dummy term, or not real there either
+                        if not involved or (set(t.atoms) & titratable & dummies[j]):
+                            continue                  # not a dummy term here, or not fully real there
                         key = oriented_key(t.atoms)
                         if donor_of_key.setdefault(key, j) != j:
                             continue                       # an earlier state already supplied this term

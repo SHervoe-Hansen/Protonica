@@ -50,7 +50,11 @@ Every state lists every atom of the template with its charge, and may give an at
 explicit `sigma` and `epsilon`; without them, the Lennard-Jones parameters are the type's. A
 template in a titration file carries `override="1"` so that it replaces the plain template of
 the same name. `proton_count` is the stoichiometry that enters the pH bias, `g_k` a placeholder
-for the reference free energy, which Protonica takes from its calibrated tables instead.
+for the reference free energy, which Protonica takes from its calibrated tables instead. The
+template's own types need not be those of any one state: they only have to give every atom,
+dummy protons included, its bonded terms when the System is built (see below for how the rest is
+reconciled with the states). A titration file may also carry force-field blocks of its own, such
+as the `<HarmonicAngleForce>` entry that keeps the two dummies on a carboxyl oxygen apart.
 
 ## What switches with the state
 
@@ -66,11 +70,30 @@ state as a residue template with its own types and reading every term off the ca
 ACE-X-NME, and {mod}`protonica.stateterms` moves the terms whose parameters differ into custom
 forces that blend the per-state values on the same lambda globals: one `CustomBondForce`,
 `CustomAngleForce` and `CustomTorsionForce` per site, and a `CustomCompoundBondForce` for a CMAP
-map that differs. A proton that a state lacks is a dummy that keeps the protonated template's
-type, so its bonded terms never change; with zero charge and zero epsilon it leaves no trace in
-the state's energy. The NCMC switch needs no change: it interpolates every global linearly on the
+map that differs. A proton that a state lacks is a dummy: zero charge, zero epsilon, and the
+bonded terms of a state in which it is real, the same in every state. Those terms stay in the
+energy, so a vertex of a switch is the force field's residue of that state plus the dummies'
+bonded terms. Where they are redundant with the residue's own geometry (two angles at a ring
+nitrogen, three at an amine nitrogen) they couple to the real atoms, as they do in Amber's
+constant-pH residues and in the shipped force field; for the carboxylates the coupling changes
+the syn/anti balance of the acid (see below). A term between two protons that are never real
+together (the two placements on one carboxyl oxygen) belongs to no state and stays as the
+template builds it.
+
+The System itself is built from the residue template, whose types may be those of no single
+state, so the terms that do not switch are reconciled with the states as well. A term among the
+residue's atoms that every state carries with the same parameters is set to them. One the System
+lacks is added as the System's constraint policy would have built it: as a constraint if the
+System constrains terms of its kind, as a harmonic or periodic term otherwise. One the System
+holds as a constraint keeps it, at the distance the states imply. An angle or torsion the System
+carries that no state has is zeroed, and a bond that no state has is an error; terms that couple
+two or more titratable protons are exempt. For a residue whose template is one of its forms
+this changes nothing. For the carboxylates it supplies the one-fold term of the proton torsion
+H-O-C=O, which the template's hydroxyl typing of both oxygens matches to the generic X-C-OH-X
+term alone. The NCMC switch needs no change: it interpolates every global linearly on the
 device and accumulates the work from the total energy, custom forces included, so every vertex
-of a switch is the force field's own residue of that state. For two titratable residues next to
+of a switch is the force field's residue of that state plus the dummies' bonded terms. For two
+titratable residues next to
 each other, the Coulomb part of every scaled 1-4 pair they share whose two atoms both change charge
 (ten pairs for two lysines, four for a histidine followed by a cysteine, whose N and H keep their
 charges) goes into a custom force that reads both sites' globals.
@@ -78,22 +101,56 @@ charges) goes into a custom force that reads both sites' globals.
 ## Amber ff19SB
 
 `ff19SB_titration.xml`, generated from OpenMM's ff19SB by `dev/ff19sb/make_titration_xml.py`,
-covers histidine (HIP, HID and HIE), lysine (LYS and LYN) and cysteine (CYS and CYM), each state
-with the types and charges of that form's ff19SB template. Which terms a residue switches is a
-property of ff19SB: histidine changes twenty-one bonded terms and keeps its map, lysine changes
-nothing but its charges (and, like every residue here, the Lennard-Jones well of its dummy
-proton), cysteine changes two torsions and its map. Tyrosine, for which ff19SB
-ships no deprotonated template, and the carboxylates, whose four-placement representation needs
-its own definitions, are not in the file yet.
+covers histidine (HIP, HID and HIE), lysine (LYS and LYN), cysteine (CYS and CYM) and the
+carboxylates aspartate (AS4) and glutamate (GL4), each state with the types and charges of that
+form's ff19SB template. Which terms a residue switches is a property of ff19SB: histidine changes
+twenty-one bonded terms and keeps its map, lysine changes nothing but its charges (and, like
+every residue here, the Lennard-Jones well of its dummy proton), cysteine changes two torsions
+and its map. A carboxylate changes its two C-O bonds, the three angles at the carboxyl carbon,
+the torsions about CA-CB and CB-CG for aspartate and about CB-CG and CG-CD for glutamate (ten and
+nine, counting the improper at the carboxyl carbon in its two atom orders; the proton torsions
+about the C-O bonds do not switch), its map and the Lennard-Jones parameters of both oxygens. Tyrosine, for which ff19SB ships no deprotonated
+template, is not in the file.
+
+The carboxylates use Amber's four-placement representation, as the shipped force field does:
+two protons on each oxygen, state 0 the carboxylate (ASP, GLU) and states 1-4 the acid (ASH,
+GLH) with its proton on one of the four placements, the second oxygen's two protons first
+(HD21, HD22, then HD11, HD12 for aspartate). The acid template has its proton on OD2/OE2; for a
+placement on the other oxygen the oxygen roles are swapped, so that the real atoms of every
+placement carry exactly the parameters of the ff19SB acid. The template types both oxygens as hydroxyls, under
+which all four protons are bonded, and carries the carboxylate's charges. The two protons on one
+oxygen are kept apart by the HO-OH-HO angle of Amber's constant-pH parameter set (134 degrees;
+k = 502.08 kJ/mol/rad² in OpenMM's convention, 60 kcal/mol/rad² in Amber's), which the file adds
+as a `<HarmonicAngleForce>` entry: it is the one parameter in the file that is not ff19SB's, it
+couples two protons that are never real together, and it is therefore the same in every state.
+Reference p$K_\mathrm{a}$ values and the carboxyl orientation conventions of the builder apply to
+AS4 and GL4 as for the shipped force field.
+
+That angle has a consequence for the real proton, in this file as in Amber's constant-pH
+residues and the shipped force field. With the C-O-H angles at 113 degrees (113 + 113 + 134 =
+360) it holds the two protons on one oxygen in one plane with the C-O bond, 180 degrees apart
+about it; the torsions put that plane into the plane of the carboxyl group. The dummy
+partner carries the torsions of a placement in which it is real, so its odd-periodicity C-O
+torsion terms are those of the real proton with the opposite sign and cancel them, while the
+even terms add up. Within a protonated state the real proton's syn/anti balance is therefore
+Amber's constant-pH one rather than ff19SB's. For ACE-ASH-NME at the built geometry, turning the
+pair from syn to anti costs about 22 kJ/mol in the alchemical system, of which about 6.5 kJ/mol
+come from ff19SB's ASH and 15.6 kJ/mol from the dummy partner's torsions; the shipped force field
+gives the same. The vertex identity holds at every geometry, but the dummy terms depend on where
+the real proton sits, so they do not drop out of the syn/anti populations.
 
 No reference free energies are calibrated for this parameter set, so `reference_energies` has
 to be passed explicitly. The hybrid engine decides its moves on the solute's nonbonded energy
-alone and refuses sites that switch bonded terms or Lennard-Jones parameters. A bond whose
-parameters change with the state (the five ring bonds of histidine) cannot be constrained: build
-the System with `constraints=HBonds` at most; `AllBonds` and `HAngles` remove it from the
-`HarmonicBondForce` and are refused. Under PME the long-range dispersion correction is computed
-once by OpenMM from the parameters of each site's initial state and not updated along a switch;
-between the forms of these residues the difference is about 0.01 kJ/mol at a 0.9 nm cutoff in
-TIP3P (0.013 for histidine and lysine, 0.012 for cysteine; it grows as the inverse cube of the
-cutoff), far below the thermal energy and absorbed by a calibration at the same cutoff, but not
-zero.
+alone and refuses sites that switch bonded terms or Lennard-Jones parameters. A bond or angle
+whose parameters change with the state must stay flexible. `constraints=HBonds` works for every
+residue here. `AllBonds`, and `HAngles`, which in OpenMM constrains every bond as well, constrain
+the five ring bonds of histidine and the two C-O bonds of a carboxylate, and are refused for
+them; lysine and cysteine accept both. Under PME the long-range dispersion
+correction is computed once by OpenMM from the parameters of each site's initial state and not
+updated along a switch; between the forms of these residues the difference is small at a 0.9 nm
+cutoff in TIP3P (0.013 kJ/mol for histidine and lysine, 0.012 for cysteine, 0.047 for the
+carboxylates, whose oxygens change their Lennard-Jones parameters; it grows as the inverse cube
+of the cutoff), far below the thermal energy and absorbed by a calibration at the same cutoff,
+but not zero. The dummy protons, which have no Lennard-Jones well, enter that correction only
+through its particle-count prefactor, a state-independent constant of about 1e-3 kJ/mol for a
+few hundred particles.
