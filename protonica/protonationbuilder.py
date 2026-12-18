@@ -156,6 +156,10 @@ CARBOXYL_GEOMETRY: Dict[str, Dict[str, Any]] = {
 }
 
 
+#: the longest a peptide bond may be for two residues whose topology lacks it to count as linked
+_PEPTIDE_BOND_NM = 0.2
+
+
 def _norm180(angle: float) -> float:
     """Wrap an angle in degrees to the half-open interval (-180, 180]."""
     return ((angle + 180.0) % 360.0) - 180.0
@@ -362,10 +366,26 @@ class ProtonationBuilder:
         covalently locked and cannot titrate. This is detected from the actual bond graph
         (see :meth:`_isDisulfideBonded`), so it holds even when the residue arrives under a
         plain ``CYS`` name after OpenMM's ``PDBFile`` renames ``CYX`` -> ``CYS`` on load.
+
+        A residue at a chain end (its backbone N or C linked to no other residue, see
+        :meth:`_chainEnds`) is **excluded** too, with a warning: its side-chain states are those of
+        the residue inside a chain, and they would overwrite the charges of its terminal amine or
+        carboxylate, leaving the residue with a non-integer charge (lysozyme's N-terminal Lys1
+        carried +1.43 and +0.43 instead of +2 and +1).
         """
         titratables: List[Tuple[int, str]] = []
+        ends = self._chainEnds()
         for res in self.modeller.topology.residues():
             if res.name not in TITRATABLE_NAME_MAP:
+                continue
+            if res.index in ends:
+                warnings.warn(
+                    f"Residue {res.index} ({res.name}) is at a chain end, and Protonica has no "
+                    f"protonation states for the side chain of a chain-terminal residue; excluding it "
+                    f"from the titratable set.",
+                    UserWarning,
+                    stacklevel=2,
+                )
                 continue
             # A disulfide-bonded cysteine is covalently locked and cannot titrate; drop it.
             if TITRATABLE_NAME_MAP[res.name] == "CYS" and self._isDisulfideBonded(res):
@@ -450,6 +470,7 @@ class ProtonationBuilder:
         """
         residues = list(self.modeller.topology.residues())
         missing_report = {}
+        ends = self._chainEnds()
 
         for res in residues:
             # Resolve the constant-pH template name (the residue carrying the
@@ -465,6 +486,9 @@ class ProtonationBuilder:
             # covalently locked and cannot titrate, so findTitratableResidues excludes it. Mirror
             # that here: its thiol HG is legitimately absent, not "missing".
             if cph_name == "CYS" and self._isDisulfideBonded(res):
+                continue
+            # Nor is a residue at a chain end titrated, so its side chain misses nothing either.
+            if res.index in ends:
                 continue
 
             # Retrieve all protonation states for this residue from the forcefield
@@ -800,6 +824,14 @@ class ProtonationBuilder:
             raise ValueError(f"Duplicate residue indices requested: {duplicates}.")
 
         # (c) titratable
+        ends = self._chainEnds()
+        at_ends = [(i, residues[i].name) for i in indices if i in ends and residues[i].name in TITRATABLE_NAME_MAP]
+        if at_ends:
+            raise ValueError(
+                f"Cannot titrate the side chains of chain-terminal residues: {at_ends}. The side-chain "
+                f"states are those of a residue inside a chain and would overwrite the charges of the "
+                f"terminal amine or carboxylate."
+            )
         invalid = [(i, residues[i].name) for i in indices if i not in titratable_dict]
         if invalid:
             raise ValueError(
@@ -1056,6 +1088,50 @@ class ProtonationBuilder:
                    (a2.index == sg_index and a1.residue.index != residue.index):
                     return True
         return False
+
+    def _chainEnds(self) -> Dict[int, Tuple[str, ...]]:
+        """
+        ``{residue index: ("N",), ("C",) or ("N", "C")}`` for the amino-acid residues (those with N,
+        CA and C) whose backbone N or C is linked to no other residue: not bonded to an atom of another
+        residue, and either carrying what only a terminus has (a second oxygen on C, two or more
+        protons on N) or, for a topology that lacks the bond (a structure whose residue names PDBFile
+        does not know, read without CONECT records), not within a bond length of the C or N of the
+        residue before or after it in the chain. The terminal atoms decide for two chain ends that
+        face each other in one chain without a bond, as AmberPrmtopFile puts every residue in one chain.
+        """
+        linked = set()
+        neighbours: Dict[int, List[Any]] = {}
+        for bond in self.modeller.topology.bonds():
+            if bond[0].residue.index != bond[1].residue.index:
+                linked.update((bond[0].index, bond[1].index))
+            neighbours.setdefault(bond[0].index, []).append(bond[1])
+            neighbours.setdefault(bond[1].index, []).append(bond[0])
+
+        def terminal(atom_index, symbol):
+            return sum(1 for p in neighbours.get(atom_index, ())
+                       if p.element is not None and p.element.symbol == symbol) >= 2
+        positions = self.modeller.getPositions().value_in_unit(nanometer)
+
+        def close(a, b):
+            return a is not None and b is not None and \
+                float(np.linalg.norm(np.array(positions[a], float) - np.array(positions[b], float))) < _PEPTIDE_BOND_NM
+
+        ends: Dict[int, Tuple[str, ...]] = {}
+        for chain in self.modeller.topology.chains():
+            residues = list(chain.residues())
+            names = [{a.name: a.index for a in r.atoms()} for r in residues]
+            for k, res in enumerate(residues):
+                backbone = {n: names[k][n] for n in ("N", "CA", "C") if n in names[k]}
+                if len(backbone) < 3:
+                    continue
+                before = names[k - 1].get("C") if k > 0 else None
+                after = names[k + 1].get("N") if k + 1 < len(residues) else None
+                these = tuple(t for t, partner, symbol in (("N", before, "H"), ("C", after, "O"))
+                              if backbone[t] not in linked
+                              and (terminal(backbone[t], symbol) or not close(backbone[t], partner)))
+                if these:
+                    ends[res.index] = these
+        return ends
 
     def _missingStateAtoms(self, residue: app.Residue) -> List[str]:
         """
