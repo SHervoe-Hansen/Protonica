@@ -41,6 +41,8 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 import copy
+import hashlib
+import os
 import warnings
 import xml.etree.ElementTree as ET
 from typing import Dict, List, Optional
@@ -49,7 +51,7 @@ from openmm import app
 from openmm import unit as _unit
 from openmm.app import ForceField
 from protonica.titration_data import (ProtonationState, Atom, NonBondedParams, BondTerm, AngleTerm,
-                                      TorsionTerm, CMAPTerm)
+                                      TorsionTerm, CMAPTerm, SHIPPED_FORCE_FIELD)
 
 
 def _require_attr(element: ET.Element, attribute: str) -> str:
@@ -142,6 +144,29 @@ def _require_int(element: ET.Element, attribute: str) -> int:
             f"Attribute '{attribute}={raw!r}' on a <{element.tag}> element in the "
             f"constant-pH force-field XML is not a valid integer."
         ) from None
+
+
+_SHIPPED_DIGEST: List[str] = []
+
+
+def _digest(path: str) -> str:
+    with open(path, "rb") as file:
+        return hashlib.sha256(file.read()).hexdigest()
+
+
+def _state_source(path: str) -> str:
+    """
+    What a state read from ``path`` records as its source: :data:`SHIPPED_FORCE_FIELD` for the
+    shipped force field, recognized by its content wherever it lives, and the file's absolute path
+    for any other, so that a modified file keeps no claim to the shipped reference energies by its
+    name alone.
+    """
+    if not _SHIPPED_DIGEST:
+        shipped = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", SHIPPED_FORCE_FIELD)
+        _SHIPPED_DIGEST.append(_digest(shipped) if os.path.exists(shipped) else "")
+    if _SHIPPED_DIGEST[0] and _digest(path) == _SHIPPED_DIGEST[0]:
+        return SHIPPED_FORCE_FIELD
+    return os.path.abspath(path)
 
 
 class CpHForceField(ForceField):
@@ -282,7 +307,9 @@ class CpHForceField(ForceField):
             If an atom has neither explicit ``sigma``/``epsilon`` nor a matching default
             in ``<NonbondedForce>``.
         """
-        tree = ET.parse(self._resolveXmlPath(xml_file))
+        path = self._resolveXmlPath(xml_file)
+        source = _state_source(path)
+        tree = ET.parse(path)
         root = tree.getroot()
 
         # Default sigma/epsilon per atom type: the force field's parsed nonbonded tables (which
@@ -360,6 +387,7 @@ class CpHForceField(ForceField):
                     atoms=atoms_list,
                     reference_energy=_require_float(state, 'g_k'),
                     proton_count=_require_int(state, 'proton_count'),
+                    source=source,
                 )
                 residue_states.append(p_state)
 

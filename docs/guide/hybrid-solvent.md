@@ -125,16 +125,19 @@ from protonica.calibration import (CalibrationProtocol, build_solvated_model_com
 
 sim = build_solvated_model_compound(pdb, forcefield, extra_forcefield_files=["tip3p.xml"],
                                     pressure_bar=1.0, equilibration_steps=50_000,
-                                    hybrid=HybridGBOptions(), platform=platform)
+                                    hybrid=HybridGBOptions(), platform=platform,
+                                    # blank: the table under calibration is the one being filled
+                                    reference_energies={"metadata": {"units": "kJ/mol"},
+                                                        "residues": {}})
 estimates = calibrate_site(sim, CalibrationProtocol(equilibration_steps=25_000,
                                                     production_steps=1_000_000,
                                                     sample_interval=500, n_bootstrap=200))
 ```
 
-`build_solvated_model_compound(..., hybrid=...)` starts from an empty reference table, since the
-point of building a hybrid model compound is usually to fill it. The top-level
-{func}`~protonica.calibration.calibrate_reference_energies` takes `solvation={"hybrid": HybridGBOptions()}`
-and writes the file under the hybrid name.
+`build_solvated_model_compound(..., hybrid=...)` loads the shipped hybrid reference table unless
+`reference_energies=` is given; to calibrate, pass an empty one, as the top-level
+{func}`~protonica.calibration.calibrate_reference_energies` does. It takes
+`solvation={"hybrid": HybridGBOptions()}` and writes the file under the hybrid name.
 
 ## What it is and is not
 

@@ -50,7 +50,8 @@ sampled; see `protonica.prescreen`.
 The protonation states are declared in XML next to the force field. With Amber ff19SB (`ff19SB_titration.xml`
 loaded after OpenMM's own `protein.ff19SB.xml`) every term that differs between the protonation forms of a
 residue switches with the state: charges, Lennard-Jones parameters, bonds, angles, torsions and the CMAP map,
-for histidine, lysine, cysteine and the four-placement carboxylates aspartate and glutamate.
+for histidine, lysine, cysteine, tyrosine (whose deprotonated state, which ff19SB lacks, takes Amber's
+constant-pH tyrosinate charges) and the four-placement carboxylates aspartate and glutamate.
 
 Both engines come with reference energies calibrated for amber10/TIP3P (none are calibrated for ff19SB yet). Two kinds of move are available: a
 single-site protonation change, and a proton-transfer move that relocates a proton between two sites. Both are constructed to obey detailed balance without

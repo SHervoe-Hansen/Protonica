@@ -199,6 +199,29 @@ def protonation_bias(proposal: Proposal, titration_sites: List[TitrationSite],
 _UNCALIBRATED_REFERENCE_MODELS = frozenset({"charge_neutralization_K+"})
 
 
+def reference_energy_path(reference_model: Optional[str], forcefield_water: str,
+                          hybrid: Optional[Any] = None) -> Path:
+    """
+    The reference-energy file that :class:`TitrationManager` reads for these settings when no
+    ``reference_energies`` map is passed, ``data/reference_energies/{forcefield_water}/
+    {reference_model}.json`` next to this module: ``reference_model`` defaults to the hybrid
+    engine's model with ``hybrid``, else to ``"charge_accumulation"``.
+    """
+    if reference_model is None:
+        reference_model = hybrid.reference_model if hybrid is not None else "charge_accumulation"
+    data_dir = Path(__file__).resolve().parent / "data"          # read at call time, like pKa.json
+    return data_dir / "reference_energies" / forcefield_water / f"{reference_model}.json"
+
+
+def reference_energy_force_field(path: Path) -> Optional[str]:
+    """The force field a reference-energy file declares it is calibrated for (its metadata), if any."""
+    try:
+        with open(path, "r", encoding="utf-8") as file:
+            return json.load(file).get("metadata", {}).get("forcefield")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 class TitrationManager:
     """
     Constant-pH Monte Carlo driver.
@@ -314,7 +337,7 @@ class TitrationManager:
                                else "charge_accumulation")
         self.reference_model = reference_model
         self.forcefield_water = forcefield_water
-        gref_path = data_dir / "reference_energies" / forcefield_water / f"{reference_model}.json"
+        gref_path = reference_energy_path(reference_model, forcefield_water, hybrid)
         try:
             if reference_energies is not None:
                 self.gref_map = copy.deepcopy(reference_energies)

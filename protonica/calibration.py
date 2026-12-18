@@ -301,9 +301,9 @@ def build_solvated_model_compound(
         :mod:`protonica.hybrid`); :func:`calibrate_site` then estimates the hybrid (GB) reference
         energies. Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
     reference_energies : dict, optional
-        An in-memory reference-energy map to use instead of the shipped file (for a calibration of
-        settings no file exists for yet, an empty map; :func:`calibrate_reference_energies` passes
-        one for the hybrid engine). Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
+        An in-memory reference-energy map to use instead of the shipped file (for a calibration, an
+        empty map, as :func:`calibrate_reference_energies` passes; the shipped file belongs to the
+        shipped force field only). Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
     platform : openmm.Platform, optional
         Compute platform (e.g. the CUDA platform) for hydrogen addition and the simulation.
     platform_properties : dict, optional
@@ -2074,7 +2074,7 @@ def calibrate_reference_energies(
     platform_properties=None,
     solvation: Optional[Dict] = None,
     output_path: Optional[str] = None,
-    forcefield: str = "amber10",
+    forcefield: Optional[str] = None,
     water_model: str = "tip3p",
     model: str = "charge_accumulation",
     verbose: bool = True,
@@ -2139,8 +2139,12 @@ def calibrate_reference_energies(
         ``reference_model`` unless ``model`` is given.
     output_path : str, optional
         If given, write the collected reference energies to this JSON file.
-    forcefield, water_model, model : str
-        Metadata labels for the output JSON (force field, water model, neutralization scheme).
+    forcefield : str, optional
+        Metadata label of the force field in the output JSON; with ``water_model`` and ``model``
+        (str: the water model and the neutralization scheme) the labels of the file. It defaults to the shipped force field's (``"amber10"``) when the first of
+        ``forcefield_files`` is the shipped file, and must be given for any other when an
+        ``output_path`` is: the label is what :class:`~protonica.cphsimulation.CpHSimulation`
+        reads to decide which states a reference-energy file belongs to.
     verbose : bool, default=True
         Print per-structure progress and results.
 
@@ -2153,15 +2157,26 @@ def calibrate_reference_energies(
     from openmm.app import PDBFile
 
     protocol = protocol or CalibrationProtocol()
+    if forcefield is None:
+        from .cphforcefield import CpHForceField as _FF, _state_source
+        from .titration_data import SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL
+        if _state_source(_FF._resolveXmlPath(forcefield_files[0])) == SHIPPED_FORCE_FIELD:
+            forcefield = SHIPPED_REFERENCE_LABEL
+        elif output_path is not None:
+            raise ValueError(
+                f"{forcefield_files[0]} is not the shipped constant-pH force field; label the "
+                f"reference energies written to {output_path} with forcefield= (the label tells "
+                f"CpHSimulation which force field's states they belong to).")
     solvation = dict(solvation or {})
-    if solvation.get("hybrid") is not None:
-        if model == "charge_accumulation":
-            model = solvation["hybrid"].reference_model  # label the file the hybrid engine reads
-        # Calibrate from a blank table: the settings being calibrated may have no file yet, or one
-        # (salt, radius) the run's guards would refuse. The validator injects the value under test.
-        solvation.setdefault("reference_energies", {
-            "metadata": {"units": "kJ/mol", "model": model, "note": "empty: under calibration"},
-            "residues": {}})
+    if solvation.get("hybrid") is not None and model == "charge_accumulation":
+        model = solvation["hybrid"].reference_model      # label the file the hybrid engine reads
+    # Calibrate from a blank table, with either engine: the settings being calibrated may have no
+    # file yet, or one the run's guards would refuse (the hybrid engine's salt and radius, or a
+    # force field other than the shipped one, whose states the shipped table does not belong to).
+    # Each channel takes its fresh estimate; the validator injects the value under test.
+    solvation.setdefault("reference_energies", {
+        "metadata": {"units": "kJ/mol", "model": model, "note": "empty: under calibration"},
+        "residues": {}})
     results: Dict[str, Dict[str, ChannelCalibration]] = {}
 
     for name, path in structures.items():
@@ -2178,16 +2193,19 @@ def calibrate_reference_energies(
             **solvation,
         )
         pka_residues = simulation.titration.pka_map.get("residues", {})
+        # Step B for every site first: a validation run (step A) proposes moves on every site of
+        # the structure, so each must have a value by then. The table starts blank; each channel
+        # takes its fresh estimate, and only a value the caller supplied is left alone. The
+        # validator then injects the channel under test.
+        site_estimates = []
         for site_index, site in enumerate(simulation.titrationSites):
             estimates = calibrate_site(simulation, protocol, site_index=site_index)  # step B
-            # The validator injects only the channel under test; any other channel of the site
-            # (histidine's second tautomer) must still have a value for its moves. A map built
-            # without one -- the empty map a hybrid calibration starts from -- takes the fresh
-            # estimate; a shipped value is left alone.
             channel_values = (simulation.titration.gref_map.setdefault("residues", {})
                               .setdefault(site.residue_name, {}))
             for key, (delta_g, _std) in estimates.items():
                 channel_values.setdefault(key, delta_g)
+            site_estimates.append(estimates)
+        for site_index, (site, estimates) in enumerate(zip(simulation.titrationSites, site_estimates)):
             transforms = {t.key: t for t in
                           identify_transformations(site, list(estimates.keys()))}
             pka_res = pka_residues.get(site.residue_name, {})

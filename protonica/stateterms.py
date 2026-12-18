@@ -242,6 +242,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
     for site_index, site in enumerate(titration_sites):
         states = site.protonation_states
         replaced.forces[site_index] = []
+        replaced.reconciled[site_index] = []
         if not any(s.bonds or s.angles or s.torsions or s.cmap is not None for s in states):
             continue                                        # a charge-only definition
         keys = state_dependent_terms(site)

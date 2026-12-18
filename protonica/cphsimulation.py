@@ -51,7 +51,9 @@ from .moves import Scheduler
 from .ncmc import NCMCDriver, PropagationKernel
 from .prescreen import InherentPKaPrescreen
 from .stateterms import attachStateDependentTerms
-from .titration_data import has_state_dependent_terms
+from .titration_data import (SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL, foreign_state_sources,
+                             has_state_dependent_terms)
+from .titration import reference_energy_force_field, reference_energy_path
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from .protonationbuilder import bindNonbondedExceptions
@@ -353,6 +355,21 @@ class CpHSimulation(Simulation):
                     f"prescreen must be an InherentPKaPrescreen or None, got "
                     f"{type(prescreen).__name__}.")
             prescreen.validate(titration_sites)
+        if reference_energies is None:
+            # Refused here, before the System is mutated below: reference energies whose file
+            # declares them calibrated for the shipped force field belong to its states only.
+            path = reference_energy_path(reference_model, forcefield_water, hybrid)
+            if reference_energy_force_field(path) == SHIPPED_REFERENCE_LABEL:
+                foreign = foreign_state_sources(titration_sites)
+                if foreign or has_state_dependent_terms(titration_sites):
+                    reason = (f"take their states from {', '.join(foreign)}" if foreign else
+                              "switch bonded terms or Lennard-Jones parameters with their state")
+                    raise ValueError(
+                        f"The reference energies selected ({forcefield_water}/{path.name}) are "
+                        f"calibrated for the shipped constant-pH force field ({SHIPPED_FORCE_FIELD}) "
+                        f"only, and the titration sites {reason}; pass reference_energies=, or select "
+                        f"reference energies calibrated for their force field with forcefield_water= "
+                        f"and reference_model=.")
 
         # Locate the NonbondedForce up front: the per-state scaled 1-4 exceptions must be
         # reconstructed and the parameter offsets registered BEFORE the Context freezes.
@@ -481,11 +498,6 @@ class CpHSimulation(Simulation):
         # store titration control (scheduler builds each NCMC stage's proposal sweep;
         # defaults to the two-move base -- single-site + 25% neighbor pair transfers;
         # reference_model/forcefield_water select the Delta G_ref reference-energy file)
-        if reference_energies is None and has_state_dependent_terms(titration_sites):
-            raise ValueError(
-                "The titration sites switch bonded terms or Lennard-Jones parameters with their "
-                "state, so they do not come from the shipped constant-pH force field, the only one "
-                "the shipped reference energies are calibrated for; pass reference_energies=.")
         self.titration = TitrationManager(self, scheduler=scheduler,
                                           reference_model=reference_model,
                                           forcefield_water=forcefield_water,

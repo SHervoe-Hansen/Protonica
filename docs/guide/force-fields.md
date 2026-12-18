@@ -100,33 +100,50 @@ charges) goes into a custom force that reads both sites' globals.
 
 ## Amber ff19SB
 
-`ff19SB_titration.xml`, generated from OpenMM's ff19SB by `dev/ff19sb/make_titration_xml.py`,
-covers histidine (HIP, HID and HIE), lysine (LYS and LYN), cysteine (CYS and CYM) and the
-carboxylates aspartate (AS4) and glutamate (GL4), each state with the types and charges of that
-form's ff19SB template. Which terms a residue switches is a property of ff19SB: histidine changes
-twenty-one bonded terms and keeps its map, lysine changes nothing but its charges (and, like
-every residue here, the Lennard-Jones well of its dummy proton), cysteine changes two torsions
-and its map. A carboxylate changes its two C-O bonds, the three angles at the carboxyl carbon,
+`ff19SB_titration.xml`, generated from OpenMM's ff19SB and the shipped force field by
+`dev/ff19sb/make_titration_xml.py`, covers histidine (HIP, HID and HIE), lysine (LYS and LYN),
+cysteine (CYS and CYM), tyrosine (TYR, protonated and deprotonated) and the carboxylates
+aspartate (AS4) and glutamate (GL4), each state with the types and charges of that form's ff19SB
+template where ff19SB has one. Which terms a residue switches is a property of ff19SB: histidine changes
+twenty-one bonded terms and keeps its map, lysine changes nothing but its charges and the
+Lennard-Jones well of its dummy proton, cysteine changes two torsions and its map. The dummy
+protons of histidine and cysteine lose their Lennard-Jones wells as well; a hydroxyl proton, the
+dummy of tyrosine and of the carboxylates, has none to lose. A carboxylate changes its two C-O bonds, the three angles at the carboxyl carbon,
 the torsions about CA-CB and CB-CG for aspartate and about CB-CG and CG-CD for glutamate (ten and
 nine, counting the improper at the carboxyl carbon in its two atom orders; the proton torsions
-about the C-O bonds do not switch), its map and the Lennard-Jones parameters of both oxygens. Tyrosine, for which ff19SB ships no deprotonated
-template, is not in the file.
+about the C-O bonds do not switch), its map and the Lennard-Jones parameters of both oxygens.
+Tyrosine changes its charges only (below).
+
+ff19SB has no deprotonated tyrosine, so the file defines one the way Amber's constant-pH residues
+do: the deprotonated state keeps every ff19SB tyrosine type, and with them its bonded terms,
+Lennard-Jones parameters and CMAP map, and takes the charges of Amber's constant-pH tyrosinate,
+read from the shipped force field. That tyrosinate belongs to the same charge set as ff19SB's
+tyrosine: the protonated tyrosine of the shipped force field carries exactly ff19SB's charges,
+atom for atom. The deprotonation changes the side-chain charges only, the backbone keeps its own,
+and HH becomes a dummy with no charge; HO already has no Lennard-Jones well. The switch is
+therefore a charge-only one, like those of the shipped force field, and needs no custom force of
+its own. Next to another titratable residue, a scaled 1-4 pair whose two atoms both change charge
+still moves into the cross-site Coulomb force (one pair between a tyrosine and a histidine next
+to it, through the tyrosine's CB).
 
 The carboxylates use Amber's four-placement representation, as the shipped force field does:
 two protons on each oxygen, state 0 the carboxylate (ASP, GLU) and states 1-4 the acid (ASH,
 GLH) with its proton on one of the four placements, the second oxygen's two protons first
 (HD21, HD22, then HD11, HD12 for aspartate). The acid template has its proton on OD2/OE2; for a
 placement on the other oxygen the oxygen roles are swapped, so that the real atoms of every
-placement carry exactly the parameters of the ff19SB acid. The template types both oxygens as hydroxyls, under
-which all four protons are bonded, and carries the carboxylate's charges. The two protons on one
-oxygen are kept apart by the HO-OH-HO angle of Amber's constant-pH parameter set (134 degrees;
-k = 502.08 kJ/mol/rad² in OpenMM's convention, 60 kcal/mol/rad² in Amber's), which the file adds
-as a `<HarmonicAngleForce>` entry: it is the one parameter in the file that is not ff19SB's, it
-couples two protons that are never real together, and it is therefore the same in every state.
-Reference p$K_\mathrm{a}$ values and the carboxyl orientation conventions of the builder apply to
-AS4 and GL4 as for the shipped force field.
+placement carry exactly the parameters of the ff19SB acid. The template types both oxygens as
+hydroxyls, under which all four protons are bonded, and carries the carboxylate's charges. The
+two protons on one oxygen are kept apart as in the shipped force field, by the two terms of
+Amber's constant-pH parameter set that the file adds and takes from the shipped file: the
+HO-OH-HO angle (134 degrees; k = 502.08 kJ/mol/rad² in OpenMM's convention, 60 kcal/mol/rad² in
+Amber's) and the OH-C-HO-HO improper on the oxygen (k = 4.184 kJ/mol, periodicity 2), which
+holds the two protons in plane with the C-O bond. Besides the tyrosinate charges, they are the
+only parameters in the file that are not ff19SB's; they couple two protons that are never real
+together, and are therefore the same in every state. On the same topology, the System carries them exactly as the shipped force
+field builds them. Reference p$K_\mathrm{a}$ values and the carboxyl orientation conventions of the
+builder apply to AS4 and GL4 as for the shipped force field.
 
-That angle has a consequence for the real proton, in this file as in Amber's constant-pH
+The angle has a consequence for the real proton, in this file as in Amber's constant-pH
 residues and the shipped force field. With the C-O-H angles at 113 degrees (113 + 113 + 134 =
 360) it holds the two protons on one oxygen in one plane with the C-O bond, 180 degrees apart
 about it; the torsions put that plane into the plane of the carboxyl group. The dummy
@@ -140,17 +157,24 @@ gives the same. The vertex identity holds at every geometry, but the dummy terms
 the real proton sits, so they do not drop out of the syn/anti populations.
 
 No reference free energies are calibrated for this parameter set, so `reference_energies` has
-to be passed explicitly. The hybrid engine decides its moves on the solute's nonbonded energy
+to be passed explicitly. Before it touches the System, {class}`~protonica.cphsimulation.CpHSimulation`
+refuses reference energies whose file declares them calibrated for the shipped force field
+(`amber10` in its metadata, as the shipped files do) for any state read from another file, the
+charge-only tyrosine included; states built by hand, which record no file, are refused only when
+they switch more than their charges. It recognizes the shipped file by its content,
+wherever it lives, so a modified copy under the shipped name is refused; reference energies
+calibrated for ff19SB, once they exist, are selected with `forcefield_water` and
+`reference_model`. The hybrid engine decides its moves on the solute's nonbonded energy
 alone and refuses sites that switch bonded terms or Lennard-Jones parameters. A bond or angle
 whose parameters change with the state must stay flexible. `constraints=HBonds` works for every
 residue here. `AllBonds`, and `HAngles`, which in OpenMM constrains every bond as well, constrain
 the five ring bonds of histidine and the two C-O bonds of a carboxylate, and are refused for
-them; lysine and cysteine accept both. Under PME the long-range dispersion
+them; lysine, cysteine and tyrosine accept both. Under PME the long-range dispersion
 correction is computed once by OpenMM from the parameters of each site's initial state and not
 updated along a switch; between the forms of these residues the difference is small at a 0.9 nm
 cutoff in TIP3P (0.013 kJ/mol for histidine and lysine, 0.012 for cysteine, 0.047 for the
-carboxylates, whose oxygens change their Lennard-Jones parameters; it grows as the inverse cube
-of the cutoff), far below the thermal energy and absorbed by a calibration at the same cutoff,
-but not zero. The dummy protons, which have no Lennard-Jones well, enter that correction only
+carboxylates, whose oxygens change their Lennard-Jones parameters, none for tyrosine, whose
+states share them; it grows as the inverse cube of the cutoff), far below the thermal energy and
+absorbed by a calibration at the same cutoff, but not zero. The dummy protons, which have no Lennard-Jones well, enter that correction only
 through its particle-count prefactor, a state-independent constant of about 1e-3 kJ/mol for a
 few hundred particles.

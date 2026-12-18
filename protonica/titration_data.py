@@ -227,6 +227,13 @@ class ProtonationState:
         --------
         This is the degeneracy key only; :attr:`proton_count` remains the stoichiometry
         used for the pH bias and for proton-transfer targeting.
+    source : str, optional
+        Where the state was read from, as :class:`~protonica.cphforcefield.CpHForceField`
+        records it: :data:`SHIPPED_FORCE_FIELD` for the shipped constant-pH force field,
+        recognized by its content wherever the file lives, otherwise the absolute path of the
+        XML file; ``None`` for a state built otherwise. The shipped reference free energies are
+        calibrated for the shipped force field's states only, which
+        :class:`~protonica.cphsimulation.CpHSimulation` checks before it uses them.
     """
 
     atoms: List[Atom] = field(default_factory=list)
@@ -238,6 +245,7 @@ class ProtonationState:
     angles: List[AngleTerm] = field(default_factory=list)
     torsions: List[TorsionTerm] = field(default_factory=list)
     cmap: Optional[CMAPTerm] = None
+    source: Optional[str] = None
 
     def getAtomNames(self) -> List[str]:
         """
@@ -638,6 +646,22 @@ def state_dependent_terms(site: "TitrationSite") -> Dict[str, List[Tuple[str, ..
         if any(c.size != cmaps[0].size or list(c.energies) != list(cmaps[0].energies) for c in cmaps[1:]):
             out["cmap"] = [cmaps[0].atoms]
     return out
+
+
+#: The shipped constant-pH force field (the name of its XML file), which the shipped reference free
+#: energies are calibrated for, and the label their files declare for it in their metadata.
+SHIPPED_FORCE_FIELD = "amber10-constph.xml"
+SHIPPED_REFERENCE_LABEL = "amber10"
+
+
+def foreign_state_sources(sites: Sequence["TitrationSite"]) -> List[str]:
+    """
+    The XML files, other than :data:`SHIPPED_FORCE_FIELD`, that the sites' states were read from
+    (their absolute paths): states the shipped reference free energies are not calibrated for.
+    States with no recorded source (built by hand) are not counted.
+    """
+    return sorted({state.source for site in sites for state in site.protonation_states
+                   if state.source is not None and state.source != SHIPPED_FORCE_FIELD})
 
 
 def has_state_dependent_terms(sites: Sequence["TitrationSite"]) -> bool:

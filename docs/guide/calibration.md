@@ -51,7 +51,10 @@ sim = build_solvated_model_compound(
     # Relax the density at 1 bar before sampling, and keep the barostat on through it. What has to
     # match between a calibration and the runs that use it is the DENSITY: the solvation step packs
     # the box a few percent short, which is worth several kJ/mol in every anionic reference energy.
-    pressure_bar=1.0, equilibration_steps=50000)
+    pressure_bar=1.0, equilibration_steps=50000,
+    # Start from a blank table: the estimator never reads it, and the shipped one belongs to the
+    # shipped force field, so CpHSimulation refuses it for the states of any other.
+    reference_energies={"metadata": {"units": "kJ/mol"}, "residues": {}})
 
 # 2. Resolve the reference channel: which protonated microstates against which deprotonated state.
 site = sim.titrationSites[0]
@@ -71,8 +74,8 @@ print(f"worst adjacent-window overlap: {result.overlap_min:.3f}")
 # 4. Write it in the schema the simulation reads.
 write_reference_energies("my_reference_energies.json",
                          {site.residue_name: {"default": result.delta_g}},
-                         forcefield="amber10", water_model="tip3p",
-                         model="charge_accumulation")
+                         forcefield="amber10",   # the force field calibrated: label yours with its own name
+                         water_model="tip3p", model="charge_accumulation")
 ```
 
 Two features of that `"default"` channel are worth knowing, because they are what makes the calibration
@@ -105,14 +108,23 @@ for key in ("HD1", "HE2"):
 
 ## Using and checking the result
 
-Load the file into a simulation before running:
+Pass the file to the simulation when you build it, as `reference_energies=` of
+{class}`~protonica.cphsimulation.CpHSimulation` or of
+{func}`~protonica.calibration.build_solvated_model_compound`:
 
 ```python
 import json
 
 with open("my_reference_energies.json", encoding="utf-8") as fh:
-    sim.titration.gref_map["residues"].update(json.load(fh)["residues"])
+    reference_energies = json.load(fh)
+# ... CpHSimulation(..., reference_energies=reference_energies)
 ```
+
+Without it a simulation loads the shipped table, which `CpHSimulation` refuses, before it touches
+the System, for the states of any force field but the shipped one: the file's `forcefield` label
+says which force field its numbers belong to. A file placed in
+`protonica/data/reference_energies/<forcefield>_<water>/<model>.json` with its own label can also be
+selected with the `forcefield_water=` and `reference_model=` arguments of `CpHSimulation`.
 
 Then confirm it by titrating the same compound at `pH = pKa`, where a correct $\Delta G_\text{ref}$
 gives approximately 50% protonated (see {doc}`running-cphmd`, and

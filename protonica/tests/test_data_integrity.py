@@ -117,6 +117,23 @@ def test_unsupported_residues_are_not_titratable():
         assert name not in TITRATABLE_NAME_MAP
 
 
+def test_every_reference_energy_file_declares_the_force_field_it_is_calibrated_for():
+    # CpHSimulation refuses a file declaring the shipped force field for states read from any other
+    # file; a shipped file without the label would switch that guard off for itself. The label and
+    # the water model also name the file's folder, <forcefield>_<water_model>, as the calibration
+    # driver writes it, and the shipped force field's files carry its label.
+    from protonica.titration_data import SHIPPED_REFERENCE_LABEL
+    paths = list((DATA_DIR / "reference_energies").glob("*/*.json"))
+    assert paths
+    labels = set()
+    for path in paths:
+        meta = json.loads(path.read_text(encoding="utf-8"))["metadata"]
+        assert meta.get("forcefield"), f"{path} declares no force field"
+        assert path.parent.name == f"{meta['forcefield']}_{meta['water_model']}", path
+        labels.add(meta["forcefield"])
+    assert SHIPPED_REFERENCE_LABEL in labels
+
+
 def test_no_reference_energy_file_ships_placeholders():
     # An uncalibrated scheme is expressed in code (a NotImplementedError), not shipped as a data file
     # of zeros. Every reference-energy file under data/reference_energies must therefore carry only

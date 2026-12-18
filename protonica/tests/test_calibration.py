@@ -422,6 +422,64 @@ def test_calibrate_reference_energies_with_validation(tmp_path):
     assert cal.value == cal.delta_g_refined                             # refined is the answer
 
 
+_TINY = dict(n_windows=3, equilibration_steps=2, production_steps=4, sample_interval=2, n_bootstrap=0,
+             validation_iterations=6, validation_md_steps=5)
+_CHEAP_SOLVATION = {"padding_nm": 1.0, "nonbonded_cutoff_nm": 1.0, "minimize_iterations": 15,
+                    "perturbation_steps": 14, "propagation_steps": 10}
+
+
+@pytest.mark.slow
+def test_calibrate_reference_energies_of_another_force_field(tmp_path, monkeypatch):
+    # Calibrating a force field other than the shipped one is how its reference energies come to
+    # exist, so the driver must not run into the guard that refuses the shipped table for its states:
+    # it starts every calibration from a blank table. A copy of the shipped file that differs in a
+    # comment only is another force field as far as that guard is concerned, and its output needs a
+    # force-field label of its own (refused before anything is built).
+    pdbs = discover_model_compounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
+    other = tmp_path / "other-constph.xml"
+    text = open(_XML).read()
+    other.write_text(text.replace("</ForceField>", "<!-- not the shipped file -->\n</ForceField>"))
+    common = dict(forcefield_files=[str(other), "tip3p.xml"], hydrodef_xml=_HDEF,
+                  protocol=CalibrationProtocol(**_TINY), validate=True, refine_rounds=1,
+                  solvation=dict(_CHEAP_SOLVATION), verbose=False)
+    import protonica.calibration as calibration
+    with monkeypatch.context() as patched:
+        patched.setattr(calibration, "build_solvated_model_compound",
+                        lambda *args, **kwargs: pytest.fail("built before the label was checked"))
+        with pytest.raises(ValueError, match="forcefield="):
+            calibrate_reference_energies({"CYS": pdbs["CYS"]}, output_path=str(tmp_path / "unlabelled.json"),
+                                         **common)
+    out = tmp_path / "other.json"
+    result = calibrate_reference_energies({"CYS": pdbs["CYS"]}, output_path=str(out), forcefield="other", **common)
+    cal = result["CYS"]["default"]
+    assert math.isfinite(cal.delta_g) and cal.delta_g_refined is not None
+    assert json.load(open(out))["metadata"]["forcefield"] == "other"
+
+
+@pytest.mark.slow
+def test_calibrate_reference_energies_of_a_structure_with_two_sites(tmp_path):
+    # A validation run proposes moves on every site of the structure, so every site needs a value
+    # before the first one is validated: the driver estimates them all first. Two model compounds,
+    # 2.5 nm apart, in one structure.
+    from openmm import app
+    pdbs = discover_model_compounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
+    cys, lys = app.PDBFile(pdbs["CYS"]), app.PDBFile(pdbs["LYS"])
+    modeller = app.Modeller(cys.topology, cys.positions)
+    shifted = [p + mm.Vec3(2.5, 0.0, 0.0) * u.nanometer for p in lys.positions]
+    modeller.add(lys.topology, shifted)
+    path = tmp_path / "cys_lys.pdb"
+    with open(path, "w") as handle:
+        app.PDBFile.writeFile(modeller.topology, modeller.positions, handle)
+    result = calibrate_reference_energies(
+        {"CYS_LYS": str(path)}, forcefield_files=[_XML, "tip3p.xml"], hydrodef_xml=_HDEF,
+        protocol=CalibrationProtocol(**_TINY), validate=True, refine_rounds=1,
+        solvation=dict(_CHEAP_SOLVATION), verbose=False)
+    assert set(result) == {"CYS", "LYS"}
+    for residue in ("CYS", "LYS"):
+        cal = result[residue]["default"]
+        assert math.isfinite(cal.delta_g) and cal.delta_g_refined is not None
+
+
 # --- MBAR estimator + macrostate (Boltzmann) combination of degenerate microstates ----------
 
 def _kt(temperature):
