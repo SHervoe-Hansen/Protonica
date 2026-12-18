@@ -726,7 +726,9 @@ def channel_microstates(site: TitrationSite, key: str) -> Tuple[List[int], int]:
     The ``"default"`` channel (carboxylates, CYS, LYS, TYR, ...) spans ALL maximum-proton-count
     microstates -- e.g. a carboxylate's four syn/anti x OD1/OD2 rotamers -- against the
     minimum-proton-count (fully deprotonated) state, so they can be Boltzmann-combined into one
-    macrostate reference energy (see :func:`macrostate_charging_free_energy`). A named channel
+    macrostate reference energy (see :func:`macrostate_charging_free_energy`). A site with several
+    minimum-proton-count microstates (the neutral N-terminal proline's two invertomers) is refused:
+    combining deprotonated microstates is not implemented. A named channel
     (e.g. histidine ``"HD1"`` / ``"HE2"``) resolves to its single ``(protonated, deprotonated)``
     pair via :func:`identify_transformations`.
 
@@ -747,7 +749,14 @@ def channel_microstates(site: TitrationSite, key: str) -> Tuple[List[int], int]:
     proton_counts = [s.proton_count for s in site.protonation_states]
     if key == "default":
         protonated = [i for i, pc in enumerate(proton_counts) if pc == max(proton_counts)]
-        return protonated, proton_counts.index(min(proton_counts))
+        deprotonated = [i for i, pc in enumerate(proton_counts) if pc == min(proton_counts)]
+        if len(deprotonated) > 1:
+            raise NotImplementedError(
+                f"{site.residue_name}: the default channel's deprotonated form has {len(deprotonated)} "
+                f"microstates (states {deprotonated}; the N-terminal proline's two nitrogen invertomers, "
+                f"say), and a macrostate reference energy over several deprotonated microstates is not "
+                f"implemented; name a channel by its proton instead (keys=[...]) where that is meant.")
+        return protonated, deprotonated[0]
     transform = identify_transformations(site, [key])[0]
     return [transform.protonated_state], transform.deprotonated_state
 
@@ -1494,8 +1503,9 @@ def carboxylate_symmetry_report(
     ----------
     named_microstates : sequence of (int, MbarChargingResult, str or None)
         ``(state_index, charging_result, real_proton_name)`` per protonated microstate; the
-        proton name (e.g. ``"HD11"``) supplies the syn/anti x OD1/OD2 label -- its 4th character
-        is ``"1"`` for the syn proton (H-O-C=O ~0 deg), ``"2"`` for anti (~180 deg).
+        proton name (e.g. ``"HD11"``; a C terminus's ``"HXT1"``, ``"HO1"``) supplies the syn/anti
+        label -- its last character is ``"1"`` for the syn proton (H-O-C=O ~0 deg), ``"2"`` for anti
+        (~180 deg).
     threshold_sigma : float, default=2.5
         Flagging threshold in combined-SEM units. A calibration runs four of these tests
         (2 carboxylates x 2 rotamers), so the Sidak-corrected 5% family-wise threshold is
@@ -1512,9 +1522,9 @@ def carboxylate_symmetry_report(
         return None
     by_rotamer: Dict[str, List[Tuple[int, MbarChargingResult]]] = {}
     for state_index, result, name in named_microstates:
-        if not name or len(name) < 4:
+        if not name or name[-1] not in ("1", "2"):
             return None
-        rotamer = "syn" if name[3] == "1" else "anti"     # HD11/HD21: H-O-C=O ~0 (syn, dominant)
+        rotamer = "syn" if name[-1] == "1" else "anti"    # HD11/HD21, HXT1/HO1: H-O-C=O ~0 (syn, dominant)
         by_rotamer.setdefault(rotamer, []).append((state_index, result))
     if sorted(len(v) for v in by_rotamer.values()) != [2, 2]:
         return None
@@ -1753,7 +1763,7 @@ def calibrate_site(simulation: "CpHSimulation", protocol: CalibrationProtocol, *
     site = simulation.titrationSites[site_index]
     if keys is None:
         residues = simulation.titration.pka_map.get("residues", {})
-        keys = list(residues.get(site.residue_name, {"default": None}).keys())
+        keys = list(residues.get(site.reference_key, {"default": None}).keys())
 
     hybrid = _isHybrid(simulation)
     results: Dict[str, Tuple[float, float]] = {}
@@ -1816,7 +1826,7 @@ def titration_fraction(simulation: "CpHSimulation", transform: Transformation,
     """
     site = simulation.titrationSites[site_index]
     residues = simulation.titration.gref_map.setdefault("residues", {})
-    residues.setdefault(site.residue_name, {})[transform.key] = float(reference_energy)
+    residues.setdefault(site.reference_key, {})[transform.key] = float(reference_energy)
 
     simulation.setpH(pH)
     protonated_pc = site.protonation_states[transform.protonated_state].proton_count
@@ -2201,14 +2211,14 @@ def calibrate_reference_energies(
         for site_index, site in enumerate(simulation.titrationSites):
             estimates = calibrate_site(simulation, protocol, site_index=site_index)  # step B
             channel_values = (simulation.titration.gref_map.setdefault("residues", {})
-                              .setdefault(site.residue_name, {}))
+                              .setdefault(site.reference_key, {}))
             for key, (delta_g, _std) in estimates.items():
                 channel_values.setdefault(key, delta_g)
             site_estimates.append(estimates)
         for site_index, (site, estimates) in enumerate(zip(simulation.titrationSites, site_estimates)):
             transforms = {t.key: t for t in
                           identify_transformations(site, list(estimates.keys()))}
-            pka_res = pka_residues.get(site.residue_name, {})
+            pka_res = pka_residues.get(site.reference_key, {})
 
             channels: Dict[str, ChannelCalibration] = {}
             for key, (delta_g, std) in estimates.items():
@@ -2216,7 +2226,7 @@ def calibrate_reference_energies(
                     pKa = pka_res.get(key, pka_res.get("default"))
                     if pKa is None:
                         raise ValueError(
-                            f"No pKa for {site.residue_name}:{key!r}; cannot validate."
+                            f"No pKa for {site.reference_key}:{key!r}; cannot validate."
                         )
                     channels[key] = _validate_and_refine(
                         simulation, transforms[key], delta_g, std, float(pKa),
@@ -2226,14 +2236,14 @@ def calibrate_reference_energies(
                     channels[key] = ChannelCalibration(delta_g, std)
                 if verbose:
                     cal = channels[key]
-                    line = (f"[calibrate]   {site.residue_name}:{key} = "
+                    line = (f"[calibrate]   {site.reference_key}:{key} = "
                             f"{cal.delta_g:.2f} +/- {cal.std:.2f} kJ/mol (B)")
                     if cal.fraction_protonated is not None:
                         line += f"; f={cal.fraction_protonated:.3f} @pH=pKa"
                     if cal.delta_g_refined is not None:
                         line += f" -> refined {cal.delta_g_refined:.2f} kJ/mol (A)"
                     print(line)
-            results[site.residue_name] = channels
+            results[site.reference_key] = channels
 
     if output_path is not None:
         write_reference_energies(

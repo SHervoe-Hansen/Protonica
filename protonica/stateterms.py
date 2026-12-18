@@ -423,6 +423,11 @@ def _reconcileConstantTerms(system: mm.System, site: TitrationSite, residue, tab
     them the force field's backbone classes. Returns what was changed, as ``(kind, atom names,
     action)``.
 
+    An improper torsion is the same term whichever order its outer atoms come in: OpenMM orders a
+    wildcard improper's outer atoms by the residue's atom order, which the capped compound of the
+    derivation need not share, so a common improper the System holds in another order is kept as
+    the System has it.
+
     A term the System lacks (the template's types have no parameter for it) is added as the
     System's constraint policy would have built it, read off the residue's own constraints:
     a bond becomes a constraint if the System constrains bonds of its kind (to hydrogen, or every
@@ -560,7 +565,29 @@ def _reconcileConstantTerms(system: mm.System, site: TitrationSite, residue, tab
     for (p1, p2, p3, p4), es in torsion_entries.items():
         if p1 in own and p2 in own and p3 in own and p4 in own:
             system_torsions.setdefault(oriented_key((own[p1], own[p2], own[p3], own[p4])), []).extend(es)
+
+    def improper(key):
+        """``(centre, outer atoms)`` of an improper (its third atom bonded to the other three), else None."""
+        centre = index_of[key[2]]
+        if all(tuple(sorted((centre, index_of[n]))) in bonded for n in (key[0], key[1], key[3])):
+            return key[2], frozenset((key[0], key[1], key[3]))
+        return None
+
+    system_impropers: Dict[Tuple[str, frozenset], List[Tuple[str, ...]]] = {}
+    for key in system_torsions:
+        if key not in keys["torsions"] and improper(key) is not None:
+            system_impropers.setdefault(improper(key), []).append(key)
+    derived_impropers: Dict[Tuple[str, frozenset], int] = {}
+    for key in common("torsions"):
+        if improper(key) is not None:
+            derived_impropers[improper(key)] = derived_impropers.get(improper(key), 0) + 1
+    adopted = set()
     for key, terms in common("torsions").items():
+        if key not in system_torsions and improper(key) is not None:
+            held = system_impropers.get(improper(key), [])
+            if len(held) == 1 and derived_impropers[improper(key)] == 1:
+                key = held[0]                    # the System's own order of the same improper
+                adopted.add(key)
         idx = tuple(index_of[n] for n in key)
         by_n: Dict[int, List[int]] = {}
         for e in system_torsions.get(key, []):
@@ -596,7 +623,7 @@ def _reconcileConstantTerms(system: mm.System, site: TitrationSite, residue, tab
         if changed:
             actions.append(("torsion", key, "set"))
     for key, es in system_torsions.items():
-        if not in_some_state("torsions", key) and not representation_only(key):
+        if key not in adopted and not in_some_state("torsions", key) and not representation_only(key):
             for e in es:
                 p1, p2, p3, p4, n0, ph0, k0 = torsion_force.getTorsionParameters(e)
                 if k0._value != 0.0:

@@ -117,8 +117,8 @@ def _native_switching_overlay(path):
     residues = ET.SubElement(overlay, "Residues")
     for residue in constph.find("Residues"):
         protons = residue.find("Protons")
-        if protons is None:
-            continue
+        if protons is None or residue.get("name") not in KINDS:
+            continue                                      # the termini are not needed here
         kind = residue.get("name")
         for s, state in enumerate(protons.findall("State")):
             template, dummies, renames = _plain_form(kind, s)
@@ -730,9 +730,19 @@ def _openmm_ff19sb_path():
     return os.path.join(os.path.dirname(app.__file__), "data", "amber19", "protein.ff19SB.xml")
 
 
+def _terminal_kinds():
+    """The titratable termini of ff19SB-constph.xml: OpenMM's N-terminal templates and the four-placement C termini."""
+    plain = app.ForceField(FF19SB)
+    n_terminal = [t for t in plain._templates if t.startswith("N") and len(t) == 4 and t[1:] in plain._templates]
+    c_terminal = [t + "4" for t in plain._templates if t.startswith("C") and len(t) == 4 and t[1:] in plain._templates
+                  and t not in ("CCYX", "CHYP")]
+    return n_terminal, c_terminal
+
+
 def test_the_constph_file_is_openmms_ff19sb_with_the_protonation_states():
-    # remove what Protonica adds (the <Protons> blocks, the AS4 and GL4 residues, the HO-OH-HO angle and
-    # the PeriodicTorsionForce that holds the OH-C-HO-HO improper) and OpenMM's file is left
+    # remove what Protonica adds (the <Protons> blocks, the AS4 and GL4 residues, the four-placement C
+    # termini, the HO-OH-HO angle and the PeriodicTorsionForce that holds the OH-C-HO-HO improper) and
+    # OpenMM's file is left
     import xml.etree.ElementTree as ET
 
     def canonical(element):
@@ -740,9 +750,12 @@ def test_the_constph_file_is_openmms_ff19sb_with_the_protonation_states():
                 tuple(canonical(c) for c in element if c.tag is not ET.Comment))
     constph = ET.parse(FF19SB_CONSTPH).getroot()
     residues = constph.find("Residues")
-    assert sorted(r.get("name") for r in residues if r.find("Protons") is not None) == sorted(KINDS)
+    n_terminal, c_terminal = _terminal_kinds()
+    assert len(n_terminal) == 23 and len(c_terminal) == 22
+    assert sorted(r.get("name") for r in residues if r.find("Protons") is not None) == \
+        sorted(KINDS + n_terminal + c_terminal)
     for residue in list(residues):
-        if residue.get("name") in CARBOXYLATES:
+        if residue.get("name") in CARBOXYLATES or residue.get("name") in c_terminal:
             residues.remove(residue)
         for protons in residue.findall("Protons"):
             residue.remove(protons)
@@ -768,9 +781,10 @@ def test_the_states_can_live_in_a_separate_file_next_to_openmms_ff19sb(tmp_path)
     constph = ET.parse(FF19SB_CONSTPH).getroot()
     overlay = ET.Element("ForceField")
     residues = ET.SubElement(overlay, "Residues")
+    c_terminal = _terminal_kinds()[1]
     for residue in constph.find("Residues"):
         if residue.find("Protons") is not None:
-            if residue.get("name") not in CARBOXYLATES:
+            if residue.get("name") not in CARBOXYLATES and residue.get("name") not in c_terminal:
                 residue.set("override", "1")
             residues.append(residue)
     angles = ET.SubElement(overlay, "HarmonicAngleForce")
@@ -780,10 +794,12 @@ def test_the_states_can_live_in_a_separate_file_next_to_openmms_ff19sb(tmp_path)
     path = tmp_path / "ff19SB_states.xml"
     ET.ElementTree(overlay).write(path)
     separate, single = CpHForceField(FF19SB, str(path)), CpHForceField(FF19SB_CONSTPH)
-    for kind in KINDS:
+    for kind in KINDS + [k for kinds in _terminal_kinds() for k in kinds]:
         a = [dataclasses.replace(s, source=None) for s in separate.getResidueStates(kind)]
         b = [dataclasses.replace(s, source=None) for s in single.getResidueStates(kind)]
         assert a == b, kind
+        assert separate.getResidueFamily(kind) == single.getResidueFamily(kind), kind
+    for kind in KINDS:
         topology = _build(single, kind)[0]
         assert mm.XmlSerializer.serialize(separate.createSystem(topology, **SYSTEM_KWARGS)) == \
             mm.XmlSerializer.serialize(single.createSystem(topology, **SYSTEM_KWARGS)), kind

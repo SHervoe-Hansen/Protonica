@@ -117,7 +117,8 @@ shipped force field. It is OpenMM's file, element for element, with the protonat
 `<Protons>` block in the HIP, LYS, CYS and TYR templates, whose states are the forms of histidine
 (HIP, HID and HIE), lysine (LYS and LYN), cysteine (CYS and CYM) and tyrosine (protonated and
 deprotonated); the templates of the carboxylates aspartate (AS4) and glutamate (GL4); and the two
-terms of their representation. Each state has the types of that form's ff19SB template, where
+terms of their representation; and the titratable termini (below): a `<Protons>` block in every
+N-terminal template and a four-placement template after every C-terminal one. Each state has the types of that form's ff19SB template, where
 ff19SB has one, and the constant-pH charges below. The templates themselves keep ff19SB's own
 charges, so a residue that is not titrated is exactly ff19SB's, and for every standard residue the
 file builds exactly OpenMM's System. Which terms a residue switches is a property of ff19SB: histidine changes
@@ -230,3 +231,56 @@ states share them; it grows as the inverse cube of the cutoff), far below the th
 absorbed by a calibration at the same cutoff, but not zero. The dummy protons, which have no Lennard-Jones well, enter that correction only
 through its particle-count prefactor, a state-independent constant of about 1e-3 kJ/mol for a
 few hundred particles.
+
+### Titratable termini
+
+The termini follow st-AMBER 14SB (Sequeira, Roitberg and Machuqueiro 2025), an Amber-family
+constant-pH force field that titrates them. Each terminus has three families: glycine, proline, and
+every other residue type, the generic family. In every residue type of a family the terminal main
+chain carries one charge set per protonation form: N, H1-H3, CA, HA, C and O at the N terminus; N,
+H, CA, HA, C, O, OXT and the acid's proton at the C terminus. A residue type of the generic family
+keeps its own ff19SB side chain, with the difference that keeps the residue's charge an integer
+spread evenly over CB and its hydrogens (up to 0.151 e, for the C-terminal aspartate). Glycine and
+proline carry their fits entirely. Because the change of charges is the same in every member, the
+pKa and the reference free energy are looked up under the family (`NTERM`, `NTERM_GLY`,
+`NTERM_PRO`, `CTERM`, `CTERM_GLY`, `CTERM_PRO`; the `family` attribute of the `<Protons>` block,
+{attr}`~protonica.titration_data.TitrationSite.reference_key`), and `pKa.json` gives every family
+the values of alanine pentapeptides, 8.0 and 3.67 (Thurlkill et al. 2006).
+
+The charges are fitted as the side-chain states are (`dev/ff19sb/resp_termini/`): restrained joint
+fits to the HF/6-31G* potentials of both forms of the family's model compound, X-NME or ACE-X with X
+alanine, glycine or proline, in two backbone conformations, restrained toward ff19SB's terminal
+charges (the neutral forms toward the titrating group of LYN's amine or ASH's carboxyl, as st-AMBER
+builds them). The atoms that switch are st-AMBER's: N, H1-H3, CA and HA at the N terminus (proline's
+CD, HD2 and HD3 too), CA, HA, C, O, OXT and the proton at the C terminus. The terminal N and C
+themselves have a scaled 1-4 partner in the neighbouring residue, so unlike a side chain a terminus
+cannot hold every such atom; holding them anyway distorts the potential of the titrating group
+(three times st-AMBER's error near the C-terminal carboxyl), so the families accept scaled 1-4
+terms across the boundary that switch with the state. They make the protonation free energy depend
+on the neighbour's residue type: a static vacuum estimate of the switching 1-4 terms spreads by 19
+to 74 kJ/mol (3 to 13 pKa units) over the twenty types the neighbour can be, an upper bound, since
+it averages neither conformations nor solvent; calibrations in different sequences are to measure
+how much of it survives. `dev/ff19sb/resp_termini/README.md` scores the alternatives.
+
+An N terminus titrates on its own template: state 0 the charged amine, state 1 the neutral one with H3 a
+dummy, on the template's types (an amine nitrogen keeps its type in LYN as well), so the switch is a
+charge-only one. A primary amine needs no other neutral state, as rotating the amine puts the dummy at
+any of the three places; proline's is a secondary amine, whose two nitrogen invertomers no rotation
+interconverts, so state 2 is its other one, with H2 the dummy and H3 carrying H2's charge. The two are
+one macrostate, as the carboxylates' placements are (a calibration over two deprotonated microstates is
+not implemented yet and is refused). The template keeps ff19SB's charges, so a terminus that is not
+titrated is exactly ff19SB. A C terminus titrates on a four-placement template CX4 (CALA4, ...) after
+its C-terminal template, built as AS4 is: two dummy protons on each oxygen, HXT1 and HXT2 on OXT, HO1
+and HO2 on O, the first of each pair the syn one; state 0 the carboxylate, on the template's types, and
+states 1-4 the acid with its proton on HXT1, HXT2, HO1 and HO2, typed as ASH's carboxyl (hydroxyl
+oxygen, carbonyl oxygen, proton). ff19SB has no improper of its own for an alpha-carboxylic acid, so the
+carboxyl carbon takes the wildcard one, whose outer atoms OpenMM orders by the order of the atoms;
+derived in the template's order, it is the same atom quadruple in every state, and a placement on O is
+the mirror image of one on OXT up to that term. The C terminus of a cystine and of hydroxyproline cannot
+titrate. Like a carboxylate's, a C terminus's C-O bonds switch, so `AllBonds` and `HAngles` are refused
+for it; an N terminus accepts every constraint mode. The builder finds the termini with
+{meth}`~protonica.protonationbuilder.ProtonationBuilder.findTitratableTermini`, titrates those passed as
+`termini` to {meth}`~protonica.protonationbuilder.ProtonationBuilder.initializeTitrationSites`, names a
+terminus's atoms as its template does and adds a C terminus's dummy protons. A residue carries one site:
+the side chain of a residue at a chain end does not titrate, and a one-residue chain titrates one
+terminus.

@@ -51,10 +51,12 @@ The protonation states are declared in the force field's XML. With Amber ff19SB 
 own `protein.ff19SB.xml` with the protonation states added) every term that differs between the protonation forms of a
 residue switches with the state: Lennard-Jones parameters, bonds, angles, torsions and the CMAP map, with the types of
 ff19SB's templates, and the charges, from a joint fit to the quantum electrostatic potentials of all forms that holds
-the main chain and CB at one charge set per residue type, so that no scaled 1-4 term across a residue boundary
-changes with the state.
-This covers histidine, lysine, cysteine, tyrosine (whose deprotonated state ff19SB lacks) and the four-placement
-carboxylates aspartate and glutamate; residues that are not titrated keep ff19SB's own charges.
+a titratable side chain's main chain and CB at one charge set per residue type, so that no scaled 1-4 term across a
+residue boundary changes with its state.
+This covers histidine, lysine, cysteine, tyrosine (whose deprotonated state ff19SB lacks), the four-placement
+carboxylates aspartate and glutamate, and the chain termini, in st-AMBER 14SB's families (one generic N- and C-terminal
+charge set, and glycine's and proline's, each with one reference free energy); residues that are not titrated keep
+ff19SB's own charges.
 
 Both engines come with reference energies calibrated for amber10/TIP3P (none are calibrated for ff19SB yet). Two kinds of move are available: a
 single-site protonation change, and a proton-transfer move that relocates a proton between two sites. Both are constructed to obey detailed balance without

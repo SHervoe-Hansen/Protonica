@@ -40,15 +40,6 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-# -----------------------------------------------------------------------------
-# TODO (High priority)
-#  - Add support for titration of C-terminal and N-terminal residues.
-#    This affects:
-#      * residue detection (findTitratableResidues)
-#      * renaming and hydrogen addition logic (initializeTitrationSites)
-#      * carboxyl hydrogen orientation rules (checkCarboxylHydrogenOrientation)
-# -----------------------------------------------------------------------------
-
 import warnings
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple, Any
@@ -154,6 +145,38 @@ CARBOXYL_GEOMETRY: Dict[str, Dict[str, Any]] = {
         ),
     },
 }
+
+
+# ---------------------------------------------------------------------------
+# Titratable termini (the termini of ff19SB-constph.xml).
+#
+# An N terminus titrates on its own residue template (NALA, NGLY, ...), whose <Protons> block holds
+# the charged amine and the neutral one with H3 a dummy. A C terminus titrates on a four-placement
+# template CX4 (CALA4, ...): the C-terminal template with two dummy protons on each carboxyl oxygen,
+# which the builder adds -- HO1/HO2 on O and HXT1/HXT2 on OXT, on each oxygen the first-numbered one
+# trans in the CA-C-O-H dihedral (chemistry's syn) and the second cis, as for AS4/GL4. A terminal
+# residue keeps its name; its atoms take the names of the template OpenMM matches it to (an N-terminal
+# proton read as "H" becomes "H1", say), which are the names its protonation states use.
+# ---------------------------------------------------------------------------
+C_TERMINAL_GEOMETRY: Dict[str, Any] = {
+    "carbons": ("CA", "C"),
+    "oxygens": (
+        ("O", ("HO2", "HO1")),       # HO2 ~0 deg (cis), HO1 ~180 deg (trans)
+        ("OXT", ("HXT2", "HXT1")),
+    ),
+}
+#: where the builder puts a new carboxyl dummy proton: ff19SB's OH-HO bond and C-OH-HO angle
+_HYDROXYL_BOND_NM = 0.096
+_HYDROXYL_ANGLE_DEG = 113.0
+#: residue name -> the residue types (ff19SB names) it may be at a chain end, where they differ
+_TERMINAL_RESIDUE_TYPES: Dict[str, Tuple[str, ...]] = {
+    "HIS": ("HID", "HIE", "HIP"), "HID": ("HID",), "HIE": ("HIE",), "HIP": ("HIP",),
+    "HSD": ("HID",), "HSE": ("HIE",), "HSP": ("HIP",),
+}
+
+
+#: the longest a peptide bond may be for two residues whose topology lacks it to count as linked
+_PEPTIDE_BOND_NM = 0.2
 
 
 def _norm180(angle: float) -> float:
@@ -280,6 +303,19 @@ def _rotate_about_axis(point: Vec3, axis_start: Vec3, axis_end: Vec3, angle_deg:
     return Vec3(float(result[0]), float(result[1]), float(result[2]))
 
 
+def _place_atom(a: np.ndarray, b: np.ndarray, c: np.ndarray, bond: float, angle_deg: float,
+                torsion_deg: float) -> np.ndarray:
+    """The position of D with |CD| = ``bond``, angle B-C-D and dihedral A-B-C-D (nm, degrees)."""
+    angle, torsion = np.radians(angle_deg), np.radians(torsion_deg)
+    bc = (c - b) / np.linalg.norm(c - b)
+    n = np.cross(b - a, bc)
+    n /= np.linalg.norm(n)
+    m = np.cross(n, bc)
+    d = np.array([-bond * np.cos(angle), bond * np.sin(angle) * np.cos(torsion),
+                  bond * np.sin(angle) * np.sin(torsion)])
+    return c + d[0] * bc + d[1] * m + d[2] * n
+
+
 class ProtonationBuilder:
     """
     Builder utility for preparing structures for constant-pH molecular dynamics (CpHMD).
@@ -312,6 +348,12 @@ class ProtonationBuilder:
         added, and orientations are corrected.
     titratable_residues : list of (int, str)
         ``(residue_index, residue_name)`` pairs discovered in the input topology.
+
+    Notes
+    -----
+    Chain termini titrate as sites of their own where the force field defines them (the termini of
+    ``ff19SB-constph.xml``): see :meth:`findTitratableTermini` and the ``termini`` argument of
+    :meth:`initializeTitrationSites`. The side chain of a chain-terminal residue is not titratable.
     """
 
     def __init__(self, pdb: app.PDBFile, cph_ff: CpHForceField, hydrodef_xml: Optional[str] = None) -> None:
@@ -341,6 +383,7 @@ class ProtonationBuilder:
             hydrodef_xml = str(Path(__file__).resolve().parent / "data" / "carboxylprotons.xml")
 
         app.Modeller.loadHydrogenDefinitions(hydrodef_xml)
+        self._restoreCTerminalDummyBonds()
         # titratable_residues is a list of (index, name) discovered in topology
         self.titratable_residues = self.findTitratableResidues()
 
@@ -372,10 +415,27 @@ class ProtonationBuilder:
         covalently locked and cannot titrate. This is detected from the actual bond graph
         (see :meth:`_isDisulfideBonded`), so it holds even when the residue arrives under a
         plain ``CYS`` name after OpenMM's ``PDBFile`` renames ``CYX`` -> ``CYS`` on load.
+
+        A residue at a chain end (its backbone N or C linked to no other residue, see
+        :meth:`_chainEnds`) is **excluded** too, with a warning: its side-chain states are those of
+        the residue inside a chain, and they would overwrite the charges of its terminal amine or
+        carboxylate, leaving the residue with a non-integer charge (lysozyme's N-terminal Lys1
+        carried +1.43 and +0.43 instead of +2 and +1). Its terminus may titrate (see
+        :meth:`findTitratableTermini`).
         """
         titratables: List[Tuple[int, str]] = []
+        ends = self._chainEnds()
         for res in self.modeller.topology.residues():
             if res.name not in TITRATABLE_NAME_MAP:
+                continue
+            if res.index in ends:
+                warnings.warn(
+                    f"Residue {res.index} ({res.name}) is at a chain end, and Protonica has no "
+                    f"protonation states for the side chain of a chain-terminal residue; excluding it "
+                    f"from the titratable set (its terminus may titrate, see findTitratableTermini).",
+                    UserWarning,
+                    stacklevel=2,
+                )
                 continue
             # A disulfide-bonded cysteine is covalently locked and cannot titrate; drop it.
             if TITRATABLE_NAME_MAP[res.name] == "CYS" and self._isDisulfideBonded(res):
@@ -388,6 +448,45 @@ class ProtonationBuilder:
                 continue
             titratables.append((res.index, res.name))
         return titratables
+
+    def findTitratableTermini(self) -> List[Tuple[int, str]]:
+        """
+        Identify the chain termini that the force field can titrate.
+
+        Returns
+        -------
+        list of (int, str)
+            ``(residue_index, terminus)`` pairs, ``terminus`` ``"N"`` or ``"C"``, in topology order:
+            every amino-acid residue whose backbone N (C) has no bond to another residue and whose
+            residue type has a titratable N-terminal (C-terminal) template in the force field. A C
+            terminus needs its second carboxyl oxygen (OXT, whatever it is named). Pass them, or a
+            selection of them, as ``termini`` to :meth:`initializeTitrationSites`.
+
+        Notes
+        -----
+        ``ff19SB-constph.xml`` titrates the N terminus of every residue type on ff19SB's N-terminal
+        template (NALA, ...) and the C terminus of every one but cystine and hydroxyproline on a
+        four-placement template (CALA4, ...); ``amber10-constph.xml`` titrates no terminus.
+        """
+        found: List[Tuple[int, str]] = []
+        ends = self._chainEnds()
+        for res in self.modeller.topology.residues():
+            for terminus in ends.get(res.index, ()):
+                if terminus == "C" and not self._hasCarboxylate(res):
+                    continue
+                if self._terminalTemplates(res, terminus):
+                    found.append((res.index, terminus))
+        return found
+
+    def _hasCarboxylate(self, residue: app.Residue) -> bool:
+        """Whether the residue's backbone C has the second oxygen of a C terminus (OXT, by any name)."""
+        c = next((a for a in residue.atoms() if a.name == "C"), None)
+        if c is None:
+            return False
+        oxygens = {a.index for a in residue.atoms() if a.element is not None and a.element.symbol == "O"}
+        bonded = sum(1 for a, b in self.modeller.topology.bonds()
+                     if (a.index == c.index and b.index in oxygens) or (b.index == c.index and a.index in oxygens))
+        return bonded >= 2
 
     def loadCustomHydrogen(self, xml_file: str) -> None:
         """
@@ -460,6 +559,7 @@ class ProtonationBuilder:
         """
         residues = list(self.modeller.topology.residues())
         missing_report = {}
+        ends = self._chainEnds()
 
         for res in residues:
             # Resolve the constant-pH template name (the residue carrying the
@@ -475,6 +575,9 @@ class ProtonationBuilder:
             # covalently locked and cannot titrate, so findTitratableResidues excludes it. Mirror
             # that here: its thiol HG is legitimately absent, not "missing".
             if cph_name == "CYS" and self._isDisulfideBonded(res):
+                continue
+            # Nor is a residue at a chain end titrated, so its side chain misses nothing either.
+            if res.index in ends:
                 continue
 
             # Retrieve all protonation states for this residue from the forcefield
@@ -517,8 +620,8 @@ class ProtonationBuilder:
             verbose: bool = True
     ) -> Dict[int, Dict[str, Any]]:
         """
-        Check the orientation of carboxyl dummy hydrogens (AS4/GL4) and, optionally,
-        rotate any proton that is in the wrong basin into the AMBER cis/trans convention.
+        Check the orientation of carboxyl dummy hydrogens (AS4/GL4 and the C termini's) and,
+        optionally, rotate any proton that is in the wrong basin into the AMBER cis/trans convention.
 
         Each carboxyl oxygen carries two dummy protons. Using the
         ``C-C-O-H`` dihedral (see :data:`CARBOXYL_GEOMETRY`), the AMBER/tleap
@@ -527,6 +630,7 @@ class ProtonationBuilder:
 
             AS4:  OD1 -> (HD12 ~0deg, HD11 ~180deg),  OD2 -> (HD22 ~0deg, HD21 ~180deg)
             GL4:  OE1 -> (HE12 ~0deg, HE11 ~180deg),  OE2 -> (HE22 ~0deg, HE21 ~180deg)
+            C terminus (CA-C-O-H):  O -> (HO2 ~0deg, HO1 ~180deg),  OXT -> (HXT2 ~0deg, HXT1 ~180deg)
 
         ``Modeller.addHydrogens`` places the two geminal protons stochastically, so a named
         proton can come out in the wrong basin -- either the pair is *inverted* (cis/trans
@@ -565,6 +669,8 @@ class ProtonationBuilder:
 
         for res in self.modeller.topology.residues():
             geom = CARBOXYL_GEOMETRY.get(res.name)
+            if geom is None and self._hasCTerminalDummies(res):
+                geom = C_TERMINAL_GEOMETRY
             if geom is None:
                 continue
 
@@ -639,7 +745,7 @@ class ProtonationBuilder:
 
         if verbose:
             if not report:
-                print("No AS4/GL4 carboxyl residues found.")
+                print("No AS4/GL4 or C-terminal carboxyl dummy protons found.")
             else:
                 print("Carboxyl hydrogen orientation report:")
                 for idx, info in report.items():
@@ -741,6 +847,7 @@ class ProtonationBuilder:
             relax_hydrogens: bool = True,
             verbose: bool = False,
             platform: Optional[Platform] = None,
+            termini: Optional[Sequence[Tuple[int, str]]] = None,
     ) -> List[TitrationSite]:
         """
         Initialize selected titratable residues for constant-pH simulations.
@@ -749,14 +856,16 @@ class ProtonationBuilder:
           1. Validate indices
           2. Rename canonical residues to CpH titratable names (e.g. ASP->AS4)
           3. Optionally add missing hydrogen
-          4. Optionally check & fix carboxyl hydrogen orientations
-          5. Optionally relax the added hydrogens (heavy atoms frozen)
-          6. Build TitrationSite metadata for each selected residue
+          4. Name the atoms of each selected terminus as its template does, and give a C terminus
+             its four dummy carboxyl protons
+          5. Optionally check & fix carboxyl hydrogen orientations
+          6. Optionally relax the added hydrogens (heavy atoms frozen)
+          7. Build TitrationSite metadata for each selected residue and terminus
 
         Parameters
         ----------
         indices : list of int
-            Residue indices to activate as titratable sites.
+            Residue indices to activate as titratable sites (their side chains).
         add_hydrogen : bool, optional, default=True
             If True, hydrogen are added automatically using the loaded force field.
         auto_fix_h : bool, optional, default=True
@@ -776,18 +885,27 @@ class ProtonationBuilder:
             relaxation uses the Reference platform. Force a CPU platform when building many
             structures in a loop -- thousands of short-lived GPU (OpenCL) contexts can
             exhaust the driver on some systems.
+        termini : sequence of (int, str), optional
+            Chain termini to activate as titratable sites, as ``(residue_index, "N" or "C")``
+            pairs from :meth:`findTitratableTermini`. A terminus is a site of its own, after the
+            side-chain sites in the returned list, named by its residue template (``"NALA"``,
+            ``"CALA4"``) and looked up in the pKa and reference-energy tables by the template's
+            family (``"NTERM"``, ``"CTERM_GLY"``, ...;
+            :attr:`~protonica.titration_data.TitrationSite.reference_key`). A
+            residue may carry one site: not its side chain and a terminus, nor both termini.
 
         Returns
         -------
         List[TitrationSite]
-            Metadata for activated titratable residues.
+            Metadata for activated titratable residues, then for the activated termini.
 
         Raises
         ------
         ValueError
             If any requested index is out of range, negative, non-integer, or duplicated;
-            if it refers to a residue not recognized as titratable; or if a selected
-            residue is still missing atoms its protonation states require after any
+            if it refers to a residue not recognized as titratable; if a terminus is not one
+            of :meth:`findTitratableTermini` or a residue would carry two sites; or if a
+            selected residue is still missing atoms its protonation states require after any
             requested hydrogen addition.
         """
         residues = list(self.modeller.topology.residues())
@@ -810,11 +928,42 @@ class ProtonationBuilder:
             raise ValueError(f"Duplicate residue indices requested: {duplicates}.")
 
         # (c) titratable
+        ends = self._chainEnds()
+        at_ends = [(i, residues[i].name) for i in indices if i in ends and residues[i].name in TITRATABLE_NAME_MAP]
+        if at_ends:
+            raise ValueError(
+                f"Cannot titrate the side chains of chain-terminal residues: {at_ends}. A residue at a "
+                f"chain end has no side-chain states yet; titrate its terminus instead (termini=, see "
+                f"findTitratableTermini)."
+            )
         invalid = [(i, residues[i].name) for i in indices if i not in titratable_dict]
         if invalid:
             raise ValueError(
                 f"Cannot activate non-titratable residues: {invalid}. "
                 f"Valid residues: {self.titratable_residues}"
+            )
+
+        # (d) termini: titratable ones, each once, and one site per residue
+        termini = [tuple(t) for t in (termini or [])]
+        available = self.findTitratableTermini()
+        unknown = [t for t in termini if t not in available]
+        if unknown:
+            no_oxt = [t for t in unknown if t[1] == "C" and isinstance(t[0], (int, np.integer))
+                      and 0 <= t[0] < n_res and "C" in ends.get(t[0], ()) and not self._hasCarboxylate(residues[t[0]])]
+            raise ValueError(
+                f"Cannot activate termini {unknown}: not chain termini the force field titrates"
+                + (f" ({no_oxt} lack the C terminus's second oxygen, OXT)" if no_oxt else "")
+                + f". Titratable termini: {available}."
+            )
+        repeated = sorted({t for t in termini if termini.count(t) > 1})
+        if repeated:
+            raise ValueError(f"Duplicate termini requested: {repeated}.")
+        # (a terminal residue's side chain is refused above, so only a one-residue chain can crowd)
+        crowded = sorted({i for i, _ in termini if [j for j, _ in termini].count(i) > 1})
+        if crowded:
+            raise ValueError(
+                f"Residues {crowded} would carry two titration sites, both their termini; a residue "
+                f"carries at most one site."
             )
 
         # 1) Rename residues to canonical titratable forms. Uses the shared
@@ -847,6 +996,7 @@ class ProtonationBuilder:
         #    (by residue index + name) so we can identify exactly which atoms were added.
         #    ``variants`` forces the doubly-protonated HIP state for every titratable
         #    histidine and leaves OpenMM's default selection (None) for all other residues.
+        self._clearCarboxylProtons(termini)
         h_before = sum(1 for a in self.modeller.topology.atoms() if a.element.symbol == "H")
         atoms_before_add = {(a.residue.index, a.name) for a in self.modeller.topology.atoms()}
         if add_hydrogen:
@@ -860,6 +1010,11 @@ class ProtonationBuilder:
         for i in histidine_indices:
             residues[i].name = HISTIDINE_CPH_NAME
 
+        # 2c) Termini: the atoms take their template's names, and a C terminus gets its four dummy
+        #     carboxyl protons (which rebuilds the topology: re-address residues by index).
+        terminal_templates = self._prepareTermini(termini, atoms_before_add)
+        residues = list(self.modeller.topology.residues())
+
         # 3) Optionally check and fix carboxyl hydrogen orientations to the AMBER
         #    cis/trans convention.
         if auto_fix_h:
@@ -871,8 +1026,8 @@ class ProtonationBuilder:
         #     protonation states require. This converts the previously cryptic KeyError
         #     (raised when add_hydrogen=False left the dummy protons absent) into a clear,
         #     actionable error, so every add_hydrogen/auto_fix_h combination fails safely.
-        for i in indices:
-            missing = self._missingStateAtoms(residues[i])
+        for i in list(indices) + [i for i, _ in termini]:
+            missing = self._missingStateAtoms(residues[i], terminal_templates.get(i))
             if missing:
                 missing_heavy = [m for m in missing if not m.startswith("H")]
                 missing_h = [m for m in missing if m.startswith("H")]
@@ -899,8 +1054,9 @@ class ProtonationBuilder:
         #     stochastic addHydrogens are otherwise non-deterministic.
         if not auto_fix_h:
             check = self.checkAndFixCarboxylHydrogenOrientation(verbose=False, fix=False)
+            selected = set(indices) | {i for i, terminus in termini if terminus == "C"}
             mislabeled = {idx: info["incorrect"] for idx, info in check.items()
-                          if idx in indices and info.get("incorrect")}
+                          if idx in selected and info.get("incorrect")}
             if mislabeled:
                 warnings.warn(
                     f"Carboxyl dummy protons are not in the AMBER cis/trans convention for "
@@ -929,12 +1085,15 @@ class ProtonationBuilder:
 
         # 4) Build TitrationSite metadata aligned to current topology
         titration_sites = [self._buildTitrationSite(residues[i]) for i in indices]
+        titration_sites += [self._buildTitrationSite(residues[i], terminal_templates[i]) for i, _ in termini]
 
         # 5) Verbose output
         if verbose:
             print("Activated titratable residues:")
             for old, new, idx in renamed_residues:
                 print(f"  Residue {idx}: {old} -> {new}")
+            for i, terminus in termini:
+                print(f"  Residue {i}: {terminus} terminus -> {terminal_templates[i]}")
             if add_hydrogen:
                 print(f"Added {n_h_added} hydrogen atoms.")
             if auto_fix_h:
@@ -1067,22 +1226,206 @@ class ProtonationBuilder:
                     return True
         return False
 
-    def _missingStateAtoms(self, residue: app.Residue) -> List[str]:
+    def _chainEnds(self) -> Dict[int, Tuple[str, ...]]:
+        """
+        ``{residue index: ("N",), ("C",) or ("N", "C")}`` for the amino-acid residues (those with N,
+        CA and C) whose backbone N or C is linked to no other residue: not bonded to an atom of another
+        residue, and either carrying what only a terminus has (a second oxygen on C, two or more
+        protons on N) or, for a topology that lacks the bond (a structure whose residue names PDBFile
+        does not know, read without CONECT records), not within a bond length of the C or N of the
+        residue before or after it in the chain. The terminal atoms decide for two chain ends that
+        face each other in one chain without a bond, as AmberPrmtopFile puts every residue in one chain.
+        """
+        linked = set()
+        neighbours: Dict[int, List[Any]] = {}
+        for bond in self.modeller.topology.bonds():
+            if bond[0].residue.index != bond[1].residue.index:
+                linked.update((bond[0].index, bond[1].index))
+            neighbours.setdefault(bond[0].index, []).append(bond[1])
+            neighbours.setdefault(bond[1].index, []).append(bond[0])
+
+        def terminal(atom_index, symbol):
+            return sum(1 for p in neighbours.get(atom_index, ())
+                       if p.element is not None and p.element.symbol == symbol) >= 2
+        positions = self.modeller.getPositions().value_in_unit(nanometer)
+
+        def close(a, b):
+            return a is not None and b is not None and \
+                float(np.linalg.norm(np.array(positions[a], float) - np.array(positions[b], float))) < _PEPTIDE_BOND_NM
+
+        ends: Dict[int, Tuple[str, ...]] = {}
+        for chain in self.modeller.topology.chains():
+            residues = list(chain.residues())
+            names = [{a.name: a.index for a in r.atoms()} for r in residues]
+            for k, res in enumerate(residues):
+                backbone = {n: names[k][n] for n in ("N", "CA", "C") if n in names[k]}
+                if len(backbone) < 3:
+                    continue
+                before = names[k - 1].get("C") if k > 0 else None
+                after = names[k + 1].get("N") if k + 1 < len(residues) else None
+                these = tuple(t for t, partner, symbol in (("N", before, "H"), ("C", after, "O"))
+                              if backbone[t] not in linked
+                              and (terminal(backbone[t], symbol) or not close(backbone[t], partner)))
+                if these:
+                    ends[res.index] = these
+        return ends
+
+    def _terminalTemplates(self, residue: app.Residue, terminus: str) -> List[str]:
+        """The force field's titratable templates the residue may take at this chain end."""
+        types = _TERMINAL_RESIDUE_TYPES.get(residue.name, (residue.name,))
+        if residue.name in ("CYS", "CYX") and self._isDisulfideBonded(residue):
+            types = ("CYX",)
+        names = [("N" + t) if terminus == "N" else ("C" + t + "4") for t in types]
+        return [n for n in names if n in self.forcefield.protonation_states]
+
+    def _restoreCTerminalDummyBonds(self) -> None:
+        """
+        Bond each C terminus's dummy carboxyl protons to their oxygens where the topology lacks it, as in a
+        structure this builder wrote, read back with PDBFile: PDBFile bonds a standard residue's atoms by
+        their names, and writes no CONECT records for them.
+        """
+        topology = self.modeller.topology
+        existing = {frozenset((a.index, b.index)) for a, b in topology.bonds()}
+        for residue in topology.residues():
+            if not self._hasCTerminalDummies(residue):
+                continue
+            atoms = {a.name: a for a in residue.atoms()}
+            for oxygen, protons in C_TERMINAL_GEOMETRY["oxygens"]:
+                for proton in protons:
+                    if frozenset((atoms[oxygen].index, atoms[proton].index)) not in existing:
+                        topology.addBond(atoms[oxygen], atoms[proton])
+
+    @staticmethod
+    def _hasCTerminalDummies(residue: app.Residue) -> bool:
+        """Whether the residue carries the C terminus's four dummy carboxyl protons."""
+        names = {a.name for a in residue.atoms()}
+        return {"HO1", "HO2", "HXT1", "HXT2"} <= names and {"CA", "C", "O", "OXT"} <= names
+
+    def _prepareTermini(self, termini: Sequence[Tuple[int, str]], atoms_before: set) -> Dict[int, str]:
+        """
+        Name each terminus's atoms as the template OpenMM matches it to and return ``{residue index:
+        titratable template}``; a C terminus gets the four dummy carboxyl protons of its four-placement
+        template, unless it already has them. ``atoms_before`` (``(residue index, atom name)`` of the
+        atoms present before this build) is updated with the new names, so that renamed atoms do not
+        count as added.
+        """
+        if not termini:
+            return {}
+        topology = self.modeller.topology
+        bonded = self.forcefield._buildBondedToAtomList(topology)
+        residues = list(topology.residues())
+        positions = self.modeller.getPositions().value_in_unit(nanometer)
+        templates: Dict[int, str] = {}
+        additions: Dict[int, List[Tuple[str, str, np.ndarray]]] = {}
+        for index, terminus in termini:
+            residue = residues[index]
+            candidates = self._terminalTemplates(residue, terminus)
+            template, matches = self.forcefield._getResidueTemplateMatches(residue, bonded)
+            if matches is None:
+                raise ValueError(
+                    f"Residue {index} ({residue.name}): no template of the force field matches it as a "
+                    f"chain terminus; add its hydrogens (add_hydrogen=True) or supply a complete structure.")
+            if template.name in self.forcefield.protonation_states:
+                site_template = template.name           # NX, or a C terminus that has its dummies
+            else:
+                site_template = template.name + "4"     # CX: its four-placement template
+            if site_template not in candidates:
+                raise ValueError(
+                    f"Residue {index} ({residue.name}) matches the template {template.name}, which has "
+                    f"no titratable {terminus} terminus (expected one of {candidates}).")
+            for atom, k in zip(residue.atoms(), matches):
+                new = template.atoms[k].name
+                if (index, atom.name) in atoms_before:
+                    atoms_before.add((index, new))
+                atom.name = new
+            templates[index] = site_template
+            if site_template != template.name:
+                atoms = {a.name: a.index for a in residue.atoms()}
+                ca, c = (_as_array(positions[atoms[n]]) for n in ("CA", "C"))
+                for oxygen, (cis, trans) in C_TERMINAL_GEOMETRY["oxygens"]:
+                    o = _as_array(positions[atoms[oxygen]])
+                    for name, torsion in ((trans, 180.0), (cis, 0.0)):
+                        xyz = _place_atom(ca, c, o, _HYDROXYL_BOND_NM, _HYDROXYL_ANGLE_DEG, torsion)
+                        additions.setdefault(index, []).append((name, oxygen, xyz))
+        if additions:
+            self._insertHydrogens(additions)
+        return templates
+
+    def _clearCarboxylProtons(self, termini: Sequence[Tuple[int, str]]) -> None:
+        """
+        Remove the protons on each selected C terminus's carboxyl oxygens unless they are its four dummies
+        (an acid proton HXT, as a neutral C terminus may arrive): no template matches such a residue, and
+        the dummies take their place.
+        """
+        bonded = {a.index: set() for a in self.modeller.topology.atoms()}
+        for a, b in self.modeller.topology.bonds():
+            bonded[a.index].add(b.index)
+            bonded[b.index].add(a.index)
+        residues = list(self.modeller.topology.residues())
+        removals = []
+        for index, terminus in termini:
+            residue = residues[index]
+            if terminus != "C" or self._hasCTerminalDummies(residue):
+                continue
+            oxygens = {a.index for a in residue.atoms() if a.name in ("O", "OXT")}
+            removals += [a for a in residue.atoms() if a.element is not None and a.element.symbol == "H"
+                         and bonded[a.index] & oxygens]
+        if removals:
+            self.modeller.delete(removals)
+
+    def _insertHydrogens(self, additions: Dict[int, List[Tuple[str, str, np.ndarray]]]) -> None:
+        """
+        Insert hydrogens into residues of the working structure, ``{residue index: [(name, parent atom
+        name, position in nm)]}``, each right after its parent in the residue and bonded to it. The
+        topology is rebuilt with its chains, residue ids, insertion codes, bonds and box.
+        """
+        old = self.modeller.topology
+        positions = self.modeller.getPositions().value_in_unit(nanometer)
+        topology = app.Topology()
+        topology.setPeriodicBoxVectors(old.getPeriodicBoxVectors())
+        new_atom = {}
+        new_positions = []
+        new_bonds = []
+        hydrogen = app.element.hydrogen
+        for chain in old.chains():
+            new_chain = topology.addChain(chain.id)
+            for residue in chain.residues():
+                new_residue = topology.addResidue(residue.name, new_chain, residue.id, residue.insertionCode)
+                after = {}
+                for name, parent, xyz in additions.get(residue.index, []):
+                    after.setdefault(parent, []).append((name, xyz))
+                for atom in residue.atoms():
+                    new_atom[atom.index] = topology.addAtom(atom.name, atom.element, new_residue, atom.id,
+                                                            getattr(atom, "formalCharge", None))
+                    new_positions.append(Vec3(*(float(v) for v in _as_array(positions[atom.index]))))
+                    for name, xyz in after.get(atom.name, []):
+                        h = topology.addAtom(name, hydrogen, new_residue)
+                        new_positions.append(Vec3(*(float(v) for v in xyz)))
+                        new_bonds.append((new_atom[atom.index], h))
+        for bond in old.bonds():
+            topology.addBond(new_atom[bond[0].index], new_atom[bond[1].index], bond.type, bond.order)
+        for a, b in new_bonds:
+            topology.addBond(a, b)
+        self.modeller.topology = topology
+        self.modeller.positions = new_positions * nanometer
+
+    def _missingStateAtoms(self, residue: app.Residue, template: Optional[str] = None) -> List[str]:
         """
         Return the atom names required by a residue's protonation states but absent
         from the current topology.
 
         Resolves the residue to its constant-pH template name (via
-        :data:`TITRATABLE_NAME_MAP`) so it works regardless of whether the residue has
-        already been renamed. Returns an empty list for non-titratable residues.
+        :data:`TITRATABLE_NAME_MAP`, or ``template`` for a terminus) so it works regardless of
+        whether the residue has already been renamed. Returns an empty list for non-titratable
+        residues.
         """
-        cph_name = TITRATABLE_NAME_MAP.get(residue.name, "")
+        cph_name = template or TITRATABLE_NAME_MAP.get(residue.name, "")
         states = self.forcefield.getResidueStates(cph_name)
         required = {atom.name for state in states for atom in state.atoms}
         present = {a.name for a in residue.atoms()}
         return sorted(required - present)
 
-    def _buildTitrationSite(self, residue: app.Residue) -> TitrationSite:
+    def _buildTitrationSite(self, residue: app.Residue, template: Optional[str] = None) -> TitrationSite:
         """
         Construct a single :class:`TitrationSite` from a residue in the Modeller topology.
 
@@ -1096,6 +1439,9 @@ class ProtonationBuilder:
         residue : openmm.app.Residue
             The (already renamed) titratable residue to build a site for. Its name must
             match a residue that carries a ``<Protons>`` block in the force field.
+        template : str, optional
+            The residue template whose states the site takes, if not the residue's name (a
+            terminus: ``"NALA"``, ``"CALA4"``, ...). The site is named after it and takes its family.
 
         Returns
         -------
@@ -1112,9 +1458,10 @@ class ProtonationBuilder:
         """
         # getResidueStates deep-copies per call, so binding topology indices onto these states
         # below cannot reach the force field or any site built earlier: each site owns its own.
-        states: List[ProtonationState] = self.forcefield.getResidueStates(residue.name)
+        name = template or residue.name
+        states: List[ProtonationState] = self.forcefield.getResidueStates(name)
         if len(states) == 0:
-            raise ValueError(f"No protonation states found for residue '{residue.name}'.")
+            raise ValueError(f"No protonation states found for residue '{name}'.")
 
         # Map atom name -> Atom
         residue_atoms = {a.name: a for a in residue.atoms()}
@@ -1125,7 +1472,7 @@ class ProtonationBuilder:
             for atom in state.atoms:
                 if atom.name not in residue_atoms:
                     raise ValueError(
-                        f"Residue {residue.index} ('{residue.name}') is missing atom "
+                        f"Residue {residue.index} ('{name}') is missing atom "
                         f"'{atom.name}' required by its protonation states. If this is a "
                         f"titratable dummy proton, build the site with add_hydrogen=True "
                         f"or supply a fully-protonated structure; otherwise the residue "
@@ -1137,9 +1484,10 @@ class ProtonationBuilder:
         # Return TitrationSite metadata
         return TitrationSite(
             residue_index=residue.index,
-            residue_name=residue.name,
+            residue_name=name,
             protonation_states=states,
-            current_state=0
+            current_state=0,
+            family=self.forcefield.getResidueFamily(name),
         )
 
 

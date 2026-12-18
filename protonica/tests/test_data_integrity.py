@@ -1,12 +1,13 @@
 """
 Integrity checks on the shipped reference data.
 
-The experimental pKa table (``data/pKa.json``) and the calibrated reference energies
-(``data/reference_energies/amber10_tip3p/charge_accumulation.json``) must describe exactly the
-residues the builder can titrate, key for key: the acceptance criterion pairs each channel's pKa
-1:1 with a reference energy, so a stray entry in one table without a match in the other (the old
-ARG/NTER/CTER placeholders) would either sit unused or, once made reachable, feed the criterion an
-uncalibrated 0.0. These tests pin that the three sources agree.
+The experimental pKa table (``data/pKa.json``) must describe exactly what the builder can titrate,
+key for key: the residues of its name map and the terminal families of ``ff19SB-constph.xml``; the
+calibrated reference energies (``data/reference_energies/amber10_tip3p/charge_accumulation.json``)
+exactly what ``amber10-constph.xml`` titrates, the side chains. The acceptance criterion pairs each
+channel's pKa 1:1 with a reference energy, so a stray entry in one table without a match in the
+other (the old ARG/NTER/CTER placeholders) would either sit unused or, once made reachable, feed the
+criterion an uncalibrated 0.0. These tests pin that the sources agree.
 
 They also pin which of histidine's two channels holds which pKa. The table is keyed by the proton a
 channel removes, while a tautomer is named after the proton it keeps, so the two values are easy to
@@ -28,6 +29,9 @@ from protonica.titration_data import TitrationSite
 # The residues the builder can actually build (the values of the name map): AS4, GL4, HIP, CYS,
 # LYS, TYR. This is the single source of truth the data tables are checked against.
 SUPPORTED = set(TITRATABLE_NAME_MAP.values())
+# The families of the titratable termini, which only ff19SB-constph.xml defines: NTERM, NTERM_GLY,
+# NTERM_PRO, CTERM, CTERM_GLY, CTERM_PRO.
+TERMINAL_FAMILIES = set(CpHForceField(str(DATA_DIR / "ff19SB-constph.xml")).protonation_families.values())
 
 
 def _load(*parts):
@@ -42,13 +46,17 @@ def _channels(residues):
 
 def test_pka_table_covers_exactly_the_builder_supported_residues():
     pka = _load("pKa.json")["residues"]
-    assert set(pka) == SUPPORTED
+    assert TERMINAL_FAMILIES == {"NTERM", "NTERM_GLY", "NTERM_PRO", "CTERM", "CTERM_GLY", "CTERM_PRO"}
+    assert set(pka) == SUPPORTED | TERMINAL_FAMILIES
 
 
 def test_pka_and_reference_energies_share_identical_keys():
+    # the shipped reference energies cover the side chains amber10-constph.xml titrates; it has no termini
+    amber10 = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
+    assert SUPPORTED <= set(amber10.listTitratableResidues()) and not amber10.protonation_families
     pka = _load("pKa.json")["residues"]
     acc = _load("reference_energies", "amber10_tip3p", "charge_accumulation.json")["residues"]
-    assert _channels(pka) == _channels(acc)
+    assert _channels({k: v for k, v in pka.items() if k in SUPPORTED}) == _channels(acc)
 
 
 def test_every_calibrated_reference_energy_is_finite_and_nonzero():

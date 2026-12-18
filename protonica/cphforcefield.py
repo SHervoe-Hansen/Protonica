@@ -202,6 +202,11 @@ class CpHForceField(ForceField):
     state as a residue template (see :meth:`getResidueStates`), so that bonds, angles, torsions
     and the CMAP map switch along with the charges and Lennard-Jones parameters.
 
+    A ``<Protons>`` block may name a ``family`` (``<Protons number_of_states="2" family="NTERM">``):
+    the key under which the residue's pKa and reference free energies are looked up, shared by every
+    residue template of the family, as the titratable termini of ``ff19SB-constph.xml`` share one per
+    family (see :meth:`getResidueFamily`).
+
     Parameters
     ----------
     *xml_files : str
@@ -220,6 +225,8 @@ class CpHForceField(ForceField):
         reference energy ``g_k``, and its proton count; its bonds, angles, torsions and CMAP
         map are filled on the first :meth:`getResidueStates` call for the residue, when its
         states change atom types.
+    protonation_families : dict of {str: str}
+        ``residue_name -> family`` for the residues whose ``<Protons>`` block names one.
     """
 
     # residue_name -> list of ProtonationState (declared at class level so the type is
@@ -233,6 +240,7 @@ class CpHForceField(ForceField):
         super().__init__(*xml_files)
         self._xml_files = list(xml_files)
         self.protonation_states = {}
+        self.protonation_families: Dict[str, str] = {}
         self._residue_elements: Dict[str, ET.Element] = {}
         self._bonded_terms_derived: set = set()
         for xml_file in xml_files:
@@ -273,6 +281,17 @@ class CpHForceField(ForceField):
         if res_name in self.protonation_states:
             self._ensureBondedTerms(res_name)
         return copy.deepcopy(self.protonation_states.get(res_name, []))
+
+    def getResidueFamily(self, res_name: str) -> Optional[str]:
+        """
+        The family a residue's ``<Protons>`` block names, or ``None``.
+
+        A site of the residue looks its pKa and reference free energies up under the family (see
+        :attr:`~protonica.titration_data.TitrationSite.reference_key`), so that every residue template
+        of the family shares them: ``ff19SB-constph.xml`` gives each titratable terminus one of six
+        families, ``NTERM``, ``NTERM_GLY``, ``NTERM_PRO``, ``CTERM``, ``CTERM_GLY`` and ``CTERM_PRO``.
+        """
+        return self.protonation_families.get(res_name)
 
     def listTitratableResidues(self) -> List[str]:
         """
@@ -402,6 +421,13 @@ class CpHForceField(ForceField):
                     UserWarning,
                 )
             self.protonation_states[res_name] = residue_states
+            family = protons.get('family')
+            if family is not None:
+                if not family.strip():
+                    raise ValueError(f"Residue '{res_name}' names an empty family in its <Protons> block.")
+                self.protonation_families[res_name] = family
+            else:
+                self.protonation_families.pop(res_name, None)
 
     @staticmethod
     def _resolveXmlPath(xml_file: str) -> str:
@@ -453,8 +479,9 @@ class CpHForceField(ForceField):
         Fill ``bonds``, ``angles``, ``torsions`` and ``cmap`` of every state of ``res_name``.
 
         Each state is registered as a residue template of its own, with the state's atom types,
-        on a throwaway copy of the force field; the capped tripeptide ACE-X-NME is built with it
-        and every bonded term that touches the residue is read off the System. A proton that is
+        on a throwaway copy of the force field; the residue is capped on the side of each external
+        bond (ACE-X-NME; a C-terminal residue ACE-X, an N-terminal one X-NME), built with it, and
+        every bonded term that touches the residue is read off the System. A proton that is
         a dummy in a state keeps its type, so its terms come out the same in every state. Terms
         that reach the caps are checked to be the same in every state (the backbone classes do
         not change with the protonation), except the CMAP map, which is assigned per residue
@@ -466,14 +493,15 @@ class CpHForceField(ForceField):
         template_types = {a.get('name'): a.get('type') for a in atom_elems}
         bonds = [(b.get('atomName1'), b.get('atomName2')) for b in element.findall('Bond')]
         external = [b.get('atomName') for b in element.findall('ExternalBond')]
-        if sorted(external) != ["C", "N"]:
+        if not external or not set(external) <= {"C", "N"} or len(set(external)) != len(external):
             raise NotImplementedError(
-                f"{res_name}: per-state bonded terms are derived in a peptide-capped tripeptide, "
-                f"which needs the residue's external bonds to be N and C (found {external}).")
+                f"{res_name}: per-state bonded terms are derived in a peptide-capped compound, which "
+                f"needs the residue's external bonds to be N, C or both (found {external}).")
+        caps = (["ACE"] if "N" in external else []) + (["NME"] if "C" in external else [])
         # a fresh copy per residue: the temporary templates registered below would otherwise
         # make the copy's own template matching ambiguous for the next residue
         plain = ForceField(*self._xml_files)
-        for cap in ("ACE", "NME"):
+        for cap in caps:
             if cap not in plain._templates:
                 raise NotImplementedError(
                     f"{res_name}: deriving per-state bonded terms needs the {cap} template.")
@@ -500,7 +528,7 @@ class CpHForceField(ForceField):
                 template.addExternalBond(index_of[name])
             plain._templates.pop(template_name, None)
             plain.registerResidueTemplate(template)
-            topology, residue = self._cappedTopology(plain, res_name, names, template_types, bonds)
+            topology, residue = self._cappedTopology(plain, res_name, names, template_types, bonds, caps)
             system = plain.createSystem(topology, nonbondedMethod=app.NoCutoff, constraints=None,
                                         rigidWater=False, removeCMMotion=False,
                                         residueTemplates={residue: template_name})
@@ -571,13 +599,17 @@ class CpHForceField(ForceField):
                 setattr(state, kind, kept)
 
     @staticmethod
-    def _cappedTopology(plain: ForceField, res_name: str, names, template_types, bonds):
-        """ACE-X-NME with X's atoms from the residue element; returns the topology and X."""
+    def _cappedTopology(plain: ForceField, res_name: str, names, template_types, bonds, caps=("ACE", "NME")):
+        """
+        X capped by ``caps`` (ACE before it, NME after it: ACE-X-NME, ACE-X or X-NME) with X's atoms
+        from the residue element; returns the topology and X.
+        """
         topology = app.Topology()
         chain = topology.addChain("A")
         by_residue = []
         residue_x = None
-        for label in ("ACE", res_name, "NME"):
+        labels = (["ACE"] if "ACE" in caps else []) + [res_name] + (["NME"] if "NME" in caps else [])
+        for label in labels:
             residue = topology.addResidue(label, chain)
             atoms = {}
             if label == res_name:
@@ -596,8 +628,8 @@ class CpHForceField(ForceField):
                 for i, j in template.bonds:
                     topology.addBond(added[i], added[j])
             by_residue.append(atoms)
-        topology.addBond(by_residue[0]["C"], by_residue[1]["N"])
-        topology.addBond(by_residue[1]["C"], by_residue[2]["N"])
+        for before, after in zip(by_residue, by_residue[1:]):
+            topology.addBond(before["C"], after["N"])
         return topology, residue_x
 
     @staticmethod

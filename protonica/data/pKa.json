@@ -1,11 +1,12 @@
 {
-  "_comment": "Experimental model-compound pKa values in water: the reference set of Amber's constant-pH implementation (cpin PKA_CORR).",
+  "_comment": "Experimental model-compound pKa values in water: the reference set of Amber's constant-pH implementation (cpin PKA_CORR), and for the titratable termini of ff19SB-constph.xml, which Amber does not titrate, those of alanine pentapeptides (Thurlkill et al. 2006).",
 
   "sources": [
     "Y. Nozaki and C. Tanford, Examination of titration behavior, Methods Enzymol. 11, 715-734 (Elsevier, 1967).",
     "D. Bashford, D. A. Case, C. Dalvit, L. Tennant and P. E. Wright, Electrostatic calculations of side-chain pKa values in myoglobin and comparison with NMR data for histidines, Biochemistry 32, 8045-8056 (1993) -- histidine tautomer channels.",
     "M. Tanokura, 1H-NMR study on the tautomerism of the imidazole ring of histidine residues: I. Microscopic pK values and molar ratios of tautomers in histidine-containing peptides, Biochim. Biophys. Acta 742, 576-585 (1983) -- which tautomer each histidine channel forms; its values for N-acetyl-histidine methylamide, 6.53 to the N-epsilon2-H tautomer and 6.92 to the N-delta1-H one, as quoted by M. R. Preimesberger et al., Biochemistry 54, 6896 (2015).",
-    "J. Kyte, Structure in Protein Chemistry, 2nd ed. (Garland Science, 2006)."
+    "J. Kyte, Structure in Protein Chemistry, 2nd ed. (Garland Science, 2006).",
+    "R. L. Thurlkill, G. R. Grimsley, J. M. Scholtz and C. N. Pace, pK values of the ionizable groups of proteins, Protein Sci. 15, 1214-1218 (2006) -- the termini: the alpha-amino group (8.0) and the alpha-carboxyl group (3.67) of alanine pentapeptides at 25 C, taken for every terminal family (no comparable values exist for glycine and proline termini)."
   ],
 
   "conditions": {
@@ -19,6 +20,7 @@
   },
 
   "channel_keys": "Each value belongs to one deprotonation channel and is keyed by the titratable proton that channel removes ('default': every titratable proton of the residue). A histidine tautomer is named after the proton it KEEPS, so the names cross over: 'HD1' is the pKa of HIP -> HIE and 'HE2' that of HIP -> HID. Experiment finds HIE, the N-epsilon2-H tautomer, the favoured neutral form (Tanokura 1983), so the lower value belongs to 'HD1' and the model compound's neutral forms stand at HIE:HID = 4:1. Amber's cpin has the two the other way round: PKA_CORR 7.1, 0.6 and 0.0 for HIP, HID and HIE, i.e. 6.5 for HIP -> HID and 7.1 for HIP -> HIE, hence HID:HIE = 4:1. Exchange the two values to reproduce an Amber run.",
+  "terminal_keys": "A titratable terminus is looked up by its family, not its residue template: NTERM and CTERM for every residue type but glycine and proline, NTERM_GLY, NTERM_PRO, CTERM_GLY and CTERM_PRO for those two (ff19SB-constph.xml; the family attribute of the template's <Protons> block).",
 
   "residues": {
     "AS4": {
@@ -39,6 +41,24 @@
     },
     "CYS": {
       "default": 8.5
+    },
+    "NTERM": {
+      "default": 8.0
+    },
+    "NTERM_GLY": {
+      "default": 8.0
+    },
+    "NTERM_PRO": {
+      "default": 8.0
+    },
+    "CTERM": {
+      "default": 3.67
+    },
+    "CTERM_GLY": {
+      "default": 3.67
+    },
+    "CTERM_PRO": {
+      "default": 3.67
     }
   }
 }

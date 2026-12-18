@@ -97,7 +97,12 @@ sim.context.setPositions(modeller.positions)
 {meth}`~protonica.protonationbuilder.ProtonationBuilder.findTitratableResidues` returns a
 `(residue_index, residue_name)` pair for every aspartate, glutamate, histidine, lysine, cysteine, and
 tyrosine it recognizes. A cysteine in a disulfide bond is identified from the `SG`-`SG` connectivity and
-excluded. Passing the full list to
+excluded, and so, with a warning, is a residue at a chain end (such as lysozyme's Lys1): its side-chain
+states are those of a residue inside a chain and would overwrite the charges of its terminal amine or
+carboxylate. Where the force field titrates the termini (`ff19SB-constph.xml`, see the force-field
+guide), {meth}`~protonica.protonationbuilder.ProtonationBuilder.findTitratableTermini` lists them as
+`(residue_index, "N" or "C")` pairs, and passing them as `termini=` titrates them as sites of their
+own, after the side chains. Passing the full list to
 {meth}`~protonica.protonationbuilder.ProtonationBuilder.initializeTitrationSites` titrates every site,
 whereas passing a subset of the indices titrates only those. The builder accepts either standard residue
 names (`ASP`, `GLU`, `HIS`, and so on) or the AMBER constant-pH names (`AS4`, `GL4`, `HIP`) and

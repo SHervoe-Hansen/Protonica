@@ -305,24 +305,36 @@ class TitrationSite:
     residue_index : int
         Index of the residue in the OpenMM topology.
     residue_name : str
-        Residue name (e.g. ``"AS4"``, ``"GL4"``, ``"HIP"``).
+        Name of the residue template whose states the site has (e.g. ``"AS4"``, ``"GL4"``,
+        ``"HIP"``; a terminus: ``"NALA"``, ``"CALA4"``).
     protonation_states : list of ProtonationState
         All enumerated protonation states for this residue.
     current_state : int, default=0
         Index into :attr:`protonation_states` of the currently active state.
+    family : str, optional
+        The family the template's ``<Protons>`` block names (``family="NTERM"``), under which the
+        site's pKa and reference free energy are looked up, shared by every template of the family
+        (the titratable termini of ``ff19SB-constph.xml``). ``None``: the residue name is the key.
     """
 
     residue_index: int
     residue_name: str
     protonation_states: List[ProtonationState]
     current_state: int = 0
+    family: Optional[str] = None
+
+    @property
+    def reference_key(self) -> str:
+        """The key of the site's pKa and reference free energies: its family, else its residue name."""
+        return self.family if self.family is not None else self.residue_name
 
     def __repr__(self) -> str:
+        family = "" if self.family is None else f", family={self.family!r}"
         return (
             f"TitrationSite(residue_name={self.residue_name!r}, "
             f"residue_index={self.residue_index}, "
             f"protonation_states={self.protonation_states}, "
-            f"current_state={self.current_state})"
+            f"current_state={self.current_state}{family})"
         )
 
     def getTitratableHydrogens(self) -> List[str]:

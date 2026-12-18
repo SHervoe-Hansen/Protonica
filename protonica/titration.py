@@ -95,7 +95,7 @@ def assign_macrostates(sites: List[TitrationSite], pka_map: Dict[str, Any]) -> N
     """
     residues = pka_map.get("residues", {})
     for site in sites:
-        res = residues.get(site.residue_name)
+        res = residues.get(site.reference_key)
         titratable = set(site.getTitratableHydrogens())
         if res is None or not titratable:
             continue  # no pKa data or no dummy protons: leave the proton-count fallback
@@ -177,15 +177,16 @@ def protonation_bias(proposal: Proposal, titration_sites: List[TitrationSite],
                 f"{site.residue_name}) for state change {old_idx} -> {new_idx}."
             )
 
-        pka_res = pka_residues.get(site.residue_name, {})
-        gref_res = gref_residues.get(site.residue_name, {})
+        key = site.reference_key
+        pka_res = pka_residues.get(key, {})
+        gref_res = gref_residues.get(key, {})
         for name, nu in toggling:
             pka = pka_res.get(name, pka_res.get("default"))
             if pka is None:
-                raise ValueError(f"No pKa defined for {site.residue_name}:{name}.")
+                raise ValueError(f"No pKa defined for {key}:{name}.")
             dg_ref = gref_res.get(name, gref_res.get("default"))
             if dg_ref is None:
-                raise ValueError(f"No reference energy defined for {site.residue_name}:{name}.")
+                raise ValueError(f"No reference energy defined for {key}:{name}.")
 
             bias += nu * (ln10 * rt_energy * (pH - pka) + dg_ref * u.kilojoule_per_mole)
 
