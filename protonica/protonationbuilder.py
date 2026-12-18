@@ -1334,6 +1334,77 @@ def _changing_atom_indices(site) -> set:
     return {idx for idx, values in params_by_index.items() if len(values) > 1}
 
 
+def _shared_atom_parameters(site) -> Dict[int, Tuple[float, float, float]]:
+    """A site's atoms whose ``(charge, sigma, epsilon)`` every state shares, with that value."""
+    values: Dict[int, set] = {}
+    for state in site.protonation_states:
+        for atom in state.atoms:
+            nb = atom.nonbonded_params
+            values.setdefault(atom.index, set()).add((nb.charge, nb.sigma, nb.epsilon))
+    return {index: next(iter(v)) for index, v in values.items() if len(v) == 1 and index is not None}
+
+
+def _rebaseSharedParameters(nonbonded_force, titration_sites, particle_params, exception_by_pair,
+                            adjacency, coulomb14scale, lj14scale,
+                            tolerance: float = 1e-5) -> Dict[int, Tuple[float, float, float]]:
+    """
+    Set the atoms that every state of their site gives the same parameters, where the force differs,
+    to those parameters, and recompute every scaled 1-4 exception they take part in.
+
+    Updates ``particle_params`` and ``exception_by_pair`` in place, so that the caller's per-state
+    binding reads the rebased build state. A pair whose other atom changes with its own site's state
+    is recomputed here from that atom's build value and bound per state afterwards; a pair of two
+    rebased atoms of two sites depends on neither state. Returns the rebased atoms and their
+    parameters (empty when every state agrees with the force, as for a force field whose templates
+    carry a state's parameters).
+
+    Raises
+    ------
+    ValueError
+        If an exception to be recomputed does not follow the uniform 1-4 scale with Lorentz-Berthelot
+        combining from the force's own particle parameters -- the model every recomputation assumes,
+        which the per-state binding checks for the atoms that change -- so that such a force field is
+        refused rather than silently rewritten.
+    """
+    rebased: Dict[int, Tuple[float, float, float]] = {}
+    build = list(particle_params)
+    for site in titration_sites:
+        for index, params in _shared_atom_parameters(site).items():
+            if any(abs(a - b) > 1e-12 * max(1.0, abs(b)) for a, b in zip(params, particle_params[index])):
+                rebased[index] = params
+    for index, (charge, sigma, epsilon) in rebased.items():
+        nonbonded_force.setParticleParameters(index, charge, sigma, epsilon)
+        particle_params[index] = (charge, sigma, epsilon)
+    done = set()
+    for index in rebased:
+        for other, distance in _distances_within(adjacency, index).items():
+            pair = frozenset((index, other))
+            if distance != 3 or pair in done or pair not in exception_by_pair:
+                continue
+            done.add(pair)
+            exc_index, cp_force, sigma_force, eps_force = exception_by_pair[pair]
+            p1, p2, _, _, _ = nonbonded_force.getExceptionParameters(exc_index)
+            # the force's exception must follow the 1-4 model from its own build parameters, or the
+            # recomputation below would silently replace a force field's own choice
+            cp_build, sigma_build, eps_build = _reconstruct_14_exception(
+                p1, p2, build, coulomb14scale, lj14scale)
+            no_well = eps_build == 0.0 and eps_force <= _EXCEPTION_EPSILON_FLOOR
+            if (abs(cp_build - cp_force) > tolerance * max(1.0, abs(cp_force))
+                    or (not no_well and abs(sigma_build - sigma_force) > tolerance * max(1.0, abs(sigma_force)))
+                    or abs(eps_build - eps_force) > tolerance * max(1.0, abs(eps_force))):
+                raise ValueError(
+                    f"The 1-4 exception {exc_index} (atoms {p1}, {p2}) of an atom whose parameters every "
+                    f"state shares does not follow the uniform 1-4 scale with Lorentz-Berthelot combining: "
+                    f"(chargeProd, sigma, epsilon) = ({cp_force:.6g}, {sigma_force:.6g}, {eps_force:.6g}) in "
+                    f"the force, ({cp_build:.6g}, {sigma_build:.6g}, {eps_build:.6g}) from its particle "
+                    f"parameters, so it cannot be rebased onto the states' parameters.")
+            charge_prod, sigma, epsilon = _reconstruct_14_exception(
+                p1, p2, particle_params, coulomb14scale, lj14scale)
+            nonbonded_force.setExceptionParameters(exc_index, p1, p2, charge_prod, sigma, epsilon)
+            exception_by_pair[pair] = (exc_index, charge_prod, sigma, epsilon)
+    return rebased
+
+
 def _reconstruct_14_exception(idx1, idx2, particle_params, coulomb14scale, lj14scale,
                               state_params=None):
     """
@@ -1428,6 +1499,13 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
     call rebuilds the ``exceptions`` lists from scratch -- and a no-op for forces that define
     no exceptions or sites whose atoms never change parameters.
 
+    An atom that every state of its site gives the same parameters, but that the force was built
+    with others (a residue template whose charges are no state's, as ff19SB-constph.xml's
+    titratable templates keep ff19SB's own charges for residues that are not titrated), is first
+    rebased onto the states' parameters: its particle parameters and every scaled 1-4 exception
+    it takes part in are set in the force, once, since no state changes them. This is the one
+    change the function makes to the force itself.
+
     Parameters
     ----------
     nonbonded_force : openmm.NonbondedForce
@@ -1505,6 +1583,17 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
     adjacency = _bond_adjacency(topology)
     coulomb14scale, lj14scale = _extract_nonbonded_14_scales(
         nonbonded_force, particle_params, tolerance)
+
+    # Atoms that every state of their site gives the same parameters, but that the force was built
+    # with others: a force field whose residue templates carry other charges than their states
+    # (ff19SB-constph.xml keeps ff19SB's own charges on its titratable templates, for residues that
+    # are not titrated, while its states carry constant-pH charges). ProtonationLambdas.register sets
+    # their particle parameters to the states' value, but no offset carries them, so no state's
+    # exceptions would either. Rebase them here, once, onto the states' value -- the particle
+    # parameters and every scaled 1-4 exception they take part in, at the 1-4 scales of the build
+    # state -- so that the per-state binding below, and its verification, read a consistent force.
+    _rebaseSharedParameters(nonbonded_force, titration_sites, particle_params, exception_by_pair,
+                            adjacency, coulomb14scale, lj14scale, tolerance)
 
     for site_id, site in enumerate(titration_sites):
         changing = changing_by_site[site_id]
