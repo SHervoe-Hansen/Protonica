@@ -90,9 +90,9 @@ class ProtonationController:
       Use when this controller's bookkeeping is the source of truth.
     * *Authoritative* -- :meth:`setStateVector`, :meth:`pushCurrentState` -- write
       every site unconditionally. Use to (re)assert control over the Context when
-      an external writer (the builder, or the NCMC switching protocol) may have
-      changed parameters without going through this controller. The controller is
-      **not** the only writer of the ``NonbondedForce``, so restores must force.
+      an external writer (the NCMC switching protocol) may have moved the globals
+      without going through this controller. The controller is **not** the only writer
+      of those globals, so restores must force.
     """
 
     def __init__(self, simulation, titration_sites):
@@ -422,7 +422,7 @@ class ProtonationController:
 
         This makes it the correct way to restore a snapshot (e.g. to revert a
         rejected move): it reverts the Context even when an external writer such as
-        the NCMC protocol changed the charges without updating ``current_state``.
+        the NCMC protocol moved the globals without updating ``current_state``.
 
         Parameters
         ----------

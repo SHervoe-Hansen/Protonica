@@ -16,8 +16,8 @@ This module implements the two halves of that calibration:
   :func:`macrostate_charging_free_energy` (with :func:`charging_free_energy` / :func:`bar` as a
   lower-level cross-check). Because the dummy-proton model changes only partial charges between
   states (Lennard-Jones parameters are identical, verified per residue), the transformation is a
-  pure electrostatic charging along the SAME linear-charge path the NCMC switch uses
-  (:class:`protonica.ncmc.LinearPerturbation`, scaled 1-4 exceptions included). No softcore, no
+  pure electrostatic charging along the SAME linear path the NCMC switch uses (the site's globals,
+  :meth:`protonica.offsets.ProtonationLambdas.interpolated`, scaled 1-4 exceptions included). No softcore, no
   endpoint singularity. The free energy is estimated by equilibrium sampling at a ladder of lambda
   windows and the multistate Bennett acceptance ratio (:func:`mbar`); a channel represented by
   several protonated microstates (a carboxylate's four syn/anti x OD1/OD2 rotamers) is
@@ -769,9 +769,9 @@ def _lambda_driver(simulation, site_index: int, from_state: int, to_state: int):
 
     :meth:`~protonica.offsets.ProtonationLambdas.interpolated` blends the two states' globals
     linearly and the parameters are affine in the globals, so the path is exactly the linear charge
-    interpolation :class:`~protonica.ncmc.LinearPerturbation` produced: bit-identical in double
-    precision, and on a GPU differing only by that platform's own precision, to which a base write
-    is equally subject.
+    interpolation a direct base-parameter write would produce: bit-identical in double precision,
+    and on a GPU differing only by that platform's own precision, to which a base write is equally
+    subject.
 
     Every one of the site's globals is written on each call, so the site's incoming state cannot
     leak into the windows; it is saved here and handed back by ``restore``.
@@ -812,7 +812,7 @@ def charging_free_energy(simulation: "CpHSimulation", protonated_state: int,
     Charging free energy ``G(deprotonated) - G(protonated)`` of the model compound.
 
     Samples equilibrium MD at each lambda window along the linear-charge path between the two
-    states (the exact path :class:`protonica.ncmc.LinearPerturbation` drives, scaled 1-4
+    states (the exact path the NCMC switch drives through the site's globals, scaled 1-4
     exceptions included), evaluates the reduced energy at the neighboring windows, and
     combines adjacent-window BAR estimates. The context's charge state is snapshotted and
     restored, so the caller's protonation bookkeeping is left untouched.

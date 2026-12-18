@@ -458,6 +458,8 @@ def test_titration_occupancy_is_exact_on_the_frozen_residue(ff):
             sim.runCpHMD(1, 1, record=False)
             if k >= 100:
                 occ.append(1 if sim.protonation.getStateVector()[0] == 1 else 0)
+            if k % 100 == 0:
+                _assert_consistent(sim)                # Context, controller and site agree
         fraction = float(np.mean(occ))
         # two-state chain, non-null proposal with probability 1/2: tau = (1 + lam) / (1 - lam)
         a01, a10 = min(1.0, 10 ** (4.0 - ph)), min(1.0, 10 ** (ph - 4.0))
@@ -817,3 +819,104 @@ def test_constant_ph_residue_names_in_a_pdb_are_refused_with_a_clear_error(ff):
     positions = [mm.Vec3(0, 0, 0)] * bare.getNumAtoms() * u.nanometer
     with pytest.raises(ValueError, match="not bonded"):
         ff19sb.prepare_topology(bare, positions, ff, add_hydrogens=False)
+
+
+# ---------------------------------------------------------------------------
+# Bookkeeping: the Context, the controller and the sites agree after every kind of move
+# ---------------------------------------------------------------------------
+
+def _assert_consistent(sim):
+    """Globals at the vertex of current_state, controller vector equal to the sites, energy at that vertex."""
+    lambdas = sim._lambdas
+    sites = sim.titration.titration_data.titration_sites
+    vector = sim.protonation.getStateVector()
+    assert vector == [s.current_state for s in sites]
+    for site_index, state in enumerate(vector):
+        for name, value in lambdas.vertex(site_index, state).items():
+            assert sim.context.getParameter(name) == value, (site_index, name)
+    e = sim.context.getState(getEnergy=True).getPotentialEnergy()
+    lambdas.set_state_vector(sim.context, vector)
+    assert sim.context.getState(getEnergy=True).getPotentialEnergy() == e
+
+
+@pytest.mark.parametrize("kind, prescreen", [("AS4", False), ("HIP", False), ("AS4", True)])
+def test_bookkeeping_stays_consistent_through_accepted_rejected_and_stopped_moves(ff, kind, prescreen):
+    import random
+    from protonica.prescreen import InherentPKaPrescreen
+    random.seed(20261218)
+    topology, positions, system, sites, replaced = _prepared(ff, kind)
+    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+                        scheduler=Scheduler(pair_probability=0.0), reference_energies=_gref(kind),
+                        perturbation_steps=1, propagation_steps=0,
+                        prescreen=InherentPKaPrescreen(leniency_kT=0.5) if prescreen else None)
+    ctx = sim.context
+    ctx.setPositions(positions)
+    ctx.setVelocitiesToTemperature(300 * u.kelvin, 2)
+    site = sim.titration.titration_data.titration_sites[0]
+    # a reference energy near the vacuum jump keeps both directions alive
+    e_by_state = []
+    for s in range(len(site.protonation_states)):
+        sim._lambdas.set_state(ctx, 0, s)
+        e_by_state.append(ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole))
+    sim._lambdas.set_state(ctx, 0, site.current_state)
+    jump = e_by_state[-1] - e_by_state[0] if kind == "AS4" else 0.0
+    sim.titration.gref_map["residues"][kind]["default"] = -jump
+    _assert_consistent(sim)
+    outcomes = set()
+    for ph in (2.0, 4.0, 7.0):
+        sim.setpH(ph)
+        for _ in range(60):
+            before = sim.protonation.getStateVector()
+            attempts, accepted, switches = sim.titration.n_attempts, sim.titration.n_accepted, sim.titration.n_switches
+            sim.runCpHMD(1, 2, record=False)
+            after = sim.protonation.getStateVector()
+            _assert_consistent(sim)
+            if sim.titration.n_attempts > attempts:
+                if sim.titration.n_accepted > accepted:
+                    outcomes.add("accepted"); assert after != before
+                elif sim.titration.n_switches > switches:
+                    outcomes.add("rejected"); assert after == before
+                else:
+                    outcomes.add("stopped"); assert after == before
+            else:
+                assert after == before
+    # the chain is stochastic (the integrator's random stream is not seeded), so only the outcomes
+    # that every run produces are required here; accepted moves are checked for consistency in
+    # test_titration_occupancy_is_exact_on_the_frozen_residue, which is deterministic
+    assert ("stopped" if prescreen else "rejected") in outcomes, outcomes
+    assert sim.titration.n_attempts > 0
+    # the counters add up
+    tm = sim.titration
+    assert tm.n_accepted <= tm.n_switches <= tm.n_attempts
+    assert tm.acceptance_rate == pytest.approx(tm.n_accepted / tm.n_attempts)
+    assert tm.switch_acceptance_rate == pytest.approx(tm.n_accepted / tm.n_switches)
+    assert sim.prescreen_rate == pytest.approx(1 - tm.n_switches / tm.n_attempts)
+
+
+def test_the_hybrid_engine_refuses_full_parameter_states_and_leaves_the_system_pristine(ff):
+    from protonica.hybrid import GBSoluteModel, HybridGBOptions
+    topology, positions, system, sites, replaced = _prepared(ff, "AS4")
+    nb = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
+    with pytest.raises(NotImplementedError, match="hybrid engine"):
+        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE, hybrid=HybridGBOptions(),
+                      reference_energies=_gref("AS4"))
+    # refused before the System was touched: the same System still builds with the NCMC engine
+    assert nb.getNumGlobalParameters() == 0 and nb.getNumParticleParameterOffsets() == 0
+    CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+                  scheduler=Scheduler(pair_probability=0.0), reference_energies=_gref("AS4"))
+    # the sites alone, without their custom forces, are refused by the GB model as well
+    plain = ff.createSystem(topology, **SYSTEM_KWARGS)
+    plain_nb = next(f for f in plain.getForces() if isinstance(f, mm.NonbondedForce))
+    bindNonbondedExceptions(plain_nb, topology, sites)
+    with pytest.raises(NotImplementedError, match="Lennard-Jones"):
+        GBSoluteModel(plain, topology, sites, HybridGBOptions(), platform=REFERENCE)
+
+
+def test_the_legacy_base_parameter_writer_refuses_an_offset_registered_force(ff):
+    from protonica.ncmc import LinearPerturbation
+    topology, positions, system, sites, replaced = _prepared(ff, "AS4")
+    ctx, lambdas = _bound_context(system, topology, sites)
+    nb = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
+    s1, s0 = sites[0].protonation_states[1], sites[0].protonation_states[0]
+    with pytest.raises(RuntimeError, match="offsets"):
+        LinearPerturbation().apply(nb, s1.atoms, s0.atoms, 1.0, s1.exceptions, s0.exceptions)

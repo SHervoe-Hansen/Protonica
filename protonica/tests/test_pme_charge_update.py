@@ -1,7 +1,9 @@
 """
-Guards the correctness the NCMC switch and the calibration estimator both rely on: that
-changing charges via ``LinearPerturbation.apply`` + ``NonbondedForce.updateParametersInContext``
-gives the SAME PME energy as a freshly built context with those charges.
+Guards a correctness the NCMC switch and the calibration estimator used to rely on directly and
+their offset-driven successors still assume of the platform: that changing charges via
+``LinearPerturbation.apply`` + ``NonbondedForce.updateParametersInContext`` (the pre-offset
+delivery, a direct base write) gives the SAME PME energy as a freshly built context with those
+charges.
 
 Every (de)protonation changes the system's NET charge, so the reciprocal (k-space) sum, the
 self-energy (~ sum q^2), and the net-charge/plasma correction must all be recomputed on the
@@ -69,8 +71,8 @@ def test_linear_perturbation_update_matches_fresh_pme_context(lam):
     fresh_system, _ = _build(qi[0], qi[1])
     energy_fresh = _energy(fresh_system, positions)
 
-    # UPDATED (the production/calibration path): build state 0, then LinearPerturbation.apply
-    # to lambda + updateParametersInContext.
+    # UPDATED (a direct base write, the pre-offset delivery): build state 0, then
+    # LinearPerturbation.apply to lambda + updateParametersInContext.
     updated_system, nonbonded = _build(_Q0[0], _Q0[1])
     context = mm.Context(updated_system, mm.VerletIntegrator(1.0 * u.femtosecond), _REF)
     context.setPositions(positions)

@@ -313,6 +313,31 @@ class CpHSimulation(Simulation):
                 raise ValueError(
                     "The hybrid engine needs a topology, to strip the solvent and assign the GB "
                     "radii.")
+            # Full-parameter states (protonica.ff19sb) carry bonded and CMAP terms in forces that
+            # read the lambda globals and change Lennard-Jones parameters; the hybrid engine
+            # decides its moves on the solute's nonbonded energy alone. Refused here, while the
+            # System is still pristine (GBSoluteModel checks again for direct use).
+            for i in range(system.getNumForces()):
+                force = system.getForce(i)
+                if isinstance(force, mm.NonbondedForce) or not hasattr(force, "getNumGlobalParameters"):
+                    continue
+                if any(force.getGlobalParameterName(j).startswith("protonica_lambda_")
+                       for j in range(force.getNumGlobalParameters())):
+                    raise NotImplementedError(
+                        f"{force.getName() or type(force).__name__} carries state-dependent terms "
+                        "of the protonation states (protonica.ff19sb); the hybrid engine decides "
+                        "its moves on the solute's nonbonded energy alone and does not support "
+                        "them.")
+            for site in titration_sites:
+                for atom_index in {a.index for s in site.protonation_states for a in s.atoms
+                                   if a.index is not None}:
+                    lj = {(a.nonbonded_params.sigma, a.nonbonded_params.epsilon)
+                          for s in site.protonation_states for a in s.atoms if a.index == atom_index}
+                    if len(lj) > 1:
+                        raise NotImplementedError(
+                            f"site {site.residue_name} {site.residue_index} changes Lennard-Jones "
+                            "parameters between its states; the hybrid engine supports charge-only "
+                            "protonation states.")
         if prescreen is not None:
             # Also checked by TitrationManager, for direct construction; here so that a misnamed
             # site or proton is refused before the System is mutated below.
@@ -598,7 +623,10 @@ class CpHSimulation(Simulation):
 
         A no-op when no log is open (:attr:`protonation_log` is ``None``), so it is always
         safe to call. The record stores the current MD step and simulation time, the current
-        solution ``pH``, and the per-site protonation-state indices.
+        solution ``pH``, and the per-site protonation-state indices as the sites hold them; a
+        ``current_state`` edited by hand after construction reaches the Context only at the next
+        :meth:`runCpHMD` (or :meth:`~protonica.protonation.ProtonationController.pushCurrentState`),
+        so record after that, not before.
 
         Parameters
         ----------

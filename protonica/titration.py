@@ -685,7 +685,6 @@ class TitrationManager:
                                      if self.move is self.ncmc_move else None)
                     return False
             log_correction = log_g_rev - log_g
-        self.n_switches += 1
 
         # Snapshot programmatic state vector to allow easy reversion
         state_vector_snapshot = self.protonation.getStateVector()
@@ -693,6 +692,7 @@ class TitrationManager:
         # Execute the move: the NCMC switch (which modifies the OpenMM parameters and coordinates
         # as it goes), or the hybrid move's GB evaluation (which touches neither).
         work, cached_context = self.move.run(proposal)
+        self.n_switches += 1
 
         accepted = self._acceptMove(proposal, work, log_correction)
 
@@ -776,9 +776,9 @@ class TitrationManager:
         """
         Updates the Python-side tracking arrays following an accepted move.
 
-        Note: The NCMC execution already pushes the updated nonbonded parameters
-        (charges, sigma, epsilon) to the GPU Context. This method strictly synchronizes
-        the Python bookkeeping variables.
+        The switch already left the site's globals at the new vertex, so the Context holds the
+        new state; this advances ``current_state`` through the controller, whose idempotent
+        rewrite of the same globals is harmless.
 
         Parameters
         ----------
@@ -786,5 +786,4 @@ class TitrationManager:
             The accepted move containing the indices of the altered sites and states.
         """
         for site_idx, new_state_idx in zip(proposal.sites, proposal.new_states):
-            # strict=False avoids a redundant updateParametersInContext call
             self.protonation.setState(site_idx, new_state_idx, strict=False)

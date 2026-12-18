@@ -365,6 +365,7 @@ class LinearPerturbation:
             lam: float = 0.0,
             exceptions_from: Optional[List[ExceptionParams]] = None,
             exceptions_to: Optional[List[ExceptionParams]] = None,
+            ignore_offsets: bool = False,
     ) -> None:
         """
         Apply interpolated nonbonded parameters for a given λ.
@@ -393,6 +394,10 @@ class LinearPerturbation:
         exceptions_to : list[ExceptionParams], optional
             Scaled 1-4 exceptions of the target state; must align 1:1 with
             ``exceptions_from`` by exception index.
+        ignore_offsets : bool, default=False
+            Write the base parameters although ``nonbonded`` carries parameter offsets. Correct only
+            for a Context whose ``protonica_lambda_`` globals are all zero; their defaults encode the
+            state each site was registered in, so zero them on a copy first.
 
         Raises
         ------
@@ -400,12 +405,24 @@ class LinearPerturbation:
             If ``atoms_from`` and ``atoms_to`` differ in length, a paired atom's index does
             not match, or the exception lists differ in length or exception index.
         RuntimeError
-            If an atom has no topology index (its state was never bound to a system).
+            If an atom has no topology index (its state was never bound to a system), or if
+            ``nonbonded`` carries parameter offsets and ``ignore_offsets`` is ``False``.
         """
 
         # --------------------------
         # Sanity checks
         # --------------------------
+        if not ignore_offsets and (nonbonded.getNumParticleParameterOffsets()
+                                   or nonbonded.getNumExceptionParameterOffsets()):
+            raise RuntimeError(
+                "LinearPerturbation writes base parameters, but this NonbondedForce carries "
+                "parameter offsets (ProtonationLambdas.register): the Context evaluates "
+                "base + sum(global * offset), so a base write lands on the intended parameters only "
+                "while every global of the site is zero, and the custom forces of protonica.ff19sb "
+                "do not follow it. Drive the switch with ProtonationLambdas.interpolated / "
+                "set_state instead, or pass ignore_offsets=True on a copy whose protonica_lambda_ "
+                "globals you have zeroed (their defaults encode the state each site was registered "
+                "in).")
         if len(atoms_from) != len(atoms_to):
             raise ValueError(
                 f"atoms_from ({len(atoms_from)}) and atoms_to ({len(atoms_to)}) size mismatch"

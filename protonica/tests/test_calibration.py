@@ -21,7 +21,6 @@ from openmm import Platform, unit as u
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
-from protonica.ncmc import LinearPerturbation
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 from protonica.calibration import (
     CalibrationProtocol,
@@ -251,19 +250,17 @@ def _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3, current_stat
 
 
 def _direct_energy_difference(sim, nb):
-    """U(deprotonated) - U(protonated) at the current fixed configuration."""
-    pert = LinearPerturbation()
-    site = sim.titrationSites[0]
-    a_from, a_to = site.protonation_states[0].atoms, site.protonation_states[1].atoms
+    """U(state 1) - U(state 0) of the first site at the current fixed configuration, via its globals."""
+    lambdas = sim._lambdas
+    saved = {name: sim.context.getParameter(name) for name in lambdas.site_names(0)}
 
-    def energy(lam):
-        pert.apply(nb, a_from, a_to, lam)
-        nb.updateParametersInContext(sim.context)
+    def energy(state):
+        lambdas.set_state(sim.context, 0, state)
         return sim.context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
 
-    diff = energy(1.0) - energy(0.0)
-    pert.apply(nb, a_from, a_to, 0.0)                       # restore protonated charges
-    nb.updateParametersInContext(sim.context)
+    diff = energy(1) - energy(0)
+    for name, value in saved.items():                        # put the site back as it was found
+        sim.context.setParameter(name, value)
     return diff
 
 
@@ -298,11 +295,10 @@ def test_charging_free_energy_restores_context_charges():
 
 @pytest.mark.parametrize("estimator", [charging_free_energy, charging_free_energy_mbar])
 def test_charging_windows_correct_from_a_non_reference_state(estimator):
-    # The windows drive the charging path by writing the force's BASE parameters, but under
-    # parameter offsets the Context evaluates base + sum(global * offset). Those agree only while
-    # the site's globals are zero (its reference state, index 0 here). A simulation sitting in any
-    # other state -- what runCpHMD or a preset state vector leaves behind -- must still give the
-    # same free energy, and must be handed back in the state it arrived in.
+    # The windows drive the charging path through the site's globals, every one of which is
+    # written per call, so a simulation sitting in any state other than the reference -- what
+    # runCpHMD or a preset state vector leaves behind -- must give the same free energy and be
+    # handed back as it arrived.
     reference, _ = _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3)
     expected = _result_delta_g(estimator(reference, 0, 1, _fixed_config_protocol()))
 

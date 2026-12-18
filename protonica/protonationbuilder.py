@@ -1138,8 +1138,8 @@ class ProtonationBuilder:
 # ===========================================================================
 #
 # A titratable atom's particle parameters (charge, sigma, epsilon) change as it
-# (de)protonates, and the CpHMD writers interpolate/set them via
-# ``NonbondedForce.setParticleParameters``. The *scaled 1-4 exceptions* that involve those
+# (de)protonates, and the switches deliver the change through parameter offsets on the
+# site's globals (protonica.offsets). The *scaled 1-4 exceptions* that involve those
 # atoms carry a charge product ``coulomb14scale * q_i * q_j`` (and a scaled Lennard-Jones
 # term) that must change in lock-step -- otherwise the 1-4 electrostatics stay frozen at
 # whatever state the system was built in, giving a Hamiltonian inconsistent with the
@@ -1405,10 +1405,10 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
     1-4 interactions (bond distance exactly three) and (b) involve an atom whose parameters
     change across the site's states, then reconstructs each such exception's
     ``(chargeProd, sigma, epsilon)`` for every state and stores it on
-    :attr:`~protonica.titration_data.ProtonationState.exceptions`. The discrete
-    (:meth:`protonica.protonation.ProtonationController._writeStateParams`) and NCMC
-    (:meth:`protonica.ncmc.LinearPerturbation.apply`) writers then keep the 1-4 terms in sync
-    with the particle parameters as a residue (de)protonates.
+    :attr:`~protonica.titration_data.ProtonationState.exceptions`.
+    :meth:`~protonica.offsets.ProtonationLambdas.register` turns them into exception parameter
+    offsets, so the discrete and NCMC switches, which drive the site's globals, keep the 1-4
+    terms in sync with the particle parameters as a residue (de)protonates.
 
     Exclusions (1-2 and 1-3 pairs) are skipped: their ``chargeProd`` and ``epsilon`` are
     zero in every state, so they never need updating. The function is idempotent -- each

@@ -76,8 +76,8 @@ class ExceptionParams:
     involves a titratable atom, ``chargeProd`` (and, if the force field varies them,
     ``sigma``/``epsilon``) are state-dependent: they must track the atom's charge as it
     (de)protonates, exactly as the per-particle parameters do. This record caches, per
-    protonation state, the exception's identity and its scaled parameters so the discrete
-    and NCMC writers can push them into the force alongside the particle parameters.
+    protonation state, the exception's identity and its scaled parameters, from which the
+    parameter offsets that the switches drive are built alongside the particle offsets.
 
     Attributes
     ----------

@@ -35,8 +35,9 @@ change, stays in the ``NonbondedForce``.
 
 Not covered in this iteration: tyrosine (ff19SB ships no deprotonated template), titratable
 residues at a chain terminus (their templates carry no CMAP) and cysteines in a disulfide bridge,
-which are skipped with a warning unless asked for; the hybrid engine's GB model; and reference free
-energies, which have to be calibrated for this parameter set and are passed in explicitly.
+which are skipped with a warning unless asked for; the hybrid engine, which refuses these states
+since it decides its moves on the solute's nonbonded energy alone; and reference free energies,
+which have to be calibrated for this parameter set and are passed in explicitly.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.

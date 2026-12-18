@@ -12,8 +12,8 @@ parameters. These tests cover the three moving parts of that fix:
   so it stays non-excluded across the Context's frozen partition (the dummy-proton problem) even
   when its reference-state value is zero, and switch it by driving the global parameter rather
   than rewriting the force.
-- ``LinearPerturbation.apply`` -- still interpolates the exceptions along a lambda schedule (now
-  used for the calibration windows, not the production switch).
+- ``LinearPerturbation.apply`` -- still interpolates the exceptions along a lambda schedule (no
+  longer used by the production switch or the calibration windows, which drive the globals).
 
 The synthetic four-atom chain gives exact, hand-checkable values; the real AMBER AS4 site
 exercises the end-to-end path with genuine dummy protons.

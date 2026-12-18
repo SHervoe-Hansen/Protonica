@@ -84,7 +84,8 @@ the reference p$K_\mathrm{a}$ table and the pre-screen apply as usual.
   terminus**, whose terminal templates carry no CMAP term, and **cysteines in a disulfide bridge**:
   all three are skipped with a warning by the default selection and refused with an error when
   asked for explicitly.
-- **The hybrid engine**, whose GB model is set up for the shipped force field.
+- **The hybrid engine**, which decides its moves on the solute's nonbonded energy alone and would
+  ignore the bonded and CMAP changes; it refuses these states with an error.
 - **The long-range dispersion correction** under PME is computed once by OpenMM from the
   parameters of each site's initial state (the base parameters plus the offsets at the globals'
   default values) and is not updated along a switch. At the deprotonated vertex of an aspartate

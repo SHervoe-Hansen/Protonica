@@ -470,6 +470,29 @@ class GBSoluteModel:
                 break
         if explicit_nb is None:
             raise ValueError("The system has no NonbondedForce to take the solute parameters from.")
+        # The move is decided on the solute's nonbonded energy alone. Protonation states whose
+        # bonded or CMAP terms also change (protonica.ff19sb) carry those terms in other forces
+        # that read the lambda globals; this model would ignore them and accept moves wrongly.
+        for force in system.getForces():
+            if isinstance(force, mm.NonbondedForce) or not hasattr(force, "getNumGlobalParameters"):
+                continue                        # the offsets' own globals live on NonbondedForces
+            names = [force.getGlobalParameterName(i) for i in range(force.getNumGlobalParameters())]
+            if any(name.startswith("protonica_lambda_") for name in names):
+                raise NotImplementedError(
+                    "The hybrid engine decides its moves on the solute's nonbonded energy, but "
+                    f"{force.getName() or type(force).__name__} carries state-dependent terms of "
+                    "the protonation states; full-parameter states (protonica.ff19sb) are not "
+                    "supported by the hybrid engine.")
+        for site in self.titration_sites:
+            for atom_index in {a.index for s in site.protonation_states for a in s.atoms
+                               if a.index is not None}:
+                lj = {(a.nonbonded_params.sigma, a.nonbonded_params.epsilon)
+                      for s in site.protonation_states for a in s.atoms if a.index == atom_index}
+                if len(lj) > 1:
+                    raise NotImplementedError(
+                        f"site {site.residue_name} {site.residue_index} changes Lennard-Jones "
+                        "parameters between its states; the hybrid engine supports charge-only "
+                        "protonation states.")
 
         self.solute_atoms = np.asarray(selectGBSoluteAtoms(topology), dtype=int)
         local = {int(atom): k for k, atom in enumerate(self.solute_atoms)}

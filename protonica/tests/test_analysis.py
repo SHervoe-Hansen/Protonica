@@ -163,3 +163,19 @@ def test_command_line_writes_the_tables(tmp_path, capsys):
     data = json.loads((tmp_path / "out_pka.json").read_text())
     assert {s["resname"] for s in data["sites"]} == {"AS4", "CYS"}
     assert (tmp_path / "out_titration.csv").read_text().count("\n") == 1 + 2 * 6
+
+
+
+def test_from_logs_checks_the_logged_states_against_the_force_field(tmp_path):
+    # A log whose states outrun the force field's state list (another force field, or a corrupt
+    # header) is refused with a message, not an IndexError deep in the averaging.
+    from protonica.io import CpHMDLogWriter, SWEEP_LOG_FORMAT
+    from protonica.analysis import TitrationCurves
+    header = {"format": SWEEP_LOG_FORMAT, "system_name": "x", "temperature_K": 300.0, "ionic_strength_M": 0.0,
+              "residues": {"1": {"name": "AS4", "chain": "A", "resSeq": 1, "possible_states": list(range(6))}}}
+    path = str(tmp_path / "a.pro")
+    with CpHMDLogWriter.create(path, header, sync=False) as writer:
+        for step in range(10):
+            writer.append(step=step, time=float(step), pH=4.0, states=[step % 6])
+    with pytest.raises(ValueError, match="defines 5"):
+        TitrationCurves.from_logs(path)

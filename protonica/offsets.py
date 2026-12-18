@@ -148,8 +148,8 @@ class ProtonationLambdas:
 
         Empty for a single-state site (which needs no global). Setting all of them to zero selects
         that site's reference state, which is also the setting under which the force's *base*
-        parameters are the ones the ``Context`` evaluates; code that writes base parameters
-        directly (the calibration lambda windows) relies on that.
+        parameters are the ones the ``Context`` evaluates; a fresh Context built from the System
+        starts there unless the defaults say otherwise.
         """
         return list(self._names[site_index].values())
 

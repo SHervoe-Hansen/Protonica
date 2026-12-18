@@ -416,6 +416,11 @@ class TitrationCurves:
                 site_flags = flags.get(meta["name"])
                 if site_flags is None:
                     continue
+                if any(s >= len(site_flags) for s in meta["possible_states"]):
+                    raise ValueError(
+                        f"{meta['name']} ({residue_id}) logs states {list(meta['possible_states'])} "
+                        f"but the force field {forcefield_xml or 'shipped with Protonica'} defines "
+                        f"{len(site_flags)}; pass the force field the run used.")
                 stats = block_average([site_flags[r[residue_id]] for r in records], burnin=burnin)
                 site = sites.setdefault(residue_id, SiteCurve(
                     residue_id, meta["name"], int(meta["resSeq"]), meta.get("chain", "")))
