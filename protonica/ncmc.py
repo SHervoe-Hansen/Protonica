@@ -45,6 +45,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+import warnings
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Iterator, List, Optional, Tuple
@@ -53,7 +54,7 @@ import numpy as np
 import openmm as mm
 from openmm import unit as u
 
-from .integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
+from .integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_FRICTION_VARIABLE,
                          SEGMENT_ORDER_PERTURB_FIRST, SEGMENT_ORDER_SYMMETRIC,
                          armNCMCSwitch, ncmcOnDeviceSwitch, readNCMCWork, splitPropagation)
 from .titration_data import Atom, ExceptionParams
@@ -112,6 +113,79 @@ def restore_state(context: mm.Context, cached_state: Tuple[np.ndarray, np.ndarra
     context.setPeriodicBoxVectors(*box)
     context.setPositions(pos)
     context.setVelocities(vel)
+
+
+#: the structural integrators that keep the velocity half a step behind the positions (leapfrog): a
+#: switch converts their velocities to synchronous ones and back, and a rejection reverses them with
+#: :func:`leapfrog_reversed_velocities` (OpenMM's LangevinIntegrator subclasses LangevinMiddleIntegrator)
+LEAPFROG_INTEGRATORS = (mm.LangevinMiddleIntegrator, mm.LangevinIntegrator, mm.VerletIntegrator)
+
+
+def particle_masses(context: mm.Context) -> np.ndarray:
+    """The masses of a context's particles, in daltons."""
+    system = context.getSystem()
+    return np.array([system.getParticleMass(i).value_in_unit(u.dalton) for i in range(system.getNumParticles())])
+
+
+def leapfrog_kick(context: mm.Context, step_size: u.Quantity, masses: Optional[np.ndarray] = None,
+                  groups: int = -1) -> np.ndarray:
+    """
+    One kick of a leapfrog integrator at the context's positions and state, ``dt F(x)/m`` in nm/ps, from
+    the forces of ``groups`` (the integrator's integration force groups); zero on massless particles.
+    """
+    masses = particle_masses(context) if masses is None else masses
+    forces = (context.getState(getForces=True, groups=groups).getForces(asNumpy=True)
+              .value_in_unit(u.kilojoule_per_mole / u.nanometer))
+    kick = np.zeros_like(forces)
+    moving = masses > 0.0
+    kick[moving] = step_size.value_in_unit(u.picosecond) * forces[moving] / masses[moving, None]
+    return kick
+
+
+def _nm_per_ps(velocities) -> np.ndarray:
+    if isinstance(velocities, u.Quantity):
+        velocities = velocities.value_in_unit(u.nanometer / u.picosecond)
+    return np.asarray(velocities, dtype=float)
+
+
+def leapfrog_reversed_velocities(context: mm.Context, velocities, step_size: u.Quantity,
+                                 masses: Optional[np.ndarray] = None, groups: int = -1) -> u.Quantity:
+    """
+    The momentum reversal of a leapfrog integrator's state ``(x(t), v)`` at the context's positions.
+
+    A leapfrog integrator -- OpenMM's ``LangevinMiddleIntegrator``, which
+    :func:`~protonica.integrator.createCpHMDIntegrator` uses for the structural sampling, and its
+    ``LangevinIntegrator`` and ``VerletIntegrator`` -- keeps the velocity half a step behind the
+    positions, ``v = v(t - dt/2)``; its synchronous velocity is ``v + dt F(x)/2m``. Its trajectory through
+    ``x(t)`` runs backwards from ``-v(t + dt/2) = -(v(t - dt/2) + dt F(x(t))/m)``, the synchronous
+    velocity negated and converted back: that map is the integrator's time reversal (an involution, as
+    a momentum flip must be), and the friction and noise of the Langevin integrators are symmetric under
+    it. Negating the stored half-step velocity alone is not a time reversal: it leaves every degree of
+    freedom's synchronous velocity off by ``dt F/m`` from it and adds on average ``dt^2 <F^2>/(2m)`` of
+    kinetic energy per reversal, about a tenth of ``kT/2`` for a hydrogen's bending or a heavy atom's
+    stretching at 2 fs. With attempts every few dozen steps that heats a solute faster than the
+    thermostat removes the heat, until the integration fails.
+
+    Parameters
+    ----------
+    context : openmm.Context
+        The context, at the positions ``x(t)`` and in the Hamiltonian (the protonation state's globals)
+        whose forces the integrator's next step would use.
+    velocities : numpy.ndarray or openmm.unit.Quantity
+        The stored velocities ``v(t - dt/2)``, in nm/ps when unitless.
+    step_size : openmm.unit.Quantity
+        The integrator's time step.
+    masses : numpy.ndarray, optional
+        The particle masses in daltons (read from the context's System if not given).
+    groups : int, default=-1
+        The force groups the integrator integrates (all by default).
+
+    Returns
+    -------
+    openmm.unit.Quantity
+        The reversed velocities, in nm/ps; massless particles (virtual sites) keep ``-v``.
+    """
+    return -(_nm_per_ps(velocities) + leapfrog_kick(context, step_size, masses, groups)) * (u.nanometer / u.picosecond)
 
 
 # ============================================================
@@ -221,7 +295,7 @@ def suspend_thermostats(context: mm.Context) -> Iterator[List[mm.Force]]:
 
     * The propagation is deliberately a deterministic, time-reversible velocity-Verlet kernel, and
       that is what makes the rejection protocol of :meth:`NCMCMove.reject` exact: a rejected move
-      returns to ``(x_0, -v_0)`` because the reverse switch is the exact time-reversal of the
+      returns to ``x_0`` with the momenta reversed because the reverse switch is the exact time-reversal of the
       forward one (Nilmeier et al., PNAS 2011). Velocity collisions injected at unspecified points
       along the protocol are not part of that construction, so the accumulated work would be paired
       with a switch the acceptance criterion does not describe.
@@ -837,18 +911,78 @@ class NCMCMove:
         self.rejection_velocities = rejection_velocities
         self.temperature = temperature
         self._lambdas = lambdas
+        #: the (cached state, reversed velocities) of the last switch, for its rejection
+        self._reversal = None
+        self._masses = None
+        structural = compound_integrator.getIntegrator(MD_INTEGRATOR_INDEX)
+        #: the structural integrator keeps half-step velocities: a rejection applies its reversal
+        self._leapfrog = isinstance(structural, LEAPFROG_INTEGRATORS)
+        #: the last switch started from converted (synchronous) velocities, for accept to convert back
+        self._converted = False
+        if not self._leapfrog and not isinstance(structural, mm.CustomIntegrator):
+            warnings.warn(
+                f"NCMCMove treats the velocities of the structural integrator {type(structural).__name__} "
+                f"as synchronous with the positions (the switch uses them as they are and a rejection "
+                f"negates them); for a leapfrog integrator or one with extended variables (a Nose-Hoover "
+                f"chain) that is not its time reversal, and rejections heat the system.", stacklevel=2)
+
+    def _structural(self) -> mm.Integrator:
+        return self.compound_integrator.getIntegrator(MD_INTEGRATOR_INDEX)
+
+    def _converts(self) -> bool:
+        """
+        Whether a switch converts the velocities: the structural integrator keeps half-step ones and the
+        switch's propagator synchronous ones (velocity Verlet). A thermostatted propagator (the hybrid
+        engine's relaxation, LFMiddle, marked by its friction variable) keeps half-step ones as well.
+        """
+        if not self._leapfrog:
+            return False
+        propagator = self.compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+        if isinstance(propagator, mm.CustomIntegrator):
+            names = {propagator.getGlobalVariableName(i) for i in range(propagator.getNumGlobalVariables())}
+            return NCMC_FRICTION_VARIABLE not in names
+        return not isinstance(propagator, LEAPFROG_INTEGRATORS)
+
+    def _kick(self) -> np.ndarray:
+        """The structural integrator's kick ``dt F/m`` at the context's positions and state, nm/ps."""
+        if self._masses is None:
+            self._masses = particle_masses(self.context)
+        structural = self._structural()
+        return leapfrog_kick(self.context, structural.getStepSize(), self._masses,
+                             structural.getIntegrationForceGroups())
+
+    def _set_velocities(self, velocities) -> None:
+        """Set the velocities, projected onto the constraints at the structural integrator's tolerance."""
+        self.context.setVelocities(velocities)
+        self.context.applyVelocityConstraints(self._structural().getConstraintTolerance())
+
+    def _reversed(self, velocities) -> u.Quantity:
+        """
+        The momentum reversal of the structural sampling at the context's positions and state: the
+        leapfrog time reversal ``-(v + dt F/m)`` for a leapfrog integrator
+        (:func:`leapfrog_reversed_velocities`), ``-v`` for any other.
+        """
+        if self._leapfrog:
+            return -(_nm_per_ps(velocities) + self._kick()) * (u.nanometer / u.picosecond)
+        return -_nm_per_ps(velocities) * (u.nanometer / u.picosecond)
 
     def run(self, proposal):
         """
         Run the NCMC switch for one proposal, returning the work and a pre-switch snapshot.
 
         Caches the current ``(positions, velocities, box)``, then drives the switching protocol,
-        interpolating each proposal site's global parameters along its ``old -> new`` edge. On any
+        interpolating each proposal site's global parameters along its ``old -> new`` edge. The switch
+        propagates with velocity Verlet, whose velocities are synchronous with the positions; a leapfrog
+        structural integrator's lag half a step (:data:`LEAPFROG_INTEGRATORS`), so the switch starts
+        from ``v_0 + dt F(x_0)/2m``, and :meth:`accept` converts the end point's velocities back. A
+        thermostatted (LFMiddle) propagator, marked by its friction variable, keeps half-step velocities
+        and is not converted; any other ``CustomIntegrator`` propagator is taken to keep synchronous
+        ones. On any
         failure the cached coordinates are restored AND the globals are put back on the old-state
         vertices before re-raising, so a switch that dies part way through does not leave the Context
         at a fractional protonation state. On success the Context is left in the SWITCHED state (new
-        charges, propagated coordinates); the caller either accepts it as-is or calls :meth:`reject`
-        to revert.
+        charges, propagated coordinates, synchronous velocities); the caller calls :meth:`accept` to
+        keep it or :meth:`reject` to revert.
 
         Parameters
         ----------
@@ -889,6 +1023,17 @@ class NCMCMove:
             return coefficients
 
         cached = cache_state(self.context)
+        # The synchronous starting velocity, and the momentum reversal a rejection applies, both need
+        # the forces at x_0 in the old state, which the context holds now and not after the switch.
+        reverse = self.rejection_velocities == "reverse"
+        self._converted = self._converts()
+        if self._leapfrog:
+            u0, kick = _nm_per_ps(cached[1]), self._kick()
+            self._reversal = (cached, -(u0 + kick) * (u.nanometer / u.picosecond)) if reverse else None
+            if self._converted:
+                self._set_velocities((u0 + 0.5 * kick) * (u.nanometer / u.picosecond))
+        else:
+            self._reversal = (cached, -cached[1]) if reverse else None
 
         try:
             work = self.driver.run(self.context, self.compound_integrator, apply_at, arm)
@@ -900,17 +1045,30 @@ class NCMCMove:
             # again matches the caller's unchanged current_state.
             restore_state(self.context, cached)
             apply_at(0.0)
+            self._converted = False
+            self._reversal = None
             raise
 
         return work, cached
 
     def accept(self, proposal, cached_state):
         """
-        Nothing to do on acceptance: :meth:`run` already left the Context in the switched state.
+        Finish an accepted switch: hand its synchronous velocities back to a leapfrog structural
+        integrator as ``v - dt F(x)/2m``, with the forces at the end point in the new state (nothing to
+        do when no conversion took place: another structural integrator, or a thermostatted propagator,
+        whose velocities are half-step ones already); :meth:`run` already left the Context in the
+        switched state.
 
-        Present so :class:`~protonica.titration.TitrationManager` can finish every accepted move
-        the same way, whichever engine ran it (the hybrid move applies its move here).
+        :class:`~protonica.titration.TitrationManager` finishes every accepted move this way, whichever
+        engine ran it (the hybrid move applies its move here). Code that runs a switch and keeps its end
+        point must call it too.
         """
+        self._reversal = None
+        if self._converted:
+            self._converted = False
+            velocities = (self.context.getState(getVelocities=True).getVelocities(asNumpy=True)
+                          .value_in_unit(u.nanometer / u.picosecond))
+            self._set_velocities((velocities - 0.5 * self._kick()) * (u.nanometer / u.picosecond))
 
     def reject(self, cached_state):
         """
@@ -922,8 +1080,17 @@ class NCMCMove:
         al., PNAS 2011). Positions are always restored to ``x_0``; the velocities are then
         set according to ``self.rejection_velocities``:
 
-        * ``"reverse"`` -- flipped to ``-v_0`` (the standard NCMC momentum flip; required for
-          detailed balance when velocities are carried across moves rather than resampled).
+        * ``"reverse"`` -- reversed (the standard NCMC momentum flip; required for detailed
+          balance when velocities are carried across moves rather than resampled). For a
+          leapfrog structural integrator (:data:`LEAPFROG_INTEGRATORS`, the
+          ``LangevinMiddleIntegrator`` of :func:`~protonica.integrator.createCpHMDIntegrator`
+          among them), whose stored velocity is half a step behind the positions, the reversal is
+          its time reversal at ``x_0``, ``-(v_0 + dt F(x_0)/m)``
+          (:func:`leapfrog_reversed_velocities`): the switch's synchronous starting velocity negated
+          and converted back, with the forces of the old state, computed before the switch (or here,
+          from the restored positions and the context's state, for a snapshot that no switch of this
+          move took); for any other integrator, ``-v_0``. The result is projected onto the
+          constraints.
         * ``"reinitialize"`` -- redrawn from the Maxwell-Boltzmann distribution at
           ``self.temperature``. Because that distribution is symmetric in ``v``, resampling
           makes the momentum flip unnecessary; this is a velocity Gibbs move.
@@ -934,10 +1101,16 @@ class NCMCMove:
             The ``(positions, velocities, box vectors)`` snapshot from :func:`cache_state`, taken before
             the switch.
         """
+        self._converted = False
         positions, velocities, box = cached_state
         self.context.setPeriodicBoxVectors(*box)                    # revert any barostat box change
         self.context.setPositions(positions)
         if self.rejection_velocities == "reverse":
-            self.context.setVelocities(-velocities)                 # (x_0, -v_0): momentum flip
+            reversal = self._reversal
+            self._reversal = None
+            if reversal is not None and reversal[0] is cached_state:
+                self._set_velocities(reversal[1])                   # computed at x_0 before the switch
+            else:
+                self._set_velocities(self._reversed(velocities))
         else:  # "reinitialize"
             self.context.setVelocitiesToTemperature(self.temperature)   # fresh Maxwell-Boltzmann

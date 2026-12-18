@@ -121,6 +121,49 @@ satisfies this ratio, because time-reversibility gives the reverse switch the wo
 reverse move carries the opposite occupancy change $-\nu_i$, so that its acceptance argument is the
 negative of the forward one. This is the criterion of the previous page.
 
+## The momentum reversal and the structural integrator
+
+A rejected move leaves the chain at the momentum-reversed starting point $\bar z_0$ (Nilmeier et al.,
+PNAS 2011), and the structural sampling between moves keeps the chain in the target distribution when
+it is reversible under the same reversal. What "momentum-reversed" means depends on the variables the
+structural integrator keeps. OpenMM's `LangevinMiddleIntegrator`, which
+{func}`~protonica.integrator.createCpHMDIntegrator` uses, is a leapfrog scheme: it keeps
+$(x(t), u)$ with $u = v(t-\Delta t/2)$, the velocity half a step behind the positions, while the
+switch's velocity-Verlet propagator works with the synchronous velocity
+
+$$
+v = S(u) = u + \frac{\Delta t\, F(x)}{2m}.
+$$
+
+The switch therefore starts from $S(u_0)$, with the forces at $x_0$ in the old protonation state, and an
+accepted switch hands its end point back to the structural integrator as $S^{-1}(v_M) = v_M - \Delta t\,
+F(x_M)/2m$, with the forces of the new state. In these variables the reversal is
+
+$$
+R = S^{-1}\circ(-1)\circ S:\ (x, u) \mapsto \left(x,\ -u - \frac{\Delta t\, F(x)}{m}\right),
+$$
+
+the negated velocity half a step ahead, and $\bar z$ means $R$ applied to $z$. $R$ is an involution, the
+leapfrog's own time reversal (one frictionless step from $R(x(t), u)$ lands on $x(t-\Delta t)$), and the
+friction and noise of the integrator are symmetric under it. A rejected move restores $x_0$ and sets
+$R(u_0)$, computed with the old state's forces before the switch
+({func}`~protonica.ncmc.leapfrog_reversed_velocities`); every change of velocities is projected onto the
+constraints. A structural integrator that keeps synchronous velocities needs no conversion and is
+reversed by $u \mapsto -u$; Protonica treats any integrator it does not know to be leapfrog that way and
+warns unless it is a `CustomIntegrator`.
+
+Both conversions matter in practice. Negating the stored half-step velocity, which is not a time
+reversal, adds on average $\Delta t^2\langle F^2\rangle/2m$ of kinetic energy per rejection, about a
+tenth of $k_\mathrm{B}T/2$ for a hydrogen's bending or a heavy atom's stretching at 2 fs: with an attempt
+every 50 steps that heated a capped histidine in water until the integration failed within a few dozen
+rejections. Handing velocities between the two conventions unconverted at the ends of an accepted
+switch heats the mobile atoms the same way, by the mismatch $\Delta t F/2m$ at each end. With the
+conversions, an accepted switch between two identical states retraces frictionless structural sampling
+of the same length and step, step for step (`protonica/tests/test_ncmc.py`). The conversions apply
+when the switch propagates with velocity Verlet; the hybrid engine's thermostatted relaxation
+propagator is an LFMiddle one, keeps half-step velocities like the structural integrator, and is not
+converted.
+
 ## Why the switch length is only efficiency
 
 The derivation nowhere assumed a particular number of segments or amount of propagation. It holds for

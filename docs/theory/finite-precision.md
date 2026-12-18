@@ -101,15 +101,18 @@ trajectory. Three features of the implementation keep the failures described abo
 First, the reverse trajectory is never integrated. The reverse switch appears in the derivation of the
 acceptance criterion as a theoretical device, and the algorithm never executes it. Before the switch,
 `cache_state` snapshots the positions, velocities, and box vectors. On rejection, `NCMCMove.reject`
-writes the cached positions back and negates the cached velocities, both in {mod}`protonica.ncmc`. The
-momentum flip that detailed balance requires is therefore realized exactly, by copying saved numbers,
-and the irreversibility of the integrator never enters the reject path. One related detail is worth
+writes the cached positions back and sets the momentum reversal of the cached velocities, computed from
+them and the forces at the cached positions before the switch, both in {mod}`protonica.ncmc` (see
+{doc}`ncmc-detailed-balance` for the reversal of the structural integrator's leapfrog velocities). The
+momentum flip that detailed balance requires is therefore realized from saved numbers, and the
+irreversibility of the integrator never enters the reject path. One related detail is worth
 knowing when the reverse trajectory *is* integrated, as the round-trip tests do: the LFMiddle Langevin
 step of the structural sampling leaves the velocities slightly off the constraint manifold (its random
-kick follows its velocity-constraint step), and the first RATTLE projection of a switch removes that
-component. Neither the work nor the trajectory of the mobile atoms depends on it, but a round trip
-started from a running simulation returns the velocities only up to that initial violation unless
-`Context.applyVelocityConstraints` is called first; the positions and the work return exactly either way.
+kick follows its velocity-constraint step). The move projects every velocity it sets onto the
+constraints, the switch's starting velocity included, so a round trip started from a running
+simulation returns the projected reversal of the starting velocities exactly, not their raw reversal;
+neither the work nor the trajectory of the mobile atoms depends on the discarded component, and the
+positions and the work return exactly.
 
 Second, the acceptance depends only on the realized forward path. The protocol work
 $W = \sum_k [U_{\lambda_{k+1}}(x_k) - U_{\lambda_k}(x_k)]$ is a functional of the single trajectory that
