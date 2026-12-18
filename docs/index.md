@@ -42,11 +42,11 @@ Protonica is under active development. None of the API calls are final.
 Titratable sites are identified automatically from the input structure. Aspartate and glutamate are
 represented as carboxylates carrying syn/anti dummy-proton microstates, histidine as its two neutral
 tautomers together with the doubly protonated form, and lysine, cysteine, and tyrosine as their
-respective acid-base pairs; cysteines engaged in disulfide bonds are recognized and excluded from the
-titration. Each titration attempt is accepted or rejected under a Monte Carlo criterion
-constructed from the experimental model-compound pKa, a reference free energy $\Delta G_\text{ref}$
-calibrated for the chosen force field and water model, and the non-equilibrium work expended during the
-NCMC switch.
+respective acid-base pairs; cysteines engaged in disulfide bonds and the side chains of residues at
+chain ends are recognized and excluded from the titration. Each titration attempt is accepted or rejected under a
+Monte Carlo criterion constructed from the experimental model-compound pKa, a reference free energy
+$\Delta G_\text{ref}$ calibrated for the chosen force field and water model, and the non-equilibrium
+work expended during the NCMC switch.
 
 Two kinds of move are available: a single-site protonation change, and a proton-transfer move that
 relocates a proton between two sites. Both are constructed to obey detailed balance without

@@ -1,4 +1,5 @@
 import os
+import warnings
 
 import pytest
 import numpy as np
@@ -766,3 +767,133 @@ def test_missing_heavy_atom_raises_distinct_error(cph_ff):
     builder = ProtonationBuilder(source, cph_ff, hydrodef_xml=HDEF)
     with pytest.raises(ValueError, match="missing heavy atoms"):
         builder.initializeTitrationSites([1], add_hydrogen=False, auto_fix_h=False, verbose=False)
+
+# =========================================================
+# Residues at chain ends
+# =========================================================
+
+def _chain_end(residue, end):
+    """
+    The shipped ACE-X-NME with one cap removed: X N-terminal (``end="N"``, ACE and X's amide proton
+    gone) or C-terminal (``end="C"``, NME gone and its N turned into X's OXT at a carboxylate bond
+    length).
+    """
+    pdb = app.PDBFile(os.path.join(_ROOT, "protonica", "data", "pdbs", f"ACE-{residue}-NME.pdb"))
+    x = pdb.getPositions(asNumpy=True).value_in_unit(unit.nanometer)
+    topology = app.Topology()
+    chain = topology.addChain()
+    new, positions = {}, []
+    drop = "ACE" if end == "N" else "NME"
+    for res in pdb.topology.residues():
+        if res.name == drop:
+            continue
+        r = topology.addResidue(res.name, chain)
+        for atom in res.atoms():
+            if end == "N" and res.name == residue and atom.name == "H":
+                continue
+            new[atom.index] = topology.addAtom(atom.name, atom.element, r)
+            positions.append(x[atom.index])
+        if end == "C" and res.name == residue:
+            c = next(a for a in res.atoms() if a.name == "C")
+            n = next(a for a in pdb.topology.atoms() if a.residue.name == "NME" and a.name == "N")
+            v = x[n.index] - x[c.index]
+            new["OXT"] = topology.addAtom("OXT", app.element.oxygen, r)
+            positions.append(x[c.index] + 0.125 * v / np.linalg.norm(v))
+            new[("bond", "OXT")] = (new[c.index], new["OXT"])
+    for a, b in pdb.topology.bonds():
+        if a.index in new and b.index in new:
+            topology.addBond(new[a.index], new[b.index])
+    if ("bond", "OXT") in new:
+        topology.addBond(*new[("bond", "OXT")])
+    return app.Modeller(topology, positions * unit.nanometer)
+
+
+@pytest.mark.parametrize("residue", ["LYS", "HIS", "ASP", "CYS", "TYR", "GLU"])
+@pytest.mark.parametrize("end", ["N", "C"])
+def test_a_residue_at_a_chain_end_is_not_titrated(cph_ff, residue, end):
+    # Its side-chain states are those of the residue inside a chain: applied to a terminal residue
+    # they overwrite the terminal amine's or carboxylate's charges (lysozyme's Lys1 carried +1.43).
+    structure = _chain_end(residue, end)
+    index = 0 if end == "N" else 1
+    with pytest.warns(UserWarning, match="chain end"):
+        builder = ProtonationBuilder(structure, cph_ff, hydrodef_xml=HDEF)
+    assert builder.titratable_residues == []
+    with pytest.warns(UserWarning, match="chain end"):
+        assert builder.findTitratableResidues() == []
+    with pytest.raises(ValueError, match="chain-terminal"):
+        builder.initializeTitrationSites([index], verbose=False)
+
+
+def test_a_chain_end_leaves_the_other_chains_titratable(cph_ff):
+    # LYS-NME (the lysine N-terminal) next to a capped ACE-ASP-NME: only the lysine is excluded.
+    structure = _chain_end("LYS", "N")
+    capped = app.PDBFile(os.path.join(_ROOT, "protonica", "data", "pdbs", "ACE-ASP-NME.pdb"))
+    shifted = [Vec3(p.x + 3.0, p.y, p.z) for p in capped.positions.value_in_unit(unit.nanometer)] * unit.nanometer
+    structure.add(capped.topology, shifted)
+    assert [r.name for r in structure.topology.residues()] == ["LYS", "NME", "ACE", "ASP", "NME"]
+    with pytest.warns(UserWarning, match="chain end"):
+        builder = ProtonationBuilder(structure, cph_ff, hydrodef_xml=HDEF)
+    assert builder.titratable_residues == [(3, "ASP")]
+    sites = builder.initializeTitrationSites([3], verbose=False)
+    assert [(s.residue_index, s.residue_name) for s in sites] == [(3, "AS4")]
+
+
+def test_a_residue_whose_peptide_bonds_the_topology_lacks_is_not_a_chain_end(cph_ff):
+    # tleap's PDB names the residue AS4, which PDBFile has no bond definitions for, so nothing bonds
+    # its N to ACE's C; the residue is inside the chain all the same (its N lies a bond length from it)
+    pdb = app.PDBFile(os.path.join(_HERE, "amber", "ACE-AS4-NME_leap.pdb"))
+    residue = list(pdb.topology.residues())[1]
+    n = next(a for a in residue.atoms() if a.name == "N")
+    assert not any(n in (a, b) and a.residue is not b.residue for a, b in pdb.topology.bonds())
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        builder = ProtonationBuilder(pdb, cph_ff, hydrodef_xml=HDEF)
+    assert builder.titratable_residues == [(1, "AS4")]
+
+
+def test_two_chain_ends_facing_each_other_without_a_bond_are_both_ends(cph_ff):
+    # ACE-LYS with OXT and LYS-NME with its amine, one chain, LYS's C 0.13 nm from the second LYS's N but
+    # not bonded to it (AmberPrmtopFile puts every residue in one chain, so a chain cut by TER, its atoms
+    # unmoved, looks like this): the terminal atoms, OXT and the amine protons, decide
+    pdb = app.PDBFile(os.path.join(_ROOT, "protonica", "data", "pdbs", "ACE-LYS-NME.pdb"))
+    x = pdb.getPositions(asNumpy=True).value_in_unit(unit.nanometer)
+    residues = list(pdb.topology.residues())
+    atom = {(r.index, a.name): a for r in residues for a in r.atoms()}
+    shift = x[atom[(2, "N")].index] - x[atom[(1, "N")].index]     # the second lysine's N where NME's was
+    topology = app.Topology()
+    chain = topology.addChain()
+    new, positions = {}, []
+
+    def copy(residue, offset, tag, skip=()):
+        r = topology.addResidue(residue.name, chain)
+        for a in residue.atoms():
+            if a.name not in skip:
+                new[(tag, a.index)] = topology.addAtom(a.name, a.element, r)
+                positions.append(x[a.index] + offset)
+        return r
+    copy(residues[0], 0.0, "a")
+    first = copy(residues[1], 0.0, "a")
+    c, o = x[atom[(1, "C")].index], x[atom[(1, "O")].index]
+    oxt = topology.addAtom("OXT", app.element.oxygen, first)
+    positions.append(c + 0.125 * (c - o) / np.linalg.norm(c - o))
+    second = copy(residues[1], shift, "b", skip=("H",))
+    n = x[atom[(1, "N")].index] + shift
+    amine = [topology.addAtom(name, app.element.hydrogen, second) for name in ("H", "H2", "H3")]
+    for v in ([0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 0.1]):
+        positions.append(n + np.array(v))
+    copy(residues[2], shift, "b")
+    for a, b in pdb.topology.bonds():
+        ends = {a.residue.index, b.residue.index}
+        if ends <= {0, 1}:
+            topology.addBond(new[("a", a.index)], new[("a", b.index)])
+        if ends <= {1, 2} and not (a.name == "H" or b.name == "H") and ends != {0, 1}:
+            topology.addBond(new[("b", a.index)], new[("b", b.index)])
+    topology.addBond(new[("a", atom[(1, "C")].index)], oxt)
+    for h in amine:
+        topology.addBond(new[("b", atom[(1, "N")].index)], h)
+    assert np.linalg.norm(c - n) < 0.15
+    structure = app.Modeller(topology, [Vec3(*(float(v) for v in p)) for p in positions] * unit.nanometer)
+    with pytest.warns(UserWarning, match="chain end"):
+        builder = ProtonationBuilder(structure, cph_ff, hydrodef_xml=HDEF)
+    assert builder._chainEnds() == {1: ("C",), 2: ("N",)}
+    assert builder.titratable_residues == []
