@@ -47,8 +47,8 @@ Either engine can pre-screen each attempt on an inherent p*K*ₐ before the swit
 of Chen and Roux, as in NAMD), which skips most of the switches that stand little chance without changing what is
 sampled; see `protonica.prescreen`.
 
-The protonation states are declared in XML next to the force field. With Amber ff19SB (`ff19SB_titration.xml`
-loaded after OpenMM's own `protein.ff19SB.xml`) every term that differs between the protonation forms of a
+The protonation states are declared in the force field's XML. With Amber ff19SB (`ff19SB-constph.xml`, OpenMM's
+own `protein.ff19SB.xml` with the protonation states added) every term that differs between the protonation forms of a
 residue switches with the state: charges, Lennard-Jones parameters, bonds, angles, torsions and the CMAP map,
 for histidine, lysine, cysteine, tyrosine (whose deprotonated state, which ff19SB lacks, takes Amber's
 constant-pH tyrosinate charges) and the four-placement carboxylates aspartate and glutamate.

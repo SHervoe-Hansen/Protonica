@@ -1,14 +1,18 @@
 """
 Tests of protonation states that switch more than their charges: the per-state atom types and
-bonded terms of protonica.titration_data, their derivation by CpHForceField from a titration
-XML loaded next to a plain force field, and protonica.stateterms, which carries the terms that
+bonded terms of protonica.titration_data, their derivation by CpHForceField from the
+<Protons> blocks of a force field, and protonica.stateterms, which carries the terms that
 differ between states along the lambda globals and reconciles the rest with the states. Amber
-ff19SB with ff19SB_titration.xml is the worked example: histidine, lysine, cysteine, tyrosine
+ff19SB is the worked example: ff19SB-constph.xml, OpenMM's ff19SB with Protonica's protonation
+states added, the way amber10-constph.xml carries them, for histidine, lysine, cysteine, tyrosine
 (whose deprotonated state ff19SB lacks: Amber's constant-pH tyrosinate charges on the ff19SB
 tyrosine, a charge-only switch), and the four-placement carboxylates AS4 and GL4, whose template
 types neither of their forms.
 
 Pinned here:
+- ff19SB-constph.xml is OpenMM's ff19SB, element for element, apart from the protonation states and
+  the two terms of the four-placement carboxylates, and builds the same System for every standard
+  residue,
 - the shipped force field has no state-dependent terms and the machinery leaves its systems alone,
 - the ff19SB states are derived from the templates (types, dummies, net charges, which terms differ),
   the carboxylate placements being the acid template with its proton on each oxygen,
@@ -28,7 +32,8 @@ Pinned here:
 - bookkeeping stays consistent through accepted, rejected and pre-screen-stopped moves,
 - the hybrid engine refuses such states before the System is touched, and states read from any
   file but the shipped force field need reference energies of their own,
-- a titration file whose states keep their types stays a charge-only definition.
+- a force field whose states keep their types stays a charge-only definition, and states in a
+  separate file loaded after OpenMM's ff19SB are the same states as in ff19SB-constph.xml.
 """
 import itertools
 import math
@@ -54,7 +59,7 @@ from protonica.titration_data import TitrationSite, has_state_dependent_terms, s
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
 FF19SB = "amber19/protein.ff19SB.xml"
-TITRATION_XML = os.path.join(str(DATA_DIR), "ff19SB_titration.xml")
+FF19SB_CONSTPH = os.path.join(str(DATA_DIR), "ff19SB-constph.xml")
 CONSTPH_XML = os.path.join(str(DATA_DIR), "amber10-constph.xml")
 KINDS = ["HIP", "LYS", "CYS", "TYR", "AS4", "GL4"]
 #: the kinds whose states change atom types, so that their bonded terms are derived per state
@@ -83,7 +88,7 @@ CARBOXYL_PAIRS = {"AS4": [("HD11", "OD1", "HD12"), ("HD21", "OD2", "HD22")],
 
 def _ff19sb_plain(*extra_files):
     """
-    Plain ff19SB (and ``extra_files``) with TYM, the deprotonated tyrosine ff19SB_titration.xml
+    Plain ff19SB (and ``extra_files``) with TYM, the deprotonated tyrosine ff19SB-constph.xml
     defines, as an ordinary residue template built here: ff19SB's tyrosine without HH, with its
     types and bonds, carrying the deprotonated charges of the shipped force field.
     """
@@ -107,7 +112,7 @@ def _ff19sb_plain(*extra_files):
 
 @pytest.fixture(scope="module")
 def ff():
-    return CpHForceField(FF19SB, TITRATION_XML)
+    return CpHForceField(FF19SB_CONSTPH)
 
 
 @pytest.fixture(scope="module")
@@ -252,7 +257,7 @@ def _representation_terms(topology, residue_index):
     The terms of the four-placement representation of a carboxylate (those coupling two of its
     titratable protons: the H-O-H angle and the improper on each oxygen), as the shipped
     amber10-constph force field builds them for the chain that holds the residue, with the
-    topology's atom indices: what the titration file must reproduce. No state carries them, since
+    topology's atom indices: what ff19SB-constph.xml must reproduce. No state carries them, since
     one of the two protons is a dummy in every state.
     """
     cache = _REPRESENTATION.setdefault(topology, {})
@@ -477,7 +482,7 @@ def test_carboxylate_placements_are_the_acid_with_its_proton_on_each_oxygen(ff, 
 
 
 def test_tyrosine_deprotonates_on_the_ff19sb_template_with_ambers_constant_ph_charges(ff, plain):
-    # ff19SB has no deprotonated tyrosine: the titration file keeps every ff19SB tyrosine type and takes
+    # ff19SB has no deprotonated tyrosine: ff19SB-constph.xml keeps every ff19SB tyrosine type and takes
     # the charges of Amber's constant-pH tyrosinate from the shipped force field, whose protonated
     # tyrosine carries exactly ff19SB's charges; the switch is a charge-only one
     states = ff.getResidueStates("TYR")
@@ -500,17 +505,17 @@ def test_tyrosine_deprotonates_on_the_ff19sb_template_with_ambers_constant_ph_ch
     assert lj[0] == lj[1]
     assert not ff.statesChangeAtomTypes("TYR") and all(not s.bonds and s.cmap is None for s in states)
     assert not has_state_dependent_terms([TitrationSite(0, "TYR", states)])
-    assert {os.path.basename(s.source) for s in states} == {"ff19SB_titration.xml"}
+    assert {os.path.basename(s.source) for s in states} == {"ff19SB-constph.xml"}
     assert {s.source for s in shipped} == {"amber10-constph.xml"}
 
 
 def test_states_read_from_a_titration_file_need_their_own_reference_energies(ff):
-    # a charge-only switch from ff19SB_titration.xml must not fall back on the reference energies
+    # a charge-only switch from ff19SB-constph.xml must not fall back on the reference energies
     # calibrated for the shipped force field
     topology, positions, system, sites = _build(ff, "TYR")
     assert not has_state_dependent_terms(sites)
     n_forces = system.getNumForces()
-    with pytest.raises(ValueError, match="ff19SB_titration.xml"):
+    with pytest.raises(ValueError, match="ff19SB-constph.xml"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
                       scheduler=Scheduler(pair_probability=0.0))
     nb = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
@@ -596,22 +601,111 @@ def test_states_that_switch_more_than_charges_need_reference_energies_even_witho
 
 
 def test_states_whose_types_do_not_change_stay_charge_only(tmp_path):
-    # the same file with the template's types in every state: a charge-only definition, no derivation
+    # the same file with each residue's template types in every state: a charge-only definition
     import xml.etree.ElementTree as ET
-    tree = ET.parse(TITRATION_XML)
+    tree = ET.parse(FF19SB_CONSTPH)
     for residue in tree.getroot().iter("Residue"):
+        protons = residue.find("Protons")
+        if protons is None:
+            continue
         types = {a.get("name"): a.get("type") for a in residue.findall("Atom")}
-        for state in residue.find("Protons").findall("State"):
+        for state in protons.findall("State"):
             for atom in state.findall("Atom"):
                 atom.set("type", types[atom.get("name")])
     path = tmp_path / "charge_only.xml"
     tree.write(path)
-    ff2 = CpHForceField(FF19SB, str(path))
+    ff2 = CpHForceField(str(path))
     for kind in KINDS:
         assert not ff2.statesChangeAtomTypes(kind)
         states = ff2.getResidueStates(kind)
         assert all(not s.bonds and s.cmap is None for s in states)
         assert [s.proton_count for s in states] == PROTON_COUNTS[kind]
+
+
+def _openmm_ff19sb_path():
+    return os.path.join(os.path.dirname(app.__file__), "data", "amber19", "protein.ff19SB.xml")
+
+
+def test_the_constph_file_is_openmms_ff19sb_with_the_protonation_states():
+    # remove what Protonica adds (the <Protons> blocks, the AS4 and GL4 residues, the HO-OH-HO angle and
+    # the PeriodicTorsionForce that holds the OH-C-HO-HO improper) and OpenMM's file is left
+    import xml.etree.ElementTree as ET
+
+    def canonical(element):
+        return (element.tag, tuple(sorted(element.attrib.items())), (element.text or "").strip(),
+                tuple(canonical(c) for c in element if c.tag is not ET.Comment))
+    constph = ET.parse(FF19SB_CONSTPH).getroot()
+    residues = constph.find("Residues")
+    assert sorted(r.get("name") for r in residues if r.find("Protons") is not None) == sorted(KINDS)
+    for residue in list(residues):
+        if residue.get("name") in CARBOXYLATES:
+            residues.remove(residue)
+        for protons in residue.findall("Protons"):
+            residue.remove(protons)
+    angles = constph.find("HarmonicAngleForce")
+    added = [a for a in angles if (a.get("class1"), a.get("class2"), a.get("class3")) ==
+             ("protein-HO", "protein-OH", "protein-HO")]
+    assert len(added) == 1
+    angles.remove(added[0])
+    torsions = constph.findall("PeriodicTorsionForce")
+    assert len(torsions) == 2 and torsions[1].get("ordering") is None
+    assert [(t.tag, t.get("class1"), t.get("class2"), t.get("class3"), t.get("class4")) for t in torsions[1]] == \
+        [("Improper", "protein-OH", "protein-C", "protein-HO", "protein-HO")]
+    constph.remove(torsions[1])
+    assert canonical(constph) == canonical(ET.parse(_openmm_ff19sb_path()).getroot())
+
+
+def test_the_states_can_live_in_a_separate_file_next_to_openmms_ff19sb(tmp_path):
+    # the route for any force field: the residues with <Protons> (overriding OpenMM's templates of the
+    # same name) and the terms of the representation, in a file of their own loaded after OpenMM's
+    # ff19SB, are the same states and build the same Systems as the single file
+    import dataclasses
+    import xml.etree.ElementTree as ET
+    constph = ET.parse(FF19SB_CONSTPH).getroot()
+    overlay = ET.Element("ForceField")
+    residues = ET.SubElement(overlay, "Residues")
+    for residue in constph.find("Residues"):
+        if residue.find("Protons") is not None:
+            if residue.get("name") not in CARBOXYLATES:
+                residue.set("override", "1")
+            residues.append(residue)
+    angles = ET.SubElement(overlay, "HarmonicAngleForce")
+    angles.extend(a for a in constph.find("HarmonicAngleForce")
+                  if (a.get("class1"), a.get("class2"), a.get("class3")) == ("protein-HO", "protein-OH", "protein-HO"))
+    overlay.append(constph.findall("PeriodicTorsionForce")[1])
+    path = tmp_path / "ff19SB_states.xml"
+    ET.ElementTree(overlay).write(path)
+    separate, single = CpHForceField(FF19SB, str(path)), CpHForceField(FF19SB_CONSTPH)
+    for kind in KINDS:
+        a = [dataclasses.replace(s, source=None) for s in separate.getResidueStates(kind)]
+        b = [dataclasses.replace(s, source=None) for s in single.getResidueStates(kind)]
+        assert a == b, kind
+        topology = _build(single, kind)[0]
+        assert mm.XmlSerializer.serialize(separate.createSystem(topology, **SYSTEM_KWARGS)) == \
+            mm.XmlSerializer.serialize(single.createSystem(topology, **SYSTEM_KWARGS)), kind
+
+
+def test_the_constph_file_builds_openmms_system_for_every_standard_residue():
+    # every residue template ff19SB has for the twenty amino acids and their protonation forms, in one
+    # chain: the two files build the same System, term for term
+    names = ["ALA", "ARG", "ASN", "ASP", "ASH", "CYS", "CYM", "GLN", "GLU", "GLH", "GLY", "HID", "HIE", "HIP", "ILE",
+             "LEU", "LYS", "LYN", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL"]
+    openmm_ff19sb = app.ForceField(FF19SB)
+    topology = app.Topology()
+    chain = topology.addChain("A")
+    previous = None
+    for name in ["ACE", *names, "NME"]:
+        template = openmm_ff19sb._templates[name]
+        residue = topology.addResidue(name, chain)
+        atoms = [topology.addAtom(a.name, openmm_ff19sb._atomTypes[a.type].element, residue) for a in template.atoms]
+        for i, j in template.bonds:
+            topology.addBond(atoms[i], atoms[j])
+        by_name = {a.name: a for a in atoms}
+        if previous is not None:
+            topology.addBond(previous["C"], by_name["N"])
+        previous = by_name
+    expected = mm.XmlSerializer.serialize(openmm_ff19sb.createSystem(topology, **SYSTEM_KWARGS))
+    assert mm.XmlSerializer.serialize(app.ForceField(FF19SB_CONSTPH).createSystem(topology, **SYSTEM_KWARGS)) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -816,7 +910,7 @@ def test_carboxylates_next_to_each_other_reproduce_every_combination(ff, plain, 
 
 @pytest.mark.parametrize("kind", ["HIP", "TYR", "AS4", "GL4"])
 def test_solvated_pme_vertices_match_the_templates(plain, kind):
-    ff_water = CpHForceField(FF19SB, "amber14/tip3p.xml", TITRATION_XML)
+    ff_water = CpHForceField(FF19SB_CONSTPH, "amber14/tip3p.xml")
     plain_water = _ff19sb_plain("amber14/tip3p.xml")
     pdb = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", f"ACE-{PDB_OF[kind]}-NME.pdb"))
     builder = ProtonationBuilder(pdb, ff_water)

@@ -207,9 +207,9 @@ class CpHForceField(ForceField):
     *xml_files : str
         OpenMM XML force-field files. ``<Protons>`` blocks are read from every one of them, so
         the protonation states may live in the force field itself (the shipped
-        ``amber10-constph.xml``) or in a titration file loaded next to a plain force field
-        (``amber19/protein.ff19SB.xml`` with ``ff19SB_titration.xml``), whose residue templates
-        override the plain ones with ``override="1"``.
+        ``amber10-constph.xml`` and ``ff19SB-constph.xml``) or in a separate file loaded next to
+        a plain force field, whose residue templates override the plain ones with
+        ``override="1"``.
 
     Attributes
     ----------

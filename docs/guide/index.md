@@ -7,7 +7,7 @@ loop.
 the build, the run, and reading the sampled results back. {doc}`titration-settings` covers what shapes
 the titration, namely the reference scheme and reference energies, the pKa values, the set of moves,
 and the nonequilibrium switch. {doc}`force-fields` explains how the protonation states are declared
-next to any force field, with Amber ff19SB as the worked example. {doc}`hybrid-solvent` describes the alternative to the nonequilibrium switch, Amber's
+in any force field, with Amber ff19SB as the worked example. {doc}`hybrid-solvent` describes the alternative to the nonequilibrium switch, Amber's
 hybrid scheme, which decides each move in Generalized Born and applies it instantaneously.
 {doc}`replica-exchange` couples runs at neighbouring pH by swapping their pH, and sorts the
 trajectories it writes into one for each pH.

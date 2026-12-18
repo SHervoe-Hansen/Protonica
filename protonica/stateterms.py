@@ -26,7 +26,7 @@ plus the dummy protons' bonded terms. The original entries are zeroed in place, 
 state is reproduced with every global at zero, as for the offsets. For a force field whose states differ in their charges only,
 nothing here has anything to do, and the System is left as it was.
 
-The System is built from the residue template of the titration file, whose atom types need not
+The System is built from the residue template of the force field, whose atom types need not
 be those of any one state: the four-placement carboxylates type both oxygens as hydroxyls so that
 every proton is bonded, while each state types them as the carboxylate or as the acid. The terms
 that do not change with the state are therefore reconciled with the states as well. A term among
