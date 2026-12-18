@@ -47,9 +47,9 @@ Either engine can pre-screen each attempt on an inherent p*K*ₐ before the swit
 of Chen and Roux, as in NAMD), which skips most of the switches that stand little chance without changing what is
 sampled; see `protonica.prescreen`.
 
-With Amber ff19SB (`protonica.ff19sb`, from OpenMM's own XML) every term that differs between the protonation
-forms of a residue switches with the state: charges, Lennard-Jones parameters, bonds, angles, torsions and
-the CMAP map, so that each state is exactly the ff19SB residue of that form.
+The protonation states are declared in XML next to the force field. With Amber ff19SB (`ff19SB_titration.xml`
+loaded after OpenMM's own `protein.ff19SB.xml`) every term that differs between the protonation forms of a
+residue switches with the state: charges, Lennard-Jones parameters, bonds, angles, torsions and the CMAP map.
 
 Both engines come with reference energies calibrated for amber10/TIP3P (none are calibrated for ff19SB yet). Two kinds of move are available: a
 single-site protonation change, and a proton-transfer move that relocates a proton between two sites. Both are constructed to obey detailed balance without

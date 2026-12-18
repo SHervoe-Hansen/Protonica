@@ -1508,7 +1508,7 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
                 if pair not in exception_by_pair:
                     continue                       # excluded via a ring, or not an exception
                 if other in site_of_atom and site_of_atom[other] != site_id:
-                    # A pair whose charge product is carried by another force (protonica.ff19sb
+                    # A pair whose charge product is carried by another force (protonica.stateterms
                     # moves the Coulomb part of such pairs into a CustomBondForce that reads both
                     # sites' globals) has a zero charge product here and state-independent
                     # Lennard-Jones parameters on both atoms; it needs no per-state binding.
@@ -1522,7 +1522,7 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
                         raise NotImplementedError(
                             "A scaled 1-4 exception couples titratable atoms of two different "
                             f"sites (atoms {atom_index} and {other}); per-state exception binding "
-                            "across coupled sites is not supported (protonica.ff19sb handles the "
+                            "across coupled sites is not supported (protonica.stateterms handles the "
                             "Coulomb part of such pairs with a custom force)."
                         )
                     # The other atom keeps its parameters in every state of its own site: the

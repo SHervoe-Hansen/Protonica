@@ -471,7 +471,7 @@ class GBSoluteModel:
         if explicit_nb is None:
             raise ValueError("The system has no NonbondedForce to take the solute parameters from.")
         # The move is decided on the solute's nonbonded energy alone. Protonation states whose
-        # bonded or CMAP terms also change (protonica.ff19sb) carry those terms in other forces
+        # bonded or CMAP terms also change (protonica.stateterms) carry those terms in other forces
         # that read the lambda globals; this model would ignore them and accept moves wrongly.
         for force in system.getForces():
             if isinstance(force, mm.NonbondedForce) or not hasattr(force, "getNumGlobalParameters"):
@@ -481,7 +481,7 @@ class GBSoluteModel:
                 raise NotImplementedError(
                     "The hybrid engine decides its moves on the solute's nonbonded energy, but "
                     f"{force.getName() or type(force).__name__} carries state-dependent terms of "
-                    "the protonation states; full-parameter states (protonica.ff19sb) are not "
+                    "the protonation states; states that switch bonded terms (protonica.stateterms) are not "
                     "supported by the hybrid engine.")
         for site in self.titration_sites:
             for atom_index in {a.index for s in site.protonation_states for a in s.atoms

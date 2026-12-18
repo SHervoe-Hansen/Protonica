@@ -418,7 +418,7 @@ class LinearPerturbation:
                 "LinearPerturbation writes base parameters, but this NonbondedForce carries "
                 "parameter offsets (ProtonationLambdas.register): the Context evaluates "
                 "base + sum(global * offset), so a base write lands on the intended parameters only "
-                "while every global of the site is zero, and the custom forces of protonica.ff19sb "
+                "while every global of the site is zero, and the custom forces of protonica.stateterms "
                 "do not follow it. Drive the switch with ProtonationLambdas.interpolated / "
                 "set_state instead, or pass ignore_offsets=True on a copy whose protonica_lambda_ "
                 "globals you have zeroed (their defaults encode the state each site was registered "

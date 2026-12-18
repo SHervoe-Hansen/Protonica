@@ -43,9 +43,13 @@ __author__ = "Stefan Hervø-Hansen"
 import copy
 import warnings
 import xml.etree.ElementTree as ET
-from typing import Dict, List
+from typing import Dict, List, Optional
+import openmm as mm
+from openmm import app
+from openmm import unit as _unit
 from openmm.app import ForceField
-from protonica.titration_data import ProtonationState, Atom, NonBondedParams
+from protonica.titration_data import (ProtonationState, Atom, NonBondedParams, BondTerm, AngleTerm,
+                                      TorsionTerm, CMAPTerm)
 
 
 def _require_attr(element: ET.Element, attribute: str) -> str:
@@ -168,33 +172,46 @@ class CpHForceField(ForceField):
     unchanged; the ``<Protons>`` blocks are additional metadata that OpenMM's own
     parser ignores.
 
+    A state's atoms may name a ``type``. When the types of a residue's atoms differ between its
+    states, the bonded terms of every state are derived from the force field by building each
+    state as a residue template (see :meth:`getResidueStates`), so that bonds, angles, torsions
+    and the CMAP map switch along with the charges and Lennard-Jones parameters.
+
     Parameters
     ----------
-    xml_file : str
-        Path to an OpenMM XML force-field file containing one or more ``<Protons>`` blocks.
+    *xml_files : str
+        OpenMM XML force-field files. ``<Protons>`` blocks are read from every one of them, so
+        the protonation states may live in the force field itself (the shipped
+        ``amber10-constph.xml``) or in a titration file loaded next to a plain force field
+        (``amber19/protein.ff19SB.xml`` with ``ff19SB_titration.xml``), whose residue templates
+        override the plain ones with ``override="1"``.
 
     Attributes
     ----------
     protonation_states : dict of {str: list of ProtonationState}
         Mapping ``residue_name -> [ProtonationState, ...]``. Each
         :class:`~protonica.titration_data.ProtonationState` holds its atoms (with
-        per-atom :class:`~protonica.titration_data.NonBondedParams`), its reference
-        energy ``g_k``, and its proton count.
+        per-atom :class:`~protonica.titration_data.NonBondedParams` and atom types), its
+        reference energy ``g_k``, and its proton count; its bonds, angles, torsions and CMAP
+        map are filled on the first :meth:`getResidueStates` call for the residue, when its
+        states change atom types.
     """
 
     # residue_name -> list of ProtonationState (declared at class level so the type is
     # unambiguous to static analysis).
     protonation_states: Dict[str, List[ProtonationState]]
 
-    def __init__(self, xml_file: str) -> None:
-        # Initialize the parent ForceField (standard OpenMM parsing). ForceField takes
-        # *files (varargs); the noinspection silences a false positive from OpenMM's
-        # docstring typing that argument as a list.
+    def __init__(self, *xml_files: str) -> None:
+        if not xml_files:
+            raise TypeError("CpHForceField needs at least one XML file.")
         # noinspection PyTypeChecker
-        super().__init__(xml_file)
-
+        super().__init__(*xml_files)
+        self._xml_files = list(xml_files)
         self.protonation_states = {}
-        self._parseProtons(xml_file)
+        self._residue_elements: Dict[str, ET.Element] = {}
+        self._bonded_terms_derived: set = set()
+        for xml_file in xml_files:
+            self._parseProtons(xml_file)
 
     # -----------------------
     # Public API (camelCase)
@@ -228,6 +245,8 @@ class CpHForceField(ForceField):
             A fresh deep copy of the residue's protonation states, or an empty list if
             the residue is not titratable (has no ``<Protons>`` block).
         """
+        if res_name in self.protonation_states:
+            self._ensureBondedTerms(res_name)
         return copy.deepcopy(self.protonation_states.get(res_name, []))
 
     def listTitratableResidues(self) -> List[str]:
@@ -263,11 +282,12 @@ class CpHForceField(ForceField):
             If an atom has neither explicit ``sigma``/``epsilon`` nor a matching default
             in ``<NonbondedForce>``.
         """
-        tree = ET.parse(xml_file)
+        tree = ET.parse(self._resolveXmlPath(xml_file))
         root = tree.getroot()
 
-        # Extract default sigma/epsilon (per atom type) from <NonbondedForce>.
-        default_params: Dict[str, Dict[str, float]] = {}
+        # Default sigma/epsilon per atom type: the force field's parsed nonbonded tables (which
+        # cover types defined in any loaded file), then this file's own <NonbondedForce> section.
+        default_params: Dict[str, Dict[str, float]] = self._typeLennardJonesDefaults()
         for nb_force in root.iter('NonbondedForce'):
             for nb_atom in nb_force.findall('Atom'):
                 atom_type = nb_atom.get('type')
@@ -286,6 +306,8 @@ class CpHForceField(ForceField):
                 continue  # Skip non-titratable residues.
 
             res_name = _require_attr(residue, 'name')
+            self._residue_elements[res_name] = residue
+            template_types = {a.get('name'): a.get('type') for a in residue.findall('Atom')}
             residue_states: List[ProtonationState] = []
 
             for expected_index, state in enumerate(protons.findall('State')):
@@ -301,7 +323,7 @@ class CpHForceField(ForceField):
                 atoms_list: List[Atom] = []
                 for atom_elem in state.findall('Atom'):
                     name = _require_attr(atom_elem, 'name')
-                    atom_type = atom_elem.get('type')  # optional; may fall back to defaults
+                    atom_type = atom_elem.get('type') or template_types.get(name)
                     charge = _require_float(atom_elem, 'charge')
 
                     # Resolve sigma & epsilon: explicit values first, then type defaults.
@@ -331,7 +353,7 @@ class CpHForceField(ForceField):
                         )
 
                     nb_params = NonBondedParams(charge=charge, sigma=sigma, epsilon=epsilon)
-                    atoms_list.append(Atom(name=name, nonbonded_params=nb_params))
+                    atoms_list.append(Atom(name=name, nonbonded_params=nb_params, atom_type=atom_type))
 
                 # g_k -> reference_energy mapping.
                 p_state = ProtonationState(
@@ -352,3 +374,242 @@ class CpHForceField(ForceField):
                     UserWarning,
                 )
             self.protonation_states[res_name] = residue_states
+
+    @staticmethod
+    def _resolveXmlPath(xml_file: str) -> str:
+        """A file given by path, or by the name OpenMM resolves in its own data directory."""
+        import os
+        if os.path.isfile(xml_file):
+            return xml_file
+        candidate = os.path.join(os.path.dirname(app.__file__), "data", xml_file)
+        if os.path.isfile(candidate):
+            return candidate
+        raise FileNotFoundError(f"force-field file {xml_file!r} not found, neither as a path nor in OpenMM's data directory")
+
+    # -----------------------
+    # Per-state bonded terms
+    # -----------------------
+
+    def _typeLennardJonesDefaults(self) -> Dict[str, Dict[str, float]]:
+        """``{atom type: {"sigma", "epsilon"}}`` from the force field's parsed nonbonded generator."""
+        defaults: Dict[str, Dict[str, float]] = {}
+        for generator in getattr(self, "_forces", []):
+            params = getattr(generator, "params", None)
+            table = getattr(params, "paramsForType", None)
+            if table is None:
+                continue
+            for atom_type, values in table.items():
+                if "sigma" in values and "epsilon" in values:
+                    defaults[atom_type] = {"sigma": float(values["sigma"]),
+                                           "epsilon": float(values["epsilon"])}
+        return defaults
+
+    def statesChangeAtomTypes(self, res_name: str) -> bool:
+        """Whether any atom of the residue has different types in different protonation states."""
+        types: Dict[str, set] = {}
+        for state in self.protonation_states.get(res_name, []):
+            for atom in state.atoms:
+                types.setdefault(atom.name, set()).add(atom.atom_type)
+        return any(len(t) > 1 for t in types.values())
+
+    def _ensureBondedTerms(self, res_name: str) -> None:
+        """Derive the per-state bonded terms once, for a residue whose states change atom types."""
+        if res_name in self._bonded_terms_derived:
+            return
+        self._bonded_terms_derived.add(res_name)
+        if self.statesChangeAtomTypes(res_name):
+            self._deriveBondedTerms(res_name)
+
+    def _deriveBondedTerms(self, res_name: str) -> None:
+        """
+        Fill ``bonds``, ``angles``, ``torsions`` and ``cmap`` of every state of ``res_name``.
+
+        Each state is registered as a residue template of its own, with the state's atom types,
+        on a throwaway copy of the force field; the capped tripeptide ACE-X-NME is built with it
+        and every bonded term that touches the residue is read off the System. A proton that is
+        a dummy in a state keeps its type, so its terms come out the same in every state. Terms
+        that reach the caps are checked to be the same in every state (the backbone classes do
+        not change with the protonation), except the CMAP map, which is assigned per residue
+        type and may differ.
+        """
+        element = self._residue_elements[res_name]
+        atom_elems = element.findall('Atom')
+        names = [a.get('name') for a in atom_elems]
+        template_types = {a.get('name'): a.get('type') for a in atom_elems}
+        bonds = [(b.get('atomName1'), b.get('atomName2')) for b in element.findall('Bond')]
+        external = [b.get('atomName') for b in element.findall('ExternalBond')]
+        if sorted(external) != ["C", "N"]:
+            raise NotImplementedError(
+                f"{res_name}: per-state bonded terms are derived in a peptide-capped tripeptide, "
+                f"which needs the residue's external bonds to be N and C (found {external}).")
+        # a fresh copy per residue: the temporary templates registered below would otherwise
+        # make the copy's own template matching ambiguous for the next residue
+        plain = ForceField(*self._xml_files)
+        for cap in ("ACE", "NME"):
+            if cap not in plain._templates:
+                raise NotImplementedError(
+                    f"{res_name}: deriving per-state bonded terms needs the {cap} template.")
+        index_of = {name: i for i, name in enumerate(names)}
+        states = self.protonation_states[res_name]
+        for state_index, state in enumerate(states):
+            state_types = {a.name: a.atom_type for a in state.atoms}
+            state_charges = {a.name: a.nonbonded_params.charge for a in state.atoms}
+            missing = [n for n in names if n not in state_types]
+            if missing:
+                raise ValueError(f"{res_name} state {state_index} lacks atoms {missing} of the template")
+            template_name = f"{res_name}-protonica-state-{state_index}"
+            template = ForceField._TemplateData(template_name)
+            for name in names:
+                atom_type = state_types[name] or template_types[name]
+                # the charge rides on the template atom for force fields that take it from the
+                # residue (UseAttributeFromResidue); the bonded terms do not depend on it
+                template.addAtom(ForceField._TemplateAtomData(name, atom_type,
+                                                              plain._atomTypes[atom_type].element,
+                                                              {"charge": state_charges[name]}))
+            for a, b in bonds:
+                template.addBond(index_of[a], index_of[b])
+            for name in external:
+                template.addExternalBond(index_of[name])
+            plain._templates.pop(template_name, None)
+            plain.registerResidueTemplate(template)
+            topology, residue = self._cappedTopology(plain, res_name, names, template_types, bonds)
+            system = plain.createSystem(topology, nonbondedMethod=app.NoCutoff, constraints=None,
+                                        rigidWater=False, removeCMMotion=False,
+                                        residueTemplates={residue: template_name})
+            bonded = (mm.RBTorsionForce, mm.CustomTorsionForce, mm.CustomBondForce, mm.CustomAngleForce,
+                      mm.CustomCompoundBondForce, mm.CustomCentroidBondForce)
+            others = [type(f).__name__ for f in system.getForces() if isinstance(f, bonded)]
+            if others or sum(isinstance(f, mm.HarmonicBondForce) for f in system.getForces()) > 1:
+                raise NotImplementedError(
+                    f"{res_name}: the force field builds {others or ['a second HarmonicBondForce']}, "
+                    "whose terms the per-state derivation does not read; only harmonic bonds and "
+                    "angles, periodic torsions and the CMAP map switch with the state.")
+            self._readBondedTerms(system, topology, residue, state)
+        self._giveDummiesTheirRealTerms(res_name, states)
+        from .titration_data import bonded_term_tables
+        tables = [bonded_term_tables(s) for s in states]
+        for kind in ("bonds", "angles", "torsions"):
+            for key in sorted({k for t in tables for k in t[kind]}):
+                if any(n.startswith(("-", "+")) for n in key):
+                    values = [t[kind].get(key) for t in tables]
+                    if any(v != values[0] for v in values[1:]):
+                        raise ValueError(
+                            f"{res_name}: term {key} reaching a neighbour differs between states")
+
+    @staticmethod
+    def _giveDummiesTheirRealTerms(res_name: str, states: List[ProtonationState]) -> None:
+        """
+        A proton that is a dummy in a state (a hydrogen with zero charge there and a charge in
+        another state) keeps the bonded terms of a state in which it is real, the same in every
+        state. Derived from the state's own types, its terms would depend on the types its
+        neighbours take in that state, and for some combinations the force field has no
+        parameter at all, which would let the dummy drift away.
+        """
+        from .titration_data import oriented_key
+
+        def is_hydrogen(name):
+            return name.lstrip("0123456789").startswith("H")
+
+        charge = [{a.name: a.nonbonded_params.charge for a in st.atoms} for st in states]
+        names = list(charge[0])
+        titratable = {n for n in names if is_hydrogen(n)
+                      and any(q[n] == 0.0 for q in charge) and any(q[n] != 0.0 for q in charge)}
+        dummies = [{n for n in titratable if q[n] == 0.0} for q in charge]
+        for i, state in enumerate(states):
+            if not dummies[i]:
+                continue
+            for kind in ("bonds", "angles", "torsions"):
+                kept = [t for t in getattr(state, kind) if not (set(t.atoms) & dummies[i])]
+                donor_of_key: Dict[tuple, int] = {}
+                for j, donor in enumerate(states):
+                    if j == i:
+                        continue
+                    for t in getattr(donor, kind):
+                        involved = set(t.atoms) & dummies[i]
+                        if not involved or (involved & dummies[j]):
+                            continue                       # not a dummy term, or not real there either
+                        key = oriented_key(t.atoms)
+                        if donor_of_key.setdefault(key, j) != j:
+                            continue                       # an earlier state already supplied this term
+                        kept.append(copy.deepcopy(t))
+                missing = [n for n in dummies[i]
+                           if not any(n in t.atoms for t in kept) and kind == "bonds"]
+                if missing:
+                    raise ValueError(f"{res_name} state {i}: no state has bonded terms for the dummy "
+                                     f"proton(s) {missing}")
+                setattr(state, kind, kept)
+
+    @staticmethod
+    def _cappedTopology(plain: ForceField, res_name: str, names, template_types, bonds):
+        """ACE-X-NME with X's atoms from the residue element; returns the topology and X."""
+        topology = app.Topology()
+        chain = topology.addChain("A")
+        by_residue = []
+        residue_x = None
+        for label in ("ACE", res_name, "NME"):
+            residue = topology.addResidue(label, chain)
+            atoms = {}
+            if label == res_name:
+                for name in names:
+                    atoms[name] = topology.addAtom(name, plain._atomTypes[template_types[name]].element,
+                                                   residue)
+                for a, b in bonds:
+                    topology.addBond(atoms[a], atoms[b])
+                residue_x = residue
+            else:
+                template = plain._templates[label]
+                added = []
+                for ta in template.atoms:
+                    added.append(topology.addAtom(ta.name, plain._atomTypes[ta.type].element, residue))
+                    atoms[ta.name] = added[-1]
+                for i, j in template.bonds:
+                    topology.addBond(added[i], added[j])
+            by_residue.append(atoms)
+        topology.addBond(by_residue[0]["C"], by_residue[1]["N"])
+        topology.addBond(by_residue[1]["C"], by_residue[2]["N"])
+        return topology, residue_x
+
+    @staticmethod
+    def _readBondedTerms(system: mm.System, topology: app.Topology, residue,
+                         state: ProtonationState) -> None:
+        """Every bonded and CMAP term of ``system`` that touches ``residue``, written onto ``state``."""
+        tags: Dict[int, str] = {}
+        own = set()
+        for atom in topology.atoms():
+            if atom.residue is residue:
+                tags[atom.index] = atom.name
+                own.add(atom.index)
+            elif atom.residue.index < residue.index:
+                tags[atom.index] = "-" + atom.name
+            else:
+                tags[atom.index] = "+" + atom.name
+        state.bonds, state.angles, state.torsions, state.cmap = [], [], [], None
+        for force in system.getForces():
+            if isinstance(force, mm.HarmonicBondForce):
+                for b in range(force.getNumBonds()):
+                    p1, p2, r0, k = force.getBondParameters(b)
+                    if p1 in own or p2 in own:
+                        state.bonds.append(BondTerm((tags[p1], tags[p2]), r0._value, k._value))
+            elif isinstance(force, mm.HarmonicAngleForce):
+                for a in range(force.getNumAngles()):
+                    p1, p2, p3, t0, k = force.getAngleParameters(a)
+                    if p1 in own or p2 in own or p3 in own:
+                        state.angles.append(AngleTerm((tags[p1], tags[p2], tags[p3]), t0._value, k._value))
+            elif isinstance(force, mm.PeriodicTorsionForce):
+                for t in range(force.getNumTorsions()):
+                    p1, p2, p3, p4, n, phase, k = force.getTorsionParameters(t)
+                    if any(p in own for p in (p1, p2, p3, p4)):
+                        state.torsions.append(TorsionTerm((tags[p1], tags[p2], tags[p3], tags[p4]),
+                                                          int(n), phase._value, k._value))
+            elif isinstance(force, mm.CMAPTorsionForce):
+                for t in range(force.getNumTorsions()):
+                    m, *atoms = force.getTorsionParameters(t)
+                    if any(p in own for p in atoms):
+                        if state.cmap is not None:
+                            raise ValueError(f"{residue.name}: more than one CMAP term touches the residue")
+                        size, values = force.getMapParameters(m)
+                        if isinstance(values, _unit.Quantity):
+                            values = values.value_in_unit(_unit.kilojoule_per_mole)
+                        state.cmap = CMAPTerm(tuple(tags[p] for p in atoms), int(size),
+                                              [float(v) for v in values])
+
