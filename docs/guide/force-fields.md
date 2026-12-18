@@ -158,8 +158,11 @@ switched with the state, the protonation free energy would depend on the neighbo
 unscreened terms, and a reference free energy calibrated on the capped model compound would carry
 over to a protein only approximately; Mongan, Case and McCammon (2004) hold the backbone charges of
 Amber's constant-pH residues fixed for this reason. CB has scaled 1-4 partners in both neighbours as
-well, so this file holds it too: with every such charge held, one reference free energy per residue
-type serves every sequence. HB2 and HB3 have no such partner and switch with the rest of the side
+well, so this file holds it too: with every such charge held, no scaled 1-4 term across a residue
+boundary changes with the state. The ordinary, full-strength interactions with the neighbours'
+charges remain and change with it, as for any group in a protein; how far they make a reference free
+energy calibrated on the capped residue depend on the sequence is for calibrations in different
+sequences to measure. HB2 and HB3 have no such partner and switch with the rest of the side
 chain. The atom types still switch, so the CMAP map changes
 with the state where ff19SB assigns a form its own; that depends on the backbone dihedrals only, not
 on the neighbours.

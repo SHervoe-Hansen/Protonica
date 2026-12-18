@@ -51,7 +51,8 @@ The protonation states are declared in the force field's XML. With Amber ff19SB 
 own `protein.ff19SB.xml` with the protonation states added) every term that differs between the protonation forms of a
 residue switches with the state: Lennard-Jones parameters, bonds, angles, torsions and the CMAP map, with the types of
 ff19SB's templates, and the charges, from a joint fit to the quantum electrostatic potentials of all forms that holds
-the main chain and CB at one charge set per residue type, so that one reference free energy serves every sequence.
+the main chain and CB at one charge set per residue type, so that no scaled 1-4 term across a residue boundary
+changes with the state.
 This covers histidine, lysine, cysteine, tyrosine (whose deprotonated state ff19SB lacks) and the four-placement
 carboxylates aspartate and glutamate; residues that are not titrated keep ff19SB's own charges.
 
