@@ -567,10 +567,14 @@ def _reconcileConstantTerms(system: mm.System, site: TitrationSite, residue, tab
             system_torsions.setdefault(oriented_key((own[p1], own[p2], own[p3], own[p4])), []).extend(es)
 
     def improper(key):
-        """``(centre, outer atoms)`` of an improper (its third atom bonded to the other three), else None."""
-        centre = index_of[key[2]]
-        if all(tuple(sorted((centre, index_of[n]))) in bonded for n in (key[0], key[1], key[3])):
-            return key[2], frozenset((key[0], key[1], key[3]))
+        """
+        ``(centre, outer atoms)`` of an improper -- its third atom bonded to the other three, in either
+        direction of the key (an oriented key may run backwards, the centre second) -- else None.
+        """
+        for k in (key, key[::-1]):
+            centre = index_of[k[2]]
+            if all(tuple(sorted((centre, index_of[n]))) in bonded for n in (k[0], k[1], k[3])):
+                return k[2], frozenset((k[0], k[1], k[3]))
         return None
 
     system_impropers: Dict[Tuple[str, frozenset], List[Tuple[str, ...]]] = {}
@@ -621,7 +625,7 @@ def _reconcileConstantTerms(system: mm.System, site: TitrationSite, residue, tab
                         torsion_force.setTorsionParameters(e, p1, p2, p3, p4, n0, ph0, 0.0)
                         changed = True
         if changed:
-            actions.append(("torsion", key, "set"))
+            actions.append(("torsion", key, "set" if by_n else "added"))
     for key, es in system_torsions.items():
         if key not in adopted and not in_some_state("torsions", key) and not representation_only(key):
             for e in es:

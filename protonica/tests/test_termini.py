@@ -509,7 +509,8 @@ def test_the_builder_names_the_atoms_as_the_template_and_adds_the_dummies(ff):
         for proton, want in ((cis, 0.0), (trans, 180.0)):
             angle = _dihedral_deg(*(x[atoms[n]] for n in ("CA", "C", oxygen, proton)))
             assert abs((angle - want + 180.0) % 360.0 - 180.0) < 1.0, (proton, angle)
-            assert np.linalg.norm(np.asarray(x[atoms[oxygen]]) - np.asarray(x[atoms[proton]])) == pytest.approx(0.096)
+            assert np.linalg.norm(np.asarray(x[atoms[oxygen]]) - np.asarray(x[atoms[proton]])) == \
+                pytest.approx(0.096, abs=1e-5)                       # placed to the micrometre of a nm
     bonded = {frozenset((a.name, b.name)) for a, b in topology.bonds() if a.residue is residue and b.residue is residue}
     assert {frozenset((o, h)) for o, h in PLACEMENTS} <= bonded
 
@@ -566,6 +567,15 @@ def test_a_c_terminus_is_found_by_its_second_oxygen_and_named_by_its_template(ff
     assert builder.findTitratableTermini() == [(1, "C")]
     sites = builder.initializeTitrationSites([], termini=[(1, "C")], relax_hydrogens=False, verbose=False)
     assert {"O", "OXT"} | C_DUMMIES <= {a.name for a in list(builder.getTopology().residues())[1].atoms()}
+    # and with an acid proton on OT2, as a neutral CHARMM C terminus arrives: it makes way for the dummies
+    structure = _with_acid_proton(_terminal_peptide("ALA", "C"))
+    for atom in structure.topology.atoms():
+        if atom.residue.name == "ALA":
+            atom.name = {"O": "OT1", "OXT": "OT2", "HXT": "HT2"}.get(atom.name, atom.name)
+    builder = ProtonationBuilder(structure, ff)
+    sites = builder.initializeTitrationSites([], termini=[(1, "C")], relax_hydrogens=False, verbose=False)
+    names = {a.name for a in list(builder.getTopology().residues())[1].atoms()}
+    assert "HT2" not in names and C_DUMMIES <= names and sites[0].residue_name == "CALA4"
     # without the second oxygen, the refusal says so
     structure = _terminal_peptide("ALA", "C")
     structure.delete([a for a in structure.topology.atoms() if a.name == "OXT"])
@@ -587,18 +597,35 @@ def test_unfixed_c_terminal_dummies_in_the_wrong_basin_are_reported(ff, tmp_path
         again.initializeTitrationSites([], termini=[(1, "C")], auto_fix_h=False, relax_hydrogens=False, verbose=False)
 
 
+def test_a_c_terminus_not_titrated_loses_the_dummies_of_an_earlier_build(ff, openmm_ff19sb, tmp_path):
+    # a structure written by the builder and read back carries the dummies; left untitrated, the C
+    # terminus must be ff19SB's own (CALA), not the four-placement template
+    topology, positions, system, sites, builder = _build(ff, "ALA", "C")
+    path = tmp_path / "built.pdb"
+    builder.writePDB(str(path))
+    again = ProtonationBuilder(app.PDBFile(str(path)), ff)
+    with pytest.warns(UserWarning, match="dummy protons"):
+        assert again.initializeTitrationSites([], verbose=False) == []
+    topology = again.getTopology()
+    assert not C_DUMMIES & {a.name for a in topology.atoms()}
+    assert [t.name for t in ff.getMatchingTemplates(topology)] == ["ACE", "CALA"]
+    assert mm.XmlSerializer.serialize(ff.createSystem(topology, **SYSTEM_KWARGS)) == \
+        mm.XmlSerializer.serialize(openmm_ff19sb.createSystem(topology, **SYSTEM_KWARGS))
+
+
 def test_the_builder_refuses_two_sites_on_one_residue_and_unknown_termini(ff):
     builder = ProtonationBuilder(_terminal_peptide("ALA", "N"), ff)
     with pytest.raises(ValueError, match="not chain termini"):
         builder.initializeTitrationSites([], termini=[(0, "C")], verbose=False)
     with pytest.raises(ValueError, match="Duplicate termini"):
         builder.initializeTitrationSites([], termini=[(0, "N"), (0, "N")], verbose=False)
-    # a one-residue chain: both termini on one residue
+    # a one-residue chain: both termini on one residue, left out of the list and refused together
     pdb = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", "ACE-ALA.pdb"))
     modeller = app.Modeller(pdb.topology, pdb.positions)
     modeller.delete([r for r in modeller.topology.residues() if r.name == "ACE"])
     builder = ProtonationBuilder(modeller, ff)
-    assert builder.findTitratableTermini() == [(0, "N"), (0, "C")]
+    with pytest.warns(UserWarning, match="one-residue chains"):
+        assert builder.findTitratableTermini() == []
     with pytest.raises(ValueError, match="two titration sites"):
         builder.initializeTitrationSites([], termini=[(0, "N"), (0, "C")], verbose=False)
     # the side chain of a terminal residue
@@ -840,10 +867,44 @@ def test_the_neutral_n_terminal_proline_is_one_macrostate_of_two_invertomers(ff)
     assert channel_microstates(sites[0], "default") == ([0], 1)
 
 
+@pytest.mark.stochastic
+def test_the_sampler_reaches_the_proline_invertomers_in_their_proportions(ff):
+    # instantaneous switches at a fixed geometry: the chain samples exp(-(E_k + B_k)/kT) / g_k, g_k the
+    # number of microstates of state k's macrostate (1 charged, 2 neutral), the carboxylates' convention
+    random.seed(7)
+    topology, positions, system, sites, _ = _build(ff, "PRO", "N")
+    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+                        scheduler=Scheduler(pair_probability=0.0), perturbation_steps=1, propagation_steps=0,
+                        reference_energies=_gref({"NTERM_PRO": 0.0}))
+    sim.context.setPositions(positions)
+    sim.context.setVelocitiesToTemperature(300 * u.kelvin, 2)
+    rt = (u.MOLAR_GAS_CONSTANT_R * sim.temperature).value_in_unit(u.kilojoule_per_mole)
+
+    def energy(k):
+        sim.protonation.setStateVector([k])
+        return sim.context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
+    e = np.array([energy(k) for k in range(3)])
+    ph = 8.0
+    g_ref = (e[1] - e[0]) - 0.3 * rt                 # the first invertomer 0.3 kT above the charged amine
+    sim.titration.gref_map["residues"]["NTERM_PRO"]["default"] = g_ref
+    bias = np.array([0.0, -g_ref, -g_ref])
+    weights = np.exp(-(e + bias - (e + bias).min()) / rt) / np.array([1, 2, 2])
+    expected = weights / weights.sum()
+    sim.protonation.setStateVector([0])
+    sim.setpH(ph)
+    counts = np.zeros(3)
+    for _ in range(4000):
+        sim.runCpHMD(1, 0, record=False)
+        counts[sim.protonation.getStateVector()[0]] += 1
+    assert counts / counts.sum() == pytest.approx(expected, abs=0.035), (counts / counts.sum(), expected)
+    assert min(counts) > 0
+
+
 def test_bookkeeping_stays_consistent_through_the_moves(ff):
     # instantaneous switches at a fixed geometry (no MD between them), with reference energies that make
-    # deprotonating either site at its built geometry cost kT ln 2: deprotonations are accepted half the
-    # time, protonations always, so both sites flip back and forth, and the globals follow the states
+    # deprotonating the amine and the syn acid on OXT cost kT ln 2: those deprotonations are accepted half
+    # the time and the reverse protonations always (the other placements sit higher), so both sites flip
+    # back and forth, and the globals follow the states
     random.seed(20261219)
     topology, positions, system, sites = _two_termini(ff)
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,

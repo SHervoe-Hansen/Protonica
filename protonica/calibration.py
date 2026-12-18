@@ -755,7 +755,8 @@ def channel_microstates(site: TitrationSite, key: str) -> Tuple[List[int], int]:
                 f"{site.residue_name}: the default channel's deprotonated form has {len(deprotonated)} "
                 f"microstates (states {deprotonated}; the N-terminal proline's two nitrogen invertomers, "
                 f"say), and a macrostate reference energy over several deprotonated microstates is not "
-                f"implemented; name a channel by its proton instead (keys=[...]) where that is meant.")
+                f"implemented, so this site cannot be calibrated yet. (Naming one proton's channel would "
+                f"calibrate a single microstate, which is not the macrostate's reference energy.)")
         return protonated, deprotonated[0]
     transform = identify_transformations(site, [key])[0]
     return [transform.protonated_state], transform.deprotonated_state

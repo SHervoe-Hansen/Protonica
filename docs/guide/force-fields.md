@@ -268,19 +268,22 @@ charge-only one. A primary amine needs no other neutral state, as rotating the a
 any of the three places; proline's is a secondary amine, whose two nitrogen invertomers no rotation
 interconverts, so state 2 is its other one, with H2 the dummy and H3 carrying H2's charge. The two are
 one macrostate, as the carboxylates' placements are (a calibration over two deprotonated microstates is
-not implemented yet and is refused). The template keeps ff19SB's charges, so a terminus that is not
-titrated is exactly ff19SB. A C terminus titrates on a four-placement template CX4 (CALA4, ...) after
-its C-terminal template, built as AS4 is: two dummy protons on each oxygen, HXT1 and HXT2 on OXT, HO1
-and HO2 on O, the first of each pair the syn one; state 0 the carboxylate, on the template's types, and
-states 1-4 the acid with its proton on HXT1, HXT2, HO1 and HO2, typed as ASH's carboxyl (hydroxyl
-oxygen, carbonyl oxygen, proton). ff19SB has no improper of its own for an alpha-carboxylic acid, so the
-carboxyl carbon takes the wildcard one, whose outer atoms OpenMM orders by the order of the atoms;
-derived in the template's order, it is the same atom quadruple in every state, and a placement on O is
-the mirror image of one on OXT up to that term. The C terminus of a cystine and of hydroxyproline cannot
-titrate. Like a carboxylate's, a C terminus's C-O bonds switch, so `AllBonds` and `HAngles` are refused
-for it; an N terminus accepts every constraint mode. The builder finds the termini with
+not implemented yet and is refused). In water a direct swap between them is hardly ever accepted, as the
+dummy sits where the lone pair points, which water hydrogen-bonds; the invertomers exchange through the
+charged amine. The template keeps ff19SB's charges, so a terminus that is not titrated is exactly
+ff19SB. A C terminus titrates on a four-placement template CX4 (CALA4, ...) after its C-terminal
+template, built as AS4 is: two dummy protons on each oxygen, HXT1 and HXT2 on OXT, HO1 and HO2 on O, the
+first of each pair the syn one; state 0 the carboxylate, on the template's types, and states 1-4 the
+acid with its proton on HXT1, HXT2, HO1 and HO2, typed as ASH's carboxyl (hydroxyl oxygen, carbonyl
+oxygen, proton). ff19SB has no improper of its own for an alpha-carboxylic acid, so the carboxyl carbon
+takes the wildcard one, whose outer atoms OpenMM orders by the order of the atoms; derived in the
+template's order, it is the same atom quadruple in every state, and a placement on O is the mirror image
+of one on OXT up to that term. The C terminus of a cystine and of hydroxyproline cannot titrate. Like a
+carboxylate's, a C terminus's C-O bonds switch, so `AllBonds` and `HAngles` are refused for it; an N
+terminus accepts every constraint mode. The builder finds the termini with
 {meth}`~protonica.protonationbuilder.ProtonationBuilder.findTitratableTermini`, titrates those passed as
 `termini` to {meth}`~protonica.protonationbuilder.ProtonationBuilder.initializeTitrationSites`, names a
 terminus's atoms as its template does and adds a C terminus's dummy protons. A residue carries one site:
-the side chain of a residue at a chain end does not titrate, and a one-residue chain titrates one
-terminus.
+the side chain of a residue at a chain end does not titrate, and the termini of a one-residue chain are
+left out. A C terminus that is not titrated loses the dummy protons a structure written by the builder
+carries, so that it takes ff19SB's own template.

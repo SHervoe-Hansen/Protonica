@@ -468,6 +468,19 @@ class ProtonationBuilder:
         template (NALA, ...) and the C terminus of every one but cystine and hydroxyproline on a
         four-placement template (CALA4, ...); ``amber10-constph.xml`` titrates no terminus.
         """
+        found = self._candidateTermini()
+        single = sorted({i for i, _ in found if [j for j, _ in found].count(i) > 1})
+        if single:
+            warnings.warn(
+                f"Residues {single} are one-residue chains, whose two termini cannot both titrate (a residue "
+                f"carries at most one site); leaving them out.",
+                UserWarning,
+                stacklevel=2,
+            )
+        return [t for t in found if t[0] not in single]
+
+    def _candidateTermini(self) -> List[Tuple[int, str]]:
+        """Every chain terminus the force field can titrate, one-residue chains' two included."""
         found: List[Tuple[int, str]] = []
         ends = self._chainEnds()
         for res in self.modeller.topology.residues():
@@ -945,7 +958,7 @@ class ProtonationBuilder:
 
         # (d) termini: titratable ones, each once, and one site per residue
         termini = [tuple(t) for t in (termini or [])]
-        available = self.findTitratableTermini()
+        available = self._candidateTermini()
         unknown = [t for t in termini if t not in available]
         if unknown:
             no_oxt = [t for t in unknown if t[1] == "C" and isinstance(t[0], (int, np.integer))
@@ -1346,6 +1359,10 @@ class ProtonationBuilder:
                     o = _as_array(positions[atoms[oxygen]])
                     for name, torsion in ((trans, 180.0), (cis, 0.0)):
                         xyz = _place_atom(ca, c, o, _HYDROXYL_BOND_NM, _HYDROXYL_ANGLE_DEG, torsion)
+                        # whole micrometres of a nm: round-off below zero on a flat structure (z = -1e-17)
+                        # would put the proton on the box edge in single precision, where OpenMM's CPU
+                        # platform loses some of its neighbours
+                        xyz = np.round(xyz, 6) + 0.0
                         additions.setdefault(index, []).append((name, oxygen, xyz))
         if additions:
             self._insertHydrogens(additions)
@@ -1355,7 +1372,7 @@ class ProtonationBuilder:
         """
         Remove the protons on each selected C terminus's carboxyl oxygens unless they are its four dummies
         (an acid proton HXT, as a neutral C terminus may arrive): no template matches such a residue, and
-        the dummies take their place.
+        the dummies take their place. Remove too the dummies of a C terminus that is not selected.
         """
         bonded = {a.index: set() for a in self.modeller.topology.atoms()}
         for a, b in self.modeller.topology.bonds():
@@ -1367,9 +1384,24 @@ class ProtonationBuilder:
             residue = residues[index]
             if terminus != "C" or self._hasCTerminalDummies(residue):
                 continue
-            oxygens = {a.index for a in residue.atoms() if a.name in ("O", "OXT")}
+            carbon = next(a for a in residue.atoms() if a.name == "C")
+            oxygens = {a.index for a in residue.atoms() if a.element is not None and a.element.symbol == "O"
+                       and a.index in bonded[carbon.index]}          # O and OXT, whatever their names
             removals += [a for a in residue.atoms() if a.element is not None and a.element.symbol == "H"
                          and bonded[a.index] & oxygens]
+        # a C terminus not selected keeps no dummies: with them it would take the four-placement
+        # template, not ff19SB's own (a structure written by this builder, read back)
+        selected = {i for i, terminus in termini if terminus == "C"}
+        unselected = [r for r in residues if r.index not in selected and self._hasCTerminalDummies(r)]
+        if unselected:
+            warnings.warn(
+                f"Residues {[r.index for r in unselected]} carry a titratable C terminus's dummy protons but "
+                f"their termini are not titrated; removing the dummies, so that the residues take their "
+                f"force field's own C-terminal templates.",
+                UserWarning,
+                stacklevel=3,
+            )
+            removals += [a for r in unselected for a in r.atoms() if a.name in ("HO1", "HO2", "HXT1", "HXT2")]
         if removals:
             self.modeller.delete(removals)
 
