@@ -18,6 +18,7 @@ They check that
 - the pKa and the reference free energy are looked up under the family, and a constant-pH run keeps its
   bookkeeping.
 """
+import math
 import os
 import random
 
@@ -861,13 +862,57 @@ def test_the_neutral_n_terminal_proline_is_one_macrostate_of_two_invertomers(ff)
     assert biases[0] == pytest.approx(biases[1])
     assert protonation_bias(Proposal([0], [1], [2]), sites, pka, _gref({"NTERM_PRO": 5.0}), 9.0, rt) \
         .value_in_unit(u.kilojoule_per_mole) == pytest.approx(0.0)
-    # a reference energy over two deprotonated microstates is not calibrated yet, and says so
-    with pytest.raises(NotImplementedError, match="deprotonated microstates"):
+    # channel_microstates' (protonated states, deprotonated state) form cannot hold two deprotonated
+    # microstates: it points to channel_edges, which can
+    with pytest.raises(NotImplementedError, match="channel_edges"):
         channel_microstates(site, "default")
     topology, positions, system, sites, _ = _build(ff, "ALA", "C")
     assert channel_microstates(sites[0], "default") == ([1, 2, 3, 4], 0)
     topology, positions, system, sites, _ = _build(ff, "ALA", "N")
     assert channel_microstates(sites[0], "default") == ([0], 1)
+
+
+@pytest.mark.stochastic
+@pytest.mark.parametrize("dg", [(30.0, 34.0), (30.0, 30.0), (30.0, 45.0)])
+def test_the_deprotonated_side_reference_titrates_the_proline_amine_at_its_pka(ff, dg):
+    """END-TO-END contract for a channel with two DEPROTONATED microstates, the deprotonated-side
+    counterpart of test_moves' half-protonation test: charging free energies of the two invertomer
+    edges -> combine_channel(side="deprotonated") -> the real SingleSiteMove kernel with
+    assign_macrostates and protonation_bias at pH = pKa -> the protonated macrostate at 50/50 and the
+    invertomers within the neutral one in their own Boltzmann ratio. The protonated-side formula would
+    be off by +0.26 and +2.0 pKa in the first and last case."""
+    import json
+    from protonica.calibration import combine_channel
+    from protonica.moves import SingleSiteMove
+    from protonica.titration import assign_macrostates
+    from protonica.titration_data import TitrationData, TitrationSite
+    random.seed(11)
+    temperature = 298.15
+    kt = 8.31446261815324e-3 * temperature
+    site = TitrationSite(residue_index=0, residue_name="NPRO", protonation_states=ff.getResidueStates("NPRO"),
+                         current_state=0, family=ff.getResidueFamily("NPRO"))
+    with open(os.path.join(str(DATA_DIR), "pKa.json")) as fh:
+        pka_map = json.load(fh)
+    assign_macrostates([site], pka_map)
+    pka = pka_map["residues"][site.reference_key]["default"]
+    reference, _std, weights = combine_channel(list(dg), [0.0, 0.0], temperature, "deprotonated")
+    gref = _gref({site.reference_key: reference})
+    free_energy = [0.0, dg[0], dg[1]]                  # G(protonated) = 0; dg = G(invertomer) - G(protonated)
+    rt = kt * u.kilojoule_per_mole
+    data = TitrationData([site])
+    counts = [0, 0, 0]
+    for _ in range(200_000):
+        proposal = SingleSiteMove.propose(data, 0)
+        if not proposal.is_null:
+            bias = protonation_bias(proposal, [site], pka_map, gref, pka, rt).value_in_unit(u.kilojoule_per_mole)
+            work = free_energy[proposal.new_states[0]] - free_energy[proposal.old_states[0]]
+            log_accept = -(work + bias) / kt + (proposal.log_q_rev - proposal.log_q_fwd)
+            if log_accept >= 0.0 or math.log(random.random()) < log_accept:
+                site.current_state = proposal.new_states[0]
+        counts[site.current_state] += 1
+    total = sum(counts)
+    assert counts[0] / total == pytest.approx(0.5, abs=0.015)
+    assert counts[1] / max(1, counts[1] + counts[2]) == pytest.approx(weights[0], abs=0.02)
 
 
 @pytest.mark.stochastic

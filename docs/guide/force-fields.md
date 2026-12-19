@@ -267,8 +267,8 @@ dummy, on the template's types (an amine nitrogen keeps its type in LYN as well)
 charge-only one. A primary amine needs no other neutral state, as rotating the amine puts the dummy at
 any of the three places; proline's is a secondary amine, whose two nitrogen invertomers no rotation
 interconverts, so state 2 is its other one, with H2 the dummy and H3 carrying H2's charge. The two are
-one macrostate, as the carboxylates' placements are (a calibration over two deprotonated microstates is
-not implemented yet and is refused). In water a direct swap between them is hardly ever accepted, as the
+one macrostate, as the carboxylates' placements are, and its reference energy is combined over the two
+from the deprotonated side ({func}`~protonica.calibration.channel_edges`; see the calibration guide). In water a direct swap between them is hardly ever accepted, as the
 dummy sits where the lone pair points, which water hydrogen-bonds; the invertomers exchange through the
 charged amine. The template keeps ff19SB's charges, so a terminus that is not titrated is exactly
 ff19SB. A C terminus titrates on a four-placement template CX4 (CALA4, ...) after its C-terminal

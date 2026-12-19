@@ -35,8 +35,8 @@ from openmm import unit as u
 from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
 from protonica.calibration import (
-    CalibrationProtocol, build_solvated_model_compound, channel_microstates,
-    macrostate_charging_free_energy, write_reference_energies,
+    CalibrationProtocol, build_solvated_model_compound, channel_charging_free_energy, channel_edges,
+    channel_microstates, macrostate_charging_free_energy, write_reference_energies,
 )
 
 residue = "CYS"          # ASP  CYS  GLU  HIS  LYS  TYR
@@ -106,6 +106,38 @@ for key in ("HD1", "HE2"):
     result = macrostate_charging_free_energy(sim, protonated, deprotonated, protocol)
 ```
 
+## Chain termini
+
+`ff19SB-constph.xml` also titrates chain termini, and each terminal family (`NTERM`, `NTERM_GLY`,
+`NTERM_PRO`, `CTERM`, `CTERM_GLY`, `CTERM_PRO`) needs its own reference energy. Its model compound is one of
+Thurlkill's alanine pentapeptides, whose alpha-amino and alpha-carboxyl pKa values (8.0 and 3.67) the
+shipped pKa map holds, with the other end capped: `H-AAAAA-NH2.pdb` and `Ac-AAAAA-OH.pdb`, or with glycine
+or proline at the titrating end (`H-GAAAA-NH2`, `H-PAAAA-NH2`, `Ac-AAAAG-OH`, `Ac-AAAAP-OH`), all in
+`protonica/data/pdbs`. Build it with the terminus as the only site, `titratable_residues=[]` and
+`termini=[(0, "N")]` (or `[(5, "C")]` for the C terminus, residue 5 after the acetyl), and file the result
+under the site's `reference_key`, which is the family's name rather than the residue template's.
+
+A carboxyl terminus is calibrated like a carboxylate, over its four acid placements. The neutral proline
+amine is the reverse case: one protonated state against two deprotonated microstates, the two invertomers
+of the nitrogen. `channel_microstates` cannot represent that. {func}`~protonica.calibration.channel_edges`
+returns each channel's `(protonated, deprotonated)` edges and the side that holds several microstates, and
+{func}`~protonica.calibration.channel_charging_free_energy` runs and combines them. On the deprotonated side
+the combination is $-k_\mathrm{B}T \ln \frac{1}{N}\sum_j e^{-\Delta G_j/k_\mathrm{B}T}$, the same
+degeneracy-free convention seen from the other end:
+
+```python
+# with sim built from H-PAAAA-NH2 and termini=[(0, "N")]
+site = sim.titrationSites[0]
+edges, side = channel_edges(site, "default")           # [(0, 1), (0, 2)], "deprotonated"
+result = channel_charging_free_energy(sim, edges, side, protocol)
+write_reference_energies("my_reference_energies.json",
+                         {site.reference_key: {"default": result.delta_g}},   # "NTERM_PRO"
+                         forcefield="ff19sb", water_model="opc", model="charge_accumulation")
+```
+
+For OPC, add `extra_forcefield_files=["amber19/opc.xml"]` and `water_model="tip4pew"`. `addSolvent` places
+four-site water with the TIP4P-Ew geometry, and the OPC file supplies its parameters.
+
 ## Using and checking the result
 
 Pass the file to the simulation when you build it, as `reference_energies=` of
@@ -154,6 +186,10 @@ documents them.
 python dev/calibration/run_calibration.py --all --protocol production --production
 python dev/validation/run_validation.py --all --reference-energies <the file it wrote>
 ```
+
+For ff19SB, `--termini` adds the six terminal families (on its own, `--termini` runs only those), and
+`--forcefield protonica/data/ff19SB-constph.xml --ff-name ff19sb --water opc` selects the force field and
+water.
 
 Nothing there is required in order to calibrate for a new force field or water model. It is the
 automation around a calculation the package exposes directly.
