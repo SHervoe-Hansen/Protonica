@@ -251,10 +251,11 @@ def _plain_forms(ff, openmm_ff19sb, kind, plain=None):
     return plain, forms
 
 
-def _plain_system(plain, topology, positions, residue_index, form, others=None):
+def _plain_system(plain, topology, positions, residue_index, form, others=None, **system_kwargs):
     """
     The plain system in which the terminal residue is ``form`` and each residue of ``others`` (``{index:
-    form}``, the other titrated residues) is its own: dummies deleted, atoms renamed.
+    form}``, the other titrated residues) is its own: dummies deleted, atoms renamed. ``system_kwargs``
+    override the module's createSystem arguments.
     """
     forms = dict(others or {})
     forms[residue_index] = form
@@ -266,7 +267,7 @@ def _plain_system(plain, topology, positions, residue_index, form, others=None):
         for atom in residues[i].atoms():
             atom.name = renames.get(atom.name, atom.name)
     system = plain.createSystem(modeller.topology, residueTemplates={residues[i]: f[0] for i, f in forms.items()},
-                                **SYSTEM_KWARGS)
+                                **{**SYSTEM_KWARGS, **system_kwargs})
     return system, modeller.positions, modeller.topology
 
 
@@ -304,12 +305,13 @@ def _constph_plain():
     return _CONSTPH_PLAIN[0]
 
 
-def _dummy_energy(plain, forms, topology, positions, residue_index, state, others=None):
+def _dummy_energy(plain, forms, topology, positions, residue_index, state, others=None, **system_kwargs):
     """
     What the dummies add at a vertex: each dummy's bonded terms in the plain form of the first state in
     which it is real, and, for a C terminus, the terms OpenMM builds from ff19SB-constph.xml that couple
     two of its four protons (the HO-OH-HO angle and the OH-C-HO-HO improper on each oxygen). ``others``
-    gives the other titrated residues a plain form (:func:`_plain_system`).
+    gives the other titrated residues a plain form (:func:`_plain_system`); ``system_kwargs`` the
+    System's constraints, under which a dummy's bond to a constrained hydrogen is no term at all.
     """
     residue = list(topology.residues())[residue_index]
     index_of = {a.name: a.index for a in residue.atoms()}
@@ -322,7 +324,8 @@ def _dummy_energy(plain, forms, topology, positions, residue_index, state, other
     add = {"bond": forces["bond"].addBond, "angle": forces["angle"].addAngle, "torsion": forces["torsion"].addTorsion}
     for dummy in sorted(forms[state][1]):
         real = next(s for s, form in enumerate(forms) if dummy not in form[1])
-        system, _, plain_topology = _plain_system(plain, topology, positions, residue_index, forms[real], others)
+        system, _, plain_topology = _plain_system(plain, topology, positions, residue_index, forms[real], others,
+                                                  **system_kwargs)
         inverse = {new: old for old, new in forms[real][2].items()}
         to_topology = {}
         for r in plain_topology.residues():
@@ -336,7 +339,7 @@ def _dummy_energy(plain, forms, topology, positions, residue_index, state, other
         for kind, atoms, params in _terms_of(system, {target}, to_topology):
             add[kind](*atoms, *params)
     if C_DUMMIES <= set(index_of):
-        system = _constph_plain().createSystem(topology, **SYSTEM_KWARGS)
+        system = _constph_plain().createSystem(topology, **{**SYSTEM_KWARGS, **system_kwargs})
         protons = {index_of[n] for n in C_DUMMIES}
         for kind, atoms, params in _terms_of(system, protons, {i: i for i in range(topology.getNumAtoms())}, 2):
             add[kind](*atoms, *params)
