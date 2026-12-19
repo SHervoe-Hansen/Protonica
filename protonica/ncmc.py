@@ -54,7 +54,8 @@ import numpy as np
 import openmm as mm
 from openmm import unit as u
 
-from .integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_FRICTION_VARIABLE,
+from .integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_FRICTION_VARIABLE, NCMC_MOBILE_VARIABLE,
+                         LATE_VIRTUAL_SITE_PLATFORMS, hasVirtualSites,
                          SEGMENT_ORDER_PERTURB_FIRST, SEGMENT_ORDER_SYMMETRIC,
                          armNCMCSwitch, ncmcOnDeviceSwitch, readNCMCWork, splitPropagation)
 from .titration_data import Atom, ExceptionParams
@@ -600,6 +601,36 @@ class PropagationKernel:
 # NCMC Driver
 # ============================================================
 
+def _refuseStaleVirtualSites(context: mm.Context, propagator, propagation_steps: int, stepped: bool) -> None:
+    """
+    Refuse to propagate a switch whose forces would see virtual sites where they were, not where they are.
+
+    OpenMM's reference ``CustomIntegrator`` (Reference and CPU platforms) places virtual sites only at
+    the end of a ``step()`` call, so this package's propagators -- the plain one, whose closing half-kick
+    comes after the call's drift, and the unrolled on-device program, which drifts many times per call --
+    would push a four-site water's M sites on new positions from old ones: the switch heats, or ends in
+    NaN coordinates. The stepped program (:func:`protonica.integrator.steppedSwitchNeeded`) is exact
+    there, the GPU platforms place virtual sites as they apply constraints, and a stock OpenMM
+    integrator places its own; none of those is refused, nor is a switch that does not propagate.
+    """
+    if propagation_steps <= 0 or stepped or not isinstance(propagator, mm.CustomIntegrator):
+        return
+    if not any(propagator.getPerDofVariableName(i) == NCMC_MOBILE_VARIABLE
+               for i in range(propagator.getNumPerDofVariables())):
+        return                                   # a caller's own propagator: its business
+    if context.getPlatform().getName() not in LATE_VIRTUAL_SITE_PLATFORMS:
+        return
+    if hasVirtualSites(context.getSystem()):
+        raise ValueError(
+            f"this System has virtual sites (a four-site water, say), and on the "
+            f"{context.getPlatform().getName()} platform OpenMM places them only at the end of each "
+            f"integrator call, so this NCMC propagator would evaluate forces before it has moved them "
+            f"with their parent atoms, and the switch would heat or end in NaN coordinates. Build the "
+            f"simulation through CpHSimulation, which writes the propagator one MD step per call for such "
+            f"a System (protonica.integrator.steppedSwitchNeeded), run on a GPU platform, or propagate "
+            f"the switch with a stock OpenMM integrator.")
+
+
 @dataclass
 class NCMCDriver:
     """
@@ -624,7 +655,9 @@ class NCMCDriver:
     The same protocol runs by either of two routes, chosen by which propagator sits at
     :data:`~protonica.integrator.NCMC_INTEGRATOR_INDEX`. The propagator
     :class:`~protonica.cphsimulation.CpHSimulation` builds carries the whole segment in its own
-    program, and the switch is one ``step(n_segments)`` call; a caller's own compound integrator,
+    program, and the switch is one ``step()`` call per segment (per MD step, for a System with virtual
+    sites on a CPU platform; see :meth:`protonica.integrator.OnDeviceSwitch.calls`); a caller's own
+    compound integrator,
     which cannot be rebuilt for the protocol, is driven here segment by segment from Python. The
     two produce the same work and the same trajectory
     (on a deterministic platform, to round-off), but the first costs three fewer force/energy
@@ -741,9 +774,13 @@ class NCMCDriver:
                     "per segment. Run the switch through NCMCMove, which supplies the edge "
                     "coefficients."
                 )
+            _refuseStaleVirtualSites(context, compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX),
+                                     switch.steps_per_segment, switch.stepped)
             return self._run_on_device(context, compound_integrator, apply_at, arm)
 
         lambdas = self.lambda_schedule()
+        _refuseStaleVirtualSites(context, compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX),
+                                 sum(self.propagation_kernel.split), stepped=False)
 
         # Snapshot the structural-sampling clock before the switch: its propagation steps are Monte
         # Carlo machinery, not production MD, so the context step count and time are restored in the
@@ -802,7 +839,8 @@ class NCMCDriver:
     def _run_on_device(self, context: mm.Context, compound_integrator: mm.CompoundIntegrator,
                        apply_at, arm) -> u.Quantity:
         """
-        Run the whole switch inside the propagator, as a single ``step(n_segments)`` call.
+        Run the whole switch inside the propagator, as a single ``step()`` call of
+        :meth:`~protonica.integrator.OnDeviceSwitch.calls` steps.
 
         Same protocol as :meth:`run`'s loop -- propagate, perturb at fixed coordinates and
         accumulate ``U_new - U_old`` as work, propagate at the new lambda -- but expressed as the
@@ -829,8 +867,9 @@ class NCMCDriver:
                 apply_at(0.0)
                 armNCMCSwitch(propagator, arm(), self.n_segments)
 
-                # One integrator step is one whole segment, so the entire protocol is this call.
-                compound_integrator.step(self.n_segments)
+                # One integrator step is one whole segment (or, for a System with virtual sites, one
+                # propagation step; see OnDeviceSwitch.calls), so the entire protocol is this call.
+                compound_integrator.step(ncmcOnDeviceSwitch(propagator).calls(self.n_segments))
 
                 work = readNCMCWork(propagator)
             finally:

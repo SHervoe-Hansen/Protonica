@@ -241,6 +241,17 @@ integrator. {class}`~protonica.cphsimulation.CpHSimulation` therefore rebuilds t
 given, and the switch runs this way whether or not the caller knew to ask (see
 {doc}`../guide/titration-settings`).
 
+A System with virtual sites, such as a four-site water (OPC, TIP4P-Ew), needs the program written
+differently on the Reference and CPU platforms. Their `CustomIntegrator` places virtual sites only at
+the end of each `step()` call, so every force evaluation after the first drift of a fused segment would
+see the M sites, which carry those waters' negative charge, where their parent atoms were at the start
+of the call; switches in OPC ended in NaN coordinates within a segment. For such a System on those
+platforms, or on an unnamed one, the propagator takes one MD step per call, with every force evaluated
+before the call's only drift (the closing half-kick of each velocity-Verlet step moves to the start of
+the next call), so a switch of $M$ segments of $n$ steps is $Mn + 1$ calls running the same arithmetic in
+the same order. The GPU platforms place virtual sites whenever the program applies constraints, so they
+keep the fused segment.
+
 ```{seealso}
 The encoding is implemented by `ProtonationLambdas` in {mod}`protonica.offsets`, which registers the
 globals and offsets at build time and returns the values that select a vertex (`set_state`,
