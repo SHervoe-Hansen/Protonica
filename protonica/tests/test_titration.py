@@ -134,11 +134,11 @@ def test_attempt_counters_track_accept_and_reject_and_reset(dummy_simulation, mo
     # accepted move bumps both counters, a rejected move only n_attempts.
     tm = dummy_simulation.titration
 
-    monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work: True)
+    monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work, log_correction=0.0: True)
     tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[1]))   # accept 0 -> 1
     assert (tm.n_attempts, tm.n_accepted) == (1, 1)
 
-    monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work: False)
+    monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work, log_correction=0.0: False)
     tm._run_proposal(Proposal(sites=[0], old_states=[1], new_states=[0]))   # reject 1 -> 0
     assert (tm.n_attempts, tm.n_accepted) == (2, 1)
     assert tm.acceptance_rate == pytest.approx(0.5)
@@ -559,7 +559,7 @@ def _hd11_charge(sim):
 def test_run_proposal_accept_advances_state_and_charges(monkeypatch):
     sim = _live_sim(pH=7.0)
     tm = sim.titration
-    monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work: True)
+    monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work, log_correction=0.0: True)
     assert sim.protonation.getStateVector() == [0]
     tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[1]))
     assert sim.protonation.getStateVector() == [1]                  # bookkeeping advanced
@@ -569,7 +569,7 @@ def test_run_proposal_accept_advances_state_and_charges(monkeypatch):
 def test_run_proposal_reject_restores_state_and_charges(monkeypatch):
     sim = _live_sim(pH=7.0)
     tm = sim.titration
-    monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work: False)
+    monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work, log_correction=0.0: False)
     tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[1]))
     assert sim.protonation.getStateVector() == [0]                  # reverted
     # NCMC set HD11 to 0.4 mid-switch; the authoritative reject must restore the 0.0 dummy charge.
@@ -590,7 +590,7 @@ def test_run_proposal_reject_reverses_velocities_through_driver(monkeypatch):
     system = sim.context.getSystem()
     mass = np.array([system.getParticleMass(i).value_in_unit(u.dalton) for i in range(system.getNumParticles())])
     dt = sim.integrator.getIntegrator(0).getStepSize().value_in_unit(u.picosecond)
-    monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work: False)
+    monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work, log_correction=0.0: False)
     tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[1]))
     v1 = sim.context.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(
         u.nanometer / u.picosecond)

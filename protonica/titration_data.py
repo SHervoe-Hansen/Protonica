@@ -42,7 +42,7 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 from dataclasses import dataclass, field
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 import numpy as np
 
 
@@ -186,6 +186,38 @@ class ProtonationState:
             The name of every atom in :attr:`atoms`.
         """
         return [atom.name for atom in self.atoms]
+
+
+def _toggling_protons(old_state: ProtonationState,
+                      new_state: ProtonationState) -> List[Tuple[str, int]]:
+    """
+    Identify the titratable protons that change between two protonation states.
+
+    A proton "toggles" when its partial charge switches between zero (deprotonated dummy,
+    ``n_i = 0``) and non-zero (real proton, ``n_i = 1``). A transition can toggle more than
+    one proton: a histidine HID<->HIE tautomerization swaps both HD1 and HE2.
+
+    Parameters
+    ----------
+    old_state, new_state : ProtonationState
+        The states before and after the proposed change; atoms are matched by name.
+
+    Returns
+    -------
+    list of (str, int)
+        ``(atom_name, nu)`` for every toggling proton, with ``nu = n'_i - n_i`` (+1 for a
+        proton added, zero -> non-zero; -1 for one removed). Sorted by atom name.
+    """
+    old_charges = {atom.name: atom.nonbonded_params.charge for atom in old_state.atoms}
+    new_charges = {atom.name: atom.nonbonded_params.charge for atom in new_state.atoms}
+
+    toggling: List[Tuple[str, int]] = []
+    for name in sorted(old_charges.keys() & new_charges.keys()):
+        old_zero = old_charges[name] == 0
+        new_zero = new_charges[name] == 0
+        if old_zero != new_zero:
+            toggling.append((name, 1 if old_zero else -1))
+    return toggling
 
 
 @dataclass

@@ -49,6 +49,7 @@ from .protonation import ProtonationController
 from .titration import TitrationManager
 from .moves import Scheduler
 from .ncmc import NCMCDriver, PropagationKernel
+from .prescreen import InherentPKaPrescreen
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch, steppedSwitchNeeded,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from .protonationbuilder import bindNonbondedExceptions
@@ -202,7 +203,8 @@ class CpHSimulation(Simulation):
                  perturbation_steps: Optional[int] = None,
                  propagation_steps: Optional[int] = None,
                  hybrid: Optional[HybridGBOptions] = None,
-                 reference_energies: Optional[Dict[str, Any]] = None) -> None:
+                 reference_energies: Optional[Dict[str, Any]] = None,
+                 prescreen: Optional[InherentPKaPrescreen] = None) -> None:
         """
         Construct a CpH simulation object.
 
@@ -294,6 +296,11 @@ class CpHSimulation(Simulation):
             An in-memory reference-energy map, in the schema of the shipped files, used instead
             of the file ``forcefield_water`` / ``reference_model`` name. Forwarded to
             :class:`TitrationManager`.
+        prescreen : InherentPKaPrescreen, optional
+            Pre-screen every titration move on its inherent pKa before the switch is run, the
+            two-step scheme of Chen and Roux (see :mod:`protonica.prescreen`). ``None`` (the
+            default) runs every switch. Exact for any inherent pKa and leniency; it only changes
+            how many switches are run. Forwarded to :class:`TitrationManager`.
         """
         # Checked before anything is touched: registering the parameter offsets below mutates the
         # caller's System, so an argument combination that cannot work must be rejected while the
@@ -310,6 +317,14 @@ class CpHSimulation(Simulation):
                 raise ValueError(
                     "The hybrid engine needs a topology, to strip the solvent and assign the GB "
                     "radii.")
+        if prescreen is not None:
+            # Also checked by TitrationManager, for direct construction; here so that a misnamed
+            # site or proton is refused before the System is mutated below.
+            if not isinstance(prescreen, InherentPKaPrescreen):
+                raise TypeError(
+                    f"prescreen must be an InherentPKaPrescreen or None, got "
+                    f"{type(prescreen).__name__}.")
+            prescreen.validate(titration_sites)
 
         # Locate the NonbondedForce up front: the per-state scaled 1-4 exceptions must be
         # reconstructed and the parameter offsets registered BEFORE the Context freezes.
@@ -424,7 +439,8 @@ class CpHSimulation(Simulation):
                                           rejection_velocities=rejection_velocities,
                                           ncmc_driver=ncmc_driver,
                                           hybrid=hybrid,
-                                          reference_energies=reference_energies)
+                                          reference_energies=reference_energies,
+                                          prescreen=prescreen)
 
         # Crash-safe protonation-state log (opt-in). None until openProtonationLog is
         # called; once open, each completed titration sweep appends one record (see
@@ -682,9 +698,41 @@ class CpHSimulation(Simulation):
         """
         return self.titration.acceptance_rate
 
+    @property
+    def prescreen_rate(self) -> float:
+        """
+        Fraction of non-null titration moves stopped by the inherent-pKa pre-screen before their
+        switch (see :class:`~protonica.prescreen.InherentPKaPrescreen`).
+
+        Returns
+        -------
+        float
+            ``1 - n_switches / n_attempts`` of the titration manager; ``nan`` until the first
+            non-null move is attempted, zero without a ``prescreen``.
+        """
+        return self.titration.prescreen_rate
+
+    @property
+    def switch_acceptance_rate(self) -> float:
+        """
+        Fraction of the switches actually run that were accepted.
+
+        With a pre-screen this is the number that diagnoses the switching protocol, since the
+        moves the pre-screen stops never reach the switch; without one it equals
+        :attr:`acceptance_rate`.
+
+        Returns
+        -------
+        float
+            ``n_accepted / n_switches`` of the titration manager; ``nan`` until the first switch
+            has run.
+        """
+        return self.titration.switch_acceptance_rate
+
     def resetAcceptanceCounts(self) -> None:
         """
-        Reset the accepted/attempted move counters (:attr:`acceptance_rate`) to zero.
+        Reset the attempted, switched and accepted move counters (:attr:`acceptance_rate`,
+        :attr:`prescreen_rate`, :attr:`switch_acceptance_rate`) to zero.
 
         Use to measure a phase's acceptance in isolation -- typically right after
         equilibration, before the production :meth:`runCpHMD`.
