@@ -31,7 +31,7 @@ for PH in $(seq 0 10); do PH=$PH python run_hewl.py; done
 On a cluster, one pH can be run per node or GPU by mapping the job's task index to `$PH` in the submit
 script.
 
-**2. Analyze.** Titration curves and fitted pKa for all 19 sites:
+**2. Analyze.** Titration curves and fitted pKa for all 18 sites:
 
 ```bash
 python analyze_hewl.py            # add --results-dir <dir> if you ran step 1 elsewhere
@@ -49,14 +49,18 @@ experimental reference.
   for a different force field or water model, generate a `reference_energies.json` with
   `dev/run_calibration.py` and place it next to `run_hewl.py`, where it overrides the shipped values
   (the script reports which set it used).
-- The 19 titratable sites (7 Asp, 2 Glu, 1 His, 6 Lys, 3 Tyr) are located automatically; the eight
-  disulfide-bonded cysteines are excluded, and the N- and C-termini are not yet treated as titratable.
+- The 18 titratable sites (7 Asp, 2 Glu, 1 His, 5 Lys, 3 Tyr) are located automatically; the eight
+  disulfide-bonded cysteines are excluded, and so is Lys1, at the N-terminus, whose side chain Protonica
+  has no states for (it stays charged, as do the termini, which are not treated as titratable). The
+  logs shipped here (`protonation_data_pH_*.pro`, `hewl-pH*.o*`) predate that exclusion: they titrate
+  Lys1 as a 19th site with the in-chain lysine's states, which left it with a charge of +1.43 or +0.43
+  instead of +2 or +1. Rerun the example to reproduce it with the current code.
 - `4LYT_cphmd.pdb` uses the AMBER constant-pH residue names. On loading, `run_hewl.py` renames
   `AS4→ASP` and `GL4→GLU` so that OpenMM can bond the chain; the builder then restores the original
   names and adds the titratable protons.
 - The experimental reference pKa in `REFERENCE_PKA` (`analyze_hewl.py`) are approximate literature
   values from NMR titration studies, and should be confirmed against your preferred source.
-- Because all 19 sites are attempted every sweep, a converged run is computationally demanding
+- Because all 18 sites are attempted every sweep, a converged run is computationally demanding
   (several GPU-hours per pH). Monitor the acceptance rate reported during the run, and adjust the
   sweep and MD-step counts at the top of `run_hewl.py` (`production_sweeps`, `equilibration_sweeps`,
   `md_steps_per_sweep`) accordingly.

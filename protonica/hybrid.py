@@ -787,4 +787,5 @@ class HybridGBMove:
         work is not part of the acceptance and is discarded; the Context is left in the new state
         with the relaxed solvent.
         """
-        self.relaxation.run(proposal)
+        _, cached = self.relaxation.run(proposal)
+        self.relaxation.accept(proposal, cached)

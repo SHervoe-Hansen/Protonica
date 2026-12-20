@@ -577,19 +577,25 @@ def test_run_proposal_reject_restores_state_and_charges(monkeypatch):
 
 
 def test_run_proposal_reject_reverses_velocities_through_driver(monkeypatch):
-    # The reject path must apply the Nilmeier-Chodera momentum flip (x0, -v0) through the full
-    # TitrationManager driver -- not only the isolated NCMCMove (covered in test_ncmc.py). Capture
-    # v0, force a reject, and confirm the Context velocities come back exactly negated.
+    # The reject path must apply the Nilmeier-Chodera momentum flip through the full TitrationManager
+    # driver -- not only the isolated NCMCMove (covered in test_ncmc.py). The structural integrator is
+    # a leapfrog one (v0 half a step behind x0), so the flip is its time reversal -(v0 + dt F(x0)/m),
+    # with the forces of the old state. Capture v0 and F(x0), force a reject, and compare.
     sim = _live_sim(pH=7.0)
     tm = sim.titration
     assert tm.ncmc_move.rejection_velocities == "reverse"           # the default protocol under test
-    v0 = sim.context.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(
-        u.nanometer / u.picosecond)
+    state = sim.context.getState(getVelocities=True, getForces=True)
+    v0 = state.getVelocities(asNumpy=True).value_in_unit(u.nanometer / u.picosecond)
+    f0 = state.getForces(asNumpy=True).value_in_unit(u.kilojoule_per_mole / u.nanometer)
+    system = sim.context.getSystem()
+    mass = np.array([system.getParticleMass(i).value_in_unit(u.dalton) for i in range(system.getNumParticles())])
+    dt = sim.integrator.getIntegrator(0).getStepSize().value_in_unit(u.picosecond)
     monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work, log_correction=0.0: False)
     tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[1]))
     v1 = sim.context.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(
         u.nanometer / u.picosecond)
-    np.testing.assert_allclose(v1, -np.asarray(v0), rtol=1e-6, atol=1e-9)
+    np.testing.assert_allclose(v1, -(np.asarray(v0) + dt * f0 / mass[:, None]), rtol=1e-6, atol=1e-9)
+    assert not np.allclose(v1, -np.asarray(v0))
 
 
 def test_ncmc_driver_threads_through_to_the_move():

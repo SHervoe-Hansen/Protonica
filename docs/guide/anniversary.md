@@ -8,8 +8,9 @@ own scripts and README.
 ## Year one (2026): HEWL titration
 
 Hen egg-white lysozyme (HEWL, PDB `4LYT`) is a classic constant-pH proving ground, with 19 titratable
-side chains and well-characterized experimental pKa. The run titrates the whole protein across pH 0 to
-10 as independent simulations and recovers the pKa.
+side chains and well-characterized experimental pKa. The run titrates 18 of them across pH 0 to 10 as
+independent simulations and recovers the pKa; Lys1, at the N-terminus, stays charged, as Protonica has no
+protonation states for the side chain of a chain-terminal residue.
 
 The reference energies $\Delta G_\text{ref}$ ship calibrated for the amber10/TIP3P force field used
 here, so no separate calibration step is required. Calibrating for another force field is described in

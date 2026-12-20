@@ -94,6 +94,14 @@ NCMC_STEPS_PER_SEGMENT_VARIABLE = "ncmc_steps_per_segment"
 #: on one built with ``propagator_friction`` (the hybrid engine's post-acceptance relaxation).
 NCMC_FRICTION_VARIABLE = "ncmc_friction"
 
+#: Integrator global variable counting the propagation steps a STEPPED program has begun (one per
+#: ``step()`` call; see ``stepped`` in :func:`_createNCMCPropagator`). Its presence marks such a program.
+NCMC_SUBSTEP_VARIABLE = "ncmc_substep"
+
+#: Integrator global variable holding the number of propagation steps in a stepped program's switch,
+#: ``n_segments * steps_per_segment``, written by :func:`armNCMCSwitch`.
+NCMC_SUBSTEPS_VARIABLE = "ncmc_nsub"
+
 #: Per-DOF variable carrying the switching propagator's freeze mask, and this module's signature
 #: on a propagator: 1.0 for a degree of freedom that relaxes during a switch, 0.0 for a frozen one.
 NCMC_MOBILE_VARIABLE = "mobile"
@@ -199,6 +207,7 @@ def createCpHMDIntegrator(
         steps_per_segment: Optional[int] = None,
         propagator_friction: Optional[u.Quantity] = None,
         segment_order: str = SEGMENT_ORDER_SYMMETRIC,
+        virtual_sites: bool = False,
 ) -> CompoundIntegrator:
     """
     Construct the CompoundIntegrator used for constant-pH MD (CpHMD).
@@ -256,6 +265,10 @@ def createCpHMDIntegrator(
         out this many times in the integrator's program, so the value is baked in and the
         propagator can only be used with a matching :class:`~protonica.ncmc.NCMCDriver`. Supplied
         together with ``titration_sites``, and for the same reason.
+    virtual_sites : bool, default=False
+        Write the switching program one propagation step per ``step()`` call, as a System with
+        virtual sites needs on a platform that places them only at the end of a call
+        (:func:`steppedSwitchNeeded`; ``stepped`` in :func:`_createNCMCPropagator`).
     propagator_friction : openmm.unit.Quantity, optional
         Make the propagator a Langevin one (the LFMiddle discretization of index 0, at
         ``langevin_temperature``) with this friction, acting on the mobile degrees of freedom only.
@@ -350,7 +363,8 @@ def createCpHMDIntegrator(
                                             steps_per_segment=steps_per_segment,
                                             friction=propagator_friction,
                                             temperature=langevin_temperature,
-                                            segment_order=segment_order)
+                                            segment_order=segment_order,
+                                            stepped=virtual_sites)
 
     cphmd_compound = CompoundIntegrator()
     # addIntegrator appends, so the call order is what fixes the two indices.
@@ -367,6 +381,7 @@ def _createNCMCPropagator(
         friction: Optional[u.Quantity] = None,
         temperature: Optional[u.Quantity] = None,
         segment_order: str = SEGMENT_ORDER_SYMMETRIC,
+        stepped: bool = False,
 ) -> CustomIntegrator:
     """
     Build the NCMC switching propagator: Velocity Verlet + RATTLE with a per-DOF freeze mask.
@@ -421,6 +436,11 @@ def _createNCMCPropagator(
         :data:`SEGMENT_ORDER_SYMMETRIC` (default) or :data:`SEGMENT_ORDER_PERTURB_FIRST`; see
         :func:`splitPropagation`, which also rejects an odd ``steps_per_segment`` under the
         symmetric order.
+    stepped : bool, default=False
+        Write the on-device program one propagation step per ``step()`` call instead of one segment
+        per call -- what a System with virtual sites (a four-site water such as OPC or TIP4P-Ew)
+        needs; see "Virtual sites" below. Ignored without ``steps_per_segment`` or when it is 0
+        (nothing then moves between force evaluations).
 
     Returns
     -------
@@ -450,6 +470,26 @@ def _createNCMCPropagator(
     under perturb-first). The second is the evaluation the next velocity kick needs anyway, at the
     new lambda and unchanged coordinates. So the work costs no force evaluation of its own, and the
     switch runs at the cost of its own molecular dynamics, whichever order is used.
+
+    **Virtual sites.** OpenMM's reference implementation of ``CustomIntegrator``, which the CPU
+    platform runs as well, places virtual sites at the end of each ``step()`` call only, not after a
+    position update inside one (the GPU platforms -- CUDA, OpenCL, HIP -- place them whenever the
+    program applies constraints, and are not affected). There, every force evaluation after the first
+    drift of a call sees each virtual site where its parents were at the start of the call. For a
+    four-site water the massless M site carries the whole negative charge: the forces are wrong from
+    the second step of a call on, a segment of tens of steps blows up (NaN coordinates), and even a
+    single velocity Verlet step per call heats the system, because its closing kick is evaluated after
+    the drift. The ``stepped`` program therefore takes one propagation step per call and evaluates
+    every force before that call's only drift: a call closes the previous step with its
+    second half-kick, applies the perturbation when one is due, and opens the next step with the first
+    half-kick and the drift. The arithmetic is the unrolled program's, in the same order -- for a
+    system without virtual sites the two trajectories agree to round-off -- moved across call
+    boundaries, so a switch of ``n_segments`` segments is ``n_segments * steps_per_segment + 1``
+    calls, the last one only closing the last step (:meth:`OnDeviceSwitch.calls`). The perturbation
+    sits in an ``if`` block on the step counter, and OpenMM then computes the energy with every force
+    evaluation (see the first note), so the stepped switch costs more than the unrolled one; it is
+    built only where it is needed (:func:`steppedSwitchNeeded`): for a System with virtual sites on a
+    platform that places them late, or on an unnamed one.
 
     **Lambda is ``ncmc_index/ncmc_nseg``, not an accumulated sum.** Integer over equal integer is
     exactly 1.0 on the last segment, and since a start is 0 or 1 and a delta is -1, 0 or +1,
@@ -511,6 +551,21 @@ def _createNCMCPropagator(
         integrator.addComputeGlobal('a', f'exp(-{NCMC_FRICTION_VARIABLE}*dt)')
         integrator.addComputeGlobal('b', 'sqrt(1 - a*a)')
 
+    def perturbation() -> None:
+        """Advance lambda at fixed coordinates and accumulate the work ``U(new) - U(old)``."""
+        # Both energy reads sit at fixed coordinates between two propagation blocks (see Notes): the
+        # first is already cached from the last force evaluation before it, and the second is the
+        # evaluation the next velocity kick needs anyway.
+        integrator.addComputeGlobal(NCMC_WORK_VARIABLE, f'{NCMC_WORK_VARIABLE} - energy')
+        integrator.addComputeGlobal(NCMC_INDEX_VARIABLE, f'{NCMC_INDEX_VARIABLE} + 1')
+        integrator.addComputeGlobal(NCMC_LAMBDA_VARIABLE,
+                                    f'{NCMC_INDEX_VARIABLE}/{NCMC_SEGMENTS_VARIABLE}')
+        for name in switching_globals:
+            integrator.addComputeGlobal(
+                name,
+                f'{_startVariable(name)} + {NCMC_LAMBDA_VARIABLE}*{_deltaVariable(name)}')
+        integrator.addComputeGlobal(NCMC_WORK_VARIABLE, f'{NCMC_WORK_VARIABLE} + energy')
+
     def propagation_step() -> None:
         """One MD step of the segment: velocity Verlet + RATTLE, or the LFMiddle Langevin step."""
         if langevin:
@@ -545,6 +600,42 @@ def _createNCMCPropagator(
         integrator.addComputePerDof('v', 'v + mobile*((x - x1)/dt + 0.5*dt*f/m)')
         integrator.addConstrainVelocities()
 
+    if on_device and stepped and steps_per_segment > 0:
+        # One propagation step per call, every force evaluated before the call's only drift, so
+        # that each sees the virtual sites OpenMM placed at the end of the previous call (see Notes).
+        integrator.addGlobalVariable(NCMC_SUBSTEP_VARIABLE, 0.0)
+        integrator.addGlobalVariable(NCMC_SUBSTEPS_VARIABLE, 0.0)
+        integrator.addGlobalVariable('ncmc_due', 0.0)
+        if not langevin:
+            # Close the previous velocity Verlet step, from the second call on: its second half-kick,
+            # at the forces of the positions it drifted to, and the velocity constraint.
+            integrator.beginIfBlock(f'{NCMC_SUBSTEP_VARIABLE} > 0.5')
+            integrator.addComputePerDof('v', 'v + mobile*0.5*dt*f/m')
+            integrator.addConstrainVelocities()
+            integrator.endBlock()
+        # The perturbation, when the next one is due before this step: perturbation k comes after
+        # k*steps_per_segment + before propagation steps, as in the unrolled program.
+        integrator.addComputeGlobal(
+            'ncmc_due',
+            f'delta({NCMC_SUBSTEP_VARIABLE} - {NCMC_INDEX_VARIABLE}*{int(steps_per_segment)} - {int(before)})'
+            f'*step({NCMC_SEGMENTS_VARIABLE} - {NCMC_INDEX_VARIABLE} - 0.5)')
+        integrator.beginIfBlock('ncmc_due > 0.5')
+        perturbation()
+        integrator.endBlock()
+        # Open the next step while the switch has steps left: the last call only closes.
+        integrator.beginIfBlock(f'{NCMC_SUBSTEP_VARIABLE} < {NCMC_SUBSTEPS_VARIABLE} - 0.5')
+        if langevin:
+            propagation_step()                   # LFMiddle evaluates its one force before drifting
+        else:
+            integrator.addComputePerDof('v', 'v + mobile*0.5*dt*f/m')
+            integrator.addComputePerDof('x', 'x + mobile*dt*v')
+            integrator.addComputePerDof('x1', 'x')
+            integrator.addConstrainPositions()
+            integrator.addComputePerDof('v', 'v + mobile*(x - x1)/dt')
+        integrator.endBlock()
+        integrator.addComputeGlobal(NCMC_SUBSTEP_VARIABLE, f'{NCMC_SUBSTEP_VARIABLE} + 1')
+        return integrator
+
     # The propagation is written out once per MD step (once, for the plain propagator): the block
     # before the perturbation, the perturbation and its work at FIXED coordinates, the block after.
     # Under the symmetric order the two blocks are equal and the segment is a palindrome; under
@@ -553,18 +644,7 @@ def _createNCMCPropagator(
         propagation_step()
 
     if on_device:
-        # Both energy reads sit at fixed coordinates between the two blocks (see Notes): the first
-        # is already cached from the last force evaluation before it, and the second is the
-        # evaluation the next velocity kick needs anyway.
-        integrator.addComputeGlobal(NCMC_WORK_VARIABLE, f'{NCMC_WORK_VARIABLE} - energy')
-        integrator.addComputeGlobal(NCMC_INDEX_VARIABLE, f'{NCMC_INDEX_VARIABLE} + 1')
-        integrator.addComputeGlobal(NCMC_LAMBDA_VARIABLE,
-                                    f'{NCMC_INDEX_VARIABLE}/{NCMC_SEGMENTS_VARIABLE}')
-        for name in switching_globals:
-            integrator.addComputeGlobal(
-                name,
-                f'{_startVariable(name)} + {NCMC_LAMBDA_VARIABLE}*{_deltaVariable(name)}')
-        integrator.addComputeGlobal(NCMC_WORK_VARIABLE, f'{NCMC_WORK_VARIABLE} + energy')
+        perturbation()
 
     for _ in range(after):
         propagation_step()
@@ -581,6 +661,37 @@ class OnDeviceSwitch(NamedTuple):
     driveable: FrozenSet[str]
     #: The segment order the program was built with, one of :data:`SEGMENT_ORDERS`.
     segment_order: str
+    #: Whether the program takes one propagation step per ``step()`` call (``stepped`` in
+    #: :func:`_createNCMCPropagator`, for Systems with virtual sites) rather than one segment.
+    stepped: bool = False
+
+    def calls(self, n_segments: int) -> int:
+        """The ``step()`` calls a switch of ``n_segments`` segments takes: one per segment, or, for a
+        stepped program, one per propagation step and one to close the last."""
+        return n_segments * self.steps_per_segment + 1 if self.stepped else n_segments
+
+
+#: Platforms whose ``CustomIntegrator`` places virtual sites only at the end of each ``step()`` call:
+#: OpenMM's reference implementation, which the CPU platform runs too. The GPU platforms place them
+#: whenever a program applies constraints, so the unrolled switch is exact there.
+LATE_VIRTUAL_SITE_PLATFORMS = ("Reference", "CPU")
+
+
+def hasVirtualSites(system: Any) -> bool:
+    """Whether ``system`` has any virtual site (a four-site water's M site, say)."""
+    return any(system.isVirtualSite(i) for i in range(system.getNumParticles()))
+
+
+def steppedSwitchNeeded(system: Any, platform: Any = None) -> bool:
+    """
+    Whether the NCMC switch over ``system`` must be the stepped program (``stepped`` in
+    :func:`_createNCMCPropagator`): the System has virtual sites, and ``platform`` places them only at
+    the end of a ``step()`` call (:data:`LATE_VIRTUAL_SITE_PLATFORMS`) or is not named -- OpenMM then
+    chooses, and the stepped program is exact on every platform.
+    """
+    if not hasVirtualSites(system):
+        return False
+    return platform is None or platform.getName() in LATE_VIRTUAL_SITE_PLATFORMS
 
 
 def ncmcOnDeviceSwitch(
@@ -620,14 +731,16 @@ def ncmcOnDeviceSwitch(
     symmetric = (NCMC_SYMMETRIC_VARIABLE in names
                  and ncmc_integrator.getGlobalVariableByName(NCMC_SYMMETRIC_VARIABLE) > 0.5)
     return OnDeviceSwitch(steps_per_segment, driveable,
-                          SEGMENT_ORDER_SYMMETRIC if symmetric else SEGMENT_ORDER_PERTURB_FIRST)
+                          SEGMENT_ORDER_SYMMETRIC if symmetric else SEGMENT_ORDER_PERTURB_FIRST,
+                          NCMC_SUBSTEP_VARIABLE in names)
 
 
 def rebuildWithNCMCSwitch(compound_integrator: Any,
                           titration_sites: Sequence[Any],
                           steps_per_segment: int,
                           thermostat: bool = False,
-                          segment_order: str = SEGMENT_ORDER_SYMMETRIC) -> Optional[CompoundIntegrator]:
+                          segment_order: str = SEGMENT_ORDER_SYMMETRIC,
+                          virtual_sites: bool = False) -> Optional[CompoundIntegrator]:
     """
     Rebuild a compound integrator so that its propagator carries the on-device switching program.
 
@@ -659,6 +772,10 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
     segment_order : str, optional
         The driver's ``PropagationKernel.segment_order``, written into the program. See
         :func:`createCpHMDIntegrator`.
+    virtual_sites : bool, default=False
+        Write the program one propagation step per call, as a System with virtual sites needs on a
+        platform that places them late (:func:`steppedSwitchNeeded`; ``stepped`` in
+        :func:`_createNCMCPropagator`).
 
     Returns
     -------
@@ -693,7 +810,7 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
         settings["propagator_friction"] = settings["langevin_friction_coefficient"]
     return createCpHMDIntegrator(titration_sites=titration_sites,
                                  steps_per_segment=steps_per_segment,
-                                 segment_order=segment_order, **settings)
+                                 segment_order=segment_order, virtual_sites=virtual_sites, **settings)
 
 
 def armNCMCSwitch(ncmc_integrator: Any,
@@ -705,8 +822,9 @@ def armNCMCSwitch(ncmc_integrator: Any,
     Writes each switching global's edge as the affine pair ``(start, delta)`` that the program's
     ``addComputeGlobal`` steps replay -- ``value(lam) = start + lam*delta`` -- then zeroes the work
     accumulator and the segment counter and sets the switch length. After this the switch is
-    ``compound_integrator.step(n_segments)``; :meth:`protonica.ncmc.NCMCDriver._run_on_device` does
-    exactly that.
+    ``compound_integrator.step(n_segments)``, or ``n_segments * steps_per_segment + 1`` calls for a
+    stepped program (:meth:`OnDeviceSwitch.calls`); :meth:`protonica.ncmc.NCMCDriver._run_on_device`
+    does exactly that.
 
     Parameters
     ----------
@@ -718,7 +836,7 @@ def armNCMCSwitch(ncmc_integrator: Any,
         gets ``(its current value, 0.0)`` so it stands still; leaving one out would let it keep the
         previous move's edge.
     n_segments : int
-        Number of segments in the switch, i.e. the number of ``step()`` iterations to come.
+        Number of segments in the switch (the ``step()`` calls to come: :meth:`OnDeviceSwitch.calls`).
 
     Raises
     ------
@@ -733,6 +851,11 @@ def armNCMCSwitch(ncmc_integrator: Any,
     ncmc_integrator.setGlobalVariableByName(NCMC_INDEX_VARIABLE, 0.0)
     ncmc_integrator.setGlobalVariableByName(NCMC_LAMBDA_VARIABLE, 0.0)
     ncmc_integrator.setGlobalVariableByName(NCMC_SEGMENTS_VARIABLE, float(n_segments))
+    switch = ncmcOnDeviceSwitch(ncmc_integrator)
+    if switch is not None and switch.stepped:
+        ncmc_integrator.setGlobalVariableByName(NCMC_SUBSTEP_VARIABLE, 0.0)
+        ncmc_integrator.setGlobalVariableByName(NCMC_SUBSTEPS_VARIABLE,
+                                                float(n_segments * switch.steps_per_segment))
 
 
 def readNCMCWork(ncmc_integrator: Any) -> float:

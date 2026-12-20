@@ -512,6 +512,33 @@ def test_thermostatted_relaxation_brings_hot_solvent_to_temperature():
     assert 220.0 < _mobile_temperature(sim) < 380.0
 
 
+def test_a_velocity_verlet_relaxation_hands_back_half_step_velocities():
+    # relaxation_thermostat=False: the relaxation propagates with velocity Verlet, so the move starts it
+    # from the synchronous velocity u + dt F/2m and the accepted move hands the end point back as
+    # v - dt F/2m. A frozen atom outside every constraint keeps its synchronous velocity through the
+    # relaxation, so it comes back as u0 + dt (F0 - F1)/2m, with the forces before and after.
+    from protonica.ncmc import leapfrog_kick
+    sim = build_solvated_model_compound(
+        amber_input("AS4"), CpHForceField(XML), hydrodef_xml=HDEF,
+        extra_forcefield_files=["tip3p.xml"], padding_nm=0.8, nonbonded_cutoff_nm=0.7,
+        minimize_iterations=50, hybrid=HybridGBOptions(relaxation_steps=20, relaxation_thermostat=False),
+        platform=REFERENCE,
+    )
+    sim.context.setVelocitiesToTemperature(300.0 * u.kelvin, 3)
+    md = sim.compoundIntegrator.getIntegrator(0)
+    def kick():
+        return leapfrog_kick(sim.context, md.getStepSize(), groups=md.getIntegrationForceGroups())
+    _, u0 = _snapshot(sim)
+    k0 = kick()
+    sim.titration.move.accept(Proposal(sites=[0], old_states=[0], new_states=[1]), None)
+    _, u1 = _snapshot(sim)
+    k1 = kick()
+    constrained = {p for c in range(sim.system.getNumConstraints()) for p in sim.system.getConstraintParameters(c)[:2]}
+    free = [i for i in sorted(sim.frozen_atoms) if i not in constrained]
+    assert free and np.abs(k0[free] - k1[free]).max() > 1e-6           # the state change moved their forces
+    assert np.allclose(u1[free], u0[free] + 0.5 * (k0[free] - k1[free]), rtol=0, atol=1e-10)
+
+
 def test_hybrid_refuses_a_reference_file_calibrated_at_another_salt(tmp_path, monkeypatch):
     # The file name does not carry the GB salt, so the recorded ionic strength is checked.
     import json
