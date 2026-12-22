@@ -172,7 +172,7 @@ def debyeKappa(saltConcentration: float, solventDielectric: float,
 
 
 @dataclass
-class HybridGBOptions:
+class HybridGBEngine:
     """
     Settings of the hybrid explicit/implicit-solvent titration move.
 
@@ -449,8 +449,8 @@ class GBSoluteModel:
     titrationSites : sequence of TitrationSite
         The sites, bound to ``topology`` (atom indices set, and 1-4 exceptions bound when the
         system has any). Every site atom must be in the solute.
-    options : HybridGBOptions, optional
-        GB model, dielectrics and salt; defaults to :class:`HybridGBOptions`.
+    options : HybridGBEngine, optional
+        GB model, dielectrics and salt; defaults to :class:`HybridGBEngine`.
     temperature : openmm.unit.Quantity, default=298.15 K
         Temperature of the Debye screening (unused without salt).
     platform : openmm.Platform, optional
@@ -466,11 +466,11 @@ class GBSoluteModel:
     """
 
     def __init__(self, system: mm.System, topology: app.Topology, titrationSites: Sequence[Any],
-                 options: Optional[HybridGBOptions] = None, *,
+                 options: Optional[HybridGBEngine] = None, *,
                  temperature: u.Quantity = 298.15 * u.kelvin,
                  platform: Optional[mm.Platform] = None,
                  platformProperties: Optional[Dict[str, str]] = None) -> None:
-        self.options = options or HybridGBOptions()
+        self.options = options or HybridGBEngine()
         self.titrationSites = list(titrationSites)
 
         explicit_nb = None
@@ -765,7 +765,7 @@ class HybridGBMove:
         The sites whose ``currentState`` is the state before each move.
     relaxation : NCMCMove
         The move that switches the explicit charges and relaxes the solvent, built with
-        :meth:`HybridGBOptions.relaxationDriver`. Its work is discarded.
+        :meth:`HybridGBEngine.relaxationDriver`. Its work is discarded.
     """
 
     def __init__(self, context: mm.Context, gbModel: GBSoluteModel,

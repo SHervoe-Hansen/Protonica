@@ -52,7 +52,7 @@ from openmm import unit as u
 from .titration_data import TitrationSite, _toggling_protons
 from .ncmc import cacheState, NCMCMove, NCMCDriver
 from .prescreen import InherentPKaPrescreen
-from .hybrid import GBSoluteModel, HybridGBMove, HybridGBOptions, defaultGBPlatform
+from .hybrid import GBSoluteModel, HybridGBMove, HybridGBEngine, defaultGBPlatform
 from .moves import MoveSet, Proposal
 
 
@@ -248,7 +248,7 @@ class TitrationManager:
                  forcefieldWater: str = "amber10_tip3p",
                  rejectionVelocities: str = "reverse",
                  ncmcDriver: Optional[NCMCDriver] = None,
-                 hybrid: Optional[HybridGBOptions] = None,
+                 hybrid: Optional[HybridGBEngine] = None,
                  referenceEnergies: Optional[Dict[str, Any]] = None,
                  prescreen: Optional[InherentPKaPrescreen] = None) -> None:
         """
@@ -293,7 +293,7 @@ class TitrationManager:
             ``NCMCDriver(numSegments=28, propagationKernel=PropagationKernel(stepsPerSegment=20))``.
             Under the hybrid engine this is the post-acceptance relaxation instead, and defaults
             to ``hybrid.relaxationDriver()``.
-        hybrid : HybridGBOptions, optional
+        hybrid : HybridGBEngine, optional
             Select the hybrid explicit/implicit-solvent engine (see :mod:`protonica.hybrid`):
             each move is decided on the GB energy change of the stripped solute and applied
             instantaneously, with a frozen-solute solvent relaxation after an acceptance.
@@ -378,7 +378,7 @@ class TitrationManager:
                 raise ValueError(
                     f"The hybrid reference energies in {gref_path} were calibrated at a GB salt of "
                     f"{calibrated} M, but this run screens at {hybrid.saltConcentration} M "
-                    f"(HybridGBOptions.saltConcentration). Match the calibration, or calibrate "
+                    f"(HybridGBEngine.saltConcentration). Match the calibration, or calibrate "
                     f"for this salt and pass the result as referenceEnergies.")
         if hybrid is not None and referenceEnergies is None:
             # The carboxylate oxygens' GB radius is part of what an AS4/GL4 hybrid reference energy
@@ -399,7 +399,7 @@ class TitrationManager:
                     f"carboxylate-oxygen GB radius at "
                     f"{'the standard value' if calibrated is None else f'{calibrated} nm'}, but this "
                     f"run uses {'the standard value' if wanted is None else f'{wanted} nm'} "
-                    f"(HybridGBOptions.carboxylateRadius), and it titrates AS4/GL4, whose "
+                    f"(HybridGBEngine.carboxylateRadius), and it titrates AS4/GL4, whose "
                     f"reference energies depend on it. Match the calibration, or calibrate for "
                     f"this radius and pass the result as referenceEnergies.")
         gref_units = self.grefMap.get("metadata", {}).get("units")

@@ -288,8 +288,8 @@ def test_host_and_device_paths_agree_with_constraints(segmentOrder):
 def test_hybrid_relaxation_driver_is_perturb_first():
     # The hybrid move is an instantaneous jump followed by a relaxation whose work is discarded,
     # so the relaxation has to come after the perturbation whatever the default is.
-    from protonica.hybrid import HybridGBOptions
-    driver = HybridGBOptions().relaxationDriver()
+    from protonica.hybrid import HybridGBEngine
+    driver = HybridGBEngine().relaxationDriver()
     assert driver.numSegments == 1
     assert driver.propagationKernel.segmentOrder == SEGMENT_ORDER_PERTURB_FIRST
-    assert driver.propagationKernel.split == (0, HybridGBOptions().relaxationSteps)
+    assert driver.propagationKernel.split == (0, HybridGBEngine().relaxationSteps)

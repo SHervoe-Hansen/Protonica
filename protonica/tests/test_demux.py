@@ -22,7 +22,7 @@ from openmm.app.internal import xtc_utils
 from protonica.cphsimulation import CpHSimulation
 from protonica.demux import (demuxLogs, demuxXTC, frameLogPath, indexXTC, main, pHLabels,
                              planDemux)
-from protonica.hybrid import HybridGBOptions
+from protonica.hybrid import HybridGBEngine
 from protonica.integrator import createCpHMDIntegrator
 from protonica.io import FRAME_LOG_FORMAT, SWEEP_LOG_FORMAT, CpHMDLogWriter, loadLog
 from protonica.replica_exchange import PHReplicaExchange, loadExchangeLog
@@ -472,7 +472,7 @@ def _as4_replica():
     table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": -141.0}}}
     system, topology, positions, sites = _vacuum_compound("AS4")
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        hybrid=HybridGBOptions(relaxationSteps=2), referenceEnergies=table)
+                        hybrid=HybridGBEngine(relaxationSteps=2), referenceEnergies=table)
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(sim.temperature)
     return sim

@@ -36,7 +36,7 @@ from protonica import DATA_DIR                                    # noqa: E402
 from protonica.analysis import TitrationCurves                    # noqa: E402
 from protonica.calibration import buildSolvatedModelCompound   # noqa: E402
 from protonica.cphforcefield import CpHForceField                 # noqa: E402
-from protonica.hybrid import HybridGBOptions                      # noqa: E402
+from protonica.hybrid import HybridGBEngine                      # noqa: E402
 from protonica.protonationbuilder import TITRATABLE_NAME_MAP      # noqa: E402
 
 _DATA = str(DATA_DIR)                                             # bundled force field, model PDBs, pKa
@@ -64,7 +64,7 @@ sim = buildSolvatedModelCompound(
     pressure=1.0 * u.bar, equilibrationSteps=50_000,
     # The hybrid engine decides each move in Generalized Born (Amber's igb=2, saltcon 0.1 M) and
     # reads its own shipped reference energies; None keeps the default NCMC engine.
-    hybrid=HybridGBOptions() if engine == "hybrid" else None,
+    hybrid=HybridGBEngine() if engine == "hybrid" else None,
 )
 
 # ---- Titrate at the half point and record -------------------------------

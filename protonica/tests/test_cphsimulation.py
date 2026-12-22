@@ -499,7 +499,7 @@ def test_a_stock_integrator_runs_its_switches_at_its_own_step_and_the_factory_at
 
 
 def test_a_stock_integrator_is_taken_by_keyword_and_by_the_hybrid_engine():
-    from protonica.hybrid import HybridGBOptions
+    from protonica.hybrid import HybridGBEngine
     from protonica.tests.test_hybrid import _vacuum_compound
     system, topology, positions, sites = _vacuum_compound("AS4")
     table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": 0.0}}}
@@ -507,7 +507,7 @@ def test_a_stock_integrator_is_taken_by_keyword_and_by_the_hybrid_engine():
                         integrator=mm.LangevinMiddleIntegrator(310 * unit.kelvin, 7.5 / unit.picosecond,
                                                                1 * unit.femtosecond),
                         platform=Platform.getPlatformByName("Reference"),
-                        hybrid=HybridGBOptions(relaxationSteps=2), referenceEnergies=table, pH=4.0, seed=5)
+                        hybrid=HybridGBEngine(relaxationSteps=2), referenceEnergies=table, pH=4.0, seed=5)
     md, relaxation = (sim.integrator.getIntegrator(i) for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
     assert md.getTemperature() == 310 * unit.kelvin and md.getFriction() == 7.5 / unit.picosecond
     assert md.getStepSize() == relaxation.getStepSize() == 1 * unit.femtosecond

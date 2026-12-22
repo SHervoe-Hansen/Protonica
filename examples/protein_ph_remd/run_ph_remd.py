@@ -53,7 +53,7 @@ from mpi4py import MPI                                            # noqa: E402
 from protonica import DATA_DIR                                    # noqa: E402
 from protonica.cphforcefield import CpHForceField                 # noqa: E402
 from protonica.cphsimulation import CpHSimulation                 # noqa: E402
-from protonica.hybrid import HybridGBOptions                      # noqa: E402
+from protonica.hybrid import HybridGBEngine                      # noqa: E402
 from protonica.integrator import createCpHMDIntegrator            # noqa: E402
 from protonica.moves import MoveSet                             # noqa: E402
 from protonica.protonationbuilder import ProtonationBuilder, TITRATABLE_NAME_MAP  # noqa: E402
@@ -133,7 +133,7 @@ except Exception:                                   # no GPU: correct, but far t
 if ENGINE == "hybrid":
     # Each move decided in Generalized Born (Amber's igb=2, saltcon 0.1 M), applied instantly, then
     # 200 steps of solvent relaxation around the fixed protein.
-    engine_options = dict(hybrid=HybridGBOptions())
+    engine_options = dict(hybrid=HybridGBEngine())
 else:
     # Nonequilibrium switches with the whole system relaxing, single-site moves only.
     engine_options = dict(freeze=None, moveSet=MoveSet(pairProbability=0.0))

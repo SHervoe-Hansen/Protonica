@@ -1221,12 +1221,12 @@ def test_bookkeeping_stays_consistent_through_the_moves(ff, kind, prescreen):
 
 
 def test_the_hybrid_engine_refuses_these_states_before_touching_the_system(ff):
-    from protonica.hybrid import HybridGBOptions
+    from protonica.hybrid import HybridGBEngine
     topology, positions, system, sites = _build(ff, "HIP")
     nb = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
     n_forces = system.getNumForces()
     with pytest.raises(NotImplementedError, match="hybrid engine"):
-        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE, hybrid=HybridGBOptions(),
+        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE, hybrid=HybridGBEngine(),
                       referenceEnergies=_gref("HIP"))
     assert nb.getNumGlobalParameters() == 0 and system.getNumForces() == n_forces
     CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,

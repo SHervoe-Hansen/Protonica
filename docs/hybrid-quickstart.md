@@ -23,7 +23,7 @@ it is much cheaper, and it reproduces Amber's results. It is also a model rather
 since the energetics come from GB while the structures come from explicit water. For most protein
 titrations that is the right trade; the {doc}`guide/hybrid-solvent` page explains the details.
 
-You switch it on with one argument, `hybrid=HybridGBOptions()`. Everything else (building the system,
+You switch it on with one argument, `hybrid=HybridGBEngine()`. Everything else (building the system,
 running, the protonation log, the analysis) is the same as for NCMC.
 
 ## Step 1: one model compound
@@ -36,7 +36,7 @@ from openmm import app, unit as u
 from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
 from protonica.calibration import buildSolvatedModelCompound
-from protonica.hybrid import HybridGBOptions
+from protonica.hybrid import HybridGBEngine
 from protonica.analysis import TitrationCurves
 
 sim = buildSolvatedModelCompound(
@@ -47,7 +47,7 @@ sim = buildSolvatedModelCompound(
     padding=1.2 * u.nanometer,
     temperature=298.15 * u.kelvin,
     pressure=1.0 * u.bar, equilibrationSteps=50_000,   # relax the box at 1 bar (100 ps)
-    hybrid=HybridGBOptions(),                       # the hybrid engine, Amber's settings
+    hybrid=HybridGBEngine(),                       # the hybrid engine, Amber's settings
 )
 
 sim.pH = 4.0
@@ -81,7 +81,7 @@ from openmm import app, unit as u
 from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
-from protonica.hybrid import HybridGBOptions
+from protonica.hybrid import HybridGBEngine
 from protonica.integrator import createCpHMDIntegrator
 from protonica.protonationbuilder import ProtonationBuilder, TITRATABLE_NAME_MAP
 
@@ -123,7 +123,7 @@ integrator = createCpHMDIntegrator(langevinTemperature=temperature,
 sim = CpHSimulation(solvated.topology, system, integrator, sites,
                     platform=mm.Platform.getPlatformByName("CUDA"),
                     platformProperties={"Precision": "mixed"},
-                    hybrid=HybridGBOptions())
+                    hybrid=HybridGBEngine())
 sim.context.setPositions(solvated.positions)
 
 # 6. Minimize, equilibrate, run.
@@ -184,7 +184,7 @@ run gives quantitative pKa only under the same ones:
 | carboxylate oxygen radius | 1.3 Å (Amber `cpinutil.py`) | yes: a mismatch is refused |
 | solvent relaxation | 200 steps under the thermostat | no |
 
-The `HybridGBOptions()` defaults are these values, so in practice the things to get right yourself are
+The `HybridGBEngine()` defaults are these values, so in practice the things to get right yourself are
 the temperature, the barostat and the cutoff. Forgetting the barostat is the classic mistake: the box
 then stays at the density `addSolvent` packed it to, which is several percent too low and shifts
 carboxylate pKa by a few tenths.
@@ -208,7 +208,7 @@ Three things to look at, in this order.
 
 ## Common pitfalls
 
-- **Forgetting `hybrid=HybridGBOptions()`**: the simulation then uses the NCMC engine, which is
+- **Forgetting `hybrid=HybridGBEngine()`**: the simulation then uses the NCMC engine, which is
   correct but far slower; a run that suddenly takes hours per sweep is the sign.
 - **No ion parameters**: `addSolvent` with ions needs `ions_jc_tip3p.xml` loaded, as in step 2.
 - **Histidine's half-point**: histidine has two titrating protons, so it is half protonated at its

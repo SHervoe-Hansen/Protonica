@@ -19,7 +19,7 @@ from protonica.calibration import (boltzmannCombineReferenceEnergies, buildSolva
                                    combineChannel, discoverModelCompounds, refineReferenceEnergy,
                                    writeReferenceEnergies)
 from protonica.cphforcefield import CpHForceField
-from protonica.hybrid import HybridGBOptions, debyeKappa
+from protonica.hybrid import HybridGBEngine, debyeKappa
 from protonica.io import loadLog
 from protonica.moves import MoveSet
 from protonica.protonationbuilder import ProtonationBuilder, _thresholdInDegrees
@@ -144,15 +144,15 @@ def test_the_move_set_keeps_its_cutoff_as_a_number_in_nm():
 
 
 def test_the_hybrid_options_keep_plain_numbers():
-    options = HybridGBOptions(saltConcentration=150.0 * unit.millimolar, carboxylateRadius=1.3 * unit.angstrom)
+    options = HybridGBEngine(saltConcentration=150.0 * unit.millimolar, carboxylateRadius=1.3 * unit.angstrom)
     assert options.saltConcentration == pytest.approx(0.15) and isinstance(options.saltConcentration, float)
     assert options.carboxylateRadius == pytest.approx(0.13)
-    assert HybridGBOptions().saltConcentration == 0.1 and HybridGBOptions().carboxylateRadius == 0.13
-    assert HybridGBOptions(carboxylateRadius=None).carboxylateRadius is None
+    assert HybridGBEngine().saltConcentration == 0.1 and HybridGBEngine().carboxylateRadius == 0.13
+    assert HybridGBEngine(carboxylateRadius=None).carboxylateRadius is None
     with pytest.raises(ValueError, match="carboxylateRadius"):
-        HybridGBOptions(carboxylateRadius=1.3)                       # 1.3 nm: an angstrom value without its unit
+        HybridGBEngine(carboxylateRadius=1.3)                       # 1.3 nm: an angstrom value without its unit
     with pytest.raises(TypeError, match="saltConcentration has to be given"):
-        HybridGBOptions(saltConcentration=None)
+        HybridGBEngine(saltConcentration=None)
     kappa = debyeKappa(0.1, 78.5, 300.0 * unit.kelvin)
     assert debyeKappa(100.0 * unit.millimolar, 78.5, 300.0 * unit.kelvin) == pytest.approx(kappa)
     assert debyeKappa(0.1, 78.5, 300.0) == kappa                     # a bare temperature is in K

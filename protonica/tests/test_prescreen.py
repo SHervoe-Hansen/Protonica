@@ -437,13 +437,13 @@ def test_transfer_proposal_inherent_term_is_the_difference_of_the_sites():
 def test_hybrid_engine_runs_stage1_before_its_gb_move(monkeypatch):
     # The hybrid engine goes through the same _run_proposal, so a hopeless protonation (pH 10 on an
     # aspartate) is stopped before the GB move runs; its rejection is a no-op, so the velocities stay.
-    from protonica.hybrid import HybridGBOptions
+    from protonica.hybrid import HybridGBEngine
     from protonica.tests.test_hybrid import _vacuum_compound
     random.seed(20261217)
     system, topology, positions, sites = _vacuum_compound("AS4")
     table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": 1.5}}}
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        hybrid=HybridGBOptions(), referenceEnergies=table,
+                        hybrid=HybridGBEngine(), referenceEnergies=table,
                         prescreen=InherentPKaPrescreen(leniencyKT=0.5), seed=SIMULATION_SEED)
     assert sim.titration.prescreen.leniencyKT == 0.5
     sim.context.setPositions(positions)

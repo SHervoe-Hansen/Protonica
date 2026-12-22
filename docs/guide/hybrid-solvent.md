@@ -25,14 +25,14 @@ dynamics of an NCMC switch, and a rejected attempt costs nothing more.
 
 ## Selecting it
 
-Pass a {class}`~protonica.hybrid.HybridGBOptions` as `hybrid`:
+Pass a {class}`~protonica.hybrid.HybridGBEngine` as `hybrid`:
 
 ```python
 from openmm import unit as u
-from protonica.hybrid import HybridGBOptions
+from protonica.hybrid import HybridGBEngine
 
 sim = CpHSimulation(topology, system, integrator, sites, platform=platform,
-                    hybrid=HybridGBOptions(gbModel="OBC1",                   # Amber igb=2
+                    hybrid=HybridGBEngine(gbModel="OBC1",                   # Amber igb=2
                                            saltConcentration=0.15 * u.molar,  # Amber saltcon
                                            relaxationSteps=200))              # Amber ntrelax
 ```
@@ -80,7 +80,7 @@ barostat is held off for its duration exactly as during an NCMC switch.
 
 The GB solute gets its own small OpenMM Context. By default it runs on the simulation's platform, with
 the same device and precision, which is where an all-pairs evaluation pays off for a protein. On a CPU
-simulation it runs on CPU. Override it with `HybridGBOptions(platform=..., platformProperties=...)`.
+simulation it runs on CPU. Override it with `HybridGBEngine(platform=..., platformProperties=...)`.
 Within a sweep the solute does not move while the moves are evaluated (nor, with the default freeze,
 during a relaxation), so each attempt's starting energy is usually reused from the previous attempt and
 most attempts cost a single GB evaluation.
@@ -106,7 +106,7 @@ constructing a hybrid simulation with it raises `NotImplementedError`; calibrate
 `referenceEnergies`:
 
 ```python
-sim = CpHSimulation(..., hybrid=HybridGBOptions(),
+sim = CpHSimulation(..., hybrid=HybridGBEngine(),
                     referenceEnergies={"metadata": {"units": "kJ/mol"},
                                         "residues": {"AS4": {"default": -120.0}}})
 ```
@@ -126,7 +126,7 @@ from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompou
 
 sim = buildSolvatedModelCompound(pdb, forcefield, extraForcefieldFiles=["tip3p.xml"],
                                     pressure=1.0 * u.bar, equilibrationSteps=50_000,
-                                    hybrid=HybridGBOptions(), platform=platform,
+                                    hybrid=HybridGBEngine(), platform=platform,
                                     # blank: the table under calibration is the one being filled
                                     referenceEnergies={"metadata": {"units": "kJ/mol"},
                                                         "residues": {}})
@@ -138,7 +138,7 @@ estimates = calibrateSite(sim, CalibrationProtocol(equilibrationSteps=25_000,
 `buildSolvatedModelCompound(..., hybrid=...)` loads the shipped hybrid reference table unless
 `referenceEnergies=` is given; to calibrate, pass an empty one, as the top-level
 {func}`~protonica.calibration.calibrateReferenceEnergies` does. It takes
-`solvation={"hybrid": HybridGBOptions()}` and writes the file under the hybrid name.
+`solvation={"hybrid": HybridGBEngine()}` and writes the file under the hybrid name.
 
 ## What it is and is not
 

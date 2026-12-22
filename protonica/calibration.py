@@ -98,7 +98,7 @@ from .titration_data import ProtonationState, TitrationSite
 
 if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
     from .cphsimulation import CpHSimulation
-    from .hybrid import HybridGBOptions
+    from .hybrid import HybridGBEngine
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +208,7 @@ def buildSolvatedModelCompound(
     ncmcDriver: Optional[NCMCDriver] = None,
     perturbationSteps: Optional[int] = None,
     propagationSteps: Optional[int] = None,
-    hybrid: Optional["HybridGBOptions"] = None,
+    hybrid: Optional["HybridGBEngine"] = None,
     referenceEnergies: Optional[Dict[str, Any]] = None,
     platform=None,
     platformProperties=None,
@@ -307,7 +307,7 @@ def buildSolvatedModelCompound(
     perturbationSteps, propagationSteps : int, optional
         Scalar shortcuts for the perturbation-step and propagation-step counts, mutually exclusive
         with ``ncmcDriver``. Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
-    hybrid : HybridGBOptions, optional
+    hybrid : HybridGBEngine, optional
         Build the simulation with the hybrid explicit/implicit-solvent engine (see
         :mod:`protonica.hybrid`); :func:`calibrateSite` then estimates the hybrid (GB) reference
         energies. Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
@@ -1759,7 +1759,7 @@ def hybridChargingFreeEnergy(simulation: "CpHSimulation", protonatedState: int,
     if not _isHybrid(simulation):
         raise ValueError(
             "hybridChargingFreeEnergy needs a simulation built with the hybrid engine "
-            "(CpHSimulation(..., hybrid=HybridGBOptions())); for the NCMC engine use "
+            "(CpHSimulation(..., hybrid=HybridGBEngine())); for the NCMC engine use "
             "chargingFreeEnergyMBAR.")
     numSamples = protocol.productionSteps // protocol.sampleInterval
     if numSamples < 1:
@@ -1888,7 +1888,7 @@ def calibrateSite(simulation: "CpHSimulation", protocol: CalibrationProtocol, *,
     channel (histidine ``"HD1"`` / ``"HE2"``, CYS, LYS, TYR) reduces to one
     :func:`chargingFreeEnergyMBAR` call.
 
-    A simulation built with the hybrid engine (``hybrid=HybridGBOptions(...)``) is calibrated for
+    A simulation built with the hybrid engine (``hybrid=HybridGBEngine(...)``) is calibrated for
     that engine instead: each microstate's value comes from :func:`hybridChargingFreeEnergy`
     and the combination is :func:`hybridMacrostateFreeEnergy`, so the result is a GB
     reference energy for the file the hybrid engine reads.
@@ -2298,7 +2298,7 @@ def calibrateReferenceEnergies(
         Extra keyword arguments for :func:`buildSolvatedModelCompound` (``padding``,
         ``nonbondedCutoff``, ``positiveIon``, ``minimize``, ``freeze``, ...). Do not
         include ``neutralize`` / ``temperature`` / ``ionicStrength`` (set via the dedicated
-        arguments above). Passing ``hybrid=HybridGBOptions(...)`` here calibrates the hybrid
+        arguments above). Passing ``hybrid=HybridGBEngine(...)`` here calibrates the hybrid
         engine's GB reference energies instead, and labels the output with its
         ``referenceModel`` unless ``model`` is given.
     outputPath : str, optional

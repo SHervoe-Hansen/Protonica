@@ -16,7 +16,7 @@ from openmm import app
 
 from protonica.cphsimulation import CpHSimulation
 from protonica.demux import indexXTC
-from protonica.hybrid import HybridGBOptions
+from protonica.hybrid import HybridGBEngine
 from protonica.integrator import createCpHMDIntegrator
 from protonica.io import FRAME_LOG_FORMAT, isFrameLog, isVoidRecord, loadLog, readHeader
 from protonica.reporters import FrameLogReporter
@@ -30,7 +30,7 @@ def _simulation(res="AS4"):
     system, topology, positions, sites = _vacuum_compound(res)
     table = {"metadata": {"units": "kJ/mol"}, "residues": {res: {"default": -141.0}}}
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        hybrid=HybridGBOptions(relaxationSteps=2), referenceEnergies=table)
+                        hybrid=HybridGBEngine(relaxationSteps=2), referenceEnergies=table)
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(sim.temperature)
     return sim

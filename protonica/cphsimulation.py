@@ -70,7 +70,7 @@ from .protonationbuilder import bindNonbondedExceptions
 from .io import SWEEP_LOG_FORMAT, CpHMDLogWriter
 from .offsets import GLOBAL_PREFIX, SITES_PARAMETER, ProtonationLambdas
 from ._quantities import inUnit
-from .hybrid import HybridGBOptions
+from .hybrid import HybridGBEngine
 
 # What a protonation global is set to before a checkpoint of unknown layout is loaded, so that one
 # the checkpoint did not carry is told from one it did (see CpHSimulation.loadCheckpoint). No state
@@ -306,7 +306,7 @@ class CpHSimulation(Simulation):
                  ncmcDriver: Optional[NCMCDriver] = None,
                  perturbationSteps: Optional[int] = None,
                  propagationSteps: Optional[int] = None,
-                 hybrid: Optional[HybridGBOptions] = None,
+                 hybrid: Optional[HybridGBEngine] = None,
                  referenceEnergies: Optional[Dict[str, Any]] = None,
                  prescreen: Optional[InherentPKaPrescreen] = None,
                  pH: Optional[float] = None,
@@ -402,7 +402,7 @@ class CpHSimulation(Simulation):
             Convenience for the number of MD propagation steps per perturbation step
             (``PropagationKernel.stepsPerSegment``), an even number under the default
             time-symmetric segment order. Mutually exclusive with ``ncmcDriver``.
-        hybrid : HybridGBOptions, optional
+        hybrid : HybridGBEngine, optional
             Titrate by the hybrid explicit/implicit-solvent scheme of Amber (see
             :mod:`protonica.hybrid`) instead of NCMC: each move is decided on the Generalized Born
             energy change of the solute stripped of its solvent, instantaneously, and only an
@@ -470,7 +470,7 @@ class CpHSimulation(Simulation):
                 raise ValueError(
                     "The hybrid engine has no switching protocol, so ncmcDriver, "
                     "perturbationSteps and propagationSteps do not apply to it; set the "
-                    "post-acceptance solvent relaxation with HybridGBOptions.relaxationSteps.")
+                    "post-acceptance solvent relaxation with HybridGBEngine.relaxationSteps.")
             if topology is None:
                 raise ValueError(
                     "The hybrid engine needs a topology, to strip the solvent and assign the GB "
