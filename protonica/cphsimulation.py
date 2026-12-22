@@ -57,7 +57,8 @@ from .titration_data import (SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL, forei
                              has_state_dependent_terms)
 from .titration import reference_energy_force_field, reference_energy_path
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch, steppedSwitchNeeded,
-                         MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_MOBILE_VARIABLE)
+                         compoundRandomSeed, MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
+                         NCMC_MOBILE_VARIABLE)
 from .protonationbuilder import bindNonbondedExceptions
 from .io import SWEEP_LOG_FORMAT, CpHMDLogWriter
 from .offsets import GLOBAL_PREFIX, ProtonationLambdas
@@ -272,6 +273,9 @@ class CpHSimulation(Simulation):
             One from :func:`~protonica.integrator.createCpHMDIntegrator` is rebuilt here, with its
             settings preserved, so that its propagator carries the whole switching segment and the
             switch runs on the device (see :func:`~protonica.integrator.rebuildWithNCMCSwitch`).
+            A random number seed set on either of its integrators (``setRandomNumberSeed``) is put
+            on both, because one Context has one random stream for its integrators
+            (:func:`~protonica.integrator.compoundRandomSeed`); two different seeds are refused.
             The rebuilt compound is the one bound to the ``Context`` and the one
             :attr:`compoundIntegrator` holds, so a reference kept to the integrator passed in is
             not the integrator in use. A compound assembled by the caller is used as it is, and
@@ -357,6 +361,7 @@ class CpHSimulation(Simulation):
         # caller's System, so an argument combination that cannot work must be rejected while the
         # System is still pristine and the call can simply be retried.
         _checkFreezeAgainstMoveSet(freeze, scheduler)
+        compoundRandomSeed(compound_integrator)          # two different seeds on its integrators
         if hybrid is not None:
             if (ncmc_driver is not None or perturbation_steps is not None
                     or propagation_steps is not None):

@@ -414,6 +414,90 @@ def test_cphsimulation_rebuild_preserves_the_integrator_settings():
     assert sim.temperature == 310.0 * unit.kelvin
 
 
+def _seeded_as4_sim(seeds):
+    """The AS4 pieces under a compound integrator whose integrators carry ``seeds`` ({index: seed})."""
+    system, top, site = _as4_pieces()
+    integrator = createCpHMDIntegrator()
+    for index, seed in seeds.items():
+        integrator.getIntegrator(index).setRandomNumberSeed(seed)
+    return CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"),
+                         scheduler=Scheduler(pair_probability=0.0))
+
+
+@pytest.mark.parametrize("index", [MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX])
+def test_cphsimulation_rebuild_carries_the_seed_onto_both_integrators(index):
+    # A seed set on the integrator is a request for a reproducible run, and the rebuild used to
+    # drop it. One Context has one random stream for its integrators (on the Reference platform
+    # the last integrator initialized seeds it; the GPU platforms refuse two different seeds), so
+    # the seed belongs on the structural integrator and on the propagator alike.
+    sim = _seeded_as4_sim({index: 12345})
+    assert [sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
+            for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)] == [12345, 12345]
+
+
+def test_structural_md_is_reproducible_from_the_integrator_seed():
+    # The getters cannot tell a seed that is used from one that is only stored, so run it: the
+    # same seed gives the same Langevin trajectory, bit for bit, and another seed another one.
+    # (Each simulation is built and run before the next is built: on the Reference platform a
+    # Context seeds the one generator all Contexts share when it is created.)
+    def trajectory(seed):
+        sim = _seeded_as4_sim({MD_INTEGRATOR_INDEX: seed})
+        sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * unit.nanometer)
+        sim.context.setVelocitiesToTemperature(300 * unit.kelvin, 7)
+        sim.step(50)
+        return sim.context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(
+            unit.nanometer)
+
+    first, again, other = trajectory(12345), trajectory(12345), trajectory(54321)
+    assert np.array_equal(first, again)
+    assert not np.array_equal(first, other)
+
+
+def test_cphsimulation_rebuild_keeps_force_groups_and_the_kinetic_energy_expression():
+    system, top, site = _as4_pieces()
+    integrator = createCpHMDIntegrator()
+    md, ncmc = (integrator.getIntegrator(i) for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
+    md.setIntegrationForceGroups({0, 3})
+    ncmc.setIntegrationForceGroups({0, 2})
+    ncmc.setKineticEnergyExpression("0.25*m*v*v")
+    sim = CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"))
+    md, ncmc = (sim.compoundIntegrator.getIntegrator(i)
+                for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
+    assert md.getIntegrationForceGroups() == 0b1001
+    assert ncmc.getIntegrationForceGroups() == 0b0101
+    assert ncmc.getKineticEnergyExpression() == "0.25*m*v*v"
+
+
+def test_cphsimulation_refuses_two_different_seeds_before_touching_the_system():
+    system, top, site = _as4_pieces()
+    untouched = mm.XmlSerializer.serialize(system)
+    integrator = createCpHMDIntegrator()
+    integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(5)
+    integrator.getIntegrator(NCMC_INTEGRATOR_INDEX).setRandomNumberSeed(6)
+    with pytest.raises(ValueError, match="different random number seeds"):
+        CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"))
+    assert mm.XmlSerializer.serialize(system) == untouched
+
+
+def test_the_rebuild_accounts_for_every_setting_of_the_two_integrators():
+    # The rebuild copies settings one by one, and it lost the seed and the force groups because
+    # nobody had listed them. So list them: every setter OpenMM gives the two classes is either
+    # carried over by rebuildWithNCMCSwitch or belongs to the program, which is written anew for the
+    # protocol. A setter that a later OpenMM adds fails here until someone decides which it is.
+    carried = {
+        mm.LangevinMiddleIntegrator: {"setTemperature", "setFriction", "setStepSize",
+                                      "setConstraintTolerance", "setRandomNumberSeed",
+                                      "setIntegrationForceGroups"},
+        mm.CustomIntegrator: {"setStepSize", "setConstraintTolerance", "setRandomNumberSeed",
+                              "setIntegrationForceGroups", "setKineticEnergyExpression"},
+    }
+    program = {"setGlobalVariable", "setGlobalVariableByName", "setPerDofVariable",
+               "setPerDofVariableByName"}
+    for cls, known in carried.items():
+        setters = {name for name in dir(cls) if name.startswith("set") and callable(getattr(cls, name))}
+        assert setters - known - program == set(), f"{cls.__name__}: unaccounted for"
+
+
 def test_cphsimulation_rebuilds_a_propagator_built_for_another_protocol():
     # The propagation is written into the program, so an integrator built for another
     # steps_per_segment cannot run this driver's switch. It is rebuilt for the driver rather than

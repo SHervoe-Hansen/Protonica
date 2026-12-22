@@ -258,3 +258,31 @@ integrator held by the caller is consequently not the integrator in use, so reac
 its switches driven from Python. The arrangement is described in {doc}`../theory/parameter-offsets`;
 it costs nothing in accuracy and saves three force evaluations per segment, which is a few percent of
 a switch at the default propagation length and up to 2.5 times for a very short one.
+
+### Random number seeds
+
+A run draws random numbers in two places, and each is seeded in its own way.
+
+The dynamics draw theirs inside OpenMM. Set the seed on the structural integrator before the
+simulation is built, as for any OpenMM run:
+
+```python
+integrator = createCpHMDIntegrator(langevin_temperature=298.15 * u.kelvin)
+integrator.getIntegrator(0).setRandomNumberSeed(12345)
+```
+
+The seed is kept when the integrator is rebuilt and is put on the switching propagator as well,
+because one Context has one random stream for its integrators: on the Reference platform the last
+integrator initialized seeds it, and the GPU platforms refuse to build a Context from two different
+seeds. Two different seeds on the two integrators are refused for the same reason.
+
+The Monte Carlo side, that is which state each site proposes, in which order, and the accept or
+reject decisions, draws from Python's `random` module, so `random.seed(n)` before the run fixes it.
+The exchange decisions of a replica-exchange run have their own seed (see {doc}`replica-exchange`).
+
+Three things a seed does not reach: the velocities redrawn after a rejected move under
+`rejection_velocities="reinitialize"`, which OpenMM draws from fresh entropy each time; a barostat or
+an Andersen thermostat in the `System`, whose seeds are set on those forces; and the building of the
+structure, where OpenMM places hydrogens and solvent at random. And a seed fixes the random numbers,
+not the arithmetic: a trajectory repeats bit for bit on the Reference platform, or on the CPU
+platform with one thread, and only statistically elsewhere.
