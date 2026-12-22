@@ -57,7 +57,8 @@ from .titration_data import (SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL, forei
                              has_state_dependent_terms)
 from .titration import reference_energy_force_field, reference_energy_path
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch, steppedSwitchNeeded,
-                         compoundRandomSeed, MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
+                         compoundRandomSeed, compoundForceGroups, seedAndersenThermostats,
+                         MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
                          NCMC_MOBILE_VARIABLE)
 from .protonationbuilder import bindNonbondedExceptions
 from .io import SWEEP_LOG_FORMAT, CpHMDLogWriter
@@ -187,7 +188,8 @@ def _checkFreezeAgainstMoveSet(freeze, scheduler):
         )
 
 
-def _switchOnDevice(compound_integrator, titration_sites, driver, thermostat=False, virtual_sites=False):
+def _switchOnDevice(compound_integrator, titration_sites, driver, thermostat=False, virtual_sites=False,
+                    system=None):
     """Return the compound integrator to run with, its propagator carrying the NCMC segment.
 
     The switching program is unrolled for one ``steps_per_segment`` and carries one compute step
@@ -205,7 +207,7 @@ def _switchOnDevice(compound_integrator, titration_sites, driver, thermostat=Fal
                                     driver.propagation_kernel.steps_per_segment,
                                     thermostat=thermostat,
                                     segment_order=driver.propagation_kernel.segment_order,
-                                    virtual_sites=virtual_sites)
+                                    virtual_sites=virtual_sites, system=system)
     return compound_integrator if rebuilt is None else rebuilt
 
 
@@ -274,12 +276,14 @@ class CpHSimulation(Simulation):
             settings preserved, so that its propagator carries the whole switching segment and the
             switch runs on the device (see :func:`~protonica.integrator.rebuildWithNCMCSwitch`).
             A random number seed set on either of its integrators (``setRandomNumberSeed``) is put
-            on both, because one Context has one random stream for its integrators
-            (:func:`~protonica.integrator.compoundRandomSeed`); two different seeds are refused.
+            on both, and on an ``AndersenThermostat`` of the System, because they cannot be seeded
+            one by one (:func:`~protonica.integrator.compoundRandomSeed`); two different seeds are
+            refused. The force groups set on its structural integrator are the propagator's too
+            (:func:`~protonica.integrator.compoundForceGroups`).
             The rebuilt compound is the one bound to the ``Context`` and the one
             :attr:`compoundIntegrator` holds, so a reference kept to the integrator passed in is
-            not the integrator in use. A compound assembled by the caller is used as it is, and
-            its switches are driven segment by segment from Python.
+            not the integrator in use. A compound assembled by the caller is used as it is, seeds
+            and force groups included, and its switches are driven segment by segment from Python.
         titration_sites : list of TitrationSite
             Metadata for each titratable residue.
         platform : openmm.Platform, optional
@@ -361,7 +365,10 @@ class CpHSimulation(Simulation):
         # caller's System, so an argument combination that cannot work must be rejected while the
         # System is still pristine and the call can simply be retried.
         _checkFreezeAgainstMoveSet(freeze, scheduler)
-        compoundRandomSeed(compound_integrator)          # two different seeds on its integrators
+        # For a compound that is rebuilt below: one seed for its integrators and an Andersen
+        # thermostat, and one set of force groups for the dynamics and the switch.
+        seed = compoundRandomSeed(compound_integrator, system)
+        compoundForceGroups(compound_integrator)
         if hybrid is not None:
             if (ncmc_driver is not None or perturbation_steps is not None
                     or propagation_steps is not None):
@@ -490,7 +497,8 @@ class CpHSimulation(Simulation):
         compound_integrator = _switchOnDevice(
             compound_integrator, titration_sites, ncmc_driver or NCMCDriver(),
             thermostat=hybrid is not None and hybrid.relaxation_thermostat,
-            virtual_sites=steppedSwitchNeeded(system, platform))
+            virtual_sites=steppedSwitchNeeded(system, platform), system=system)
+        seedAndersenThermostats(system, seed)
 
         super().__init__(topology, system, compound_integrator, platform, platform_properties)
         self.nonbonded_force = nonbonded_force

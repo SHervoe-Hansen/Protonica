@@ -397,3 +397,38 @@ def test_cuda_offset_switch_on_solvated_hewl_telescopes(on_device, tol):
     if on_device:
         # lambda = ncmc_index/ncmc_nseg lands on the target vertex exactly, not a few ulp short.
         assert sim.context.getParameter(sim._lambdas.global_name(0, new)) == 1.0
+
+
+def test_cuda_takes_one_seed_for_the_integrators_and_an_andersen_thermostat():
+    """
+    What :func:`protonica.integrator.compoundRandomSeed` rests on, on this platform: OpenMM creates
+    no Context whose integrators and Andersen thermostat ask for different random number seeds,
+    zero (a fresh seed) counting as a seed like any other. A simulation built from a seeded
+    structural integrator must therefore have the seed on the propagator and on the thermostat too,
+    or its Context could not be created here.
+    """
+    from protonica.integrator import MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX
+    from protonica.moves import Scheduler
+    from protonica.tests.test_cphsimulation import _as4_pieces
+
+    def pieces():
+        system, topology, site = _as4_pieces()
+        system.addForce(mm.AndersenThermostat(300 * u.kelvin, 1 / u.picosecond))    # seed 0
+        return system, topology, site
+
+    # OpenMM's own rule, with a plain integrator.
+    seeded = mm.LangevinMiddleIntegrator(300 * u.kelvin, 1 / u.picosecond, 1 * u.femtosecond)
+    seeded.setRandomNumberSeed(12345)
+    with pytest.raises(mm.OpenMMException, match="two different values for the random number seed"):
+        mm.Context(pieces()[0], seeded, CUDA)
+
+    # The simulation, from a seed set on the structural integrator alone.
+    system, topology, site = pieces()
+    integrator = createCpHMDIntegrator()
+    integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(12345)
+    sim = CpHSimulation(topology, system, integrator, [site], CUDA,
+                        scheduler=Scheduler(pair_probability=0.0))
+    assert [sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
+            for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)] == [12345, 12345]
+    sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * u.nanometer)
+    sim.step(10)

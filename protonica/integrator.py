@@ -54,9 +54,10 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-from typing import Any, FrozenSet, Iterable, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 from openmm import unit as u
-from openmm import CompoundIntegrator, LangevinMiddleIntegrator, CustomIntegrator, Vec3
+from openmm import (AndersenThermostat, CompoundIntegrator, LangevinMiddleIntegrator, CustomIntegrator,
+                    Vec3)
 
 
 # Indices of the two integrators within a CpHMD CompoundIntegrator. They are the contract every
@@ -740,7 +741,8 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
                           steps_per_segment: int,
                           thermostat: bool = False,
                           segment_order: str = SEGMENT_ORDER_SYMMETRIC,
-                          virtual_sites: bool = False) -> Optional[CompoundIntegrator]:
+                          virtual_sites: bool = False,
+                          system: Any = None) -> Optional[CompoundIntegrator]:
     """
     Rebuild a compound integrator so that its propagator carries the on-device switching program.
 
@@ -751,12 +753,14 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
     every switch runs on the device without the caller having to ask for it.
 
     Only a compound integrator built by :func:`createCpHMDIntegrator` is rebuilt, recognized by its
-    ``LangevinMiddleIntegrator`` and the freeze mask its propagator carries. Everything a caller can
-    set on the two integrators is carried over, so the rebuilt compound is configured as the one
-    passed in: temperature, friction, step sizes and constraint tolerances, the integration force
-    groups of both, the propagator's kinetic-energy expression, and the random number seed. The
-    seed goes onto *both* integrators (see :func:`compoundRandomSeed`). Anything else is left
-    untouched and drives its switches segment by segment from Python (see
+    ``LangevinMiddleIntegrator`` and the freeze mask its propagator carries. What a caller can set
+    on the two integrators is carried over: temperature, friction, step sizes and constraint
+    tolerances, the propagator's kinetic-energy expression, the integration force groups
+    (:func:`compoundForceGroups`: one set for both) and the random number seed
+    (:func:`compoundRandomSeed`: one seed for both). The program itself is written anew for the
+    protocol: its variables, the propagator's thermostat and the freeze mask (which
+    :class:`~protonica.cphsimulation.CpHSimulation` sets once the Context exists) are not copied.
+    Anything else is left untouched and drives its switches segment by segment from Python (see
     :meth:`protonica.ncmc.NCMCDriver.run`).
 
     Parameters
@@ -780,6 +784,9 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
         Write the program one propagation step per call, as a System with virtual sites needs on a
         platform that places them late (:func:`steppedSwitchNeeded`; ``stepped`` in
         :func:`_createNCMCPropagator`).
+    system : openmm.System, optional
+        The System the integrator will run. An ``AndersenThermostat`` in it shares the integrators'
+        random number seed (:func:`compoundRandomSeed`).
 
     Returns
     -------
@@ -790,7 +797,44 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
     Raises
     ------
     ValueError
-        If the two integrators carry different random number seeds (:func:`compoundRandomSeed`).
+        If the two integrators carry different random number seeds (:func:`compoundRandomSeed`) or
+        integrate different force groups (:func:`compoundForceGroups`).
+    """
+    settings = _factorySettings(compound_integrator)
+    if settings is None:
+        return None
+    if thermostat:
+        settings["propagator_friction"] = settings["langevin_friction_coefficient"]
+    seed = compoundRandomSeed(compound_integrator, system)
+    groups = compoundForceGroups(compound_integrator)
+    rebuilt = createCpHMDIntegrator(titration_sites=titration_sites,
+                                    steps_per_segment=steps_per_segment,
+                                    segment_order=segment_order, virtual_sites=virtual_sites, **settings)
+    # What a caller can set on the two integrators and the factory has no argument for. Leaving
+    # any of it behind would silently drop a request: a seed that was set, or force groups, which
+    # change the dynamics.
+    structural = rebuilt.getIntegrator(MD_INTEGRATOR_INDEX)
+    propagator = rebuilt.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    structural.setIntegrationForceGroups(groups)
+    propagator.setIntegrationForceGroups(groups)
+    propagator.setKineticEnergyExpression(
+        compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX).getKineticEnergyExpression())
+    structural.setRandomNumberSeed(seed)
+    propagator.setRandomNumberSeed(seed)
+    return rebuilt
+
+
+def _factorySettings(compound_integrator: Any) -> Optional[Dict[str, Any]]:
+    """
+    Return the arguments :func:`createCpHMDIntegrator` gave the two integrators of a compound it
+    built, read back from them, or ``None`` for any other object.
+
+    This is how a compound this module built is told from one a caller assembled: a
+    ``LangevinMiddleIntegrator`` at :data:`MD_INTEGRATOR_INDEX` and, at
+    :data:`NCMC_INTEGRATOR_INDEX`, a propagator carrying the freeze mask, which is this module's
+    signature. Only such a compound is rebuilt, and only to such a compound do the rules of
+    :func:`compoundRandomSeed` and :func:`compoundForceGroups` apply; any other is the caller's and
+    is left exactly as it is.
     """
     if not isinstance(compound_integrator, CompoundIntegrator):
         return None
@@ -801,13 +845,10 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
     if not isinstance(md_integrator, LangevinMiddleIntegrator):
         return None                              # not the structural integrator this module builds
     try:
-        # The freeze mask is this module's signature on a propagator, and the readbacks below are
-        # every argument createCpHMDIntegrator passed to the two integrators. A compound assembled
-        # by a caller fails one or the other and is left to the Python-driven loop.
         if not any(ncmc_integrator.getPerDofVariableName(i) == NCMC_MOBILE_VARIABLE
                    for i in range(ncmc_integrator.getNumPerDofVariables())):
             return None
-        settings = dict(
+        return dict(
             langevin_temperature=md_integrator.getTemperature(),
             langevin_friction_coefficient=md_integrator.getFriction(),
             langevin_stepsize=md_integrator.getStepSize(),
@@ -817,67 +858,130 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
         )
     except AttributeError:                       # not the pair createCpHMDIntegrator builds
         return None
-    if thermostat:
-        settings["propagator_friction"] = settings["langevin_friction_coefficient"]
-    seed = compoundRandomSeed(compound_integrator)
-    rebuilt = createCpHMDIntegrator(titration_sites=titration_sites,
-                                    steps_per_segment=steps_per_segment,
-                                    segment_order=segment_order, virtual_sites=virtual_sites, **settings)
-    # What a caller can set on the two integrators and the factory has no argument for. Leaving
-    # any of it behind would silently drop a request: a seed that was set, or force groups, which
-    # change the dynamics.
-    structural = rebuilt.getIntegrator(MD_INTEGRATOR_INDEX)
-    propagator = rebuilt.getIntegrator(NCMC_INTEGRATOR_INDEX)
-    structural.setIntegrationForceGroups(md_integrator.getIntegrationForceGroups())
-    propagator.setIntegrationForceGroups(ncmc_integrator.getIntegrationForceGroups())
-    propagator.setKineticEnergyExpression(ncmc_integrator.getKineticEnergyExpression())
-    structural.setRandomNumberSeed(seed)
-    propagator.setRandomNumberSeed(seed)
-    return rebuilt
 
 
-def compoundRandomSeed(compound_integrator: Any) -> int:
+def compoundRandomSeed(compound_integrator: Any, system: Any = None) -> int:
     """
-    Return the random number seed of a compound integrator: the one its integrators share.
+    Return the random number seed a compound integrator from :func:`createCpHMDIntegrator` runs
+    with: the one seed its two integrators, and an ``AndersenThermostat`` of the System, share.
 
-    The integrators of one ``Context`` do not have a random stream each. On the Reference platform
-    all of them seed one generator when the Context is created, and the last to do so wins, which
-    is the propagator at :data:`NCMC_INTEGRATOR_INDEX`; on the GPU platforms the Context refuses to
-    be created with two different seeds. A seed set on the structural integrator alone therefore
-    seeds nothing on the first and fails on the second, so the seed of a compound is one number,
-    carried by every integrator in it. Zero, OpenMM's default, asks for a seed drawn afresh when the
-    Context is created.
+    What draws from the integrators' random stream cannot be seeded piece by piece. On the
+    Reference platform all of it draws from one generator, which every piece seeds when the Context
+    is created, so that the last one, the propagator, decides. On the CPU platform the Langevin
+    integrator has a generator of its own and everything else shares that one. On the GPU platforms
+    there is one generator per Context, and OpenMM refuses to create the Context when the
+    integrators and an Andersen thermostat ask for different seeds, zero (OpenMM's default: a seed
+    drawn afresh) counting as a seed like any other. A seed set on one piece alone therefore seeds
+    nothing on the first platform and fails on the last, so the rebuilt compound takes one seed and
+    :class:`~protonica.cphsimulation.CpHSimulation` puts it on every piece: a seed set on either
+    integrator, or on the thermostat, seeds them all.
+
+    The rule is for the compound this module builds and rebuilds. A compound a caller assembled is
+    not rebuilt, its seeds are OpenMM's to interpret, and it gives 0 here.
 
     Parameters
     ----------
     compound_integrator : openmm.CompoundIntegrator
-        The compound integrator; any other object has no seed to speak of and gives 0.
+        The compound integrator.
+    system : openmm.System, optional
+        The System it will run, for the seed of an ``AndersenThermostat`` in it.
 
     Returns
     -------
     int
-        The seed set on its integrators, or 0 if none carries one.
+        The seed, or 0 (a fresh seed for every Context) if none is set.
 
     Raises
     ------
     ValueError
-        If two of its integrators carry different seeds (both set, and not the same).
+        If two of the pieces carry different seeds (both set, and not the same).
     """
-    if not isinstance(compound_integrator, CompoundIntegrator):
+    if _factorySettings(compound_integrator) is None:
         return 0
     seeds = {}
     for index in range(compound_integrator.getNumIntegrators()):
-        integrator = compound_integrator.getIntegrator(index)
-        seed = integrator.getRandomNumberSeed() if hasattr(integrator, "getRandomNumberSeed") else 0
+        seed = compound_integrator.getIntegrator(index).getRandomNumberSeed()
         if seed != 0:
-            seeds[index] = seed
+            seeds[f"integrator {index}"] = seed
+    for index, force in enumerate(system.getForces() if system is not None else ()):
+        if isinstance(force, AndersenThermostat) and force.getRandomNumberSeed() != 0:
+            seeds[f"the Andersen thermostat (force {index})"] = force.getRandomNumberSeed()
     if len(set(seeds.values())) > 1:
         raise ValueError(
-            "The integrators of the compound integrator carry different random number seeds ("
-            + ", ".join(f"integrator {index}: {seed}" for index, seed in sorted(seeds.items()))
-            + "). One Context has one random stream for its integrators: set the seed on one of "
-              "them, or the same seed on each.")
+            "Different random number seeds are set ("
+            + ", ".join(f"{piece}: {seed}" for piece, seed in seeds.items())
+            + "), and the integrators and an Andersen thermostat of one simulation run with one: the "
+              "Reference platform seeds one generator for them all, and the GPU platforms refuse to "
+              "create a Context from different seeds. Set the seed on one of them, or the same seed "
+              "on each.")
     return next(iter(seeds.values()), 0)
+
+
+def seedAndersenThermostats(system: Any, seed: int) -> None:
+    """
+    Give every ``AndersenThermostat`` of a System the integrators' random number seed.
+
+    Needed on the GPU platforms, which refuse to create a Context whose thermostat and integrators
+    ask for different seeds (see :func:`compoundRandomSeed`); on the others the integrators' seed
+    decides the thermostat's collisions whatever the thermostat's own is.
+
+    Parameters
+    ----------
+    system : openmm.System
+        The System, before its Context is created.
+    seed : int
+        The seed from :func:`compoundRandomSeed`. With 0 (no seed set) nothing is changed.
+    """
+    if seed == 0:
+        return
+    for force in system.getForces():
+        if isinstance(force, AndersenThermostat):
+            force.setRandomNumberSeed(seed)
+
+
+def compoundForceGroups(compound_integrator: Any) -> Optional[int]:
+    """
+    Return the force groups a compound integrator from :func:`createCpHMDIntegrator` integrates:
+    those of its structural integrator, which its propagator integrates as well.
+
+    The propagator's force groups are the forces a switch moves the atoms under, and the forces
+    whose energy the on-device program counts as work. A switch has to do both under the forces the
+    dynamics sample, or the acceptance criterion compares two different systems, so the rebuilt
+    propagator takes the structural integrator's groups. A propagator set to other groups than the
+    structural integrator's is refused; one left at OpenMM's default, every group, follows it.
+
+    Parameters
+    ----------
+    compound_integrator : openmm.CompoundIntegrator
+        The compound integrator.
+
+    Returns
+    -------
+    int or None
+        The groups as OpenMM's bit mask, or ``None`` for a compound this module did not build,
+        which is not rebuilt and keeps whatever groups its integrators were given.
+
+    Raises
+    ------
+    ValueError
+        If the propagator was set to integrate other groups than the structural integrator.
+    """
+    if _factorySettings(compound_integrator) is None:
+        return None
+    structural = compound_integrator.getIntegrator(MD_INTEGRATOR_INDEX).getIntegrationForceGroups()
+    propagator = compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX).getIntegrationForceGroups()
+    every_group = CustomIntegrator(0.001).getIntegrationForceGroups()
+
+    def named(mask):
+        return "{" + ", ".join(str(group) for group in range(32) if mask >> group & 1) + "}"
+
+    if propagator not in (structural, every_group):
+        raise ValueError(
+            f"The structural integrator integrates the force groups {named(structural)} and the "
+            f"switching propagator {named(propagator)}. A switch must move the atoms under, and "
+            f"count the work of, the forces the dynamics sample: set the groups on the structural "
+            f"integrator alone, or the same on both.")
+    return structural
 
 
 def armNCMCSwitch(ncmc_integrator: Any,

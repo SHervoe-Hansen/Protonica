@@ -414,35 +414,50 @@ def test_cphsimulation_rebuild_preserves_the_integrator_settings():
     assert sim.temperature == 310.0 * unit.kelvin
 
 
-def _seeded_as4_sim(seeds):
-    """The AS4 pieces under a compound integrator whose integrators carry ``seeds`` ({index: seed})."""
+def _seeded_as4_sim(seeds, platform="Reference", thermostat_seed=None):
+    """
+    The AS4 pieces under a compound integrator whose integrators carry ``seeds`` ({index: seed}),
+    with an Andersen thermostat in the System if ``thermostat_seed`` is given. The CPU platform runs
+    on one thread, which is what makes its arithmetic repeat.
+    """
     system, top, site = _as4_pieces()
+    if thermostat_seed is not None:
+        thermostat = mm.AndersenThermostat(300 * unit.kelvin, 50 / unit.picosecond)
+        thermostat.setRandomNumberSeed(thermostat_seed)
+        system.addForce(thermostat)
     integrator = createCpHMDIntegrator()
     for index, seed in seeds.items():
         integrator.getIntegrator(index).setRandomNumberSeed(seed)
-    return CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"),
+    return CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName(platform),
+                         {"Threads": "1"} if platform == "CPU" else None,
                          scheduler=Scheduler(pair_probability=0.0))
 
 
 @pytest.mark.parametrize("index", [MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX])
 def test_cphsimulation_rebuild_carries_the_seed_onto_both_integrators(index):
     # A seed set on the integrator is a request for a reproducible run, and the rebuild used to
-    # drop it. One Context has one random stream for its integrators (on the Reference platform
-    # the last integrator initialized seeds it; the GPU platforms refuse two different seeds), so
-    # the seed belongs on the structural integrator and on the propagator alike.
+    # drop it. The two integrators cannot be seeded one by one (on the Reference platform the last
+    # one initialized seeds the generator both draw from; the GPU platforms refuse two different
+    # seeds), so the seed belongs on the structural integrator and on the propagator alike.
     sim = _seeded_as4_sim({index: 12345})
     assert [sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
             for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)] == [12345, 12345]
 
 
-def test_structural_md_is_reproducible_from_the_integrator_seed():
+@pytest.mark.parametrize("platform", ["Reference", "CPU"])
+@pytest.mark.parametrize("seeded", ["structural", "propagator", "thermostat"])
+def test_a_run_is_reproducible_from_one_seed_wherever_it_is_set(platform, seeded):
     # The getters cannot tell a seed that is used from one that is only stored, so run it: the
-    # same seed gives the same Langevin trajectory, bit for bit, and another seed another one.
+    # same seed gives the same trajectory, bit for bit, and another seed another one, whether it
+    # was set on the structural integrator, on the propagator or on an Andersen thermostat.
     # (Each simulation is built and run before the next is built: on the Reference platform a
     # Context seeds the one generator all Contexts share when it is created.)
     def trajectory(seed):
-        sim = _seeded_as4_sim({MD_INTEGRATOR_INDEX: seed})
-        sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * unit.nanometer)
+        sim = _seeded_as4_sim(
+            {"structural": {MD_INTEGRATOR_INDEX: seed}, "propagator": {NCMC_INTEGRATOR_INDEX: seed},
+             "thermostat": {}}[seeded],
+            platform, thermostat_seed=seed if seeded == "thermostat" else 0)
+        sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * unit.nanometer)
         sim.context.setVelocitiesToTemperature(300 * unit.kelvin, 7)
         sim.step(50)
         return sim.context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(
@@ -453,49 +468,141 @@ def test_structural_md_is_reproducible_from_the_integrator_seed():
     assert not np.array_equal(first, other)
 
 
-def test_cphsimulation_rebuild_keeps_force_groups_and_the_kinetic_energy_expression():
-    system, top, site = _as4_pieces()
-    integrator = createCpHMDIntegrator()
-    md, ncmc = (integrator.getIntegrator(i) for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
-    md.setIntegrationForceGroups({0, 3})
-    ncmc.setIntegrationForceGroups({0, 2})
-    ncmc.setKineticEnergyExpression("0.25*m*v*v")
-    sim = CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"))
-    md, ncmc = (sim.compoundIntegrator.getIntegrator(i)
-                for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
-    assert md.getIntegrationForceGroups() == 0b1001
-    assert ncmc.getIntegrationForceGroups() == 0b0101
-    assert ncmc.getKineticEnergyExpression() == "0.25*m*v*v"
+def test_a_seed_goes_onto_an_andersen_thermostat_too():
+    # The GPU platforms refuse to create a Context whose thermostat and integrators ask for
+    # different seeds, and a thermostat left at 0 asks for another one than a seeded integrator.
+    for seeds, thermostat_seed in (({MD_INTEGRATOR_INDEX: 12345}, 0), ({}, 12345),
+                                   ({NCMC_INTEGRATOR_INDEX: 12345}, 12345)):
+        sim = _seeded_as4_sim(seeds, thermostat_seed=thermostat_seed)
+        thermostat = next(force for force in sim.system.getForces()
+                          if isinstance(force, mm.AndersenThermostat))
+        assert [thermostat.getRandomNumberSeed()] + [
+            sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
+            for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)] == [12345] * 3
+    # Without a seed anywhere nothing is written: every Context draws its own.
+    sim = _seeded_as4_sim({}, thermostat_seed=0)
+    assert all(force.getRandomNumberSeed() == 0 for force in sim.system.getForces()
+               if isinstance(force, mm.AndersenThermostat))
+    assert sim.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX).getRandomNumberSeed() == 0
 
 
-def test_cphsimulation_refuses_two_different_seeds_before_touching_the_system():
+def test_cphsimulation_puts_the_structural_force_groups_on_the_propagator():
+    # The propagator's force groups are the forces a switch moves the atoms under and the ones whose
+    # energy the on-device program counts as work, so they have to be the dynamics' own.
+    for propagator_groups in (None, {0, 3}):                 # left at the default, or set the same
+        system, top, site = _as4_pieces()
+        integrator = createCpHMDIntegrator()
+        md, ncmc = (integrator.getIntegrator(i) for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
+        md.setIntegrationForceGroups({0, 3})
+        if propagator_groups is not None:
+            ncmc.setIntegrationForceGroups(propagator_groups)
+        ncmc.setKineticEnergyExpression("0.25*m*v*v")
+        sim = CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"))
+        md, ncmc = (sim.compoundIntegrator.getIntegrator(i)
+                    for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
+        assert md.getIntegrationForceGroups() == ncmc.getIntegrationForceGroups() == 0b1001
+        assert ncmc.getKineticEnergyExpression() == "0.25*m*v*v"
+
+
+def _refused(build, match, prepare=lambda system: None):
+    """``build(system, top, site)`` must raise before it has touched the System ``prepare`` set up."""
     system, top, site = _as4_pieces()
+    prepare(system)
     untouched = mm.XmlSerializer.serialize(system)
-    integrator = createCpHMDIntegrator()
-    integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(5)
-    integrator.getIntegrator(NCMC_INTEGRATOR_INDEX).setRandomNumberSeed(6)
-    with pytest.raises(ValueError, match="different random number seeds"):
-        CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"))
+    with pytest.raises(ValueError, match=match):
+        build(system, top, site)
     assert mm.XmlSerializer.serialize(system) == untouched
 
 
-def test_the_rebuild_accounts_for_every_setting_of_the_two_integrators():
+def test_cphsimulation_refuses_other_force_groups_on_the_propagator_before_touching_the_system():
+    def build(system, top, site):
+        integrator = createCpHMDIntegrator()
+        integrator.getIntegrator(MD_INTEGRATOR_INDEX).setIntegrationForceGroups({0, 3})
+        integrator.getIntegrator(NCMC_INTEGRATOR_INDEX).setIntegrationForceGroups({0, 2})
+        CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"))
+
+    _refused(build, r"force groups \{0, 3\} and the switching propagator \{0, 2\}")
+
+
+def test_cphsimulation_refuses_two_different_seeds_before_touching_the_system():
+    def integrators(system, top, site):
+        integrator = createCpHMDIntegrator()
+        integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(5)
+        integrator.getIntegrator(NCMC_INTEGRATOR_INDEX).setRandomNumberSeed(6)
+        CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"))
+
+    def with_thermostat(system):
+        force = mm.AndersenThermostat(300 * unit.kelvin, 1 / unit.picosecond)
+        force.setRandomNumberSeed(31)
+        system.addForce(force)
+
+    def seeded_structural(system, top, site):
+        integrator = createCpHMDIntegrator()
+        integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(5)
+        CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"))
+
+    _refused(integrators, "integrator 0: 5, integrator 1: 6")
+    _refused(seeded_structural, r"integrator 0: 5, the Andersen thermostat \(force 1\): 31",
+             prepare=with_thermostat)
+
+
+def test_a_caller_assembled_compound_keeps_its_seeds_and_force_groups(dummy_system,
+                                                                      dummy_titration_sites):
+    # The rules above are for the compound this package builds and rebuilds. One a caller assembled
+    # is used as it is: its seeds are OpenMM's to interpret, and two different ones are a
+    # configuration that runs, and repeats, on the Reference and CPU platforms.
+    compound = mm.CompoundIntegrator()
+    compound.addIntegrator(
+        mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
+    compound.addIntegrator(mm.VerletIntegrator(1 * unit.femtosecond))
+    compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(5)
+    compound.getIntegrator(MD_INTEGRATOR_INDEX).setIntegrationForceGroups({0})
+    compound.getIntegrator(NCMC_INTEGRATOR_INDEX).setIntegrationForceGroups({0, 1})
+    thermostat = mm.AndersenThermostat(300 * unit.kelvin, 1 / unit.picosecond)
+    thermostat.setRandomNumberSeed(6)
+    dummy_system.addForce(thermostat)
+    sim = CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
+                        Platform.getPlatformByName("Reference"))
+    assert sim.compoundIntegrator is compound
+    assert compound.getIntegrator(MD_INTEGRATOR_INDEX).getRandomNumberSeed() == 5
+    assert thermostat.getRandomNumberSeed() == 6
+    assert compound.getIntegrator(MD_INTEGRATOR_INDEX).getIntegrationForceGroups() == 0b01
+    assert compound.getIntegrator(NCMC_INTEGRATOR_INDEX).getIntegrationForceGroups() == 0b11
+
+
+def test_the_rebuild_carries_every_setting_of_the_two_integrators():
     # The rebuild copies settings one by one, and it lost the seed and the force groups because
-    # nobody had listed them. So list them: every setter OpenMM gives the two classes is either
-    # carried over by rebuildWithNCMCSwitch or belongs to the program, which is written anew for the
-    # protocol. A setter that a later OpenMM adds fails here until someone decides which it is.
+    # nobody had listed them. So list them, set every one, and read each back from the compound the
+    # simulation runs: every setter OpenMM gives the two classes is either carried over by
+    # rebuildWithNCMCSwitch or belongs to the program, which is written anew for the protocol. A
+    # setter that a later OpenMM adds fails here until someone decides which it is.
     carried = {
-        mm.LangevinMiddleIntegrator: {"setTemperature", "setFriction", "setStepSize",
-                                      "setConstraintTolerance", "setRandomNumberSeed",
-                                      "setIntegrationForceGroups"},
-        mm.CustomIntegrator: {"setStepSize", "setConstraintTolerance", "setRandomNumberSeed",
-                              "setIntegrationForceGroups", "setKineticEnergyExpression"},
+        mm.LangevinMiddleIntegrator: {
+            "Temperature": 310.0 * unit.kelvin, "Friction": 5.0 / unit.picosecond,
+            "StepSize": 1.5 * unit.femtosecond, "ConstraintTolerance": 1e-7,
+            "RandomNumberSeed": 77, "IntegrationForceGroups": 0b1001},
+        mm.CustomIntegrator: {
+            "StepSize": 0.5 * unit.femtosecond, "ConstraintTolerance": 1e-8,
+            "RandomNumberSeed": 77, "IntegrationForceGroups": 0b1001,
+            "KineticEnergyExpression": "0.25*m*v*v"},
     }
-    program = {"setGlobalVariable", "setGlobalVariableByName", "setPerDofVariable",
-               "setPerDofVariableByName"}
+    program = {"GlobalVariable", "GlobalVariableByName", "PerDofVariable", "PerDofVariableByName"}
     for cls, known in carried.items():
-        setters = {name for name in dir(cls) if name.startswith("set") and callable(getattr(cls, name))}
-        assert setters - known - program == set(), f"{cls.__name__}: unaccounted for"
+        setters = {name[3:] for name in dir(cls) if name.startswith("set") and callable(getattr(cls, name))}
+        assert setters - set(known) - program == set(), f"{cls.__name__}: unaccounted for"
+
+    system, top, site = _as4_pieces()
+    integrator = createCpHMDIntegrator()
+    indices = {mm.LangevinMiddleIntegrator: MD_INTEGRATOR_INDEX, mm.CustomIntegrator: NCMC_INTEGRATOR_INDEX}
+    for cls, settings in carried.items():
+        for name, value in settings.items():
+            assert getattr(integrator.getIntegrator(indices[cls]), "get" + name)() != value   # not a default
+            getattr(integrator.getIntegrator(indices[cls]), "set" + name)(value)
+    sim = CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"))
+    assert sim.compoundIntegrator is not integrator                      # it was rebuilt
+    for cls, settings in carried.items():
+        for name, value in settings.items():
+            assert getattr(sim.compoundIntegrator.getIntegrator(indices[cls]), "get" + name)() == value, name
 
 
 def test_cphsimulation_rebuilds_a_propagator_built_for_another_protocol():

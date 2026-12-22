@@ -261,7 +261,7 @@ a switch at the default propagation length and up to 2.5 times for a very short 
 
 ### Random number seeds
 
-A run draws random numbers in two places, and each is seeded in its own way.
+A run draws random numbers in three places, and each is seeded in its own way.
 
 The dynamics draw theirs inside OpenMM. Set the seed on the structural integrator before the
 simulation is built, as for any OpenMM run:
@@ -271,18 +271,30 @@ integrator = createCpHMDIntegrator(langevin_temperature=298.15 * u.kelvin)
 integrator.getIntegrator(0).setRandomNumberSeed(12345)
 ```
 
-The seed is kept when the integrator is rebuilt and is put on the switching propagator as well,
-because one Context has one random stream for its integrators: on the Reference platform the last
-integrator initialized seeds it, and the GPU platforms refuse to build a Context from two different
-seeds. Two different seeds on the two integrators are refused for the same reason.
+The simulation puts that seed on the switching propagator as well, and on an Andersen thermostat if
+the `System` has one, because OpenMM does not seed them one by one. On the Reference platform they
+draw from one generator, which the last of them to be initialized seeds, and the GPU platforms refuse
+to create a Context from two different seeds. Two different seeds among them are refused for the same
+reason. A barostat is in the same position on the Reference and CPU platforms: its box moves come
+from a generator the integrators seed after it, so the integrators' seed decides them and a seed set
+on the barostat has no effect.
+
+The starting velocities are drawn when the script asks for them, from a fresh seed unless it gives
+one: `sim.context.setVelocitiesToTemperature(temperature, 12345)`.
 
 The Monte Carlo side, that is which state each site proposes, in which order, and the accept or
 reject decisions, draws from Python's `random` module, so `random.seed(n)` before the run fixes it.
-The exchange decisions of a replica-exchange run have their own seed (see {doc}`replica-exchange`).
+OpenMM's `Modeller` draws from the same module when it places hydrogens and ions, so a `random.seed(n)`
+before the structure is built fixes that too. The exchange decisions of a replica-exchange run have
+their own seed (see {doc}`replica-exchange`).
 
-Three things a seed does not reach: the velocities redrawn after a rejected move under
-`rejection_velocities="reinitialize"`, which OpenMM draws from fresh entropy each time; a barostat or
-an Andersen thermostat in the `System`, whose seeds are set on those forces; and the building of the
-structure, where OpenMM places hydrogens and solvent at random. And a seed fixes the random numbers,
-not the arithmetic: a trajectory repeats bit for bit on the Reference platform, or on the CPU
-platform with one thread, and only statistically elsewhere.
+One seed gives one sequence of random numbers, wherever it is used. Replicas that all set the same
+seed are driven by the same noise, and a continuation that sets the seed of the job before it repeats
+that job's noise, so give every replica and every continuation a seed of its own (the seed plus the
+replica's rank, say).
+
+One thing a seed does not reach: the velocities redrawn after a rejected move under
+`rejection_velocities="reinitialize"`, which OpenMM draws from fresh entropy each time. And a seed
+fixes the random numbers, not the arithmetic: a trajectory repeats bit for bit on the Reference
+platform, or on the CPU platform with one thread, and only statistically elsewhere (see
+{doc}`../theory/finite-precision`).
