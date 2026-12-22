@@ -1146,7 +1146,7 @@ def _live_simulation(pH):
         ],
     )
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
-                        mm.Platform.getPlatformByName("Reference"),
+                        platform=mm.Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0))
     sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)

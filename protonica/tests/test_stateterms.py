@@ -447,7 +447,7 @@ def _vertex_matches(ctx, lambdas, system, plain, topology, positions, states, to
 
 def _simulation(ff, kind, **kwargs):
     topology, positions, system, sites = _build(ff, kind)
-    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_gref(kind), **kwargs)
     sim.context.setPositions(positions)
     return sim, sites, positions
@@ -473,7 +473,7 @@ def test_shipped_force_field_has_charge_only_states_and_gets_no_custom_forces():
     n_forces = system.getNumForces()
     replaced = attachStateDependentTerms(system, topology, sites)
     assert replaced.isEmpty() and system.getNumForces() == n_forces
-    CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+    CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                   moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_gref("AS4"))
     assert system.getNumForces() == n_forces
 
@@ -620,11 +620,11 @@ def test_states_read_from_a_titration_file_need_their_own_reference_energies(ff)
     assert not hasStateDependentTerms(sites)
     n_forces = system.getNumForces()
     with pytest.raises(ValueError, match="ff19SB-constph.xml"):
-        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                       moveSet=MoveSet(pairProbability=0.0))
     nb = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
     assert nb.getNumGlobalParameters() == 0 and system.getNumForces() == n_forces     # refused before any change
-    CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+    CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                   moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_gref("TYR"))
     # the shipped force field's tyrosine takes the shipped reference energies
     _shipped_tyrosine_simulation(CONSTPH_XML)
@@ -636,7 +636,7 @@ def _shipped_tyrosine_simulation(xmlFile, **kwargs):
     sites = builder.initializeTitrationSites([1], addHydrogen=True, autoFixH=False, relaxHydrogens=False,
                                              verbose=False)
     return CpHSimulation(builder.getTopology(), constph.createSystem(builder.getTopology(), **SYSTEM_KWARGS),
-                         createCpHMDIntegrator(), sites, REFERENCE, moveSet=MoveSet(pairProbability=0.0),
+                         createCpHMDIntegrator(), sites, platform=REFERENCE, moveSet=MoveSet(pairProbability=0.0),
                          **kwargs)
 
 
@@ -685,7 +685,7 @@ def test_the_guard_reads_the_reference_file_the_simulation_will_load(ff, tmp_pat
     topology, positions, system, sites = _build(ff, "TYR")
 
     def build():
-        return CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+        return CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                              moveSet=MoveSet(pairProbability=0.0), forcefieldWater=folder)
     if label == "amber10":
         with pytest.raises(ValueError, match="calibrated for the shipped"):
@@ -700,7 +700,7 @@ def test_states_that_switch_more_than_charges_need_reference_energies_even_witho
     for state in sites[0].protonationStates:
         state.source = None
     with pytest.raises(ValueError, match="switch bonded terms"):
-        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                       moveSet=MoveSet(pairProbability=0.0))
 
 
@@ -1226,10 +1226,10 @@ def test_the_hybrid_engine_refuses_these_states_before_touching_the_system(ff):
     nb = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
     n_forces = system.getNumForces()
     with pytest.raises(NotImplementedError, match="hybrid engine"):
-        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE, hybrid=HybridGBOptions(),
+        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE, hybrid=HybridGBOptions(),
                       referenceEnergies=_gref("HIP"))
     assert nb.getNumGlobalParameters() == 0 and system.getNumForces() == n_forces
-    CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+    CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                   moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_gref("HIP"))
 
 
@@ -1243,7 +1243,7 @@ def test_the_builder_names_the_sites_for_the_pka_table(ff, kind, hydrogens, n_ma
     topology, positions, system, sites = _build(ff, kind)
     assert sites[0].residueName == kind and list(topology.residues())[1].name == kind
     assert {a.name for a in list(topology.residues())[1].atoms()} >= set(hydrogens)
-    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_gref(kind))
     site = sim.titration.titrationData.titrationSites[0]
     assert sorted(site.getTitratableHydrogens()) == hydrogens
@@ -1282,7 +1282,7 @@ def test_attaching_twice_is_refused(ff):
     with pytest.raises(RuntimeError, match="already run"):
         attachStateDependentTerms(system, topology, sites)
     with pytest.raises(RuntimeError, match="already run"):
-        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                       moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_gref("HIP"))
 
 
@@ -1506,5 +1506,5 @@ def test_binding_again_after_registration_reproduces_the_exceptions(ff, source, 
 def test_reference_energies_are_required_for_these_states(ff):
     topology, positions, system, sites = _build(ff, "HIP")
     with pytest.raises(ValueError, match="referenceEnergies"):
-        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                       moveSet=MoveSet(pairProbability=0.0))

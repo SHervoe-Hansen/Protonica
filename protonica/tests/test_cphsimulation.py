@@ -65,7 +65,7 @@ def dummy_titration_sites():
 def dummy_simulation(dummy_system, dummy_titration_sites):
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
-    return CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform)
+    return CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform)
 
 
 def test_setProtonationStateVector(dummy_simulation):
@@ -109,9 +109,9 @@ def test_freeze_none_rejected_with_a_pairing_move_set(dummy_system, dummy_titrat
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     with pytest.raises(ValueError, match="pair"):
-        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform, freeze=None)
+        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform, freeze=None)
     with pytest.raises(ValueError, match="pair"):
-        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
+        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
                       freeze=None, moveSet=MoveSet(pairProbability=0.25))
 
 
@@ -121,7 +121,7 @@ def test_freeze_none_allowed_for_a_pure_single_site_titration(dummy_system,
     # the whole system relaxes around the changing charges.
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
-    sim = CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
+    sim = CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
                         freeze=None, moveSet=MoveSet(pairProbability=0.0))
     assert sim.freeze is None
     assert not sim.frozenAtoms                            # nothing pinned
@@ -136,7 +136,7 @@ def test_freeze_none_rejects_a_transfer_proposed_at_run_time(dummy_system,
 
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
-    sim = CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
+    sim = CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
                         freeze=None, moveSet=MoveSet(pairProbability=0.0))
     sim.titration.moveSet.pairProbability = 0.25        # the hole a build-time check leaves
 
@@ -152,7 +152,7 @@ def test_freeze_titratable_still_allows_transfers(dummy_system, dummy_titration_
     # the neighbor graph is invariant and pairing stays legal.
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
-    CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
+    CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
                   freeze="titratable", moveSet=MoveSet(pairProbability=0.25))
 
 
@@ -162,7 +162,7 @@ def test_invalid_freeze_token_rejected_without_topology(dummy_system, dummy_titr
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     with pytest.raises(ValueError):
-        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform, freeze="protein")
+        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform, freeze="protein")
 
 
 def test_resolve_ncmc_driver_rejects_driver_and_scalars_together():
@@ -202,7 +202,7 @@ def test_freeze_solute_masks_non_water(dummy_system, dummy_titration_sites):
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
-                        dummy_titration_sites, platform, freeze="solute")
+                        dummy_titration_sites, platform=platform, freeze="solute")
     assert sim.frozenAtoms == {0, 1, 2}       # ASP + ALA frozen; water (3) relaxes
 
 
@@ -210,7 +210,7 @@ def test_freeze_titratable_masks_only_titratable_residue(dummy_system, dummy_tit
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
-                        dummy_titration_sites, platform, freeze="titratable")
+                        dummy_titration_sites, platform=platform, freeze="titratable")
     assert sim.frozenAtoms == {0, 1}          # only ASP; ALA (2) and water (3) relax
 
 
@@ -218,7 +218,7 @@ def test_freeze_defaults_to_solute(dummy_system, dummy_titration_sites):
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
-                        dummy_titration_sites, platform)
+                        dummy_titration_sites, platform=platform)
     assert sim.freeze == "solute"
     assert sim.frozenAtoms == {0, 1, 2}
 
@@ -230,7 +230,7 @@ def test_freeze_applies_mask_to_the_ncmc_integrator(dummy_system, dummy_titratio
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
-                        dummy_titration_sites, platform, freeze="solute")
+                        dummy_titration_sites, platform=platform, freeze="solute")
     mask = sim.compoundIntegrator.getIntegrator(
         NCMC_INTEGRATOR_INDEX).getPerDofVariableByName("mobile")
     for i in range(dummy_system.getNumParticles()):
@@ -249,7 +249,7 @@ def test_reading_the_pH_before_it_is_set_raises(dummy_simulation):
 
 def test_the_pH_is_a_keyword_and_a_property(dummy_system, dummy_titration_sites):
     simulation = CpHSimulation(None, dummy_system, createCpHMDIntegrator(), dummy_titration_sites,
-                               Platform.getPlatformByName("Reference"), pH=4)
+                               platform=Platform.getPlatformByName("Reference"), pH=4)
     assert simulation.pH == 4.0 and isinstance(simulation.pH, float)
     simulation.pH = 6.5
     assert simulation.pH == 6.5
@@ -272,7 +272,7 @@ def test_missing_nonbonded_force_raises(dummy_titration_sites):
         system.addParticle(1.0)                             # particles but NO NonbondedForce
     with pytest.raises(ValueError):
         CpHSimulation(None, system, createCpHMDIntegrator(), dummy_titration_sites,
-                      Platform.getPlatformByName("Reference"))
+                      platform=Platform.getPlatformByName("Reference"))
 
 
 def test_md_integrator_without_temperature_raises(dummy_system, dummy_titration_sites):
@@ -281,7 +281,7 @@ def test_md_integrator_without_temperature_raises(dummy_system, dummy_titration_
     compound.addIntegrator(mm.VerletIntegrator(1 * unit.femtosecond))
     with pytest.raises(RuntimeError):
         CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
-                      Platform.getPlatformByName("Reference"))
+                      platform=Platform.getPlatformByName("Reference"))
 
 
 def test_propagation_temperature_mismatch_raises(dummy_system, dummy_titration_sites):
@@ -292,12 +292,12 @@ def test_propagation_temperature_mismatch_raises(dummy_system, dummy_titration_s
         mm.LangevinMiddleIntegrator(310 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
     with pytest.raises(ValueError):
         CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
-                      Platform.getPlatformByName("Reference"))
+                      platform=Platform.getPlatformByName("Reference"))
 
 
 def test_rejection_velocities_forwarded_to_ncmc_move(dummy_system, dummy_titration_sites):
     sim = CpHSimulation(None, dummy_system, createCpHMDIntegrator(), dummy_titration_sites,
-                        Platform.getPlatformByName("Reference"), rejectionVelocities="reinitialize")
+                        platform=Platform.getPlatformByName("Reference"), rejectionVelocities="reinitialize")
     assert sim.titration.ncmcMove.rejectionVelocities == "reinitialize"
     assert sim.titration.ncmcMove.temperature is not None      # temperature threaded for the MB draw
 
@@ -334,7 +334,7 @@ def _live_as4_sim(pH=7.0, seed=None):
         ],
     )
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
-                        Platform.getPlatformByName("Reference"),
+                        platform=Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0), seed=seed)
     sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * unit.nanometer)
@@ -385,7 +385,7 @@ def test_cphsimulation_gives_a_plain_integrator_the_on_device_switch():
     # the device, unrolled for this simulation's propagation length and able to drive its globals.
     system, top, site = _as4_pieces()
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
-                        Platform.getPlatformByName("Reference"),
+                        platform=Platform.getPlatformByName("Reference"),
                         propagationSteps=4, moveSet=MoveSet(pairProbability=0.0))
     switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert switch is not None
@@ -400,7 +400,7 @@ def test_cphsimulation_refuses_an_odd_propagation_count_under_the_symmetric_orde
     system, top, site = _as4_pieces()
     with pytest.raises(ValueError, match="odd"):
         CpHSimulation(top, system, createCpHMDIntegrator(), [site],
-                      Platform.getPlatformByName("Reference"),
+                      platform=Platform.getPlatformByName("Reference"),
                       propagationSteps=5, moveSet=MoveSet(pairProbability=0.0))
 
 
@@ -415,7 +415,7 @@ def test_cphsimulation_rebuild_preserves_the_integrator_settings():
                                        vvStepSize=0.5 * unit.femtosecond,
                                        vvConstraintTolerance=1e-8)
     sim = CpHSimulation(top, system, integrator, [site],
-                        Platform.getPlatformByName("Reference"))
+                        platform=Platform.getPlatformByName("Reference"))
     md = sim.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX)
     ncmc = sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
     assert md.getTemperature() == 310.0 * unit.kelvin
@@ -438,7 +438,7 @@ def test_cphsimulation_takes_a_stock_langevin_integrator():
     stock.setConstraintTolerance(1e-7)
     stock.setRandomNumberSeed(12345)
     stock.setIntegrationForceGroups({0, 3})
-    sim = CpHSimulation(top, system, stock, [site], Platform.getPlatformByName("Reference"),
+    sim = CpHSimulation(top, system, stock, [site], platform=Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0), perturbationSteps=2, propagationSteps=2, pH=7.0)
     assert isinstance(sim.integrator, mm.CompoundIntegrator) and sim.integrator is sim.compoundIntegrator
     md, ncmc = (sim.compoundIntegrator.getIntegrator(i) for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
@@ -459,7 +459,7 @@ def test_cphsimulation_takes_a_stock_langevin_integrator():
 def test_a_stock_integrator_runs_what_the_factorys_compound_runs():
     def trajectory(make):
         system, top, site = _as4_pieces()
-        sim = CpHSimulation(top, system, make(), [site], Platform.getPlatformByName("Reference"),
+        sim = CpHSimulation(top, system, make(), [site], platform=Platform.getPlatformByName("Reference"),
                             moveSet=MoveSet(pairProbability=0.0))
         sim.context.setPositions(_LINE)
         sim.context.setVelocitiesToTemperature(300 * unit.kelvin, 7)
@@ -487,7 +487,7 @@ def test_a_stock_integrator_runs_its_switches_at_its_own_step_and_the_factory_at
     # vvStepSize is passed: a stock integrator has one step, for the dynamics and the switches.
     def steps(integrator):
         system, top, site = _as4_pieces()
-        sim = CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"),
+        sim = CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"),
                             moveSet=MoveSet(pairProbability=0.0))
         return tuple(sim.integrator.getIntegrator(i).getStepSize().value_in_unit(unit.femtosecond)
                      for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
@@ -522,7 +522,7 @@ def test_a_simulation_on_a_stock_integrator_saves_and_loads_like_any_other(tmp_p
         system, top, site = _as4_pieces()
         sim = CpHSimulation(top, system, mm.LangevinMiddleIntegrator(
             300 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtosecond), [site],
-            Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0), pH=7.0)
+            platform=Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0), pH=7.0)
         sim.context.setPositions(_LINE)
         return sim
 
@@ -546,11 +546,11 @@ def test_a_ph_that_is_not_a_number_is_refused_before_the_system_is_touched(pH):
     system, top, site = _as4_pieces()
     untouched = mm.XmlSerializer.serialize(system)
     with pytest.raises(TypeError, match="pH has to be a number"):
-        CpHSimulation(top, system, createCpHMDIntegrator(), [site], Platform.getPlatformByName("Reference"),
+        CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=Platform.getPlatformByName("Reference"),
                       moveSet=MoveSet(pairProbability=0.0), pH=pH)
     assert mm.XmlSerializer.serialize(system) == untouched
     # ... so the same pieces still build, and the same refusal meets an assignment.
-    sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], Platform.getPlatformByName("Reference"),
+    sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0), pH=7)
     with pytest.raises(TypeError, match="pH has to be a number"):
         sim.pH = pH
@@ -569,6 +569,22 @@ def test_a_ph_assigned_under_a_misspelt_name_is_refused(name):
     assert sim.pH == 4.0
 
 
+def test_everything_after_the_titration_sites_is_passed_by_keyword():
+    # Four things have a place: the topology, the System, the integrator and the sites. The rest
+    # is named, so that a platform cannot be taken for a pH or a move set, and so that the order of
+    # the keywords can still change before the release.
+    import inspect
+    parameters = list(inspect.signature(CpHSimulation.__init__).parameters.values())[1:]
+    assert [p.name for p in parameters[:4]] == ["topology", "system", "integrator", "titrationSites"]
+    assert all(p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD for p in parameters[:4])
+    assert parameters[4:] and all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in parameters[4:])
+    system, top, site = _as4_pieces()
+    untouched = mm.XmlSerializer.serialize(system)
+    with pytest.raises(TypeError, match="positional"):
+        CpHSimulation(top, system, createCpHMDIntegrator(), [site], Platform.getPlatformByName("Reference"))
+    assert mm.XmlSerializer.serialize(system) == untouched
+
+
 def test_cphsimulation_refuses_another_kind_of_integrator_before_touching_the_system():
     system, top, site = _as4_pieces()
     untouched = mm.XmlSerializer.serialize(system)
@@ -576,7 +592,7 @@ def test_cphsimulation_refuses_another_kind_of_integrator_before_touching_the_sy
     for other in (mm.VerletIntegrator(1 * unit.femtosecond),
                   mm.BrownianIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond)):
         with pytest.raises(TypeError, match="LangevinMiddleIntegrator"):
-            CpHSimulation(top, system, other, [site], Platform.getPlatformByName("Reference"))
+            CpHSimulation(top, system, other, [site], platform=Platform.getPlatformByName("Reference"))
     assert mm.XmlSerializer.serialize(system) == untouched
 
 
@@ -595,8 +611,8 @@ def _seeded_as4_sim(seeds, platform="Reference", thermostat_seed=None, seed=None
     integrator = createCpHMDIntegrator()
     for index, integrator_seed in seeds.items():
         integrator.getIntegrator(index).setRandomNumberSeed(integrator_seed)
-    return CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName(platform),
-                         {"Threads": "1"} if platform == "CPU" else None,
+    return CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName(platform),
+                         platformProperties={"Threads": "1"} if platform == "CPU" else None,
                          moveSet=MoveSet(pairProbability=0.0), seed=seed, **kwargs)
 
 
@@ -704,7 +720,7 @@ def test_a_seed_that_is_not_a_whole_number_is_refused_before_the_system_is_touch
     system, top, site = _as4_pieces()
     before = mm.XmlSerializer.serialize(system)
     with pytest.raises(error, match="seed has to be"):
-        CpHSimulation(top, system, createCpHMDIntegrator(), [site], Platform.getPlatformByName("Reference"),
+        CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=Platform.getPlatformByName("Reference"),
                       moveSet=MoveSet(pairProbability=0.0), seed=seed)
     assert mm.XmlSerializer.serialize(system) == before
 
@@ -723,7 +739,7 @@ def test_the_simulations_seed_reaches_the_integrators_a_thermostat_and_a_barosta
         system.addForce(barostat)
         sim = CpHSimulation(top, system, mm.LangevinMiddleIntegrator(
             300 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtoseconds), [site],
-            Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0), seed=seed)
+            platform=Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0), seed=seed)
         return [sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
                 for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)] + [
                     thermostat.getRandomNumberSeed(), barostat.getRandomNumberSeed()]
@@ -744,7 +760,7 @@ def test_a_seed_the_caller_set_is_kept_beside_the_simulations():
     system.addForce(seeded)
     integrator = mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtoseconds)
     integrator.setRandomNumberSeed(12345)
-    sim = CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"),
+    sim = CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0), seed=7)
     assert [sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
             for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)] == [12345, 12345]
@@ -819,7 +835,7 @@ def test_cphsimulation_puts_the_structural_force_groups_on_the_propagator():
         if propagator_groups is not None:
             ncmc.setIntegrationForceGroups(propagator_groups)
         ncmc.setKineticEnergyExpression("0.25*m*v*v")
-        sim = CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"))
+        sim = CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"))
         md, ncmc = (sim.compoundIntegrator.getIntegrator(i)
                     for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
         assert md.getIntegrationForceGroups() == ncmc.getIntegrationForceGroups() == 0b1001
@@ -841,7 +857,7 @@ def test_cphsimulation_refuses_other_force_groups_on_the_propagator_before_touch
         integrator = createCpHMDIntegrator()
         integrator.getIntegrator(MD_INTEGRATOR_INDEX).setIntegrationForceGroups({0, 3})
         integrator.getIntegrator(NCMC_INTEGRATOR_INDEX).setIntegrationForceGroups({0, 2})
-        CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"))
+        CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"))
 
     _refused(build, r"force groups \{0, 3\} and the switching propagator \{0, 2\}")
 
@@ -851,7 +867,7 @@ def test_cphsimulation_refuses_two_different_seeds_before_touching_the_system():
         integrator = createCpHMDIntegrator()
         integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(5)
         integrator.getIntegrator(NCMC_INTEGRATOR_INDEX).setRandomNumberSeed(6)
-        CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"))
+        CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"))
 
     def with_thermostat(system):
         force = mm.AndersenThermostat(300 * unit.kelvin, 1 / unit.picosecond)
@@ -861,7 +877,7 @@ def test_cphsimulation_refuses_two_different_seeds_before_touching_the_system():
     def seeded_structural(system, top, site):
         integrator = createCpHMDIntegrator()
         integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(5)
-        CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"))
+        CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"))
 
     _refused(integrators, "integrator 0: 5, integrator 1: 6")
     _refused(seeded_structural, r"integrator 0: 5, the Andersen thermostat \(force 1\): 31",
@@ -886,7 +902,7 @@ def test_a_caller_assembled_compound_keeps_its_seeds_and_force_groups(dummy_syst
     barostat = mm.MonteCarloBarostat(1 * unit.bar, 300 * unit.kelvin)
     _periodic(dummy_system).addForce(barostat)
     sim = CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
-                        Platform.getPlatformByName("Reference"), seed=7)
+                        platform=Platform.getPlatformByName("Reference"), seed=7)
     assert sim.compoundIntegrator is compound
     assert compound.getIntegrator(MD_INTEGRATOR_INDEX).getRandomNumberSeed() == 5
     assert thermostat.getRandomNumberSeed() == 6
@@ -924,7 +940,7 @@ def test_the_rebuild_carries_every_setting_of_the_two_integrators():
         for name, value in settings.items():
             assert getattr(integrator.getIntegrator(indices[cls]), "get" + name)() != value   # not a default
             getattr(integrator.getIntegrator(indices[cls]), "set" + name)(value)
-    sim = CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"))
+    sim = CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"))
     assert sim.compoundIntegrator is not integrator                      # it was rebuilt
     for cls, settings in carried.items():
         for name, value in settings.items():
@@ -938,7 +954,7 @@ def test_cphsimulation_rebuilds_a_propagator_built_for_another_protocol():
     system, top, site = _as4_pieces()
     sim = CpHSimulation(top, system,
                         createCpHMDIntegrator(titrationSites=[site], stepsPerSegment=4),
-                        [site], Platform.getPlatformByName("Reference"),
+                        [site], platform=Platform.getPlatformByName("Reference"),
                         propagationSteps=8)
     assert ncmcOnDeviceSwitch(
         sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)).stepsPerSegment == 8
@@ -957,7 +973,7 @@ def test_cphsimulation_rebuilds_a_propagator_built_from_other_sites():
                          protonCount=1))
     sim = CpHSimulation(top, system,
                         createCpHMDIntegrator(titrationSites=[two_state], stepsPerSegment=50),
-                        [site], Platform.getPlatformByName("Reference"))
+                        [site], platform=Platform.getPlatformByName("Reference"))
     driveable = ncmcOnDeviceSwitch(
         sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)).driveable
     assert set(sim._lambdas.names()) <= driveable
@@ -974,7 +990,7 @@ def test_cphsimulation_leaves_a_caller_assembled_compound_alone(dummy_system,
         mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
     compound.addIntegrator(mm.VerletIntegrator(1 * unit.femtosecond))
     sim = CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
-                        Platform.getPlatformByName("Reference"))
+                        platform=Platform.getPlatformByName("Reference"))
     assert sim.compoundIntegrator is compound
     assert ncmcOnDeviceSwitch(compound.getIntegrator(NCMC_INTEGRATOR_INDEX)) is None
 
@@ -1180,7 +1196,7 @@ def _npt_as4_sim(pH=7.0, ncmcDriver=None, barostat_frequency=25, box=2.5, n_solv
     integrator = createCpHMDIntegrator(langevinTemperature=300 * unit.kelvin)
     integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
     sim = CpHSimulation(top, system, integrator, [site],
-                        Platform.getPlatformByName("Reference"),
+                        platform=Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0),
                         ncmcDriver=ncmcDriver, seed=seed)
     sim.pH = pH

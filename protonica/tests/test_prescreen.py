@@ -90,7 +90,7 @@ def _live_sim(site, pH, prescreen=None, referenceEnergies=None, rejectionVelocit
     top.addAtom("HD11", app.element.hydrogen, res)
     hoh = top.addResidue("HOH", chain, id="2")
     top.addAtom("O", app.element.oxygen, hoh)
-    sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], REFERENCE,
+    sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0), prescreen=prescreen,
                         referenceEnergies=referenceEnergies, rejectionVelocities=rejectionVelocities,
                         propagationSteps=propagationSteps, perturbationSteps=perturbationSteps,

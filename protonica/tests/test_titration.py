@@ -53,7 +53,7 @@ def dummy_simulation():
     )
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
-    sim = CpHSimulation(None, system, integrator, [site], platform)
+    sim = CpHSimulation(None, system, integrator, [site], platform=platform)
     # runNCMCStage reads positions from the context (for geometry-based pairing), so the
     # context needs coordinates even though this fixture's default sweep ignores them.
     sim.context.setPositions([mm.Vec3(0.0, 0.0, 0.0), mm.Vec3(0.1, 0.0, 0.0),
@@ -92,7 +92,7 @@ def _stub_sim(n_sites):
         for k in range(n_sites)
     ]
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), sites,
-                        Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0))
+                        platform=Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0))
     sim.context.setPositions([mm.Vec3(i, 0, 0) for i in range(2 * n_sites)] * u.nanometer)
     return sim
 
@@ -360,7 +360,7 @@ def test_unknown_reference_model_raises():
                                              _pstate({"N": 0.3, "CA": -0.3}, 1)])
     with pytest.raises(FileNotFoundError):
         CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                      Platform.getPlatformByName("Reference"), referenceModel="does_not_exist")
+                      platform=Platform.getPlatformByName("Reference"), referenceModel="does_not_exist")
 
 
 def test_reference_energy_units_guard_rejects_non_kjmol():
@@ -384,7 +384,7 @@ def test_reference_energy_units_guard_rejects_non_kjmol():
                                                  _pstate({"N": 0.3, "CA": -0.3}, 1)])
         with pytest.raises(ValueError, match="kJ/mol"):
             CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                          Platform.getPlatformByName("Reference"), referenceModel="_pytest_bad_units")
+                          platform=Platform.getPlatformByName("Reference"), referenceModel="_pytest_bad_units")
     finally:
         os.remove(bad_path)
 
@@ -405,7 +405,7 @@ def test_uncalibrated_reference_model_raises_not_implemented():
                                              _pstate({"N": 0.3, "CA": -0.3}, 1)])
     with pytest.raises(NotImplementedError, match="not yet calibrated"):
         CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                      Platform.getPlatformByName("Reference"),
+                      platform=Platform.getPlatformByName("Reference"),
                       referenceModel="charge_neutralization_K+")
 
 
@@ -445,7 +445,7 @@ def _accept_sim(pH):
         _pstate({"OD1": -0.5, "HD11": 0.4}, 1),
     ])
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                        Platform.getPlatformByName("Reference"))
+                        platform=Platform.getPlatformByName("Reference"))
     sim.pH = pH
     # Pin dG_ref = 0 for the site so these acceptance-mechanics tests isolate the work sign and the
     # log_q terms: the site's dG_ref is otherwise a constant bias, and the shipped calibrated default
@@ -538,7 +538,7 @@ def _live_sim(pH):
                                 Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], protonCount=1),
     ])
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
-                        Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0))
+                        platform=Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0))
     sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 3)
@@ -614,7 +614,7 @@ def test_ncmc_driver_threads_through_to_the_move():
             _pstate({"OD1": -0.5, "HD11": 0.4}, 1),
         ])
         return CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                             Platform.getPlatformByName("Reference"), **kwargs)
+                             platform=Platform.getPlatformByName("Reference"), **kwargs)
 
     # Default (no driver) uses NCMCDriver() defaults: 400 perturbation steps x 50 propagation steps.
     default_driver = _sim().titration.ncmcMove.driver

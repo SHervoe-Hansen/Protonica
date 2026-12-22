@@ -273,7 +273,7 @@ class CpHSimulation(Simulation):
     Typical use::
 
         integrator = LangevinMiddleIntegrator(300*kelvin, 1/picosecond, 2*femtoseconds)
-        sim = CpHSimulation(topology, system, integrator, titrationSites, platform, pH=7.0)
+        sim = CpHSimulation(topology, system, integrator, titrationSites, pH=7.0, platform=platform)
         sim.context.setPositions(positions)
         sim.minimizeEnergy()                     # optional, as for any Simulation
         sim.context.setVelocitiesToTemperature(sim.temperature)
@@ -298,7 +298,7 @@ class CpHSimulation(Simulation):
     :class:`~protonica.reporters.FrameLogReporter` to have them written beside it, frame by frame.
     """
 
-    def __init__(self, topology, system, integrator, titrationSites, platform=None,
+    def __init__(self, topology, system, integrator, titrationSites, *, platform=None,
                  platformProperties=None, moveSet=None, freeze: Optional[str] = "solute",
                  referenceModel: Optional[str] = None,
                  forcefieldWater: str = "amber10_tip3p",
@@ -346,7 +346,7 @@ class CpHSimulation(Simulation):
             not the integrator in use. A compound assembled by the caller is used as it is, seeds
             and force groups included, and its switches are driven segment by segment from Python.
         titrationSites : list of TitrationSite
-            Metadata for each titratable residue.
+            Metadata for each titratable residue. Everything after it is passed by keyword.
         platform : openmm.Platform, optional
             Compute platform (CUDA, OpenCL, CPU).
         platformProperties : dict, optional

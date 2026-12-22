@@ -86,7 +86,7 @@ def _built(topology, system, sites, positions=True, **settings):
     settings.setdefault("perturbationSteps", 2)
     settings.setdefault("propagationSteps", 2)
     settings.setdefault("referenceEnergies", _GREF)
-    simulation = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE, **settings)
+    simulation = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE, **settings)
     simulation.pH = 7.0
     if positions:
         simulation.context.setPositions(_POSITIONS)
@@ -289,7 +289,7 @@ def test_a_real_site_with_many_states_and_exceptions_round_trips(tmp_path):
 
     def build():
         system, topology, positions, sites = _vacuum_compound("AS4")
-        simulation = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+        simulation = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                                    freeze=None, moveSet=MoveSet(pairProbability=0.0),
                                    perturbationSteps=2, propagationSteps=2)
         simulation.pH = 4.0

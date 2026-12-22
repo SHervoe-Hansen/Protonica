@@ -426,7 +426,7 @@ def test_cuda_takes_one_seed_for_the_integrators_and_an_andersen_thermostat():
     system, topology, site = pieces()
     integrator = createCpHMDIntegrator()
     integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(12345)
-    sim = CpHSimulation(topology, system, integrator, [site], CUDA,
+    sim = CpHSimulation(topology, system, integrator, [site], platform=CUDA,
                         moveSet=MoveSet(pairProbability=0.0))
     assert [sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
             for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)] == [12345, 12345]

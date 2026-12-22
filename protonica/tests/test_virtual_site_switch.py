@@ -197,7 +197,7 @@ def test_cphsimulation_writes_the_stepped_program_exactly_when_there_are_virtual
     from protonica.cphsimulation import CpHSimulation
     from protonica.moves import MoveSet
     system, _positions, _nb = _system(four_site)
-    sim = CpHSimulation(None, system, createCpHMDIntegrator(), [_three_state_site()], _REFERENCE,
+    sim = CpHSimulation(None, system, createCpHMDIntegrator(), [_three_state_site()], platform=_REFERENCE,
                         freeze=None, moveSet=MoveSet(pairProbability=0.0))
     switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert switch.stepped is four_site

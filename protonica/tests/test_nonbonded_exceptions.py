@@ -358,7 +358,7 @@ def test_cphsimulation_switch_updates_live_14_exception():
     system, nb, k14 = _chain_force()
     site = _chain_site()
     sim = CpHSimulation(_chain_topology(), system, createCpHMDIntegrator(), [site],
-                        mm.Platform.getPlatformByName("Reference"))
+                        platform=mm.Platform.getPlatformByName("Reference"))
     nbf, ctx = sim.nonbondedForce, sim.context
 
     # State 0 (the reference) is protonated. The switch is driven by the exception's global
@@ -410,7 +410,7 @@ def _build_residue_sim(cph_name, amber_kwargs):
     positions = builder.getPositions()
     system = cphFF.createSystem(topology)
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites,
-                        mm.Platform.getPlatformByName("Reference"))
+                        platform=mm.Platform.getPlatformByName("Reference"))
     sim.context.setPositions(positions)
     return sim, sites[0], sim.nonbondedForce
 

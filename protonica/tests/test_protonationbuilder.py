@@ -343,7 +343,7 @@ def test_cphsimulation_creation(builder, cphFF):
         system,
         integrator,
         titrationSites,
-        platform
+        platform=platform
     )
 
     simulation.context.setPositions(positions)
@@ -390,7 +390,7 @@ def _count_basin_flips(builder, cphFF, temperature, n_blocks=2500, steps_per_blo
     # reproducible thermostat noise
     integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(seed)
     platform = mm.Platform.getPlatformByName("Reference")
-    simulation = CpHSimulation(topology, system, integrator, sites, platform)
+    simulation = CpHSimulation(topology, system, integrator, sites, platform=platform)
     simulation.context.setPositions(positions)
     # State 0 (fully deprotonated: all four protons are charge-free dummies) is already
     # the default currentState, so no setState call is needed.

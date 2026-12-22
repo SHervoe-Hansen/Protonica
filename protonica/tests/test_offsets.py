@@ -526,7 +526,7 @@ def _live_sim(pH):
         ],
     )
     sim = CpHSimulation(
-        top, system, createCpHMDIntegrator(), [site], _REF,
+        top, system, createCpHMDIntegrator(), [site], platform=_REF,
         moveSet=MoveSet(pairProbability=0.0),
         ncmcDriver=NCMCDriver(numSegments=4,
                                propagationKernel=PropagationKernel(stepsPerSegment=0)))

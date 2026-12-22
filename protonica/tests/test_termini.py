@@ -818,7 +818,7 @@ def _gref(values):
 def test_the_pka_and_the_reference_energy_are_the_familys(ff):
     topology, positions, system, sites = _two_termini(ff)
     assert [s.referenceKey for s in sites] == ["NTERM", "CTERM_GLY"]
-    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0),
                         referenceEnergies=_gref({"NTERM": 11.0, "CTERM_GLY": -7.0}))
     n_site, c_site = sim.titration.titrationData.titrationSites
@@ -921,7 +921,7 @@ def test_the_sampler_reaches_the_proline_invertomers_in_their_proportions(ff):
     # number of microstates of state k's macrostate (1 charged, 2 neutral), the carboxylates' convention
     random.seed(7)                                          # the build: Modeller places the hydrogens
     topology, positions, system, sites, _ = _build(ff, "PRO", "N")
-    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0), perturbationSteps=1, propagationSteps=0,
                         referenceEnergies=_gref({"NTERM_PRO": 0.0}), seed=7)
     sim.context.setPositions(positions)
@@ -955,7 +955,7 @@ def test_bookkeeping_stays_consistent_through_the_moves(ff):
     # back and forth, and the globals follow the states
     random.seed(20261219)                                   # the build: Modeller places the hydrogens
     topology, positions, system, sites = _two_termini(ff)
-    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0), perturbationSteps=1, propagationSteps=0,
                         referenceEnergies=_gref({"NTERM": 0.0, "CTERM_GLY": 0.0}), seed=20261219)
     sim.context.setPositions(positions)
@@ -1001,7 +1001,7 @@ def test_the_pre_screen_and_the_validator_use_the_family(ff):
     # deprotonating the amine at pH 9: -ln10 (9 - 8.0); protonating the acid at pH 3: ln10 (3 - 3.67)
     assert screen.inherentBiasKT(Proposal([0], [0], [1]), sites, pka, 9.0) == pytest.approx(-np.log(10))
     assert screen.inherentBiasKT(Proposal([1], [0], [2]), sites, pka, 3.0) == pytest.approx(np.log(10) * (3.0 - 3.67))
-    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_gref({"NTERM": 0.0, "CTERM_GLY": 0.0}))
     sim.context.setPositions(positions)
     transform = identifyTransformations(sim.titrationSites[1], ["default"])[0]
