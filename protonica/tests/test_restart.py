@@ -13,6 +13,8 @@ move in the Context: the last tests interrupt one and check that it is rolled ba
 """
 import itertools
 import os
+import re
+import struct
 import warnings
 
 import numpy as np
@@ -22,9 +24,10 @@ from openmm import app, unit
 
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_MOBILE_VARIABLE,
-                                  NCMC_STEPS_PER_SEGMENT_VARIABLE, createCpHMDIntegrator)
+                                  NCMC_STEPS_PER_SEGMENT_VARIABLE, createCpHMDIntegrator, setFrozenAtoms)
 from protonica.io import load_log
 from protonica.moves import Scheduler
+from protonica.offsets import SITES_PARAMETER
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
@@ -78,21 +81,57 @@ def _pieces():
     return system, topology
 
 
-def _simulation(states=None, only_first=False, **settings):
-    """A runnable two-site simulation on the Reference platform, with a four-step switch."""
-    system, topology = _pieces()
-    sites = _sites(only_first)
-    for site, state in zip(sites, states or []):
-        site.current_state = state
+def _built(topology, system, sites, positions=True, **settings):
     settings.setdefault("scheduler", Scheduler(pair_probability=0.0))
     settings.setdefault("perturbation_steps", 2)
     settings.setdefault("propagation_steps", 2)
     settings.setdefault("reference_energies", _GREF)
     simulation = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE, **settings)
     simulation.setpH(7.0)
-    simulation.context.setPositions(_POSITIONS)
-    simulation.context.setVelocitiesToTemperature(300 * unit.kelvin, 11)
+    if positions:
+        simulation.context.setPositions(_POSITIONS)
+        simulation.context.setVelocitiesToTemperature(300 * unit.kelvin, 11)
     return simulation
+
+
+def _simulation(states=None, only_first=False, **settings):
+    """A runnable two-site simulation on the Reference platform, with a four-step switch."""
+    system, topology = _pieces()
+    sites = _sites(only_first)
+    for site, state in zip(sites, states or []):
+        site.current_state = state
+    return _built(topology, system, sites, **settings)
+
+
+def _two_acids(order=(0, 1), residues=(0, 1)):
+    """
+    Two acids of the same shape, so that their globals have the same names whichever way round the
+    sites are listed. ``order`` lists them; ``residues`` says which two of the three acids in the
+    system (on particles 0-1, 2-3 and 4-5) they are.
+    """
+    system = mm.System()
+    nonbonded = mm.NonbondedForce()
+    for _ in range(6):
+        system.addParticle(12.0)
+        nonbonded.addParticle(0.0, 0.3, 0.5)
+    system.addForce(nonbonded)
+    topology = app.Topology()
+    chain = topology.addChain(id="A")
+    for number in range(3):
+        residue = topology.addResidue("AS4", chain, id=str(number + 1))
+        topology.addAtom("OD1", app.element.oxygen, residue)
+        topology.addAtom("HD11", app.element.hydrogen, residue)
+
+    def acid(residue_index):
+        first = 2 * residue_index
+        return TitrationSite(
+            residue_index=residue_index, residue_name="AS4", current_state=0, protonation_states=[
+                ProtonationState(atoms=[_atom("OD1", first, -0.8), _atom("HD11", first + 1, 0.0)],
+                                 proton_count=0),
+                ProtonationState(atoms=[_atom("OD1", first, -0.5), _atom("HD11", first + 1, 0.4)],
+                                 proton_count=1)])
+
+    return _built(topology, system, [acid(residues[index]) for index in order], freeze=None)
 
 
 def _save(simulation, kind, directory, name="saved"):
@@ -118,10 +157,46 @@ def _globals(simulation):
 def _fingerprint(simulation):
     """Everything a refused load must leave alone."""
     state = simulation.context.getState(getPositions=True, getVelocities=True)
+    parameters = simulation.context.getParameters()
     return (state.getPositions(asNumpy=True).value_in_unit(unit.nanometer).tobytes(),
             state.getVelocities(asNumpy=True).value_in_unit(unit.nanometer / unit.picosecond).tobytes(),
-            simulation.currentStep, tuple(sorted(_globals(simulation).items())),
-            tuple(simulation.protonation.getStateVector()))
+            simulation.currentStep, tuple(sorted((name, parameters[name]) for name in parameters.keys())),
+            tuple(simulation.protonation.getStateVector()), _mask(simulation))
+
+
+def _without(path, kind, names):
+    """Rewrite a saved file without some of its global parameters, as a file that never had them."""
+    if kind == "state":
+        with open(path) as handle:
+            xml = handle.read()
+        for name in names:
+            xml, found = re.subn(rf'\s{name}="[^"]*"', "", xml)
+            assert found == 1
+        with open(path, "w") as handle:
+            handle.write(xml)
+        return path
+    with open(path, "rb") as handle:
+        data = handle.read()
+
+    def integer(offset):
+        return struct.unpack_from("=i", data, offset)[0], offset + 4
+
+    length, offset = integer(len(b"OpenMM Binary Checkpoint\n\x00"))
+    _, offset = integer(offset + length)                 # past the platform's name: the particles
+    counted_at = offset
+    count, offset = integer(offset)
+    kept = []
+    for _ in range(count):
+        start = offset
+        length, offset = integer(offset)
+        name = data[offset:offset + length].decode()
+        offset += length + 8
+        if name not in names:
+            kept.append(data[start:offset])
+    assert len(kept) == count - len(names)
+    with open(path, "wb") as handle:
+        handle.write(data[:counted_at] + struct.pack("=i", len(kept)) + b"".join(kept) + data[offset:])
+    return path
 
 
 def _mask(simulation):
@@ -283,6 +358,80 @@ def test_a_file_written_for_other_sites_is_refused(tmp_path, kind):
                   if name.startswith("protonica_lambda_")) == ["protonica_lambda_0_1"]
 
 
+@pytest.mark.parametrize("kind, readable", [("state", True), ("checkpoint", True), ("checkpoint", False)])
+def test_a_file_for_sites_of_the_same_shape_is_told_apart(tmp_path, monkeypatch, kind, readable):
+    """The globals are named by position, so two acids listed the other way round, or two other
+    acids, have the very same names. The number saved beside them says whose states they are:
+    without it the proton would be loaded onto another residue. ``readable=False`` is a checkpoint
+    whose head cannot be read, which is loaded, looked at and taken back."""
+    if not readable:
+        import protonica.cphsimulation as module
+        monkeypatch.setattr(module, "_checkpointParameters", lambda data: None)
+    saved = _two_acids()
+    saved.protonation.setStateVector([1, 0])                   # the proton on residue 0
+    saved.step(2)
+    path = _save(saved, kind, tmp_path)
+
+    same = _two_acids()
+    _load(same, kind, path)
+    assert same.protonation.getStateVector() == same.protonation.getContextStateVector() == [1, 0]
+
+    for other in (_two_acids(order=(1, 0)), _two_acids(residues=(0, 2))):
+        other.protonation.setStateVector([0, 1])
+        before = _fingerprint(other)
+        with pytest.raises(ValueError, match="go by the same names"):     # said by the check itself
+            _load(other, kind, path)
+        assert _fingerprint(other) == before
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_file_saved_before_the_sites_were_numbered_is_loaded(tmp_path, kind):
+    saved = _simulation()
+    saved.protonation.setStateVector([1, 2])
+    saved.step(3)
+    path = _without(_save(saved, kind, tmp_path), kind, [SITES_PARAMETER])
+    fresh = _simulation()
+    _load(fresh, kind, path)
+    assert fresh.currentStep == 3
+    assert fresh.protonation.getStateVector() == fresh.protonation.getContextStateVector() == [1, 2]
+    assert fresh.context.getParameter(SITES_PARAMETER) == fresh._lambdas.identity()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_refused_file_leaves_a_context_without_positions_without_them(tmp_path, kind):
+    """The file is checked before anything is loaded, the backup included: a Context that had no
+    positions yet is not handed any by the way back."""
+    one = _simulation(only_first=True)
+    path = _save(one, kind, tmp_path)
+    target = _simulation(positions=False)
+    with pytest.raises(ValueError, match="other titration sites"):
+        _load(target, kind, path)
+    with pytest.raises(mm.OpenMMException, match="positions have not been set"):
+        target.context.getState(getEnergy=True)
+
+
+def test_a_state_file_openmm_refuses_part_way_is_taken_back(tmp_path):
+    """OpenMM sets the coordinates and the step count before it reaches a parameter this System
+    does not have; the simulation is put back as it was."""
+    saved = _simulation()
+    saved.protonation.setStateVector([1, 2])
+    saved.step(4)
+    path = _save(saved, "state", tmp_path)
+    with open(path) as handle:
+        xml, found = re.subn("<Parameters ", '<Parameters not_in_this_system="1" ', handle.read())
+    assert found == 1
+    with open(path, "w") as handle:
+        handle.write(xml)
+
+    target = _simulation()
+    target.protonation.setStateVector([0, 1])
+    target.step(2)
+    before = _fingerprint(target)
+    with pytest.raises(mm.OpenMMException, match="not_in_this_system"):
+        target.loadState(path)
+    assert _fingerprint(target) == before
+
+
 def test_the_protonation_states_are_read_from_a_checkpoints_head(tmp_path):
     from protonica.cphsimulation import _checkpointParameters
 
@@ -345,6 +494,53 @@ def test_a_state_file_without_protonation_states_is_announced(tmp_path):
     assert simulation.protonation.getContextStateVector() == [1, 2]
 
 
+@pytest.mark.parametrize("kind, readable", [("state", True), ("checkpoint", True), ("checkpoint", False)])
+def test_a_file_without_protonation_states_is_announced_before_it_is_loaded(tmp_path, monkeypatch,
+                                                                             kind, readable):
+    """A file of the same system that holds no states (and no number for its sites): the rest is
+    loaded, the sites keep theirs, and the warning comes first, so that a run which turns warnings
+    into errors is left as it was. ``readable=False`` is a checkpoint whose head cannot be read, which
+    has to be loaded to be looked at and is taken back."""
+    if not readable:
+        import protonica.cphsimulation as module
+        monkeypatch.setattr(module, "_checkpointParameters", lambda data: None)
+    other = _simulation()
+    other.step(5)
+    path = _without(_save(other, kind, tmp_path), kind, other._lambdas.names() + [SITES_PARAMETER])
+
+    simulation = _simulation()
+    simulation.protonation.setStateVector([1, 2])
+    before = _fingerprint(simulation)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(UserWarning, match="holds no protonation states"):
+            _load(simulation, kind, path)
+    assert _fingerprint(simulation) == before
+
+    with pytest.warns(UserWarning, match="holds no protonation states"):
+        _load(simulation, kind, path)
+    assert simulation.currentStep == 5                              # the rest was loaded
+    assert simulation.protonation.getStateVector() == [1, 2]        # and the sites kept theirs
+    assert simulation.protonation.getContextStateVector() == [1, 2]
+    assert simulation.context.getParameter(SITES_PARAMETER) == simulation._lambdas.identity()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_file_without_states_does_not_leave_another_simulations_number_behind(tmp_path, kind):
+    """Such a file may still carry the number of the sites it was written for. The sites keep their
+    states, so the Context must go on saying that they are this simulation's, or the next file
+    this simulation saves would be refused by itself."""
+    other = _two_acids(order=(1, 0))
+    path = _without(_save(other, kind, tmp_path), kind, other._lambdas.names())
+    simulation = _two_acids()
+    simulation.protonation.setStateVector([1, 0])
+    with pytest.warns(UserWarning, match="holds no protonation states"):
+        _load(simulation, kind, path)
+    assert simulation.context.getParameter(SITES_PARAMETER) == simulation._lambdas.identity()
+    _load(simulation, kind, _save(simulation, kind, tmp_path, "again"))
+    assert simulation.protonation.getStateVector() == [1, 0]
+
+
 # ---------------------------------------------------------------------------
 # What belongs to the simulation survives a load
 # ---------------------------------------------------------------------------
@@ -369,6 +565,30 @@ def test_a_load_keeps_the_freeze_mask_the_switch_program_and_the_structural_inte
     assert reader.compoundIntegrator.getCurrentIntegrator() == MD_INTEGRATOR_INDEX
     assert reader.protonation.getStateVector() == [1, 0]
     reader.runCpHMD(1, 2)                                            # and a sweep still runs
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_load_keeps_a_freeze_mask_and_a_program_variable_set_after_construction(tmp_path, kind):
+    """What a load keeps is what was in force just before it, not what the simulation was built
+    with: a mask set later with the public call survives the simulation's own file and another's."""
+    writer = _simulation(freeze=None, propagation_steps=4)
+    writer.protonation.setStateVector([1, 0])
+    foreign = _save(writer, kind, tmp_path, "foreign")
+
+    simulation = _simulation()                                       # freeze="solute": FFFFFM
+    propagator = simulation.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    setFrozenAtoms(propagator, [0, 1], 6)
+    own = _save(simulation, kind, tmp_path, "own")
+    setFrozenAtoms(propagator, [0, 1, 2], 6)                         # once more, after saving
+    variables = {propagator.getGlobalVariableName(i): propagator.getGlobalVariable(i)
+                 for i in range(propagator.getNumGlobalVariables())}
+    for path in (own, foreign):
+        _load(simulation, kind, path)
+        assert _mask(simulation) == "FFFMMM"
+        assert {propagator.getGlobalVariableName(i): propagator.getGlobalVariable(i)
+                for i in range(propagator.getNumGlobalVariables())} == variables
+    assert simulation.protonation.getStateVector() == [1, 0]
+    simulation.runCpHMD(1, 2)                                        # and a sweep still runs
 
 
 # ---------------------------------------------------------------------------
@@ -420,6 +640,32 @@ def test_a_state_loaded_straight_into_the_context_is_reported_and_can_be_taken_o
         warnings.simplefilter("error")
         pulled.runCpHMD(0, 0)
     assert pulled.protonation.getStateVector() == pulled.protonation.getContextStateVector() == [1, 2]
+
+
+def test_pulling_refuses_the_states_of_other_sites():
+    saved = _two_acids()
+    saved.protonation.setStateVector([1, 0])
+    state = saved.context.getState(getPositions=True, getVelocities=True, getParameters=True)
+
+    swapped = _two_acids(order=(1, 0))
+    swapped.context.setState(state)
+    with pytest.raises(ValueError, match="other titration sites"):
+        swapped.protonation.pullCurrentState()
+    assert swapped.protonation.getStateVector() == [0, 0]
+    with pytest.warns(UserWarning, match="did not put there"):
+        swapped.runCpHMD(0, 0)                        # the simulation's own states win, loudly
+    assert swapped.protonation.getContextStateVector() == [0, 0]
+    # ... and the Context says again whose states it holds, so that what is saved now loads back.
+    assert swapped.context.getParameter(SITES_PARAMETER) == swapped._lambdas.identity()
+
+
+def test_a_push_makes_the_pushed_states_the_ones_the_controller_wrote():
+    simulation = _simulation()
+    simulation.titrationSites[0].current_state = 1    # by hand, as a script may
+    assert simulation.protonation.getStatesSetOutside() is None    # the Context still holds [0, 0]
+    simulation.protonation.pushCurrentState()
+    assert simulation.protonation.getContextStateVector() == [1, 0]
+    assert simulation.protonation.getStatesSetOutside() is None    # and now what was pushed
 
 
 def test_pulling_refuses_a_context_between_two_states():
@@ -532,6 +778,56 @@ def test_an_interrupt_inside_the_switch_rolls_the_move_back(monkeypatch):
     assert simulation.protonation.getStateVector() == [0, 0]
     assert simulation.protonation.getContextStateVector() == [0, 0]
     assert np.array_equal(_positions(simulation), before)
+
+
+def test_an_interrupt_while_the_switch_takes_over_the_velocities_puts_them_back(monkeypatch):
+    """The first thing a switch changes is the velocities (a leapfrog integrator's are converted to
+    synchronous ones); an interrupt right there is undone like one later in the switch."""
+    simulation = _simulation(freeze=None)
+    simulation.runCpHMD(0, 0)
+    move = simulation.titration.ncmc_move
+    assert move._converts()                           # or the test would have nothing to interrupt
+
+    def velocities():
+        return simulation.context.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(
+            unit.nanometer / unit.picosecond)
+
+    before = velocities()
+    set_velocities = move._set_velocities
+
+    def interrupted(values):
+        set_velocities(values)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(move, "_set_velocities", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        simulation.titration._run_proposal(_one_move(simulation))
+    assert np.array_equal(velocities(), before)
+    assert simulation.protonation.getStateVector() == [0, 0]
+    assert simulation.protonation.getContextStateVector() == [0, 0]
+
+
+def test_an_interrupt_after_an_acceptance_was_carried_out_keeps_the_move(monkeypatch):
+    """Once the accepted move is in the Context it is decided: an interrupt in the bookkeeping that
+    follows finishes the bookkeeping, it does not take the move back."""
+    simulation = _simulation(freeze=None)
+    simulation.runCpHMD(0, 0)
+    before = _positions(simulation)
+    monkeypatch.setattr(simulation.titration, "_acceptMove", lambda *args, **kwargs: True)
+    apply, calls = simulation.titration._applyProposal, []
+
+    def interrupted(proposal):
+        calls.append(proposal)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        apply(proposal)
+
+    monkeypatch.setattr(simulation.titration, "_applyProposal", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        simulation.titration._run_proposal(_one_move(simulation))
+    assert simulation.protonation.getStateVector() == [1, 0]
+    assert simulation.protonation.getContextStateVector() == [1, 0]
+    assert not np.array_equal(_positions(simulation), before)       # the end point of the switch
 
 
 @pytest.mark.parametrize("kind", KINDS)

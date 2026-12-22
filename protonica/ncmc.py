@@ -1082,16 +1082,18 @@ class NCMCMove:
         # The synchronous starting velocity, and the momentum reversal a rejection applies, both need
         # the forces at x_0 in the old state, which the context holds now and not after the switch.
         reverse = self.rejection_velocities == "reverse"
-        self._converted = self._converts()
-        if self._leapfrog:
-            u0, kick = _nm_per_ps(cached[1]), self._kick()
-            self._reversal = (cached, -(u0 + kick) * (u.nanometer / u.picosecond)) if reverse else None
-            if self._converted:
-                self._set_velocities((u0 + 0.5 * kick) * (u.nanometer / u.picosecond))
-        else:
-            self._reversal = (cached, -cached[1]) if reverse else None
 
         try:
+            # The conversion of the starting velocities is the first thing the switch changes, so it
+            # is undone with the rest if the switch does not finish.
+            self._converted = self._converts()
+            if self._leapfrog:
+                u0, kick = _nm_per_ps(cached[1]), self._kick()
+                self._reversal = (cached, -(u0 + kick) * (u.nanometer / u.picosecond)) if reverse else None
+                if self._converted:
+                    self._set_velocities((u0 + 0.5 * kick) * (u.nanometer / u.picosecond))
+            else:
+                self._reversal = (cached, -cached[1]) if reverse else None
             work = self.driver.run(self.context, self.compound_integrator, apply_at, arm)
 
         except BaseException:

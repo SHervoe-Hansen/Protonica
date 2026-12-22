@@ -54,6 +54,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+import hashlib
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 import openmm as mm
@@ -69,6 +70,10 @@ _MIN_OFFSET_SCALE = 1e-12
 #: then the site index and the state index. A saved state or checkpoint carries the globals under
 #: these names, which is how one written for other titration sites is told apart.
 GLOBAL_PREFIX = "protonica_lambda_"
+
+#: The global parameter under which a simulation stores :meth:`ProtonationLambdas.identity`, the
+#: number that says which sites its protonation globals belong to.
+SITES_PARAMETER = "protonica_sites"
 
 
 class ProtonationLambdas:
@@ -318,6 +323,25 @@ class ProtonationLambdas:
                 f"{len(self.titration_sites)} sites.")
         for site_index, state_index in enumerate(state_vector):
             self.set_state(context, site_index, int(state_index))
+
+    def identity(self) -> float:
+        """
+        Return a number that identifies the sites of this map: which residues they are, in which
+        order, with how many states and on which atoms.
+
+        The globals are named by position (``protonica_lambda_<site>_<state>``), so two sets of
+        sites of the same shape have the same names: two acids, listed in either order. Stored in
+        the Context beside the globals (under :data:`SITES_PARAMETER`), this number travels with
+        every saved state and checkpoint and tells such a file apart. It is an integer below
+        2**48, exact as a parameter value.
+        """
+        def number(value):                  # one spelling for an int, whatever type it came as
+            return None if value is None else int(value)
+
+        described = [(number(site.residue_index), str(site.residue_name), len(site.protonation_states),
+                      tuple(number(index) for index in site.getAtomIndices()))
+                     for site in self.titration_sites]
+        return float(int(hashlib.sha256(repr(described).encode("utf-8")).hexdigest()[:12], 16))
 
     def decode(self, values: Mapping[str, float]) -> List[Optional[int]]:
         """

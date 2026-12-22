@@ -45,6 +45,8 @@ import numbers
 import warnings
 from typing import Any, Dict, List, Optional, Sequence
 
+from .offsets import SITES_PARAMETER
+
 
 def _validate_int(value: Any, label: str) -> None:
     """
@@ -145,6 +147,10 @@ class ProtonationController:
             raise RuntimeError("No NonbondedForce found in system.")
 
         self.nonbonded_force: NonbondedForce = nonbonded_force
+        # Whether the force carries the number that says whose protonation states the Context holds
+        # (CpHSimulation adds it; a force prepared by hand may not have it).
+        self._identified = any(nonbonded_force.getGlobalParameterName(i) == SITES_PARAMETER
+                               for i in range(nonbonded_force.getNumGlobalParameters()))
 
         # Protonation changes are applied through the simulation's ProtonationLambdas
         # (Context.setParameter on the sites' global parameters); CpHSimulation registers it on the
@@ -473,6 +479,9 @@ class ProtonationController:
         """
         states = [int(site.current_state) for site in self.titration_sites]
         self._lambdas.set_state_vector(self.context, states)
+        if self._identified:
+            # The states are this simulation's again, whatever was loaded into the Context before.
+            self.context.setParameter(SITES_PARAMETER, self._lambdas.identity())
         self._written = states
 
     # ------------------------------------------------------------------
@@ -533,12 +542,26 @@ class ProtonationController:
         ------
         ValueError
             If a site's globals sit on none of its states, as they do part way through a switch or
-            in a lambda window. Nothing is changed then.
+            in a lambda window, or if what the Context holds was saved for other sites. Nothing is
+            changed then.
+
+        Notes
+        -----
+        Only the protonation states are taken over. A state or a checkpoint also carries the
+        switching propagator's freeze mask and program variables, and loaded straight into the
+        Context they replace this simulation's; ``CpHSimulation.loadState`` and ``loadCheckpoint``
+        keep them.
         """
         held = self.getContextStateVector()
+        parameters = self.context.getParameters()
+        if (SITES_PARAMETER in parameters.keys()
+                and parameters[SITES_PARAMETER] != self._lambdas.identity()):
+            raise ValueError(
+                "The Context holds the protonation states of other titration sites than this "
+                "simulation's (what was loaded into it was saved for other residues, or for the same "
+                "ones in another order), so its states would land on the wrong sites.")
         off = [index for index, state in enumerate(held) if state is None]
         if off:
-            parameters = self.context.getParameters()
             raise ValueError(
                 "The Context holds no protonation state for "
                 + "; ".join(

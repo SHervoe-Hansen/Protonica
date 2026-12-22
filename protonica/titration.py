@@ -714,6 +714,7 @@ class TitrationManager:
         state_vector_snapshot = self.protonation.getStateVector()
 
         cached_context = None
+        carried_out = False
         try:
             # Execute the move: the NCMC switch (which modifies the OpenMM parameters and
             # coordinates as it goes), or the hybrid move's GB evaluation (which touches neither).
@@ -726,6 +727,7 @@ class TitrationManager:
                 # Nothing for the NCMC switch to do, the Context is already there; the hybrid move
                 # switches the explicit charges and relaxes the solvent now.
                 self.move.accept(proposal, cached_context)
+                carried_out = True
                 self._applyProposal(proposal)
                 self.n_accepted += 1
                 return True
@@ -737,13 +739,19 @@ class TitrationManager:
             return False
 
         except BaseException:
-            # The move ended in neither an acceptance nor a rejection: an error in the criterion (a
-            # reference energy that is missing, say) or an interrupt, anywhere from the switch to
-            # the bookkeeping. Leave the simulation as the move found it, states and coordinates,
-            # so that the Context never keeps a switch nobody decided on: a state or a checkpoint
-            # saved on the way out would restore it as the protonation state.
-            self.protonation.setStateVector(state_vector_snapshot)
-            self.move.abandon(cached_context)
+            # An error (a reference energy that is missing, say) or an interrupt arrived somewhere
+            # between the switch and the bookkeeping, and the chain stops here. The Context must not
+            # keep a switch nobody decided on: a state or a checkpoint saved on the way out would
+            # restore it as the protonation state.
+            if carried_out:
+                # The move was accepted and the Context holds the acceptance already (the new states
+                # and, for the hybrid move, the solvent relaxed around them): finish the bookkeeping.
+                self._applyProposal(proposal)
+            else:
+                # Undecided, or rejected and not yet reverted: leave the simulation as the move
+                # found it, states and coordinates.
+                self.protonation.setStateVector(state_vector_snapshot)
+                self.move.abandon(cached_context)
             raise
 
     def _acceptMove(self, proposal: Proposal, work: Any, log_correction: float = 0.0) -> bool:

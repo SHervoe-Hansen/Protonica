@@ -9,7 +9,6 @@ numbers of records, frames without a record and records without a frame. Finally
 a real constant-pH simulation exchange their pH and are sorted through the command line, and the
 result is checked against the exchange log, which records the same history independently.
 """
-import json
 import math
 import os
 import struct
@@ -531,11 +530,9 @@ def test_a_run_continued_from_its_exchange_log_is_sorted_as_one(tmp_path):
         def body(comm):
             name = str(tmp_path / f"replica_{comm.rank}")
             sim = _as4_replica()
-            if resume:                                   # the replica as it stopped
-                with xml:
+            if resume:                                   # the replica as it stopped,
+                with xml:                                # protonation states included
                     sim.loadState(name + ".xml")
-                with open(name + ".json") as handle:
-                    sim.protonation.setStateVector(json.load(handle))
             remd = PHReplicaExchange(sim, ladder, comm=comm, seed=99, resume=resume,
                                      exchange_log=str(tmp_path / "exchange.log"))
             reporter = FrameLogReporter(app.XTCReporter(name + ".xtc", 2, append=resume),
@@ -551,8 +548,6 @@ def test_a_run_continued_from_its_exchange_log_is_sorted_as_one(tmp_path):
             remd.close()
             with xml:
                 sim.saveState(name + ".xml")
-            with open(name + ".json", "w") as handle:
-                json.dump([int(state) for state in sim.protonation.getStateVector()], handle)
 
         errors = _run_as_ranks(len(ladder), body)[1]
         assert not errors, errors
@@ -570,7 +565,7 @@ def test_a_run_continued_from_its_exchange_log_is_sorted_as_one(tmp_path):
     sweeps = [load_log(str(tmp_path / f"replica_{r}.pro"))["records"] for r in range(3)]
     for r in range(3):
         # A frame precedes the sweep of its step, so it shows the states the sweep before ended in:
-        # across the restart too, where they were restored by hand.
+        # across the restart too, where the saved state brought them back.
         assert [f["states"] for f in frames[r][1:]] == [s["states"] for s in sweeps[r][:-1]]
     held_by = np.argsort(exchanges.index_at(steps), axis=1)
     for k, label in enumerate(("2.0", "3.0", "4.0")):

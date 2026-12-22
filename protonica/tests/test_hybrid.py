@@ -412,6 +412,51 @@ def test_hybrid_calibration_estimator_runs(solvated_hybrid):
     assert set(result) == {"default"} and -180.0 < result["default"][0] < -60.0
 
 
+def test_an_interrupt_while_an_accepted_move_is_carried_out_undoes_it(solvated_hybrid, monkeypatch):
+    """The accepted move reaches the explicit system through a relaxation switch. An interrupt at
+    its end leaves neither the new charges nor the relaxed solvent behind."""
+    sim = solvated_hybrid
+    sim.protonation.setStateVector([0])
+    before_x, before_v = _snapshot(sim)
+    monkeypatch.setattr(sim.titration, "_acceptMove", lambda *args, **kwargs: True)
+
+    def interrupted(*args, **kwargs):
+        # The relaxation has run: the Context holds the new charges and a solvent that moved.
+        assert sim.protonation.getContextStateVector() == [1]
+        assert not np.array_equal(_snapshot(sim)[0], before_x)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sim.titration.move.relaxation, "accept", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        sim.titration._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    after_x, after_v = _snapshot(sim)
+    assert np.array_equal(after_x, before_x) and np.array_equal(after_v, before_v)
+    assert sim.protonation.getStateVector() == sim.protonation.getContextStateVector() == [0]
+
+
+def test_an_interrupt_after_an_accepted_move_was_carried_out_keeps_it(solvated_hybrid, monkeypatch):
+    """Once the charges are switched and the solvent is relaxed, the move is decided. An interrupt
+    in the bookkeeping that follows must not put the old state back on the relaxed solvent."""
+    sim = solvated_hybrid
+    sim.protonation.setStateVector([0])
+    before_x, _ = _snapshot(sim)
+    monkeypatch.setattr(sim.titration, "_acceptMove", lambda *args, **kwargs: True)
+    apply, calls = sim.titration._applyProposal, []
+
+    def interrupted(proposal):
+        calls.append(proposal)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        apply(proposal)
+
+    monkeypatch.setattr(sim.titration, "_applyProposal", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        sim.titration._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    assert sim.protonation.getStateVector() == sim.protonation.getContextStateVector() == [1]
+    assert not np.array_equal(_snapshot(sim)[0], before_x)             # the relaxed solvent
+    sim.protonation.setStateVector([0])
+
+
 # ---------------------------------------------------------------------------
 # Construction guards
 # ---------------------------------------------------------------------------

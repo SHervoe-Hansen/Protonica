@@ -265,6 +265,50 @@ def test_vertex_and_names():
         lambdas.vertex(0, 9)
 
 
+def test_decode_reads_a_state_from_its_exact_vertex_only():
+    lambdas = ProtonationLambdas([_site()])            # 3 states, reference = state 0
+    for state in range(3):
+        assert lambdas.decode(lambdas.vertex(0, state)) == [state]
+    first, second = lambdas.names()
+    for between in ({first: 0.5, second: 0.0},         # part way along an edge
+                    {first: 1.0, second: 1.0},         # on no state's vertex
+                    {first: 1.0 - 1e-12, second: 0.0},  # near one is not on one
+                    {first: 0.0, second: 1e-300}):
+        assert lambdas.decode(between) == [None]
+    # Values of other parameters are not looked at; a site's own may not be missing.
+    assert lambdas.decode({**lambdas.vertex(0, 2), "AndersenTemperature": 300.0}) == [2]
+    with pytest.raises(KeyError):
+        lambdas.decode({first: 1.0})
+
+
+def test_identity_tells_sites_of_the_same_shape_apart():
+    def acid(residue_index, first):
+        states = [ProtonationState(atoms=[Atom("O", first, NonBondedParams(q, _SIGMA, _EPS)),
+                                          Atom("H", first + 1, NonBondedParams(h, _SIGMA, _EPS))],
+                                   proton_count=n)
+                  for n, (q, h) in enumerate(((-0.8, 0.0), (-0.5, 0.4)))]
+        return TitrationSite(residue_index=residue_index, residue_name="AS4",
+                             protonation_states=states, current_state=0)
+
+    def identity(*sites):
+        return ProtonationLambdas(list(sites)).identity()
+
+    reference = identity(acid(0, 0), acid(1, 2))
+    assert ProtonationLambdas([acid(0, 0), acid(1, 2)]).names() == \
+        ProtonationLambdas([acid(1, 2), acid(0, 0)]).names()         # which is why names do not do
+    assert identity(acid(0, 0), acid(1, 2)) == reference             # the same sites, built again
+    assert identity(acid(np.int64(0), np.int32(0)), acid(1, 2)) == reference   # whatever the int type
+    assert identity(acid(1, 2), acid(0, 0)) != reference             # the other order
+    assert identity(acid(0, 0), acid(2, 4)) != reference             # another residue
+    assert identity(acid(0, 0), acid(1, 4)) != reference             # other atoms
+    assert identity(acid(0, 0)) != reference                         # fewer sites
+    # The current state is not part of it, and the number is an integer a double holds exactly.
+    moved = [acid(0, 0), acid(1, 2)]
+    moved[0].current_state = 1
+    assert ProtonationLambdas(moved).identity() == reference
+    assert reference == int(reference) and 0 <= reference < 2 ** 48
+
+
 def test_register_is_single_use():
     _, nb = _make_system(_SITE_STATES[0])
     lambdas = ProtonationLambdas([_site()])

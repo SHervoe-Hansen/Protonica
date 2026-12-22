@@ -163,19 +163,25 @@ sim.runCpHMD(2000, 1000)
 The protonation state of every site is part of what OpenMM saves, and
 {meth}`~protonica.cphsimulation.CpHSimulation.loadState` and
 {meth}`~protonica.cphsimulation.CpHSimulation.loadCheckpoint` take it over, so the run continues from the
-states it stopped in. The solution pH is not saved; set it as for a new run. What the simulation was
-built with stays in force whatever the file was written under: its `freeze` selection, its switch
-length, its temperature.
+states it stopped in. The solution pH is not saved; set it as for a new run. The switch the simulation
+runs stays the one it ran before the load, whatever the file was written under: its `freeze` selection,
+its switch length, the temperature of its integrators. The temperature and pressure of a barostat, and
+the temperature of an Andersen thermostat, are parameters of the Context and come from the file, as
+they do in any OpenMM simulation.
 
-A file the run cannot be continued from is refused, and the simulation is left as it was: one written
-for other titration sites (build the simulation with the same sites, in the same order), and one in
+A file the run cannot be continued from is refused before anything is loaded, and the simulation is
+left as it was: one written for other titration sites (other residues, or the same ones listed in
+another order; build the simulation with the sites, in the order, the file was saved with), and one in
 which a site sits between two states, as in a lambda window of a calibration. The error says how to
 load such a file as it is.
 
 Two ways of loading bypass all this, because they act on the Context alone: `sim.context.setState(...)`
-and `sim.context.loadCheckpoint(...)`. After either, call `sim.protonation.pullCurrentState()` to take
-the protonation states over; otherwise the next `runCpHMD` continues from the states the simulation had
-before, and warns that it does.
+and `sim.context.loadCheckpoint(...)`. After either, `sim.protonation.pullCurrentState()` takes the
+protonation states over; otherwise the next `runCpHMD` continues from the states the simulation had
+before, and warns that it does. The states are all it takes over: the freeze selection and the switch
+length are then the file's, so load through the simulation whenever the file may have been written
+under another protocol. `sim.context.reinitialize()` resets both as well, to the states the simulation
+was built in and to every atom mobile, unless it is called with `preserveState=True`.
 
 ## Reading the results
 

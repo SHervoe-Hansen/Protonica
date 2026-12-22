@@ -79,7 +79,7 @@ from openmm.app.internal import customgbforces
 
 from .integrator import WATER_RESIDUE_NAMES
 from .ncmc import NCMCDriver, NCMCMove, PropagationKernel, SEGMENT_ORDER_PERTURB_FIRST
-from .offsets import ProtonationLambdas
+from .offsets import GLOBAL_PREFIX, ProtonationLambdas
 
 
 # ============================================================
@@ -477,7 +477,7 @@ class GBSoluteModel:
             if isinstance(force, mm.NonbondedForce) or not hasattr(force, "getNumGlobalParameters"):
                 continue                        # the offsets' own globals live on NonbondedForces
             names = [force.getGlobalParameterName(i) for i in range(force.getNumGlobalParameters())]
-            if any(name.startswith("protonica_lambda_") for name in names):
+            if any(name.startswith(GLOBAL_PREFIX) for name in names):
                 raise NotImplementedError(
                     "The hybrid engine decides its moves on the solute's nonbonded energy, but "
                     f"{force.getName() or type(force).__name__} carries state-dependent terms of "
