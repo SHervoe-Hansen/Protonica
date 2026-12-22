@@ -87,6 +87,8 @@ def test_an_odd_propagation_count_needs_the_original_order():
     ({"propagationSteps": 50.0}, TypeError, "propagationSteps has to be a whole number"),
     ({"segmentOrder": "backwards"}, ValueError, "backwards"),
     ({"freeze": "protein"}, ValueError, "Unknown freeze selection 'protein'"),
+    ({"freeze": np.array(["solute"])}, ValueError, "Unknown freeze selection"),
+    ({"rejectionVelocities": np.array(["reverse"])}, ValueError, "rejectionVelocities must be"),
     ({"freeze": "none"}, ValueError, "Unknown freeze selection 'none'"),
     ({"rejectionVelocities": "keep"}, ValueError, "rejectionVelocities must be 'reverse' or 'reinitialize'"),
     ({"driver": "hybrid"}, TypeError, "driver has to be an NCMCDriver"),
@@ -125,10 +127,15 @@ def test_an_engine_can_be_copied_and_sent_to_another_process():
         assert twin == engine and twin is not engine and repr(twin) == repr(engine)
     # With a driver of the caller's, a shallow copy keeps that driver and a deep one copies it.
     driver = NCMCDriver(numSegments=3)
-    with_driver = NCMCEngine(driver=driver, freeze="titratable")
+    with_driver = NCMCEngine(driver=driver, freeze="titratable", rejectionVelocities="reinitialize")
     assert copy.copy(with_driver) == with_driver and copy.copy(with_driver).driver is driver
+    assert pickle.loads(pickle.dumps(with_driver)).rejectionVelocities == "reinitialize"
     deep = copy.deepcopy(with_driver)
-    assert deep.driver is not driver and deep.driver == driver and deep.freeze == "titratable"
+    assert deep.driver is not driver and deep.driver == driver
+    assert (deep.freeze, deep.rejectionVelocities) == ("titratable", "reinitialize")
+    # The marker of a keyword that was not passed stays one object through both.
+    from protonica.ncmc import _NOT_GIVEN
+    assert copy.deepcopy(_NOT_GIVEN) is _NOT_GIVEN and pickle.loads(pickle.dumps(_NOT_GIVEN)) is _NOT_GIVEN
 
 
 def test_engines_compare_by_what_they_describe_and_show_it():
@@ -235,6 +242,23 @@ def test_the_keywords_keep_taking_what_they_took():
     odd = _as4(ncmcDriver=driver)
     assert odd.engine.driver is driver and odd.engine.segmentOrder == SEGMENT_ORDER_PERTURB_FIRST
     assert _as4().engine == NCMCEngine() and _as4().engine.driver is None
+    # What goes with a driver passed by keyword is the engine's too.
+    assert _as4(ncmcDriver=driver, freeze=None, rejectionVelocities="reinitialize").engine == NCMCEngine(
+        driver=driver, freeze=None, rejectionVelocities="reinitialize")
+
+    # A stand-in for a driver, which the keyword takes, runs as it is; the engine then says what
+    # it was resolved into.
+    class Proxy:
+        def __init__(self, target):
+            self._target = target
+
+        def __getattr__(self, name):
+            return getattr(self._target, name)
+
+    proxy = Proxy(NCMCDriver(numSegments=5, propagationKernel=PropagationKernel(stepsPerSegment=2)))
+    stood_in = _as4(ncmcDriver=proxy, freeze="titratable")
+    assert stood_in.titration.ncmcMove.driver is proxy
+    assert stood_in.engine == NCMCEngine(perturbationSteps=5, propagationSteps=2, freeze="titratable")
 
 
 @pytest.mark.parametrize("keywords, named", [
@@ -296,6 +320,8 @@ def test_the_hybrid_engine_is_taken_as_an_engine_with_its_own_freeze():
     assert hybrid(hybrid=HybridGBEngine(relaxationSteps=2, freeze="titratable")).engine.freeze == "titratable"
     with pytest.raises(ValueError, match="Unknown freeze selection 'protein'"):
         HybridGBEngine(freeze="protein")
+    with pytest.raises(ValueError, match="Unknown freeze selection"):
+        HybridGBEngine(freeze=np.array(["solute"]))
     with pytest.raises(TypeError, match="engine= takes the place of freeze:"):
         hybrid(engine=HybridGBEngine(relaxationSteps=2), freeze="solute")
 

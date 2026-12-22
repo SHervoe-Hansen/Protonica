@@ -542,7 +542,7 @@ def test_a_simulation_on_a_stock_integrator_saves_and_loads_like_any_other(tmp_p
 
 
 @pytest.mark.parametrize("pH", ["seven", [2, 3, 4], 7 * unit.kelvin, "7", b"7", True, 10**400,
-                                float("nan"), float("inf"), "nan"])
+                                float("nan"), float("inf"), "nan", np.True_, bytearray(b"7")])
 def test_a_ph_that_is_not_a_number_is_refused_before_the_system_is_touched(pH):
     # float() alone would take "7" and True, and let through a pH that is not a number at all,
     # under which a run accepts nothing and says nothing.

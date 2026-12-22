@@ -80,6 +80,8 @@ from typing import Any, List, Optional, Sequence, TextIO, Tuple, Union
 
 import numpy as np
 
+from ._quantities import checkedPH
+
 LN10 = math.log(10.0)
 
 _LOG_MAGIC = "# Protonica pH replica exchange log"
@@ -222,7 +224,11 @@ class PHReplicaExchange:
             from mpi4py import MPI          # only here: importing mpi4py initializes MPI
             comm = MPI.COMM_WORLD
         self.comm = comm
-        self.ladder = sorted(float(p) for p in ladder)
+        # Checked here as a simulation checks its pH, and before the first collective call: a value
+        # that is no number would otherwise stop the one rank it is assigned on and leave the rest.
+        if any(p is None for p in ladder):
+            raise TypeError("The pH ladder holds None; give a number for every replica.")
+        self.ladder = sorted(checkedPH(p) for p in ladder)
         if len(self.ladder) != comm.size:
             raise ValueError(f"{len(self.ladder)} pH values for {comm.size} replicas; give one each.")
         if len(set(self.ladder)) != len(self.ladder):

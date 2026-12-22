@@ -246,7 +246,7 @@ class HybridGBEngine:
     freeze: Optional[str] = "solute"
 
     def __post_init__(self):
-        if self.freeze not in FREEZE_SELECTIONS:
+        if not (self.freeze is None or isinstance(self.freeze, str)) or self.freeze not in FREEZE_SELECTIONS:
             raise ValueError(
                 f"Unknown freeze selection {self.freeze!r}; expected 'solute', 'titratable', or None.")
         self.gbModel = resolveGBModel(self.gbModel)

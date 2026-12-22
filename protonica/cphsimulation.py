@@ -41,7 +41,6 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 import dataclasses
-import math
 import struct
 import operator
 import random
@@ -71,7 +70,7 @@ from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitc
 from .protonationbuilder import bindNonbondedExceptions
 from .io import SWEEP_LOG_FORMAT, CpHMDLogWriter
 from .offsets import GLOBAL_PREFIX, SITES_PARAMETER, ProtonationLambdas
-from ._quantities import inUnit
+from ._quantities import checkedPH as _checkedPH, inUnit
 from .hybrid import HybridGBEngine
 
 # What a protonation global is set to before a checkpoint of unknown layout is loaded, so that one
@@ -264,24 +263,6 @@ def _switchOnDevice(compoundIntegrator, titrationSites, driver, thermostat=False
                                     segmentOrder=driver.propagationKernel.segmentOrder,
                                     virtualSites=virtualSites, system=system)
     return compoundIntegrator if rebuilt is None else rebuilt
-
-
-def _checkedPH(pH: Any) -> Optional[float]:
-    """Return a pH as a float (``None`` stays ``None``, the pH not being set), or refuse it."""
-    if pH is None:
-        return None
-    refusal = TypeError(f"The pH has to be a number, not {pH!r}.")
-    if isinstance(pH, (bool, str, bytes)):               # float() would take "7", and True as 1.0
-        raise refusal
-    try:
-        value = float(pH)
-    except (TypeError, ValueError, OverflowError):
-        raise refusal from None
-    if not math.isfinite(value):
-        # Not a number makes every comparison of the acceptance false: a run that accepts nothing
-        # and says nothing.
-        raise ValueError(f"The pH has to be a finite number, not {pH!r}.")
-    return value
 
 
 def _resolveSeed(seed: Optional[int]) -> int:
@@ -767,7 +748,9 @@ class CpHSimulation(Simulation):
             # Built from the keywords an engine replaces: the engine that says the same. Read from
             # what the keywords were resolved into, so that nothing they accept is refused here.
             if hybrid is not None:
-                engine = hybrid if hybrid.freeze == freeze else dataclasses.replace(hybrid, freeze=freeze)
+                # (A stand-in for the settings, which a test may pass, is kept as it is.)
+                engine = (dataclasses.replace(hybrid, freeze=freeze)
+                          if isinstance(hybrid, HybridGBEngine) and hybrid.freeze != freeze else hybrid)
             elif isinstance(keywords[0], NCMCDriver):
                 engine = NCMCEngine(driver=keywords[0], freeze=freeze, rejectionVelocities=rejectionVelocities)
             else:

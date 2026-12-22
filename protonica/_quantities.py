@@ -10,7 +10,10 @@ place where an argument is turned into that number.
 The module itself does not import OpenMM, so that the modules which have to stay importable without
 it can use it; OpenMM is looked at only when a quantity is actually passed.
 """
+import math
 from typing import Any, Optional
+
+import numpy as np
 
 __all__ = ["inUnit"]
 
@@ -63,3 +66,32 @@ def inUnit(value: Any, unit: str, name: str, optional: bool = False) -> Optional
         return float(value)
     except (TypeError, ValueError):
         raise refusal from None
+
+
+def checkedPH(pH: Any) -> Optional[float]:
+    """
+    Return a pH as a float (``None`` stays ``None``, the pH not being set), or refuse it.
+
+    ``float()`` alone would take ``"7"``, and ``True`` as 1.0, and let through a pH that is not a
+    number at all, under which every comparison of the acceptance is false: a run that accepts
+    nothing and says nothing.
+
+    Raises
+    ------
+    TypeError
+        If ``pH`` is not a number (a string, bytes or a bool included).
+    ValueError
+        If it is not finite.
+    """
+    if pH is None:
+        return None
+    refusal = TypeError(f"The pH has to be a number, not {pH!r}.")
+    if isinstance(pH, (bool, np.bool_, str, bytes, bytearray, memoryview)):
+        raise refusal
+    try:
+        value = float(pH)
+    except (TypeError, ValueError, OverflowError):
+        raise refusal from None
+    if not math.isfinite(value):
+        raise ValueError(f"The pH has to be a finite number, not {pH!r}.")
+    return value

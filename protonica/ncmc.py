@@ -918,6 +918,9 @@ class _KeywordNotGiven:
     def __repr__(self) -> str:
         return "<not given>"
 
+    def __reduce__(self) -> str:
+        return "_NOT_GIVEN"                              # one object, also after a copy or a pickle
+
 
 _NOT_GIVEN = _KeywordNotGiven()
 
@@ -973,9 +976,9 @@ class NCMCEngine:
     def __init__(self, perturbationSteps: Optional[int] = None, propagationSteps: Optional[int] = None,
                  freeze: Optional[str] = "solute", rejectionVelocities: str = "reverse",
                  segmentOrder: Optional[str] = None, driver: Optional["NCMCDriver"] = None) -> None:
-        if freeze not in FREEZE_SELECTIONS:
+        if not (freeze is None or isinstance(freeze, str)) or freeze not in FREEZE_SELECTIONS:
             raise ValueError(f"Unknown freeze selection {freeze!r}; expected 'solute', 'titratable', or None.")
-        if rejectionVelocities not in _REJECTION_VELOCITIES:
+        if not isinstance(rejectionVelocities, str) or rejectionVelocities not in _REJECTION_VELOCITIES:
             raise ValueError(f"rejectionVelocities must be 'reverse' or 'reinitialize', got {rejectionVelocities!r}.")
         numSegments, kernel = None, None
         if driver is not None:

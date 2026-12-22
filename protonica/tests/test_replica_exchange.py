@@ -247,8 +247,11 @@ def _seeded_stub_run(path, seeds, *, step=0, dynamics=(None, None, None), **opti
         if seeds[comm.rank] is not None:
             sim.seed = seeds[comm.rank]
         if dynamics[comm.rank] is not None:
-            structural = SimpleNamespace(getRandomNumberSeed=lambda: dynamics[comm.rank])
-            sim.compoundIntegrator = SimpleNamespace(getIntegrator=lambda index: structural)
+            # The structural integrator sits at index 0; the propagator's seed, the same on every
+            # replica here, is not the one that is compared.
+            both = (SimpleNamespace(getRandomNumberSeed=lambda: dynamics[comm.rank]),
+                    SimpleNamespace(getRandomNumberSeed=lambda: 999))
+            sim.compoundIntegrator = SimpleNamespace(getIntegrator=lambda index: both[index])
         remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchangeLog=path, **options)
         remd.run(2, 5)
         remd.close()
@@ -281,6 +284,24 @@ def test_replicas_whose_integrators_carry_one_seed_are_refused_too(tmp_path):
     # OpenMM's 0 is a seed drawn afresh for every Context, and no two of those are compared.
     results, errors = _seeded_stub_run(str(path), [11, 12, 13], dynamics=[0, 0, 5])
     assert not errors, errors
+
+
+@pytest.mark.parametrize("ladder, error", [([2.0, float("nan"), 4.0], ValueError),
+                                           ([2.0, 3.0, float("inf")], ValueError),
+                                           (["2", 3.0, 4.0], TypeError), ([2.0, True, 4.0], TypeError),
+                                           ([2.0, None, 4.0], TypeError)])
+def test_a_ladder_value_that_is_no_ph_is_refused_on_every_rank(tmp_path, ladder, error):
+    # A simulation refuses such a pH when it is assigned. Assigned by the replica exchange, that
+    # would stop the one rank whose value it is, after rank 0 had written the log, and leave the
+    # others running: the ladder is checked first, where every rank sees all of it.
+    path = tmp_path / "exchange.log"
+
+    def body(comm):
+        return PHReplicaExchange(_Stub(), ladder, comm=comm, seed=3, exchangeLog=str(path))
+
+    results, errors = _run_as_ranks(3, body)
+    assert not results and len(errors) == 3 and all(isinstance(e, error) for e in errors)
+    assert not path.exists()
 
 
 def test_the_exchange_log_records_the_seed_of_every_replica(tmp_path):
