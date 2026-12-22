@@ -906,6 +906,22 @@ class NCMCDriver:
 _REJECTION_VELOCITIES = ("reverse", "reinitialize")
 
 
+class _KeywordNotGiven:
+    """
+    The default of a keyword whose own default has to be told from a value that was passed.
+
+    ``freeze`` and ``rejectionVelocities`` have defaults that are values (``"solute"``,
+    ``"reverse"``), and while ``engine=`` and the keywords it replaces both exist, a simulation has
+    to know whether one of them was passed beside an engine. Goes with those keywords.
+    """
+
+    def __repr__(self) -> str:
+        return "<not given>"
+
+
+_NOT_GIVEN = _KeywordNotGiven()
+
+
 class NCMCEngine:
     """
     How a titration move is carried out by nonequilibrium candidate Monte Carlo: the length of the

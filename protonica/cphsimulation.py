@@ -40,6 +40,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+import dataclasses
 import math
 import struct
 import operator
@@ -55,7 +56,7 @@ from .titration_data import TitrationData
 from .protonation import ProtonationController
 from .titration import TitrationManager
 from .moves import MoveSet
-from .ncmc import NCMCDriver, PropagationKernel
+from .ncmc import NCMCDriver, NCMCEngine, PropagationKernel, _NOT_GIVEN
 from .prescreen import InherentPKaPrescreen
 from .stateterms import attachStateDependentTerms
 from .titration_data import (SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL, foreignStateSources,
@@ -151,6 +152,52 @@ def _resolve_ncmc_driver(ncmcDriver, perturbationSteps, propagationSteps):
                 f"of the shortcuts.")
         driver.propagationKernel = PropagationKernel(stepsPerSegment=int(propagationSteps))
     return driver
+
+
+def _resolveEngine(engine, freeze, rejectionVelocities, ncmcDriver, perturbationSteps,
+                   propagationSteps, hybrid):
+    """
+    Settle how the moves of a simulation are carried out, from ``engine=`` or from the keywords it
+    replaces, before anything is touched.
+
+    While both exist they exclude each other: an engine says everything the six keywords say, and
+    a keyword passed beside it would be one of two answers to the same question. With an engine,
+    this returns the engine and what the body of the constructor reads: the ``freeze`` selection,
+    the velocity protocol of a rejection, a driver of this simulation's own
+    (:meth:`~protonica.ncmc.NCMCEngine.createDriver`) and the hybrid settings, if it is that
+    engine. Without one it returns ``None`` for the engine and the keywords with their defaults
+    filled in, for the constructor to go on as it always has.
+
+    Returns
+    -------
+    tuple
+        ``(engine, freeze, rejectionVelocities, ncmcDriver, hybrid)``.
+
+    Raises
+    ------
+    TypeError
+        If ``engine`` is neither an :class:`~protonica.ncmc.NCMCEngine` nor a
+        :class:`~protonica.hybrid.HybridGBEngine`, or is passed together with a keyword it replaces.
+    """
+    replaced = [name for name, value in (("freeze", freeze), ("rejectionVelocities", rejectionVelocities))
+                if value is not _NOT_GIVEN]
+    replaced += [name for name, value in (("ncmcDriver", ncmcDriver), ("perturbationSteps", perturbationSteps),
+                                          ("propagationSteps", propagationSteps), ("hybrid", hybrid))
+                 if value is not None]
+    if engine is None:
+        if freeze is _NOT_GIVEN:
+            freeze = hybrid.freeze if isinstance(hybrid, HybridGBEngine) else "solute"
+        return (None, freeze, "reverse" if rejectionVelocities is _NOT_GIVEN else rejectionVelocities,
+                ncmcDriver, hybrid)
+    if not isinstance(engine, (NCMCEngine, HybridGBEngine)):
+        raise TypeError(f"engine has to be an NCMCEngine or a HybridGBEngine, not {engine!r}.")
+    if replaced:
+        raise TypeError(
+            f"engine= takes the place of {', '.join(replaced)}: pass the engine alone, with what "
+            f"{'they say' if len(replaced) > 1 else 'it says'} among its own arguments.")
+    if isinstance(engine, HybridGBEngine):
+        return engine, engine.freeze, "reverse", None, engine
+    return engine, engine.freeze, engine.rejectionVelocities, engine.createDriver(), None
 
 
 def _checkFreezeAgainstMoveSet(freeze, moveSet):
@@ -308,10 +355,10 @@ class CpHSimulation(Simulation):
     """
 
     def __init__(self, topology, system, integrator, titrationSites, *, platform=None,
-                 platformProperties=None, moveSet=None, freeze: Optional[str] = "solute",
+                 platformProperties=None, moveSet=None, freeze: Optional[str] = _NOT_GIVEN,
                  referenceModel: Optional[str] = None,
                  forcefieldWater: str = "amber10_tip3p",
-                 rejectionVelocities: str = "reverse",
+                 rejectionVelocities: str = _NOT_GIVEN,
                  ncmcDriver: Optional[NCMCDriver] = None,
                  perturbationSteps: Optional[int] = None,
                  propagationSteps: Optional[int] = None,
@@ -319,7 +366,8 @@ class CpHSimulation(Simulation):
                  referenceEnergies: Optional[Dict[str, Any]] = None,
                  prescreen: Optional[InherentPKaPrescreen] = None,
                  pH: Optional[float] = None,
-                 seed: Optional[int] = None) -> None:
+                 seed: Optional[int] = None,
+                 engine: Any = None) -> None:
         """
         Construct a CpH simulation object.
 
@@ -433,6 +481,14 @@ class CpHSimulation(Simulation):
         pH : float, optional
             The solution pH the titration moves are decided at (:attr:`pH`). It can be left out
             and assigned later, before the first sweep; a pH replica exchange assigns it itself.
+        engine : NCMCEngine or HybridGBEngine, optional
+            How a titration move is carried out, as one object
+            (:class:`~protonica.ncmc.NCMCEngine`, or the legacy
+            :class:`~protonica.hybrid.HybridGBEngine`): it takes the place of ``freeze``,
+            ``rejectionVelocities``, ``ncmcDriver``, ``perturbationSteps``, ``propagationSteps`` and
+            ``hybrid``, which are still accepted for now and go before the release. Passed
+            together with one of them it is refused. ``None`` (the default) with none of those
+            keywords is ``NCMCEngine()``. The engine in force is :attr:`engine` either way.
         seed : int, optional
             The seed of every random number the simulation draws (:attr:`seed`): the Monte Carlo
             side from its own generator (:attr:`random`), and the dynamics from a random number
@@ -448,13 +504,17 @@ class CpHSimulation(Simulation):
         ------
         TypeError
             If ``integrator`` is neither a ``LangevinMiddleIntegrator`` nor a ``CompoundIntegrator``,
-            or ``seed`` is not a whole number.
+            ``seed`` is not a whole number, or ``engine`` is not an engine or comes with a keyword
+            it replaces.
         ValueError
             If ``seed`` is negative.
         """
         seed = _resolveSeed(seed)
         decisions, dynamicsSeed = _seedStreams(seed)
         pH = _checkedPH(pH)
+        keywords = (ncmcDriver,)                                           # as the caller gave it
+        engine, freeze, rejectionVelocities, ncmcDriver, hybrid = _resolveEngine(
+            engine, freeze, rejectionVelocities, ncmcDriver, perturbationSteps, propagationSteps, hybrid)
         # A stock Langevin integrator, as any OpenMM script builds one, is wrapped here.
         if isinstance(integrator, mm.LangevinMiddleIntegrator):
             compoundIntegrator = compoundFromLangevin(integrator)
@@ -702,6 +762,26 @@ class CpHSimulation(Simulation):
         # Solution pH for the acceptance bias; unset (reading it raises) until it is given.
         self._pH: Optional[float] = None
         self.pH = pH
+
+        if engine is None:
+            # Built from the keywords an engine replaces: the engine that says the same. Read from
+            # what the keywords were resolved into, so that nothing they accept is refused here.
+            if hybrid is not None:
+                engine = hybrid if hybrid.freeze == freeze else dataclasses.replace(hybrid, freeze=freeze)
+            elif isinstance(keywords[0], NCMCDriver):
+                engine = NCMCEngine(driver=keywords[0], freeze=freeze, rejectionVelocities=rejectionVelocities)
+            else:
+                kernel = self.titration.ncmcMove.driver.propagationKernel
+                engine = NCMCEngine(perturbationSteps=int(self.titration.ncmcMove.driver.numSegments),
+                                    propagationSteps=int(kernel.stepsPerSegment),
+                                    segmentOrder=kernel.segmentOrder,
+                                    freeze=freeze, rejectionVelocities=rejectionVelocities)
+        self.engine = engine
+        """The engine this simulation was built with, an :class:`~protonica.ncmc.NCMCEngine` or a
+        :class:`~protonica.hybrid.HybridGBEngine`. It is the one passed as ``engine=``, or the one
+        that says what the keywords it replaces said, and it describes the simulation as it was
+        built. The driver a move runs is ``titration.ncmcMove.driver``.
+        """
 
         # Whether the switching propagator is one this package built (recognized by its freeze
         # mask). Its program variables and its mask are this simulation's, and a saved state or a

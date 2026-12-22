@@ -143,3 +143,185 @@ def test_engines_compare_by_what_they_describe_and_show_it():
         "NCMCEngine(perturbationSteps=6, propagationSteps=4, segmentOrder='symmetric', freeze=None, "
         "rejectionVelocities='reverse')")
     assert repr(NCMCEngine(driver=driver)).startswith("NCMCEngine(driver=NCMCDriver(")
+
+
+# ---------------------------------------------------------------------------
+# CpHSimulation(engine=)
+#
+# The engine and the six keywords it replaces both exist for now, and they have to say the same
+# thing: these tests build one simulation each way and compare what was built and what it runs.
+# ---------------------------------------------------------------------------
+
+import openmm as mm
+from openmm import Platform, unit
+
+from protonica.cphsimulation import CpHSimulation
+from protonica.hybrid import HybridGBEngine
+from protonica.integrator import MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, createCpHMDIntegrator, ncmcOnDeviceSwitch
+from protonica.moves import MoveSet
+from protonica.tests.test_cphsimulation import _LINE, _as4_pieces
+
+_REFERENCE = Platform.getPlatformByName("Reference")
+
+
+def _as4(**settings):
+    """The three-particle AS4 simulation of test_cphsimulation, single-site moves, seeded."""
+    system, top, site = _as4_pieces()
+    sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=_REFERENCE,
+                        moveSet=MoveSet(pairProbability=0.0), pH=7.0, seed=11, **settings)
+    sim.titration.grefMap["residues"]["AS4"] = {"default": 0.0}
+    return sim
+
+
+def _built(sim):
+    """What a simulation was built into: its System, its frozen atoms, its switch and its driver."""
+    driver = sim.titration.ncmcMove.driver
+    switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
+    return (mm.XmlSerializer.serialize(sim.system), sim.frozenAtoms, switch, driver.numSegments,
+            driver.propagationKernel, sim.titration.ncmcMove.rejectionVelocities)
+
+
+def _run(sim):
+    """Eight sweeps with dynamics between them: the states visited and the final positions."""
+    sim.context.setPositions(_LINE)
+    sim.context.setVelocitiesToTemperature(300 * unit.kelvin, sim.random.randrange(1, 2**31))
+    states = []
+    for _ in range(8):
+        sim.runCpHMD(1, 4)
+        states.append(sim.protonation.getStateVector()[0])
+    return states, sim.context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(
+        unit.nanometer).tobytes(), sim.titration.numSwitches
+
+
+@pytest.mark.parametrize("keywords", [
+    {},
+    {"perturbationSteps": 4, "propagationSteps": 2},
+    {"perturbationSteps": 3, "freeze": None, "rejectionVelocities": "reinitialize"},
+    {"propagationSteps": 6, "freeze": "titratable"},
+])
+def test_an_engine_builds_and_runs_what_the_keywords_it_replaces_do(keywords):
+    # One after the other: on the Reference platform a Context seeds, when it is created, the one
+    # generator all Contexts draw from, so a simulation is built and run before the next is built.
+    old = _as4(**keywords)
+    built_old, engine_old, ran_old = _built(old), old.engine, _run(old)
+    new = _as4(engine=NCMCEngine(**keywords))
+    assert _built(new) == built_old
+    assert new.engine == NCMCEngine(**keywords) == engine_old      # the same engine either way
+    ran_new = _run(new)
+    assert ran_old == ran_new and ran_new[2] > 0                   # switches were run
+
+
+def test_the_engine_passed_is_the_simulations_and_each_simulation_has_its_own_driver():
+    engine = NCMCEngine(perturbationSteps=4, propagationSteps=2)
+    first, second = _as4(engine=engine), _as4(engine=engine)
+    assert first.engine is engine and second.engine is engine
+    assert first.titration.ncmcMove.driver is not second.titration.ncmcMove.driver
+    # A driver of the caller's own is used as it is, and the old keyword for it says the same.
+    driver = NCMCDriver(numSegments=5, propagationKernel=PropagationKernel(stepsPerSegment=2))
+    assert _as4(engine=NCMCEngine(driver=driver)).titration.ncmcMove.driver is driver
+    by_keyword = _as4(ncmcDriver=driver)
+    assert by_keyword.titration.ncmcMove.driver is driver and by_keyword.engine == NCMCEngine(driver=driver)
+
+
+def test_the_keywords_keep_taking_what_they_took():
+    # The engine that says what the keywords said is read from what they were resolved into: a
+    # count given as a float, which the keywords take and an engine does not, still builds.
+    sim = _as4(perturbationSteps=4.0, propagationSteps=2.0)
+    assert sim.engine == NCMCEngine(perturbationSteps=4, propagationSteps=2)
+    assert (sim.titration.ncmcMove.driver.numSegments, sim.titration.ncmcMove.driver.propagationKernel.stepsPerSegment) == (4, 2)
+    # An odd count comes with a driver of the original order, as before.
+    driver = NCMCDriver(numSegments=2, propagationKernel=PropagationKernel(
+        stepsPerSegment=3, segmentOrder=SEGMENT_ORDER_PERTURB_FIRST))
+    odd = _as4(ncmcDriver=driver)
+    assert odd.engine.driver is driver and odd.engine.segmentOrder == SEGMENT_ORDER_PERTURB_FIRST
+    assert _as4().engine == NCMCEngine() and _as4().engine.driver is None
+
+
+@pytest.mark.parametrize("keywords, named", [
+    ({"freeze": "solute"}, "freeze"),                               # even at its default
+    ({"rejectionVelocities": "reverse"}, "rejectionVelocities"),
+    ({"perturbationSteps": 3}, "perturbationSteps"),
+    ({"propagationSteps": 2, "freeze": None}, "freeze, propagationSteps"),
+    ({"ncmcDriver": NCMCDriver()}, "ncmcDriver"),
+    ({"hybrid": HybridGBEngine()}, "hybrid"),
+])
+def test_an_engine_and_a_keyword_it_replaces_are_refused_before_the_system_is_touched(keywords, named):
+    system, top, site = _as4_pieces()
+    untouched = mm.XmlSerializer.serialize(system)
+    with pytest.raises(TypeError, match=f"engine= takes the place of {named}:"):
+        CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=_REFERENCE,
+                      moveSet=MoveSet(pairProbability=0.0), engine=NCMCEngine(), **keywords)
+    assert mm.XmlSerializer.serialize(system) == untouched
+
+
+@pytest.mark.parametrize("engine", ["hybrid", "ncmc", NCMCDriver(), PropagationKernel(), 400, NCMCEngine])
+def test_what_is_not_an_engine_is_refused_before_the_system_is_touched(engine):
+    # The examples keep the string "hybrid" in a variable called engine.
+    system, top, site = _as4_pieces()
+    untouched = mm.XmlSerializer.serialize(system)
+    with pytest.raises(TypeError, match="engine has to be an NCMCEngine or a HybridGBEngine"):
+        CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=_REFERENCE, engine=engine)
+    assert mm.XmlSerializer.serialize(system) == untouched
+
+
+def test_the_hybrid_engine_is_taken_as_an_engine_with_its_own_freeze():
+    from protonica.tests.test_hybrid import _vacuum_compound
+    table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": 0.0}}}
+
+    def hybrid(**settings):
+        system, topology, positions, sites = _vacuum_compound("AS4")
+        sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=_REFERENCE,
+                            referenceEnergies=table, pH=4.0, seed=5, **settings)
+        sim.context.setPositions(positions)
+        sim.context.setVelocitiesToTemperature(sim.temperature, 3)
+        return sim
+
+    def ran(sim):
+        sim.runCpHMD(4, 2)
+        return (sim.protonation.getStateVector(), sim.titration.numAttempts, sim.titration.numAccepted,
+                sim.context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(
+                    unit.nanometer).tobytes())
+
+    for freeze in ("solute", "titratable"):
+        engine = HybridGBEngine(relaxationSteps=2, freeze=freeze)
+        old = hybrid(hybrid=HybridGBEngine(relaxationSteps=2), freeze=freeze)   # built and run, then the next
+        assert old.engine == engine and old.engine.freeze == freeze
+        frozen, system, ran_old = old.frozenAtoms, mm.XmlSerializer.serialize(old.system), ran(old)
+        new = hybrid(engine=engine)
+        assert new.engine is engine
+        assert new.frozenAtoms == frozen and len(frozen) > 0
+        assert mm.XmlSerializer.serialize(new.system) == system
+        assert ran(new) == ran_old
+    # Passed the old way without the keyword, the engine's own selection is the one in force.
+    assert hybrid(hybrid=HybridGBEngine(relaxationSteps=2, freeze="titratable")).engine.freeze == "titratable"
+    with pytest.raises(ValueError, match="Unknown freeze selection 'protein'"):
+        HybridGBEngine(freeze="protein")
+    with pytest.raises(TypeError, match="engine= takes the place of freeze:"):
+        hybrid(engine=HybridGBEngine(relaxationSteps=2), freeze="solute")
+
+
+def test_the_model_compound_builder_takes_an_engine():
+    import os
+    import random
+    from openmm import app
+    from protonica import DATA_DIR
+    from protonica.calibration import buildSolvatedModelCompound, discoverModelCompounds
+    from protonica.cphforcefield import CpHForceField
+    data = str(DATA_DIR)
+
+    def cysteine(**settings):
+        random.seed(7)                                             # Modeller places the hydrogens
+        return buildSolvatedModelCompound(
+            app.PDBFile(discoverModelCompounds(os.path.join(data, "pdbs"))["CYS"]),
+            CpHForceField(os.path.join(data, "amber10-constph.xml")),
+            hydrodefXML=os.path.join(data, "carboxylprotons.xml"), extraForcefieldFiles=["tip3p.xml"],
+            padding=0.8, nonbondedCutoff=0.7, minimize=False, platform=_REFERENCE, seed=7,
+            referenceEnergies={"metadata": {"units": "kJ/mol"}, "residues": {}}, **settings)
+
+    old = cysteine(perturbationSteps=4, propagationSteps=2, freeze=None, moveSet=MoveSet(pairProbability=0.0))
+    engine = NCMCEngine(perturbationSteps=4, propagationSteps=2, freeze=None)
+    new = cysteine(engine=engine, moveSet=MoveSet(pairProbability=0.0))
+    assert new.engine is engine and old.engine == engine
+    assert _built(old) == _built(new)
+    with pytest.raises(TypeError, match="engine= takes the place of perturbationSteps:"):
+        cysteine(engine=engine, perturbationSteps=4)

@@ -78,7 +78,7 @@ from openmm import unit as u
 from openmm.app.internal import customgbforces
 
 from ._quantities import inUnit
-from .integrator import WATER_RESIDUE_NAMES
+from .integrator import FREEZE_SELECTIONS, WATER_RESIDUE_NAMES
 from .ncmc import NCMCDriver, NCMCMove, PropagationKernel, SEGMENT_ORDER_PERTURB_FIRST
 from .offsets import GLOBAL_PREFIX, ProtonationLambdas
 
@@ -226,6 +226,12 @@ class HybridGBEngine:
         :func:`defaultGBPlatform`).
     platformProperties : dict, optional
         Properties for that platform (e.g. ``{"Threads": "4"}`` on CPU).
+    freeze : {"solute", "titratable", None}, default="solute"
+        What is held fixed while the solvent relaxes after an accepted move (see
+        :func:`~protonica.integrator.selectFrozenAtoms`), under the name the NCMC engine has for
+        what it holds fixed during a switch. It is read when the settings are passed to
+        :class:`~protonica.cphsimulation.CpHSimulation` as ``engine=``; passed as ``hybrid=``, the
+        simulation's own ``freeze`` keyword decides where it is given.
     """
 
     gbModel: str = "OBC1"
@@ -237,8 +243,12 @@ class HybridGBEngine:
     relaxationThermostat: bool = True
     platform: Optional[mm.Platform] = None
     platformProperties: Optional[Dict[str, str]] = None
+    freeze: Optional[str] = "solute"
 
     def __post_init__(self):
+        if self.freeze not in FREEZE_SELECTIONS:
+            raise ValueError(
+                f"Unknown freeze selection {self.freeze!r}; expected 'solute', 'titratable', or None.")
         self.gbModel = resolveGBModel(self.gbModel)
         # Quantities or bare numbers at the door (mol/L, nm); the fields hold plain numbers.
         self.saltConcentration = inUnit(self.saltConcentration, "molar", "saltConcentration")

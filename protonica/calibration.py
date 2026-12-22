@@ -92,7 +92,7 @@ from openmm import unit as u
 from ._quantities import inUnit
 from .cphforcefield import CpHForceField
 from .integrator import createCpHMDIntegrator
-from .ncmc import NCMCDriver
+from .ncmc import NCMCDriver, _NOT_GIVEN
 from .protonationbuilder import ProtonationBuilder
 from .titration_data import ProtonationState, TitrationSite
 
@@ -203,7 +203,7 @@ def buildSolvatedModelCompound(
     barostatInterval: int = 25,
     equilibrationSteps: int = 0,
     pinBoxAfterEquilibration: bool = False,
-    freeze: Optional[str] = "solute",
+    freeze: Optional[str] = _NOT_GIVEN,
     moveSet=None,
     ncmcDriver: Optional[NCMCDriver] = None,
     perturbationSteps: Optional[int] = None,
@@ -213,6 +213,7 @@ def buildSolvatedModelCompound(
     platform=None,
     platformProperties=None,
     seed: Optional[int] = None,
+    engine=None,
 ) -> "CpHSimulation":
     """
     Prepare a solvated model-compound simulation ready for :func:`calibrateSite`.
@@ -319,6 +320,11 @@ def buildSolvatedModelCompound(
         Compute platform (e.g. the CUDA platform) for hydrogen addition and the simulation.
     platformProperties : dict, optional
         Platform-specific properties.
+    engine : NCMCEngine or HybridGBEngine, optional
+        How a titration move is carried out, as one object; it takes the place of ``freeze``,
+        ``ncmcDriver``, ``perturbationSteps``, ``propagationSteps`` and ``hybrid`` here, as in
+        :class:`~protonica.cphsimulation.CpHSimulation`, to which it is forwarded and which
+        refuses it together with one of them.
     seed : int, optional
         The simulation's seed (see :class:`~protonica.cphsimulation.CpHSimulation`); the starting
         velocities are drawn from it too. ``None`` draws one, kept as ``simulation.seed``. It does
@@ -396,7 +402,7 @@ def buildSolvatedModelCompound(
         moveSet=moveSet,
         ncmcDriver=ncmcDriver,
         perturbationSteps=perturbationSteps, propagationSteps=propagationSteps,
-        hybrid=hybrid, referenceEnergies=referenceEnergies, seed=seed,
+        hybrid=hybrid, referenceEnergies=referenceEnergies, seed=seed, engine=engine,
     )
     simulation.context.setPositions(modeller.positions)
     if minimize:
@@ -2335,8 +2341,11 @@ def calibrateReferenceEnergies(
                 f"reference energies written to {outputPath} with forcefield= (the label tells "
                 f"CpHSimulation which force field's states they belong to).")
     solvation = dict(solvation or {})
-    if solvation.get("hybrid") is not None and model == "charge_accumulation":
-        model = solvation["hybrid"].referenceModel      # label the file the hybrid engine reads
+    hybridEngine = solvation.get("hybrid")
+    if hybridEngine is None and hasattr(solvation.get("engine"), "referenceModel"):
+        hybridEngine = solvation["engine"]              # the hybrid engine, passed as engine=
+    if hybridEngine is not None and model == "charge_accumulation":
+        model = hybridEngine.referenceModel             # label the file the hybrid engine reads
     # Calibrate from a blank table, with either engine: the settings being calibrated may have no
     # file yet, or one the run's guards would refuse (the hybrid engine's salt and radius, or a
     # force field other than the shipped one, whose states the shipped table does not belong to).
