@@ -323,17 +323,21 @@ thermostat and the barostat of its `System`: `seed=` then covers the Monte Carlo
 is the script's to seed.
 
 One seed gives one sequence of random numbers, wherever it is used. Replicas built with the same
-seed are driven by the same noise and decide their moves on the same numbers, and
-{class}`~protonica.replica_exchange.PHReplicaExchange` refuses to start them; built without a seed,
-each draws its own, and the exchange log records them. A run continued from a saved state under the
-seed of the job before it repeats that job's random numbers. Give every such continuation a seed of
-its own (the seed plus the number of the job, say), or none. A checkpoint is different for the
-dynamics: it holds the state of OpenMM's random number generator, so a run continued from a
-checkpoint draws the thermostat's numbers the uninterrupted run would have drawn, whatever seed is
-set. The simulation's own generator is not in a checkpoint. To continue its sequence too, keep
-`sim.random.getstate()` beside the checkpoint and hand it to `sim.random.setstate()` in the next job.
+seed are driven by the same noise and decide their moves on the same numbers, and so are replicas
+whose integrators were all given one seed; {class}`~protonica.replica_exchange.PHReplicaExchange`
+refuses to start either. Built without a seed, each draws its own, and the exchange log records
+them. A run continued from a saved state under the seed of the job before it repeats that job's
+random numbers. Give every such continuation a seed of its own (the seed plus the number of the job,
+say), or none. A checkpoint is different for the dynamics: it holds the state of OpenMM's random
+number generator, so the thermostat of a run continued from a checkpoint draws the numbers the
+uninterrupted run would have drawn, whatever seed is set. With a barostat in the `System` the two
+runs part all the same once the box moves, in plain OpenMM as here, because a checkpoint does not
+bring back all a barostat holds. The simulation's own generator is not in a checkpoint either. To
+continue its sequence, keep `sim.random.getstate()` beside the checkpoint and hand it to
+`sim.random.setstate()` in the next job.
 
 A seed fixes the random numbers, not the arithmetic: a trajectory repeats bit for bit on the
 Reference platform, or on the CPU platform with one thread, and only statistically elsewhere (see
 {doc}`../theory/finite-precision`). On the Reference platform it also has to be the only simulation
-in the process: every Context created there seeds the one generator all of them draw from.
+in the process: every Context created there seeds the one generator all of them draw from. The same
+holds on the CPU platform for a `System` with a barostat, whose box moves come from that generator.

@@ -63,10 +63,12 @@ on either side no longer mix.
 
 Each replica draws its random numbers from its own simulation's seed, and the swaps from the seed
 given to `PHReplicaExchange` (`seed=`, rank 0's). A simulation built without a seed draws one, so
-the replicas differ without the script doing anything. A script that does seed its simulations gives
-each rank another one, `CpHSimulation(..., seed=base + MPI.COMM_WORLD.rank)`: two replicas with one
-seed would be driven by the same thermostat noise and decide their moves on the same numbers, and
-`PHReplicaExchange` refuses to start them. See {doc}`titration-settings` for what a seed reaches.
+the replicas differ without the script doing anything, as long as it sets no seed on their
+integrators either. A script that does seed its simulations gives each rank another one,
+`CpHSimulation(..., seed=base + MPI.COMM_WORLD.rank)`: two replicas with one seed would be driven by
+the same thermostat noise and decide their moves on the same numbers, and `PHReplicaExchange`
+refuses to start them, as it refuses replicas whose integrators carry one and the same seed. See
+{doc}`titration-settings` for what a seed reaches.
 
 ## A trajectory for each pH
 

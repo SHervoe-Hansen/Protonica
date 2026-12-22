@@ -22,7 +22,6 @@ import dataclasses
 import json
 import math
 import pickle
-import random
 
 import numpy as np
 import pytest
@@ -439,7 +438,6 @@ def test_hybrid_engine_runs_stage1_before_its_gb_move(monkeypatch):
     # aspartate) is stopped before the GB move runs; its rejection is a no-op, so the velocities stay.
     from protonica.hybrid import HybridGBEngine
     from protonica.tests.test_hybrid import _vacuum_compound
-    random.seed(20261217)
     system, topology, positions, sites = _vacuum_compound("AS4")
     table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": 1.5}}}
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,

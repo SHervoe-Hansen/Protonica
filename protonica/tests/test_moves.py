@@ -551,18 +551,22 @@ def test_a_sweep_is_drawn_from_the_generator_it_is_given_and_from_nothing_else()
     # the order and every proposal come from it, and Python's module-level generator is left alone.
     pos = np.zeros((4, 3))
     pos[:, 0] = [0.0, 0.1, 0.2, 0.3]                          # a chain of neighbours
-    data = TitrationData([_proton_site(i, i) for i in range(4)])
+    sites = [_proton_site(i, i) for i in range(4)]
+    sites[0].currentState = sites[2].currentState = 1         # protons to hand over, so transfers are real
+    data = TitrationData(sites)
     moveSet = MoveSet(pairProbability=0.5, cutoff=0.15)
 
     def sweeps(rng):
-        return [[(tuple(p.sites), tuple(p.newStates)) for p in moveSet.proposeSweep(data, positions=pos, rng=rng)]
-                for _ in range(20)]
+        return [[(tuple(p.sites), tuple(p.oldStates), tuple(p.newStates))
+                 for p in moveSet.proposeSweep(data, positions=pos, rng=rng)] for _ in range(20)]
 
     random.seed(5)
     untouched = random.getstate()
     first, again, other = sweeps(random.Random(3)), sweeps(random.Random(3)), sweeps(random.Random(4))
     assert first == again and first != other
     assert random.getstate() == untouched
+    # Among them are transfers in which a proton does change hands, whose targets are drawn too.
+    assert any(len(group) == 2 and old != new for sweep in first for group, old, new in sweep)
     # The moves on their own take it the same way.
     assert (SingleSiteMove.propose(data, 0, random.Random(8)).newStates
             == SingleSiteMove.propose(data, 0, random.Random(8)).newStates)

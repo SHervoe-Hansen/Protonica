@@ -541,20 +541,64 @@ def test_a_simulation_on_a_stock_integrator_saves_and_loads_like_any_other(tmp_p
         assert np.array_equal(other.context.getState(getPositions=True).getPositions(asNumpy=True), expected)
 
 
-@pytest.mark.parametrize("pH", ["seven", [2, 3, 4], 7 * unit.kelvin])
+@pytest.mark.parametrize("pH", ["seven", [2, 3, 4], 7 * unit.kelvin, "7", b"7", True, 10**400,
+                                float("nan"), float("inf"), "nan"])
 def test_a_ph_that_is_not_a_number_is_refused_before_the_system_is_touched(pH):
+    # float() alone would take "7" and True, and let through a pH that is not a number at all,
+    # under which a run accepts nothing and says nothing.
     system, top, site = _as4_pieces()
     untouched = mm.XmlSerializer.serialize(system)
-    with pytest.raises(TypeError, match="pH has to be a number"):
+    with pytest.raises((TypeError, ValueError), match="pH has to be a (finite )?number"):
         CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=Platform.getPlatformByName("Reference"),
                       moveSet=MoveSet(pairProbability=0.0), pH=pH)
     assert mm.XmlSerializer.serialize(system) == untouched
     # ... so the same pieces still build, and the same refusal meets an assignment.
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0), pH=7)
-    with pytest.raises(TypeError, match="pH has to be a number"):
+    with pytest.raises((TypeError, ValueError), match="pH has to be a (finite )?number"):
         sim.pH = pH
     assert sim.pH == 7.0
+    sim.pH = np.float64(3.5)                               # what is a number is taken
+    assert sim.pH == 3.5 and type(sim.pH) is float
+
+
+def test_the_seed_and_the_generator_cannot_be_assigned():
+    # The moves hold the generator: another one assigned to the simulation would decide the
+    # acceptance while the old one went on seeding the velocity redraws. And a seed assigned
+    # afterwards would seed nothing.
+    import random
+    sim = _seeded_as4_sim({}, seed=4, rejectionVelocities="reinitialize")
+    generator = sim.random
+    for name, value in (("random", random.Random(1)), ("seed", 5)):
+        with pytest.raises(AttributeError):
+            setattr(sim, name, value)
+    assert sim.random is generator is sim.titration.ncmcMove.rng and sim.seed == 4
+    sim.random.seed(9)                                     # which is how its sequence is started anew
+    assert sim.random.random() == random.Random(9).random()
+
+
+def test_what_a_seed_leads_to_does_not_change_from_one_version_to_the_next():
+    # A seed written down with a result has to mean the same run later: the generator's numbers
+    # and the dynamics' seed derived from it are pinned here, for a small seed and a very large one.
+    from protonica.cphsimulation import _seedStreams
+    for seed, first, second, dynamics in ((0, 0.34677533022523543, 89564001, 673228720),
+                                          (12345, 0.4975890142922851, 1669557520, 1457248423),
+                                          (2**200, 0.2119904277509731, 1217564949, 1195789693)):
+        generator, dynamicsSeed = _seedStreams(seed)
+        assert (generator.random(), generator.randrange(1, 2**31), dynamicsSeed) == (first, second, dynamics)
+
+
+def test_a_subclass_may_give_a_spelling_of_ph_a_meaning_of_its_own():
+    class Lower(CpHSimulation):
+        ph = property(lambda self: self.pH, lambda self, value: setattr(self, "pH", value))
+
+    system, top, site = _as4_pieces()
+    sim = Lower(top, system, createCpHMDIntegrator(), [site], platform=Platform.getPlatformByName("Reference"),
+                moveSet=MoveSet(pairProbability=0.0))
+    sim.ph = 5.0
+    assert sim.pH == 5.0 and sim.ph == 5.0
+    with pytest.raises(AttributeError, match="assigned as simulation.pH"):
+        sim.PH = 4.0
 
 
 @pytest.mark.parametrize("name", ["ph", "PH", "Ph"])

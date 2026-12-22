@@ -40,6 +40,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+import math
 import struct
 import operator
 import random
@@ -222,10 +223,18 @@ def _checkedPH(pH: Any) -> Optional[float]:
     """Return a pH as a float (``None`` stays ``None``, the pH not being set), or refuse it."""
     if pH is None:
         return None
+    refusal = TypeError(f"The pH has to be a number, not {pH!r}.")
+    if isinstance(pH, (bool, str, bytes)):               # float() would take "7", and True as 1.0
+        raise refusal
     try:
-        return float(pH)
-    except (TypeError, ValueError):
-        raise TypeError(f"The pH has to be a number, not {pH!r}.") from None
+        value = float(pH)
+    except (TypeError, ValueError, OverflowError):
+        raise refusal from None
+    if not math.isfinite(value):
+        # Not a number makes every comparison of the acceptance false: a run that accepts nothing
+        # and says nothing.
+        raise ValueError(f"The pH has to be a finite number, not {pH!r}.")
+    return value
 
 
 def _resolveSeed(seed: Optional[int]) -> int:
@@ -607,18 +616,10 @@ class CpHSimulation(Simulation):
         self.nonbondedForce = nonbondedForce
         self._lambdas = lambdas
 
-        self.seed = seed
-        """The seed of this simulation's random numbers, either the ``seed`` it was given or the
-        one it drew. Passing it as ``seed=`` to a simulation built the same way repeats the run's
-        random numbers (see :attr:`random` for the Monte Carlo side; the dynamics take a seed
-        derived from it unless the integrator was given one).
-        """
-        self.random = decisions
-        """The ``random.Random`` every Monte Carlo decision of the simulation is drawn from. It
-        decides which sites pair, in which order they are visited, what each proposes, and whether
-        a move is accepted. It is seeded from :attr:`seed`, and Python's module-level ``random`` is
-        not involved.
-        """
+        # Read through the properties seed and random: neither can be assigned, because the moves
+        # hold the generator, and a seed assigned afterwards would seed nothing.
+        self._seed = seed
+        self._random = decisions
 
         # With the Context built, assert each site's current state through its global parameters
         # (registration set the defaults to encode it, so this is an idempotent follow-up).
@@ -714,6 +715,27 @@ class CpHSimulation(Simulation):
     @property
     def titrationSites(self):
         return self.titration.titrationData.titrationSites
+
+    @property
+    def seed(self) -> int:
+        """The seed of this simulation's random numbers, either the ``seed`` it was given or the
+        one it drew. Passing it as ``seed=`` to a simulation built the same way repeats the run's
+        random numbers (see :attr:`random` for the Monte Carlo side; the dynamics take a seed
+        derived from it unless the integrator was given one). It cannot be assigned, a simulation
+        being seeded once, when it is built.
+        """
+        return self._seed
+
+    @property
+    def random(self) -> random.Random:
+        """The ``random.Random`` every Monte Carlo decision of the simulation is drawn from. It
+        decides which sites pair, in which order they are visited, what each proposes, and whether
+        a move is accepted, and it gives each redraw of the velocities after a rejection its seed.
+        It is seeded from :attr:`seed`, and Python's module-level ``random`` is not involved. The
+        object stays the same for the life of the simulation (it cannot be assigned); to start its
+        sequence anew, seed it, ``simulation.random.seed(n)``.
+        """
+        return self._random
 
     # ----------------------------------------------------------------------
     # Saved states and checkpoints
@@ -971,7 +993,9 @@ class CpHSimulation(Simulation):
             On reading it before it has been set: a run has no pH to fall back on. Also on
             assigning to ``ph``, ``PH`` or ``Ph``, which would otherwise pass in silence.
         TypeError
-            On assigning something that is not a number.
+            On assigning something that is not a number (a string or a bool included).
+        ValueError
+            On assigning a number that is not finite.
         """
         if self._pH is None:
             raise AttributeError("The pH has not been set. Pass pH= to CpHSimulation, or assign "
@@ -986,7 +1010,7 @@ class CpHSimulation(Simulation):
         # The pH is assigned, not set through a method, so a misspelt name would create an attribute
         # nobody reads and leave the run at the pH it had: refuse the spellings that differ only in
         # their capitals.
-        if name != "pH" and name.lower() == "ph":
+        if name != "pH" and name.lower() == "ph" and not hasattr(type(self), name):
             raise AttributeError(f"The pH is assigned as simulation.pH, not as simulation.{name}.")
         super().__setattr__(name, value)
 

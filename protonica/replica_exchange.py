@@ -199,7 +199,7 @@ class PHReplicaExchange:
         If ``resume`` is set and ``exchangeLog`` does not exist.
     ValueError
         If the ladder does not match the number of replicas or, on ``resume``, the log's, or if two
-        replicas were built with the same seed.
+        replicas were built with the same seed or run their dynamics from the same one.
 
     Notes
     -----
@@ -208,9 +208,10 @@ class PHReplicaExchange:
 
     Two replicas built with one seed would be driven by the same thermostat noise and decide their
     moves on the same random numbers, which ties together what the method takes to be independent.
-    That is refused here, on every rank. A simulation built without a seed draws its own, so the
-    usual script needs nothing; one that seeds its replicas gives each its own
-    (``seed=base + comm.rank``). The seeds are written into the exchange log.
+    That is refused here, on every rank, for the seed a simulation was built with and for a seed
+    set on its integrator. A simulation built without either draws its own, so the usual script
+    needs nothing; one that seeds its replicas gives each its own (``seed=base + comm.rank``).
+    The simulations' seeds are written into the exchange log.
     """
 
     def __init__(self, simulation: Any, ladder: Sequence[float], comm: Optional[Any] = None,
@@ -234,8 +235,9 @@ class PHReplicaExchange:
         self.simulation = simulation
         self.exchangeLog = None if exchangeLog is None else os.fspath(exchangeLog)
         self._log: Optional[TextIO] = None
-        # Every rank sees every replica's seed, so every rank refuses the same thing.
-        self._simulationSeeds = comm.allgather(getattr(simulation, "seed", None))
+        # Every rank sees every replica's seeds, so every rank refuses the same thing.
+        gathered = comm.allgather(self._seedsOf(simulation))
+        self._simulationSeeds = [own for own, _dynamics in gathered]
         for rank, own in enumerate(self._simulationSeeds):
             if own is not None and own in self._simulationSeeds[:rank]:
                 raise ValueError(
@@ -243,6 +245,16 @@ class PHReplicaExchange:
                     f"seed ({own}), so they would draw the same random numbers: the same thermostat "
                     f"noise, and the same Monte Carlo decisions. Give each replica its own "
                     f"(seed=base + comm.rank, say), or none, and each draws one.")
+        # The same for a seed set on the integrators themselves, which the simulations' own seeds
+        # do not show (and two of those may, rarely, lead to one seed for the dynamics).
+        dynamics = [theirs for _own, theirs in gathered]
+        for rank, theirs in enumerate(dynamics):
+            if theirs is not None and theirs in dynamics[:rank]:
+                raise ValueError(
+                    f"Replicas {dynamics.index(theirs)} and {rank} run their dynamics from the same "
+                    f"random number seed ({theirs}), so their thermostats would add the same noise. "
+                    f"Leave the integrators unseeded, and each simulation derives a seed from its "
+                    f"own, or give each replica's integrator another one.")
         seed = comm.bcast(seed if seed is not None else int(np.random.SeedSequence().entropy % 2**63),
                           root=0)
 
@@ -331,6 +343,18 @@ class PHReplicaExchange:
         step, time = self._clock()
         self._log.write(f"{self._round} {step} {time:.4f} {' '.join(str(int(k)) for k in assignment)}\n")
         self._log.flush()
+
+    @staticmethod
+    def _seedsOf(simulation: Any) -> Tuple[Optional[int], Optional[int]]:
+        """The seed a replica's simulation was built with and the random number seed its dynamics
+        run from, each ``None`` where there is none to compare: a stand-in without a seed, an
+        integrator without one, or OpenMM's 0, a seed drawn afresh for every Context."""
+        dynamics = None
+        try:
+            dynamics = int(simulation.compoundIntegrator.getIntegrator(0).getRandomNumberSeed()) or None
+        except Exception:                                # no such integrator, or one that has no seed
+            pass
+        return getattr(simulation, "seed", None), dynamics
 
     def _seedsLine(self) -> str:
         """The comment line of the exchange log that holds each replica's own seed, in the order

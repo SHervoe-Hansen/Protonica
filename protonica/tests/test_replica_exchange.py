@@ -237,12 +237,18 @@ def _stub_run(path, rounds, *, step=0, **options):
     return _run_as_ranks(len(_LADDER), body)
 
 
-def _seeded_stub_run(path, seeds, *, step=0, **options):
-    """Three stand-in replicas that carry a simulation's ``seed`` (``None``: no such attribute)."""
+def _seeded_stub_run(path, seeds, *, step=0, dynamics=(None, None, None), **options):
+    """Three stand-in replicas that carry a simulation's ``seed`` (``None``: no such attribute) and,
+    with ``dynamics``, an integrator that reports a random number seed."""
+    from types import SimpleNamespace
+
     def body(comm):
         sim = _Stub(step=step)
         if seeds[comm.rank] is not None:
             sim.seed = seeds[comm.rank]
+        if dynamics[comm.rank] is not None:
+            structural = SimpleNamespace(getRandomNumberSeed=lambda: dynamics[comm.rank])
+            sim.compoundIntegrator = SimpleNamespace(getIntegrator=lambda index: structural)
         remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchangeLog=path, **options)
         remd.run(2, 5)
         remd.close()
@@ -260,6 +266,21 @@ def test_replicas_built_with_one_seed_are_refused_on_every_rank(tmp_path):
         assert isinstance(error, ValueError)
         assert "Replicas 0 and 2 were built with the same seed (11)" in str(error)
     assert not path.exists()
+
+
+def test_replicas_whose_integrators_carry_one_seed_are_refused_too(tmp_path):
+    # A seed set on the integrators themselves does not show in the simulations' own seeds, which
+    # are all different here, and the thermostats would still add the same noise.
+    path = tmp_path / "exchange.log"
+    results, errors = _seeded_stub_run(str(path), [11, 12, 13], dynamics=[7, 12345, 12345])
+    assert not results and len(errors) == 3
+    for error in errors:
+        assert isinstance(error, ValueError)
+        assert "Replicas 1 and 2 run their dynamics from the same random number seed (12345)" in str(error)
+    assert not path.exists()
+    # OpenMM's 0 is a seed drawn afresh for every Context, and no two of those are compared.
+    results, errors = _seeded_stub_run(str(path), [11, 12, 13], dynamics=[0, 0, 5])
+    assert not errors, errors
 
 
 def test_the_exchange_log_records_the_seed_of_every_replica(tmp_path):
