@@ -608,15 +608,16 @@ class CpHSimulation(Simulation):
         self._lambdas = lambdas
 
         self.seed = seed
-        """The seed of this simulation's random numbers: the ``seed`` it was given, or the one it
-        drew. Passing it as ``seed=`` to a simulation built the same way repeats the run's random
-        numbers (see :attr:`random` for the Monte Carlo side; the dynamics take a seed derived
-        from it unless the integrator was given one).
+        """The seed of this simulation's random numbers, either the ``seed`` it was given or the
+        one it drew. Passing it as ``seed=`` to a simulation built the same way repeats the run's
+        random numbers (see :attr:`random` for the Monte Carlo side; the dynamics take a seed
+        derived from it unless the integrator was given one).
         """
         self.random = decisions
-        """The ``random.Random`` every Monte Carlo decision of the simulation is drawn from: which
-        sites pair, in which order they are visited, what each proposes, and whether a move is
-        accepted. Seeded from :attr:`seed`; Python's module-level ``random`` is not involved.
+        """The ``random.Random`` every Monte Carlo decision of the simulation is drawn from. It
+        decides which sites pair, in which order they are visited, what each proposes, and whether
+        a move is accepted. It is seeded from :attr:`seed`, and Python's module-level ``random`` is
+        not involved.
         """
 
         # With the Context built, assert each site's current state through its global parameters
