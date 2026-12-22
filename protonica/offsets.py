@@ -327,20 +327,33 @@ class ProtonationLambdas:
     def identity(self) -> float:
         """
         Return a number that identifies the sites of this map: which residues they are, in which
-        order, with how many states and on which atoms.
+        order, on which atoms, and which state of each is which.
 
         The globals are named by position (``protonica_lambda_<site>_<state>``), so two sets of
-        sites of the same shape have the same names: two acids, listed in either order. Stored in
-        the Context beside the globals (under :data:`SITES_PARAMETER`), this number travels with
-        every saved state and checkpoint and tells such a file apart. It is an integer below
-        2**48, exact as a parameter value.
+        sites of the same shape have the same names: two acids, listed in either order, or a
+        histidine whose two tautomers were listed the other way round. Stored in the Context
+        beside the globals (under :data:`SITES_PARAMETER`), this number travels with every saved
+        state and checkpoint and tells such a file apart. It is an integer below 2**48, exact as a
+        parameter value.
+
+        A state is described by its proton count and by which of its atoms carry no charge, the
+        protons that are not there, and not by the charges themselves: sites built from a force
+        field whose charges were refitted are the same sites. The order in which a site lists its
+        atoms does not enter either.
         """
         def number(value):                  # one spelling for an int, whatever type it came as
             return None if value is None else int(value)
 
-        described = [(number(site.residue_index), str(site.residue_name), len(site.protonation_states),
-                      tuple(number(index) for index in site.getAtomIndices()))
-                     for site in self.titration_sites]
+        described = []
+        for site in self.titration_sites:
+            indices = [number(index) for index in site.getAtomIndices()]
+            states = [(number(state.proton_count),
+                       tuple(sorted(str(atom.name) for atom in state.atoms
+                                    if atom.nonbonded_params.charge == 0.0)))
+                      for state in site.protonation_states]
+            described.append((number(site.residue_index), str(site.residue_name),
+                              tuple(sorted(indices, key=lambda index: (index is None, index or 0))),
+                              tuple(states)))
         return float(int(hashlib.sha256(repr(described).encode("utf-8")).hexdigest()[:12], 16))
 
     def decode(self, values: Mapping[str, float]) -> List[Optional[int]]:

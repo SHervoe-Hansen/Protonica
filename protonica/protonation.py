@@ -363,6 +363,20 @@ class ProtonationController:
         """
         for site_index, new_state_index in pending:
             self.titration_sites[site_index].current_state = int(new_state_index)
+        if pending:
+            self._ownStates()
+
+    def _ownStates(self) -> None:
+        """
+        Say in the Context that the protonation states it holds are this simulation's.
+
+        Whoever writes states through this controller makes them so. The number may be another
+        simulation's: a file written for other sites of the same shape, loaded as it is with the
+        base class's method. Left there, it would go into the next file this simulation saves,
+        which this simulation would then refuse.
+        """
+        if self._identified:
+            self.context.setParameter(SITES_PARAMETER, self._lambdas.identity())
 
     # ------------------------------------------------------------------
     # State modification
@@ -479,9 +493,7 @@ class ProtonationController:
         """
         states = [int(site.current_state) for site in self.titration_sites]
         self._lambdas.set_state_vector(self.context, states)
-        if self._identified:
-            # The states are this simulation's again, whatever was loaded into the Context before.
-            self.context.setParameter(SITES_PARAMETER, self._lambdas.identity())
+        self._ownStates()
         self._written = states
 
     # ------------------------------------------------------------------

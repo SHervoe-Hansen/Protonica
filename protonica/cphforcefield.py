@@ -335,7 +335,11 @@ class CpHForceField(ForceField):
         -----
         A load that fails, in the base method or in a ``<Protons>`` block, leaves the force field
         as it was before the call, templates and parameters included: a file half loaded would
-        leave templates in force that the protonation states do not describe.
+        leave templates in force that the protonation states do not describe. The way back is a
+        copy of the force field taken before the load. Template generators and matchers are the
+        caller's objects and are not copied. Where no copy can be taken (OpenMM's AMOEBA
+        parameters cannot be copied, for one), the files are loaded without one, and a load that
+        fails then says that the force field is to be built again.
         """
         entries = list(files) if isinstance(files, tuple) else [files]
         handed: List[Any] = []
@@ -370,16 +374,18 @@ class CpHForceField(ForceField):
                     handed.append(entry)                 # the base says what it could not locate
                 continue
             # The base gets a name as the caller gave it, and resolves it as it always has,
-            # unless only Protonica's own data directory has the file. A path object it would not
-            # look up at all, so that goes on resolved.
+            # unless only Protonica's own data directory has the file. A path object it would
+            # neither look up nor look next to for the files it includes, so that goes on as the
+            # path it resolves to, a str.
+            if isinstance(path, os.PathLike) and isinstance(os.fspath(path), str):
+                path = os.fspath(path)
             handed.append(path if self._onlyBundled(entry) or not isinstance(entry, str) else entry)
             loaded.append((path, None))
 
         # The base method registers what it reads as it goes, and the states are read after it, so
         # a failure anywhere would leave templates in force that the states do not describe. Hence
-        # a copy of everything first (references to this force field itself, which the parameter
-        # generators hold, stay what they are), put back if the load does not go through.
-        before = copy.deepcopy(self.__dict__, {id(self): self})
+        # a copy of everything first, put back if the load does not go through.
+        before, uncopied = self._copyOfEverything()
         self._loading = True
         try:
             super().loadFile(tuple(handed), resname_prefix)
@@ -394,14 +400,48 @@ class CpHForceField(ForceField):
                         f"to a template that another of higher override level, without a <Protons> "
                         f"block, replaces.", UserWarning)
             states, families = self._buildStates(elements, origins)
-        except BaseException:
-            self.__dict__.clear()
-            self.__dict__.update(before)
+        except BaseException as failure:
+            if before is not None:
+                self.__dict__.clear()
+                self.__dict__.update(before)
+            else:
+                self._loading = False
+                note = ("The force field could not be copied before this load "
+                        f"({type(uncopied).__name__}: {uncopied}), so the load could not be undone: "
+                        "its templates and its protonation states may no longer agree. Build the "
+                        "force field again.")
+                if hasattr(failure, "add_note"):
+                    failure.add_note(note)
+                else:                                    # before Python 3.11
+                    warnings.warn(note, UserWarning)
             raise
         self._residue_elements, self._residue_origins = elements, origins
         self.protonation_states, self.protonation_families = states, families
         self._bonded_terms_derived = set()
         self._loading = False
+
+    def _copyOfEverything(self):
+        """
+        A copy of this force field's whole state, for :meth:`loadFile` to put back, and ``None``;
+        or ``None`` and the reason, if no copy can be taken.
+
+        References to the force field itself, which the parameter generators hold, stay what they
+        are. So do the template generators and matchers a caller registered: they are callables,
+        often bound to an object of the caller's with caches and locks of its own, which a load
+        does not change and which the caller goes on using. Only the lists that hold them are
+        copied.
+        """
+        kept = {id(self): self}
+        for registry in ("_templateGenerators", "_templateMatchers"):
+            for registered in getattr(self, registry, ()):
+                kept[id(registered)] = registered
+                owner = getattr(registered, "__self__", None)
+                if owner is not None:
+                    kept[id(owner)] = owner
+        try:
+            return copy.deepcopy(self.__dict__, kept), None
+        except Exception as error:                   # something in it that cannot be copied
+            return None, error
 
     def registerResidueTemplate(self, template):
         """
@@ -409,22 +449,31 @@ class CpHForceField(ForceField):
 
         A template registered directly (not read from a file by :meth:`loadFile`) that takes the
         place of a titratable residue's template takes the residue's protonation states away, with
-        a warning: they described the template it replaces. Give the new template its states by
-        loading it from a file with a ``<Protons>`` block instead.
+        a warning: they described the template it replaces. So does one registered for a residue
+        whose states were read without a template, if the states name atoms it does not have. Give
+        a new template its states by loading it from a file with a ``<Protons>`` block instead.
         """
         replaced = self._templates.get(template.name)
         super().registerResidueTemplate(template)
         name = template.name
-        if (not self._loading and replaced is not None and replaced is not template
-                and self._templates.get(name) is template and name in self.protonation_states):
-            warnings.warn(
-                f"Residue '{name}' loses its protonation states: a template registered directly "
-                f"(override level {template.overrideLevel}) replaces the one they described.",
-                UserWarning)
-            for table in (self.protonation_states, self.protonation_families,
-                          self._residue_elements, self._residue_origins):
-                table.pop(name, None)
-            self._bonded_terms_derived.discard(name)
+        if (self._loading or name not in self.protonation_states or replaced is template
+                or self._templates.get(name) is not template):
+            return
+        if replaced is None:
+            atoms = {atom.name for atom in template.atoms}
+            if all({atom.name for atom in state.atoms} <= atoms
+                   for state in self.protonation_states[name]):
+                return                               # the states were waiting for this template
+            reason = "names atoms its protonation states do not describe"
+        else:
+            reason = "replaces the one they described"
+        warnings.warn(
+            f"Residue '{name}' loses its protonation states: a template registered directly "
+            f"(override level {template.overrideLevel}) {reason}.", UserWarning)
+        for table in (self.protonation_states, self.protonation_families,
+                      self._residue_elements, self._residue_origins):
+            table.pop(name, None)
+        self._bonded_terms_derived.discard(name)
 
     # -----------------------
     # Public API (camelCase)

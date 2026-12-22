@@ -468,6 +468,33 @@ def test_a_run_is_reproducible_from_one_seed_wherever_it_is_set(platform, seeded
     assert not np.array_equal(first, other)
 
 
+def test_a_whole_protocol_repeats_from_its_seeds():
+    # Dynamics, switches and Monte Carlo decisions together: the integrator's seed, the seed of the
+    # starting velocities and Python's random.seed fix a run of sweeps, on a platform whose
+    # arithmetic repeats.
+    import random
+
+    def run(seed):
+        sim = _seeded_as4_sim({MD_INTEGRATOR_INDEX: seed})
+        sim.setpH(7.0)
+        sim.titration.gref_map["residues"]["AS4"] = {"default": 0.0}
+        sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * unit.nanometer)
+        sim.context.setVelocitiesToTemperature(300 * unit.kelvin, seed)
+        random.seed(seed)
+        states = []
+        for _ in range(12):
+            sim.runCpHMD(1, 5)
+            states.append(sim.protonation.getStateVector()[0])
+        positions = sim.context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(
+            unit.nanometer)
+        return states, positions.tobytes(), sim.titration.n_switches
+
+    first, again, other = run(12345), run(12345), run(54321)
+    assert first == again
+    assert first[2] > 0                                    # switches were run, not only dynamics
+    assert first[1] != other[1]
+
+
 def test_a_seed_goes_onto_an_andersen_thermostat_too():
     # The GPU platforms refuse to create a Context whose thermostat and integrators ask for
     # different seeds, and a thermostat left at 0 asks for another one than a seeded integrator.

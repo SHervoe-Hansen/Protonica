@@ -309,6 +309,35 @@ def test_identity_tells_sites_of_the_same_shape_apart():
     assert reference == int(reference) and 0 <= reference < 2 ** 48
 
 
+def test_identity_tells_the_states_of_a_site_apart_and_not_their_charges():
+    def histidine(order=(0, 1, 2), charges=(0.4, -0.2), reverse_atoms=False):
+        """Doubly protonated, and the two tautomers: HD1 or HE2 is the proton that is not there."""
+        q, n = charges
+        states = [
+            [("NE2", 0, n), ("HD1", 1, q), ("HE2", 2, q)],
+            [("NE2", 0, n - 0.3), ("HD1", 1, q), ("HE2", 2, 0.0)],
+            [("NE2", 0, n - 0.4), ("HD1", 1, 0.0), ("HE2", 2, q)],
+        ]
+        counts = [2, 1, 1]
+        return TitrationSite(residue_index=4, residue_name="HIP", current_state=0, protonation_states=[
+            ProtonationState(atoms=[Atom(name, index, NonBondedParams(charge, _SIGMA, _EPS))
+                                    for name, index, charge in (reversed(states[k]) if reverse_atoms
+                                                                else states[k])],
+                             proton_count=counts[k]) for k in order])
+
+    def identity(site):
+        return ProtonationLambdas([site]).identity()
+
+    reference = identity(histidine())
+    # The two tautomers listed the other way round have the same names, counts and atoms; a file
+    # saved in state 1 would be continued in the other tautomer.
+    assert identity(histidine(order=(0, 2, 1))) != reference
+    # The same site from a force field whose charges were refitted, or whose file lists the atoms
+    # in another order, is the same site.
+    assert identity(histidine(charges=(0.41, -0.22))) == reference
+    assert identity(histidine(reverse_atoms=True)) == reference
+
+
 def test_register_is_single_use():
     _, nb = _make_system(_SITE_STATES[0])
     lambdas = ProtonationLambdas([_site()])

@@ -289,12 +289,15 @@ before the structure is built fixes that too. The exchange decisions of a replic
 their own seed (see {doc}`replica-exchange`).
 
 One seed gives one sequence of random numbers, wherever it is used. Replicas that all set the same
-seed are driven by the same noise, and a continuation that sets the seed of the job before it repeats
-that job's noise, so give every replica and every continuation a seed of its own (the seed plus the
-replica's rank, say).
+seed are driven by the same noise, and so is a run continued from a saved state under the seed of the
+job before it. Give every replica, and every such continuation, a seed of its own (the seed plus the
+replica's rank, say). A checkpoint is different: it holds the state of OpenMM's random number
+generator, so a run continued from a checkpoint draws the numbers the uninterrupted run would have
+drawn, whatever seed is set.
 
 One thing a seed does not reach: the velocities redrawn after a rejected move under
 `rejection_velocities="reinitialize"`, which OpenMM draws from fresh entropy each time. And a seed
 fixes the random numbers, not the arithmetic: a trajectory repeats bit for bit on the Reference
 platform, or on the CPU platform with one thread, and only statistically elsewhere (see
-{doc}`../theory/finite-precision`).
+{doc}`../theory/finite-precision`). On the Reference platform it also has to be the only simulation
+in the process: every Context created there seeds the one generator all of them draw from.

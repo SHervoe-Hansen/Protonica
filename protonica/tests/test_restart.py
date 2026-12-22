@@ -158,10 +158,14 @@ def _fingerprint(simulation):
     """Everything a refused load must leave alone."""
     state = simulation.context.getState(getPositions=True, getVelocities=True)
     parameters = simulation.context.getParameters()
+    propagator = simulation.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
     return (state.getPositions(asNumpy=True).value_in_unit(unit.nanometer).tobytes(),
             state.getVelocities(asNumpy=True).value_in_unit(unit.nanometer / unit.picosecond).tobytes(),
             simulation.currentStep, tuple(sorted((name, parameters[name]) for name in parameters.keys())),
-            tuple(simulation.protonation.getStateVector()), _mask(simulation))
+            tuple(simulation.protonation.getStateVector()), tuple(simulation.protonation._written),
+            _mask(simulation), simulation.compoundIntegrator.getCurrentIntegrator(),
+            tuple((propagator.getGlobalVariableName(i), propagator.getGlobalVariable(i))
+                  for i in range(propagator.getNumGlobalVariables())))
 
 
 def _without(path, kind, names):
@@ -657,6 +661,27 @@ def test_pulling_refuses_the_states_of_other_sites():
     assert swapped.protonation.getContextStateVector() == [0, 0]
     # ... and the Context says again whose states it holds, so that what is saved now loads back.
     assert swapped.context.getParameter(SITES_PARAMETER) == swapped._lambdas.identity()
+
+
+def test_states_written_after_a_foreign_file_make_the_context_this_simulations_again(tmp_path):
+    """The base class's method loads a file as it is, the number of its sites included. Once this
+    simulation writes states of its own the Context is its own again, or the next file it saves
+    would be refused, by itself."""
+    saved = _two_acids()
+    saved.protonation.setStateVector([1, 0])
+    path = _save(saved, "state", tmp_path)
+
+    swapped = _two_acids(order=(1, 0))
+    app.Simulation.loadState(swapped, path)
+    assert swapped.context.getParameter(SITES_PARAMETER) == saved._lambdas.identity()
+    swapped.protonation.setStateVector([0, 1])
+    swapped.step(2)
+    for kind in KINDS:
+        again = _save(swapped, kind, tmp_path, "again")
+        _load(swapped, kind, again)
+        fresh = _two_acids(order=(1, 0))
+        _load(fresh, kind, again)
+        assert fresh.protonation.getStateVector() == [0, 1]
 
 
 def test_a_push_makes_the_pushed_states_the_ones_the_controller_wrote():

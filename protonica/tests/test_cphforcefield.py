@@ -844,3 +844,96 @@ def test_a_prefixed_residue_whose_states_change_types_says_why_it_cannot_be_deri
     forcefield.loadFile(FF19SB, resname_prefix="P_")
     with pytest.raises(NotImplementedError, match="resname_prefix"):
         forcefield.getResidueStates("P_CYS")
+
+
+# ---------------------------------------------------------------------------
+# What the review of those fixes found: the copy a load takes must not get in the way
+# ---------------------------------------------------------------------------
+
+def _unreadable_states(tmp_path):
+    bad = tmp_path / "unreadable.xml"
+    bad.write_text('<ForceField><Residue name="XXX"><Protons><State index="0" g_k="0.0" proton_count="0">'
+                   '<Atom name="A" charge="0.0"/></State></Protons></Residue></ForceField>')
+    return str(bad)
+
+
+def test_a_template_generator_stays_the_callers_own_object(tmp_path):
+    """A generator is often a method of an object with caches and locks of its own (those of
+    openmmforcefields are). The copy a load takes leaves it alone: a lock cannot be copied, and a
+    copy put back after a failed load would no longer be the object the caller goes on using."""
+    class Generator:
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.asked = []
+
+        def generate(self, forcefield, residue):
+            self.asked.append(residue.name)
+            return False
+
+    generator = Generator()
+    forcefield = CpHForceField(XML)
+    forcefield.registerTemplateGenerator(generator.generate)
+    forcefield.loadFile("tip3p.xml")
+    assert "HOH" in forcefield._templates and len(forcefield.listTitratableResidues()) == 14
+    # A load that registers a template and then fails is still undone, lock or no lock ...
+    good, _charge = _hip_overlay(tmp_path)
+    bad = tmp_path / "hip_bad.xml"
+    bad.write_text(open(good).read().replace('g_k="111.0"', 'g_k="not a number"'))
+    with pytest.raises(ValueError, match="g_k") as failure:
+        forcefield.loadFile(str(bad))
+    assert forcefield._templates["HIP"].overrideLevel == 0
+    assert not getattr(failure.value, "__notes__", [])
+    # ... and the generator is the caller's object still.
+    assert [g.__self__ for g in forcefield._templateGenerators] == [generator]
+
+
+def test_a_force_field_no_copy_can_be_taken_of_still_loads(tmp_path):
+    """OpenMM's AMOEBA parameters cannot be copied, for one. Such a force field is loaded without
+    the way back, and a load that fails says what that means."""
+    forcefield = CpHForceField(XML)
+    forcefield.something_uncopyable = threading.Lock()
+    forcefield.loadFile("tip3p.xml")
+    assert "HOH" in forcefield._templates and len(forcefield.listTitratableResidues()) == 14
+    with pytest.raises(ValueError, match="Missing sigma/epsilon") as failure:
+        forcefield.loadFile(_unreadable_states(tmp_path))
+    assert any("could not be undone" in note for note in getattr(failure.value, "__notes__", []))
+    assert forcefield._loading is False
+
+
+def test_amoeba_loads_a_second_file():
+    forcefield = CpHForceField("amoeba2018.xml")
+    forcefield.loadFile("amoeba2018_gk.xml")
+    assert forcefield.listTitratableResidues() == []
+
+
+def test_a_path_object_resolves_its_includes_as_the_base_method_does(tmp_path, monkeypatch):
+    """OpenMM looks for an included file next to the including one only when that is given as a
+    str. The states have to be read from the file OpenMM loaded, so a path object goes on as one."""
+    folder = tmp_path / "d"
+    folder.mkdir()
+    (folder / "main.xml").write_text('<ForceField><Include file="inc.xml"/></ForceField>')
+    (folder / "inc.xml").write_text(_PLAIN_ACID.format(protons=_ACID_PROTONS.format(g_k="7.0")))
+    # A file of the same name in the working directory: another template, and no states.
+    (tmp_path / "inc.xml").write_text(_PLAIN_ACID.format(protons="").replace('charge="-0.8"', 'charge="-0.3"'))
+    monkeypatch.chdir(tmp_path)
+    for main in (pathlib.Path("d/main.xml"), "d/main.xml"):
+        forcefield = CpHForceField(main)
+        assert forcefield._templates["ACD"].atoms[0].parameters["charge"] == -0.8
+        assert forcefield.getResidueStates("ACD")[0].reference_energy == 7.0
+
+
+def test_a_template_registered_for_states_read_without_one_has_to_fit_them(tmp_path):
+    template = CpHForceField(_write_ff(tmp_path, _PLAIN_ACID.format(protons=""), "template.xml"))._templates["ACD"]
+
+    fits = CpHForceField(_write_ff(tmp_path, _ACID_STATES_ONLY, "states_only.xml"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fits.registerResidueTemplate(copy.deepcopy(template))
+    assert fits.listTitratableResidues() == ["ACD"]
+
+    other = copy.deepcopy(template)
+    other.atoms[1].name = "HX"
+    does_not_fit = CpHForceField(_write_ff(tmp_path, _ACID_STATES_ONLY, "states_only_again.xml"))
+    with pytest.warns(UserWarning, match="names atoms its protonation states do not describe"):
+        does_not_fit.registerResidueTemplate(other)
+    assert does_not_fit.listTitratableResidues() == []
