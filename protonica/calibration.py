@@ -2283,9 +2283,10 @@ def calibrate_reference_energies(
     forcefield : str, optional
         Metadata label of the force field in the output JSON; with ``water_model`` and ``model``
         (str: the water model and the neutralization scheme) the labels of the file. It defaults to the shipped force field's (``"amber10"``) when the first of
-        ``forcefield_files`` is the shipped file, and must be given for any other when an
-        ``output_path`` is: the label is what :class:`~protonica.cphsimulation.CpHSimulation`
-        reads to decide which states a reference-energy file belongs to.
+        ``forcefield_files`` is the shipped file and no other file replaces its states, and must be
+        given otherwise when an ``output_path`` is: the label is what
+        :class:`~protonica.cphsimulation.CpHSimulation` reads to decide which states a
+        reference-energy file belongs to.
     verbose : bool, default=True
         Print per-structure progress and results.
 
@@ -2298,11 +2299,13 @@ def calibrate_reference_energies(
     from openmm.app import PDBFile
 
     protocol = protocol or CalibrationProtocol()
+    shipped_label_assumed = False
     if forcefield is None:
         from .cphforcefield import CpHForceField as _FF, _state_source
         from .titration_data import SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL
         if _state_source(_FF._resolveXmlPath(forcefield_files[0])) == SHIPPED_FORCE_FIELD:
             forcefield = SHIPPED_REFERENCE_LABEL
+            shipped_label_assumed = True
         elif output_path is not None:
             raise ValueError(
                 f"{forcefield_files[0]} is not the shipped constant-pH force field; label the "
@@ -2333,6 +2336,17 @@ def calibrate_reference_energies(
             platform=platform, platform_properties=platform_properties,
             **solvation,
         )
+        if shipped_label_assumed and output_path is not None:
+            # The first file is the shipped force field, but one of the others may have replaced a
+            # titratable residue with states of its own; a table of those is not the shipped one's.
+            from .titration_data import foreign_state_sources
+            foreign = foreign_state_sources(simulation.titrationSites)
+            if foreign:
+                raise ValueError(
+                    f"{name}: its protonation states are not the shipped force field's (they come "
+                    f"from {', '.join(foreign)}), so the reference energies written to "
+                    f"{output_path} cannot carry its label; name the force field they belong to "
+                    f"with forcefield=.")
         pka_residues = simulation.titration.pka_map.get("residues", {})
         # Step B for every site first: a validation run (step A) proposes moves on every site of
         # the structure, so each must have a value by then. The table starts blank; each channel

@@ -14,6 +14,8 @@ ff = CpHForceField("ff19SB-constph.xml", "amber14/tip3p.xml")
 
 The bundled force fields are found by their names, as OpenMM's own are: a name that is neither a
 path nor in OpenMM's data directories is looked for in Protonica's ({data}`protonica.DATA_DIR`).
+That holds for a name given to `CpHForceField` or to `loadFile`. A file that another file names in
+an `<Include>` is found by OpenMM, next to the including file or in OpenMM's own directories.
 
 `ff19SB-constph.xml` replaces OpenMM's `amber19/protein.ff19SB.xml`. Load it with the other
 components by their own files (nucleic acids, lipids, water, ions), not with `amber19-all.xml`,
@@ -31,6 +33,15 @@ the higher `override` wins in whatever order they are loaded, and a template tha
 titratable one without a `<Protons>` block of its own takes the residue's states away, with a
 warning. The per-state bonded terms described below are derived from the force field as it stands
 when the states are asked for, so a parameter file loaded later is in them.
+
+Three things follow from "the template in force". The template has to stand in `<Residues>`, where
+OpenMM reads it: a `<Protons>` block on a `<Residue>` element anywhere else is refused once the force
+field has a template of that name, because it would describe an element OpenMM never registered. A
+file that cannot be loaded, whether for a `<Protons>` block that cannot be read or for something
+OpenMM refuses, leaves the force field as it was, templates included. And parameters count: if
+another file redefines the Lennard-Jones parameters of an atom type the states use, the states take
+the new values, as the `System` does, and they are then no longer the shipped force field's, so the
+shipped reference energies are refused for them.
 
 From there the usual path applies: {class}`~protonica.protonationbuilder.ProtonationBuilder`
 renames the titratable residues, adds the protons and binds the sites,

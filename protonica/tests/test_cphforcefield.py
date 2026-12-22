@@ -288,7 +288,10 @@ def test_duplicate_residue_definition_warns_and_last_wins(tmp_path):
 
 import copy                                    # noqa: E402
 import io                                      # noqa: E402
+import pathlib                                 # noqa: E402
 import pickle                                  # noqa: E402
+import shutil                                  # noqa: E402
+import threading                               # noqa: E402
 import warnings                                # noqa: E402
 import xml.etree.ElementTree as ET             # noqa: E402
 
@@ -483,6 +486,7 @@ def test_a_resname_prefix_is_carried_by_the_states():
 
 
 def test_states_that_cannot_be_read_leave_the_states_as_they_were(tmp_path):
+    # (This file gives the base method nothing to register; the tests after it do.)
     bad = tmp_path / "bad.xml"
     bad.write_text('<ForceField><Residue name="XXX"><Protons><State index="0" g_k="0.0" proton_count="0">'
                    '<Atom name="A" charge="0.0"/></State></Protons></Residue></ForceField>')
@@ -546,3 +550,297 @@ def test_a_derivation_that_failed_is_tried_again(monkeypatch):
         forcefield.getResidueStates("CYS")
     assert forcefield.getResidueStates("CYS")[0].torsions
     assert calls == ["CYS", "CYS"]
+
+
+# ---------------------------------------------------------------------------
+# What the review of the loadFile override found
+#
+# A load registers templates in the base method and reads their states afterwards. Where the two
+# could come apart, the states described a template that was not in force: a load that failed half
+# way, states on a <Residue> element OpenMM does not read, a template registered directly, a path
+# the base method could read and the override could not, parameters another file redefined.
+# ---------------------------------------------------------------------------
+
+def _summary(forcefield):
+    """What a failed load must leave alone."""
+    return ({name: template.overrideLevel for name, template in forcefield._templates.items()},
+            sorted(forcefield._atomTypes),
+            {name: forcefield.getResidueStates(name) for name in forcefield.listTitratableResidues()})
+
+
+def test_a_load_that_fails_in_a_protons_block_is_undone(tmp_path):
+    """The base method has registered the file's templates by the time a <Protons> block turns out
+    unreadable. Left there, the overlay's template would be in force with the states of the one it
+    replaced, and the corrected file would be refused for its override level."""
+    good, _charge = _hip_overlay(tmp_path)
+    bad = tmp_path / "hip_bad.xml"
+    text = open(good).read()
+    assert text.count('g_k="111.0"') == 1
+    bad.write_text(text.replace('g_k="111.0"', 'g_k="not a number"'))
+
+    forcefield = CpHForceField(XML)
+    before = _summary(forcefield)
+    with pytest.raises(ValueError, match="g_k"):
+        forcefield.loadFile(str(bad))
+    assert forcefield._templates["HIP"].overrideLevel == 0
+    assert _summary(forcefield) == before
+    forcefield.loadFile(good)                              # so the corrected file loads
+    assert forcefield._templates["HIP"].overrideLevel == 1
+    assert forcefield.getResidueStates("HIP")[0].reference_energy == 111.0
+
+
+def test_a_load_the_base_method_gives_up_on_part_way_is_undone(tmp_path):
+    """Two files in one call, the second of which OpenMM refuses after it has registered the
+    first: a template of the same name at the same override level."""
+    good, _charge = _hip_overlay(tmp_path)
+    again = tmp_path / "hip_again.xml"
+    shutil.copy(good, again)
+    forcefield = CpHForceField(XML)
+    before = _summary(forcefield)
+    with pytest.raises(ValueError, match="same override level"):
+        forcefield.loadFile((good, str(again)))
+    assert _summary(forcefield) == before
+    forcefield.loadFile("tip3p.xml")                       # and it goes on working
+    assert "HOH" in forcefield._templates and len(forcefield.listTitratableResidues()) == 14
+
+
+def _hip_outside_residues(tmp_path, with_protons):
+    """amber10's HIP element with another first g_k, directly under <ForceField>: where OpenMM
+    reads no template from it."""
+    root = ET.parse(XML).getroot()
+    residue = next(r for r in root.find("Residues").findall("Residue") if r.get("name") == "HIP")
+    residue.set("override", "1")
+    if with_protons:
+        residue.find("Protons").findall("State")[0].set("g_k", "222.0")
+    else:
+        residue.remove(residue.find("Protons"))
+    forcefield = ET.Element("ForceField")
+    forcefield.append(residue)
+    path = tmp_path / ("hip_outside.xml" if with_protons else "hip_outside_plain.xml")
+    ET.ElementTree(forcefield).write(str(path))
+    return str(path)
+
+
+def test_states_outside_residues_do_not_shadow_a_template(tmp_path):
+    forcefield = CpHForceField(XML)
+    before = _summary(forcefield)
+    with pytest.raises(ValueError, match="outside <Residues>"):
+        forcefield.loadFile(_hip_outside_residues(tmp_path, with_protons=True))
+    assert _summary(forcefield) == before
+    # Without a <Protons> block such an element says nothing here, as it says nothing to OpenMM:
+    # it used to take the states of the template in force away.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        forcefield.loadFile(_hip_outside_residues(tmp_path, with_protons=False))
+    assert _summary(forcefield) == before
+
+
+_PLAIN_ACID = """
+<ForceField>
+  <AtomTypes>
+    <Type name="acid-O" class="acid-O" element="O" mass="15.999"/>
+    <Type name="acid-H" class="acid-H" element="H" mass="1.008"/>
+  </AtomTypes>
+  <Residues>
+    <Residue name="ACD">
+      <Atom name="O1" type="acid-O" charge="-0.8"/>
+      <Atom name="H1" type="acid-H" charge="0.0"/>
+      <Bond atomName1="O1" atomName2="H1"/>{protons}
+    </Residue>
+  </Residues>
+  <HarmonicBondForce>
+    <Bond class1="acid-O" class2="acid-H" length="0.1" k="1000.0"/>
+  </HarmonicBondForce>
+  <NonbondedForce coulomb14scale="0.8333" lj14scale="0.5">
+    <UseAttributeFromResidue name="charge"/>
+    <Atom type="acid-O" sigma="0.31" epsilon="0.41"/>
+    <Atom type="acid-H" sigma="0.10" epsilon="0.05"/>
+  </NonbondedForce>
+</ForceField>
+"""
+_ACID_PROTONS = """
+      <Protons>
+        <State index="0" g_k="{g_k}" proton_count="0">
+          <Atom name="O1" charge="-0.8"/><Atom name="H1" charge="0.0"/>
+        </State>
+        <State index="1" g_k="0.0" proton_count="1">
+          <Atom name="O1" charge="-0.5"/><Atom name="H1" charge="0.4"/>
+        </State>
+      </Protons>"""
+_ACID_STATES_ONLY = '<ForceField><Residue name="ACD">' + _ACID_PROTONS.replace(
+    "/>", ' sigma="0.2" epsilon="0.2"/>').format(g_k="5.0") + "</Residue></ForceField>"
+
+
+@pytest.mark.parametrize("template_has_states", [True, False])
+def test_a_template_takes_the_place_of_states_read_without_one(tmp_path, template_has_states):
+    """A file of states and nothing else is read for a residue without a template. When the
+    template arrives, its own element decides, whatever the override levels."""
+    forcefield = CpHForceField(_write_ff(tmp_path, _ACID_STATES_ONLY, "states_only.xml"))
+    assert forcefield.getResidueStates("ACD")[0].reference_energy == 5.0
+    template = _write_ff(tmp_path, _PLAIN_ACID.format(
+        protons=_ACID_PROTONS.format(g_k="7.0") if template_has_states else ""), "template.xml")
+    if template_has_states:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")                 # a replacement, not a duplicate
+            forcefield.loadFile(template)
+        assert forcefield.getResidueStates("ACD")[0].reference_energy == 7.0
+        assert forcefield.getResidueStates("ACD")[0].atoms[0].nonbonded_params.sigma == 0.31
+    else:
+        with pytest.warns(UserWarning, match="loses its protonation states"):
+            forcefield.loadFile(template)
+        assert forcefield.listTitratableResidues() == []
+    # The other way round, the template is there first and the states-only file is refused.
+    other = CpHForceField(template)
+    with pytest.raises(ValueError, match="outside <Residues>"):
+        other.loadFile(_write_ff(tmp_path, _ACID_STATES_ONLY, "states_only_again.xml"))
+
+
+def test_a_template_registered_directly_takes_the_states_of_the_one_it_replaces():
+    forcefield = CpHForceField(XML)
+    template = copy.deepcopy(forcefield._templates["HIP"])
+    template.overrideLevel = 1
+    with pytest.warns(UserWarning, match="registered directly"):
+        forcefield.registerResidueTemplate(template)
+    assert "HIP" not in forcefield.listTitratableResidues()
+    assert forcefield.getResidueStates("HIP") == []
+    forcefield.loadFile("tip3p.xml")                       # a later, unrelated load is not disturbed
+    assert len(forcefield.listTitratableResidues()) == 13
+
+    # A template for a name without one, and one that loses to the template in force, change nothing.
+    forcefield = CpHForceField(XML)
+    lower = copy.deepcopy(forcefield._templates["AS4"])
+    lower.overrideLevel = -1
+    new = copy.deepcopy(forcefield._templates["AS4"])
+    new.name = "AS4-COPY"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        forcefield.registerResidueTemplate(lower)
+        forcefield.registerResidueTemplate(new)
+    assert len(forcefield.listTitratableResidues()) == 14
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_path_that_can_be_read_only_once_is_read(tmp_path):
+    """A pipe (or the /dev/fd/N of a shell's process substitution) is a path and not a regular
+    file. The base method read it, and nothing was left for the states: templates and no word."""
+    pipe = str(tmp_path / "forcefield.pipe")
+    os.mkfifo(pipe)
+    with open(XML, "rb") as handle:
+        data = handle.read()
+
+    def write():
+        with open(pipe, "wb") as out:
+            out.write(data)
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        forcefield = CpHForceField(pipe)
+    finally:
+        writer.join(timeout=30)
+    assert len(forcefield.listTitratableResidues()) == 14
+    assert forcefield.getResidueStates("HIP") == CpHForceField(XML).getResidueStates("HIP")
+
+
+def test_a_bundled_force_field_loads_from_a_path_object(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    forcefield = CpHForceField(pathlib.Path("amber10-constph.xml"), pathlib.Path("tip3p.xml"))
+    assert len(forcefield.listTitratableResidues()) == 14 and "HOH" in forcefield._templates
+    assert CpHForceField(pathlib.Path(XML)).getResidueStates("HIP") == forcefield.getResidueStates("HIP")
+
+
+def test_a_file_in_a_registered_data_directory_loads_by_name(tmp_path, monkeypatch):
+    """What an ``openmm.forcefielddir`` entry point adds: a directory OpenMM looks names up in."""
+    from openmm.app import forcefield as openmm_forcefield
+    registered = tmp_path / "registered"
+    registered.mkdir()
+    overlay, _charge = _hip_overlay(registered)
+    directories = list(openmm_forcefield._getDataDirectories())
+    monkeypatch.setattr(openmm_forcefield, "_getDataDirectories", lambda: directories + [str(registered)])
+    monkeypatch.chdir(tmp_path)
+    forcefield = CpHForceField("amber10-constph.xml", os.path.basename(overlay))
+    state = forcefield.getResidueStates("HIP")[0]
+    assert state.reference_energy == 111.0 and state.source == os.path.abspath(overlay)
+
+
+def test_an_error_in_an_open_file_names_the_file(tmp_path):
+    path = tmp_path / "broken.xml"
+    path.write_text("<ForceField><Residues>")
+    with open(path) as handle, pytest.raises(Exception, match="broken.xml"):
+        CpHForceField(handle)
+
+
+def test_lennard_jones_parameters_another_file_redefines_reach_the_states(tmp_path):
+    """The states take a type's parameters from the force field as it stands, which is what
+    createSystem uses, and then they are no longer the states of their own file alone."""
+    from openmm import NonbondedForce, unit
+    from protonica.titration_data import TitrationSite, foreign_state_sources
+
+    acid = _write_ff(tmp_path, _PLAIN_ACID.format(protons=_ACID_PROTONS.format(g_k="0.0")), "acid.xml")
+    redefined = _write_ff(tmp_path, """
+<ForceField>
+  <NonbondedForce coulomb14scale="0.8333" lj14scale="0.5">
+    <UseAttributeFromResidue name="charge"/>
+    <Atom type="acid-O" sigma="0.35" epsilon="0.50"/>
+  </NonbondedForce>
+</ForceField>""", "redefined.xml")
+
+    def oxygen(forcefield):
+        topology = app.Topology()
+        residue = topology.addResidue("ACD", topology.addChain())
+        first = topology.addAtom("O1", app.element.oxygen, residue)
+        topology.addBond(first, topology.addAtom("H1", app.element.hydrogen, residue))
+        system = forcefield.createSystem(topology)
+        nonbonded = next(f for f in system.getForces() if isinstance(f, NonbondedForce))
+        _charge, sigma, epsilon = nonbonded.getParticleParameters(0)
+        in_system = (sigma.value_in_unit(unit.nanometer), epsilon.value_in_unit(unit.kilojoule_per_mole))
+        state = forcefield.getResidueStates("ACD")[0]
+        params = state.atoms[0].nonbonded_params
+        return in_system, (params.sigma, params.epsilon), state.source
+
+    def sources(forcefield):
+        site = TitrationSite(residue_index=0, residue_name="ACD", current_state=0,
+                             protonation_states=forcefield.getResidueStates("ACD"))
+        return foreign_state_sources([site])
+
+    # Alone, and with the other file loaded first (the type's last definition is the acid's own):
+    # the file's parameters, and states that are the file's.
+    for forcefield in (CpHForceField(acid), CpHForceField(redefined, acid)):
+        in_system, in_state, source = oxygen(forcefield)
+        assert in_system == in_state == (0.31, 0.41)
+        assert source == os.path.abspath(acid) and sources(forcefield) == [source]
+    # With the other file loaded after it, in one call or two: the redefined parameters, in the
+    # System and in the states alike, and a source that says so.
+    later = CpHForceField(acid)
+    later.loadFile(redefined)
+    for forcefield in (CpHForceField(acid, redefined), later):
+        in_system, in_state, source = oxygen(forcefield)
+        assert in_system == in_state == (0.35, 0.50)
+        assert source.startswith(os.path.abspath(acid)) and "acid-O from another file" in source
+        assert sources(forcefield) == [source]
+
+
+def test_a_derivation_that_fails_part_way_leaves_no_terms_behind(monkeypatch):
+    forcefield = CpHForceField(FF19SB)
+    read = CpHForceField._readBondedTerms
+    calls = []
+
+    def fails_on_the_second_state(system, topology, residue, state):
+        read(system, topology, residue, state)
+        calls.append(state)
+        if len(calls) == 2:
+            raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(CpHForceField, "_readBondedTerms", staticmethod(fails_on_the_second_state))
+    with pytest.raises(RuntimeError):
+        forcefield.getResidueStates("CYS")
+    assert calls[0].torsions                               # the first state's terms had been read
+    assert all(not state.torsions and not state.bonds for state in forcefield.protonation_states["CYS"])
+    assert all(state.torsions for state in forcefield.getResidueStates("CYS"))     # and again, whole
+
+
+def test_a_prefixed_residue_whose_states_change_types_says_why_it_cannot_be_derived():
+    forcefield = CpHForceField("tip3p.xml")
+    forcefield.loadFile(FF19SB, resname_prefix="P_")
+    with pytest.raises(NotImplementedError, match="resname_prefix"):
+        forcefield.getResidueStates("P_CYS")

@@ -459,6 +459,32 @@ def test_calibrate_reference_energies_of_another_force_field(tmp_path, monkeypat
     assert json.load(open(out))["metadata"]["forcefield"] == "other"
 
 
+def test_the_shipped_label_is_refused_for_states_another_file_brings(tmp_path, monkeypatch):
+    # The label of the table defaulted to the shipped force field's whenever the first file was the
+    # shipped one. Since every file's <Protons> are read, a later file can replace a titratable
+    # residue with states of its own, and a table of those must not pass for the shipped one's.
+    import xml.etree.ElementTree as ET
+    import protonica.calibration as calibration
+    pdbs = discover_model_compounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
+    root = ET.parse(_XML).getroot()
+    residue = next(r for r in root.find("Residues").findall("Residue") if r.get("name") == "CYS")
+    residue.set("override", "1")
+    overlay = ET.Element("ForceField")
+    ET.SubElement(overlay, "Residues").append(residue)
+    mine = tmp_path / "my_cys.xml"
+    ET.ElementTree(overlay).write(str(mine))
+
+    monkeypatch.setattr(calibration, "calibrate_site",
+                        lambda *args, **kwargs: pytest.fail("calibrated before the label was checked"))
+    out = tmp_path / "gref.json"
+    with pytest.raises(ValueError, match=r"my_cys\.xml.*forcefield="):
+        calibrate_reference_energies(
+            {"CYS": pdbs["CYS"]}, forcefield_files=[_XML, "tip3p.xml", str(mine)], hydrodef_xml=_HDEF,
+            protocol=CalibrationProtocol(**_TINY), solvation=dict(_CHEAP_SOLVATION),
+            output_path=str(out), verbose=False)
+    assert not out.exists()
+
+
 @pytest.mark.slow
 def test_calibrate_reference_energies_of_a_structure_with_two_sites(tmp_path):
     # A validation run proposes moves on every site of the structure, so every site needs a value
