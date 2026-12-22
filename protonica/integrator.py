@@ -1099,6 +1099,11 @@ def readNCMCWork(ncmcIntegrator: Any) -> float:
 # Freezing: selection resolution + per-DOF mask application
 # ============================================================
 
+#: What may be held fixed while a switch runs, the values of ``freeze``: every atom that is not
+#: water, the titratable residues alone, or nothing (:func:`selectFrozenAtoms` resolves them).
+FREEZE_SELECTIONS = ("solute", "titratable", None)
+
+
 def selectFrozenAtoms(topology: Any, freeze: Optional[str],
                       titrationSites: Optional[Iterable[Any]] = None) -> Set[int]:
     """

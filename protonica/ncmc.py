@@ -45,6 +45,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+import operator
 import warnings
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -55,7 +56,7 @@ import openmm as mm
 from openmm import unit as u
 
 from .integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_FRICTION_VARIABLE, NCMC_MOBILE_VARIABLE,
-                         LATE_VIRTUAL_SITE_PLATFORMS, hasVirtualSites,
+                         FREEZE_SELECTIONS, LATE_VIRTUAL_SITE_PLATFORMS, hasVirtualSites,
                          SEGMENT_ORDER_PERTURB_FIRST, SEGMENT_ORDER_SYMMETRIC,
                          armNCMCSwitch, ncmcOnDeviceSwitch, readNCMCWork, splitPropagation)
 from .titration_data import Atom, ExceptionParams
@@ -895,6 +896,196 @@ class NCMCDriver:
                 context.setTime(time_before)
 
         return work * u.kilojoule_per_mole
+
+
+# ============================================================
+# The NCMC engine
+# ============================================================
+
+#: What a rejected move may do to the velocities (see :meth:`NCMCMove.reject`).
+_REJECTION_VELOCITIES = ("reverse", "reinitialize")
+
+
+class NCMCEngine:
+    """
+    How a titration move is carried out by nonequilibrium candidate Monte Carlo: the length of the
+    switch, what is held fixed while it runs, and what a rejection does to the velocities.
+
+    An engine is a description. It holds no ``Context`` and no state of a run, it can be handed to
+    several simulations, and it cannot be changed once it is built (build another). The driver a
+    simulation's moves run is made from it, one for each simulation (:meth:`createDriver`).
+
+    Parameters
+    ----------
+    perturbationSteps : int, optional
+        The number of steps the protonation state is switched in (the driver's ``numSegments``).
+        Default 400. One is the instantaneous switch.
+    propagationSteps : int, optional
+        The MD steps that go with each perturbation step (the kernel's ``stepsPerSegment``).
+        Default 50, which with 400 perturbation steps is the 40 ps switch at 2 fs. Even, under the
+        symmetric order; zero switches without relaxing anything.
+    freeze : {"solute", "titratable", None}, default="solute"
+        What is held fixed while a switch runs: every atom that is not water, the titratable
+        residues alone, or nothing (see :func:`~protonica.integrator.selectFrozenAtoms`). With
+        nothing held fixed only moves that read no geometry may be proposed, which
+        :class:`~protonica.cphsimulation.CpHSimulation` checks against its move set.
+    rejectionVelocities : {"reverse", "reinitialize"}, default="reverse"
+        What a rejected move does to the velocities: reverse them (the momentum flip of NCMC), or
+        draw them afresh from the Maxwell-Boltzmann distribution (see :meth:`NCMCMove.reject`).
+    segmentOrder : str, optional
+        Where in a segment the perturbation sits, :data:`~protonica.integrator.SEGMENT_ORDER_SYMMETRIC`
+        (the default: half the propagation before it and half after) or
+        :data:`~protonica.integrator.SEGMENT_ORDER_PERTURB_FIRST`.
+    driver : NCMCDriver, optional
+        A driver of the caller's own, for a protocol the two counts and the order do not express
+        (a subclass, say). It is used as it is, by every simulation the engine is given to, and it
+        excludes ``perturbationSteps``, ``propagationSteps`` and ``segmentOrder``, which are then
+        read from it.
+
+    Raises
+    ------
+    TypeError
+        If a count is not a whole number, or ``driver`` is not an :class:`NCMCDriver`.
+    ValueError
+        If a count is out of range (or odd under the symmetric order), ``freeze``,
+        ``rejectionVelocities`` or ``segmentOrder`` is not one of the values above, or ``driver``
+        is given together with a count or the order.
+    """
+
+    __slots__ = ("_numSegments", "_kernel", "_driver", "_freeze", "_rejectionVelocities")
+
+    def __init__(self, perturbationSteps: Optional[int] = None, propagationSteps: Optional[int] = None,
+                 freeze: Optional[str] = "solute", rejectionVelocities: str = "reverse",
+                 segmentOrder: Optional[str] = None, driver: Optional["NCMCDriver"] = None) -> None:
+        if freeze not in FREEZE_SELECTIONS:
+            raise ValueError(f"Unknown freeze selection {freeze!r}; expected 'solute', 'titratable', or None.")
+        if rejectionVelocities not in _REJECTION_VELOCITIES:
+            raise ValueError(f"rejectionVelocities must be 'reverse' or 'reinitialize', got {rejectionVelocities!r}.")
+        numSegments, kernel = None, None
+        if driver is not None:
+            if not isinstance(driver, NCMCDriver):
+                raise TypeError(f"driver has to be an NCMCDriver, not a {type(driver).__name__}.")
+            if perturbationSteps is not None or propagationSteps is not None or segmentOrder is not None:
+                raise ValueError("Pass either driver or perturbationSteps, propagationSteps and "
+                                 "segmentOrder, not both: a driver carries its own.")
+        else:
+            numSegments = self._count(perturbationSteps, "perturbationSteps", default=400, least=1)
+            steps = self._count(propagationSteps, "propagationSteps", default=50, least=0)
+            order = SEGMENT_ORDER_SYMMETRIC if segmentOrder is None else segmentOrder
+            if order == SEGMENT_ORDER_SYMMETRIC and steps % 2:
+                raise ValueError(
+                    f"propagationSteps={steps} is odd, and the time-symmetric segment propagates the "
+                    f"same number of steps before and after each perturbation. Use an even number, or "
+                    f"keep the odd count under the original order with "
+                    f"segmentOrder={SEGMENT_ORDER_PERTURB_FIRST!r}.")
+            kernel = PropagationKernel(stepsPerSegment=steps, segmentOrder=order)   # checks the order
+        set_ = object.__setattr__
+        set_(self, "_numSegments", numSegments)
+        set_(self, "_kernel", kernel)
+        set_(self, "_driver", driver)
+        set_(self, "_freeze", freeze)
+        set_(self, "_rejectionVelocities", rejectionVelocities)
+
+    @staticmethod
+    def _count(value: Any, name: str, default: int, least: int) -> int:
+        """A step count as a whole number no smaller than ``least`` (``None``: the default)."""
+        if value is None:
+            return default
+        refusal = TypeError(f"{name} has to be a whole number, not {value!r}.")
+        if isinstance(value, bool):
+            raise refusal
+        try:
+            value = operator.index(value)
+        except TypeError:
+            raise refusal from None
+        if value < least:
+            raise ValueError(f"{name} must be >= {least}, got {value}.")
+        return value
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError("An engine cannot be changed once it is built; build another one.")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("An engine cannot be changed once it is built; build another one.")
+
+    # ------------------------------------------------------------------ what it was built with
+
+    @property
+    def driver(self) -> Optional["NCMCDriver"]:
+        """The driver passed as ``driver=``, or ``None`` for an engine built from the counts."""
+        return self._driver
+
+    @property
+    def perturbationSteps(self) -> int:
+        """The number of perturbation steps of a switch (of the caller's driver, if one was given)."""
+        return self._numSegments if self._driver is None else int(self._driver.numSegments)
+
+    @property
+    def propagationSteps(self) -> int:
+        """The MD steps that go with each perturbation step."""
+        return self._propagationKernel.stepsPerSegment
+
+    @property
+    def segmentOrder(self) -> str:
+        """Where in a segment the perturbation sits."""
+        return self._propagationKernel.segmentOrder
+
+    @property
+    def freeze(self) -> Optional[str]:
+        """What is held fixed while a switch runs: ``"solute"``, ``"titratable"`` or ``None``."""
+        return self._freeze
+
+    @property
+    def rejectionVelocities(self) -> str:
+        """What a rejected move does to the velocities: ``"reverse"`` or ``"reinitialize"``."""
+        return self._rejectionVelocities
+
+    @property
+    def _propagationKernel(self) -> "PropagationKernel":
+        return self._kernel if self._driver is None else self._driver.propagationKernel
+
+    # ------------------------------------------------------------------ what a simulation takes from it
+
+    def createDriver(self) -> "NCMCDriver":
+        """
+        Return the driver a simulation's moves run with.
+
+        A driver passed as ``driver=`` is returned as it is, the same object every time. Otherwise
+        each call builds a new :class:`NCMCDriver` from the counts and the order, so that two
+        simulations built with one engine do not share one (a driver is an ordinary object, and
+        code that replaces or wraps a simulation's driver must not reach another simulation).
+        """
+        if self._driver is not None:
+            return self._driver
+        return NCMCDriver(propagationKernel=self._kernel, numSegments=self._numSegments)
+
+    # ------------------------------------------------------------------ comparison and display
+
+    def _key(self) -> tuple:
+        protocol = (("driver", id(self._driver)) if self._driver is not None
+                    else (self._numSegments, self._kernel))
+        return protocol, self._freeze, self._rejectionVelocities
+
+    def __reduce__(self):
+        # Built again from its arguments, so that an engine can be copied, and pickled to be sent
+        # to another process, although nothing can be assigned to it.
+        if self._driver is not None:
+            return type(self), (None, None, self._freeze, self._rejectionVelocities, None, self._driver)
+        return type(self), (self._numSegments, self._kernel.stepsPerSegment, self._freeze,
+                            self._rejectionVelocities, self._kernel.segmentOrder, None)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, NCMCEngine) and self._key() == other._key()
+
+    def __hash__(self) -> int:
+        return hash(self._key())
+
+    def __repr__(self) -> str:
+        protocol = (f"driver={self._driver!r}" if self._driver is not None else
+                    f"perturbationSteps={self._numSegments}, propagationSteps={self._kernel.stepsPerSegment}, "
+                    f"segmentOrder={self._kernel.segmentOrder!r}")
+        return (f"NCMCEngine({protocol}, freeze={self._freeze!r}, "
+                f"rejectionVelocities={self._rejectionVelocities!r})")
 
 
 # ============================================================
