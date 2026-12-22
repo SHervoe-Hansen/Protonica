@@ -7,11 +7,13 @@ one this page means by "the shipped force field", and `ff19SB-constph.xml`, whic
 Amber ff19SB with the protonation states added. Each is loaded with a water model:
 
 ```python
-from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
 
-ff = CpHForceField(f"{DATA_DIR}/ff19SB-constph.xml", "amber14/tip3p.xml")
+ff = CpHForceField("ff19SB-constph.xml", "amber14/tip3p.xml")
 ```
+
+The bundled force fields are found by their names, as OpenMM's own are: a name that is neither a
+path nor in OpenMM's data directories is looked for in Protonica's ({data}`protonica.DATA_DIR`).
 
 `ff19SB-constph.xml` replaces OpenMM's `amber19/protein.ff19SB.xml`. Load it with the other
 components by their own files (nucleic acids, lipids, water, ions), not with `amber19-all.xml`,
@@ -21,8 +23,14 @@ use TIP3P, and reference energies have to be calibrated for the water model a ru
 
 Any other force field can be given its states the same way, in a copy of its own file or in a
 separate file loaded after it: {class}`~protonica.cphforcefield.CpHForceField` reads `<Protons>`
-from every file it loads, and a template in a separate file carries `override="1"` so that it
-replaces the plain template of the same name.
+from every file it loads, whether it is given to the constructor or to
+{meth}`~protonica.cphforcefield.CpHForceField.loadFile` afterwards, and a template in a separate
+file carries `override="1"` so that it replaces the plain template of the same name. The states of a
+residue are always those of the template in force: where two files define the residue, the one of
+the higher `override` wins in whatever order they are loaded, and a template that overrides a
+titratable one without a `<Protons>` block of its own takes the residue's states away, with a
+warning. The per-state bonded terms described below are derived from the force field as it stands
+when the states are asked for, so a parameter file loaded later is in them.
 
 From there the usual path applies: {class}`~protonica.protonationbuilder.ProtonationBuilder`
 renames the titratable residues, adds the protons and binds the sites,
