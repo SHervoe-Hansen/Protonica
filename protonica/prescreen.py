@@ -77,7 +77,7 @@ class _FrozenDict(dict):
         super().__init__(*args, **kwargs)
 
     def _frozen(self, *args, **kwargs):
-        raise TypeError("InherentPKaPrescreen.inherent_pka is read-only; build a new "
+        raise TypeError("InherentPKaPrescreen.inherentPKa is read-only; build a new "
                         "InherentPKaPrescreen to change it.")
 
     __setitem__ = __delitem__ = __ior__ = _frozen
@@ -108,14 +108,14 @@ class InherentPKaPrescreen:
     and a move stopped there is rejected with the usual rejected-move velocity protocol; stage 2
     accepts a switch that was run with ``min{1, R g_rev/g}``, where ``R`` is the ordinary acceptance
     ratio and ``g_rev = min{1, exp(c + b/kT)}`` the stage-1 probability of the reverse move. With
-    ``leniency_kT = 0`` and the reference pKa as inherent pKa this is exactly the inherent-pKa
+    ``leniencyKT = 0`` and the reference pKa as inherent pKa this is exactly the inherent-pKa
     algorithm of Chen and Roux (2015) and NAMD (Radak et al., 2017): the product of the two stages
     is ``min{1, e^{-b/kT}} min{1, R e^{+b/kT}}`` whatever the sign of ``b``, the factorized
     Metropolis probability, and the inherent pKa cancels in the product.
 
     Attributes
     ----------
-    leniency_kT : float, default=0.0
+    leniencyKT : float, default=0.0
         Leniency ``c`` of the first stage, in units of kT. Zero reproduces the two-step scheme of
         the literature. A product of two Metropolis factors is never larger than the single test on
         their sum, so at zero leniency the split gives away acceptance whenever the chemical term
@@ -123,7 +123,7 @@ class InherentPKaPrescreen:
         have carried, and a favorable one the switch makes uphill. A leniency restores the one-piece
         test for ``|b| <= c kT`` on either side, and one to two kT recovers most of what is lost at
         a small cost in switches run. It does not change what is sampled.
-    inherent_pka : mapping, default={}
+    inherentPKa : mapping, default={}
         Per-site inherent pKa values, keyed by site index (the position of the site in the
         simulation's titration sites). A value applies to every titratable proton of the site; a
         mapping from proton name to value sets each channel (e.g. the two histidine channels). Sites
@@ -147,39 +147,39 @@ class InherentPKaPrescreen:
     the NCMC engine, at pH values away from a site's pKa.
     """
 
-    leniency_kT: float = 0.0
-    inherent_pka: Mapping[int, InherentPKa] = field(default_factory=dict)
+    leniencyKT: float = 0.0
+    inherentPKa: Mapping[int, InherentPKa] = field(default_factory=dict)
 
     def __post_init__(self):
-        c = self.leniency_kT
+        c = self.leniencyKT
         if (isinstance(c, bool) or not isinstance(c, numbers.Real) or not math.isfinite(c)
                 or c < 0.0):
-            raise ValueError(f"leniency_kT must be a finite non-negative number, got {c!r}.")
-        object.__setattr__(self, "leniency_kT", float(c))
-        if self.inherent_pka is not None and not isinstance(self.inherent_pka, Mapping):
-            raise TypeError(f"inherent_pka must be a mapping from site index to inherent pKa, got "
-                            f"{type(self.inherent_pka).__name__}.")
+            raise ValueError(f"leniencyKT must be a finite non-negative number, got {c!r}.")
+        object.__setattr__(self, "leniencyKT", float(c))
+        if self.inherentPKa is not None and not isinstance(self.inherentPKa, Mapping):
+            raise TypeError(f"inherentPKa must be a mapping from site index to inherent pKa, got "
+                            f"{type(self.inherentPKa).__name__}.")
         clean: Dict[int, InherentPKa] = {}
-        for site, value in dict(self.inherent_pka or {}).items():
+        for site, value in dict(self.inherentPKa or {}).items():
             is_index = (isinstance(site, numbers.Integral) and not isinstance(site, bool)) or \
                        (isinstance(site, str) and site.isdigit())
             if not is_index:
-                raise TypeError(f"inherent_pka is keyed by site index (an int), got {site!r}.")
+                raise TypeError(f"inherentPKa is keyed by site index (an int), got {site!r}.")
             site = int(site)
             if isinstance(value, Mapping):
                 entry = {str(k): float(v) for k, v in value.items()}
                 if not entry or not all(math.isfinite(v) for v in entry.values()):
-                    raise ValueError(f"inherent_pka[{site}] must map proton names to finite "
+                    raise ValueError(f"inherentPKa[{site}] must map proton names to finite "
                                      f"values, got {value!r}.")
                 clean[site] = _FrozenDict(entry)
             else:
                 v = float(value)
                 if not math.isfinite(v):
-                    raise ValueError(f"inherent_pka[{site}] must be finite, got {value!r}.")
+                    raise ValueError(f"inherentPKa[{site}] must be finite, got {value!r}.")
                 clean[site] = v
-        object.__setattr__(self, "inherent_pka", _FrozenDict(clean))
+        object.__setattr__(self, "inherentPKa", _FrozenDict(clean))
 
-    def validate(self, titration_sites: List[TitrationSite]) -> None:
+    def validate(self, titrationSites: List[TitrationSite]) -> None:
         """
         Check the overrides against the sites of a simulation.
 
@@ -188,70 +188,70 @@ class InherentPKaPrescreen:
         site or proton would otherwise fall back to the reference pKa in silence, since the chain
         is exact for any value.
         """
-        n_sites = len(titration_sites)
-        for site_index, value in self.inherent_pka.items():
-            if not 0 <= site_index < n_sites:
+        n_sites = len(titrationSites)
+        for siteIndex, value in self.inherentPKa.items():
+            if not 0 <= siteIndex < n_sites:
                 raise ValueError(
-                    f"inherent_pka names site {site_index}, but the simulation has {n_sites} "
+                    f"inherentPKa names site {siteIndex}, but the simulation has {n_sites} "
                     f"titration sites (indices 0 to {n_sites - 1}).")
             if isinstance(value, Mapping):
-                site = titration_sites[site_index]
+                site = titrationSites[siteIndex]
                 known = sorted(site.getTitratableHydrogens())
                 unknown = sorted(set(value) - set(known))
                 if unknown:
                     raise ValueError(
-                        f"inherent_pka[{site_index}] names protons {unknown}, which are not "
-                        f"titratable hydrogens of {site.residue_name} ({known}).")
+                        f"inherentPKa[{siteIndex}] names protons {unknown}, which are not "
+                        f"titratable hydrogens of {site.residueName} ({known}).")
 
     # ------------------------------------------------------------------
     # The inherent chemical term of a move
     # ------------------------------------------------------------------
 
-    def inherent_pka_of(self, site_index: int, residue_name: str, proton: str,
-                        pka_map: Mapping[str, Any]) -> float:
+    def inherentPKaOf(self, siteIndex: int, residueName: str, proton: str,
+                        pKaMap: Mapping[str, Any]) -> float:
         """
         The inherent pKa of one titratable proton: the override for the site if any, else the
-        reference value of the residue type (``residue_name``: the site's pKa-table key, its
-        :attr:`~protonica.titration_data.TitrationSite.reference_key`).
+        reference value of the residue type (``residueName``: the site's pKa-table key, its
+        :attr:`~protonica.titration_data.TitrationSite.referenceKey`).
         """
-        override = self.inherent_pka.get(int(site_index))
+        override = self.inherentPKa.get(int(siteIndex))
         if override is not None:
             if isinstance(override, Mapping):
                 if proton in override:
                     return float(override[proton])
             else:
                 return float(override)
-        residue = pka_map["residues"].get(residue_name, {})
+        residue = pKaMap["residues"].get(residueName, {})
         pka = residue.get(proton, residue.get("default"))
         if pka is None:
             raise ValueError(
-                f"No pKa defined for {residue_name}:{proton}, and no inherent pKa given for site "
-                f"{site_index}.")
+                f"No pKa defined for {residueName}:{proton}, and no inherent pKa given for site "
+                f"{siteIndex}.")
         return float(pka)
 
-    def inherent_bias_kT(self, proposal: Proposal, titration_sites: List[TitrationSite],
-                         pka_map: Mapping[str, Any], pH: float) -> float:
+    def inherentBiasKT(self, proposal: Proposal, titrationSites: List[TitrationSite],
+                         pKaMap: Mapping[str, Any], pH: float) -> float:
         """
         ``b / kT = sum_i nu_i ln10 (pH - pKa_i^(inh))`` over the toggling protons of ``proposal``.
 
-        Mirrors :func:`protonica.titration.protonation_bias` without the reference-energy term and
+        Mirrors :func:`protonica.titration.protonationBias` without the reference-energy term and
         with the inherent pKa; a site that does not change contributes nothing, and a change
         between placements of the same proton (no toggling proton) is an error as there.
         """
         total = 0.0
-        for site_idx, old_idx, new_idx in zip(proposal.sites, proposal.old_states,
-                                              proposal.new_states):
+        for site_idx, old_idx, new_idx in zip(proposal.sites, proposal.oldStates,
+                                              proposal.newStates):
             if old_idx == new_idx:
                 continue
-            site = titration_sites[site_idx]
-            toggling = _toggling_protons(site.protonation_states[old_idx],
-                                         site.protonation_states[new_idx])
+            site = titrationSites[site_idx]
+            toggling = _toggling_protons(site.protonationStates[old_idx],
+                                         site.protonationStates[new_idx])
             if not toggling:
                 raise ValueError(
                     f"No titratable proton toggles at site {site_idx} (residue "
-                    f"{site.residue_name}) for state change {old_idx} -> {new_idx}.")
+                    f"{site.residueName}) for state change {old_idx} -> {new_idx}.")
             for name, nu in toggling:
-                pka = self.inherent_pka_of(site_idx, site.reference_key, name, pka_map)
+                pka = self.inherentPKaOf(site_idx, site.referenceKey, name, pKaMap)
                 total += nu * LN10 * (pH - pka)
         return total
 
@@ -259,7 +259,7 @@ class InherentPKaPrescreen:
     # The two stages
     # ------------------------------------------------------------------
 
-    def log_stage1(self, inherent_bias_kT: float) -> Tuple[float, float]:
+    def logStage1(self, inherentBiasKT: float) -> Tuple[float, float]:
         """
         Log-probabilities of passing stage 1, for the move and for its reverse.
 
@@ -270,5 +270,5 @@ class InherentPKaPrescreen:
             ``g_rev = min{1, exp(c + b/kT)}``; their difference ``ln g_rev - ln g`` is the
             correction stage 2 adds to the log acceptance ratio.
         """
-        return (min(0.0, self.leniency_kT - inherent_bias_kT),
-                min(0.0, self.leniency_kT + inherent_bias_kT))
+        return (min(0.0, self.leniencyKT - inherentBiasKT),
+                min(0.0, self.leniencyKT + inherentBiasKT))

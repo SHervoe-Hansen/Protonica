@@ -76,11 +76,11 @@ def test_linear_perturbation_update_matches_fresh_pme_context(lam):
     updated_system, nonbonded = _build(_Q0[0], _Q0[1])
     context = mm.Context(updated_system, mm.VerletIntegrator(1.0 * u.femtosecond), _REF)
     context.setPositions(positions)
-    atoms_from = [Atom("A", 0, NonBondedParams(_Q0[0], _SIGMA, _EPS)),
+    atomsFrom = [Atom("A", 0, NonBondedParams(_Q0[0], _SIGMA, _EPS)),
                   Atom("B", 1, NonBondedParams(_Q0[1], _SIGMA, _EPS))]
-    atoms_to = [Atom("A", 0, NonBondedParams(_Q1[0], _SIGMA, _EPS)),
+    atomsTo = [Atom("A", 0, NonBondedParams(_Q1[0], _SIGMA, _EPS)),
                 Atom("B", 1, NonBondedParams(_Q1[1], _SIGMA, _EPS))]
-    LinearPerturbation().apply(nonbonded, atoms_from, atoms_to, lam)
+    LinearPerturbation().apply(nonbonded, atomsFrom, atomsTo, lam)
     nonbonded.updateParametersInContext(context)
     energy_updated = (context.getState(getEnergy=True).getPotentialEnergy()
                       .value_in_unit(u.kilojoule_per_mole))

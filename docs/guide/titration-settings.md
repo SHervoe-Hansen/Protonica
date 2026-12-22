@@ -14,16 +14,16 @@ constructed, and a few reside on the integrator.
 
 The {doc}`acceptance criterion <../theory/acceptance-criterion>` combines the solution pH, each residue's
 experimental model-compound pKa, and a calibrated reference free energy $\Delta G_\text{ref}$. Two
-constructor arguments select where those reference energies come from. `forcefield_water` names the
-force-field and water-model combination, and `reference_model` names the charge-neutrality scheme:
+constructor arguments select where those reference energies come from. `forcefieldWater` names the
+force-field and water-model combination, and `referenceModel` names the charge-neutrality scheme:
 
 ```python
 sim = CpHSimulation(topology, system, integrator, sites,
-                    forcefield_water="amber10_tip3p",
-                    reference_model="charge_accumulation")
+                    forcefieldWater="amber10_tip3p",
+                    referenceModel="charge_accumulation")
 ```
 
-Together they point at `protonica/data/reference_energies/<forcefield_water>/<reference_model>.json`.
+Together they point at `protonica/data/reference_energies/<forcefieldWater>/<referenceModel>.json`.
 The default `charge_accumulation` scheme leaves the box non-neutral and relies on the uniform Ewald
 background, and its shipped values are calibrated for amber10/TIP3P. Other force-field combinations must
 be calibrated first (see {doc}`calibration`). How the net-charge change from (de)protonation is handled,
@@ -31,27 +31,27 @@ and the schemes that address it, are covered in {doc}`net-charge`.
 
 ```{warning}
 The alternative `charge_neutralization_K+` scheme, a co-ion neutralization with an explicit potassium
-ion (used with `neutralize=True` and `positive_ion="K+"` at build time), is under construction and not
+ion (used with `neutralize=True` and `positiveIon="K+"` at build time), is under construction and not
 yet calibrated. No reference-energy file is shipped for it, and selecting it raises `NotImplementedError`
 at construction (see {doc}`net-charge`). Use the default `charge_accumulation` scheme for quantitative
 work.
 ```
 
-The loaded energies reside in `sim.titration.gref_map` as a nested dictionary in kJ/mol, and can be
+The loaded energies reside in `sim.titration.grefMap` as a nested dictionary in kJ/mol, and can be
 overridden in place before a run. This is convenient for trying a fresh calibration without editing the
 shipped file:
 
 ```python
-sim.titration.gref_map["residues"]["AS4"]["default"] = -154.7   # kJ/mol
+sim.titration.grefMap["residues"]["AS4"]["default"] = -154.7   # kJ/mol
 ```
 
 ## pKa values
 
 The experimental model-compound pKa values are read from `protonica/data/pKa.json` and held in
-`sim.titration.pka_map`. They can be overridden in the same way:
+`sim.titration.pKaMap`. They can be overridden in the same way:
 
 ```python
-sim.titration.pka_map["residues"]["CYS"]["default"] = 9.0
+sim.titration.pKaMap["residues"]["CYS"]["default"] = 9.0
 ```
 
 Each value is keyed by the proton its deprotonation removes, with `"default"` standing for every
@@ -83,12 +83,12 @@ The mixture is controlled by a {class}`~protonica.moves.Scheduler` passed to the
 from protonica.moves import Scheduler
 
 sim = CpHSimulation(topology, system, integrator, sites,
-                    scheduler=Scheduler(pair_probability=0.25, cutoff_nm=0.2))
+                    scheduler=Scheduler(pairProbability=0.25, cutoff_nm=0.2))
 ```
 
-`pair_probability` is the chance that a site with an eligible, still-unpaired neighbor titrates as a pair
+`pairProbability` is the chance that a site with an eligible, still-unpaired neighbor titrates as a pair
 rather than singly, and `cutoff_nm` sets how close two titrating hydrogens must be for their sites to
-count as neighbors. Setting `pair_probability=0.0` disables proton-transfer moves entirely and runs a
+count as neighbors. Setting `pairProbability=0.0` disables proton-transfer moves entirely and runs a
 pure single-site titration, which requires no geometry. The two move types themselves are fixed, and the
 scheduler tunes only how often pairs are attempted and how a neighbor is defined.
 
@@ -118,12 +118,12 @@ the forward and reverse moves only if the neighbour graph is the same at both en
 
 ```python
 sim = CpHSimulation(topology, system, integrator, sites,
-                    freeze=None, scheduler=Scheduler(pair_probability=0.0))
+                    freeze=None, scheduler=Scheduler(pairProbability=0.0))
 ```
 
 A single-site proposal never reads the geometry, so nothing is left to invalidate. Combining
 `freeze=None` with a scheduler that pairs is refused when the simulation is built, and again on every
-sweep against the proposals actually produced — which also catches a `pair_probability` raised after
+sweep against the proposals actually produced — which also catches a `pairProbability` raised after
 construction, or a scheduler of your own that pairs by another rule.
 
 ## The switch and the acceptance rate
@@ -134,15 +134,15 @@ surroundings relax as the charges change. The two counts are set on the simulati
 
 ```python
 sim = CpHSimulation(topology, system, integrator, sites,
-                    perturbation_steps=400, propagation_steps=50)
+                    perturbationSteps=400, propagationSteps=50)
 ```
 
-`perturbation_steps` is the number of perturbation steps along the charge path, 400 by default, and
-`propagation_steps` is the number of MD steps per perturbation step, 50 by default. By default half of
+`perturbationSteps` is the number of perturbation steps along the charge path, 400 by default, and
+`propagationSteps` is the number of MD steps per perturbation step, 50 by default. By default half of
 them are taken before the perturbation and half after it, which makes the switch exactly time-symmetric
 (its reverse move retraces it; see {doc}`../theory/ncmc-detailed-balance`), so the count must be even.
 The original order, the perturbation followed by the whole propagation, remains available as
-`PropagationKernel(steps_per_segment=..., segment_order="perturb-first")` and takes any count. For full
+`PropagationKernel(stepsPerSegment=..., segmentOrder="perturb-first")` and takes any count. For full
 control, or to change the perturbation itself, a configured {class}`~protonica.ncmc.NCMCDriver` can be
 passed instead of the two shortcuts, and the two forms are mutually exclusive:
 
@@ -150,16 +150,16 @@ passed instead of the two shortcuts, and the two forms are mutually exclusive:
 from protonica.ncmc import NCMCDriver, PropagationKernel
 
 sim = CpHSimulation(topology, system, integrator, sites,
-                    ncmc_driver=NCMCDriver(n_segments=400,
-                                           propagation_kernel=PropagationKernel(steps_per_segment=50)))
+                    ncmcDriver=NCMCDriver(numSegments=400,
+                                           propagationKernel=PropagationKernel(stepsPerSegment=50)))
 ```
 
 A longer switch dissipates less work and so accepts more often, at a proportional increase in cost, and
-`propagation_steps=0` gives an instantaneous switch with no relaxation. The two counts are not, however,
+`propagationSteps=0` gives an instantaneous switch with no relaxation. The two counts are not, however,
 equivalent levers, and a 4000-switch scan settles how they trade
 (`dev/protocol_scan/run_protocol_scan.py`, and {doc}`../theory/parameter-offsets` for why).
 
-`perturbation_steps` is a floor to clear rather than a knob to tune. It is the number of segments $M$
+`perturbationSteps` is a floor to clear rather than a knob to tune. It is the number of segments $M$
 into which the switch is divided, and the penalty for a coarse charge path falls as $1/M$, about
 170 kJ/mol divided by $M$, measured the same on a protein and on a model compound. That is roughly
 1 $k_\mathrm{B}T$ at 70 steps, 0.2 at the default of 400, and immeasurable beyond. Below about 100 it
@@ -177,19 +177,19 @@ precisely the acceptance measured above. Coarsening instead to 80 perturbations 
 1.6%, while the $1/M$ dissipation rises from 0.17 to 0.86 $k_\mathrm{B}T$. The count is bounded from
 both sides and the default sits between them: keep it at 400 and spend elsewhere.
 
-`propagation_steps` is where the budget belongs, because it is what sets the *duration*. On solvated
+`propagationSteps` is where the budget belongs, because it is what sets the *duration*. On solvated
 lysozyme each doubling of the switch length still lowered the mean work by 4.4 kJ/mol at the default 40
 ps, and raised the observed acceptance roughly eightfold, for twice the cost. If a run's acceptance rate
 is low, lengthening the switch is therefore the lever, and it was still strongly net-positive at the
 current default. The gain flattens once acceptance is high: on the model compound, at about 16%
 acceptance, a doubling bought only about twofold.
 
-The health of a run is read from {attr}`~protonica.cphsimulation.CpHSimulation.acceptance_rate`, and it
+The health of a run is read from {attr}`~protonica.cphsimulation.CpHSimulation.acceptanceRate`, and it
 is the first diagnostic to consult. A low rate usually means the switch dissipates too much work for the
 compute spent, and lengthening the switch is the lever to raise it. A rate that remains low even for a
 generous switch is more often a sign that the reference energy is incorrect for the force field in use,
 which is a calibration question (see {doc}`calibration`). When a rejected move restores the previous
-state, `rejection_velocities` decides what happens to the velocities. The default, `"reverse"`, flips
+state, `rejectionVelocities` decides what happens to the velocities. The default, `"reverse"`, flips
 the momenta, whereas `"reinitialize"` redraws them from the Maxwell-Boltzmann distribution.
 
 ## Pre-screening on the inherent pKa
@@ -214,24 +214,24 @@ i.e. a deprotonation two units below the p$K_\mathrm{a}$ runs one switch in a hu
 favorable change always runs. A move stopped there is a rejection and gets the usual rejected-move
 velocity protocol. Two settings tune it:
 
-- `leniency_kT` (default 0) relaxes the first stage by a factor $e^{c}$. Zero is the scheme of the
+- `leniencyKT` (default 0) relaxes the first stage by a factor $e^{c}$. Zero is the scheme of the
   literature; a product of two Metropolis factors is never larger than the single test on their sum,
   so at zero leniency the two stages give away acceptance whenever the chemical term and the work of
   the switch pull in opposite directions. A leniency
   restores the one-piece test for the changes whose chemical term is within $c$ of zero, and one to
   two $k_\mathrm{B}T$ recovers most of what is lost at a small cost in switches run.
-- `inherent_pka` sets per-site values, keyed by site index, either one value per site or one per
+- `inherentPKa` sets per-site values, keyed by site index, either one value per site or one per
   proton name for a residue with several channels (histidine). The true p$K_\mathrm{a}$ of the site
   is the most efficient choice, and a per-site estimate from the equilibration is worth passing in;
   any value is exact. Keep the values fixed during production.
 
 ```python
-prescreen = InherentPKaPrescreen(leniency_kT=1.0, inherent_pka={3: 6.2, 10: {"HD1": 6.0, "HE2": 6.8}})
+prescreen = InherentPKaPrescreen(leniencyKT=1.0, inherentPKa={3: 6.2, 10: {"HD1": 6.0, "HE2": 6.8}})
 ```
 
 The pre-screen never changes what is sampled; it changes how many switches are run, which
-`sim.prescreen_rate` reports next to `sim.acceptance_rate` (the counts themselves are
-`sim.titration.n_attempts`, `n_switches` and `n_accepted`); `sim.switch_acceptance_rate`, the
+`sim.prescreenRate` reports next to `sim.acceptanceRate` (the counts themselves are
+`sim.titration.numAttempts`, `numSwitches` and `numAccepted`); `sim.switchAcceptanceRate`, the
 acceptance per switch actually run, is then the number that diagnoses the switch protocol. It
 applies to single-site changes and proton transfers alike and to both engines, and it pays off where
 the switch is expensive and the sites sit away from their p$K_\mathrm{a}$: in a sweep over a protein
@@ -241,7 +241,7 @@ its exactness are set out in {doc}`../theory/ncmc-detailed-balance`.
 ## What the integrator contributes
 
 The settings above shape the switch, and the integrator carries a few of its own. Its Langevin
-parameters govern the structural MD between sweeps, and `vv_stepsize` (from
+parameters govern the structural MD between sweeps, and `vvStepsize` (from
 {func}`~protonica.integrator.createCpHMDIntegrator`) is the step used inside the switch. The Langevin
 temperature also fixes the temperature that enters the acceptance criterion. Because there is no
 separate runtime temperature setter, changing the temperature requires rebuilding the integrator and
@@ -267,7 +267,7 @@ The dynamics draw theirs inside OpenMM. Set the seed on the structural integrato
 simulation is built, as for any OpenMM run:
 
 ```python
-integrator = createCpHMDIntegrator(langevin_temperature=298.15 * u.kelvin)
+integrator = createCpHMDIntegrator(langevinTemperature=298.15 * u.kelvin)
 integrator.getIntegrator(0).setRandomNumberSeed(12345)
 ```
 
@@ -296,7 +296,7 @@ generator, so a run continued from a checkpoint draws the numbers the uninterrup
 drawn, whatever seed is set.
 
 One thing a seed does not reach: the velocities redrawn after a rejected move under
-`rejection_velocities="reinitialize"`, which OpenMM draws from fresh entropy each time. And a seed
+`rejectionVelocities="reinitialize"`, which OpenMM draws from fresh entropy each time. And a seed
 fixes the random numbers, not the arithmetic: a trajectory repeats bit for bit on the Reference
 platform, or on the CPU platform with one thread, and only statistically elsewhere (see
 {doc}`../theory/finite-precision`). On the Reference platform it also has to be the only simulation

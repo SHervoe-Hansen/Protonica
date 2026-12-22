@@ -1,6 +1,6 @@
 """
 Unit tests for protonica.titration (the MC driver / integration layer): macrostate labeling,
-the per-proton protonation_bias, the assembled _acceptMove criterion (work sign, log_q terms,
+the per-proton protonationBias, the assembled _acceptMove criterion (work sign, log_q terms,
 deterministic vs stochastic branch), the _run_proposal accept/reject bookkeeping, and the
 null-move guard and sweep structure.
 """
@@ -19,7 +19,7 @@ from openmm import unit as u
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
 from protonica.tests._offset_reads import effective_charge
-from protonica.titration import assign_macrostates, protonation_bias, _toggling_protons
+from protonica.titration import assignMacrostates, protonationBias, _toggling_protons
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 from protonica.moves import Proposal, Scheduler
 
@@ -35,26 +35,26 @@ def dummy_simulation():
     system.addForce(nonbonded)
 
     site = TitrationSite(
-        residue_index=0,
-        residue_name="ASP",
-        protonation_states=[
+        residueIndex=0,
+        residueName="ASP",
+        protonationStates=[
             ProtonationState(
                 atoms=[Atom("N", 0, NonBondedParams(-0.5, 1.0, 0.0)),
                        Atom("CA", 1, NonBondedParams(0.5, 1.0, 0.0))],
-                proton_count=0,
+                protonCount=0,
             ),
             ProtonationState(
                 atoms=[Atom("N", 0, NonBondedParams(0.3, 1.0, 0.0)),
                        Atom("CA", 1, NonBondedParams(-0.3, 1.0, 0.0))],
-                proton_count=1,
+                protonCount=1,
             ),
         ],
-        current_state=0,
+        currentState=0,
     )
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(None, system, integrator, [site], platform)
-    # run_ncmc_stage reads positions from the context (for geometry-based pairing), so the
+    # runNCMCStage reads positions from the context (for geometry-based pairing), so the
     # context needs coordinates even though this fixture's default sweep ignores them.
     sim.context.setPositions([mm.Vec3(0.0, 0.0, 0.0), mm.Vec3(0.1, 0.0, 0.0),
                               mm.Vec3(0.2, 0.0, 0.0), mm.Vec3(0.3, 0.0, 0.0)] * u.nanometer)
@@ -67,10 +67,10 @@ def test_run_proposal_treats_null_as_stay(dummy_simulation):
 
     # A null "stay" proposal (new == old). With the guard it is a no-op returning False;
     # without the guard the null would run a pointless zero-work NCMC switch and then be
-    # spuriously accepted (protonation_bias skips the unchanged site -> log_accept 0 -> True).
+    # spuriously accepted (protonationBias skips the unchanged site -> log_accept 0 -> True).
     # We pin the False so removing the guard fails here.
     before = sim.protonation.getStateVector()
-    assert tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[0])) is False
+    assert tm._run_proposal(Proposal(sites=[0], oldStates=[0], newStates=[0])) is False
     assert sim.protonation.getStateVector() == before
 
 
@@ -83,16 +83,16 @@ def _stub_sim(n_sites):
         nb.addParticle(0.0, 1.0, 0.0)
     system.addForce(nb)
     sites = [
-        TitrationSite(residue_index=k, residue_name="X", current_state=0, protonation_states=[
+        TitrationSite(residueIndex=k, residueName="X", currentState=0, protonationStates=[
             ProtonationState(atoms=[Atom("A", 2 * k, NonBondedParams(0.5, 1.0, 0.0)),
-                                    Atom("B", 2 * k + 1, NonBondedParams(-0.5, 1.0, 0.0))], proton_count=0),
+                                    Atom("B", 2 * k + 1, NonBondedParams(-0.5, 1.0, 0.0))], protonCount=0),
             ProtonationState(atoms=[Atom("A", 2 * k, NonBondedParams(-0.5, 1.0, 0.0)),
-                                    Atom("B", 2 * k + 1, NonBondedParams(0.5, 1.0, 0.0))], proton_count=1),
+                                    Atom("B", 2 * k + 1, NonBondedParams(0.5, 1.0, 0.0))], protonCount=1),
         ])
         for k in range(n_sites)
     ]
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), sites,
-                        Platform.getPlatformByName("Reference"), scheduler=Scheduler(pair_probability=0.0))
+                        Platform.getPlatformByName("Reference"), scheduler=Scheduler(pairProbability=0.0))
     sim.context.setPositions([mm.Vec3(i, 0, 0) for i in range(2 * n_sites)] * u.nanometer)
     return sim
 
@@ -110,46 +110,46 @@ def test_run_ncmc_stage_sweeps_every_site_once_and_returns_result(monkeypatch):
         ran.append(proposal.sites[0])
 
     monkeypatch.setattr(tm, "_run_proposal", stub)
-    vector = tm.run_ncmc_stage()
+    vector = tm.runNCMCStage()
 
     assert sorted(ran) == [0, 1, 2]                 # every site swept exactly once
     assert vector == [1, 1, 1]                      # the sweep's result reflects all three flips
 
 
 # ---------------------------------------------------------------------------
-# Move statistics: n_attempts / n_accepted / acceptance_rate
+# Move statistics: numAttempts / numAccepted / acceptanceRate
 # ---------------------------------------------------------------------------
 
 def test_null_proposal_is_not_counted_as_an_attempt(dummy_simulation):
     # A null "stay" short-circuits before the acceptance test, so it must not count toward
     # the acceptance statistics (else the rate would be diluted by every no-op stay).
     tm = dummy_simulation.titration
-    assert (tm.n_attempts, tm.n_accepted) == (0, 0)
-    tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[0]))
-    assert (tm.n_attempts, tm.n_accepted) == (0, 0)
+    assert (tm.numAttempts, tm.numAccepted) == (0, 0)
+    tm._run_proposal(Proposal(sites=[0], oldStates=[0], newStates=[0]))
+    assert (tm.numAttempts, tm.numAccepted) == (0, 0)
 
 
 def test_attempt_counters_track_accept_and_reject_and_reset(dummy_simulation, monkeypatch):
     # Force the acceptance decision so the counter bookkeeping is what is under test: an
-    # accepted move bumps both counters, a rejected move only n_attempts.
+    # accepted move bumps both counters, a rejected move only numAttempts.
     tm = dummy_simulation.titration
 
     monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work, log_correction=0.0: True)
-    tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[1]))   # accept 0 -> 1
-    assert (tm.n_attempts, tm.n_accepted) == (1, 1)
+    tm._run_proposal(Proposal(sites=[0], oldStates=[0], newStates=[1]))   # accept 0 -> 1
+    assert (tm.numAttempts, tm.numAccepted) == (1, 1)
 
     monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work, log_correction=0.0: False)
-    tm._run_proposal(Proposal(sites=[0], old_states=[1], new_states=[0]))   # reject 1 -> 0
-    assert (tm.n_attempts, tm.n_accepted) == (2, 1)
-    assert tm.acceptance_rate == pytest.approx(0.5)
+    tm._run_proposal(Proposal(sites=[0], oldStates=[1], newStates=[0]))   # reject 1 -> 0
+    assert (tm.numAttempts, tm.numAccepted) == (2, 1)
+    assert tm.acceptanceRate == pytest.approx(0.5)
 
     tm.resetCounts()
-    assert (tm.n_attempts, tm.n_accepted) == (0, 0)
-    assert math.isnan(tm.acceptance_rate)           # nan again once no moves are on record
+    assert (tm.numAttempts, tm.numAccepted) == (0, 0)
+    assert math.isnan(tm.acceptanceRate)           # nan again once no moves are on record
 
 
 # ---------------------------------------------------------------------------
-# assign_macrostates: pKa-signature macrostate labels
+# assignMacrostates: pKa-signature macrostate labels
 #
 # A microstate's macrostate is the sorted tuple of reference pKa values of the titratable
 # protons it carries. States sharing a signature are representationally degenerate and are
@@ -167,32 +167,32 @@ def _proton(name, charge):
 def test_assign_macrostates_collapses_carboxylate_placements():
     # AS4: deprotonated, plus two protonated placements (OD1 / OD2) sharing one pKa.
     site = TitrationSite(
-        residue_index=0, residue_name="AS4",
-        protonation_states=[
-            ProtonationState(atoms=[_proton("HD11", 0.0), _proton("HD21", 0.0)], proton_count=0),
-            ProtonationState(atoms=[_proton("HD11", 0.4), _proton("HD21", 0.0)], proton_count=1),
-            ProtonationState(atoms=[_proton("HD11", 0.0), _proton("HD21", 0.4)], proton_count=1),
+        residueIndex=0, residueName="AS4",
+        protonationStates=[
+            ProtonationState(atoms=[_proton("HD11", 0.0), _proton("HD21", 0.0)], protonCount=0),
+            ProtonationState(atoms=[_proton("HD11", 0.4), _proton("HD21", 0.0)], protonCount=1),
+            ProtonationState(atoms=[_proton("HD11", 0.0), _proton("HD21", 0.4)], protonCount=1),
         ],
-        current_state=0,
+        currentState=0,
     )
-    assign_macrostates([site], _PKA_MAP)
-    labels = [s.macrostate for s in site.protonation_states]
+    assignMacrostates([site], _PKA_MAP)
+    labels = [s.macrostate for s in site.protonationStates]
     assert labels[0] == ()                        # deprotonated: no titratable proton present
     assert labels[1] == labels[2] == (3.9,)       # both placements collapse to one macrostate
 
 
 def test_assign_macrostates_splits_histidine_tautomers():
     site = TitrationSite(
-        residue_index=0, residue_name="HIP",
-        protonation_states=[
-            ProtonationState(atoms=[_proton("HD1", 0.4), _proton("HE2", 0.4)], proton_count=2),  # HIP
-            ProtonationState(atoms=[_proton("HD1", 0.4), _proton("HE2", 0.0)], proton_count=1),  # HID
-            ProtonationState(atoms=[_proton("HD1", 0.0), _proton("HE2", 0.4)], proton_count=1),  # HIE
+        residueIndex=0, residueName="HIP",
+        protonationStates=[
+            ProtonationState(atoms=[_proton("HD1", 0.4), _proton("HE2", 0.4)], protonCount=2),  # HIP
+            ProtonationState(atoms=[_proton("HD1", 0.4), _proton("HE2", 0.0)], protonCount=1),  # HID
+            ProtonationState(atoms=[_proton("HD1", 0.0), _proton("HE2", 0.4)], protonCount=1),  # HIE
         ],
-        current_state=0,
+        currentState=0,
     )
-    assign_macrostates([site], _PKA_MAP)
-    labels = [s.macrostate for s in site.protonation_states]
+    assignMacrostates([site], _PKA_MAP)
+    labels = [s.macrostate for s in site.protonationStates]
     assert labels[0] == (6.5, 7.1)                # HIP carries both protons
     assert labels[1] == (6.5,)                    # HID and HIE are DISTINCT macrostates
     assert labels[2] == (7.1,)
@@ -202,19 +202,19 @@ def test_assign_macrostates_splits_histidine_tautomers():
 def test_assign_macrostates_leaves_unknown_residue_unlabeled():
     # A residue absent from the pKa map stays unlabeled -> the move base falls back to pc.
     site = TitrationSite(
-        residue_index=0, residue_name="ZZZ",
-        protonation_states=[
-            ProtonationState(atoms=[_proton("HX", 0.0)], proton_count=0),
-            ProtonationState(atoms=[_proton("HX", 0.4)], proton_count=1),
+        residueIndex=0, residueName="ZZZ",
+        protonationStates=[
+            ProtonationState(atoms=[_proton("HX", 0.0)], protonCount=0),
+            ProtonationState(atoms=[_proton("HX", 0.4)], protonCount=1),
         ],
-        current_state=0,
+        currentState=0,
     )
-    assign_macrostates([site], _PKA_MAP)
-    assert all(s.macrostate is None for s in site.protonation_states)
+    assignMacrostates([site], _PKA_MAP)
+    assert all(s.macrostate is None for s in site.protonationStates)
 
 
 # ---------------------------------------------------------------------------
-# protonation_bias: the per-proton semi-grand-canonical acceptance term
+# protonationBias: the per-proton semi-grand-canonical acceptance term
 #
 #   bias = sum_i nu_i [ kT ln10 (pH - pKa_i) + Delta G_ref_i ]  over toggling protons.
 #
@@ -226,11 +226,11 @@ def test_assign_macrostates_leaves_unknown_residue_unlabeled():
 _RT = u.MOLAR_GAS_CONSTANT_R * (298.15 * u.kelvin)
 
 
-def _pstate(charges, proton_count):
+def _pstate(charges, protonCount):
     """A ProtonationState from a {atom_name: charge} mapping."""
     return ProtonationState(
         atoms=[Atom(name, 0, NonBondedParams(charge, 1.0, 0.0)) for name, charge in charges.items()],
-        proton_count=proton_count,
+        protonCount=protonCount,
     )
 
 
@@ -241,62 +241,62 @@ def test_toggling_protons_identifies_added_and_removed():
 
 
 def test_protonation_bias_single_deprotonation():
-    site = TitrationSite(residue_index=0, residue_name="AS4", current_state=0,
-                         protonation_states=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.0}, 0)])
+    site = TitrationSite(residueIndex=0, residueName="AS4", currentState=0,
+                         protonationStates=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.0}, 0)])
     pka = {"residues": {"AS4": {"default": 3.9}}}
     gref = {"residues": {"AS4": {"default": 0.0}}}
-    bias = protonation_bias(Proposal(sites=[0], old_states=[0], new_states=[1]),
-                            [site], pka, gref, pH=7.0, rt_energy=_RT)
+    bias = protonationBias(Proposal(sites=[0], oldStates=[0], newStates=[1]),
+                            [site], pka, gref, pH=7.0, rtEnergy=_RT)
     # nu = -1 (proton removed): bias = -kT ln10 (pH - pKa)
     assert float(bias / _RT) == pytest.approx(-math.log(10) * (7.0 - 3.9))
 
 
 def test_protonation_bias_histidine_tautomerization_keeps_pka_difference():
-    site = TitrationSite(residue_index=0, residue_name="HIP", current_state=1, protonation_states=[
+    site = TitrationSite(residueIndex=0, residueName="HIP", currentState=1, protonationStates=[
         _pstate({"HD1": 0.4, "HE2": 0.4}, 2),   # HIP
         _pstate({"HD1": 0.4, "HE2": 0.0}, 1),   # HID
         _pstate({"HD1": 0.0, "HE2": 0.4}, 1),   # HIE
     ])
     pka = {"residues": {"HIP": {"HD1": 6.5, "HE2": 7.1}}}
     gref = {"residues": {"HIP": {"HD1": 0.0, "HE2": 0.0}}}
-    bias = protonation_bias(Proposal(sites=[0], old_states=[1], new_states=[2]),   # HID -> HIE
-                            [site], pka, gref, pH=7.0, rt_energy=_RT)
+    bias = protonationBias(Proposal(sites=[0], oldStates=[1], newStates=[2]),   # HID -> HIE
+                            [site], pka, gref, pH=7.0, rtEnergy=_RT)
     # nu_HD1 = -1, nu_HE2 = +1  ->  -(pH-6.5) + (pH-7.1) = 6.5 - 7.1  (pH cancels)
     assert float(bias / _RT) == pytest.approx(math.log(10) * (6.5 - 7.1))
     assert abs(float(bias / _RT)) > 1e-6      # NOT zero -- the fix over the old total-Delta-n code
 
 
 def test_protonation_bias_degenerate_tautomer_cancels():
-    site = TitrationSite(residue_index=0, residue_name="AS4", current_state=0, protonation_states=[
+    site = TitrationSite(residueIndex=0, residueName="AS4", currentState=0, protonationStates=[
         _pstate({"HD11": 0.4, "HD21": 0.0}, 1),   # proton on OD1
         _pstate({"HD11": 0.0, "HD21": 0.4}, 1),   # proton on OD2 (same pKa)
     ])
     pka = {"residues": {"AS4": {"default": 3.9}}}
     gref = {"residues": {"AS4": {"default": 0.0}}}
-    bias = protonation_bias(Proposal(sites=[0], old_states=[0], new_states=[1]),
-                            [site], pka, gref, pH=7.0, rt_energy=_RT)
+    bias = protonationBias(Proposal(sites=[0], oldStates=[0], newStates=[1]),
+                            [site], pka, gref, pH=7.0, rtEnergy=_RT)
     assert float(bias / _RT) == pytest.approx(0.0, abs=1e-12)
 
 
 def test_protonation_bias_reference_energy_isolated_at_pH_equals_pKa():
-    site = TitrationSite(residue_index=0, residue_name="AS4", current_state=0,
-                         protonation_states=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.0}, 0)])
+    site = TitrationSite(residueIndex=0, residueName="AS4", currentState=0,
+                         protonationStates=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.0}, 0)])
     pka = {"residues": {"AS4": {"default": 3.9}}}
     gref = {"residues": {"AS4": {"default": 5.0}}}       # kJ/mol
     # At pH = pKa the pKa term vanishes, isolating the reference term: nu * Delta G_ref = -5.0.
-    bias = protonation_bias(Proposal(sites=[0], old_states=[0], new_states=[1]),
-                            [site], pka, gref, pH=3.9, rt_energy=_RT)
+    bias = protonationBias(Proposal(sites=[0], oldStates=[0], newStates=[1]),
+                            [site], pka, gref, pH=3.9, rtEnergy=_RT)
     assert bias.value_in_unit(u.kilojoule_per_mole) == pytest.approx(-5.0)
 
 
 def test_protonation_bias_raises_without_reference_energy():
-    site = TitrationSite(residue_index=0, residue_name="AS4", current_state=0,
-                         protonation_states=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.0}, 0)])
+    site = TitrationSite(residueIndex=0, residueName="AS4", currentState=0,
+                         protonationStates=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.0}, 0)])
     pka = {"residues": {"AS4": {"default": 3.9}}}
     gref = {"residues": {}}                               # AS4 missing
     with pytest.raises(ValueError):
-        protonation_bias(Proposal(sites=[0], old_states=[0], new_states=[1]),
-                         [site], pka, gref, pH=7.0, rt_energy=_RT)
+        protonationBias(Proposal(sites=[0], oldStates=[0], newStates=[1]),
+                         [site], pka, gref, pH=7.0, rtEnergy=_RT)
 
 
 def test_protonation_bias_skips_unchanged_site_in_pair():
@@ -304,14 +304,14 @@ def test_protonation_bias_skips_unchanged_site_in_pair():
     # branch must contribute nothing, so the bias equals the single changed-site (AS4) term
     # alone. Teeth: without the guard, the unchanged site would fall through to _toggling_protons
     # on identical states (empty) and spuriously raise "No titratable proton toggles".
-    as4 = TitrationSite(residue_index=0, residue_name="AS4", current_state=0,
-                        protonation_states=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.0}, 0)])
-    lys = TitrationSite(residue_index=1, residue_name="LYS", current_state=1,
-                        protonation_states=[_pstate({"HZ1": 0.0}, 0), _pstate({"HZ1": 0.4}, 1)])
+    as4 = TitrationSite(residueIndex=0, residueName="AS4", currentState=0,
+                        protonationStates=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.0}, 0)])
+    lys = TitrationSite(residueIndex=1, residueName="LYS", currentState=1,
+                        protonationStates=[_pstate({"HZ1": 0.0}, 0), _pstate({"HZ1": 0.4}, 1)])
     pka = {"residues": {"AS4": {"default": 3.9}, "LYS": {"default": 10.5}}}
     gref = {"residues": {"AS4": {"default": 0.0}, "LYS": {"default": 0.0}}}
-    prop = Proposal(sites=[0, 1], old_states=[0, 1], new_states=[1, 1])   # AS4 0->1; LYS 1->1 (stay)
-    bias = protonation_bias(prop, [as4, lys], pka, gref, pH=7.0, rt_energy=_RT)
+    prop = Proposal(sites=[0, 1], oldStates=[0, 1], newStates=[1, 1])   # AS4 0->1; LYS 1->1 (stay)
+    bias = protonationBias(prop, [as4, lys], pka, gref, pH=7.0, rtEnergy=_RT)
     # Only AS4 contributes: proton removed (nu = -1) -> -kT ln10 (pH - pKa).
     assert float(bias / _RT) == pytest.approx(-math.log(10) * (7.0 - 3.9))
 
@@ -319,33 +319,33 @@ def test_protonation_bias_skips_unchanged_site_in_pair():
 def test_protonation_bias_raises_when_changed_site_has_no_toggling_proton():
     # A state change (old != new) between two microstates with IDENTICAL proton charges has no
     # toggling proton: the semi-grand term is undefined and must raise, not silently add zero.
-    site = TitrationSite(residue_index=0, residue_name="AS4", current_state=0,
-                         protonation_states=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.4}, 1)])
+    site = TitrationSite(residueIndex=0, residueName="AS4", currentState=0,
+                         protonationStates=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.4}, 1)])
     pka = {"residues": {"AS4": {"default": 3.9}}}
     gref = {"residues": {"AS4": {"default": 0.0}}}
     with pytest.raises(ValueError, match="No titratable proton toggles"):
-        protonation_bias(Proposal(sites=[0], old_states=[0], new_states=[1]),
-                         [site], pka, gref, pH=7.0, rt_energy=_RT)
+        protonationBias(Proposal(sites=[0], oldStates=[0], newStates=[1]),
+                         [site], pka, gref, pH=7.0, rtEnergy=_RT)
 
 
 def test_protonation_bias_raises_without_pka():
     # A toggling proton whose residue has no pKa (and no default) must raise -- the pKa carries
     # the proton's standard chemical potential, so the criterion cannot be assembled without it.
     # (Complements test_protonation_bias_raises_without_reference_energy, the gref-missing branch.)
-    site = TitrationSite(residue_index=0, residue_name="AS4", current_state=0,
-                         protonation_states=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.0}, 0)])
+    site = TitrationSite(residueIndex=0, residueName="AS4", currentState=0,
+                         protonationStates=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.0}, 0)])
     pka = {"residues": {}}                               # AS4 missing -> no pKa, no default
     gref = {"residues": {"AS4": {"default": 0.0}}}
     with pytest.raises(ValueError, match="No pKa defined"):
-        protonation_bias(Proposal(sites=[0], old_states=[0], new_states=[1]),
-                         [site], pka, gref, pH=7.0, rt_energy=_RT)
+        protonationBias(Proposal(sites=[0], oldStates=[0], newStates=[1]),
+                         [site], pka, gref, pH=7.0, rtEnergy=_RT)
 
 
 def test_titration_manager_loads_gref_map(dummy_simulation):
     tm = dummy_simulation.titration
-    assert tm.reference_model == "charge_accumulation"
-    assert tm.gref_map["metadata"]["units"] == "kJ/mol"
-    assert "HIP" in tm.gref_map["residues"]
+    assert tm.referenceModel == "charge_accumulation"
+    assert tm.grefMap["metadata"]["units"] == "kJ/mol"
+    assert "HIP" in tm.grefMap["residues"]
 
 
 def test_unknown_reference_model_raises():
@@ -355,18 +355,18 @@ def test_unknown_reference_model_raises():
         system.addParticle(1.0)
         nb.addParticle(0.0, 1.0, 0.0)
     system.addForce(nb)
-    site = TitrationSite(residue_index=0, residue_name="ASP", current_state=0,
-                         protonation_states=[_pstate({"N": -0.5, "CA": 0.5}, 0),
+    site = TitrationSite(residueIndex=0, residueName="ASP", currentState=0,
+                         protonationStates=[_pstate({"N": -0.5, "CA": 0.5}, 0),
                                              _pstate({"N": 0.3, "CA": -0.3}, 1)])
     with pytest.raises(FileNotFoundError):
         CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                      Platform.getPlatformByName("Reference"), reference_model="does_not_exist")
+                      Platform.getPlatformByName("Reference"), referenceModel="does_not_exist")
 
 
 def test_reference_energy_units_guard_rejects_non_kjmol():
     # The acceptance criterion adds Delta G_ref in kJ/mol; a reference-energy file declaring any
     # other unit must be rejected at construction, not silently misinterpreted. Write a throwaway
-    # reference_model whose metadata says kcal/mol and confirm the guard fires (then clean it up).
+    # referenceModel whose metadata says kcal/mol and confirm the guard fires (then clean it up).
     ref_dir = os.path.join(os.path.dirname(__file__), "..", "data",
                            "reference_energies", "amber10_tip3p")
     bad_path = os.path.join(ref_dir, "_pytest_bad_units.json")
@@ -379,12 +379,12 @@ def test_reference_energy_units_guard_rejects_non_kjmol():
             system.addParticle(1.0)
             nb.addParticle(0.0, 1.0, 0.0)
         system.addForce(nb)
-        site = TitrationSite(residue_index=0, residue_name="ASP", current_state=0,
-                             protonation_states=[_pstate({"N": -0.5, "CA": 0.5}, 0),
+        site = TitrationSite(residueIndex=0, residueName="ASP", currentState=0,
+                             protonationStates=[_pstate({"N": -0.5, "CA": 0.5}, 0),
                                                  _pstate({"N": 0.3, "CA": -0.3}, 1)])
         with pytest.raises(ValueError, match="kJ/mol"):
             CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                          Platform.getPlatformByName("Reference"), reference_model="_pytest_bad_units")
+                          Platform.getPlatformByName("Reference"), referenceModel="_pytest_bad_units")
     finally:
         os.remove(bad_path)
 
@@ -400,32 +400,32 @@ def test_uncalibrated_reference_model_raises_not_implemented():
         system.addParticle(1.0)
         nb.addParticle(0.0, 1.0, 0.0)
     system.addForce(nb)
-    site = TitrationSite(residue_index=0, residue_name="ASP", current_state=0,
-                         protonation_states=[_pstate({"N": -0.5, "CA": 0.5}, 0),
+    site = TitrationSite(residueIndex=0, residueName="ASP", currentState=0,
+                         protonationStates=[_pstate({"N": -0.5, "CA": 0.5}, 0),
                                              _pstate({"N": 0.3, "CA": -0.3}, 1)])
     with pytest.raises(NotImplementedError, match="not yet calibrated"):
         CpHSimulation(None, system, createCpHMDIntegrator(), [site],
                       Platform.getPlatformByName("Reference"),
-                      reference_model="charge_neutralization_K+")
+                      referenceModel="charge_neutralization_K+")
 
 
 def test_assign_macrostates_partial_resolution_leaves_none():
     # HIP with both HD1 and HE2 toggling, but the pKa map defines only HD1 (no HE2, no default):
     # any state carrying HE2 is unresolved -> macrostate None; the HD1-only tautomer resolves.
-    site = TitrationSite(residue_index=0, residue_name="HIP", current_state=0, protonation_states=[
-        ProtonationState(atoms=[_proton("HD1", 0.4), _proton("HE2", 0.4)], proton_count=2),   # HIP
-        ProtonationState(atoms=[_proton("HD1", 0.4), _proton("HE2", 0.0)], proton_count=1),   # HID
-        ProtonationState(atoms=[_proton("HD1", 0.0), _proton("HE2", 0.4)], proton_count=1),   # HIE
+    site = TitrationSite(residueIndex=0, residueName="HIP", currentState=0, protonationStates=[
+        ProtonationState(atoms=[_proton("HD1", 0.4), _proton("HE2", 0.4)], protonCount=2),   # HIP
+        ProtonationState(atoms=[_proton("HD1", 0.4), _proton("HE2", 0.0)], protonCount=1),   # HID
+        ProtonationState(atoms=[_proton("HD1", 0.0), _proton("HE2", 0.4)], protonCount=1),   # HIE
     ])
-    assign_macrostates([site], {"residues": {"HIP": {"HD1": 6.5}}})
-    labels = [s.macrostate for s in site.protonation_states]
+    assignMacrostates([site], {"residues": {"HIP": {"HD1": 6.5}}})
+    labels = [s.macrostate for s in site.protonationStates]
     assert labels[0] is None          # HIP carries HE2 (no pKa) -> unresolved
     assert labels[1] == (6.5,)        # HID carries only HD1 -> resolved
     assert labels[2] is None          # HIE carries HE2 -> unresolved
 
 
 # ---------------------------------------------------------------------------
-# _acceptMove: the assembled criterion  log P = -W/RT - bias/RT + (log_q_rev - log_q_fwd)
+# _acceptMove: the assembled criterion  log P = -W/RT - bias/RT + (logQRev - logQFwd)
 #
 # The transition-matrix DB tests validate a test-LOCAL kernel; these exercise the SHIPPING
 # _acceptMove, giving the work sign and the log_q terms real teeth (a dropped/flipped sign
@@ -440,7 +440,7 @@ def _accept_sim(pH):
         system.addParticle(12.0)
         nb.addParticle(0.0, 0.3, 0.5)
     system.addForce(nb)
-    site = TitrationSite(residue_index=0, residue_name="AS4", current_state=0, protonation_states=[
+    site = TitrationSite(residueIndex=0, residueName="AS4", currentState=0, protonationStates=[
         _pstate({"OD1": -0.8, "HD11": 0.0}, 0),
         _pstate({"OD1": -0.5, "HD11": 0.4}, 1),
     ])
@@ -449,22 +449,22 @@ def _accept_sim(pH):
     sim.setpH(pH)
     # Pin dG_ref = 0 for the site so these acceptance-mechanics tests isolate the work sign and the
     # log_q terms: the site's dG_ref is otherwise a constant bias, and the shipped calibrated default
-    # (AS4 ~ -155 kJ/mol) would swamp the terms under test. (protonation_bias itself is exercised
+    # (AS4 ~ -155 kJ/mol) would swamp the terms under test. (protonationBias itself is exercised
     # against real dG_ref elsewhere.)
-    sim.titration.gref_map["residues"]["AS4"] = {"default": 0.0}
+    sim.titration.grefMap["residues"]["AS4"] = {"default": 0.0}
     return sim
 
 
 def test_acceptMove_accepts_deterministically_when_favorable():
     sim = _accept_sim(pH=7.0)
     # Deprotonation at pH 7 >> pKa 3.9 is favorable; a strongly negative work makes log_accept >> 0.
-    proposal = Proposal(sites=[0], old_states=[1], new_states=[0])
+    proposal = Proposal(sites=[0], oldStates=[1], newStates=[0])
     assert sim.titration._acceptMove(proposal, -100.0 * u.kilojoule_per_mole) is True
 
 
 def test_acceptMove_work_sign_controls_acceptance():
     sim = _accept_sim(pH=3.9)                             # pH = pKa -> deprotonation bias = 0
-    proposal = Proposal(sites=[0], old_states=[1], new_states=[0])
+    proposal = Proposal(sites=[0], oldStates=[1], newStates=[0])
     random.seed(0)
     assert sim.titration._acceptMove(proposal, +50.0 * u.kilojoule_per_mole) is False   # dissipative
     assert sim.titration._acceptMove(proposal, -50.0 * u.kilojoule_per_mole) is True    # favorable
@@ -472,11 +472,11 @@ def test_acceptMove_work_sign_controls_acceptance():
 
 def test_acceptMove_matches_independent_log_accept():
     sim = _accept_sim(pH=5.0)
-    proposal = Proposal(sites=[0], old_states=[0], new_states=[1])
+    proposal = Proposal(sites=[0], oldStates=[0], newStates=[1])
     work = 8.0 * u.kilojoule_per_mole
     rt = sim._RT()
-    bias = protonation_bias(proposal, sim._titration_data.titration_sites,
-                            sim.titration.pka_map, sim.titration.gref_map, 5.0, rt)
+    bias = protonationBias(proposal, sim._titration_data.titrationSites,
+                            sim.titration.pKaMap, sim.titration.grefMap, 5.0, rt)
     expected = float(-(work / rt) - (bias / rt))         # log_q = 0
     random.seed(777)
     draw = math.log(random.random())
@@ -487,28 +487,28 @@ def test_acceptMove_matches_independent_log_accept():
 
 def test_acceptMove_uses_log_q_terms():
     sim = _accept_sim(pH=3.9)                             # deprotonation bias = 0 at pH = pKa
-    base = dict(sites=[0], old_states=[1], new_states=[0])
+    base = dict(sites=[0], oldStates=[1], newStates=[0])
     random.seed(0)
-    # log_q_rev - log_q_fwd = +10 lifts a work=15 move (log_accept ~ -6 without it) to acceptance;
+    # logQRev - logQFwd = +10 lifts a work=15 move (log_accept ~ -6 without it) to acceptance;
     # dropping the term would reject -> teeth.
     assert sim.titration._acceptMove(
-        Proposal(**base, log_q_fwd=0.0, log_q_rev=10.0), 15.0 * u.kilojoule_per_mole) is True
-    # log_q_rev - log_q_fwd = -10 rejects a work=0 move; dropping the term would accept -> teeth.
+        Proposal(**base, logQFwd=0.0, logQRev=10.0), 15.0 * u.kilojoule_per_mole) is True
+    # logQRev - logQFwd = -10 rejects a work=0 move; dropping the term would accept -> teeth.
     assert sim.titration._acceptMove(
-        Proposal(**base, log_q_fwd=10.0, log_q_rev=0.0), 0.0 * u.kilojoule_per_mole) is False
+        Proposal(**base, logQFwd=10.0, logQRev=0.0), 0.0 * u.kilojoule_per_mole) is False
 
 
 def test_protonation_bias_pair_transfer_across_two_residues():
     # A 2-site transfer: AS4 donates (nu=-1), LYS accepts (nu=+1). The pH cancels (net Delta n = 0),
-    # leaving the pKa difference -- verifies the per-site summation in protonation_bias.
-    as4 = TitrationSite(residue_index=0, residue_name="AS4", current_state=1, protonation_states=[
+    # leaving the pKa difference -- verifies the per-site summation in protonationBias.
+    as4 = TitrationSite(residueIndex=0, residueName="AS4", currentState=1, protonationStates=[
         _pstate({"OD1": -0.8, "HD11": 0.0}, 0), _pstate({"OD1": -0.5, "HD11": 0.4}, 1)])
-    lys = TitrationSite(residue_index=1, residue_name="LYS", current_state=0, protonation_states=[
+    lys = TitrationSite(residueIndex=1, residueName="LYS", currentState=0, protonationStates=[
         _pstate({"NZ": -0.3, "HZ1": 0.0}, 0), _pstate({"NZ": -0.1, "HZ1": 0.4}, 1)])
     pka = {"residues": {"AS4": {"default": 3.9}, "LYS": {"default": 10.5}}}
     gref = {"residues": {"AS4": {"default": 0.0}, "LYS": {"default": 0.0}}}
-    prop = Proposal(sites=[0, 1], old_states=[1, 0], new_states=[0, 1])   # AS4 1->0, LYS 0->1
-    bias = protonation_bias(prop, [as4, lys], pka, gref, pH=7.0, rt_energy=_RT)
+    prop = Proposal(sites=[0, 1], oldStates=[1, 0], newStates=[0, 1])   # AS4 1->0, LYS 0->1
+    bias = protonationBias(prop, [as4, lys], pka, gref, pH=7.0, rtEnergy=_RT)
     assert float(bias / _RT) == pytest.approx(math.log(10) * (3.9 - 10.5))   # pH cancels
 
 
@@ -531,14 +531,14 @@ def _live_sim(pH):
     top.addAtom("HD11", app.element.hydrogen, res)
     hoh = top.addResidue("HOH", chain)
     top.addAtom("O", app.element.oxygen, hoh)
-    site = TitrationSite(residue_index=0, residue_name="AS4", current_state=0, protonation_states=[
+    site = TitrationSite(residueIndex=0, residueName="AS4", currentState=0, protonationStates=[
         ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.8, 0.3, 0.5)),
-                                Atom("HD11", 1, NonBondedParams(0.0, 0.3, 0.5))], proton_count=0),
+                                Atom("HD11", 1, NonBondedParams(0.0, 0.3, 0.5))], protonCount=0),
         ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.5, 0.3, 0.5)),
-                                Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], proton_count=1),
+                                Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], protonCount=1),
     ])
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
-                        Platform.getPlatformByName("Reference"), scheduler=Scheduler(pair_probability=0.0))
+                        Platform.getPlatformByName("Reference"), scheduler=Scheduler(pairProbability=0.0))
     sim.setpH(pH)
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 3)
@@ -553,7 +553,7 @@ def _hd11_charge(sim):
     force's base parameters (``getParticleParameters`` stays at the reference state), so a switch
     is observed through the effective charge rather than by reading the base charge back.
     """
-    return effective_charge(sim.nonbonded_force, sim.context, 1)
+    return effective_charge(sim.nonbondedForce, sim.context, 1)
 
 
 def test_run_proposal_accept_advances_state_and_charges(monkeypatch):
@@ -561,7 +561,7 @@ def test_run_proposal_accept_advances_state_and_charges(monkeypatch):
     tm = sim.titration
     monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work, log_correction=0.0: True)
     assert sim.protonation.getStateVector() == [0]
-    tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    tm._run_proposal(Proposal(sites=[0], oldStates=[0], newStates=[1]))
     assert sim.protonation.getStateVector() == [1]                  # bookkeeping advanced
     assert _hd11_charge(sim) == pytest.approx(0.4)                  # Context holds protonated charge
 
@@ -570,7 +570,7 @@ def test_run_proposal_reject_restores_state_and_charges(monkeypatch):
     sim = _live_sim(pH=7.0)
     tm = sim.titration
     monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work, log_correction=0.0: False)
-    tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    tm._run_proposal(Proposal(sites=[0], oldStates=[0], newStates=[1]))
     assert sim.protonation.getStateVector() == [0]                  # reverted
     # NCMC set HD11 to 0.4 mid-switch; the authoritative reject must restore the 0.0 dummy charge.
     assert _hd11_charge(sim) == pytest.approx(0.0)
@@ -583,7 +583,7 @@ def test_run_proposal_reject_reverses_velocities_through_driver(monkeypatch):
     # with the forces of the old state. Capture v0 and F(x0), force a reject, and compare.
     sim = _live_sim(pH=7.0)
     tm = sim.titration
-    assert tm.ncmc_move.rejection_velocities == "reverse"           # the default protocol under test
+    assert tm.ncmcMove.rejectionVelocities == "reverse"           # the default protocol under test
     state = sim.context.getState(getVelocities=True, getForces=True)
     v0 = state.getVelocities(asNumpy=True).value_in_unit(u.nanometer / u.picosecond)
     f0 = state.getForces(asNumpy=True).value_in_unit(u.kilojoule_per_mole / u.nanometer)
@@ -591,7 +591,7 @@ def test_run_proposal_reject_reverses_velocities_through_driver(monkeypatch):
     mass = np.array([system.getParticleMass(i).value_in_unit(u.dalton) for i in range(system.getNumParticles())])
     dt = sim.integrator.getIntegrator(0).getStepSize().value_in_unit(u.picosecond)
     monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work, log_correction=0.0: False)
-    tm._run_proposal(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    tm._run_proposal(Proposal(sites=[0], oldStates=[0], newStates=[1]))
     v1 = sim.context.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(
         u.nanometer / u.picosecond)
     np.testing.assert_allclose(v1, -(np.asarray(v0) + dt * f0 / mass[:, None]), rtol=1e-6, atol=1e-9)
@@ -609,7 +609,7 @@ def test_ncmc_driver_threads_through_to_the_move():
             system.addParticle(12.0)
             nb.addParticle(0.0, 0.3, 0.5)
         system.addForce(nb)
-        site = TitrationSite(residue_index=0, residue_name="AS4", current_state=0, protonation_states=[
+        site = TitrationSite(residueIndex=0, residueName="AS4", currentState=0, protonationStates=[
             _pstate({"OD1": -0.8, "HD11": 0.0}, 0),
             _pstate({"OD1": -0.5, "HD11": 0.4}, 1),
         ])
@@ -617,21 +617,21 @@ def test_ncmc_driver_threads_through_to_the_move():
                              Platform.getPlatformByName("Reference"), **kwargs)
 
     # Default (no driver) uses NCMCDriver() defaults: 400 perturbation steps x 50 propagation steps.
-    default_driver = _sim().titration.ncmc_move.driver
-    assert default_driver.n_segments == 400
-    assert default_driver.propagation_kernel.steps_per_segment == 50
+    default_driver = _sim().titration.ncmcMove.driver
+    assert default_driver.numSegments == 400
+    assert default_driver.propagationKernel.stepsPerSegment == 50
 
     # A configured driver threads CpHSimulation -> TitrationManager -> NCMCMove unchanged.
-    driver = NCMCDriver(n_segments=7, propagation_kernel=PropagationKernel(steps_per_segment=4))
-    assert _sim(ncmc_driver=driver).titration.ncmc_move.driver is driver
+    driver = NCMCDriver(numSegments=7, propagationKernel=PropagationKernel(stepsPerSegment=4))
+    assert _sim(ncmcDriver=driver).titration.ncmcMove.driver is driver
 
-    # The scalar shortcuts build the driver: perturbation_steps -> n_segments and
-    # propagation_steps -> steps_per_segment, each overriding only its own field.
-    scaled = _sim(perturbation_steps=7, propagation_steps=4).titration.ncmc_move.driver
-    assert (scaled.n_segments, scaled.propagation_kernel.steps_per_segment) == (7, 4)
-    assert _sim(perturbation_steps=7).titration.ncmc_move.driver.propagation_kernel.steps_per_segment == 50
-    assert _sim(propagation_steps=4).titration.ncmc_move.driver.n_segments == 400
+    # The scalar shortcuts build the driver: perturbationSteps -> numSegments and
+    # propagationSteps -> stepsPerSegment, each overriding only its own field.
+    scaled = _sim(perturbationSteps=7, propagationSteps=4).titration.ncmcMove.driver
+    assert (scaled.numSegments, scaled.propagationKernel.stepsPerSegment) == (7, 4)
+    assert _sim(perturbationSteps=7).titration.ncmcMove.driver.propagationKernel.stepsPerSegment == 50
+    assert _sim(propagationSteps=4).titration.ncmcMove.driver.numSegments == 400
 
     # A full driver and the scalar shortcuts are mutually exclusive.
     with pytest.raises(ValueError):
-        _sim(ncmc_driver=driver, perturbation_steps=7)
+        _sim(ncmcDriver=driver, perturbationSteps=7)

@@ -95,7 +95,7 @@ def _system(four_site):
     return system, positions, nb
 
 
-def _context(segment_order=SEGMENT_ORDER_SYMMETRIC, steps_per_segment=10, n_segments=6, *, four_site=True,
+def _context(segmentOrder=SEGMENT_ORDER_SYMMETRIC, stepsPerSegment=10, numSegments=6, *, four_site=True,
              stepped=None, on_device=True, constraint_tolerance=1e-10, friction=None):
     """
     :func:`_system` on the Reference platform with an NCMC move on its site. ``stepped`` overrides the
@@ -105,12 +105,12 @@ def _context(segment_order=SEGMENT_ORDER_SYMMETRIC, steps_per_segment=10, n_segm
     system, positions, nb = _system(four_site)
     lambdas = ProtonationLambdas([site])
     lambdas.register(nb)
-    kwargs = dict(vv_constraint_tolerance=constraint_tolerance, langevin_constraint_tolerance=constraint_tolerance,
-                  propagator_friction=friction)
+    kwargs = dict(vvConstraintTolerance=constraint_tolerance, langevinConstraintTolerance=constraint_tolerance,
+                  propagatorFriction=friction)
     if on_device:
-        integ = createCpHMDIntegrator(titration_sites=[site], steps_per_segment=steps_per_segment,
-                                      segment_order=segment_order,
-                                      virtual_sites=four_site if stepped is None else stepped, **kwargs)
+        integ = createCpHMDIntegrator(titrationSites=[site], stepsPerSegment=stepsPerSegment,
+                                      segmentOrder=segmentOrder,
+                                      virtualSites=four_site if stepped is None else stepped, **kwargs)
     else:
         integ = createCpHMDIntegrator(**kwargs)
     ctx = mm.Context(system, integ, _REFERENCE)
@@ -119,10 +119,10 @@ def _context(segment_order=SEGMENT_ORDER_SYMMETRIC, steps_per_segment=10, n_segm
     ctx.computeVirtualSites()
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 4321)
     ctx.applyVelocityConstraints(constraint_tolerance)
-    lambdas.set_state_vector(ctx, [site.current_state])
+    lambdas.setStateVector(ctx, [site.currentState])
     move = NCMCMove(ctx, integ, lambdas, driver=NCMCDriver(
-        n_segments=n_segments,
-        propagation_kernel=PropagationKernel(steps_per_segment=steps_per_segment, segment_order=segment_order)))
+        numSegments=numSegments,
+        propagationKernel=PropagationKernel(stepsPerSegment=stepsPerSegment, segmentOrder=segmentOrder)))
     return ctx, move
 
 
@@ -131,31 +131,31 @@ def _round_trip(ctx, move):
     reversal of the start and the sum of the two works (all zero for an exact time reversal)."""
     x0, _ = _phase_point(ctx)
     target = _reversed_velocities(ctx, move)
-    forward, back = (Proposal(sites=[0], old_states=[0], new_states=[1]),
-                     Proposal(sites=[0], old_states=[1], new_states=[0]))
-    work_forward, cached = move.run(forward)
+    forward, back = (Proposal(sites=[0], oldStates=[0], newStates=[1]),
+                     Proposal(sites=[0], oldStates=[1], newStates=[0]))
+    workForward, cached = move.run(forward)
     move.accept(forward, cached)
     _reverse(ctx, move)
     work_back, cached = move.run(back)
     move.accept(back, cached)
     x2, v2 = _phase_point(ctx)
     return (np.abs(x2 - x0).max(), np.abs(v2 - target).max(),
-            (work_forward + work_back).value_in_unit(u.kilojoule_per_mole))
+            (workForward + work_back).value_in_unit(u.kilojoule_per_mole))
 
 
 # ---------------------------------------------------------------------------
 # Layout and bookkeeping
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("segment_order", SEGMENT_ORDERS)
-def test_the_stepped_program_takes_one_propagation_step_per_call(segment_order):
-    compound = createCpHMDIntegrator(titration_sites=[_three_state_site()], steps_per_segment=10,
-                                     segment_order=segment_order, virtual_sites=True)
+@pytest.mark.parametrize("segmentOrder", SEGMENT_ORDERS)
+def test_the_stepped_program_takes_one_propagation_step_per_call(segmentOrder):
+    compound = createCpHMDIntegrator(titrationSites=[_three_state_site()], stepsPerSegment=10,
+                                     segmentOrder=segmentOrder, virtualSites=True)
     propagator = compound.getIntegrator(NCMC_INTEGRATOR_INDEX)
     program = [propagator.getComputationStep(i)[0] for i in range(propagator.getNumComputations())]
     assert program.count(mm.CustomIntegrator.ConstrainPositions) == 1
     switch = ncmcOnDeviceSwitch(propagator)
-    assert switch.stepped and switch.steps_per_segment == 10 and switch.segment_order == segment_order
+    assert switch.stepped and switch.stepsPerSegment == 10 and switch.segmentOrder == segmentOrder
     assert switch.calls(400) == 4001                       # a step per call, and one to close the last
     armNCMCSwitch(propagator, {}, 7)
     assert propagator.getGlobalVariableByName(NCMC_SUBSTEPS_VARIABLE) == 70.0
@@ -164,11 +164,11 @@ def test_the_stepped_program_takes_one_propagation_step_per_call(segment_order):
 
 def test_the_unrolled_program_is_unchanged_and_a_switch_that_does_not_propagate_is_never_stepped():
     # (each compound kept alive while its propagator is read: it owns the propagator)
-    compound = createCpHMDIntegrator(titration_sites=[_three_state_site()], steps_per_segment=10)
+    compound = createCpHMDIntegrator(titrationSites=[_three_state_site()], stepsPerSegment=10)
     unrolled = ncmcOnDeviceSwitch(compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert not unrolled.stepped and unrolled.calls(400) == 400
-    compound = createCpHMDIntegrator(titration_sites=[_three_state_site()], steps_per_segment=0,
-                                     virtual_sites=True)
+    compound = createCpHMDIntegrator(titrationSites=[_three_state_site()], stepsPerSegment=0,
+                                     virtualSites=True)
     instantaneous = ncmcOnDeviceSwitch(compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert not instantaneous.stepped and instantaneous.calls(400) == 400
 
@@ -198,7 +198,7 @@ def test_cphsimulation_writes_the_stepped_program_exactly_when_there_are_virtual
     from protonica.moves import Scheduler
     system, _positions, _nb = _system(four_site)
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [_three_state_site()], _REFERENCE,
-                        freeze=None, scheduler=Scheduler(pair_probability=0.0))
+                        freeze=None, scheduler=Scheduler(pairProbability=0.0))
     switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert switch.stepped is four_site
 
@@ -208,14 +208,14 @@ def test_cphsimulation_writes_the_stepped_program_exactly_when_there_are_virtual
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("friction", [None, 0.0 / u.picosecond])
-@pytest.mark.parametrize("segment_order", SEGMENT_ORDERS)
-def test_without_virtual_sites_the_stepped_switch_follows_the_unrolled_one(segment_order, friction):
+@pytest.mark.parametrize("segmentOrder", SEGMENT_ORDERS)
+def test_without_virtual_sites_the_stepped_switch_follows_the_unrolled_one(segmentOrder, friction):
     # velocity Verlet, and the Langevin (LFMiddle) propagator of the hybrid engine's relaxation, made
     # deterministic by a zero friction
     results = []
     for stepped in (False, True):
-        ctx, move = _context(segment_order, 10, 6, four_site=False, stepped=stepped, friction=friction)
-        work, _ = move.run(Proposal(sites=[0], old_states=[0], new_states=[2]))
+        ctx, move = _context(segmentOrder, 10, 6, four_site=False, stepped=stepped, friction=friction)
+        work, _ = move.run(Proposal(sites=[0], oldStates=[0], newStates=[2]))
         x, v = _phase_point(ctx)
         results.append((work.value_in_unit(u.kilojoule_per_mole), x, v))
     (w0, x0, v0), (w1, x1, v1) = results
@@ -250,12 +250,12 @@ def test_with_virtual_sites_the_unrolled_switch_is_not(monkeypatch):
 def test_the_unrolled_and_plain_propagators_refuse_virtual_sites_on_reference(on_device):
     ctx, move = _context(four_site=True, on_device=on_device, stepped=False)
     with pytest.raises(ValueError, match="virtual sites"):
-        move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+        move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
     # ... and leave the context at the start state
-    assert ctx.getParameter(move._lambdas.global_name(0, 1)) == pytest.approx(0.0)
+    assert ctx.getParameter(move._lambdas.globalName(0, 1)) == pytest.approx(0.0)
 
 
 def test_a_switch_that_does_not_propagate_is_not_refused():
     ctx, move = _context(SEGMENT_ORDER_PERTURB_FIRST, 0, 4, four_site=True, stepped=False)
-    work, _ = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    work, _ = move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
     assert np.isfinite(work.value_in_unit(u.kilojoule_per_mole))

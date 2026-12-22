@@ -228,15 +228,15 @@ come from ff19SB's ASH and 15.6 kJ/mol from the dummy partner's torsions; the sh
 gives the same. The vertex identity holds at every geometry, but the dummy terms depend on where
 the real proton sits, so they do not drop out of the syn/anti populations.
 
-No reference free energies are calibrated for this parameter set, so `reference_energies` has
+No reference free energies are calibrated for this parameter set, so `referenceEnergies` has
 to be passed explicitly. Before it touches the System, {class}`~protonica.cphsimulation.CpHSimulation`
 refuses reference energies whose file declares them calibrated for the shipped force field
 (`amber10` in its metadata, as the shipped files do) for any state read from another file, the
 charge-only tyrosine included; states built by hand, which record no file, are refused only when
 they switch more than their charges. It recognizes the shipped file by its content,
 wherever it lives, so a modified copy under the shipped name is refused; reference energies
-calibrated for ff19SB, once they exist, are selected with `forcefield_water` and
-`reference_model`. The hybrid engine decides its moves on the solute's nonbonded energy
+calibrated for ff19SB, once they exist, are selected with `forcefieldWater` and
+`referenceModel`. The hybrid engine decides its moves on the solute's nonbonded energy
 alone and refuses sites that switch bonded terms or Lennard-Jones parameters. A bond or angle
 whose parameters change with the state must stay flexible. `constraints=HBonds` works for every
 residue here. `AllBonds`, and `HAngles`, which in OpenMM constrains every bond as well, constrain
@@ -263,7 +263,7 @@ spread evenly over CB and its hydrogens (up to 0.151 e, for the C-terminal aspar
 proline carry their fits entirely. Because the change of charges is the same in every member, the
 pKa and the reference free energy are looked up under the family (`NTERM`, `NTERM_GLY`,
 `NTERM_PRO`, `CTERM`, `CTERM_GLY`, `CTERM_PRO`; the `family` attribute of the `<Protons>` block,
-{attr}`~protonica.titration_data.TitrationSite.reference_key`), and `pKa.json` gives every family
+{attr}`~protonica.titration_data.TitrationSite.referenceKey`), and `pKa.json` gives every family
 the values of alanine pentapeptides, 8.0 and 3.67 (Thurlkill et al. 2006).
 
 The charges are fitted as the side-chain states are (`dev/ff19sb/resp_termini/`): restrained joint
@@ -287,7 +287,7 @@ charge-only one. A primary amine needs no other neutral state, as rotating the a
 any of the three places; proline's is a secondary amine, whose two nitrogen invertomers no rotation
 interconverts, so state 2 is its other one, with H2 the dummy and H3 carrying H2's charge. The two are
 one macrostate, as the carboxylates' placements are, and its reference energy is combined over the two
-from the deprotonated side ({func}`~protonica.calibration.channel_edges`; see the calibration guide). In water a direct swap between them is hardly ever accepted, as the
+from the deprotonated side ({func}`~protonica.calibration.channelEdges`; see the calibration guide). In water a direct swap between them is hardly ever accepted, as the
 dummy sits where the lone pair points, which water hydrogen-bonds; the invertomers exchange through the
 charged amine. The template keeps ff19SB's charges, so a terminus that is not titrated is exactly
 ff19SB. A C terminus titrates on a four-placement template CX4 (CALA4, ...) after its C-terminal

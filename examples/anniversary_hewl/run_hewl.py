@@ -74,11 +74,11 @@ print("Finding titratable residues and adding titratable protons")
 forcefield = CpHForceField(os.path.join(_DATA, "amber10-constph.xml"))
 forcefield.loadFile("tip3p.xml")                     # water/ion templates (ship with OpenMM)
 
-builder = ProtonationBuilder(pdb, forcefield, hydrodef_xml=os.path.join(_DATA, "carboxylprotons.xml"))
+builder = ProtonationBuilder(pdb, forcefield, hydrodefXML=os.path.join(_DATA, "carboxylprotons.xml"))
 titratable = [index for index, name in builder.findTitratableResidues()]
-sites = builder.initializeTitrationSites(titratable, add_hydrogen=True, auto_fix_h=True)
+sites = builder.initializeTitrationSites(titratable, addHydrogen=True, autoFixH=True)
 print(f"  {len(sites)} titratable sites "
-      f"({', '.join(f'{n}x{sum(s.residue_name == n for s in sites)}' for n in sorted({s.residue_name for s in sites}))})")
+      f"({', '.join(f'{n}x{sum(s.residueName == n for s in sites)}' for n in sorted({s.residueName for s in sites}))})")
 
 # ---- Solvate in an explicit-water PME box -------------------------------
 print("Solvating")
@@ -94,15 +94,15 @@ system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME,
 # Constant pressure. The shipped dG_ref were calibrated at 1 bar with the box sampling NPT, and
 # a reference energy is only comparable to a production run in the same ensemble: without the
 # barostat this box would stay at Modeller's under-packed density, which is worth several
-# kJ/mol in every titration. The NCMC switches are unaffected -- suspend_barostats pins the
+# kJ/mol in every titration. The NCMC switches are unaffected -- suspendBarostats pins the
 # frequency to zero for each switch's duration, so they remain fixed-volume maps.
 system.addForce(mm.MonteCarloBarostat(1.0 * u.bar, temperature, 25))
 
 # The CpHMD integrator is a CompoundIntegrator: a Langevin integrator for the structural MD plus an
 # NCMC propagation integrator for the titration switches.
-integrator = createCpHMDIntegrator(langevin_temperature=temperature,
-                                   langevin_friction_coefficient=1.0 / u.picoseconds,
-                                   langevin_stepsize=2.0 * u.femtoseconds)
+integrator = createCpHMDIntegrator(langevinTemperature=temperature,
+                                   langevinFrictionCoefficient=1.0 / u.picoseconds,
+                                   langevinStepsize=2.0 * u.femtoseconds)
 
 # Fastest available platform: CUDA on a GPU box, otherwise let OpenMM choose.
 try:
@@ -114,14 +114,14 @@ except Exception:
 # The constant-pH simulation ties topology, system, integrator and titratable sites together.
 # freeze=None lets the WHOLE system relax during each NCMC switch -- the narrowest work
 # distributions and the highest acceptance -- and is legal exactly because the scheduler
-# proposes single-site moves only (pair_probability=0): a single-site proposal density reads
+# proposes single-site moves only (pairProbability=0): a single-site proposal density reads
 # no geometry, so nothing the switch moves can break detailed balance. This is the combination
 # the Crooks fluctuation-theorem campaign certified on all six reference compounds.
 # PairTransfer moves under freeze=None are an open methods question; to trade this for paired
 # proton transfers, use freeze="solute" (or "titratable") with the default scheduler instead.
 sim = CpHSimulation(modeller.topology, system, integrator, sites,
-                    platform=platform, platform_properties=properties, freeze=None,
-                    scheduler=Scheduler(pair_probability=0.0))
+                    platform=platform, platformProperties=properties, freeze=None,
+                    scheduler=Scheduler(pairProbability=0.0))
 sim.context.setPositions(modeller.positions)
 
 # ---- Reference energies (dG_ref) ----------------------------------------
@@ -132,7 +132,7 @@ sim.context.setPositions(modeller.positions)
 reference = os.path.join(_HERE, "reference_energies.json")
 if os.path.exists(reference):
     with open(reference, encoding="utf-8") as handle:
-        sim.titration.gref_map["residues"].update(json.load(handle)["residues"])
+        sim.titration.grefMap["residues"].update(json.load(handle)["residues"])
     print(f"Using dG_ref from {os.path.basename(reference)} (overrides the shipped calibration)")
 else:
     print("Using Protonica's shipped dG_ref (calibrated for amber10 / TIP3P)")
@@ -157,10 +157,10 @@ sim.runCpHMD(equilibration_sweeps, md_steps_per_sweep, record=False)
 output = f"protonation_data_pH_{pH:g}.pro"           # written to the current directory
 print(f"Running constant-pH MD at pH {pH:g}  ({production_sweeps} logged sweeps -> {output})")
 sim.resetAcceptanceCounts()
-sim.openProtonationLog(output, system_name="HEWL_4LYT", overwrite=True)
+sim.openProtonationLog(output, systemName="HEWL_4LYT", overwrite=True)
 sim.runCpHMD(production_sweeps, md_steps_per_sweep, record=True)
 sim.closeProtonationLog()
-print(f"Done. Acceptance rate {sim.acceptance_rate:.2f} over {sim.titration.n_attempts} attempts.")
+print(f"Done. Acceptance rate {sim.acceptanceRate:.2f} over {sim.titration.numAttempts} attempts.")
 
 # Particle-mesh-Ewald parameters actually used (as in a standard OpenMM script).
 forces = {sim.system.getForce(i).__class__.__name__: sim.system.getForce(i)

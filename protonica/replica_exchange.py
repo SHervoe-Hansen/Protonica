@@ -22,14 +22,14 @@ protonation log records the pH of every sweep, so :mod:`protonica.analysis` reas
 time series from the replica logs afterwards, and :mod:`protonica.demux` sorts the trajectories the
 replicas wrote (through a :class:`~protonica.reporters.FrameLogReporter`) into one per pH.
 
-Given ``exchange_log=``, rank 0 also writes the *exchange log*: a small text file with one line per
+Given ``exchangeLog=``, rank 0 also writes the *exchange log*: a small text file with one line per
 round of swaps, holding the round, the MD step and time it took place at, and the ladder position of
 every replica after it. It is the record of the run as a whole rather than of one replica, and serves
 three purposes. A continued run restores from it which replica was at which pH, where the alternation
-of the pairs stood and the acceptance counts (``resume=True``). :func:`load_exchange_log` reads it
+of the pairs stood and the acceptance counts (``resume=True``). :func:`loadExchangeLog` reads it
 back as an :class:`ExchangeLog`, which gives the swap acceptance per pair and the round trips of every
 replica between the ends of the ladder, the measure of whether the replicas mix. And
-:meth:`ExchangeLog.index_at` tells the pH of every replica at any step, independently of the replicas'
+:meth:`ExchangeLog.indexAt` tells the pH of every replica at any step, independently of the replicas'
 own logs. ``python -m protonica.replica_exchange exchange.log`` prints the summary.
 
 This software is part of the Protonica project, which provides a Python-based
@@ -85,7 +85,7 @@ LN10 = math.log(10.0)
 _LOG_MAGIC = "# Protonica pH replica exchange log"
 
 
-def exchange_log_probability(protons_i: int, protons_j: int, pH_i: float, pH_j: float) -> float:
+def exchangeLogProbability(protons_i: int, protons_j: int, pH_i: float, pH_j: float) -> float:
     """
     Log acceptance ratio of swapping the pH of two replicas.
 
@@ -106,15 +106,15 @@ def exchange_log_probability(protons_i: int, protons_j: int, pH_i: float, pH_j: 
     return LN10 * (protons_i - protons_j) * (pH_i - pH_j)
 
 
-def attempt_exchanges(ph_index: Sequence[int], protons: Sequence[int], ladder: Sequence[float],
+def attemptExchanges(pHIndex: Sequence[int], protons: Sequence[int], ladder: Sequence[float],
                       parity: int, rng: np.random.Generator) -> Tuple[List[int], List[Tuple[int, bool]]]:
     """
     One round of neighbour swaps on the pH ladder.
 
     Parameters
     ----------
-    ph_index : sequence of int
-        ``ph_index[r]``: the ladder position replica ``r`` is at. A permutation of ``range(n)``.
+    pHIndex : sequence of int
+        ``pHIndex[r]``: the ladder position replica ``r`` is at. A permutation of ``range(n)``.
     protons : sequence of int
         ``protons[r]``: replica ``r``'s total titratable protons.
     ladder : sequence of float
@@ -133,14 +133,14 @@ def attempt_exchanges(ph_index: Sequence[int], protons: Sequence[int], ladder: S
         ``(k, accepted)`` for each pair attempted, ``k`` being the lower ladder position.
     """
     n = len(ladder)
-    new_index = list(int(k) for k in ph_index)
+    new_index = list(int(k) for k in pHIndex)
     at = {k: r for r, k in enumerate(new_index)}               # ladder position -> replica
     if sorted(at) != list(range(n)) or len(new_index) != n:
-        raise ValueError("ph_index must assign each replica a distinct ladder position.")
+        raise ValueError("pHIndex must assign each replica a distinct ladder position.")
     outcomes = []
     for k in range(parity % 2, n - 1, 2):
         a, b = at[k], at[k + 1]
-        log_p = exchange_log_probability(protons[a], protons[b], ladder[k], ladder[k + 1])
+        log_p = exchangeLogProbability(protons[a], protons[b], ladder[k], ladder[k + 1])
         accepted = log_p >= 0.0 or math.log(max(rng.random(), 1e-300)) < log_p
         if accepted:
             new_index[a], new_index[b] = k + 1, k
@@ -165,11 +165,11 @@ class PHReplicaExchange:
         default. ``size`` must equal the ladder length.
     seed : int, optional
         Seed of the shared exchange random stream; rank 0's (or a fresh one) is broadcast.
-    exchange_log : str or path-like, optional
+    exchangeLog : str or path-like, optional
         Where rank 0 writes the exchange log: one line per round of swaps with the ladder position
-        of every replica after it (see :func:`load_exchange_log`). ``None`` writes none.
+        of every replica after it (see :func:`loadExchangeLog`). ``None`` writes none.
     resume : bool, default=False
-        Continue the run ``exchange_log`` records: every replica takes the ladder position of the
+        Continue the run ``exchangeLog`` records: every replica takes the ladder position of the
         log's last round rather than the ``r``-th, the rounds are numbered on from it (which keeps
         the alternation of the pairs), and the acceptance counts carry over. The log is appended
         to. This restores which replica is at which pH and nothing else: each replica's
@@ -178,23 +178,23 @@ class PHReplicaExchange:
         the log's last round (restored from an older point of the run, or without its step
         counter) is continued all the same, with a warning.
     overwrite : bool, default=False
-        Replace an existing ``exchange_log`` instead of refusing to start.
+        Replace an existing ``exchangeLog`` instead of refusing to start.
 
     Attributes
     ----------
-    ph_index : int
+    pHIndex : int
         This replica's current ladder position.
-    n_attempted, n_accepted : numpy.ndarray
+    numAttempted, numAccepted : numpy.ndarray
         Per neighbour pair ``(k, k+1)``: swaps attempted and accepted, identical on every rank.
-    exchange_log : str or None
+    exchangeLog : str or None
         Path of the exchange log.
 
     Raises
     ------
     FileExistsError
-        If ``exchange_log`` exists and neither ``resume`` nor ``overwrite`` is set.
+        If ``exchangeLog`` exists and neither ``resume`` nor ``overwrite`` is set.
     FileNotFoundError
-        If ``resume`` is set and ``exchange_log`` does not exist.
+        If ``resume`` is set and ``exchangeLog`` does not exist.
     ValueError
         If the ladder does not match the number of replicas or, on ``resume``, the log's.
 
@@ -206,7 +206,7 @@ class PHReplicaExchange:
 
     def __init__(self, simulation: Any, ladder: Sequence[float], comm: Optional[Any] = None,
                  seed: Optional[int] = None, *,
-                 exchange_log: Optional[Union[str, "os.PathLike[str]"]] = None,
+                 exchangeLog: Optional[Union[str, "os.PathLike[str]"]] = None,
                  resume: bool = False, overwrite: bool = False) -> None:
         if comm is None:
             from mpi4py import MPI          # only here: importing mpi4py initializes MPI
@@ -217,13 +217,13 @@ class PHReplicaExchange:
             raise ValueError(f"{len(self.ladder)} pH values for {comm.size} replicas; give one each.")
         if len(set(self.ladder)) != len(self.ladder):
             raise ValueError("The pH ladder has repeated values.")
-        if resume and exchange_log is None:
-            raise ValueError("resume=True needs the exchange_log of the run to continue.")
+        if resume and exchangeLog is None:
+            raise ValueError("resume=True needs the exchangeLog of the run to continue.")
         if resume and overwrite:
             raise ValueError("resume=True appends to the exchange log and overwrite=True replaces "
                              "it; set one of them.")
         self.simulation = simulation
-        self.exchange_log = None if exchange_log is None else os.fspath(exchange_log)
+        self.exchangeLog = None if exchangeLog is None else os.fspath(exchangeLog)
         self._log: Optional[TextIO] = None
         seed = comm.bcast(seed if seed is not None else int(np.random.SeedSequence().entropy % 2**63),
                           root=0)
@@ -239,23 +239,23 @@ class PHReplicaExchange:
         if not opened:
             raise start
         assignment, self._round, attempted, accepted = start
-        self.ph_index = int(assignment[comm.rank])
+        self.pHIndex = int(assignment[comm.rank])
         # A continued run must not replay the random numbers the first part drew.
         self._rng = np.random.default_rng(seed if self._round == 0 else [seed, self._round])
-        self.n_attempted = np.array(attempted, dtype=int)
-        self.n_accepted = np.array(accepted, dtype=int)
-        simulation.setpH(self.ladder[self.ph_index])
+        self.numAttempted = np.array(attempted, dtype=int)
+        self.numAccepted = np.array(accepted, dtype=int)
+        simulation.setpH(self.ladder[self.pHIndex])
 
     @property
     def pH(self) -> float:
         """This replica's current pH."""
-        return self.ladder[self.ph_index]
+        return self.ladder[self.pHIndex]
 
     @property
     def acceptance(self) -> np.ndarray:
         """Swap acceptance per neighbour pair (``nan`` where none was attempted)."""
         with np.errstate(invalid="ignore", divide="ignore"):
-            return self.n_accepted / self.n_attempted
+            return self.numAccepted / self.numAttempted
 
     def exchange(self) -> bool:
         """
@@ -263,35 +263,35 @@ class PHReplicaExchange:
 
         Collective: every replica must call it at the same point.
         """
-        gathered = self.comm.allgather((self.ph_index, self.simulation.protonation.getTotalProtons()))
-        ph_index = [g[0] for g in gathered]
+        gathered = self.comm.allgather((self.pHIndex, self.simulation.protonation.getTotalProtons()))
+        pHIndex = [g[0] for g in gathered]
         protons = [g[1] for g in gathered]
-        new_index, outcomes = attempt_exchanges(ph_index, protons, self.ladder, self._round % 2,
+        new_index, outcomes = attemptExchanges(pHIndex, protons, self.ladder, self._round % 2,
                                                 self._rng)
         self._round += 1
         for k, accepted in outcomes:
-            self.n_attempted[k] += 1
-            self.n_accepted[k] += int(accepted)
+            self.numAttempted[k] += 1
+            self.numAccepted[k] += int(accepted)
         if self._log is not None:
             self._write_round(new_index)
-        moved = new_index[self.comm.rank] != self.ph_index
-        self.ph_index = new_index[self.comm.rank]
+        moved = new_index[self.comm.rank] != self.pHIndex
+        self.pHIndex = new_index[self.comm.rank]
         if moved:
             self.simulation.setpH(self.pH)
         return moved
 
-    def run(self, cycles: int, md_steps_per_cycle: int, *, exchange_every: int = 1,
+    def run(self, cycles: int, mdStepsPerCycle: int, *, exchangeEvery: int = 1,
             record: bool = True) -> None:
         """
-        Constant-pH MD with pH swaps: each cycle is ``md_steps_per_cycle`` of MD and a titration
+        Constant-pH MD with pH swaps: each cycle is ``mdStepsPerCycle`` of MD and a titration
         sweep (:meth:`~protonica.cphsimulation.CpHSimulation.runCpHMD`), recorded at the pH it ran
-        at, followed every ``exchange_every`` cycles by a round of swaps. Collective.
+        at, followed every ``exchangeEvery`` cycles by a round of swaps. Collective.
         """
-        if exchange_every < 1:
-            raise ValueError(f"exchange_every must be >= 1, got {exchange_every}.")
+        if exchangeEvery < 1:
+            raise ValueError(f"exchangeEvery must be >= 1, got {exchangeEvery}.")
         for cycle in range(int(cycles)):
-            self.simulation.runCpHMD(1, md_steps_per_cycle, record=record)
-            if (cycle + 1) % exchange_every == 0:
+            self.simulation.runCpHMD(1, mdStepsPerCycle, record=record)
+            if (cycle + 1) % exchangeEvery == 0:
                 self.exchange()
 
     def close(self) -> None:
@@ -322,7 +322,7 @@ class PHReplicaExchange:
         """
         n = len(self.ladder)
         fresh = (list(range(n)), 0, [0] * (n - 1), [0] * (n - 1))
-        path = self.exchange_log
+        path = self.exchangeLog
         if path is None:
             return fresh
         if not resume:
@@ -363,7 +363,7 @@ class PHReplicaExchange:
         self._log.write(f"# resumed after round {int(log.rounds[-1])} at MD step {step}, time "
                         f"{time:.4f} ps; seed: {seed}\n")
         self._log.flush()
-        return (log.ph_index[-1].tolist(), int(log.rounds[-1]), attempted.tolist(), accepted.tolist())
+        return (log.pHIndex[-1].tolist(), int(log.rounds[-1]), attempted.tolist(), accepted.tolist())
 
 
 # ============================================================
@@ -385,15 +385,15 @@ class ExchangeLog:
         Shape ``(m,)``: the round each line records; 0 is the start of the run.
     steps, times : numpy.ndarray
         Shape ``(m,)``: the MD step and time (ps) at which the round took place.
-    ph_index : numpy.ndarray
-        Shape ``(m, n)``: ``ph_index[i, r]`` is the ladder position of replica ``r`` after that
+    pHIndex : numpy.ndarray
+        Shape ``(m, n)``: ``pHIndex[i, r]`` is the ladder position of replica ``r`` after that
         round, which it holds until the next one.
     """
     ladder: np.ndarray
     rounds: np.ndarray
     steps: np.ndarray
     times: np.ndarray
-    ph_index: np.ndarray
+    pHIndex: np.ndarray
 
     def __len__(self) -> int:
         return len(self.rounds)
@@ -401,12 +401,12 @@ class ExchangeLog:
     @property
     def pH(self) -> np.ndarray:
         """Shape ``(m, n)``: the pH of every replica after each round."""
-        return self.ladder[self.ph_index]
+        return self.ladder[self.pHIndex]
 
     @property
-    def replica_at(self) -> np.ndarray:
-        """Shape ``(m, n)``: ``replica_at[i, k]`` is the replica at ladder position ``k``."""
-        return np.argsort(self.ph_index, axis=1)
+    def replicaAt(self) -> np.ndarray:
+        """Shape ``(m, n)``: ``replicaAt[i, k]`` is the replica at ladder position ``k``."""
+        return np.argsort(self.pHIndex, axis=1)
 
     def attempts(self) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -425,7 +425,7 @@ class ExchangeLog:
         attempted = np.zeros(pairs, dtype=int)
         accepted = np.zeros(pairs, dtype=int)
         if len(self) > 1:
-            at = self.replica_at
+            at = self.replicaAt
             follows = np.diff(self.rounds) == 1
             parity = (self.rounds[1:] - 1) % 2
             for k in range(pairs):
@@ -441,7 +441,7 @@ class ExchangeLog:
         with np.errstate(invalid="ignore", divide="ignore"):
             return accepted / attempted
 
-    def round_trips(self) -> np.ndarray:
+    def roundTrips(self) -> np.ndarray:
         """
         How often each replica crossed the whole ladder and came back.
 
@@ -460,12 +460,12 @@ class ExchangeLog:
         if top < 1:
             return trips
         for r in range(len(self.ladder)):
-            position = self.ph_index[:, r]
+            position = self.pHIndex[:, r]
             ends = position[(position == 0) | (position == top)]
             trips[r] = np.count_nonzero(np.diff(ends)) // 2
         return trips
 
-    def index_at(self, step: Any) -> np.ndarray:
+    def indexAt(self, step: Any) -> np.ndarray:
         """
         The ladder position of every replica while the run reached a given MD step.
 
@@ -499,7 +499,7 @@ class ExchangeLog:
         if np.any(steps <= self.steps[0]):
             raise ValueError(f"The run this log records starts at step {int(self.steps[0])}; only "
                              f"later steps have a pH in it.")
-        return self.ph_index[np.searchsorted(self.steps, steps, side="left") - 1]
+        return self.pHIndex[np.searchsorted(self.steps, steps, side="left") - 1]
 
 
 def _read_exchange_log(path: Union[str, "os.PathLike[str]"]) -> Tuple[ExchangeLog, int]:
@@ -532,18 +532,18 @@ def _read_exchange_log(path: Union[str, "os.PathLike[str]"]) -> Tuple[ExchangeLo
     if ladder is None:
         raise ValueError(f"{path} does not name its pH ladder.")
     table = np.array(rows, dtype=np.int64).reshape(len(rows), 2 + len(ladder))
-    ph_index = table[:, 2:]
-    if np.any(np.sort(ph_index, axis=1) != np.arange(len(ladder))):
-        bad = int(np.flatnonzero(np.any(np.sort(ph_index, axis=1) != np.arange(len(ladder)), axis=1))[0])
+    pHIndex = table[:, 2:]
+    if np.any(np.sort(pHIndex, axis=1) != np.arange(len(ladder))):
+        bad = int(np.flatnonzero(np.any(np.sort(pHIndex, axis=1) != np.arange(len(ladder)), axis=1))[0])
         raise ValueError(f"{path}: in round {int(table[bad, 0])} the replicas are not at each ladder "
                          f"position once.")
     return ExchangeLog(np.array(ladder, dtype=float), table[:, 0], table[:, 1],
-                       np.array(times, dtype=float), ph_index), valid_end
+                       np.array(times, dtype=float), pHIndex), valid_end
 
 
-def load_exchange_log(path: Union[str, "os.PathLike[str]"]) -> ExchangeLog:
+def loadExchangeLog(path: Union[str, "os.PathLike[str]"]) -> ExchangeLog:
     """
-    Read the exchange log a :class:`PHReplicaExchange` wrote (its ``exchange_log=``).
+    Read the exchange log a :class:`PHReplicaExchange` wrote (its ``exchangeLog=``).
 
     Parameters
     ----------
@@ -570,10 +570,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         prog="python -m protonica.replica_exchange",
         description="Summarize the exchange log of a pH replica-exchange run: the swap acceptance "
                     "of every neighbour pair and how often each replica crossed the ladder.")
-    parser.add_argument("log", help="the exchange log (PHReplicaExchange's exchange_log=)")
+    parser.add_argument("log", help="the exchange log (PHReplicaExchange's exchangeLog=)")
     args = parser.parse_args(argv)
     try:
-        log = load_exchange_log(args.log)
+        log = loadExchangeLog(args.log)
     except (ValueError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
@@ -587,7 +587,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     for k, rate in enumerate(log.acceptance):
         pair = f"{log.ladder[k]:g} / {log.ladder[k + 1]:g}"
         print(f"  pH {pair:<16}{rate:6.3f}   ({accepted[k]} of {attempted[k]})")
-    trips = log.round_trips()
+    trips = log.roundTrips()
     print("\nround trips over the whole ladder, by replica")
     for r, count in enumerate(trips):
         print(f"  replica {r:<4d}{count:6d}")

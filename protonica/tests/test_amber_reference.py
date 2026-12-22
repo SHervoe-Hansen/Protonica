@@ -315,8 +315,8 @@ def test_stochastic_build_matches_amber_torsions(res_std, res_cph):
         source = amber_input(res_cph, strip=TITRATABLE_PROTONS[res_cph],
                              rename_to=res_std, as_pdb=True)
         ff = CpHForceField(XML)
-        builder = ProtonationBuilder(source, ff, hydrodef_xml=HDEF)
-        builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=False)
+        builder = ProtonationBuilder(source, ff, hydrodefXML=HDEF)
+        builder.initializeTitrationSites([1], addHydrogen=True, autoFixH=True, verbose=False)
         topo = builder.getTopology()
         sys_x = ff.createSystem(topo, nonbondedMethod=NoCutoff, constraints=None)
         got = _nonzero_torsions_by_name(sys_x, topo)

@@ -53,9 +53,9 @@ from .moves import Scheduler
 from .ncmc import NCMCDriver, PropagationKernel
 from .prescreen import InherentPKaPrescreen
 from .stateterms import attachStateDependentTerms
-from .titration_data import (SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL, foreign_state_sources,
-                             has_state_dependent_terms)
-from .titration import reference_energy_force_field, reference_energy_path
+from .titration_data import (SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL, foreignStateSources,
+                             hasStateDependentTerms)
+from .titration import referenceEnergyForceField, referenceEnergyPath
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch, steppedSwitchNeeded,
                          compoundRandomSeed, compoundForceGroups, seedAndersenThermostats,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
@@ -111,37 +111,37 @@ def _checkpointParameters(data: bytes) -> Optional[Dict[str, float]]:
         return None
 
 
-def _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps):
+def _resolve_ncmc_driver(ncmcDriver, perturbationSteps, propagationSteps):
     """Resolve the NCMC switching protocol from a full driver or the scalar step-count shortcuts.
 
-    Returns an :class:`~protonica.ncmc.NCMCDriver`, or ``None`` to accept the default. ``ncmc_driver``
-    and the ``perturbation_steps`` / ``propagation_steps`` conveniences are mutually exclusive.
+    Returns an :class:`~protonica.ncmc.NCMCDriver`, or ``None`` to accept the default. ``ncmcDriver``
+    and the ``perturbationSteps`` / ``propagationSteps`` conveniences are mutually exclusive.
     """
-    scalars_given = perturbation_steps is not None or propagation_steps is not None
-    if ncmc_driver is not None:
+    scalars_given = perturbationSteps is not None or propagationSteps is not None
+    if ncmcDriver is not None:
         if scalars_given:
             raise ValueError(
-                "Pass either ncmc_driver or perturbation_steps/propagation_steps, not both.")
-        return ncmc_driver
+                "Pass either ncmcDriver or perturbationSteps/propagationSteps, not both.")
+        return ncmcDriver
     if not scalars_given:
         return None
     driver = NCMCDriver()
-    if perturbation_steps is not None:
-        if perturbation_steps < 1:
-            raise ValueError(f"perturbation_steps must be >= 1, got {perturbation_steps}.")
-        driver.n_segments = int(perturbation_steps)
-    if propagation_steps is not None:
-        if propagation_steps < 0:
-            raise ValueError(f"propagation_steps must be >= 0, got {propagation_steps}.")
-        if int(propagation_steps) % 2:
+    if perturbationSteps is not None:
+        if perturbationSteps < 1:
+            raise ValueError(f"perturbationSteps must be >= 1, got {perturbationSteps}.")
+        driver.numSegments = int(perturbationSteps)
+    if propagationSteps is not None:
+        if propagationSteps < 0:
+            raise ValueError(f"propagationSteps must be >= 0, got {propagationSteps}.")
+        if int(propagationSteps) % 2:
             raise ValueError(
-                f"propagation_steps={propagation_steps} is odd, and the default time-symmetric NCMC "
+                f"propagationSteps={propagationSteps} is odd, and the default time-symmetric NCMC "
                 f"segment propagates the same number of steps before and after each perturbation. "
                 f"Use an even number, or keep an odd count under the original perturb-first order by "
-                f"passing ncmc_driver=NCMCDriver(n_segments=..., propagation_kernel=PropagationKernel("
-                f"steps_per_segment={int(propagation_steps)}, segment_order='perturb-first')) instead "
+                f"passing ncmcDriver=NCMCDriver(numSegments=..., propagationKernel=PropagationKernel("
+                f"stepsPerSegment={int(propagationSteps)}, segmentOrder='perturb-first')) instead "
                 f"of the shortcuts.")
-        driver.propagation_kernel = PropagationKernel(steps_per_segment=int(propagation_steps))
+        driver.propagationKernel = PropagationKernel(stepsPerSegment=int(propagationSteps))
     return driver
 
 
@@ -159,8 +159,8 @@ def _checkFreezeAgainstMoveSet(freeze, scheduler):
 
     So ``freeze=None`` is legal exactly when no transfer can be proposed. This is the fail-fast
     half of that check, made against the scheduler handed to the constructor; the guarantee is
-    :meth:`~protonica.titration.TitrationManager.run_ncmc_stage`, which inspects the proposals
-    themselves and so also catches a ``pair_probability`` mutated afterwards or a scheduler of the
+    :meth:`~protonica.titration.TitrationManager.runNCMCStage`, which inspects the proposals
+    themselves and so also catches a ``pairProbability`` mutated afterwards or a scheduler of the
     caller's own.
 
     Raises
@@ -170,45 +170,45 @@ def _checkFreezeAgainstMoveSet(freeze, scheduler):
     """
     if freeze is not None:
         return
-    # A scheduler of the caller's own may not expose pair_probability at all; there is nothing to
-    # check here then, and run_ncmc_stage will catch it on the first sweep.
-    pair_probability = (Scheduler().pair_probability if scheduler is None
-                        else getattr(scheduler, "pair_probability", 0.0))
-    if pair_probability:
+    # A scheduler of the caller's own may not expose pairProbability at all; there is nothing to
+    # check here then, and runNCMCStage will catch it on the first sweep.
+    pairProbability = (Scheduler().pairProbability if scheduler is None
+                        else getattr(scheduler, "pairProbability", 0.0))
+    if pairProbability:
         raise ValueError(
             f"freeze=None lets the whole system relax during the switch, which moves the "
             f"titrating hydrogens the Scheduler pairs sites by, so a proton transfer's pairing "
             f"probability no longer cancels between the forward and reverse moves. This "
-            f"scheduler pairs with probability {pair_probability}"
+            f"scheduler pairs with probability {pairProbability}"
             f"{' (the default)' if scheduler is None else ''}. Either pass "
-            f"Scheduler(pair_probability=0.0) for a pure single-site titration, whose proposal "
+            f"Scheduler(pairProbability=0.0) for a pure single-site titration, whose proposal "
             f"never reads the geometry, or keep freeze='titratable', which pins only the "
             f"residues hosting a site and so leaves the neighbor graph fixed while the rest of "
             f"the system relaxes."
         )
 
 
-def _switchOnDevice(compound_integrator, titration_sites, driver, thermostat=False, virtual_sites=False,
+def _switchOnDevice(compoundIntegrator, titrationSites, driver, thermostat=False, virtualSites=False,
                     system=None):
     """Return the compound integrator to run with, its propagator carrying the NCMC segment.
 
-    The switching program is unrolled for one ``steps_per_segment`` and carries one compute step
+    The switching program is unrolled for one ``stepsPerSegment`` and carries one compute step
     per switching global, so it cannot be built where the caller builds the integrator: neither the
     sites nor the protocol are settled until here. It is built here instead, before the ``Context``
     freezes, so that every switch runs on the device whether or not the caller knew to ask.
 
     A compound integrator this package did not build cannot be reproduced faithfully and is
-    returned untouched, to be driven segment by segment from Python. With ``virtual_sites`` (a System
+    returned untouched, to be driven segment by segment from Python. With ``virtualSites`` (a System
     with virtual sites on a platform that places them only at the end of a call; see
     :func:`~protonica.integrator.steppedSwitchNeeded`) the program is written one propagation step
     per call, so that no force is evaluated at virtual sites OpenMM has not yet placed.
     """
-    rebuilt = rebuildWithNCMCSwitch(compound_integrator, titration_sites,
-                                    driver.propagation_kernel.steps_per_segment,
+    rebuilt = rebuildWithNCMCSwitch(compoundIntegrator, titrationSites,
+                                    driver.propagationKernel.stepsPerSegment,
                                     thermostat=thermostat,
-                                    segment_order=driver.propagation_kernel.segment_order,
-                                    virtual_sites=virtual_sites, system=system)
-    return compound_integrator if rebuilt is None else rebuilt
+                                    segmentOrder=driver.propagationKernel.segmentOrder,
+                                    virtualSites=virtualSites, system=system)
+    return compoundIntegrator if rebuilt is None else rebuilt
 
 
 class CpHSimulation(Simulation):
@@ -222,13 +222,13 @@ class CpHSimulation(Simulation):
 
     Typical use::
 
-        sim = CpHSimulation(topology, system, compound_integrator, titration_sites, platform)
+        sim = CpHSimulation(topology, system, compoundIntegrator, titrationSites, platform)
         sim.setpH(7.0)
         sim.context.setPositions(positions)
         sim.minimizeEnergy()                     # optional, as for any Simulation
         sim.context.setVelocitiesToTemperature(sim.temperature)
-        sim.openProtonationLog("states.logbin", system_name="my_system")
-        sim.runCpHMD(iterations=1000, md_steps_per_iteration=500)
+        sim.openProtonationLog("states.logbin", systemName="my_system")
+        sim.runCpHMD(iterations=1000, mdStepsPerIteration=500)
         sim.closeProtonationLog()
 
     Collaborators, each owning one concern:
@@ -237,9 +237,9 @@ class CpHSimulation(Simulation):
       protonation-state parameter changes into the Context.
     * :attr:`titration` -- :class:`~protonica.titration.TitrationManager`, the Monte Carlo
       driver that proposes and accepts/rejects each NCMC titration move.
-    * :attr:`nonbonded_force` -- the system's ``NonbondedForce``, whose per-particle and
+    * :attr:`nonbondedForce` -- the system's ``NonbondedForce``, whose per-particle and
       scaled 1-4 parameters the switching protocol interpolates.
-    * :attr:`protonation_log` -- an optional crash-safe
+    * :attr:`protonationLog` -- an optional crash-safe
       :class:`~protonica.io.CpHMDLogWriter` recording one frame per titration sweep.
 
     Standard OpenMM MD reporters attached to :attr:`reporters` fire during the MD portion of
@@ -248,16 +248,16 @@ class CpHSimulation(Simulation):
     :class:`~protonica.reporters.FrameLogReporter` to have them written beside it, frame by frame.
     """
 
-    def __init__(self, topology, system, compound_integrator, titration_sites, platform=None,
-                 platform_properties=None, scheduler=None, freeze: Optional[str] = "solute",
-                 reference_model: Optional[str] = None,
-                 forcefield_water: str = "amber10_tip3p",
-                 rejection_velocities: str = "reverse",
-                 ncmc_driver: Optional[NCMCDriver] = None,
-                 perturbation_steps: Optional[int] = None,
-                 propagation_steps: Optional[int] = None,
+    def __init__(self, topology, system, compoundIntegrator, titrationSites, platform=None,
+                 platformProperties=None, scheduler=None, freeze: Optional[str] = "solute",
+                 referenceModel: Optional[str] = None,
+                 forcefieldWater: str = "amber10_tip3p",
+                 rejectionVelocities: str = "reverse",
+                 ncmcDriver: Optional[NCMCDriver] = None,
+                 perturbationSteps: Optional[int] = None,
+                 propagationSteps: Optional[int] = None,
                  hybrid: Optional[HybridGBOptions] = None,
-                 reference_energies: Optional[Dict[str, Any]] = None,
+                 referenceEnergies: Optional[Dict[str, Any]] = None,
                  prescreen: Optional[InherentPKaPrescreen] = None) -> None:
         """
         Construct a CpH simulation object.
@@ -268,7 +268,7 @@ class CpHSimulation(Simulation):
             System topology.
         system : openmm.System
             System containing forces, parameters, and constraints.
-        compound_integrator : openmm.CompoundIntegrator
+        compoundIntegrator : openmm.CompoundIntegrator
             Must contain **exactly two integrators**:
                 index 0 → structural sampling MD
                 index 1 → propagation integrator for NCMC segments
@@ -284,11 +284,11 @@ class CpHSimulation(Simulation):
             :attr:`compoundIntegrator` holds, so a reference kept to the integrator passed in is
             not the integrator in use. A compound assembled by the caller is used as it is, seeds
             and force groups included, and its switches are driven segment by segment from Python.
-        titration_sites : list of TitrationSite
+        titrationSites : list of TitrationSite
             Metadata for each titratable residue.
         platform : openmm.Platform, optional
             Compute platform (CUDA, OpenCL, CPU).
-        platform_properties : dict, optional
+        platformProperties : dict, optional
             Platform-specific configuration.
         freeze : {"solute", "titratable", None}, default="solute"
             Which atoms are held fixed during each NCMC switch (only the complement relaxes).
@@ -298,7 +298,7 @@ class CpHSimulation(Simulation):
             proposal valid, since the neighbor graph depends only on the titrating hydrogens
             being fixed -- letting bulk protein, ions, and water relax. ``None`` freezes
             nothing, and is accepted only when ``scheduler`` cannot propose a transfer
-            (``pair_probability=0.0``), because with the hydrogens free the pairing probability
+            (``pairProbability=0.0``), because with the hydrogens free the pairing probability
             no longer cancels forward against reverse; see
             :func:`protonica.integrator.selectFrozenAtoms`.
 
@@ -312,48 +312,48 @@ class CpHSimulation(Simulation):
             Under the hybrid engine (``hybrid``) there is no switch, and this is the selection
             held fixed during the solvent relaxation that follows an accepted move. The default
             ``"solute"`` is Amber's choice.
-        reference_model : str, optional
+        referenceModel : str, optional
             Scheme selecting the reference-energy (Delta G_ref) file:
             ``"charge_accumulation"`` (Ewald background) is the calibrated default of the NCMC
             engine; ``"charge_neutralization_K+"`` (explicit K+ co-ion) is under construction and
             raises :class:`NotImplementedError`. The hybrid engine defaults to its own GB scheme,
-            ``hybrid.reference_model`` (e.g. ``"hybrid_obc1"``). Forwarded to
+            ``hybrid.referenceModel`` (e.g. ``"hybrid_obc1"``). Forwarded to
             :class:`TitrationManager`.
-        forcefield_water : str, default="amber10_tip3p"
+        forcefieldWater : str, default="amber10_tip3p"
             Force-field + water-model combination naming the reference-energy folder.
-        rejection_velocities : {"reverse", "reinitialize"}, default="reverse"
+        rejectionVelocities : {"reverse", "reinitialize"}, default="reverse"
             Velocity protocol for a REJECTED NCMC move: ``"reverse"`` flips the momenta (the
             standard NCMC momentum flip) and ``"reinitialize"`` redraws them from the
             Maxwell-Boltzmann distribution. Forwarded to :class:`TitrationManager`.
-        ncmc_driver : NCMCDriver, optional
+        ncmcDriver : NCMCDriver, optional
             The nonequilibrium switching protocol (the charge path and its length). Defaults to
-            ``NCMCDriver()``: ``n_segments`` perturbation steps (default 400), each embedded in
-            ``steps_per_segment`` MD propagation steps (default 50, half before and half after the
+            ``NCMCDriver()``: ``numSegments`` perturbation steps (default 400), each embedded in
+            ``stepsPerSegment`` MD propagation steps (default 50, half before and half after the
             perturbation, the time-symmetric segment of
             :data:`~protonica.integrator.SEGMENT_ORDER_SYMMETRIC`). Pass a configured
             ``NCMCDriver`` to change the switch length or the segment order, or use the
-            ``perturbation_steps`` / ``propagation_steps`` shortcuts below. Forwarded to
+            ``perturbationSteps`` / ``propagationSteps`` shortcuts below. Forwarded to
             :class:`TitrationManager`.
-        perturbation_steps : int, optional
+        perturbationSteps : int, optional
             Convenience for the number of perturbation steps along the charge path
-            (``NCMCDriver.n_segments``). Mutually exclusive with ``ncmc_driver``.
-        propagation_steps : int, optional
+            (``NCMCDriver.numSegments``). Mutually exclusive with ``ncmcDriver``.
+        propagationSteps : int, optional
             Convenience for the number of MD propagation steps per perturbation step
-            (``PropagationKernel.steps_per_segment``), an even number under the default
-            time-symmetric segment order. Mutually exclusive with ``ncmc_driver``.
+            (``PropagationKernel.stepsPerSegment``), an even number under the default
+            time-symmetric segment order. Mutually exclusive with ``ncmcDriver``.
         hybrid : HybridGBOptions, optional
             Titrate by the hybrid explicit/implicit-solvent scheme of Amber (see
             :mod:`protonica.hybrid`) instead of NCMC: each move is decided on the Generalized Born
             energy change of the solute stripped of its solvent, instantaneously, and only an
             accepted move touches the explicit system -- its charges switch and the solvent
-            relaxes for ``hybrid.relaxation_steps`` with the ``freeze`` selection held fixed.
-            The switching-protocol arguments (``ncmc_driver``, ``perturbation_steps``,
-            ``propagation_steps``) do not apply and must be left unset, and
-            ``rejection_velocities`` is unused (a rejected hybrid move changes nothing). Needs
+            relaxes for ``hybrid.relaxationSteps`` with the ``freeze`` selection held fixed.
+            The switching-protocol arguments (``ncmcDriver``, ``perturbationSteps``,
+            ``propagationSteps``) do not apply and must be left unset, and
+            ``rejectionVelocities`` is unused (a rejected hybrid move changes nothing). Needs
             ``topology``.
-        reference_energies : dict, optional
+        referenceEnergies : dict, optional
             An in-memory reference-energy map, in the schema of the shipped files, used instead
-            of the file ``forcefield_water`` / ``reference_model`` name. Forwarded to
+            of the file ``forcefieldWater`` / ``referenceModel`` name. Forwarded to
             :class:`TitrationManager`.
         prescreen : InherentPKaPrescreen, optional
             Pre-screen every titration move on its inherent pKa before the switch is run, the
@@ -367,15 +367,15 @@ class CpHSimulation(Simulation):
         _checkFreezeAgainstMoveSet(freeze, scheduler)
         # For a compound that is rebuilt below: one seed for its integrators and an Andersen
         # thermostat, and one set of force groups for the dynamics and the switch.
-        seed = compoundRandomSeed(compound_integrator, system)
-        compoundForceGroups(compound_integrator)
+        seed = compoundRandomSeed(compoundIntegrator, system)
+        compoundForceGroups(compoundIntegrator)
         if hybrid is not None:
-            if (ncmc_driver is not None or perturbation_steps is not None
-                    or propagation_steps is not None):
+            if (ncmcDriver is not None or perturbationSteps is not None
+                    or propagationSteps is not None):
                 raise ValueError(
-                    "The hybrid engine has no switching protocol, so ncmc_driver, "
-                    "perturbation_steps and propagation_steps do not apply to it; set the "
-                    "post-acceptance solvent relaxation with HybridGBOptions.relaxation_steps.")
+                    "The hybrid engine has no switching protocol, so ncmcDriver, "
+                    "perturbationSteps and propagationSteps do not apply to it; set the "
+                    "post-acceptance solvent relaxation with HybridGBOptions.relaxationSteps.")
             if topology is None:
                 raise ValueError(
                     "The hybrid engine needs a topology, to strip the solvent and assign the GB "
@@ -384,7 +384,7 @@ class CpHSimulation(Simulation):
             # whose states change atom types, see protonica.stateterms) are beyond the hybrid
             # engine, which decides its moves on the solute's nonbonded energy alone. Refused
             # here, while the System is still pristine (GBSoluteModel checks again for direct use).
-            if has_state_dependent_terms(titration_sites):
+            if hasStateDependentTerms(titrationSites):
                 raise NotImplementedError(
                     "The titration sites switch bonded terms or Lennard-Jones parameters with "
                     "their state; the hybrid engine decides its moves on the solute's nonbonded "
@@ -400,14 +400,14 @@ class CpHSimulation(Simulation):
                         "of the protonation states (protonica.stateterms); the hybrid engine decides "
                         "its moves on the solute's nonbonded energy alone and does not support "
                         "them.")
-            for site in titration_sites:
-                for atom_index in {a.index for s in site.protonation_states for a in s.atoms
+            for site in titrationSites:
+                for atom_index in {a.index for s in site.protonationStates for a in s.atoms
                                    if a.index is not None}:
-                    lj = {(a.nonbonded_params.sigma, a.nonbonded_params.epsilon)
-                          for s in site.protonation_states for a in s.atoms if a.index == atom_index}
+                    lj = {(a.nonbondedParams.sigma, a.nonbondedParams.epsilon)
+                          for s in site.protonationStates for a in s.atoms if a.index == atom_index}
                     if len(lj) > 1:
                         raise NotImplementedError(
-                            f"site {site.residue_name} {site.residue_index} changes Lennard-Jones "
+                            f"site {site.residueName} {site.residueIndex} changes Lennard-Jones "
                             "parameters between its states; the hybrid engine supports charge-only "
                             "protonation states.")
         if prescreen is not None:
@@ -417,32 +417,32 @@ class CpHSimulation(Simulation):
                 raise TypeError(
                     f"prescreen must be an InherentPKaPrescreen or None, got "
                     f"{type(prescreen).__name__}.")
-            prescreen.validate(titration_sites)
-        if reference_energies is None:
+            prescreen.validate(titrationSites)
+        if referenceEnergies is None:
             # Refused here, before the System is mutated below: reference energies whose file
             # declares them calibrated for the shipped force field belong to its states only.
-            path = reference_energy_path(reference_model, forcefield_water, hybrid)
-            if reference_energy_force_field(path) == SHIPPED_REFERENCE_LABEL:
-                foreign = foreign_state_sources(titration_sites)
-                if foreign or has_state_dependent_terms(titration_sites):
+            path = referenceEnergyPath(referenceModel, forcefieldWater, hybrid)
+            if referenceEnergyForceField(path) == SHIPPED_REFERENCE_LABEL:
+                foreign = foreignStateSources(titrationSites)
+                if foreign or hasStateDependentTerms(titrationSites):
                     reason = (f"take their states from {', '.join(foreign)}" if foreign else
                               "switch bonded terms or Lennard-Jones parameters with their state")
                     raise ValueError(
-                        f"The reference energies selected ({forcefield_water}/{path.name}) are "
+                        f"The reference energies selected ({forcefieldWater}/{path.name}) are "
                         f"calibrated for the shipped constant-pH force field ({SHIPPED_FORCE_FIELD}) "
-                        f"only, and the titration sites {reason}; pass reference_energies=, or select "
-                        f"reference energies calibrated for their force field with forcefield_water= "
-                        f"and reference_model=.")
+                        f"only, and the titration sites {reason}; pass referenceEnergies=, or select "
+                        f"reference energies calibrated for their force field with forcefieldWater= "
+                        f"and referenceModel=.")
 
         # Locate the NonbondedForce up front: the per-state scaled 1-4 exceptions must be
         # reconstructed and the parameter offsets registered BEFORE the Context freezes.
-        nonbonded_force = None
+        nonbondedForce = None
         for i in range(system.getNumForces()):
             f = system.getForce(i)
             if isinstance(f, mm.NonbondedForce):
-                nonbonded_force = f
+                nonbondedForce = f
                 break
-        if nonbonded_force is None:
+        if nonbondedForce is None:
             raise ValueError("No NonbondedForce found in system!")
 
         # Reconstruct each state's scaled 1-4 exceptions from the force's build state (so the 1-4
@@ -458,58 +458,58 @@ class CpHSimulation(Simulation):
         # pairs shared by two sites, move into custom forces that read the same globals as the
         # offsets below (a no-op for a force field whose states differ in their charges only).
         if topology is not None:
-            attachStateDependentTerms(system, topology, titration_sites)
-        elif has_state_dependent_terms(titration_sites):
+            attachStateDependentTerms(system, topology, titrationSites)
+        elif hasStateDependentTerms(titrationSites):
             raise ValueError("The titration sites switch bonded terms with their state, which needs "
                              "the topology; pass topology=.")
         if topology is not None:
-            bindNonbondedExceptions(nonbonded_force, topology, titration_sites)
-        lambdas = ProtonationLambdas(titration_sites)
-        lambdas.register(nonbonded_force)
+            bindNonbondedExceptions(nonbondedForce, topology, titrationSites)
+        lambdas = ProtonationLambdas(titrationSites)
+        lambdas.register(nonbondedForce)
         # Beside the globals that hold the states, one that says whose states they are: a number
         # made from the sites (which residues, in which order, on which atoms). No offset reads it.
         # It is saved with every state and checkpoint, which is how a file written for other sites
         # is told apart even when theirs have the same number of states.
-        nonbonded_force.addGlobalParameter(SITES_PARAMETER, lambdas.identity())
+        nonbondedForce.addGlobalParameter(SITES_PARAMETER, lambdas.identity())
         # Other forces may read the same globals (the state-dependent bonded and CMAP terms of
         # protonica.stateterms); OpenMM refuses a global defined with different defaults, so theirs
         # follow the sites' current states exactly as the NonbondedForce's do.
         defaults = {}
-        for site_index, site in enumerate(titration_sites):
-            defaults.update(lambdas.vertex(site_index, site.current_state))
+        for siteIndex, site in enumerate(titrationSites):
+            defaults.update(lambdas.vertex(siteIndex, site.currentState))
         for i in range(system.getNumForces()):
             force = system.getForce(i)
-            if force is not nonbonded_force and hasattr(force, "setGlobalParameterDefaultValue"):
+            if force is not nonbondedForce and hasattr(force, "setGlobalParameterDefaultValue"):
                 for j in range(force.getNumGlobalParameters()):
                     name = force.getGlobalParameterName(j)
                     if name in defaults:
                         force.setGlobalParameterDefaultValue(j, defaults[name])
 
         # Settle the switching protocol before the Context does, because the propagator's program
-        # is written for one steps_per_segment and one set of switching globals, and neither can be
+        # is written for one stepsPerSegment and one set of switching globals, and neither can be
         # changed on a live Context. The integrator handed in carries the plain propagator; the one
         # that runs carries the whole segment (see _switchOnDevice).
-        ncmc_driver = _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps)
+        ncmcDriver = _resolve_ncmc_driver(ncmcDriver, perturbationSteps, propagationSteps)
         if hybrid is not None:
             # The propagator then carries the hybrid move's post-acceptance step: one
             # instantaneous segment followed by the frozen-solute relaxation.
-            ncmc_driver = hybrid.relaxationDriver()
-        compound_integrator = _switchOnDevice(
-            compound_integrator, titration_sites, ncmc_driver or NCMCDriver(),
-            thermostat=hybrid is not None and hybrid.relaxation_thermostat,
-            virtual_sites=steppedSwitchNeeded(system, platform), system=system)
+            ncmcDriver = hybrid.relaxationDriver()
+        compoundIntegrator = _switchOnDevice(
+            compoundIntegrator, titrationSites, ncmcDriver or NCMCDriver(),
+            thermostat=hybrid is not None and hybrid.relaxationThermostat,
+            virtualSites=steppedSwitchNeeded(system, platform), system=system)
         seedAndersenThermostats(system, seed)
 
-        super().__init__(topology, system, compound_integrator, platform, platform_properties)
-        self.nonbonded_force = nonbonded_force
+        super().__init__(topology, system, compoundIntegrator, platform, platformProperties)
+        self.nonbondedForce = nonbondedForce
         self._lambdas = lambdas
 
         # With the Context built, assert each site's current state through its global parameters
         # (registration set the defaults to encode it, so this is an idempotent follow-up).
-        lambdas.set_state_vector(self.context, [site.current_state for site in titration_sites])
+        lambdas.setStateVector(self.context, [site.currentState for site in titrationSites])
 
         # store integrator
-        self.compoundIntegrator = compound_integrator
+        self.compoundIntegrator = compoundIntegrator
         """The ``CompoundIntegrator`` bound to the ``Context``: index 0 propagates the structural
         MD, index 1 the NCMC switches. This is the compound rebuilt for the switching protocol (see
         :func:`~protonica.integrator.rebuildWithNCMCSwitch`) rather than the object passed to the
@@ -541,7 +541,7 @@ class CpHSimulation(Simulation):
         # context can't resolve a named selection, so nothing is frozen there (only meaningful for
         # synthetic test systems).
         self.freeze = freeze
-        self.frozen_atoms = None
+        self.frozenAtoms = None
         if topology is None:
             # No topology to resolve the selection against, so nothing is frozen -- but still
             # reject an unknown token here (ValueError), so an invalid freeze fails the same way
@@ -552,35 +552,35 @@ class CpHSimulation(Simulation):
                 # noinspection PyTypeChecker
                 selectFrozenAtoms(topology, freeze)   # validate only
         else:
-            self.frozen_atoms = selectFrozenAtoms(topology, freeze, titration_sites=titration_sites)
+            self.frozenAtoms = selectFrozenAtoms(topology, freeze, titrationSites=titrationSites)
             setFrozenAtoms(
                 self.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX),
-                self.frozen_atoms,
+                self.frozenAtoms,
                 system.getNumParticles(),
             )
 
         # store protonation control in a dedicated object
-        self.protonation  = ProtonationController(self, titration_sites)
+        self.protonation  = ProtonationController(self, titrationSites)
 
         # store titration metadata in a dedicated object
-        self._titration_data = TitrationData(titration_sites)
+        self._titration_data = TitrationData(titrationSites)
 
         # store titration control (scheduler builds each NCMC stage's proposal sweep;
         # defaults to the two-move base -- single-site + 25% neighbor pair transfers;
-        # reference_model/forcefield_water select the Delta G_ref reference-energy file)
+        # referenceModel/forcefieldWater select the Delta G_ref reference-energy file)
         self.titration = TitrationManager(self, scheduler=scheduler,
-                                          reference_model=reference_model,
-                                          forcefield_water=forcefield_water,
-                                          rejection_velocities=rejection_velocities,
-                                          ncmc_driver=ncmc_driver,
+                                          referenceModel=referenceModel,
+                                          forcefieldWater=forcefieldWater,
+                                          rejectionVelocities=rejectionVelocities,
+                                          ncmcDriver=ncmcDriver,
                                           hybrid=hybrid,
-                                          reference_energies=reference_energies,
+                                          referenceEnergies=referenceEnergies,
                                           prescreen=prescreen)
 
         # Crash-safe protonation-state log (opt-in). None until openProtonationLog is
         # called; once open, each completed titration sweep appends one record (see
-        # recordProtonationState, driven from TitrationManager.run_ncmc_stage).
-        self.protonation_log: Optional[CpHMDLogWriter] = None
+        # recordProtonationState, driven from TitrationManager.runNCMCStage).
+        self.protonationLog: Optional[CpHMDLogWriter] = None
 
         # Solution pH for the acceptance bias; None until setpH is called (getpH then raises).
         self.pH: Optional[float] = None
@@ -596,7 +596,7 @@ class CpHSimulation(Simulation):
 
     @property
     def titrationSites(self):
-        return self.titration.titration_data.titration_sites
+        return self.titration.titrationData.titrationSites
 
     # ----------------------------------------------------------------------
     # Saved states and checkpoints
@@ -608,7 +608,7 @@ class CpHSimulation(Simulation):
 
         A saved state holds the protonation state of every site, in the global parameters the
         switches drive, next to the coordinates, velocities, box, step count and time. This reads
-        them back into the sites' ``current_state`` as well as into the Context, so that the next
+        them back into the sites' ``currentState`` as well as into the Context, so that the next
         :meth:`runCpHMD` continues from the saved protonation states. (The base method restores the
         Context alone, and the next ``runCpHMD`` would then put the sites back into the states the
         simulation was built in.)
@@ -681,7 +681,7 @@ class CpHSimulation(Simulation):
         states included.
 
         As :meth:`loadState`, for the binary checkpoint: the protonation states the checkpoint
-        holds become the sites' ``current_state``, what is this simulation's is kept, and a
+        holds become the sites' ``currentState``, what is this simulation's is kept, and a
         checkpoint that is refused leaves the simulation as it was. The protonation states are read
         from the checkpoint's head before anything is loaded.
 
@@ -780,13 +780,13 @@ class CpHSimulation(Simulation):
         states = self._lambdas.decode(found)
         between = [index for index, state in enumerate(states) if state is None]
         if between:
-            sites = self.protonation.titration_sites
+            sites = self.protonation.titrationSites
             raise ValueError(
                 f"In the {what}, "
                 + "; ".join(
-                    f"site {index} ({sites[index].residue_name}, residue {sites[index].residue_index}) "
+                    f"site {index} ({sites[index].residueName}, residue {sites[index].residueIndex}) "
                     f"sits between two protonation states ("
-                    + ", ".join(f"{name} = {found[name]:g}" for name in self._lambdas.site_names(index))
+                    + ", ".join(f"{name} = {found[name]:g}" for name in self._lambdas.siteNames(index))
                     + ")" for index in between)
                 + ". It was written in a lambda window of a calibration or while a switch was under "
                   "way, so it holds no protonation state to continue from. To load it as it is, "
@@ -817,7 +817,7 @@ class CpHSimulation(Simulation):
         is made the current one, and a propagator this package built gets back the program variables
         and the freeze mask it had before the load (``kept``, from :meth:`_switchSettings`), so that
         the simulation runs the protocol it was running whatever simulation wrote the file. Then the
-        sites' ``current_state`` is read from the Context, or, if the file carried no states, the
+        sites' ``currentState`` is read from the Context, or, if the file carried no states, the
         sites' own are written into it again.
         """
         compound = self.compoundIntegrator
@@ -863,7 +863,7 @@ class CpHSimulation(Simulation):
     # ----------------------------------------------------------------------
     # Protonation-state logging
     # ----------------------------------------------------------------------
-    def _buildLogHeader(self, system_name: str, ionic_strength_M: float,
+    def _buildLogHeader(self, systemName: str, ionic_strength_M: float,
                         log_format: str = SWEEP_LOG_FORMAT) -> dict:
         """
         Assemble the :class:`~protonica.io.CpHMDLogWriter` header from the titratable sites.
@@ -878,7 +878,7 @@ class CpHSimulation(Simulation):
 
         Parameters
         ----------
-        system_name : str
+        systemName : str
             Free-form label for the system, stored verbatim in the header.
         ionic_strength_M : float
             Ionic strength in molar, stored verbatim in the header (metadata only).
@@ -897,19 +897,19 @@ class CpHSimulation(Simulation):
 
         residues = {}
         for site in self.titrationSites:
-            if site.residue_index in topo_residues:
-                res = topo_residues[site.residue_index]
+            if site.residueIndex in topo_residues:
+                res = topo_residues[site.residueIndex]
                 chain = res.chain.id or str(res.chain.index)
                 try:
                     res_seq = int(res.id)
                 except (TypeError, ValueError):
-                    res_seq = int(site.residue_index)
+                    res_seq = int(site.residueIndex)
             else:
                 chain = ""
-                res_seq = int(site.residue_index)
+                res_seq = int(site.residueIndex)
 
-            residues[str(site.residue_index)] = {
-                "name": site.residue_name,
+            residues[str(site.residueIndex)] = {
+                "name": site.residueName,
                 "chain": str(chain),
                 "resSeq": res_seq,
                 "possible_states": list(range(site.getNumStates())),
@@ -917,13 +917,13 @@ class CpHSimulation(Simulation):
 
         return {
             "format": str(log_format),
-            "system_name": str(system_name),
+            "system_name": str(systemName),
             "temperature_K": float(self.temperature.value_in_unit(u.kelvin)),
             "ionic_strength_M": float(ionic_strength_M),
             "residues": residues,
         }
 
-    def openProtonationLog(self, path: str, *, system_name: str = "Protonica",
+    def openProtonationLog(self, path: str, *, systemName: str = "Protonica",
                            ionic_strength_M: float = 0.0, overwrite: bool = False,
                            sync: bool = True) -> CpHMDLogWriter:
         """
@@ -931,7 +931,7 @@ class CpHSimulation(Simulation):
 
         Once open, every completed titration sweep appends one record (via
         :meth:`recordProtonationState`, called from
-        :meth:`~protonica.titration.TitrationManager.run_ncmc_stage`): a record therefore
+        :meth:`~protonica.titration.TitrationManager.runNCMCStage`): a record therefore
         captures the protonation state at the end of a sweep in which every site attempted
         to titrate exactly once. Open the log only when you want that sampling recorded --
         e.g. after equilibration -- so equilibration sweeps do not pollute the log.
@@ -940,14 +940,14 @@ class CpHSimulation(Simulation):
         ----------
         path : str
             Destination file path.
-        system_name : str, default="Protonica"
+        systemName : str, default="Protonica"
             Free-form system label stored in the header.
         ionic_strength_M : float, default=0.0
             Ionic strength in molar, stored in the header as metadata.
         overwrite : bool, default=False
             Overwrite an existing file at ``path`` when ``True``; otherwise creation fails
             if the file exists (append to an existing run with
-            :meth:`CpHMDLogWriter.open_existing` directly).
+            :meth:`CpHMDLogWriter.openExisting` directly).
         sync : bool, default=True
             ``fsync`` after every appended record. Durable (survives a hard crash) but
             slower; set ``False`` for throughput when durability of the very last records is
@@ -956,13 +956,13 @@ class CpHSimulation(Simulation):
         Returns
         -------
         CpHMDLogWriter
-            The attached writer (also stored as :attr:`protonation_log`).
+            The attached writer (also stored as :attr:`protonationLog`).
         """
-        header = self._buildLogHeader(system_name, ionic_strength_M)
+        header = self._buildLogHeader(systemName, ionic_strength_M)
         writer = CpHMDLogWriter.create(
             path, header, overwrite=overwrite, sync=sync
         )
-        self.protonation_log = writer
+        self.protonationLog = writer
         return writer
 
     def recordProtonationState(self, states: Optional[Sequence[int]] = None, *,
@@ -970,10 +970,10 @@ class CpHSimulation(Simulation):
         """
         Append one record of the current protonation state to the attached log.
 
-        A no-op when no log is open (:attr:`protonation_log` is ``None``), so it is always
+        A no-op when no log is open (:attr:`protonationLog` is ``None``), so it is always
         safe to call. The record stores the current MD step and simulation time, the current
         solution ``pH``, and the per-site protonation-state indices as the sites hold them; a
-        ``current_state`` edited by hand after construction reaches the Context only at the next
+        ``currentState`` edited by hand after construction reaches the Context only at the next
         :meth:`runCpHMD` (or :meth:`~protonica.protonation.ProtonationController.pushCurrentState`),
         so record after that, not before.
 
@@ -1001,13 +1001,13 @@ class CpHSimulation(Simulation):
             If ``pH`` has not been set (via :meth:`setpH`); a protonation state is not
             meaningful in constant-pH sampling without the pH it was sampled at.
         """
-        log = self.protonation_log
+        log = self.protonationLog
         if log is None:
             return
 
         if states is None:
             states = {
-                str(site.residue_index): int(site.current_state)
+                str(site.residueIndex): int(site.currentState)
                 for site in self.titrationSites
             }
         if step is None:
@@ -1029,12 +1029,12 @@ class CpHSimulation(Simulation):
         """
         Flush and close the attached protonation-state log, if any.
 
-        Idempotent: a no-op when no log is open. After closing, :attr:`protonation_log` is
+        Idempotent: a no-op when no log is open. After closing, :attr:`protonationLog` is
         reset to ``None`` so the simulation can outlive the log (or open a fresh one).
         """
-        if self.protonation_log is not None:
-            self.protonation_log.close()
-            self.protonation_log = None
+        if self.protonationLog is not None:
+            self.protonationLog.close()
+            self.protonationLog = None
 
     def __enter__(self) -> "CpHSimulation":
         """
@@ -1067,7 +1067,7 @@ class CpHSimulation(Simulation):
     # Move diagnostics
     # ----------------------------------------------------------------------
     @property
-    def acceptance_rate(self) -> float:
+    def acceptanceRate(self) -> float:
         """
         Fraction of non-null titration moves accepted so far.
 
@@ -1079,12 +1079,12 @@ class CpHSimulation(Simulation):
         Returns
         -------
         float
-            ``n_accepted / n_attempts`` of the moves that actually attempted a state change.
+            ``numAccepted / numAttempts`` of the moves that actually attempted a state change.
         """
-        return self.titration.acceptance_rate
+        return self.titration.acceptanceRate
 
     @property
-    def prescreen_rate(self) -> float:
+    def prescreenRate(self) -> float:
         """
         Fraction of non-null titration moves stopped by the inherent-pKa pre-screen before their
         switch (see :class:`~protonica.prescreen.InherentPKaPrescreen`).
@@ -1092,32 +1092,32 @@ class CpHSimulation(Simulation):
         Returns
         -------
         float
-            ``1 - n_switches / n_attempts`` of the titration manager; ``nan`` until the first
+            ``1 - numSwitches / numAttempts`` of the titration manager; ``nan`` until the first
             non-null move is attempted, zero without a ``prescreen``.
         """
-        return self.titration.prescreen_rate
+        return self.titration.prescreenRate
 
     @property
-    def switch_acceptance_rate(self) -> float:
+    def switchAcceptanceRate(self) -> float:
         """
         Fraction of the switches actually run that were accepted.
 
         With a pre-screen this is the number that diagnoses the switching protocol, since the
         moves the pre-screen stops never reach the switch; without one it equals
-        :attr:`acceptance_rate`.
+        :attr:`acceptanceRate`.
 
         Returns
         -------
         float
-            ``n_accepted / n_switches`` of the titration manager; ``nan`` until the first switch
+            ``numAccepted / numSwitches`` of the titration manager; ``nan`` until the first switch
             has run.
         """
-        return self.titration.switch_acceptance_rate
+        return self.titration.switchAcceptanceRate
 
     def resetAcceptanceCounts(self) -> None:
         """
-        Reset the attempted, switched and accepted move counters (:attr:`acceptance_rate`,
-        :attr:`prescreen_rate`, :attr:`switch_acceptance_rate`) to zero.
+        Reset the attempted, switched and accepted move counters (:attr:`acceptanceRate`,
+        :attr:`prescreenRate`, :attr:`switchAcceptanceRate`) to zero.
 
         Use to measure a phase's acceptance in isolation -- typically right after
         equilibration, before the production :meth:`runCpHMD`.
@@ -1127,23 +1127,23 @@ class CpHSimulation(Simulation):
     # ----------------------------------------------------------------------
     # Top-level CpHMD driver
     # ----------------------------------------------------------------------
-    def runCpHMD(self, iterations: int, md_steps_per_iteration: int, *,
+    def runCpHMD(self, iterations: int, mdStepsPerIteration: int, *,
                  record: bool = True) -> list:
         """
         Run the constant-pH protocol: alternate structural MD with titration sweeps.
 
-        Each iteration propagates ``md_steps_per_iteration`` steps of equilibrium molecular
+        Each iteration propagates ``mdStepsPerIteration`` steps of equilibrium molecular
         dynamics (the structural-sampling integrator, index 0, with every atom mobile) and
         then runs one NCMC titration stage -- a full sweep in which every titratable site
         attempts to change state exactly once (see
-        :meth:`~protonica.titration.TitrationManager.run_ncmc_stage`). With a log attached (via
+        :meth:`~protonica.titration.TitrationManager.runNCMCStage`). With a log attached (via
         :meth:`openProtonationLog`) one record is appended per iteration, at the MD step and
         time that iteration reached; the NCMC switch does not advance that clock, so records
-        land at ``md_steps_per_iteration``, ``2 * md_steps_per_iteration``, ...
+        land at ``mdStepsPerIteration``, ``2 * mdStepsPerIteration``, ...
 
         Before the first iteration the current protonation bookkeeping is pushed into the
         Context (:meth:`ProtonationController.pushCurrentState`), so the dynamics run with the
-        charges of each site's ``current_state`` even if the ``System`` was parameterized in a
+        charges of each site's ``currentState`` even if the ``System`` was parameterized in a
         different state. A Context that holds other states because something was loaded straight
         into it (``Context.setState``, ``Context.loadCheckpoint``) is overwritten likewise, with a
         warning; :meth:`loadState` and :meth:`loadCheckpoint` take the saved states over instead. MD
@@ -1156,7 +1156,7 @@ class CpHSimulation(Simulation):
         iterations : int
             Number of MD-then-titration iterations to run. Must be non-negative; ``0`` only
             synchronizes the Context and returns.
-        md_steps_per_iteration : int
+        mdStepsPerIteration : int
             Structural-MD steps to propagate before each titration sweep. Must be
             non-negative; ``0`` runs back-to-back titration sweeps with no MD between them.
         record : bool, default=True
@@ -1172,7 +1172,7 @@ class CpHSimulation(Simulation):
         Raises
         ------
         ValueError
-            If ``iterations`` or ``md_steps_per_iteration`` is negative.
+            If ``iterations`` or ``mdStepsPerIteration`` is negative.
         AttributeError
             If the solution pH has not been set (via :meth:`setpH`).
 
@@ -1181,21 +1181,21 @@ class CpHSimulation(Simulation):
         Set positions and velocities (and optionally minimize) before calling, as for any
         OpenMM simulation. Open a protonation log first if you want the sampled states
         recorded; the log is not opened or closed here, so successive ``runCpHMD`` calls can
-        append to a single log (e.g. across a pH schedule). Monitor :attr:`acceptance_rate`
+        append to a single log (e.g. across a pH schedule). Monitor :attr:`acceptanceRate`
         as the run proceeds -- move counts accumulate across calls until
         :meth:`resetAcceptanceCounts`.
         """
         if iterations < 0:
             raise ValueError(f"iterations must be non-negative, got {iterations}.")
-        if md_steps_per_iteration < 0:
+        if mdStepsPerIteration < 0:
             raise ValueError(
-                f"md_steps_per_iteration must be non-negative, got {md_steps_per_iteration}."
+                f"mdStepsPerIteration must be non-negative, got {mdStepsPerIteration}."
             )
 
         # Fail fast if pH is unset, rather than partway through the first acceptance test.
         self.getpH()
 
-        # Run the dynamics with each site's current_state charges: the Context may have been
+        # Run the dynamics with each site's currentState charges: the Context may have been
         # parameterized in a different state (e.g. the force-field build state), so assert the
         # bookkeeping into it before propagating. Idempotent once the two already agree. If the
         # Context holds states that something else put there, the push is about to undo them, and
@@ -1216,8 +1216,8 @@ class CpHSimulation(Simulation):
         self.protonation.pushCurrentState()
 
         for _ in range(iterations):
-            if md_steps_per_iteration:
-                self.step(md_steps_per_iteration)
-            self.titration.run_ncmc_stage(record=record)
+            if mdStepsPerIteration:
+                self.step(mdStepsPerIteration)
+            self.titration.runNCMCStage(record=record)
 
         return self.protonation.getStateVector()

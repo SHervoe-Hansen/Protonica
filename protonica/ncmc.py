@@ -63,7 +63,7 @@ from .titration_data import Atom, ExceptionParams
 # Utility helpers
 # ============================================================
 
-def cache_state(context: mm.Context) -> Tuple[np.ndarray, np.ndarray]:
+def cacheState(context: mm.Context) -> Tuple[np.ndarray, np.ndarray]:
     """
     Cache positions and velocities from an OpenMM context.
 
@@ -77,7 +77,7 @@ def cache_state(context: mm.Context) -> Tuple[np.ndarray, np.ndarray]:
 
     Returns
     -------
-    cached_state : tuple
+    cachedState : tuple
         Tuple containing
 
         - positions : numpy.ndarray
@@ -94,7 +94,7 @@ def cache_state(context: mm.Context) -> Tuple[np.ndarray, np.ndarray]:
     )
 
 
-def restore_state(context: mm.Context, cached_state: Tuple[np.ndarray, np.ndarray]) -> None:
+def restoreState(context: mm.Context, cachedState: Tuple[np.ndarray, np.ndarray]) -> None:
     """
     Restore cached positions and velocities to an OpenMM context.
 
@@ -103,11 +103,11 @@ def restore_state(context: mm.Context, cached_state: Tuple[np.ndarray, np.ndarra
     context : openmm.Context
         OpenMM context to modify.
 
-    cached_state : tuple
-        Cached positions, velocities, and periodic box vectors returned by ``cache_state``.
+    cachedState : tuple
+        Cached positions, velocities, and periodic box vectors returned by ``cacheState``.
     """
 
-    pos, vel, box = cached_state
+    pos, vel, box = cachedState
 
     # Restore the box first (a barostat move during the switch would otherwise not be reverted on
     # rejection), then the positions and velocities.
@@ -118,28 +118,28 @@ def restore_state(context: mm.Context, cached_state: Tuple[np.ndarray, np.ndarra
 
 #: the structural integrators that keep the velocity half a step behind the positions (leapfrog): a
 #: switch converts their velocities to synchronous ones and back, and a rejection reverses them with
-#: :func:`leapfrog_reversed_velocities` (OpenMM's LangevinIntegrator subclasses LangevinMiddleIntegrator)
+#: :func:`leapfrogReversedVelocities` (OpenMM's LangevinIntegrator subclasses LangevinMiddleIntegrator)
 LEAPFROG_INTEGRATORS = (mm.LangevinMiddleIntegrator, mm.LangevinIntegrator, mm.VerletIntegrator)
 
 
-def particle_masses(context: mm.Context) -> np.ndarray:
+def particleMasses(context: mm.Context) -> np.ndarray:
     """The masses of a context's particles, in daltons."""
     system = context.getSystem()
     return np.array([system.getParticleMass(i).value_in_unit(u.dalton) for i in range(system.getNumParticles())])
 
 
-def leapfrog_kick(context: mm.Context, step_size: u.Quantity, masses: Optional[np.ndarray] = None,
+def leapfrogKick(context: mm.Context, stepSize: u.Quantity, masses: Optional[np.ndarray] = None,
                   groups: int = -1) -> np.ndarray:
     """
     One kick of a leapfrog integrator at the context's positions and state, ``dt F(x)/m`` in nm/ps, from
     the forces of ``groups`` (the integrator's integration force groups); zero on massless particles.
     """
-    masses = particle_masses(context) if masses is None else masses
+    masses = particleMasses(context) if masses is None else masses
     forces = (context.getState(getForces=True, groups=groups).getForces(asNumpy=True)
               .value_in_unit(u.kilojoule_per_mole / u.nanometer))
     kick = np.zeros_like(forces)
     moving = masses > 0.0
-    kick[moving] = step_size.value_in_unit(u.picosecond) * forces[moving] / masses[moving, None]
+    kick[moving] = stepSize.value_in_unit(u.picosecond) * forces[moving] / masses[moving, None]
     return kick
 
 
@@ -149,7 +149,7 @@ def _nm_per_ps(velocities) -> np.ndarray:
     return np.asarray(velocities, dtype=float)
 
 
-def leapfrog_reversed_velocities(context: mm.Context, velocities, step_size: u.Quantity,
+def leapfrogReversedVelocities(context: mm.Context, velocities, stepSize: u.Quantity,
                                  masses: Optional[np.ndarray] = None, groups: int = -1) -> u.Quantity:
     """
     The momentum reversal of a leapfrog integrator's state ``(x(t), v)`` at the context's positions.
@@ -174,7 +174,7 @@ def leapfrog_reversed_velocities(context: mm.Context, velocities, step_size: u.Q
         whose forces the integrator's next step would use.
     velocities : numpy.ndarray or openmm.unit.Quantity
         The stored velocities ``v(t - dt/2)``, in nm/ps when unitless.
-    step_size : openmm.unit.Quantity
+    stepSize : openmm.unit.Quantity
         The integrator's time step.
     masses : numpy.ndarray, optional
         The particle masses in daltons (read from the context's System if not given).
@@ -186,7 +186,7 @@ def leapfrog_reversed_velocities(context: mm.Context, velocities, step_size: u.Q
     openmm.unit.Quantity
         The reversed velocities, in nm/ps; massless particles (virtual sites) keep ``-v``.
     """
-    return -(_nm_per_ps(velocities) + leapfrog_kick(context, step_size, masses, groups)) * (u.nanometer / u.picosecond)
+    return -(_nm_per_ps(velocities) + leapfrogKick(context, stepSize, masses, groups)) * (u.nanometer / u.picosecond)
 
 
 # ============================================================
@@ -215,7 +215,7 @@ _BAROSTAT_TYPES = tuple(
 
 
 @contextmanager
-def suspend_barostats(context: mm.Context) -> Iterator[List[mm.Force]]:
+def suspendBarostats(context: mm.Context) -> Iterator[List[mm.Force]]:
     """
     Hold every Monte Carlo barostat in a Context's System inactive for the duration of a block.
 
@@ -267,7 +267,7 @@ def suspend_barostats(context: mm.Context) -> Iterator[List[mm.Force]]:
     without this guard. The guard is what makes the invariant hold for a user-supplied propagator
     at index 1, which -- if it is a stock OpenMM integrator, or a ``CustomIntegrator`` carrying
     ``addUpdateContextState`` -- would otherwise let the barostat resize the box mid-switch. The
-    companion guard, for the velocity collisions of a thermostat, is :func:`suspend_thermostats`.
+    companion guard, for the velocity collisions of a thermostat, is :func:`suspendThermostats`.
     """
     system = context.getSystem()
     suspended: List[Tuple[mm.Force, int]] = []
@@ -286,7 +286,7 @@ def suspend_barostats(context: mm.Context) -> Iterator[List[mm.Force]]:
 
 
 @contextmanager
-def suspend_thermostats(context: mm.Context) -> Iterator[List[mm.Force]]:
+def suspendThermostats(context: mm.Context) -> Iterator[List[mm.Force]]:
     """
     Hold every Andersen thermostat in a Context's System inactive for the duration of a block.
 
@@ -333,7 +333,7 @@ def suspend_thermostats(context: mm.Context) -> Iterator[List[mm.Force]]:
     only one that can act through the ``updateContextState`` hook. Langevin and Nose-Hoover
     thermostatting live in the integrator instead, so putting one of those at index 1 makes the
     switch thermostatted by construction; that is a choice of propagator, not something this guard
-    can undo. As with :func:`suspend_barostats`, the propagator built by
+    can undo. As with :func:`suspendBarostats`, the propagator built by
     :func:`protonica.integrator.createCpHMDIntegrator` already keeps a thermostat out of the switch
     by omitting ``addUpdateContextState``, and this guard extends that to a user-supplied
     propagator at index 1.
@@ -435,18 +435,18 @@ class LinearPerturbation:
     def apply(
             self,
             nonbonded: mm.NonbondedForce,
-            atoms_from: List[Atom],
-            atoms_to: List[Atom],
+            atomsFrom: List[Atom],
+            atomsTo: List[Atom],
             lam: float = 0.0,
-            exceptions_from: Optional[List[ExceptionParams]] = None,
-            exceptions_to: Optional[List[ExceptionParams]] = None,
-            ignore_offsets: bool = False,
+            exceptionsFrom: Optional[List[ExceptionParams]] = None,
+            exceptionsTo: Optional[List[ExceptionParams]] = None,
+            ignoreOffsets: bool = False,
     ) -> None:
         """
         Apply interpolated nonbonded parameters for a given λ.
 
         Charge, sigma, and epsilon are linearly interpolated per atom between
-        the ``atoms_from`` state (λ=0) and the ``atoms_to`` state (λ=1) and
+        the ``atomsFrom`` state (λ=0) and the ``atomsTo`` state (λ=1) and
         written into ``nonbonded`` in place. The caller must then call
         ``nonbonded.updateParametersInContext(context)`` to push the change to
         the Context.
@@ -455,21 +455,21 @@ class LinearPerturbation:
         ----------
         nonbonded : openmm.NonbondedForce
             Force whose particle parameters are updated in place.
-        atoms_from : list[Atom]
+        atomsFrom : list[Atom]
             Atoms of the initial state (topology indices + nonbonded params).
-        atoms_to : list[Atom]
-            Atoms of the target state; must align 1:1 with ``atoms_from`` by index.
+        atomsTo : list[Atom]
+            Atoms of the target state; must align 1:1 with ``atomsFrom`` by index.
         lam : float, default=0.0
             Interpolation parameter (0 ≤ λ ≤ 1).
-        exceptions_from : list[ExceptionParams], optional
+        exceptionsFrom : list[ExceptionParams], optional
             Scaled 1-4 exceptions of the initial state. When given (together with
-            ``exceptions_to``) each exception's ``chargeProd``/``sigma``/``epsilon`` is
+            ``exceptionsTo``) each exception's ``chargeProd``/``sigma``/``epsilon`` is
             linearly interpolated and written via ``setExceptionParameters``. Omit (or pass
             ``None``) to interpolate particle parameters only.
-        exceptions_to : list[ExceptionParams], optional
+        exceptionsTo : list[ExceptionParams], optional
             Scaled 1-4 exceptions of the target state; must align 1:1 with
-            ``exceptions_from`` by exception index.
-        ignore_offsets : bool, default=False
+            ``exceptionsFrom`` by exception index.
+        ignoreOffsets : bool, default=False
             Write the base parameters although ``nonbonded`` carries parameter offsets. Correct only
             for a Context whose ``protonica_lambda_`` globals are all zero; their defaults encode the
             state each site was registered in, so zero them on a copy first.
@@ -477,17 +477,17 @@ class LinearPerturbation:
         Raises
         ------
         ValueError
-            If ``atoms_from`` and ``atoms_to`` differ in length, a paired atom's index does
+            If ``atomsFrom`` and ``atomsTo`` differ in length, a paired atom's index does
             not match, or the exception lists differ in length or exception index.
         RuntimeError
             If an atom has no topology index (its state was never bound to a system), or if
-            ``nonbonded`` carries parameter offsets and ``ignore_offsets`` is ``False``.
+            ``nonbonded`` carries parameter offsets and ``ignoreOffsets`` is ``False``.
         """
 
         # --------------------------
         # Sanity checks
         # --------------------------
-        if not ignore_offsets and (nonbonded.getNumParticleParameterOffsets()
+        if not ignoreOffsets and (nonbonded.getNumParticleParameterOffsets()
                                    or nonbonded.getNumExceptionParameterOffsets()):
             raise RuntimeError(
                 "LinearPerturbation writes base parameters, but this NonbondedForce carries "
@@ -495,15 +495,15 @@ class LinearPerturbation:
                 "base + sum(global * offset), so a base write lands on the intended parameters only "
                 "while every global of the site is zero, and the custom forces of protonica.stateterms "
                 "do not follow it. Drive the switch with ProtonationLambdas.interpolated / "
-                "set_state instead, or pass ignore_offsets=True on a copy whose protonica_lambda_ "
+                "setState instead, or pass ignoreOffsets=True on a copy whose protonica_lambda_ "
                 "globals you have zeroed (their defaults encode the state each site was registered "
                 "in).")
-        if len(atoms_from) != len(atoms_to):
+        if len(atomsFrom) != len(atomsTo):
             raise ValueError(
-                f"atoms_from ({len(atoms_from)}) and atoms_to ({len(atoms_to)}) size mismatch"
+                f"atomsFrom ({len(atomsFrom)}) and atomsTo ({len(atomsTo)}) size mismatch"
             )
 
-        for a, b in zip(atoms_from, atoms_to):
+        for a, b in zip(atomsFrom, atomsTo):
             if a.index != b.index:
                 raise ValueError(
                     f"Atom index mismatch: {a.index} != {b.index}"
@@ -512,7 +512,7 @@ class LinearPerturbation:
         # --------------------------
         # Apply interpolation
         # --------------------------
-        for atom_from, atom_to in zip(atoms_from, atoms_to):
+        for atom_from, atom_to in zip(atomsFrom, atomsTo):
             index = atom_from.index
             if index is None:
                 raise RuntimeError(
@@ -520,16 +520,16 @@ class LinearPerturbation:
                     f"was never bound to a system. Build sites with the ProtonationBuilder first."
                 )
 
-            charge_from = atom_from.nonbonded_params.charge
-            charge_to = atom_to.nonbonded_params.charge
+            charge_from = atom_from.nonbondedParams.charge
+            charge_to = atom_to.nonbondedParams.charge
 
             charge = (1 - lam) * charge_from + lam * charge_to
 
-            sigma_from = atom_from.nonbonded_params.sigma
-            sigma_to = atom_to.nonbonded_params.sigma
+            sigma_from = atom_from.nonbondedParams.sigma
+            sigma_to = atom_to.nonbondedParams.sigma
 
-            epsilon_from = atom_from.nonbonded_params.epsilon
-            epsilon_to = atom_to.nonbonded_params.epsilon
+            epsilon_from = atom_from.nonbondedParams.epsilon
+            epsilon_to = atom_to.nonbondedParams.epsilon
 
             sigma = (1 - lam) * sigma_from + lam * sigma_to
             epsilon = (1 - lam) * epsilon_from + lam * epsilon_to
@@ -544,28 +544,28 @@ class LinearPerturbation:
         # --------------------------
         # Interpolate scaled 1-4 exceptions (if provided)
         # --------------------------
-        if exceptions_from is None or exceptions_to is None:
+        if exceptionsFrom is None or exceptionsTo is None:
             return
 
-        if len(exceptions_from) != len(exceptions_to):
+        if len(exceptionsFrom) != len(exceptionsTo):
             raise ValueError(
-                f"exceptions_from ({len(exceptions_from)}) and exceptions_to "
-                f"({len(exceptions_to)}) size mismatch"
+                f"exceptionsFrom ({len(exceptionsFrom)}) and exceptionsTo "
+                f"({len(exceptionsTo)}) size mismatch"
             )
 
-        for exc_from, exc_to in zip(exceptions_from, exceptions_to):
-            if exc_from.exception_index != exc_to.exception_index:
+        for exc_from, exc_to in zip(exceptionsFrom, exceptionsTo):
+            if exc_from.exceptionIndex != exc_to.exceptionIndex:
                 raise ValueError(
-                    f"Exception index mismatch: {exc_from.exception_index} != "
-                    f"{exc_to.exception_index}"
+                    f"Exception index mismatch: {exc_from.exceptionIndex} != "
+                    f"{exc_to.exceptionIndex}"
                 )
 
-            charge_prod = (1 - lam) * exc_from.charge_product + lam * exc_to.charge_product
+            charge_prod = (1 - lam) * exc_from.chargeProduct + lam * exc_to.chargeProduct
             sigma = (1 - lam) * exc_from.sigma + lam * exc_to.sigma
             epsilon = (1 - lam) * exc_from.epsilon + lam * exc_to.epsilon
 
             nonbonded.setExceptionParameters(
-                exc_from.exception_index,
+                exc_from.exceptionIndex,
                 exc_from.particle1,
                 exc_from.particle2,
                 charge_prod,
@@ -585,40 +585,40 @@ class PropagationKernel:
 
     Attributes
     ----------
-    steps_per_segment : int, default=50
+    stepsPerSegment : int, default=50
         Number of MD integration steps in each segment, i.e. per λ update. The default of 50
-        (paired with ``NCMCDriver.n_segments = 400``) is the ~40 ps switch validated to give a
+        (paired with ``NCMCDriver.numSegments = 400``) is the ~40 ps switch validated to give a
         usable acceptance rate; shorten it to trade acceptance for speed.
-    segment_order : str, default=SEGMENT_ORDER_SYMMETRIC
+    segmentOrder : str, default=SEGMENT_ORDER_SYMMETRIC
         Where in the segment the λ update sits. :data:`~protonica.integrator.SEGMENT_ORDER_SYMMETRIC`
         propagates half the steps, perturbs at fixed coordinates, and propagates the other half, so
         that the switch read backwards is the same program and the chain's reverse move is the
-        exact time reversal of the forward switch; it needs an even ``steps_per_segment``.
+        exact time reversal of the forward switch; it needs an even ``stepsPerSegment``.
         :data:`~protonica.integrator.SEGMENT_ORDER_PERTURB_FIRST` perturbs first and then
         propagates the whole segment, the original order, whose reverse move is time-symmetric
         only up to one propagation block shifted by one segment.
     """
 
-    steps_per_segment: int = 50
-    segment_order: str = SEGMENT_ORDER_SYMMETRIC
+    stepsPerSegment: int = 50
+    segmentOrder: str = SEGMENT_ORDER_SYMMETRIC
 
     def __post_init__(self):
         # Frozen, so that a kernel validated here cannot be made invalid by a later assignment
         # (an odd count under the symmetric order would otherwise surface only inside a switch).
-        object.__setattr__(self, "steps_per_segment", int(self.steps_per_segment))
-        splitPropagation(self.steps_per_segment, self.segment_order)   # validates both
+        object.__setattr__(self, "stepsPerSegment", int(self.stepsPerSegment))
+        splitPropagation(self.stepsPerSegment, self.segmentOrder)   # validates both
 
     @property
     def split(self) -> Tuple[int, int]:
         """MD steps before and after the perturbation, ``(before, after)``."""
-        return splitPropagation(self.steps_per_segment, self.segment_order)
+        return splitPropagation(self.stepsPerSegment, self.segmentOrder)
 
 
 # ============================================================
 # NCMC Driver
 # ============================================================
 
-def _refuseStaleVirtualSites(context: mm.Context, propagator, propagation_steps: int, stepped: bool) -> None:
+def _refuseStaleVirtualSites(context: mm.Context, propagator, propagationSteps: int, stepped: bool) -> None:
     """
     Refuse to propagate a switch whose forces would see virtual sites where they were, not where they are.
 
@@ -630,7 +630,7 @@ def _refuseStaleVirtualSites(context: mm.Context, propagator, propagation_steps:
     there, the GPU platforms place virtual sites as they apply constraints, and a stock OpenMM
     integrator places its own; none of those is refused, nor is a switch that does not propagate.
     """
-    if propagation_steps <= 0 or stepped or not isinstance(propagator, mm.CustomIntegrator):
+    if propagationSteps <= 0 or stepped or not isinstance(propagator, mm.CustomIntegrator):
         return
     if not any(propagator.getPerDofVariableName(i) == NCMC_MOBILE_VARIABLE
                for i in range(propagator.getNumPerDofVariables())):
@@ -663,7 +663,7 @@ class NCMCDriver:
         W += U_new − U_old       (the work increment)
         propagate dynamics       (the second half of the segment, at the new λ)
 
-    How the propagation is split is the kernel's ``segment_order``: equal halves by default
+    How the propagation is split is the kernel's ``segmentOrder``: equal halves by default
     (:data:`~protonica.integrator.SEGMENT_ORDER_SYMMETRIC`), which makes the whole switch a
     palindrome so that its reverse move is its exact time reversal, or nothing before and the
     whole segment after (:data:`~protonica.integrator.SEGMENT_ORDER_PERTURB_FIRST`), the original
@@ -683,19 +683,19 @@ class NCMCDriver:
     :func:`protonica.integrator._createNCMCPropagator`.
     """
 
-    propagation_kernel: PropagationKernel = field(default_factory=PropagationKernel)
+    propagationKernel: PropagationKernel = field(default_factory=PropagationKernel)
 
-    # 400 perturbation steps (with steps_per_segment=50) is the validated ~40 ps switch.
-    n_segments: int = 400
+    # 400 perturbation steps (with stepsPerSegment=50) is the validated ~40 ps switch.
+    numSegments: int = 400
 
     def __post_init__(self):
-        if self.n_segments < 1:
+        if self.numSegments < 1:
             raise ValueError(
-                f"n_segments must be >= 1 (got {self.n_segments}); n_segments=1 is the "
+                f"numSegments must be >= 1 (got {self.numSegments}); numSegments=1 is the "
                 f"instantaneous limit, a single lambda step from 0 to 1."
             )
 
-    def lambda_schedule(self) -> List[float]:
+    def lambdaSchedule(self) -> List[float]:
         """
         Generate a linear λ schedule.
 
@@ -705,17 +705,17 @@ class NCMCDriver:
             λ values from 0 → 1 inclusive.
         """
 
-        return [i / self.n_segments for i in range(self.n_segments + 1)]
+        return [i / self.numSegments for i in range(self.numSegments + 1)]
 
-    def run(self, context: mm.Context, compound_integrator: mm.CompoundIntegrator,
-            apply_at, arm=None) -> u.Quantity:
+    def run(self, context: mm.Context, compoundIntegrator: mm.CompoundIntegrator,
+            applyAt, arm=None) -> u.Quantity:
         """
-        Execute the NCMC switching protocol, applying the perturbation via ``apply_at(lam)``.
+        Execute the NCMC switching protocol, applying the perturbation via ``applyAt(lam)``.
 
         Steps the switching integrator (index 1) through the λ schedule: at each segment it propagates
         the steps that precede the perturbation, records the instantaneous energy change of the
-        perturbation as protocol work, and propagates the rest (``PropagationKernel.segment_order``
-        sets the split). ``apply_at(lam)`` is the caller-supplied perturbation that puts the system at fraction
+        perturbation as protocol work, and propagates the rest (``PropagationKernel.segmentOrder``
+        sets the split). ``applyAt(lam)`` is the caller-supplied perturbation that puts the system at fraction
         ``lam`` of the switch; :class:`NCMCMove` supplies one that sets the switching sites' global
         parameters through their :class:`~protonica.offsets.ProtonationLambdas`. The structural-MD
         integrator (index 0) is always restored on exit, as are the context's step count and time:
@@ -725,7 +725,7 @@ class NCMCDriver:
 
         The whole switch runs at fixed volume, with the momenta left to the protocol. Any barostat
         or Andersen thermostat in the system is suspended for its duration and resumed on exit (see
-        :func:`suspend_barostats` and :func:`suspend_thermostats`), so a run whose structural
+        :func:`suspendBarostats` and :func:`suspendThermostats`), so a run whose structural
         sampling sets the box or the temperature through those forces still gets a switch whose
         frozen atoms really stay frozen, whose accumulated work is the fixed-volume work the
         acceptance criterion expects, and whose time-reversal the rejection protocol can undo.
@@ -734,10 +734,10 @@ class NCMCDriver:
         ----------
         context : openmm.Context
             The context whose state is propagated and whose energy is read.
-        compound_integrator : openmm.CompoundIntegrator
+        compoundIntegrator : openmm.CompoundIntegrator
             Two-integrator compound; its index-1 (NCMC) integrator is stepped here.
-        apply_at : callable
-            ``apply_at(lam: float) -> None`` puts the system at fraction ``lam`` of the switch
+        applyAt : callable
+            ``applyAt(lam: float) -> None`` puts the system at fraction ``lam`` of the switch
             (``lam=0`` the initial state, ``lam=1`` the target). Called once per segment at fixed
             coordinates, immediately before each work evaluation.
         arm : callable, optional
@@ -746,7 +746,7 @@ class NCMCDriver:
             :func:`protonica.integrator.armNCMCSwitch`). Supplied by :class:`NCMCMove`. When it is
             given *and* the propagator carries the on-device switching program (see
             :func:`protonica.integrator.ncmcOnDeviceSwitch`), the whole switch runs as a single
-            ``step()`` call and ``apply_at`` is used only to assert the ``lam = 0`` endpoint;
+            ``step()`` call and ``applyAt`` is used only to assert the ``lam = 0`` endpoint;
             otherwise the segment-by-segment loop below runs unchanged.
 
         Returns
@@ -758,46 +758,46 @@ class NCMCDriver:
         ------
         ValueError
             If the propagator carries an on-device program built for a different
-            ``steps_per_segment`` or ``segment_order`` than this driver's (the propagation is
+            ``stepsPerSegment`` or ``segmentOrder`` than this driver's (the propagation is
             unrolled inside the integrator, so the two cannot be reconciled at run time: rebuild
             the integrator, and its Context, for the protocol you want), or if it carries one and
             no ``arm`` was given (the loop below would step a whole segment where it means to take
             one MD step).
         """
-        switch = ncmcOnDeviceSwitch(compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
+        switch = ncmcOnDeviceSwitch(compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
         if switch is not None:
-            baked = switch.steps_per_segment
-            if baked != self.propagation_kernel.steps_per_segment:
+            baked = switch.stepsPerSegment
+            if baked != self.propagationKernel.stepsPerSegment:
                 raise ValueError(
                     f"the NCMC propagator carries an on-device switching program unrolled for "
-                    f"steps_per_segment={baked}, but this driver runs "
-                    f"{self.propagation_kernel.steps_per_segment}. The propagation is written into "
+                    f"stepsPerSegment={baked}, but this driver runs "
+                    f"{self.propagationKernel.stepsPerSegment}. The propagation is written into "
                     f"the integrator's program, so it cannot be changed on a live Context; build a "
                     f"new CpHSimulation with this driver, which writes the program for the "
                     f"protocol it is given."
                 )
-            if switch.segment_order != self.propagation_kernel.segment_order:
+            if switch.segmentOrder != self.propagationKernel.segmentOrder:
                 raise ValueError(
                     f"the NCMC propagator carries an on-device switching program with "
-                    f"segment_order={switch.segment_order!r}, but this driver's kernel asks for "
-                    f"{self.propagation_kernel.segment_order!r}. The order is written into the "
+                    f"segmentOrder={switch.segmentOrder!r}, but this driver's kernel asks for "
+                    f"{self.propagationKernel.segmentOrder!r}. The order is written into the "
                     f"integrator's program; build a new CpHSimulation with this driver."
                 )
             if arm is None:
                 raise ValueError(
                     "the NCMC propagator carries the on-device switching program, so one step() "
                     "advances a whole segment (and perturbs the switching globals). It cannot be "
-                    "driven by the segment-by-segment loop, which would step it n_segments times "
+                    "driven by the segment-by-segment loop, which would step it numSegments times "
                     "per segment. Run the switch through NCMCMove, which supplies the edge "
                     "coefficients."
                 )
-            _refuseStaleVirtualSites(context, compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX),
-                                     switch.steps_per_segment, switch.stepped)
-            return self._run_on_device(context, compound_integrator, apply_at, arm)
+            _refuseStaleVirtualSites(context, compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX),
+                                     switch.stepsPerSegment, switch.stepped)
+            return self._run_on_device(context, compoundIntegrator, applyAt, arm)
 
-        lambdas = self.lambda_schedule()
-        _refuseStaleVirtualSites(context, compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX),
-                                 sum(self.propagation_kernel.split), stepped=False)
+        lambdas = self.lambdaSchedule()
+        _refuseStaleVirtualSites(context, compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX),
+                                 sum(self.propagationKernel.split), stepped=False)
 
         # Snapshot the structural-sampling clock before the switch: its propagation steps are Monte
         # Carlo machinery, not production MD, so the context step count and time are restored in the
@@ -812,23 +812,23 @@ class NCMCDriver:
         # on the way out: volume moves would displace the frozen atoms and add box work the
         # accumulator below does not measure, and velocity collisions would break the time-reversal
         # the rejected-move protocol undoes.
-        with suspend_barostats(context), suspend_thermostats(context):
+        with suspendBarostats(context), suspendThermostats(context):
 
-            compound_integrator.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
+            compoundIntegrator.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
 
             try:
                 # Assert the lambda=0 endpoint before the first segment so the switch is correct
                 # even if the caller left the context in another state. In production the context
                 # is already at lambda=0, so this is a no-op and adds nothing to the work.
-                apply_at(lambdas[0])
+                applyAt(lambdas[0])
 
-                before, after = self.propagation_kernel.split
+                before, after = self.propagationKernel.split
                 for lam_i, lam_j in zip(lambdas[:-1], lambdas[1:]):
 
                     # The first part of the segment's propagation, at the current lambda (does no
                     # protocol work). Empty under the perturb-first order.
                     if before > 0:
-                        compound_integrator.step(before)
+                        compoundIntegrator.step(before)
 
                     # Perturbation: advance lambda (lam_i -> lam_j) at FIXED coordinates and record
                     # the work increment U_{lam_j}(x) - U_{lam_i}(x). This is the only step that
@@ -836,7 +836,7 @@ class NCMCDriver:
                     # the two propagation blocks.
                     U_old = context.getState(getEnergy=True).getPotentialEnergy()
 
-                    apply_at(lam_j)
+                    applyAt(lam_j)
 
                     U_new = context.getState(getEnergy=True).getPotentialEnergy()
 
@@ -844,17 +844,17 @@ class NCMCDriver:
 
                     # The rest of the propagation, at the NEW lambda (does no protocol work).
                     if after > 0:
-                        compound_integrator.step(after)
+                        compoundIntegrator.step(after)
 
             finally:
-                compound_integrator.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
+                compoundIntegrator.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
                 context.setStepCount(step_count_before)
                 context.setTime(time_before)
 
         return work.value()
 
-    def _run_on_device(self, context: mm.Context, compound_integrator: mm.CompoundIntegrator,
-                       apply_at, arm) -> u.Quantity:
+    def _run_on_device(self, context: mm.Context, compoundIntegrator: mm.CompoundIntegrator,
+                       applyAt, arm) -> u.Quantity:
         """
         Run the whole switch inside the propagator, as a single ``step()`` call of
         :meth:`~protonica.integrator.OnDeviceSwitch.calls` steps.
@@ -868,29 +868,29 @@ class NCMCDriver:
         every exit, and the switch still lands exactly on the target vertex.
 
         Parameters are as for :meth:`run`; ``arm`` supplies the move's edge coefficients and
-        ``apply_at`` asserts the ``lam = 0`` endpoint before the switch starts.
+        ``applyAt`` asserts the ``lam = 0`` endpoint before the switch starts.
         """
-        propagator = compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+        propagator = compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
 
         step_count_before = context.getStepCount()
         time_before = context.getState().getTime()
 
-        with suspend_barostats(context), suspend_thermostats(context):
-            compound_integrator.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
+        with suspendBarostats(context), suspendThermostats(context):
+            compoundIntegrator.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
             try:
                 # Assert the lambda=0 endpoint exactly as the host-driven loop does, and before
                 # arming: arm() reads the context's current values to pin the sites that are NOT
                 # switching, so it has to see the settled starting state.
-                apply_at(0.0)
-                armNCMCSwitch(propagator, arm(), self.n_segments)
+                applyAt(0.0)
+                armNCMCSwitch(propagator, arm(), self.numSegments)
 
                 # One integrator step is one whole segment (or, for a System with virtual sites, one
                 # propagation step; see OnDeviceSwitch.calls), so the entire protocol is this call.
-                compound_integrator.step(ncmcOnDeviceSwitch(propagator).calls(self.n_segments))
+                compoundIntegrator.step(ncmcOnDeviceSwitch(propagator).calls(self.numSegments))
 
                 work = readNCMCWork(propagator)
             finally:
-                compound_integrator.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
+                compoundIntegrator.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
                 context.setStepCount(step_count_before)
                 context.setTime(time_before)
 
@@ -913,7 +913,7 @@ class NCMCMove:
     ----------
     context : openmm.Context
         The simulation context whose parameters and coordinates the switch modifies.
-    compound_integrator : openmm.CompoundIntegrator
+    compoundIntegrator : openmm.CompoundIntegrator
         The two-integrator compound (index 0 = MD, index 1 = NCMC propagator).
     lambdas : ProtonationLambdas
         The map owning the switching sites' global parameters (see :mod:`protonica.offsets`). The
@@ -921,39 +921,39 @@ class NCMCMove:
         no ``updateParametersInContext``).
     driver : NCMCDriver, optional
         The switching-protocol driver; a default :class:`NCMCDriver` is created if omitted.
-    rejection_velocities : {"reverse", "reinitialize"}, default="reverse"
+    rejectionVelocities : {"reverse", "reinitialize"}, default="reverse"
         How velocities are handled when a move is REJECTED (see :meth:`reject`).
         ``"reverse"`` flips the cached momenta -- the standard NCMC momentum flip;
         ``"reinitialize"`` redraws them from the Maxwell-Boltzmann distribution, a velocity
         Gibbs move that makes the flip unnecessary (and requires ``temperature``).
     temperature : openmm.unit.Quantity, optional
         Target temperature for the ``"reinitialize"`` Maxwell-Boltzmann draw. Required, and
-        only used, when ``rejection_velocities == "reinitialize"``.
+        only used, when ``rejectionVelocities == "reinitialize"``.
 
     Raises
     ------
     ValueError
-        If ``rejection_velocities`` is not one of the allowed values, or ``"reinitialize"``
+        If ``rejectionVelocities`` is not one of the allowed values, or ``"reinitialize"``
         is requested without a ``temperature``.
     """
 
     def __init__(
         self,
         context: mm.Context,
-        compound_integrator: mm.CompoundIntegrator,
+        compoundIntegrator: mm.CompoundIntegrator,
         lambdas,
         driver: Optional[NCMCDriver] = None,
-        rejection_velocities: str = "reverse",
+        rejectionVelocities: str = "reverse",
         temperature: Optional[u.Quantity] = None,
     ):
-        if rejection_velocities not in ("reverse", "reinitialize"):
+        if rejectionVelocities not in ("reverse", "reinitialize"):
             raise ValueError(
-                f"rejection_velocities must be 'reverse' or 'reinitialize', "
-                f"got {rejection_velocities!r}."
+                f"rejectionVelocities must be 'reverse' or 'reinitialize', "
+                f"got {rejectionVelocities!r}."
             )
-        if rejection_velocities == "reinitialize" and temperature is None:
+        if rejectionVelocities == "reinitialize" and temperature is None:
             raise ValueError(
-                "rejection_velocities='reinitialize' requires a temperature for the "
+                "rejectionVelocities='reinitialize' requires a temperature for the "
                 "Maxwell-Boltzmann velocity draw."
             )
         if lambdas is None:
@@ -962,15 +962,15 @@ class NCMCMove:
                 "switch); CpHSimulation builds it and passes it through TitrationManager."
             )
         self.context = context
-        self.compound_integrator = compound_integrator
+        self.compoundIntegrator = compoundIntegrator
         self.driver = driver or NCMCDriver()
-        self.rejection_velocities = rejection_velocities
+        self.rejectionVelocities = rejectionVelocities
         self.temperature = temperature
         self._lambdas = lambdas
         #: the (cached state, reversed velocities) of the last switch, for its rejection
         self._reversal = None
         self._masses = None
-        structural = compound_integrator.getIntegrator(MD_INTEGRATOR_INDEX)
+        structural = compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX)
         #: the structural integrator keeps half-step velocities: a rejection applies its reversal
         self._leapfrog = isinstance(structural, LEAPFROG_INTEGRATORS)
         #: the last switch started from converted (synchronous) velocities, for accept to convert back
@@ -983,7 +983,7 @@ class NCMCMove:
                 f"chain) that is not its time reversal, and rejections heat the system.", stacklevel=2)
 
     def _structural(self) -> mm.Integrator:
-        return self.compound_integrator.getIntegrator(MD_INTEGRATOR_INDEX)
+        return self.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX)
 
     def _converts(self) -> bool:
         """
@@ -993,7 +993,7 @@ class NCMCMove:
         """
         if not self._leapfrog:
             return False
-        propagator = self.compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+        propagator = self.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
         if isinstance(propagator, mm.CustomIntegrator):
             names = {propagator.getGlobalVariableName(i) for i in range(propagator.getNumGlobalVariables())}
             return NCMC_FRICTION_VARIABLE not in names
@@ -1002,9 +1002,9 @@ class NCMCMove:
     def _kick(self) -> np.ndarray:
         """The structural integrator's kick ``dt F/m`` at the context's positions and state, nm/ps."""
         if self._masses is None:
-            self._masses = particle_masses(self.context)
+            self._masses = particleMasses(self.context)
         structural = self._structural()
-        return leapfrog_kick(self.context, structural.getStepSize(), self._masses,
+        return leapfrogKick(self.context, structural.getStepSize(), self._masses,
                              structural.getIntegrationForceGroups())
 
     def _set_velocities(self, velocities) -> None:
@@ -1016,7 +1016,7 @@ class NCMCMove:
         """
         The momentum reversal of the structural sampling at the context's positions and state: the
         leapfrog time reversal ``-(v + dt F/m)`` for a leapfrog integrator
-        (:func:`leapfrog_reversed_velocities`), ``-v`` for any other.
+        (:func:`leapfrogReversedVelocities`), ``-v`` for any other.
         """
         if self._leapfrog:
             return -(_nm_per_ps(velocities) + self._kick()) * (u.nanometer / u.picosecond)
@@ -1043,25 +1043,25 @@ class NCMCMove:
         Parameters
         ----------
         proposal : Proposal
-            The protonation-state change to switch into, via its ``sites`` / ``old_states`` /
-            ``new_states``.
+            The protonation-state change to switch into, via its ``sites`` / ``oldStates`` /
+            ``newStates``.
 
         Returns
         -------
         work : openmm.unit.Quantity
             The accumulated NCMC protocol work.
-        cached_state : tuple
+        cachedState : tuple
             The ``(positions, velocities, box)`` snapshot taken before the switch, to be passed to
             :meth:`reject` on rejection.
         """
-        plan = list(zip(proposal.sites, proposal.old_states, proposal.new_states))
+        plan = list(zip(proposal.sites, proposal.oldStates, proposal.newStates))
 
-        def apply_at(lam: float) -> None:
+        def applyAt(lam: float) -> None:
             # Drive each switching site's global parameters to their interpolated values; the
             # offsets registered at build time turn these into the per-particle / 1-4 parameters.
-            for site_index, from_state, to_state in plan:
+            for siteIndex, fromState, toState in plan:
                 for name, value in self._lambdas.interpolated(
-                        site_index, from_state, to_state, lam).items():
+                        siteIndex, fromState, toState, lam).items():
                     self.context.setParameter(name, value)
 
         def arm():
@@ -1073,15 +1073,15 @@ class NCMCMove:
             # they would keep the previous move's edge.
             coefficients = {name: (self.context.getParameter(name), 0.0)
                             for name in self._lambdas.names()}
-            for site_index, from_state, to_state in plan:
+            for siteIndex, fromState, toState in plan:
                 coefficients.update(
-                    self._lambdas.edge(site_index, from_state, to_state))
+                    self._lambdas.edge(siteIndex, fromState, toState))
             return coefficients
 
-        cached = cache_state(self.context)
+        cached = cacheState(self.context)
         # The synchronous starting velocity, and the momentum reversal a rejection applies, both need
         # the forces at x_0 in the old state, which the context holds now and not after the switch.
-        reverse = self.rejection_velocities == "reverse"
+        reverse = self.rejectionVelocities == "reverse"
 
         try:
             # The conversion of the starting velocities is the first thing the switch changes, so it
@@ -1094,24 +1094,24 @@ class NCMCMove:
                     self._set_velocities((u0 + 0.5 * kick) * (u.nanometer / u.picosecond))
             else:
                 self._reversal = (cached, -cached[1]) if reverse else None
-            work = self.driver.run(self.context, self.compound_integrator, apply_at, arm)
+            work = self.driver.run(self.context, self.compoundIntegrator, applyAt, arm)
 
         except BaseException:
             # Undo the whole switch, not just the coordinates: the protocol may have failed with the
             # globals part way along the edge, which is a fractional (unphysical) protonation state
             # that no bookkeeping describes. Put them back on the old-state vertices so the Context
-            # again matches the caller's unchanged current_state. An interrupt counts as a failure
+            # again matches the caller's unchanged currentState. An interrupt counts as a failure
             # here (hence BaseException): a state or checkpoint saved on the way out of an
             # interrupted run would otherwise hold a switch that was never decided.
-            restore_state(self.context, cached)
-            apply_at(0.0)
+            restoreState(self.context, cached)
+            applyAt(0.0)
             self._converted = False
             self._reversal = None
             raise
 
         return work, cached
 
-    def abandon(self, cached_state) -> None:
+    def abandon(self, cachedState) -> None:
         """
         Put the coordinates back where :meth:`run` found them, for a move that ends in neither an
         acceptance nor a rejection: an error or an interrupt arrived between the switch and its
@@ -1123,16 +1123,16 @@ class NCMCMove:
 
         Parameters
         ----------
-        cached_state : tuple or None
+        cachedState : tuple or None
             The snapshot :meth:`run` returned, or ``None`` if :meth:`run` did not return, in which
             case it has undone its own switch already.
         """
         self._converted = False
         self._reversal = None
-        if cached_state is not None:
-            restore_state(self.context, cached_state)
+        if cachedState is not None:
+            restoreState(self.context, cachedState)
 
-    def accept(self, proposal, cached_state):
+    def accept(self, proposal, cachedState):
         """
         Finish an accepted switch: hand its synchronous velocities back to a leapfrog structural
         integrator as ``v - dt F(x)/2m``, with the forces at the end point in the new state (nothing to
@@ -1151,7 +1151,7 @@ class NCMCMove:
                           .value_in_unit(u.nanometer / u.picosecond))
             self._set_velocities((velocities - 0.5 * self._kick()) * (u.nanometer / u.picosecond))
 
-    def reject(self, cached_state):
+    def reject(self, cachedState):
         """
         Restore the system after a rejected move, applying the velocity protocol.
 
@@ -1159,7 +1159,7 @@ class NCMCMove:
         simply restoring the pre-switch state ``(x_0, v_0)`` would NOT preserve the
         equilibrium distribution -- the momentum has to be handled explicitly (Nilmeier et
         al., PNAS 2011). Positions are always restored to ``x_0``; the velocities are then
-        set according to ``self.rejection_velocities``:
+        set according to ``self.rejectionVelocities``:
 
         * ``"reverse"`` -- reversed (the standard NCMC momentum flip; required for detailed
           balance when velocities are carried across moves rather than resampled). For a
@@ -1167,7 +1167,7 @@ class NCMCMove:
           ``LangevinMiddleIntegrator`` of :func:`~protonica.integrator.createCpHMDIntegrator`
           among them), whose stored velocity is half a step behind the positions, the reversal is
           its time reversal at ``x_0``, ``-(v_0 + dt F(x_0)/m)``
-          (:func:`leapfrog_reversed_velocities`): the switch's synchronous starting velocity negated
+          (:func:`leapfrogReversedVelocities`): the switch's synchronous starting velocity negated
           and converted back, with the forces of the old state, computed before the switch (or here,
           from the restored positions and the context's state, for a snapshot that no switch of this
           move took); for any other integrator, ``-v_0``. The result is projected onto the
@@ -1178,18 +1178,18 @@ class NCMCMove:
 
         Parameters
         ----------
-        cached_state : tuple
-            The ``(positions, velocities, box vectors)`` snapshot from :func:`cache_state`, taken before
+        cachedState : tuple
+            The ``(positions, velocities, box vectors)`` snapshot from :func:`cacheState`, taken before
             the switch.
         """
         self._converted = False
-        positions, velocities, box = cached_state
+        positions, velocities, box = cachedState
         self.context.setPeriodicBoxVectors(*box)                    # revert any barostat box change
         self.context.setPositions(positions)
-        if self.rejection_velocities == "reverse":
+        if self.rejectionVelocities == "reverse":
             reversal = self._reversal
             self._reversal = None
-            if reversal is not None and reversal[0] is cached_state:
+            if reversal is not None and reversal[0] is cachedState:
                 self._set_velocities(reversal[1])                   # computed at x_0 before the switch
             else:
                 self._set_velocities(self._reversed(velocities))

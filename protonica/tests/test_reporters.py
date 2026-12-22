@@ -15,10 +15,10 @@ import openmm as mm
 from openmm import app
 
 from protonica.cphsimulation import CpHSimulation
-from protonica.demux import index_xtc
+from protonica.demux import indexXTC
 from protonica.hybrid import HybridGBOptions
 from protonica.integrator import createCpHMDIntegrator
-from protonica.io import FRAME_LOG_FORMAT, is_frame_log, is_void_record, load_log, read_header
+from protonica.io import FRAME_LOG_FORMAT, isFrameLog, isVoidRecord, loadLog, readHeader
 from protonica.reporters import FrameLogReporter
 from protonica.tests.test_hybrid import _vacuum_compound
 
@@ -30,14 +30,14 @@ def _simulation(res="AS4"):
     system, topology, positions, sites = _vacuum_compound(res)
     table = {"metadata": {"units": "kJ/mol"}, "residues": {res: {"default": -141.0}}}
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        hybrid=HybridGBOptions(relaxation_steps=2), reference_energies=table)
+                        hybrid=HybridGBOptions(relaxationSteps=2), referenceEnergies=table)
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(sim.temperature)
     return sim
 
 
 def _states(sim):
-    return {str(site.residue_index): int(site.current_state) for site in sim.titrationSites}
+    return {str(site.residueIndex): int(site.currentState) for site in sim.titrationSites}
 
 
 def _dcd_frames(path):
@@ -51,7 +51,7 @@ def test_every_frame_gets_a_record_of_what_it_was_sampled_at(tmp_path):
     sim = _simulation()
     sim.setpH(4.0)
     initial = _states(sim)
-    sim.openProtonationLog(str(tmp_path / "run.pro"), system_name="AS4 in vacuum",
+    sim.openProtonationLog(str(tmp_path / "run.pro"), systemName="AS4 in vacuum",
                            ionic_strength_M=0.1, sync=False)
     reporter = FrameLogReporter(app.XTCReporter(xtc, 3), log)
     sim.reporters.append(reporter)
@@ -61,10 +61,10 @@ def test_every_frame_gets_a_record_of_what_it_was_sampled_at(tmp_path):
     sim.closeProtonationLog()
     reporter.close()
 
-    frames = load_log(log)
-    sweeps = load_log(str(tmp_path / "run.pro"))
+    frames = loadLog(log)
+    sweeps = loadLog(str(tmp_path / "run.pro"))
     records = frames["records"]
-    assert len(index_xtc(xtc)) == len(records) == 6
+    assert len(indexXTC(xtc)) == len(records) == 6
     assert [r["step"] for r in records] == [3, 6, 9, 12, 15, 18]
     assert [r["time"] for r in records] == pytest.approx([0.002 * r["step"] for r in records])
     assert [r["pH"] for r in records] == [4.0] * 4 + [5.5] * 2
@@ -75,8 +75,8 @@ def test_every_frame_gets_a_record_of_what_it_was_sampled_at(tmp_path):
         assert frame["states"] == sweep["states"]
 
     # The header says what kind of log this is and otherwise matches the simulation's own log.
-    assert frames["format"] == FRAME_LOG_FORMAT and is_frame_log(read_header(log))
-    assert not is_frame_log(read_header(str(tmp_path / "run.pro")))
+    assert frames["format"] == FRAME_LOG_FORMAT and isFrameLog(readHeader(log))
+    assert not isFrameLog(readHeader(str(tmp_path / "run.pro")))
     for key in ("residues", "temperature_K", "system_name", "ionic_strength_M"):
         assert frames[key] == sweeps[key]
 
@@ -88,20 +88,20 @@ def test_the_header_is_taken_from_the_arguments_or_the_open_sweep_log(tmp_path):
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log, sync=True))
     sim.step(2)
     sim.reporters.pop().close()
-    header = read_header(log)                 # no sweep log open: the defaults
+    header = readHeader(log)                 # no sweep log open: the defaults
     assert header["system_name"] == "Protonica" and header["ionic_strength_M"] == 0.0
-    assert is_frame_log(header) and len(load_log(log)["records"]) == 1
+    assert isFrameLog(header) and len(loadLog(log)["records"]) == 1
 
-    sim.openProtonationLog(str(tmp_path / "run.pro"), system_name="AS4 in vacuum",
+    sim.openProtonationLog(str(tmp_path / "run.pro"), systemName="AS4 in vacuum",
                            ionic_strength_M=0.15, sync=False)
-    sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log, system_name="frames",
+    sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log, systemName="frames",
                                           ionic_strength_M=0.3))
     sim.step(2)
     sim.reporters.pop().close()
     sim.closeProtonationLog()
-    header = read_header(log)                 # the arguments win over the open sweep log
+    header = readHeader(log)                 # the arguments win over the open sweep log
     assert header["system_name"] == "frames" and header["ionic_strength_M"] == 0.3
-    assert header["residues"] == read_header(str(tmp_path / "run.pro"))["residues"]
+    assert header["residues"] == readHeader(str(tmp_path / "run.pro"))["residues"]
 
 
 def test_a_new_reporter_starts_both_files_afresh(tmp_path):
@@ -111,13 +111,13 @@ def test_a_new_reporter_starts_both_files_afresh(tmp_path):
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log))
     sim.step(6)
     sim.reporters.pop().close()
-    assert len(load_log(log)["records"]) == 3
+    assert len(loadLog(log)["records"]) == 3
 
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log))
     assert not os.path.exists(log)           # gone with the trajectory XTCReporter just emptied
     sim.step(2)
     sim.reporters.pop().close()
-    assert len(index_xtc(xtc)) == len(load_log(log)["records"]) == 1
+    assert len(indexXTC(xtc)) == len(loadLog(log)["records"]) == 1
 
 
 def test_append_continues_the_log_and_marks_frames_it_knows_nothing_about(tmp_path):
@@ -132,7 +132,7 @@ def test_append_continues_the_log_and_marks_frames_it_knows_nothing_about(tmp_pa
     sim.reporters.append(app.XTCReporter(xtc, 2, append=True))
     sim.step(2)
     del sim.reporters[-1]
-    assert len(index_xtc(xtc)) == 4 and len(load_log(log)["records"]) == 3
+    assert len(indexXTC(xtc)) == 4 and len(loadLog(log)["records"]) == 3
 
     sim.setpH(6.0)
     reporter = FrameLogReporter(app.XTCReporter(xtc, 2, append=True), log, append=True)
@@ -140,16 +140,16 @@ def test_append_continues_the_log_and_marks_frames_it_knows_nothing_about(tmp_pa
     with pytest.warns(UserWarning, match="1 more frame"):
         sim.step(4)
     reporter.close()
-    records = load_log(log)["records"]
-    assert len(index_xtc(xtc)) == len(records) == 6
-    assert [is_void_record(r) for r in records] == [False, False, False, True, False, False]
+    records = loadLog(log)["records"]
+    assert len(indexXTC(xtc)) == len(records) == 6
+    assert [isVoidRecord(r) for r in records] == [False, False, False, True, False, False]
     assert [r["step"] for r in records] == [2, 4, 6, -1, 10, 12]
     assert [r["pH"] for r in records[4:]] == [6.0, 6.0]
 
     # Closed and used again, a reporter carries on rather than starting over.
     sim.step(2)
     reporter.close()
-    assert [r["step"] for r in load_log(log)["records"]][-1] == 14
+    assert [r["step"] for r in loadLog(log)["records"]][-1] == 14
 
 
 def test_append_refuses_a_trajectory_that_does_not_fit_its_log(tmp_path):
@@ -159,7 +159,7 @@ def test_append_refuses_a_trajectory_that_does_not_fit_its_log(tmp_path):
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log))
     sim.step(6)
     sim.reporters.pop().close()
-    index = index_xtc(xtc)
+    index = indexXTC(xtc)
 
     with pytest.raises(FileNotFoundError):
         FrameLogReporter(app.XTCReporter(xtc, 2, append=True), str(tmp_path / "none.pro"), append=True)
@@ -202,7 +202,7 @@ def test_append_refuses_a_log_of_other_titratable_residues(tmp_path):
     other.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2, append=True), log, append=True))
     with pytest.raises(ValueError, match="other titratable residues"):
         other.step(2)
-    assert len(load_log(log)["records"]) == 2 # and the log is left as it was
+    assert len(loadLog(log)["records"]) == 2 # and the log is left as it was
 
 
 def test_a_dcd_trajectory_gets_a_frame_log_too(tmp_path):
@@ -212,7 +212,7 @@ def test_a_dcd_trajectory_gets_a_frame_log_too(tmp_path):
     sim.reporters.append(FrameLogReporter(app.DCDReporter(dcd, 2), log))
     sim.step(6)
     sim.reporters.pop().close()
-    assert _dcd_frames(dcd) == len(load_log(log)["records"]) == 3
+    assert _dcd_frames(dcd) == len(loadLog(log)["records"]) == 3
 
     # Only XTC frames are counted when a log is continued. A DCD file is taken to fit its log,
     # whether the reporter is told which file it writes or not.
@@ -223,8 +223,8 @@ def test_a_dcd_trajectory_gets_a_frame_log_too(tmp_path):
             warnings.simplefilter("error")
             sim.step(2)
         sim.reporters.pop().close()
-    assert _dcd_frames(dcd) == len(load_log(log)["records"]) == 5
-    assert [r["step"] for r in load_log(log)["records"]] == [2, 4, 6, 8, 10]
+    assert _dcd_frames(dcd) == len(loadLog(log)["records"]) == 5
+    assert [r["step"] for r in loadLog(log)["records"]] == [2, 4, 6, 8, 10]
 
 
 def test_no_frame_is_written_while_the_ph_is_unknown(tmp_path):
@@ -233,7 +233,7 @@ def test_no_frame_is_written_while_the_ph_is_unknown(tmp_path):
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log))
     with pytest.raises(AttributeError, match="pH has not been set"):
         sim.step(2)
-    assert len(index_xtc(xtc)) == 0 and not os.path.exists(log)
+    assert len(indexXTC(xtc)) == 0 and not os.path.exists(log)
 
 
 def test_it_wraps_reporters_of_constant_ph_simulations_only(tmp_path):

@@ -23,7 +23,7 @@ from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
 from protonica.moves import Proposal
 from protonica.protonationbuilder import TITRATABLE_NAME_MAP
-from protonica.titration import protonation_bias
+from protonica.titration import protonationBias
 from protonica.titration_data import TitrationSite
 
 # The residues the builder can actually build (the values of the name map): AS4, GL4, HIP, CYS,
@@ -31,7 +31,7 @@ from protonica.titration_data import TitrationSite
 SUPPORTED = set(TITRATABLE_NAME_MAP.values())
 # The families of the titratable termini, which only ff19SB-constph.xml defines: NTERM, NTERM_GLY,
 # NTERM_PRO, CTERM, CTERM_GLY, CTERM_PRO.
-TERMINAL_FAMILIES = set(CpHForceField(str(DATA_DIR / "ff19SB-constph.xml")).protonation_families.values())
+TERMINAL_FAMILIES = set(CpHForceField(str(DATA_DIR / "ff19SB-constph.xml")).protonationFamilies.values())
 
 
 def _load(*parts):
@@ -53,7 +53,7 @@ def test_pka_table_covers_exactly_the_builder_supported_residues():
 def test_pka_and_reference_energies_share_identical_keys():
     # the shipped reference energies cover the side chains amber10-constph.xml titrates; it has no termini
     amber10 = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
-    assert SUPPORTED <= set(amber10.listTitratableResidues()) and not amber10.protonation_families
+    assert SUPPORTED <= set(amber10.listTitratableResidues()) and not amber10.protonationFamilies
     pka = _load("pKa.json")["residues"]
     acc = _load("reference_energies", "amber10_tip3p", "charge_accumulation.json")["residues"]
     assert _channels({k: v for k, v in pka.items() if k in SUPPORTED}) == _channels(acc)
@@ -95,10 +95,10 @@ def test_histidine_tautomers_titrate_at_their_experimental_channel_pka():
     # each tautomer identified by the proton it still carries rather than by its state index. With
     # the reference energy zeroed, a deprotonation's bias is -RT ln10 (pH - pKa).
     states = CpHForceField(str(DATA_DIR / "amber10-constph.xml")).getResidueStates("HIP")
-    site = TitrationSite(residue_index=0, residue_name="HIP", protonation_states=states,
-                         current_state=0)
+    site = TitrationSite(residueIndex=0, residueName="HIP", protonationStates=states,
+                         currentState=0)
     carried = [{atom.name for atom in state.atoms
-                if atom.name in ("HD1", "HE2") and atom.nonbonded_params.charge != 0}
+                if atom.name in ("HD1", "HE2") and atom.nonbondedParams.charge != 0}
                for state in states]
     hip, hid, hie = (carried.index(protons) for protons in ({"HD1", "HE2"}, {"HD1"}, {"HE2"}))
 
@@ -106,9 +106,9 @@ def test_histidine_tautomers_titrate_at_their_experimental_channel_pka():
     no_reference = {"residues": {"HIP": {"HD1": 0.0, "HE2": 0.0}}}
 
     def bias(old, new, pH=7.0):
-        proposal = Proposal(sites=[0], old_states=[old], new_states=[new])
-        return float(protonation_bias(proposal, [site], _load("pKa.json"), no_reference,
-                                      pH=pH, rt_energy=rt) / rt)
+        proposal = Proposal(sites=[0], oldStates=[old], newStates=[new])
+        return float(protonationBias(proposal, [site], _load("pKa.json"), no_reference,
+                                      pH=pH, rtEnergy=rt) / rt)
 
     ln10 = math.log(10.0)
     assert 7.0 + bias(hip, hie) / ln10 == pytest.approx(6.5)

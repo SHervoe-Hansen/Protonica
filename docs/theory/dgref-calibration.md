@@ -173,9 +173,9 @@ its division between the two.
 ```
 
 ```{seealso}
-The estimator is `charging_free_energy_mbar` (with the underlying `mbar` and `bar`) in
-{mod}`protonica.calibration`. The microstate combination is `macrostate_charging_free_energy` and
-`boltzmann_combine_reference_energies`, and the fixed-point refinement is `refine_reference_energy`. The
+The estimator is `chargingFreeEnergyMBAR` (with the underlying `mbar` and `bar`) in
+{mod}`protonica.calibration`. The microstate combination is `macrostateChargingFreeEnergy` and
+`boltzmannCombineReferenceEnergies`, and the fixed-point refinement is `refineReferenceEnergy`. The
 calibration workflow is {doc}`../guide/calibration`, and the net-charge treatment the values are tied to
 is {doc}`../guide/net-charge`.
 ```

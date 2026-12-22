@@ -50,54 +50,54 @@ def two_site_system():
 def two_site_sites():
     # Site A "ASP" -> atoms at topology indices 0, 1; two states.
     site_a = TitrationSite(
-        residue_index=0,
-        residue_name="ASP",
-        protonation_states=[
+        residueIndex=0,
+        residueName="ASP",
+        protonationStates=[
             ProtonationState(
                 atoms=[
                     Atom("OD1", 0, NonBondedParams(charge=-0.8, sigma=1.0, epsilon=0.0)),
                     Atom("OD2", 1, NonBondedParams(charge=-0.8, sigma=1.0, epsilon=0.0)),
                 ],
-                proton_count=0,
+                protonCount=0,
             ),
             ProtonationState(
                 atoms=[
                     Atom("OD1", 0, NonBondedParams(charge=-0.3, sigma=1.0, epsilon=0.0)),
                     Atom("OD2", 1, NonBondedParams(charge=-0.8, sigma=1.0, epsilon=0.0)),
                 ],
-                proton_count=1,
+                protonCount=1,
             ),
         ],
-        current_state=0,
+        currentState=0,
     )
     # Site B "GLU" -> atoms at topology indices 2, 3; three states (two are tautomers).
     site_b = TitrationSite(
-        residue_index=1,
-        residue_name="GLU",
-        protonation_states=[
+        residueIndex=1,
+        residueName="GLU",
+        protonationStates=[
             ProtonationState(
                 atoms=[
                     Atom("OE1", 2, NonBondedParams(charge=-0.8, sigma=1.0, epsilon=0.0)),
                     Atom("OE2", 3, NonBondedParams(charge=-0.8, sigma=1.0, epsilon=0.0)),
                 ],
-                proton_count=0,
+                protonCount=0,
             ),
             ProtonationState(
                 atoms=[
                     Atom("OE1", 2, NonBondedParams(charge=-0.3, sigma=1.0, epsilon=0.0)),
                     Atom("OE2", 3, NonBondedParams(charge=-0.8, sigma=1.0, epsilon=0.0)),
                 ],
-                proton_count=1,
+                protonCount=1,
             ),
             ProtonationState(
                 atoms=[
                     Atom("OE1", 2, NonBondedParams(charge=-0.8, sigma=1.0, epsilon=0.0)),
                     Atom("OE2", 3, NonBondedParams(charge=-0.3, sigma=1.0, epsilon=0.0)),
                 ],
-                proton_count=1,
+                protonCount=1,
             ),
         ],
-        current_state=0,
+        currentState=0,
     )
     return [site_a, site_b]
 
@@ -129,21 +129,21 @@ def _spy_context_updates(monkeypatch):
 
 def _spy_lambda_writes(monkeypatch):
     """
-    Count ProtonationLambdas.set_state calls -- the offset-era per-site parameter write.
+    Count ProtonationLambdas.setState calls -- the offset-era per-site parameter write.
 
     This replaces updateParametersInContext-counting for the "how many sites were written"
     checks: under offsets a switch is a handful of ``Context.setParameter`` calls (one per site
-    via ``set_state``, which ``set_state_vector`` also fans out to), and there is no
+    via ``setState``, which ``setStateVector`` also fans out to), and there is no
     ``updateParametersInContext`` to count.
     """
     calls = []
-    real = ProtonationLambdas.set_state
+    real = ProtonationLambdas.setState
 
-    def spy(self, context, site_index, state_index):
-        calls.append((site_index, state_index))
-        return real(self, context, site_index, state_index)
+    def spy(self, context, siteIndex, stateIndex):
+        calls.append((siteIndex, stateIndex))
+        return real(self, context, siteIndex, stateIndex)
 
-    monkeypatch.setattr(ProtonationLambdas, "set_state", spy)
+    monkeypatch.setattr(ProtonationLambdas, "setState", spy)
     return calls
 
 
@@ -154,7 +154,7 @@ def _spy_lambda_writes(monkeypatch):
 def test_reuses_simulation_nonbonded_force(two_site_simulation):
     # Single source of truth: the controller reuses the force the simulation located
     # rather than re-scanning to a different object.
-    assert two_site_simulation.protonation.nonbonded_force is two_site_simulation.nonbonded_force
+    assert two_site_simulation.protonation.nonbondedForce is two_site_simulation.nonbondedForce
 
 
 def test_missing_nonbonded_force_raises():
@@ -206,7 +206,7 @@ def test_setStates_atomic_on_bad_index(controller):
     # setStates validates every (site, state) before writing any global: a bad index in the batch
     # must not leave an earlier site switched (which a later commit would then treat as stale).
     # Site B has 3 states, so state 99 is invalid; site A -> state 1 is valid.
-    nb, ctx = controller.nonbonded_force, controller.context
+    nb, ctx = controller.nonbondedForce, controller.context
     q_before = _effective_charge(nb, ctx, 0)          # site A's first atom, currently state 0 (-0.8)
 
     with pytest.raises(ValueError):
@@ -231,15 +231,15 @@ def test_setState_switches_scaled_14_exception_parameters():
     exc_index = nb.addException(0, 1, 0.5, 0.3, 0.1)          # one non-excluded 1-4 exception
     system.addForce(nb)
 
-    def _state(charge_prod, proton_count):
+    def _state(charge_prod, protonCount):
         return ProtonationState(
             atoms=[Atom("A", 0, NonBondedParams(0.1, 0.3, 0.0)),
                    Atom("B", 1, NonBondedParams(-0.1, 0.3, 0.0))],
             exceptions=[ExceptionParams(exc_index, 0, 1, charge_prod, 0.3, 0.1)],
-            proton_count=proton_count,
+            protonCount=protonCount,
         )
-    site = TitrationSite(residue_index=0, residue_name="ASP", current_state=0,
-                         protonation_states=[_state(0.11, 0), _state(0.99, 1)])
+    site = TitrationSite(residueIndex=0, residueName="ASP", currentState=0,
+                         protonationStates=[_state(0.11, 0), _state(0.99, 1)])
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
                         Platform.getPlatformByName("Reference"))
 
@@ -254,7 +254,7 @@ def test_setState_switches_scaled_14_exception_parameters():
 # =========================================================
 
 def test_setState_writes_charges_and_advances(controller):
-    nb, ctx = controller.nonbonded_force, controller.context
+    nb, ctx = controller.nonbondedForce, controller.context
     controller.setState(0, 1)
 
     # Site A (indices 0,1) now effectively carries state-1 charges; site B (2,3) is untouched and
@@ -280,15 +280,15 @@ def test_setState_same_state_silent_when_not_strict(controller):
 
 
 def test_setState_invalid_site_index_raises(controller):
-    with pytest.raises(ValueError, match="site_index .* out of range"):
+    with pytest.raises(ValueError, match="siteIndex .* out of range"):
         controller.setState(5, 0)
-    with pytest.raises(ValueError, match="site_index .* out of range"):
+    with pytest.raises(ValueError, match="siteIndex .* out of range"):
         controller.setState(-1, 0)
 
 
 def test_setState_invalid_state_index_raises(controller):
     # Site 0 (ASP) has 2 states; index 5 is out of range and the message names the residue.
-    with pytest.raises(ValueError, match="state_index .* out of range .* ASP"):
+    with pytest.raises(ValueError, match="stateIndex .* out of range .* ASP"):
         controller.setState(0, 5)
 
 
@@ -298,10 +298,10 @@ def test_unbound_atom_index_rejected_at_build():
     # there -- not lazily on the first setState, which now only flips global parameters and never
     # touches atom indices.
     site = TitrationSite(
-        residue_index=0, residue_name="ASP", current_state=0,
-        protonation_states=[
-            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.8, 1.0, 0.0))], proton_count=0),
-            ProtonationState(atoms=[Atom("OD1", None, NonBondedParams(-0.3, 1.0, 0.0))], proton_count=1),
+        residueIndex=0, residueName="ASP", currentState=0,
+        protonationStates=[
+            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.8, 1.0, 0.0))], protonCount=0),
+            ProtonationState(atoms=[Atom("OD1", None, NonBondedParams(-0.3, 1.0, 0.0))], protonCount=1),
         ],
     )
     system = mm.System()
@@ -331,8 +331,8 @@ def test_setStateVector_uses_offsets_not_reparametrization(controller, monkeypat
     # The whole point of the offset scheme: a switch is global-parameter writes, so the expensive
     # NonbondedForce.updateParametersInContext is never called.
     assert len(updates) == 0
-    assert _effective_charge(controller.nonbonded_force, controller.context, 0) == pytest.approx(-0.3)
-    assert _effective_charge(controller.nonbonded_force, controller.context, 2) == pytest.approx(-0.3)
+    assert _effective_charge(controller.nonbondedForce, controller.context, 0) == pytest.approx(-0.3)
+    assert _effective_charge(controller.nonbondedForce, controller.context, 2) == pytest.approx(-0.3)
     assert controller.getStateVector() == [1, 1]
 
 
@@ -344,7 +344,7 @@ def test_setStateVector_is_authoritative_and_always_writes(controller, monkeypat
     # Authoritative restore primitive: it writes every site's globals even when nothing changed,
     # because it is used to revert the Context after an external writer (NCMC) where the bookkeeping
     # already matches but the Context does not.
-    assert len(writes) == 2  # one set_state per site, unconditionally
+    assert len(writes) == 2  # one setState per site, unconditionally
     assert controller.getStateVector() == [0, 0]
 
 
@@ -353,11 +353,11 @@ def test_setStates_subset_writes_changed_sites(controller, monkeypatch):
 
     controller.setStates({0: 1, 1: 2})
 
-    assert len(writes) == 2  # both requested sites changed -> one set_state each
+    assert len(writes) == 2  # both requested sites changed -> one setState each
     assert controller.getStateVector() == [1, 2]
     # Site B moved to its tautomer state 2: OE1 back to -0.8, OE2 to -0.3.
-    assert _effective_charge(controller.nonbonded_force, controller.context, 2) == pytest.approx(-0.8)
-    assert _effective_charge(controller.nonbonded_force, controller.context, 3) == pytest.approx(-0.3)
+    assert _effective_charge(controller.nonbondedForce, controller.context, 2) == pytest.approx(-0.8)
+    assert _effective_charge(controller.nonbondedForce, controller.context, 3) == pytest.approx(-0.3)
 
 
 def test_setStates_all_noop_skips_write(controller, monkeypatch):
@@ -403,7 +403,7 @@ def test_residue_accessors(controller):
     assert controller.getResidueIndex(0) == 0
     assert controller.getResidueName(1) == "GLU"
     assert controller.getResidueIndex(1) == 1
-    with pytest.raises(ValueError, match="site_index .* out of range"):
+    with pytest.raises(ValueError, match="siteIndex .* out of range"):
         controller.getResidueName(2)
 
 
@@ -412,7 +412,7 @@ def test_residue_accessors(controller):
 # =========================================================
 
 def _fake_sim_with_force(n_particles=1):
-    """A minimal stand-in simulation exposing .context/.system/.nonbonded_force/._lambdas,
+    """A minimal stand-in simulation exposing .context/.system/.nonbondedForce/._lambdas,
     enough to construct a ProtonationController without building an MD Context. The empty
     ProtonationLambdas is never driven here (these tests either raise during construction or
     control zero sites), it only satisfies the controller's ``simulation._lambdas`` read."""
@@ -422,7 +422,7 @@ def _fake_sim_with_force(n_particles=1):
         system.addParticle(1.0)
         nonbonded.addParticle(0.0, 1.0, 0.0)
     system.addForce(nonbonded)
-    return SimpleNamespace(context=None, system=system, nonbonded_force=nonbonded,
+    return SimpleNamespace(context=None, system=system, nonbondedForce=nonbonded,
                            _lambdas=ProtonationLambdas([]))
 
 
@@ -430,19 +430,19 @@ def _fake_sim_with_force(n_particles=1):
 
 def test_construction_rejects_out_of_range_current_state():
     site = TitrationSite(
-        residue_index=0,
-        residue_name="ASP",
-        protonation_states=[
-            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams())], proton_count=0),
+        residueIndex=0,
+        residueName="ASP",
+        protonationStates=[
+            ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams())], protonCount=0),
         ],
-        current_state=3,  # only one state exists
+        currentState=3,  # only one state exists
     )
-    with pytest.raises(ValueError, match="current_state .* out of range"):
+    with pytest.raises(ValueError, match="currentState .* out of range"):
         ProtonationController(_fake_sim_with_force(), [site])
 
 
 def test_construction_rejects_site_with_no_states():
-    site = TitrationSite(residue_index=0, residue_name="ASP", protonation_states=[], current_state=0)
+    site = TitrationSite(residueIndex=0, residueName="ASP", protonationStates=[], currentState=0)
     with pytest.raises(ValueError, match="no protonation states"):
         ProtonationController(_fake_sim_with_force(), [site])
 
@@ -461,17 +461,17 @@ def test_empty_controller_is_graceful():
 # ---- type validation ---------------------------------------------------------
 
 def test_non_integer_indices_rejected(controller):
-    with pytest.raises(TypeError, match="site_index must be an integer"):
+    with pytest.raises(TypeError, match="siteIndex must be an integer"):
         controller.setState(1.0, 1)
-    with pytest.raises(TypeError, match="state_index must be an integer"):
+    with pytest.raises(TypeError, match="stateIndex must be an integer"):
         controller.setState(0, 1.0)
-    with pytest.raises(TypeError, match="site_index must be an integer"):
+    with pytest.raises(TypeError, match="siteIndex must be an integer"):
         controller.getCharges("0")
 
 
 def test_numpy_integer_indices_accepted(controller):
     # Snapshots / move proposals may carry NumPy ints; these must work and leave
-    # current_state as clean Python ints.
+    # currentState as clean Python ints.
     controller.setStateVector(np.array([1, 1]))
     assert controller.getStateVector() == [1, 1]
     assert all(type(s) is int for s in controller.getStateVector())
@@ -482,19 +482,19 @@ def test_numpy_integer_indices_accepted(controller):
 # ---- setStates validation ----------------------------------------------------
 
 def test_setStates_invalid_key_raises(controller):
-    with pytest.raises(ValueError, match="site_index .* out of range"):
+    with pytest.raises(ValueError, match="siteIndex .* out of range"):
         controller.setStates({5: 0})
 
 
 def test_setStates_invalid_value_raises(controller):
-    with pytest.raises(ValueError, match="state_index .* out of range"):
+    with pytest.raises(ValueError, match="stateIndex .* out of range"):
         controller.setStates({0: 9})
 
 
 # ---- initial sync (the construction gap) -------------------------------------
 
 def test_pushCurrentState_syncs_initial_state(controller):
-    nb, ctx = controller.nonbonded_force, controller.context
+    nb, ctx = controller.nonbondedForce, controller.context
     # Construction already puts the current state into the Context (offsets registered + globals set
     # to the current state), so it starts in state [0, 0]; pushCurrentState re-asserts the same.
     assert _effective_charge(nb, ctx, 0) == pytest.approx(-0.8)  # site A state 0
@@ -512,20 +512,20 @@ def test_pushCurrentState_no_reparametrization_and_idempotent(controller, monkey
     controller.pushCurrentState()
     controller.pushCurrentState()
     assert len(updates) == 0  # offsets: never calls updateParametersInContext, even across repeats
-    assert _effective_charge(controller.nonbonded_force, controller.context, 0) == pytest.approx(-0.8)
+    assert _effective_charge(controller.nonbondedForce, controller.context, 0) == pytest.approx(-0.8)
 
 
 # ---- external-desync robustness (the reject-path bug) ------------------------
 
 def test_setStateVector_forces_revert_after_external_desync(controller):
-    nb, ctx = controller.nonbonded_force, controller.context
+    nb, ctx = controller.nonbondedForce, controller.context
     controller.pushCurrentState()                 # context in state [0, 0]
     snapshot = controller.getStateVector()        # [0, 0]
 
     # Mimic a half-finished NCMC switch: an external writer moves a site's global OFF its committed
-    # value without advancing current_state, so the bookkeeping still reads [0, 0] but the Context
+    # value without advancing currentState, so the bookkeeping still reads [0, 0] but the Context
     # now effectively holds site A in state 1.
-    ctx.setParameter(controller._lambdas.global_name(0, 1), 1.0)
+    ctx.setParameter(controller._lambdas.globalName(0, 1), 1.0)
     assert _effective_charge(nb, ctx, 0) == pytest.approx(-0.3)
 
     # Restore. A skip-if-unchanged revert would no-op here (bookkeeping already equals the snapshot)
@@ -536,10 +536,10 @@ def test_setStateVector_forces_revert_after_external_desync(controller):
 
 
 def test_pushCurrentState_reasserts_after_external_desync(controller):
-    nb, ctx = controller.nonbonded_force, controller.context
+    nb, ctx = controller.nonbondedForce, controller.context
     controller.pushCurrentState()                 # context now holds state [0, 0]
 
-    ctx.setParameter(controller._lambdas.global_name(1, 2), 1.0)   # desync site B to state 2
+    ctx.setParameter(controller._lambdas.globalName(1, 2), 1.0)   # desync site B to state 2
     assert _effective_charge(nb, ctx, 3) == pytest.approx(-0.3)    # OE2 in site B's tautomer state 2
 
     controller.pushCurrentState()
@@ -548,7 +548,7 @@ def test_pushCurrentState_reasserts_after_external_desync(controller):
 
 
 def test_snapshot_restore_round_trip(controller):
-    nb, ctx = controller.nonbonded_force, controller.context
+    nb, ctx = controller.nonbondedForce, controller.context
     controller.pushCurrentState()            # establish [0, 0] in the context
     snapshot = controller.getStateVector()
 

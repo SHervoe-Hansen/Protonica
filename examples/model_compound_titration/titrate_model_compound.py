@@ -2,7 +2,7 @@
 titrate_model_compound.py -- the shortest Protonica example.
 
 Pick a titratable residue and a titration engine below and run. The script builds the capped
-ACE-<residue>-NME model compound with build_solvated_model_compound (the SHORT route: one call adds
+ACE-<residue>-NME model compound with buildSolvatedModelCompound (the SHORT route: one call adds
 the titratable protons, solvates in explicit water, minimizes and relaxes the density at 1 bar),
 runs constant-pH MD at the pH where the residue is half protonated, writes the sampled protonation
 states to  protonation_data_ACE-<residue>-NME.pro , and reports the protonated fraction. With the
@@ -34,7 +34,7 @@ sys.path.insert(0, _ROOT)
 
 from protonica import DATA_DIR                                    # noqa: E402
 from protonica.analysis import TitrationCurves                    # noqa: E402
-from protonica.calibration import build_solvated_model_compound   # noqa: E402
+from protonica.calibration import buildSolvatedModelCompound   # noqa: E402
 from protonica.cphforcefield import CpHForceField                 # noqa: E402
 from protonica.hybrid import HybridGBOptions                      # noqa: E402
 from protonica.protonationbuilder import TITRATABLE_NAME_MAP      # noqa: E402
@@ -55,13 +55,13 @@ pH = -math.log10(sum(10.0 ** -pka for pka in channels.values()))
 # would shift the titration by a sizeable fraction of a pKa unit.
 print(f"Building solvated ACE-{residue}-NME  (engine: {engine})")
 forcefield = CpHForceField(os.path.join(_DATA, "amber10-constph.xml"))
-sim = build_solvated_model_compound(
+sim = buildSolvatedModelCompound(
     app.PDBFile(os.path.join(_DATA, "pdbs", f"ACE-{residue}-NME.pdb")), forcefield,
-    hydrodef_xml=os.path.join(_DATA, "carboxylprotons.xml"),
-    extra_forcefield_files=["tip3p.xml"],
+    hydrodefXML=os.path.join(_DATA, "carboxylprotons.xml"),
+    extraForcefieldFiles=["tip3p.xml"],
     padding_nm=1.2,
     temperature=298.15 * u.kelvin,
-    pressure_bar=1.0, equilibration_steps=50_000,
+    pressure_bar=1.0, equilibrationSteps=50_000,
     # The hybrid engine decides each move in Generalized Born (Amber's igb=2, saltcon 0.1 M) and
     # reads its own shipped reference energies; None keeps the default NCMC engine.
     hybrid=HybridGBOptions() if engine == "hybrid" else None,
@@ -78,12 +78,12 @@ sweeps, md_steps = (20_000, 250) if engine == "hybrid" else (500, 1000)
 sim.runCpHMD(sweeps // 25, md_steps, record=False)     # equilibrate (unlogged)
 
 output = f"protonation_data_ACE-{residue}-NME.pro"     # written to the current directory
-sim.openProtonationLog(output, system_name=f"ACE-{residue}-NME", overwrite=True)
+sim.openProtonationLog(output, systemName=f"ACE-{residue}-NME", overwrite=True)
 sim.runCpHMD(sweeps, md_steps, record=True)            # production (logged)
 sim.closeProtonationLog()
-print(f"Done. Acceptance rate {sim.acceptance_rate:.2f}  ->  {output}")
+print(f"Done. Acceptance rate {sim.acceptanceRate:.2f}  ->  {output}")
 
 # ---- Read the log back ---------------------------------------------------
-point = TitrationCurves.from_logs(output).sites[0].points[0]
+point = TitrationCurves.fromLogs(output).sites[0].points[0]
 print(f"Protonated fraction at pH {point.pH:.2f}: {point.fraction:.3f} +/- {point.sem:.3f} "
-      f"({point.n_transitions} transitions; {point.verdict})")
+      f"({point.numTransitions} transitions; {point.verdict})")

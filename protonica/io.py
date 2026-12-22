@@ -9,11 +9,11 @@ index) framed by a magic marker, a length, a CRC32, and a trailing commit marker
 counts as valid only once the commit marker reaches disk. A writer that dies mid-append
 therefore leaves at most one torn trailing record, which reopening detects and truncates
 before appending resumes (:class:`CpHMDLogWriter`). With ``sync=True`` every record is
-fsync'd, so the log survives a hard crash. :func:`load_log` reads a whole log eagerly and
-:func:`iter_records` streams it without holding every record in memory.
+fsync'd, so the log survives a hard crash. :func:`loadLog` reads a whole log eagerly and
+:func:`iterRecords` streams it without holding every record in memory.
 
 Two kinds of log share this container, told apart by the ``format`` string of the header
-(:func:`is_frame_log`). A *sweep log* (:data:`SWEEP_LOG_FORMAT`) holds one record per titration
+(:func:`isFrameLog`). A *sweep log* (:data:`SWEEP_LOG_FORMAT`) holds one record per titration
 sweep and is what the titration curves are computed from. A *frame log*
 (:data:`FRAME_LOG_FORMAT`) holds one record per frame of a trajectory file, written with that
 frame, and is what tells a frame's pH and protonation states afterwards (see
@@ -312,7 +312,7 @@ def _read_i16_array(f: BinaryIO, count: int) -> List[int]:
     return result
 
 
-def _get_state_value(states: Dict[Any, Any], residue_id: str) -> Any:
+def _get_state_value(states: Dict[Any, Any], residueId: str) -> Any:
     """
     Look up a residue's state in a mapping, tolerating int-vs-str key mismatches.
 
@@ -324,35 +324,35 @@ def _get_state_value(states: Dict[Any, Any], residue_id: str) -> Any:
     ----------
     states : dict
         Mapping of residue id to state value.
-    residue_id : str
+    residueId : str
         The residue id to look up.
 
     Returns
     -------
     Any
-        The state value for ``residue_id``.
+        The state value for ``residueId``.
 
     Raises
     ------
     KeyError
         If neither the string nor the integer key is present.
     """
-    if residue_id in states:
-        return states[residue_id]
+    if residueId in states:
+        return states[residueId]
 
     # Convenience: allow integer keys when residue IDs are numeric strings.
     try:
-        int_id = int(residue_id)
+        int_id = int(residueId)
     except ValueError:
         pass
     else:
         if int_id in states:
             return states[int_id]
 
-    raise KeyError(f"Missing state for residue ID {residue_id!r}")
+    raise KeyError(f"Missing state for residue ID {residueId!r}")
 
 
-def _validate_states(states: Any, residue_ids: List[str]) -> None:
+def _validate_states(states: Any, residueIds: List[str]) -> None:
     """
     Validate a ``states`` argument against the header's residues before writing.
 
@@ -364,7 +364,7 @@ def _validate_states(states: Any, residue_ids: List[str]) -> None:
     ----------
     states : dict or list or tuple
         The states to validate.
-    residue_ids : list of str
+    residueIds : list of str
         The header residue ids, defining the expected count and (for dicts) the keys.
 
     Raises
@@ -376,11 +376,11 @@ def _validate_states(states: Any, residue_ids: List[str]) -> None:
     KeyError
         If a mapping is missing a residue.
     """
-    n = len(residue_ids)
+    n = len(residueIds)
 
     if isinstance(states, dict):
-        for residue_id in residue_ids:
-            _check_i16(_get_state_value(states, residue_id))
+        for residueId in residueIds:
+            _check_i16(_get_state_value(states, residueId))
         return
 
     if isinstance(states, list) or isinstance(states, tuple):
@@ -397,7 +397,7 @@ def _validate_states(states: Any, residue_ids: List[str]) -> None:
     raise TypeError("states must be either a dict or a list/tuple")
 
 
-def _iter_state_values(states: Any, residue_ids: List[str]) -> Iterator[int]:
+def _iter_state_values(states: Any, residueIds: List[str]) -> Iterator[int]:
     """
     Yield per-residue state values in header order, from a mapping or a sequence.
 
@@ -405,17 +405,17 @@ def _iter_state_values(states: Any, residue_ids: List[str]) -> Iterator[int]:
     ----------
     states : dict or sequence
         A mapping keyed by residue id, or a dense sequence already in header order.
-    residue_ids : list of str
+    residueIds : list of str
         The header residue ids defining the emission order (used for dict lookups).
 
     Yields
     ------
     int
-        Each residue's range-checked state value, in ``residue_ids`` order.
+        Each residue's range-checked state value, in ``residueIds`` order.
     """
     if isinstance(states, dict):
-        for residue_id in residue_ids:
-            yield _check_i16(_get_state_value(states, residue_id))
+        for residueId in residueIds:
+            yield _check_i16(_get_state_value(states, residueId))
     else:
         for value in states:
             yield _check_i16(value)
@@ -552,14 +552,14 @@ def _encode_header_payload(data: Dict[str, Any]) -> bytes:
     buf.write(F64.pack(float(data["ionic_strength_M"])))
 
     residues = data["residues"]
-    residue_ids = list(residues.keys())
+    residueIds = list(residues.keys())
 
-    buf.write(U64.pack(len(residue_ids)))
+    buf.write(U64.pack(len(residueIds)))
 
-    for residue_id in residue_ids:
-        residue = residues[residue_id]
+    for residueId in residueIds:
+        residue = residues[residueId]
 
-        _write_string(buf, str(residue_id))
+        _write_string(buf, str(residueId))
         _write_string(buf, residue["name"])
         _write_string(buf, residue["chain"])
 
@@ -586,7 +586,7 @@ def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
     -------
     data : dict
         The decoded header, including the ``residues`` table.
-    residue_ids : list of str
+    residueIds : list of str
         The residue ids in stored order (the per-record state order).
 
     Raises
@@ -606,11 +606,11 @@ def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
     residue_count = U64.unpack(_read_exact(f, 8))[0]
 
     residues: Dict[str, Any] = {}
-    residue_ids: List[str] = []
+    residueIds: List[str] = []
 
     for _ in range(residue_count):
-        residue_id = _read_string(f)
-        residue_ids.append(residue_id)
+        residueId = _read_string(f)
+        residueIds.append(residueId)
 
         name = _read_string(f)
         chain = _read_string(f)
@@ -619,7 +619,7 @@ def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
         possible_state_count = U64.unpack(_read_exact(f, 8))[0]
         possible_states = _read_i16_array(f, possible_state_count)
 
-        residues[residue_id] = {
+        residues[residueId] = {
             "name": name,
             "chain": chain,
             "resSeq": resSeq,
@@ -631,7 +631,7 @@ def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
 
     data["residues"] = residues
 
-    return data, residue_ids
+    return data, residueIds
 
 
 def _sync_dir(path: str) -> None:
@@ -724,7 +724,7 @@ def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]
     -------
     data : dict
         The decoded header.
-    residue_ids : list of str
+    residueIds : list of str
         The residue ids in stored order.
     offset : int
         The byte offset immediately after the header (where records begin).
@@ -758,9 +758,9 @@ def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]
     if commit != HEADER_COMMIT:
         raise ValueError("Incomplete header commit marker")
 
-    data, residue_ids = _decode_header_payload(payload)
+    data, residueIds = _decode_header_payload(payload)
 
-    return data, residue_ids, f.tell()
+    return data, residueIds, f.tell()
 
 
 # ============================================================
@@ -794,13 +794,13 @@ def _find_valid_end(
         Byte offset after the last fully committed record.
     data : dict
         The decoded header.
-    residue_ids : list of str
+    residueIds : list of str
         The residue ids in stored order.
     """
     with open(path, "rb") as f:
-        data, residue_ids, header_end = _read_header_from_file(f)
+        data, residueIds, header_end = _read_header_from_file(f)
 
-        residue_count = len(residue_ids)
+        residue_count = len(residueIds)
         expected_payload_len = RECORD_FIXED.size + U64.size + residue_count * 2
 
         valid_end = header_end
@@ -809,20 +809,20 @@ def _find_valid_end(
             magic = f.read(len(REC_MAGIC))
 
             if magic == b"":
-                return valid_end, data, residue_ids
+                return valid_end, data, residueIds
 
             if len(magic) != len(REC_MAGIC) or magic != REC_MAGIC:
-                return valid_end, data, residue_ids
+                return valid_end, data, residueIds
 
             raw_len = f.read(8)
 
             if len(raw_len) != 8:
-                return valid_end, data, residue_ids
+                return valid_end, data, residueIds
 
             payload_len = U64.unpack(raw_len)[0]
 
             if payload_len != expected_payload_len:
-                return valid_end, data, residue_ids
+                return valid_end, data, residueIds
 
             if check_crc:
                 crc = 0
@@ -832,7 +832,7 @@ def _find_valid_end(
                     chunk = f.read(min(1024 * 1024, remaining))
 
                     if not chunk:
-                        return valid_end, data, residue_ids
+                        return valid_end, data, residueIds
 
                     crc = zlib.crc32(chunk, crc)
                     remaining -= len(chunk)
@@ -840,19 +840,19 @@ def _find_valid_end(
                 raw_crc = f.read(4)
 
                 if len(raw_crc) != 4:
-                    return valid_end, data, residue_ids
+                    return valid_end, data, residueIds
 
                 stored_crc = U32.unpack(raw_crc)[0]
 
                 if stored_crc != (crc & 0xFFFFFFFF):
-                    return valid_end, data, residue_ids
+                    return valid_end, data, residueIds
             else:
                 f.seek(payload_len + 4, os.SEEK_CUR)
 
             commit = f.read(len(REC_COMMIT))
 
             if len(commit) != len(REC_COMMIT) or commit != REC_COMMIT:
-                return valid_end, data, residue_ids
+                return valid_end, data, residueIds
 
             valid_end = f.tell()
 
@@ -866,7 +866,7 @@ class CpHMDLogWriter:
     Append-only writer for the protonation-state log, with crash-safe recovery.
 
     A log is a checksummed header followed by a stream of committed records. Create a fresh
-    log with :meth:`create` or resume one with :meth:`open_existing` (which truncates a torn
+    log with :meth:`create` or resume one with :meth:`openExisting` (which truncates a torn
     trailing record left by a crash), then append frames with :meth:`append`. Each append
     writes the record and, when ``sync`` is set, fsyncs it, so a record is durable once
     :meth:`append` returns. The writer is a context manager; :meth:`close` flushes and
@@ -876,11 +876,11 @@ class CpHMDLogWriter:
     ----------
     path : str
         The log file path.
-    file_obj : BinaryIO
+    fileObj : BinaryIO
         The open, append-positioned file.
     header : dict
         The decoded header.
-    residue_ids : list of str
+    residueIds : list of str
         The residue ids in stored order, defining each record's state order.
     sync : bool
         Whether every append is fsync'd to disk.
@@ -889,23 +889,23 @@ class CpHMDLogWriter:
     def __init__(
         self,
         path: str,
-        file_obj: BinaryIO,
+        fileObj: BinaryIO,
         header: Dict[str, Any],
-        residue_ids: List[str],
+        residueIds: List[str],
         *,
         sync: bool,
     ):
         """
         Bind the writer to an already-open, header-validated file.
 
-        Prefer the :meth:`create` and :meth:`open_existing` constructors, which write or
+        Prefer the :meth:`create` and :meth:`openExisting` constructors, which write or
         validate the header and position the file for appending; call this directly only
         with a file already prepared that way. See the class docstring for the parameters.
         """
         self.path = path
-        self._file = file_obj
+        self._file = fileObj
         self.header = header
-        self.residue_ids = residue_ids
+        self.residueIds = residueIds
         self.sync = sync
         self.closed = False
 
@@ -913,7 +913,7 @@ class CpHMDLogWriter:
     def create(
         cls,
         path: str,
-        header_data: Dict[str, Any],
+        headerData: Dict[str, Any],
         *,
         overwrite: bool = False,
         sync: bool = True,
@@ -925,7 +925,7 @@ class CpHMDLogWriter:
         ----------
         path : str
             Destination path.
-        header_data : dict
+        headerData : dict
             The header fields: ``format``, ``system_name``, ``temperature_K``,
             ``ionic_strength_M``, and ``residues`` (a mapping of residue id to
             ``{"name", "chain", "resSeq", "possible_states"}``). Any ``records`` present are
@@ -945,18 +945,18 @@ class CpHMDLogWriter:
         FileExistsError
             If ``overwrite`` is ``False`` and ``path`` already exists.
         """
-        _write_new_file(path, header_data, overwrite=overwrite)
+        _write_new_file(path, headerData, overwrite=overwrite)
 
-        return cls.open_existing(path, sync=sync)
+        return cls.openExisting(path, sync=sync)
 
     @classmethod
-    def open_existing(
+    def openExisting(
         cls,
         path: str,
         *,
         sync: bool = True,
         recover: bool = True,
-        check_crc_on_recover: bool = False,
+        checkCRCOnRecover: bool = False,
     ) -> "CpHMDLogWriter":
         """
         Open an existing log and position it to append after the last complete record.
@@ -970,7 +970,7 @@ class CpHMDLogWriter:
         recover : bool, default=True
             If ``True``, truncate a torn trailing record (left by a crash mid-append) so new
             records append cleanly; if ``False``, seek to the raw end of the file.
-        check_crc_on_recover : bool, default=False
+        checkCRCOnRecover : bool, default=False
             If ``True``, verify each record's CRC while locating the valid end (see
             :func:`_find_valid_end`).
 
@@ -980,9 +980,9 @@ class CpHMDLogWriter:
             A writer positioned to append.
         """
 
-        valid_end, header, residue_ids = _find_valid_end(
+        valid_end, header, residueIds = _find_valid_end(
             path,
-            check_crc=check_crc_on_recover,
+            check_crc=checkCRCOnRecover,
         )
 
         f = open(path, "r+b")
@@ -999,12 +999,12 @@ class CpHMDLogWriter:
             else:
                 f.seek(0, os.SEEK_END)
 
-            return cls(path, f, header, residue_ids, sync=sync)
+            return cls(path, f, header, residueIds, sync=sync)
         except BaseException:
             f.close()
             raise
 
-    def append_record(self, record: Dict[str, Any]) -> None:
+    def appendRecord(self, record: Dict[str, Any]) -> None:
         """
         Append one frame from a record dict.
 
@@ -1053,9 +1053,9 @@ class CpHMDLogWriter:
         if self.closed:
             raise ValueError("Cannot append to a closed log writer")
 
-        _validate_states(states, self.residue_ids)
+        _validate_states(states, self.residueIds)
 
-        residue_count = len(self.residue_ids)
+        residue_count = len(self.residueIds)
 
         payload_len = RECORD_FIXED.size + U64.size + residue_count * 2
 
@@ -1078,7 +1078,7 @@ class CpHMDLogWriter:
 
         crc = _write_i16_array_with_crc(
             f,
-            _iter_state_values(states, self.residue_ids),
+            _iter_state_values(states, self.residueIds),
             crc,
         )
 
@@ -1141,9 +1141,9 @@ class CpHMDLogWriter:
 
 def _read_one_record(
     f: BinaryIO,
-    residue_ids: List[str],
+    residueIds: List[str],
     *,
-    states_as_dict: bool,
+    statesAsDict: bool,
     strict: bool,
 ) -> Optional[Dict[str, Any]]:
     """
@@ -1157,10 +1157,10 @@ def _read_one_record(
     ----------
     f : BinaryIO
         A file positioned at a record boundary.
-    residue_ids : list of str
+    residueIds : list of str
         The header residue ids, giving the expected state count and (for dicts) the keys.
-    states_as_dict : bool
-        If ``True``, return ``states`` as a ``{residue_id: value}`` mapping; otherwise as a
+    statesAsDict : bool
+        If ``True``, return ``states`` as a ``{residueId: value}`` mapping; otherwise as a
         dense list in header order.
     strict : bool
         If ``True``, raise on a malformed or truncated record instead of returning ``None``.
@@ -1197,7 +1197,7 @@ def _read_one_record(
 
     payload_len = U64.unpack(raw_len)[0]
 
-    residue_count = len(residue_ids)
+    residue_count = len(residueIds)
     expected_payload_len = RECORD_FIXED.size + U64.size + residue_count * 2
 
     if payload_len != expected_payload_len:
@@ -1247,7 +1247,7 @@ def _read_one_record(
     if states_result is None:
         return None
 
-    state_vector, crc = states_result
+    stateVector, crc = states_result
 
     raw_crc = _try_read_exact(f, 4)
 
@@ -1270,13 +1270,13 @@ def _read_one_record(
             raise ValueError(f"Record CRC mismatch at byte offset {pos}")
         return None
 
-    if states_as_dict:
+    if statesAsDict:
         states = {
-            residue_id: state_vector[i]
-            for i, residue_id in enumerate(residue_ids)
+            residueId: stateVector[i]
+            for i, residueId in enumerate(residueIds)
         }
     else:
-        states = state_vector
+        states = stateVector
 
     return {
         "step": step,
@@ -1286,7 +1286,7 @@ def _read_one_record(
     }
 
 
-def read_header(path: str) -> Dict[str, Any]:
+def readHeader(path: str) -> Dict[str, Any]:
     """
     Read just the header of a log file.
 
@@ -1306,14 +1306,14 @@ def read_header(path: str) -> Dict[str, Any]:
     return header
 
 
-def is_frame_log(header: Dict[str, Any]) -> bool:
+def isFrameLog(header: Dict[str, Any]) -> bool:
     """
     Whether a log holds one record per trajectory frame rather than one per titration sweep.
 
     Parameters
     ----------
     header : dict
-        A decoded header, as :func:`read_header` or :func:`load_log` return it.
+        A decoded header, as :func:`readHeader` or :func:`loadLog` return it.
 
     Returns
     -------
@@ -1323,7 +1323,7 @@ def is_frame_log(header: Dict[str, Any]) -> bool:
     return header.get("format") == FRAME_LOG_FORMAT
 
 
-def is_void_record(record: Dict[str, Any]) -> bool:
+def isVoidRecord(record: Dict[str, Any]) -> bool:
     """
     Whether a frame-log record stands for a frame nothing is known about.
 
@@ -1335,7 +1335,7 @@ def is_void_record(record: Dict[str, Any]) -> bool:
     Parameters
     ----------
     record : dict
-        A record ``{"step", "time", "pH", "states"}`` as :func:`iter_records` yields it.
+        A record ``{"step", "time", "pH", "states"}`` as :func:`iterRecords` yields it.
 
     Returns
     -------
@@ -1345,10 +1345,10 @@ def is_void_record(record: Dict[str, Any]) -> bool:
     return record["pH"] != record["pH"]
 
 
-def iter_records(
+def iterRecords(
     path: str,
     *,
-    states_as_dict: bool = True,
+    statesAsDict: bool = True,
     strict: bool = False,
 ) -> Iterator[Dict[str, Any]]:
     """
@@ -1358,8 +1358,8 @@ def iter_records(
     ----------
     path : str
         The log file to read.
-    states_as_dict : bool, default=True
-        Return each record's ``states`` as a ``{residue_id: value}`` mapping (``True``) or a
+    statesAsDict : bool, default=True
+        Return each record's ``states`` as a ``{residueId: value}`` mapping (``True``) or a
         dense list in header order (``False``).
     strict : bool, default=False
         If ``True``, raise on a malformed or truncated record instead of stopping cleanly.
@@ -1370,13 +1370,13 @@ def iter_records(
         Each record ``{"step", "time", "pH", "states"}`` in file order.
     """
     with open(path, "rb") as f:
-        _, residue_ids, _ = _read_header_from_file(f)
+        _, residueIds, _ = _read_header_from_file(f)
 
         while True:
             record = _read_one_record(
                 f,
-                residue_ids,
-                states_as_dict=states_as_dict,
+                residueIds,
+                statesAsDict=statesAsDict,
                 strict=strict,
             )
 
@@ -1386,10 +1386,10 @@ def iter_records(
             yield record
 
 
-def load_log(
+def loadLog(
     path: str,
     *,
-    states_as_dict: bool = True,
+    statesAsDict: bool = True,
     strict: bool = False,
 ) -> Dict[str, Any]:
     """
@@ -1399,8 +1399,8 @@ def load_log(
     ----------
     path : str
         The log file to read.
-    states_as_dict : bool, default=True
-        Return each record's ``states`` as a ``{residue_id: value}`` mapping (``True``) or a
+    statesAsDict : bool, default=True
+        Return each record's ``states`` as a ``{residueId: value}`` mapping (``True``) or a
         dense list in header order (``False``).
     strict : bool, default=False
         If ``True``, raise on a malformed or truncated record instead of stopping cleanly.
@@ -1411,14 +1411,14 @@ def load_log(
         The header with an added ``"records"`` list of all decoded records.
     """
     with open(path, "rb") as f:
-        data, residue_ids, _ = _read_header_from_file(f)
+        data, residueIds, _ = _read_header_from_file(f)
         records = []
 
         while True:
             record = _read_one_record(
                 f,
-                residue_ids,
-                states_as_dict=states_as_dict,
+                residueIds,
+                statesAsDict=statesAsDict,
                 strict=strict,
             )
 

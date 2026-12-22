@@ -31,7 +31,7 @@ from protonica.integrator import (
     SEGMENT_ORDER_PERTURB_FIRST,
     SEGMENT_ORDER_SYMMETRIC,
 )
-from protonica.ncmc import NCMCDriver, NCMCMove, PropagationKernel, leapfrog_reversed_velocities
+from protonica.ncmc import NCMCDriver, NCMCMove, PropagationKernel, leapfrogReversedVelocities
 from protonica.offsets import ProtonationLambdas
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 from protonica.moves import Proposal
@@ -49,18 +49,18 @@ def _atom(name, index, charge, sigma=0.3, epsilon=0.5):
 
 def _three_state_site():
     return TitrationSite(
-        residue_index=0, residue_name="X", current_state=0,
-        protonation_states=[
+        residueIndex=0, residueName="X", currentState=0,
+        protonationStates=[
             # Distinct charge products in every state (0.64, -0.18, -0.10), so that the dynamics
             # differ at every lambda and a misplaced propagation block cannot cancel by accident.
-            ProtonationState(atoms=[_atom("A", 0, 0.8), _atom("B", 1, 0.8)], proton_count=1),
-            ProtonationState(atoms=[_atom("A", 0, -0.6), _atom("B", 1, 0.3)], proton_count=0),
-            ProtonationState(atoms=[_atom("A", 0, 0.2), _atom("B", 1, -0.5)], proton_count=0),
+            ProtonationState(atoms=[_atom("A", 0, 0.8), _atom("B", 1, 0.8)], protonCount=1),
+            ProtonationState(atoms=[_atom("A", 0, -0.6), _atom("B", 1, 0.3)], protonCount=0),
+            ProtonationState(atoms=[_atom("A", 0, 0.2), _atom("B", 1, -0.5)], protonCount=0),
         ],
     )
 
 
-def _move_context(segment_order, steps_per_segment, n_segments, on_device, constrained=False,
+def _move_context(segmentOrder, stepsPerSegment, numSegments, on_device, constrained=False,
                   constraint_tolerance=1e-10):
     """
     Two titrating particles (the three-state site above) and, if ``constrained``, a rigid charged
@@ -88,11 +88,11 @@ def _move_context(segment_order, steps_per_segment, n_segments, on_device, const
     lambdas = ProtonationLambdas([site])
     lambdas.register(nb)
     system.addForce(nb)
-    kwargs = dict(vv_constraint_tolerance=constraint_tolerance,
-                  langevin_constraint_tolerance=constraint_tolerance)
+    kwargs = dict(vvConstraintTolerance=constraint_tolerance,
+                  langevinConstraintTolerance=constraint_tolerance)
     if on_device:
-        integ = createCpHMDIntegrator(titration_sites=[site], steps_per_segment=steps_per_segment,
-                                      segment_order=segment_order, **kwargs)
+        integ = createCpHMDIntegrator(titrationSites=[site], stepsPerSegment=stepsPerSegment,
+                                      segmentOrder=segmentOrder, **kwargs)
     else:
         integ = createCpHMDIntegrator(**kwargs)
     ctx = mm.Context(system, integ, _REFERENCE)
@@ -101,11 +101,11 @@ def _move_context(segment_order, steps_per_segment, n_segments, on_device, const
     if constrained:
         ctx.applyConstraints(constraint_tolerance)
         ctx.applyVelocityConstraints(constraint_tolerance)
-    lambdas.set_state_vector(ctx, [site.current_state])
+    lambdas.setStateVector(ctx, [site.currentState])
     move = NCMCMove(ctx, integ, lambdas, driver=NCMCDriver(
-        n_segments=n_segments,
-        propagation_kernel=PropagationKernel(steps_per_segment=steps_per_segment,
-                                             segment_order=segment_order)))
+        numSegments=numSegments,
+        propagationKernel=PropagationKernel(stepsPerSegment=stepsPerSegment,
+                                             segmentOrder=segmentOrder)))
     return ctx, lambdas, move
 
 
@@ -117,9 +117,9 @@ def _phase_point(ctx):
 
 def _reverse(ctx, move):
     """The momentum reversal of the structural (leapfrog) integrator's state, in place, projected."""
-    md = move.compound_integrator.getIntegrator(MD_INTEGRATOR_INDEX)
+    md = move.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX)
     v = ctx.getState(getVelocities=True).getVelocities(asNumpy=True)
-    ctx.setVelocities(leapfrog_reversed_velocities(ctx, v, md.getStepSize(), groups=md.getIntegrationForceGroups()))
+    ctx.setVelocities(leapfrogReversedVelocities(ctx, v, md.getStepSize(), groups=md.getIntegrationForceGroups()))
     ctx.applyVelocityConstraints(md.getConstraintTolerance())
 
 
@@ -132,27 +132,27 @@ def _reversed_velocities(ctx, move):
     return reversed_v
 
 
-def _round_trip(segment_order, steps_per_segment, n_segments, on_device, constrained=False):
+def _round_trip(segmentOrder, stepsPerSegment, numSegments, on_device, constrained=False):
     """
     Forward switch 0 -> 1 from (x0, v0), kept, the momentum reversal, the reverse switch 1 -> 0 with
     the same program, kept -- in the variables of the structural integrator, whose half-step velocities
     the switch converts at its ends. Returns the position and velocity mismatch of the end point against
     the reversal of the start, R(x0, v0), and the sum of the two works, zero for an exact time reversal.
     """
-    ctx, lambdas, move = _move_context(segment_order, steps_per_segment, n_segments, on_device,
+    ctx, lambdas, move = _move_context(segmentOrder, stepsPerSegment, numSegments, on_device,
                                        constrained=constrained)
     x0, v0 = _phase_point(ctx)
     target = _reversed_velocities(ctx, move)
-    forward, back = (Proposal(sites=[0], old_states=[0], new_states=[1]),
-                     Proposal(sites=[0], old_states=[1], new_states=[0]))
-    work_forward, cached = move.run(forward)
+    forward, back = (Proposal(sites=[0], oldStates=[0], newStates=[1]),
+                     Proposal(sites=[0], oldStates=[1], newStates=[0]))
+    workForward, cached = move.run(forward)
     move.accept(forward, cached)
     _reverse(ctx, move)
     work_back, cached = move.run(back)
     move.accept(back, cached)
     x2, v2 = _phase_point(ctx)
     return (np.abs(x2 - x0).max(), np.abs(v2 - target).max(),
-            (work_forward + work_back).value_in_unit(u.kilojoule_per_mole))
+            (workForward + work_back).value_in_unit(u.kilojoule_per_mole))
 
 
 def _program(integrator):
@@ -170,52 +170,52 @@ def test_split_is_symmetric_by_default_and_rejects_an_odd_count():
     assert splitPropagation(5, SEGMENT_ORDER_PERTURB_FIRST) == (0, 5)
     with pytest.raises(ValueError, match="odd"):
         splitPropagation(5, SEGMENT_ORDER_SYMMETRIC)
-    with pytest.raises(ValueError, match="segment_order"):
+    with pytest.raises(ValueError, match="segmentOrder"):
         splitPropagation(4, "sideways")
     with pytest.raises(ValueError, match=">= 0"):
         splitPropagation(-2, SEGMENT_ORDER_SYMMETRIC)
 
 
 def test_propagation_kernel_validates_its_order_at_construction():
-    assert PropagationKernel().segment_order == SEGMENT_ORDER_SYMMETRIC
+    assert PropagationKernel().segmentOrder == SEGMENT_ORDER_SYMMETRIC
     assert PropagationKernel().split == (25, 25)
-    assert PropagationKernel(steps_per_segment=5, segment_order=SEGMENT_ORDER_PERTURB_FIRST).split == (0, 5)
+    assert PropagationKernel(stepsPerSegment=5, segmentOrder=SEGMENT_ORDER_PERTURB_FIRST).split == (0, 5)
     with pytest.raises(ValueError, match="odd"):
-        PropagationKernel(steps_per_segment=5)
-    with pytest.raises(ValueError, match="segment_order"):
-        PropagationKernel(steps_per_segment=4, segment_order="sideways")
+        PropagationKernel(stepsPerSegment=5)
+    with pytest.raises(ValueError, match="segmentOrder"):
+        PropagationKernel(stepsPerSegment=4, segmentOrder="sideways")
 
 
 def test_createCpHMDIntegrator_rejects_an_odd_symmetric_segment():
     with pytest.raises(ValueError, match="odd"):
-        createCpHMDIntegrator(titration_sites=[_three_state_site()], steps_per_segment=3)
-    with pytest.raises(ValueError, match="segment_order"):
-        createCpHMDIntegrator(titration_sites=[_three_state_site()], steps_per_segment=4,
-                              segment_order="sideways")
+        createCpHMDIntegrator(titrationSites=[_three_state_site()], stepsPerSegment=3)
+    with pytest.raises(ValueError, match="segmentOrder"):
+        createCpHMDIntegrator(titrationSites=[_three_state_site()], stepsPerSegment=4,
+                              segmentOrder="sideways")
     # The legacy order still takes any count, and the plain propagator takes no order at all.
-    createCpHMDIntegrator(titration_sites=[_three_state_site()], steps_per_segment=3,
-                          segment_order=SEGMENT_ORDER_PERTURB_FIRST)
-    createCpHMDIntegrator(segment_order=SEGMENT_ORDER_PERTURB_FIRST)
+    createCpHMDIntegrator(titrationSites=[_three_state_site()], stepsPerSegment=3,
+                          segmentOrder=SEGMENT_ORDER_PERTURB_FIRST)
+    createCpHMDIntegrator(segmentOrder=SEGMENT_ORDER_PERTURB_FIRST)
 
 
 # ---------------------------------------------------------------------------
 # The layout of the on-device program
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("segment_order, steps_per_segment, before", [
+@pytest.mark.parametrize("segmentOrder, stepsPerSegment, before", [
     (SEGMENT_ORDER_SYMMETRIC, 6, 3), (SEGMENT_ORDER_SYMMETRIC, 20, 10), (SEGMENT_ORDER_SYMMETRIC, 0, 0),
     (SEGMENT_ORDER_PERTURB_FIRST, 6, 0), (SEGMENT_ORDER_PERTURB_FIRST, 5, 0)])
-def test_program_places_the_perturbation_where_the_order_says(segment_order, steps_per_segment, before):
+def test_program_places_the_perturbation_where_the_order_says(segmentOrder, stepsPerSegment, before):
     # The work read is the first global computation of the program; the propagation steps are
     # the ConstrainPositions calls. Half of them precede the read under the symmetric order, none
     # under perturb-first, and the total is the segment either way.
-    compound = createCpHMDIntegrator(titration_sites=[_three_state_site()],
-                                     steps_per_segment=steps_per_segment, segment_order=segment_order)
+    compound = createCpHMDIntegrator(titrationSites=[_three_state_site()],
+                                     stepsPerSegment=stepsPerSegment, segmentOrder=segmentOrder)
     program = _program(compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
     first_global = program.index(mm.CustomIntegrator.ComputeGlobal)
     assert program[:first_global].count(mm.CustomIntegrator.ConstrainPositions) == before
-    assert program.count(mm.CustomIntegrator.ConstrainPositions) == steps_per_segment
-    assert ncmcOnDeviceSwitch(compound.getIntegrator(NCMC_INTEGRATOR_INDEX)).segment_order == segment_order
+    assert program.count(mm.CustomIntegrator.ConstrainPositions) == stepsPerSegment
+    assert ncmcOnDeviceSwitch(compound.getIntegrator(NCMC_INTEGRATOR_INDEX)).segmentOrder == segmentOrder
 
 
 # ---------------------------------------------------------------------------
@@ -223,27 +223,27 @@ def test_program_places_the_perturbation_where_the_order_says(segment_order, ste
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("on_device", [False, True])
-@pytest.mark.parametrize("steps_per_segment, n_segments", [(2, 8), (20, 8), (10, 1), (0, 8)])
-def test_symmetric_switch_is_its_own_time_reversal(on_device, steps_per_segment, n_segments):
+@pytest.mark.parametrize("stepsPerSegment, numSegments", [(2, 8), (20, 8), (10, 1), (0, 8)])
+def test_symmetric_switch_is_its_own_time_reversal(on_device, stepsPerSegment, numSegments):
     # Velocity Verlet is time-reversible and the symmetric program is a palindrome, so the reverse
     # switch from the momentum-reversed end point lands back on the reversal of the start to
     # round-off, and its work is exactly minus the forward work. In double precision on this small system the only
     # residue is floating-point noise.
-    dx, dv, dw = _round_trip(SEGMENT_ORDER_SYMMETRIC, steps_per_segment, n_segments, on_device)
+    dx, dv, dw = _round_trip(SEGMENT_ORDER_SYMMETRIC, stepsPerSegment, numSegments, on_device)
     assert dx < 1e-12
     assert dv < 1e-11
     assert abs(dw) < 1e-9
 
 
 @pytest.mark.parametrize("on_device", [False, True])
-@pytest.mark.parametrize("steps_per_segment, n_segments", [(2, 8), (20, 8), (10, 1)])
-def test_perturb_first_switch_is_not_its_own_time_reversal(on_device, steps_per_segment, n_segments):
+@pytest.mark.parametrize("stepsPerSegment, numSegments", [(2, 8), (20, 8), (10, 1)])
+def test_perturb_first_switch_is_not_its_own_time_reversal(on_device, stepsPerSegment, numSegments):
     # The original order propagates a full block at every lambda but the initial one, and its
     # reversed protocol at every lambda but the final one, so the two differ by one block moved
     # from one end of the switch to the other. The round trip then misses the start by far more
     # than round-off, and the back work is not minus the forward work. This is the defect the
     # symmetric segment removes; the test documents it so that it cannot creep back unnoticed.
-    dx, dv, dw = _round_trip(SEGMENT_ORDER_PERTURB_FIRST, steps_per_segment, n_segments, on_device)
+    dx, dv, dw = _round_trip(SEGMENT_ORDER_PERTURB_FIRST, stepsPerSegment, numSegments, on_device)
     assert dx > 1e-6
     assert abs(dw) > 1e-3
 
@@ -266,14 +266,14 @@ def test_symmetric_switch_round_trip_holds_with_constraints(on_device):
     assert dx_leg > 1e3 * dx_sym and abs(dw_leg) > 1e-3
 
 
-@pytest.mark.parametrize("segment_order", SEGMENT_ORDERS)
-def test_host_and_device_paths_agree_with_constraints(segment_order):
+@pytest.mark.parametrize("segmentOrder", SEGMENT_ORDERS)
+def test_host_and_device_paths_agree_with_constraints(segmentOrder):
     # The on-device program and the host-driven loop are the same protocol under either order,
     # constraints included: same work and same end point to round-off on Reference.
     results = []
     for on_device in (False, True):
-        ctx, _, move = _move_context(segment_order, 10, 6, on_device, constrained=True)
-        work, _ = move.run(Proposal(sites=[0], old_states=[0], new_states=[2]))
+        ctx, _, move = _move_context(segmentOrder, 10, 6, on_device, constrained=True)
+        work, _ = move.run(Proposal(sites=[0], oldStates=[0], newStates=[2]))
         x, v = _phase_point(ctx)
         results.append((work.value_in_unit(u.kilojoule_per_mole), x, v))
     assert results[0][0] == pytest.approx(results[1][0], abs=1e-9)
@@ -290,6 +290,6 @@ def test_hybrid_relaxation_driver_is_perturb_first():
     # so the relaxation has to come after the perturbation whatever the default is.
     from protonica.hybrid import HybridGBOptions
     driver = HybridGBOptions().relaxationDriver()
-    assert driver.n_segments == 1
-    assert driver.propagation_kernel.segment_order == SEGMENT_ORDER_PERTURB_FIRST
-    assert driver.propagation_kernel.split == (0, HybridGBOptions().relaxation_steps)
+    assert driver.numSegments == 1
+    assert driver.propagationKernel.segmentOrder == SEGMENT_ORDER_PERTURB_FIRST
+    assert driver.propagationKernel.split == (0, HybridGBOptions().relaxationSteps)

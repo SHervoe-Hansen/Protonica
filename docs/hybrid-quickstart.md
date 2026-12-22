@@ -35,33 +35,33 @@ protonated half of the time; this is the quickest check that everything is set u
 from openmm import app, unit as u
 from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
-from protonica.calibration import build_solvated_model_compound
+from protonica.calibration import buildSolvatedModelCompound
 from protonica.hybrid import HybridGBOptions
 from protonica.analysis import TitrationCurves
 
-sim = build_solvated_model_compound(
+sim = buildSolvatedModelCompound(
     app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")),
     CpHForceField(str(DATA_DIR / "amber10-constph.xml")),
-    hydrodef_xml=str(DATA_DIR / "carboxylprotons.xml"),
-    extra_forcefield_files=["tip3p.xml"],
+    hydrodefXML=str(DATA_DIR / "carboxylprotons.xml"),
+    extraForcefieldFiles=["tip3p.xml"],
     padding_nm=1.2,
     temperature=298.15 * u.kelvin,
-    pressure_bar=1.0, equilibration_steps=50_000,   # relax the box at 1 bar (100 ps)
+    pressure_bar=1.0, equilibrationSteps=50_000,   # relax the box at 1 bar (100 ps)
     hybrid=HybridGBOptions(),                       # the hybrid engine, Amber's settings
 )
 
 sim.setpH(4.0)
 sim.runCpHMD(1000, 250, record=False)               # equilibrate: 1000 sweeps, 0.5 ps MD each
-sim.openProtonationLog("asp_hybrid.pro", system_name="ACE-ASP-NME", overwrite=True)
+sim.openProtonationLog("asp_hybrid.pro", systemName="ACE-ASP-NME", overwrite=True)
 sim.runCpHMD(20_000, 250)                           # production: 10 ns, one record per sweep
 sim.closeProtonationLog()
 
-point = TitrationCurves.from_logs("asp_hybrid.pro").sites[0].points[0]
-print(f"acceptance {sim.acceptance_rate:.2f}")
+point = TitrationCurves.fromLogs("asp_hybrid.pro").sites[0].points[0]
+print(f"acceptance {sim.acceptanceRate:.2f}")
 print(f"protonated fraction {point.fraction:.2f} +/- {point.sem:.2f}  ({point.verdict})")
 ```
 
-`build_solvated_model_compound` does the whole build in one call: it adds the titratable protons,
+`buildSolvatedModelCompound` does the whole build in one call: it adds the titratable protons,
 solvates the compound in TIP3P, minimizes, and relaxes the density. Each call to `runCpHMD(n, steps)`
 alternates `steps` MD steps with one titration sweep, `n` times; the log records every sweep. On a GPU
 this takes about twenty minutes, and the protonated fraction should come out within a few percent of
@@ -100,7 +100,7 @@ forcefield.loadFile(str(DATA_DIR / "ions_jc_tip3p.xml"))
 # 3. Choose the residues to titrate. The builder renames them to their constant-pH forms
 #    (ASP -> AS4, GLU -> GL4, HIS -> HIP) and adds the titratable protons.
 builder = ProtonationBuilder(modeller, forcefield,
-                             hydrodef_xml=str(DATA_DIR / "carboxylprotons.xml"))
+                             hydrodefXML=str(DATA_DIR / "carboxylprotons.xml"))
 wanted = {TITRATABLE_NAME_MAP[name] for name in ("ASP", "GLU", "HIS")}
 residues = [index for index, name in builder.findTitratableResidues()
             if TITRATABLE_NAME_MAP.get(name, name) in wanted]
@@ -117,12 +117,12 @@ system = forcefield.createSystem(solvated.topology, nonbondedMethod=app.PME,
 system.addForce(mm.MonteCarloBarostat(1.0 * u.bar, temperature, 25))
 
 # 5. The constant-pH simulation, with the hybrid engine.
-integrator = createCpHMDIntegrator(langevin_temperature=temperature,
-                                   langevin_friction_coefficient=1.0 / u.picoseconds,
-                                   langevin_stepsize=2.0 * u.femtoseconds)
+integrator = createCpHMDIntegrator(langevinTemperature=temperature,
+                                   langevinFrictionCoefficient=1.0 / u.picoseconds,
+                                   langevinStepsize=2.0 * u.femtoseconds)
 sim = CpHSimulation(solvated.topology, system, integrator, sites,
                     platform=mm.Platform.getPlatformByName("CUDA"),
-                    platform_properties={"Precision": "mixed"},
+                    platformProperties={"Precision": "mixed"},
                     hybrid=HybridGBOptions())
 sim.context.setPositions(solvated.positions)
 
@@ -132,10 +132,10 @@ sim.context.setVelocitiesToTemperature(temperature)
 sim.step(500_000)                                   # 1 ns of plain MD first
 sim.setpH(4.0)
 sim.runCpHMD(10_000, 250, record=False)             # 5 ns of constant-pH equilibration
-sim.openProtonationLog("hewl_pH4.pro", system_name="HEWL", overwrite=True)
+sim.openProtonationLog("hewl_pH4.pro", systemName="HEWL", overwrite=True)
 sim.runCpHMD(100_000, 250)                          # 50 ns of production
 sim.closeProtonationLog()
-print(f"acceptance {sim.acceptance_rate:.3f}")
+print(f"acceptance {sim.acceptanceRate:.3f}")
 ```
 
 Two things differ from a model compound. First, you choose which residues titrate; leaving out Lys,

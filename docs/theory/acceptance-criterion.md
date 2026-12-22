@@ -113,7 +113,7 @@ under {doc}`move selection <move-selection>`, once the microstate degeneracy is 
 proposal ratio.
 
 ```{seealso}
-The chemical bias summed over the changing protons is `protonation_bias`, and the assembled Metropolis
+The chemical bias summed over the changing protons is `protonationBias`, and the assembled Metropolis
 test is `_acceptMove`, both in {mod}`protonica.titration` (the instantaneous $\Delta U$ becomes the NCMC
 work $W$ once switching is enabled). The experimental $\mathrm{p}K_a$ live in
 `protonica/data/pKa.json` and the reference energies in `protonica/data/reference_energies/`.

@@ -25,12 +25,12 @@ and in the same call as the frame. Demultiplexing takes three steps:
    Anything else (a replica missing from the input, a file of another run among them, a damaged
    log) is an error rather than a guess.
 
-:func:`plan_demux` does steps 2 and 3 for any set of protonation logs and returns the result as
+:func:`planDemux` does steps 2 and 3 for any set of protonation logs and returns the result as
 arrays, which is all that is needed to sort trajectories of a format this module does not write.
-For XTC, :func:`demux_xtc` then copies every frame byte for byte into the file of its pH, which is
+For XTC, :func:`demuxXTC` then copies every frame byte for byte into the file of its pH, which is
 fast, loses nothing to a second compression, and needs no trajectory library. Only the step and time
 in the frame header are replaced, by the simulation's own, since OpenMM numbers the frames it writes
-by their count. Sweep logs (``replica_*.pro``) are sorted the same way by :func:`demux_logs`.
+by their count. Sweep logs (``replica_*.pro``) are sorted the same way by :func:`demuxLogs`.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -81,7 +81,7 @@ from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from .io import CpHMDLogWriter, is_frame_log, iter_records, read_header
+from .io import CpHMDLogWriter, isFrameLog, iterRecords, readHeader
 
 PathOrPattern = Union[str, "os.PathLike[str]"]
 
@@ -128,7 +128,7 @@ class XTCIndex:
         return int(self.offsets[-1] + self.sizes[-1]) if len(self.offsets) else 0
 
 
-def index_xtc(path: PathOrPattern) -> XTCIndex:
+def indexXTC(path: PathOrPattern) -> XTCIndex:
     """
     Locate the frames of an XTC file from their headers, without decompressing any coordinates.
 
@@ -214,10 +214,10 @@ class DemuxPlan:
     records : numpy.ndarray
         Shape ``(n, m)``: ``records[t, r]`` is the index, in log ``r``, of its record in set ``t``.
         For a frame log it is also the index of the frame in the trajectory.
-    ph_index : numpy.ndarray
-        Shape ``(n, m)``: ``ph_index[t, r]`` is the ladder position replica ``r`` is at in set ``t``.
+    pHIndex : numpy.ndarray
+        Shape ``(n, m)``: ``pHIndex[t, r]`` is the ladder position replica ``r`` is at in set ``t``.
         Every row is a permutation of ``range(m)``.
-    n_records : list of int
+    numRecords : list of int
         How many records each log holds, matched or not.
     notes : list of str
         What was left out and why (unpaired tails, steps some replica lacks, unknown frames).
@@ -227,17 +227,17 @@ class DemuxPlan:
     steps: np.ndarray
     times: np.ndarray
     records: np.ndarray
-    ph_index: np.ndarray
-    n_records: List[int] = field(default_factory=list)
+    pHIndex: np.ndarray
+    numRecords: List[int] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
 
     def __len__(self) -> int:
         return len(self.steps)
 
     @property
-    def replica_at(self) -> np.ndarray:
-        """Shape ``(n, m)``: ``replica_at[t, k]`` is the replica at position ``k`` in set ``t``."""
-        return np.argsort(self.ph_index, axis=1)
+    def replicaAt(self) -> np.ndarray:
+        """Shape ``(n, m)``: ``replicaAt[t, k]`` is the replica at position ``k`` in set ``t``."""
+        return np.argsort(self.pHIndex, axis=1)
 
     def source(self, k: int) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -254,7 +254,7 @@ class DemuxPlan:
             Frame ``t`` of the trajectory at that pH is frame ``record[t]`` of replica
             ``replica[t]`` (an index into :attr:`logs`).
         """
-        replica = self.replica_at[:, k]
+        replica = self.replicaAt[:, k]
         return replica, self.records[np.arange(len(self)), replica]
 
 
@@ -263,7 +263,7 @@ def _read_clock(path: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     steps: List[int] = []
     times: List[float] = []
     pHs: List[float] = []
-    for record in iter_records(path, states_as_dict=False):
+    for record in iterRecords(path, statesAsDict=False):
         steps.append(record["step"])
         times.append(record["time"])
         pHs.append(record["pH"])
@@ -274,7 +274,7 @@ def _plural(count: int, noun: str) -> str:
     return f"{count} {noun}" + ("" if count == 1 else "s")
 
 
-def plan_demux(logs: Sequence[PathOrPattern], *, limits: Optional[Sequence[int]] = None) -> DemuxPlan:
+def planDemux(logs: Sequence[PathOrPattern], *, limits: Optional[Sequence[int]] = None) -> DemuxPlan:
     """
     Match the records of one protonation log per replica by step and place each on the pH ladder.
 
@@ -301,9 +301,9 @@ def plan_demux(logs: Sequence[PathOrPattern], *, limits: Optional[Sequence[int]]
     if not logs:
         raise ValueError("No logs to sort by pH.")
     full = [_read_clock(path) for path in logs]
-    n_records = [len(steps) for steps, _, _ in full]
+    numRecords = [len(steps) for steps, _, _ in full]
     if limits is None:
-        limits = n_records
+        limits = numRecords
     elif len(limits) != len(logs):
         raise ValueError(f"{len(limits)} limits for {len(logs)} logs.")
     clocks = [(steps[:limit], pHs[:limit]) for (steps, _, pHs), limit in zip(full, limits)]
@@ -311,7 +311,7 @@ def plan_demux(logs: Sequence[PathOrPattern], *, limits: Optional[Sequence[int]]
     notes: List[str] = []
 
     # A record whose pH is not a number marks a frame nothing is known about (see
-    # protonica.io.is_void_record); it holds its place but can be matched with nothing.
+    # protonica.io.isVoidRecord); it holds its place but can be matched with nothing.
     known = [~np.isnan(pHs) for _, pHs in clocks]
     unknown = sum(int(np.count_nonzero(~k)) for k in known)
     if unknown:
@@ -377,14 +377,14 @@ def plan_demux(logs: Sequence[PathOrPattern], *, limits: Optional[Sequence[int]]
                f"{int(set_steps[0])}.")
             + " Give the logs of all replicas of one run, and nothing else." + hint)
     return DemuxPlan(logs, ladder, set_steps, full[0][1][records[:, 0]], records,
-                     np.searchsorted(ladder, pH), n_records, notes)
+                     np.searchsorted(ladder, pH), numRecords, notes)
 
 
 # ============================================================
 # Writing one file per pH
 # ============================================================
 
-def ph_labels(ladder: Iterable[float]) -> List[str]:
+def pHLabels(ladder: Iterable[float]) -> List[str]:
     """
     The pH values as they appear in file names: with as few decimals as tell them all exactly, and
     at least one (``["-1.0", "0.0", "2.5"]``, or ``["2.25", "2.50"]``).
@@ -397,7 +397,7 @@ def ph_labels(ladder: Iterable[float]) -> List[str]:
     return [repr(v) for v in values]
 
 
-def frame_log_path(trajectory: PathOrPattern, suffix: str = FRAME_LOG_SUFFIX) -> str:
+def frameLogPath(trajectory: PathOrPattern, suffix: str = FRAME_LOG_SUFFIX) -> str:
     """The frame log that goes with a trajectory: its name with ``suffix`` for its extension."""
     return os.path.splitext(os.fspath(trajectory))[0] + suffix
 
@@ -419,7 +419,7 @@ def _check_outputs(outputs: Sequence[str], inputs: Sequence[str], overwrite: boo
 
 def _shared_header(logs: Sequence[str]) -> dict:
     """The header the sorted logs get: that of the replicas' logs, which must describe one system."""
-    headers = [read_header(path) for path in logs]
+    headers = [readHeader(path) for path in logs]
     for path, header in zip(logs[1:], headers[1:]):
         for key, what in (("format", "is another kind of log than"),
                           ("residues", "titrates other residues than"),
@@ -436,20 +436,20 @@ def _write_logs(plan: DemuxPlan, outputs: Sequence[str]) -> None:
     try:
         # Every replica's log is read once, front to back, all of them in step with the sets, so
         # that each pH's log is filled in the order of the steps.
-        streams = [enumerate(iter_records(path)) for path in plan.logs]
+        streams = [enumerate(iterRecords(path)) for path in plan.logs]
         for t in range(len(plan)):
             for r, stream in enumerate(streams):
                 wanted = plan.records[t, r]
                 for index, record in stream:
                     if index == wanted:
-                        writers[plan.ph_index[t, r]].append_record(record)
+                        writers[plan.pHIndex[t, r]].appendRecord(record)
                         break
     finally:
         for writer in writers:
             writer.close()
 
 
-def demux_logs(logs: Sequence[PathOrPattern], out_prefix: str = "pH_", *, suffix: str = ".pro",
+def demuxLogs(logs: Sequence[PathOrPattern], outPrefix: str = "pH_", *, suffix: str = ".pro",
                overwrite: bool = False) -> Tuple[DemuxPlan, List[str]]:
     """
     Sort one protonation log per replica into one log per pH.
@@ -458,8 +458,8 @@ def demux_logs(logs: Sequence[PathOrPattern], out_prefix: str = "pH_", *, suffix
     ----------
     logs : sequence of str or path-like
         The logs of all replicas of a run: sweep logs or frame logs, not a mixture.
-    out_prefix : str, default ``"pH_"``
-        The log at pH 4 is written to ``<out_prefix>4.0<suffix>``; it may hold a directory.
+    outPrefix : str, default ``"pH_"``
+        The log at pH 4 is written to ``<outPrefix>4.0<suffix>``; it may hold a directory.
     suffix : str, default=".pro"
         Extension of the files written.
     overwrite : bool, default=False
@@ -472,15 +472,15 @@ def demux_logs(logs: Sequence[PathOrPattern], out_prefix: str = "pH_", *, suffix
     outputs : list of str
         The files written, in ladder order.
     """
-    plan = plan_demux(logs)
-    outputs = [f"{out_prefix}{label}{suffix}" for label in ph_labels(plan.ladder)]
+    plan = planDemux(logs)
+    outputs = [f"{outPrefix}{label}{suffix}" for label in pHLabels(plan.ladder)]
     _check_outputs(outputs, plan.logs, overwrite)
     _write_logs(plan, outputs)
     return plan, outputs
 
 
-def demux_xtc(trajectories: Sequence[PathOrPattern], out_prefix: str = "pH_", *,
-              frame_log_suffix: str = FRAME_LOG_SUFFIX, overwrite: bool = False
+def demuxXTC(trajectories: Sequence[PathOrPattern], outPrefix: str = "pH_", *,
+              frameLogSuffix: str = FRAME_LOG_SUFFIX, overwrite: bool = False
               ) -> Tuple[DemuxPlan, List[str]]:
     """
     Sort one XTC trajectory per replica into one per pH, by the frame logs written beside them.
@@ -494,11 +494,11 @@ def demux_xtc(trajectories: Sequence[PathOrPattern], out_prefix: str = "pH_", *,
     Parameters
     ----------
     trajectories : sequence of str or path-like
-        The XTC files of all replicas of a run. The frame log of ``X.xtc`` is ``X<frame_log_suffix>``.
-    out_prefix : str, default ``"pH_"``
-        The frames at pH 4 are written to ``<out_prefix>4.0.xtc``, their frame log to
-        ``<out_prefix>4.0<frame_log_suffix>``.
-    frame_log_suffix : str, default=".frames.pro"
+        The XTC files of all replicas of a run. The frame log of ``X.xtc`` is ``X<frameLogSuffix>``.
+    outPrefix : str, default ``"pH_"``
+        The frames at pH 4 are written to ``<outPrefix>4.0.xtc``, their frame log to
+        ``<outPrefix>4.0<frameLogSuffix>``.
+    frameLogSuffix : str, default=".frames.pro"
         What a frame log is called, for the ones read and the ones written.
     overwrite : bool, default=False
         Replace existing files instead of refusing to.
@@ -516,27 +516,27 @@ def demux_xtc(trajectories: Sequence[PathOrPattern], out_prefix: str = "pH_", *,
         If a trajectory has no frame log.
     ValueError
         If a file is not XTC, the trajectories differ in atom count, or the frames cannot be matched
-        and placed (see :func:`plan_demux`).
+        and placed (see :func:`planDemux`).
     """
     trajectories = [os.fspath(path) for path in trajectories]
-    frame_logs = [frame_log_path(path, frame_log_suffix) for path in trajectories]
+    frame_logs = [frameLogPath(path, frameLogSuffix) for path in trajectories]
     for trajectory, log in zip(trajectories, frame_logs):
         if not os.path.isfile(log):
             raise FileNotFoundError(
                 f"{trajectory} has no frame log {log}, so the pH of its frames is not known. Write "
                 f"trajectories through protonica.reporters.FrameLogReporter.")
-        if not is_frame_log(read_header(log)):
+        if not isFrameLog(readHeader(log)):
             raise ValueError(f"{log} is not a frame log: its records are not one per frame of "
                              f"{trajectory}.")
-    indexes = [index_xtc(path) for path in trajectories]
+    indexes = [indexXTC(path) for path in trajectories]
     for index in indexes[1:]:
         if len(index) and len(indexes[0]) and index.natoms != indexes[0].natoms:
             raise ValueError(f"{index.path} has {index.natoms} atoms per frame, {indexes[0].path} "
                              f"{indexes[0].natoms}.")
 
-    plan = plan_demux(frame_logs, limits=[len(index) for index in indexes])
+    plan = planDemux(frame_logs, limits=[len(index) for index in indexes])
     notes = []
-    for index, records in zip(indexes, plan.n_records):
+    for index, records in zip(indexes, plan.numRecords):
         name = os.path.basename(index.path)
         if index.trailing:
             notes.append(f"{name}: a half-written frame at its end left out")
@@ -545,9 +545,9 @@ def demux_xtc(trajectories: Sequence[PathOrPattern], out_prefix: str = "pH_", *,
                          f"its frame log; the first {min(records, len(index))} are paired")
     plan.notes[:0] = notes
 
-    labels = ph_labels(plan.ladder)
-    outputs = [f"{out_prefix}{label}.xtc" for label in labels]
-    out_logs = [f"{out_prefix}{label}{frame_log_suffix}" for label in labels]
+    labels = pHLabels(plan.ladder)
+    outputs = [f"{outPrefix}{label}.xtc" for label in labels]
+    out_logs = [f"{outPrefix}{label}{frameLogSuffix}" for label in labels]
     _check_outputs(outputs + out_logs, trajectories + frame_logs, overwrite)
 
     renumber = int(plan.steps.max()) > _XTC_INT32_MAX
@@ -563,7 +563,7 @@ def demux_xtc(trajectories: Sequence[PathOrPattern], out_prefix: str = "pH_", *,
                 i = plan.records[t, r]
                 source.seek(indexes[r].offsets[i])
                 frame = source.read(int(indexes[r].sizes[i]))
-                sink = sinks[plan.ph_index[t, r]]
+                sink = sinks[plan.pHIndex[t, r]]
                 sink.write(frame[:8])                            # magic number, atom count
                 sink.write(clock)                                # step, time
                 sink.write(frame[16:])                           # box and coordinates, untouched
@@ -594,7 +594,7 @@ def _report(what: str, plan: DemuxPlan, outputs: Sequence[str], also: str = "") 
     """Print what one group of files was sorted into."""
     for note in plan.notes:
         print(f"note: {note}", file=sys.stderr)
-    print(f"{len(plan.logs)} replicas · pH {', '.join(ph_labels(plan.ladder))} · "
+    print(f"{len(plan.logs)} replicas · pH {', '.join(pHLabels(plan.ladder))} · "
           f"{_plural(len(plan), what)} per pH")
     print(f"wrote {outputs[0]} ... {outputs[-1]}{also}" if len(outputs) > 2 else
           f"wrote {', '.join(outputs)}{also}")
@@ -626,11 +626,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if other:
             raise ValueError(
                 f"{', '.join(other)}: only XTC trajectories (.xtc) and protonation logs (.pro) are "
-                f"sorted here. For another trajectory format, protonica.demux.plan_demux gives the "
+                f"sorted here. For another trajectory format, protonica.demux.planDemux gives the "
                 f"replica and frame of every frame at each pH.")
-        paired = {os.path.realpath(frame_log_path(path, args.frame_log_suffix)) for path in trajectories}
+        paired = {os.path.realpath(frameLogPath(path, args.frame_log_suffix)) for path in trajectories}
         logs = [path for path in logs if os.path.realpath(path) not in paired]
-        frame_logs = [path for path in logs if is_frame_log(read_header(path))]
+        frame_logs = [path for path in logs if isFrameLog(readHeader(path))]
         sweep_logs = [path for path in logs if path not in frame_logs]
         if trajectories and frame_logs:
             raise ValueError(
@@ -638,15 +638,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 f"frame logs with their trajectories, or on their own.")
 
         if trajectories:
-            plan, outputs = demux_xtc(trajectories, args.out_prefix,
-                                      frame_log_suffix=args.frame_log_suffix, overwrite=args.overwrite)
+            plan, outputs = demuxXTC(trajectories, args.out_prefix,
+                                      frameLogSuffix=args.frame_log_suffix, overwrite=args.overwrite)
             _report("frame", plan, outputs, f", each with its {args.frame_log_suffix}")
         if frame_logs:
-            plan, outputs = demux_logs(frame_logs, args.out_prefix, suffix=args.frame_log_suffix,
+            plan, outputs = demuxLogs(frame_logs, args.out_prefix, suffix=args.frame_log_suffix,
                                        overwrite=args.overwrite)
             _report("frame record", plan, outputs)
         if sweep_logs:
-            plan, outputs = demux_logs(sweep_logs, args.out_prefix, overwrite=args.overwrite)
+            plan, outputs = demuxLogs(sweep_logs, args.out_prefix, overwrite=args.overwrite)
             _report("sweep record", plan, outputs)
     except (ValueError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)

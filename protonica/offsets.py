@@ -86,73 +86,73 @@ class ProtonationLambdas:
     * **Build time** -- :meth:`register` is called once on the system's ``NonbondedForce``
       *before* the ``Context`` is created. It sets each site's base parameters to its reference
       state and adds the globals and offsets.
-    * **Run time** -- :meth:`set_state`, :meth:`set_state_vector`, and :meth:`interpolated`
+    * **Run time** -- :meth:`setState`, :meth:`setStateVector`, and :meth:`interpolated`
       select or interpolate states purely by returning/setting global-parameter values, which
       the caller pushes with ``Context.setParameter`` (cheap; no ``updateParametersInContext``).
 
     Parameters
     ----------
-    titration_sites : sequence of TitrationSite
+    titrationSites : sequence of TitrationSite
         The titratable residues, with their protonation states already bound to topology atom
         indices (``Atom.index`` set) and, if the system defines scaled 1-4 exceptions, their
         per-state :class:`~protonica.titration_data.ExceptionParams` populated (by
         :func:`~protonica.protonationbuilder.bindNonbondedExceptions`).
-    reference_state_index : int, default=0
+    referenceStateIndex : int, default=0
         Index of the state used as the affine base for every site. The choice is arbitrary for
         correctness (every state is reproduced exactly regardless); state 0 is the natural
         default and, for the carboxylates, is the fully deprotonated form.
     """
 
-    def __init__(self, titration_sites: Sequence[TitrationSite],
-                 reference_state_index: int = 0) -> None:
-        self.titration_sites = list(titration_sites)
-        self.reference_state_index = int(reference_state_index)
+    def __init__(self, titrationSites: Sequence[TitrationSite],
+                 referenceStateIndex: int = 0) -> None:
+        self.titrationSites = list(titrationSites)
+        self.referenceStateIndex = int(referenceStateIndex)
         self._registered = False
-        # Per site: {state_index: global_parameter_name} for every NON-reference state.
+        # Per site: {stateIndex: global_parameter_name} for every NON-reference state.
         self._names: List[Dict[int, str]] = []
-        for site_index, site in enumerate(self.titration_sites):
+        for siteIndex, site in enumerate(self.titrationSites):
             ref = self._reference_index(site)
             self._names.append({
-                state_index: self._global_name(site_index, state_index)
-                for state_index in range(len(site.protonation_states))
-                if state_index != ref
+                stateIndex: self._global_name(siteIndex, stateIndex)
+                for stateIndex in range(len(site.protonationStates))
+                if stateIndex != ref
             })
 
     # ------------------------------------------------------------------ naming / reference
 
     def _reference_index(self, site: TitrationSite) -> int:
         """Reference-state index for a site, clamped to a valid state (0 if out of range)."""
-        n = len(site.protonation_states)
-        if 0 <= self.reference_state_index < n:
-            return self.reference_state_index
+        n = len(site.protonationStates)
+        if 0 <= self.referenceStateIndex < n:
+            return self.referenceStateIndex
         return 0
 
     @staticmethod
-    def _global_name(site_index: int, state_index: int) -> str:
-        return f"{GLOBAL_PREFIX}{site_index}_{state_index}"
+    def _global_name(siteIndex: int, stateIndex: int) -> str:
+        return f"{GLOBAL_PREFIX}{siteIndex}_{stateIndex}"
 
-    def global_name(self, site_index: int, state_index: int) -> str:
+    def globalName(self, siteIndex: int, stateIndex: int) -> str:
         """
         Return the global-parameter name that selects a (non-reference) state of a site.
 
         Raises
         ------
         KeyError
-            If ``state_index`` is the site's reference state, which has no global parameter
+            If ``stateIndex`` is the site's reference state, which has no global parameter
             (it is selected by setting all of the site's globals to zero).
         """
         try:
-            return self._names[site_index][state_index]
+            return self._names[siteIndex][stateIndex]
         except KeyError:
             raise KeyError(
-                f"State {state_index} of site {site_index} is the reference state and has no "
+                f"State {stateIndex} of site {siteIndex} is the reference state and has no "
                 f"global parameter (it is selected by setting the site's globals to zero).")
 
     def names(self) -> List[str]:
         """Return every global-parameter name owned by this map, across all sites."""
-        return [name for site_names in self._names for name in site_names.values()]
+        return [name for siteNames in self._names for name in siteNames.values()]
 
-    def site_names(self, site_index: int) -> List[str]:
+    def siteNames(self, siteIndex: int) -> List[str]:
         """
         Return the global-parameter names owned by one site.
 
@@ -161,11 +161,11 @@ class ProtonationLambdas:
         parameters are the ones the ``Context`` evaluates; a fresh Context built from the System
         starts there unless the defaults say otherwise.
         """
-        return list(self._names[site_index].values())
+        return list(self._names[siteIndex].values())
 
     # ------------------------------------------------------------------ build-time registration
 
-    def register(self, nonbonded_force: mm.NonbondedForce) -> None:
+    def register(self, nonbondedForce: mm.NonbondedForce) -> None:
         """
         Set base parameters to the reference state and add the globals and offsets.
 
@@ -181,7 +181,7 @@ class ProtonationLambdas:
 
         Parameters
         ----------
-        nonbonded_force : openmm.NonbondedForce
+        nonbondedForce : openmm.NonbondedForce
             The force to register globals and offsets on (the same instance that will be in the
             ``System`` when the ``Context`` is built).
 
@@ -190,7 +190,7 @@ class ProtonationLambdas:
         RuntimeError
             If called more than once.
         ValueError
-            If ``nonbonded_force`` already carries this map's global parameters (see below), or a
+            If ``nonbondedForce`` already carries this map's global parameters (see below), or a
             site's atom has no topology index, or a state omits an atom present in the reference
             state, or the exception ordering differs between a site's states.
 
@@ -206,8 +206,8 @@ class ProtonationLambdas:
             raise RuntimeError("ProtonationLambdas.register has already been called.")
 
         # Checked before anything is added, so a rejected call leaves the force untouched.
-        existing = {nonbonded_force.getGlobalParameterName(i)
-                    for i in range(nonbonded_force.getNumGlobalParameters())}
+        existing = {nonbondedForce.getGlobalParameterName(i)
+                    for i in range(nonbondedForce.getNumGlobalParameters())}
         clashes = sorted(set(self.names()) & existing)
         if clashes:
             raise ValueError(
@@ -217,41 +217,41 @@ class ProtonationLambdas:
                 f"re-deserialize it rather than sharing one across builds."
             )
 
-        for site_index, site in enumerate(self.titration_sites):
-            states = site.protonation_states
+        for siteIndex, site in enumerate(self.titrationSites):
+            states = site.protonationStates
             if not states:
                 continue
             ref_index = self._reference_index(site)
             ref_state = states[ref_index]
-            ref_atoms = self._atoms_by_index(ref_state, site_index)
+            ref_atoms = self._atoms_by_index(ref_state, siteIndex)
 
             # 1. Base per-particle parameters := reference state, so that "all globals zero"
             #    reproduces the reference exactly.
             for index, ref_nb in ref_atoms.items():
-                nonbonded_force.setParticleParameters(
+                nonbondedForce.setParticleParameters(
                     index, ref_nb.charge, ref_nb.sigma, ref_nb.epsilon)
 
             # 2. Base 1-4 exception parameters := reference state. The offsets added in (3) keep
             #    each switchable exception non-excluded even when this base is zero.
             for exc in ref_state.exceptions:
-                nonbonded_force.setExceptionParameters(
-                    exc.exception_index, exc.particle1, exc.particle2,
-                    exc.charge_product, exc.sigma, exc.epsilon)
+                nonbondedForce.setExceptionParameters(
+                    exc.exceptionIndex, exc.particle1, exc.particle2,
+                    exc.chargeProduct, exc.sigma, exc.epsilon)
 
             # 3. One global per non-reference state, carrying the state - reference offsets.
-            for state_index, state in enumerate(states):
-                if state_index == ref_index:
+            for stateIndex, state in enumerate(states):
+                if stateIndex == ref_index:
                     continue
-                name = self._names[site_index][state_index]
-                default = 1.0 if site.current_state == state_index else 0.0
-                nonbonded_force.addGlobalParameter(name, default)
+                name = self._names[siteIndex][stateIndex]
+                default = 1.0 if site.currentState == stateIndex else 0.0
+                nonbondedForce.addGlobalParameter(name, default)
 
-                state_atoms = self._atoms_by_index(state, site_index)
+                state_atoms = self._atoms_by_index(state, siteIndex)
                 for index, ref_nb in ref_atoms.items():
                     if index not in state_atoms:
                         raise ValueError(
                             f"Atom index {index} is present in the reference state of site "
-                            f"{site_index} but missing from state {state_index}; every state of "
+                            f"{siteIndex} but missing from state {stateIndex}; every state of "
                             f"a site must describe the same atoms.")
                     tgt_nb = state_atoms[index]
                     d_charge = tgt_nb.charge - ref_nb.charge
@@ -259,28 +259,28 @@ class ProtonationLambdas:
                     d_epsilon = tgt_nb.epsilon - ref_nb.epsilon
                     if (abs(d_charge) > _MIN_OFFSET_SCALE or abs(d_sigma) > _MIN_OFFSET_SCALE
                             or abs(d_epsilon) > _MIN_OFFSET_SCALE):
-                        nonbonded_force.addParticleParameterOffset(
+                        nonbondedForce.addParticleParameterOffset(
                             name, index, d_charge, d_sigma, d_epsilon)
 
                 for position, exc in enumerate(state.exceptions):
                     ref_exc = ref_state.exceptions[position]
-                    if exc.exception_index != ref_exc.exception_index:
+                    if exc.exceptionIndex != ref_exc.exceptionIndex:
                         raise ValueError(
-                            f"Exception ordering differs between states of site {site_index}; "
+                            f"Exception ordering differs between states of site {siteIndex}; "
                             f"bindNonbondedExceptions keeps a site's states aligned.")
-                    d_charge = exc.charge_product - ref_exc.charge_product
+                    d_charge = exc.chargeProduct - ref_exc.chargeProduct
                     d_sigma = exc.sigma - ref_exc.sigma
                     d_epsilon = exc.epsilon - ref_exc.epsilon
                     if (abs(d_charge) > _MIN_OFFSET_SCALE or abs(d_sigma) > _MIN_OFFSET_SCALE
                             or abs(d_epsilon) > _MIN_OFFSET_SCALE):
-                        nonbonded_force.addExceptionParameterOffset(
-                            name, exc.exception_index, d_charge, d_sigma, d_epsilon)
+                        nonbondedForce.addExceptionParameterOffset(
+                            name, exc.exceptionIndex, d_charge, d_sigma, d_epsilon)
 
         self._registered = True
 
     # ------------------------------------------------------------------ run-time driving
 
-    def vertex(self, site_index: int, state_index: int) -> Dict[str, float]:
+    def vertex(self, siteIndex: int, stateIndex: int) -> Dict[str, float]:
         """
         Return the global-parameter values that select one state of a site (a simplex vertex).
 
@@ -290,39 +290,39 @@ class ProtonationLambdas:
         Raises
         ------
         IndexError
-            If ``state_index`` is not a valid state of the site.
+            If ``stateIndex`` is not a valid state of the site.
         """
-        n_states = len(self.titration_sites[site_index].protonation_states)
-        if not 0 <= state_index < n_states:
+        n_states = len(self.titrationSites[siteIndex].protonationStates)
+        if not 0 <= stateIndex < n_states:
             raise IndexError(
-                f"state_index {state_index} out of range for site {site_index} "
+                f"stateIndex {stateIndex} out of range for site {siteIndex} "
                 f"(has {n_states} states).")
-        site_names = self._names[site_index]
-        values = {name: 0.0 for name in site_names.values()}
-        if state_index in site_names:            # non-reference: raise its own lambda to 1
-            values[site_names[state_index]] = 1.0
+        siteNames = self._names[siteIndex]
+        values = {name: 0.0 for name in siteNames.values()}
+        if stateIndex in siteNames:            # non-reference: raise its own lambda to 1
+            values[siteNames[stateIndex]] = 1.0
         return values
 
-    def set_state(self, context: mm.Context, site_index: int, state_index: int) -> None:
+    def setState(self, context: mm.Context, siteIndex: int, stateIndex: int) -> None:
         """Select a discrete state of one site by setting its global parameters on ``context``."""
-        for name, value in self.vertex(site_index, state_index).items():
+        for name, value in self.vertex(siteIndex, stateIndex).items():
             context.setParameter(name, value)
 
-    def set_state_vector(self, context: mm.Context, state_vector: Sequence[int]) -> None:
+    def setStateVector(self, context: mm.Context, stateVector: Sequence[int]) -> None:
         """
         Select a discrete state for every site (authoritative; used to assert or revert states).
 
         Raises
         ------
         ValueError
-            If ``state_vector`` does not have one entry per site.
+            If ``stateVector`` does not have one entry per site.
         """
-        if len(state_vector) != len(self.titration_sites):
+        if len(stateVector) != len(self.titrationSites):
             raise ValueError(
-                f"state_vector has {len(state_vector)} entries but there are "
-                f"{len(self.titration_sites)} sites.")
-        for site_index, state_index in enumerate(state_vector):
-            self.set_state(context, site_index, int(state_index))
+                f"stateVector has {len(stateVector)} entries but there are "
+                f"{len(self.titrationSites)} sites.")
+        for siteIndex, stateIndex in enumerate(stateVector):
+            self.setState(context, siteIndex, int(stateIndex))
 
     def identity(self) -> float:
         """
@@ -345,13 +345,13 @@ class ProtonationLambdas:
             return None if value is None else int(value)
 
         described = []
-        for site in self.titration_sites:
+        for site in self.titrationSites:
             indices = [number(index) for index in site.getAtomIndices()]
-            states = [(number(state.proton_count),
+            states = [(number(state.protonCount),
                        tuple(sorted(str(atom.name) for atom in state.atoms
-                                    if atom.nonbonded_params.charge == 0.0)))
-                      for state in site.protonation_states]
-            described.append((number(site.residue_index), str(site.residue_name),
+                                    if atom.nonbondedParams.charge == 0.0)))
+                      for state in site.protonationStates]
+            described.append((number(site.residueIndex), str(site.residueName),
                               tuple(sorted(indices, key=lambda index: (index is None, index or 0))),
                               tuple(states)))
         return float(int(hashlib.sha256(repr(described).encode("utf-8")).hexdigest()[:12], 16))
@@ -374,26 +374,26 @@ class ProtonationLambdas:
             If ``values`` lacks one of this map's globals.
         """
         states: List[Optional[int]] = []
-        for site_index, site in enumerate(self.titration_sites):
-            held = {name: float(values[name]) for name in self._names[site_index].values()}
+        for siteIndex, site in enumerate(self.titrationSites):
+            held = {name: float(values[name]) for name in self._names[siteIndex].values()}
             states.append(next(
-                (state_index for state_index in range(len(site.protonation_states))
-                 if self.vertex(site_index, state_index) == held), None))
+                (stateIndex for stateIndex in range(len(site.protonationStates))
+                 if self.vertex(siteIndex, stateIndex) == held), None))
         return states
 
-    def edge(self, site_index: int, from_state: int,
-             to_state: int) -> Dict[str, Tuple[float, float]]:
+    def edge(self, siteIndex: int, fromState: int,
+             toState: int) -> Dict[str, Tuple[float, float]]:
         """
-        Return the ``from_state -> to_state`` edge as ``{global_name: (start, delta)}``.
+        Return the ``fromState -> toState`` edge as ``{globalName: (start, delta)}``.
 
         The walk along the edge is affine in the protocol coordinate,
-        ``value(lam) = start + lam * delta``, with ``start`` the ``from_state`` vertex and
-        ``delta`` the step to the ``to_state`` vertex. Because the vertices are the simplex
+        ``value(lam) = start + lam * delta``, with ``start`` the ``fromState`` vertex and
+        ``delta`` the step to the ``toState`` vertex. Because the vertices are the simplex
         corners, ``start`` is 0 or 1 and ``delta`` is -1, 0, or +1, so ``lam = 1`` reproduces the
         target vertex *exactly* in floating point.
 
         This is the form the NCMC switch needs when it is driven inside the propagator
-        (:func:`protonica.integrator.createCpHMDIntegrator` with ``titration_sites``): the two
+        (:func:`protonica.integrator.createCpHMDIntegrator` with ``titrationSites``): the two
         coefficients are written to the integrator once per move, and its ``addComputeGlobal`` step
         rebuilds ``value(lam)`` on every segment without crossing back into Python.
         :meth:`interpolated` is the same expression evaluated on the host.
@@ -403,16 +403,16 @@ class ProtonationLambdas:
         IndexError
             If either state index is not a valid state of the site.
         """
-        start = self.vertex(site_index, from_state)
-        end = self.vertex(site_index, to_state)
+        start = self.vertex(siteIndex, fromState)
+        end = self.vertex(siteIndex, toState)
         return {name: (start[name], end[name] - start[name]) for name in start}
 
-    def interpolated(self, site_index: int, from_state: int, to_state: int,
+    def interpolated(self, siteIndex: int, fromState: int, toState: int,
                      lam: float) -> Dict[str, float]:
         """
-        Return the site's global values a fraction ``lam`` along the ``from_state -> to_state`` edge.
+        Return the site's global values a fraction ``lam`` along the ``fromState -> toState`` edge.
 
-        ``lam = 0`` gives the ``from_state`` vertex and ``lam = 1`` the ``to_state`` vertex; in
+        ``lam = 0`` gives the ``fromState`` vertex and ``lam = 1`` the ``toState`` vertex; in
         between, each global is the linear blend of the two vertices. Feeding these to
         ``Context.setParameter`` interpolates the site's parameters exactly linearly.
 
@@ -422,18 +422,18 @@ class ProtonationLambdas:
         form costs nothing here and removes a way for the two paths to drift apart.)
         """
         return {name: start + lam * delta
-                for name, (start, delta) in self.edge(site_index, from_state, to_state).items()}
+                for name, (start, delta) in self.edge(siteIndex, fromState, toState).items()}
 
     # ------------------------------------------------------------------ helpers
 
     @staticmethod
-    def _atoms_by_index(state, site_index: int) -> Dict[int, NonBondedParams]:
-        """Map ``atom.index -> nonbonded_params`` for a state, rejecting unbound atoms."""
+    def _atoms_by_index(state, siteIndex: int) -> Dict[int, NonBondedParams]:
+        """Map ``atom.index -> nonbondedParams`` for a state, rejecting unbound atoms."""
         mapping: Dict[int, NonBondedParams] = {}
         for atom in state.atoms:
             if atom.index is None:
                 raise ValueError(
-                    f"Atom {atom.name!r} of site {site_index} has no topology index; bind the "
+                    f"Atom {atom.name!r} of site {siteIndex} has no topology index; bind the "
                     f"site to a topology before registering parameter offsets.")
-            mapping[atom.index] = atom.nonbonded_params
+            mapping[atom.index] = atom.nonbondedParams
         return mapping

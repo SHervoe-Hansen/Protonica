@@ -17,13 +17,13 @@ shares its interface -- ``run(proposal) -> (work, cached)``, ``reject(cached)``,
 ``accept(proposal, cached)`` -- so the scheduler, the acceptance criterion, the bookkeeping and
 the logging are the same for both engines; only what the "work" is changes. The post-acceptance
 relaxation reuses the NCMC machinery unchanged: it is an instantaneous one-segment switch
-followed by ``relaxation_steps`` of frozen-solute propagation, whose work is discarded.
+followed by ``relaxationSteps`` of frozen-solute propagation, whose work is discarded.
 
 This is the Amber scheme, and like it the move is a model rather than an exact sampler of the
 explicit-solvent semi-grand ensemble: the protonation energetics come from GB while the
 conformations come from explicit solvent, and the relaxation that follows an acceptance lies
 outside the acceptance test. Its reference energies must therefore be calibrated under the same
-hybrid protocol (see :func:`protonica.calibration.hybrid_charging_free_energy`), never borrowed
+hybrid protocol (see :func:`protonica.calibration.hybridChargingFreeEnergy`), never borrowed
 from the explicit NCMC calibration.
 
 This software is part of the Protonica project, which provides a Python-based
@@ -137,7 +137,7 @@ def resolveGBModel(name: str) -> str:
     raise ValueError(f"Unknown GB model {name!r}; expected one of {sorted(GB_MODELS)}.")
 
 
-def debyeKappa(salt_concentration_M: float, solvent_dielectric: float,
+def debyeKappa(salt_concentration_M: float, solventDielectric: float,
                temperature: u.Quantity) -> float:
     """
     Debye screening parameter for the GB salt term, in 1/nm, as Amber's ``saltcon`` computes it.
@@ -150,7 +150,7 @@ def debyeKappa(salt_concentration_M: float, solvent_dielectric: float,
     ----------
     salt_concentration_M : float
         Monovalent salt concentration in mol/L. Must be non-negative.
-    solvent_dielectric : float
+    solventDielectric : float
         Solvent dielectric constant.
     temperature : openmm.unit.Quantity
         Temperature.
@@ -166,7 +166,7 @@ def debyeKappa(salt_concentration_M: float, solvent_dielectric: float,
         return 0.0
     kelvin = temperature.value_in_unit(u.kelvin)
     # 50.33355 sqrt(I/(eps T)) is in 1/angstrom; x 0.73 (ion exclusion) x 10 (-> 1/nm) = x 7.3.
-    return 50.33355 * math.sqrt(salt_concentration_M / solvent_dielectric / kelvin) * 7.3
+    return 50.33355 * math.sqrt(salt_concentration_M / solventDielectric / kelvin) * 7.3
 
 
 @dataclass
@@ -181,7 +181,7 @@ class HybridGBOptions:
 
     Attributes
     ----------
-    gb_model : str, default="OBC1"
+    gbModel : str, default="OBC1"
         The GB model the protonation energies are evaluated in: ``"HCT"`` (igb=1), ``"OBC1"``
         (igb=2), ``"OBC2"`` (igb=5), ``"GBn"`` (igb=7) or ``"GBn2"`` (igb=8).
     salt_concentration_M : float, default=0.1
@@ -190,11 +190,11 @@ class HybridGBOptions:
         (``protonica/data/pKa.json``) and of the shipped hybrid reference energies, which were
         calibrated at it; a reference-energy file recording another ionic strength is refused.
         Explicit ions in the box are stripped from the GB solute along with the water.
-    solute_dielectric : float, default=1.0
+    soluteDielectric : float, default=1.0
         Interior dielectric (Amber ``intdiel``).
-    solvent_dielectric : float, default=78.5
+    solventDielectric : float, default=78.5
         Solvent dielectric (Amber ``extdiel``).
-    relaxation_steps : int, default=200
+    relaxationSteps : int, default=200
         Steps of solvent relaxation after an ACCEPTED move, with the solute frozen (Amber
         ``ntrelax``), run by the NCMC propagator. ``0`` switches the charges without relaxing.
         Which atoms stay fixed is the simulation's ``freeze`` selection (``"solute"`` by default:
@@ -207,7 +207,7 @@ class HybridGBOptions:
         Born radius. ``None`` keeps the standard radius (mbondi2 for OBC: 1.5 A). Only those
         residues change, so the reference energies of the other model compounds do not depend
         on it; a reference-energy file recording another value is refused.
-    relaxation_thermostat : bool, default=True
+    relaxationThermostat : bool, default=True
         Relax under the structural-MD integrator's Langevin thermostat (same temperature and
         friction, LFMiddle, mobile atoms only), as Amber relaxes under its own. ``False`` relaxes
         by constant-energy velocity Verlet, the NCMC propagator's own dynamics. Takes effect for a
@@ -218,24 +218,24 @@ class HybridGBOptions:
         Platform of the GB solute Context. Defaults to the simulation Context's own platform: a
         second, small Context on the same device and at the same precision (see
         :func:`defaultGBPlatform`).
-    platform_properties : dict, optional
+    platformProperties : dict, optional
         Properties for that platform (e.g. ``{"Threads": "4"}`` on CPU).
     """
 
-    gb_model: str = "OBC1"
+    gbModel: str = "OBC1"
     salt_concentration_M: float = 0.1
-    solute_dielectric: float = 1.0
-    solvent_dielectric: float = 78.5
-    relaxation_steps: int = 200
+    soluteDielectric: float = 1.0
+    solventDielectric: float = 78.5
+    relaxationSteps: int = 200
     carboxylate_radius_nm: Optional[float] = 0.13
-    relaxation_thermostat: bool = True
+    relaxationThermostat: bool = True
     platform: Optional[mm.Platform] = None
-    platform_properties: Optional[Dict[str, str]] = None
+    platformProperties: Optional[Dict[str, str]] = None
 
     def __post_init__(self):
-        self.gb_model = resolveGBModel(self.gb_model)
-        if self.relaxation_steps < 0:
-            raise ValueError(f"relaxation_steps must be >= 0, got {self.relaxation_steps}.")
+        self.gbModel = resolveGBModel(self.gbModel)
+        if self.relaxationSteps < 0:
+            raise ValueError(f"relaxationSteps must be >= 0, got {self.relaxationSteps}.")
         if self.salt_concentration_M < 0.0:
             raise ValueError(
                 f"salt_concentration_M must be >= 0, got {self.salt_concentration_M}.")
@@ -243,31 +243,31 @@ class HybridGBOptions:
             raise ValueError(
                 f"carboxylate_radius_nm is in nm (Amber's 1.3 A is 0.13); got "
                 f"{self.carboxylate_radius_nm}.")
-        if self.solute_dielectric <= 0.0 or self.solvent_dielectric <= 0.0:
-            raise ValueError("solute_dielectric and solvent_dielectric must be positive.")
+        if self.soluteDielectric <= 0.0 or self.solventDielectric <= 0.0:
+            raise ValueError("soluteDielectric and solventDielectric must be positive.")
 
     @property
-    def reference_model(self) -> str:
+    def referenceModel(self) -> str:
         """
         The reference-energy file name that belongs to these settings, e.g. ``"hybrid_obc1"``.
 
         The reference energies of a hybrid run are GB charging free energies, so they are
         specific to the GB model; the file is looked up next to the explicit calibrations, in
-        ``protonica/data/reference_energies/<forcefield_water>/<reference_model>.json``.
+        ``protonica/data/reference_energies/<forcefieldWater>/<referenceModel>.json``.
         """
-        return f"hybrid_{self.gb_model.lower()}"
+        return f"hybrid_{self.gbModel.lower()}"
 
     def relaxationDriver(self) -> NCMCDriver:
         """
         The NCMC protocol that carries out an accepted move: one instantaneous segment followed by
-        ``relaxation_steps`` of propagation (with the freeze mask), whose work is discarded.
+        ``relaxationSteps`` of propagation (with the freeze mask), whose work is discarded.
         """
         # Perturb-first by construction: the move is the instantaneous jump and the relaxation
         # follows it, so there is nothing to make time-symmetric (the work is discarded).
         return NCMCDriver(
-            propagation_kernel=PropagationKernel(steps_per_segment=int(self.relaxation_steps),
-                                                 segment_order=SEGMENT_ORDER_PERTURB_FIRST),
-            n_segments=1,
+            propagationKernel=PropagationKernel(stepsPerSegment=int(self.relaxationSteps),
+                                                 segmentOrder=SEGMENT_ORDER_PERTURB_FIRST),
+            numSegments=1,
         )
 
 
@@ -436,7 +436,7 @@ class GBSoluteModel:
     topology : openmm.app.Topology
         The explicit-solvent topology (for the solvent stripping, the bond graph and the GB
         radii).
-    titration_sites : sequence of TitrationSite
+    titrationSites : sequence of TitrationSite
         The sites, bound to ``topology`` (atom indices set, and 1-4 exceptions bound when the
         system has any). Every site atom must be in the solute.
     options : HybridGBOptions, optional
@@ -445,8 +445,8 @@ class GBSoluteModel:
         Temperature of the Debye screening (unused without salt).
     platform : openmm.Platform, optional
         Platform of the GB Context; defaults to ``options.platform``, then CPU, then Reference.
-    platform_properties : dict, optional
-        Properties for that platform; defaults to ``options.platform_properties``.
+    platformProperties : dict, optional
+        Properties for that platform; defaults to ``options.platformProperties``.
 
     Raises
     ------
@@ -455,13 +455,13 @@ class GBSoluteModel:
         or if the solute contains a virtual site.
     """
 
-    def __init__(self, system: mm.System, topology: app.Topology, titration_sites: Sequence[Any],
+    def __init__(self, system: mm.System, topology: app.Topology, titrationSites: Sequence[Any],
                  options: Optional[HybridGBOptions] = None, *,
                  temperature: u.Quantity = 298.15 * u.kelvin,
                  platform: Optional[mm.Platform] = None,
-                 platform_properties: Optional[Dict[str, str]] = None) -> None:
+                 platformProperties: Optional[Dict[str, str]] = None) -> None:
         self.options = options or HybridGBOptions()
-        self.titration_sites = list(titration_sites)
+        self.titrationSites = list(titrationSites)
 
         explicit_nb = None
         for force in system.getForces():
@@ -483,28 +483,28 @@ class GBSoluteModel:
                     f"{force.getName() or type(force).__name__} carries state-dependent terms of "
                     "the protonation states; states that switch bonded terms (protonica.stateterms) are not "
                     "supported by the hybrid engine.")
-        for site in self.titration_sites:
-            for atom_index in {a.index for s in site.protonation_states for a in s.atoms
+        for site in self.titrationSites:
+            for atom_index in {a.index for s in site.protonationStates for a in s.atoms
                                if a.index is not None}:
-                lj = {(a.nonbonded_params.sigma, a.nonbonded_params.epsilon)
-                      for s in site.protonation_states for a in s.atoms if a.index == atom_index}
+                lj = {(a.nonbondedParams.sigma, a.nonbondedParams.epsilon)
+                      for s in site.protonationStates for a in s.atoms if a.index == atom_index}
                 if len(lj) > 1:
                     raise NotImplementedError(
-                        f"site {site.residue_name} {site.residue_index} changes Lennard-Jones "
+                        f"site {site.residueName} {site.residueIndex} changes Lennard-Jones "
                         "parameters between its states; the hybrid engine supports charge-only "
                         "protonation states.")
 
-        self.solute_atoms = np.asarray(selectGBSoluteAtoms(topology), dtype=int)
-        local = {int(atom): k for k, atom in enumerate(self.solute_atoms)}
-        for site_index, site in enumerate(self.titration_sites):
-            for state in site.protonation_states:
+        self.soluteAtoms = np.asarray(selectGBSoluteAtoms(topology), dtype=int)
+        local = {int(atom): k for k, atom in enumerate(self.soluteAtoms)}
+        for siteIndex, site in enumerate(self.titrationSites):
+            for state in site.protonationStates:
                 for atom in state.atoms:
                     if atom.index not in local:
                         raise ValueError(
-                            f"Atom {atom.name!r} (index {atom.index}) of titration site {site_index} "
-                            f"({site.residue_name}) is not in the GB solute; a titratable residue "
+                            f"Atom {atom.name!r} (index {atom.index}) of titration site {siteIndex} "
+                            f"({site.residueName}) is not in the GB solute; a titratable residue "
                             f"cannot be named as water or be a lone ion.")
-        for atom in self.solute_atoms:
+        for atom in self.soluteAtoms:
             if system.isVirtualSite(int(atom)):
                 raise ValueError(
                     f"Solute atom {int(atom)} is a virtual site, which the GB solute model does "
@@ -518,38 +518,38 @@ class GBSoluteModel:
         self.topology = modeller.topology
         solute_names = [atom.name for atom in self.topology.atoms()]
         explicit_atoms = list(topology.atoms())
-        if solute_names != [explicit_atoms[int(i)].name for i in self.solute_atoms]:
+        if solute_names != [explicit_atoms[int(i)].name for i in self.soluteAtoms]:
             raise RuntimeError("Stripping the solvent reordered the solute atoms.")  # Modeller keeps order
         bonds = [(b[0].index, b[1].index) for b in self.topology.bonds()]
-        self._imager = _SoluteImager(len(self.solute_atoms), bonds)
+        self._imager = _SoluteImager(len(self.soluteAtoms), bonds)
         self.periodic = bool(system.usesPeriodicBoundaryConditions())
 
         # ---- the GB solute system ------------------------------------------------------------
         gb_system = mm.System()
-        for atom in self.solute_atoms:
+        for atom in self.soluteAtoms:
             gb_system.addParticle(system.getParticleMass(int(atom)))
 
         nonbonded = mm.NonbondedForce()
         nonbonded.setNonbondedMethod(mm.NonbondedForce.NoCutoff)
         nonbonded.setForceGroup(NONBONDED_GROUP)
-        for atom in self.solute_atoms:
+        for atom in self.soluteAtoms:
             nonbonded.addParticle(*explicit_nb.getParticleParameters(int(atom)))
         exception_map: Dict[int, int] = {}
         for k in range(explicit_nb.getNumExceptions()):
-            p1, p2, charge_product, sigma, epsilon = explicit_nb.getExceptionParameters(k)
+            p1, p2, chargeProduct, sigma, epsilon = explicit_nb.getExceptionParameters(k)
             if p1 in local and p2 in local:
                 exception_map[k] = nonbonded.addException(
-                    local[p1], local[p2], charge_product, sigma, epsilon)
+                    local[p1], local[p2], chargeProduct, sigma, epsilon)
 
         # The sites again, with every index remapped into the solute, so a ProtonationLambdas of
         # their own drives this force exactly as the explicit one drives the explicit force.
-        self._sites = copy.deepcopy(self.titration_sites)
+        self._sites = copy.deepcopy(self.titrationSites)
         for site in self._sites:
-            for state in site.protonation_states:
+            for state in site.protonationStates:
                 for atom in state.atoms:
                     atom.index = local[atom.index]
                 for exc in state.exceptions:
-                    exc.exception_index = exception_map[exc.exception_index]
+                    exc.exceptionIndex = exception_map[exc.exceptionIndex]
                     exc.particle1 = local[exc.particle1]
                     exc.particle2 = local[exc.particle2]
         self._lambdas = ProtonationLambdas(self._sites)
@@ -560,17 +560,17 @@ class GBSoluteModel:
         # the register call left in the force, overwritten on the site atoms by their state.
         self._charges = np.array(
             [nonbonded.getParticleParameters(k)[0].value_in_unit(u.elementary_charge)
-             for k in range(len(self.solute_atoms))], dtype=float)
-        self._states: List[int] = [int(site.current_state) for site in self._sites]
-        for site_index, site in enumerate(self._sites):
-            for atom in site.protonation_states[self._states[site_index]].atoms:
-                self._charges[atom.index] = atom.nonbonded_params.charge
+             for k in range(len(self.soluteAtoms))], dtype=float)
+        self._states: List[int] = [int(site.currentState) for site in self._sites]
+        for siteIndex, site in enumerate(self._sites):
+            for atom in site.protonationStates[self._states[siteIndex]].atoms:
+                self._charges[atom.index] = atom.nonbondedParams.charge
 
-        force_class, _igb = GB_MODELS[self.options.gb_model]
-        kappa = debyeKappa(self.options.salt_concentration_M, self.options.solvent_dielectric,
+        force_class, _igb = GB_MODELS[self.options.gbModel]
+        kappa = debyeKappa(self.options.salt_concentration_M, self.options.solventDielectric,
                            temperature)
-        gb = force_class(solventDielectric=self.options.solvent_dielectric,
-                         soluteDielectric=self.options.solute_dielectric,
+        gb = force_class(solventDielectric=self.options.solventDielectric,
+                         soluteDielectric=self.options.soluteDielectric,
                          SA=None, cutoff=None, kappa=kappa)
         standard = force_class.getStandardParameters(self.topology)
         self.radii_nm = np.array([float(p[0]) for p in standard])
@@ -591,8 +591,8 @@ class GBSoluteModel:
         self.system = gb_system
 
         platform = platform or self.options.platform
-        properties = platform_properties if platform_properties is not None \
-            else self.options.platform_properties
+        properties = platformProperties if platformProperties is not None \
+            else self.options.platformProperties
         if platform is None:
             try:
                 platform = mm.Platform.getPlatformByName("CPU")
@@ -603,7 +603,7 @@ class GBSoluteModel:
             self.context = mm.Context(gb_system, integrator, platform, dict(properties))
         else:
             self.context = mm.Context(gb_system, integrator, platform)
-        self._lambdas.set_state_vector(self.context, self._states)
+        self._lambdas.setStateVector(self.context, self._states)
 
         # Energies of the current positions, keyed by state vector; cleared whenever the solute
         # moves. Within a sweep the solute stands still while the moves are evaluated (and, with
@@ -619,36 +619,36 @@ class GBSoluteModel:
         """The protonation-state vector the GB Context currently holds."""
         return list(self._states)
 
-    def setStates(self, state_vector: Sequence[int]) -> None:
+    def setStates(self, stateVector: Sequence[int]) -> None:
         """
         Put the GB Context in the given protonation states, writing only the sites that change.
 
         Parameters
         ----------
-        state_vector : sequence of int
+        stateVector : sequence of int
             One state index per site, in site order.
         """
-        if len(state_vector) != len(self._sites):
+        if len(stateVector) != len(self._sites):
             raise ValueError(
-                f"state_vector has {len(state_vector)} entries but there are {len(self._sites)} "
+                f"stateVector has {len(stateVector)} entries but there are {len(self._sites)} "
                 f"sites.")
         changed = False
-        for site_index, state_index in enumerate(state_vector):
-            state_index = int(state_index)
-            if state_index == self._states[site_index]:
+        for siteIndex, stateIndex in enumerate(stateVector):
+            stateIndex = int(stateIndex)
+            if stateIndex == self._states[siteIndex]:
                 continue
-            site = self._sites[site_index]
-            if not 0 <= state_index < len(site.protonation_states):
+            site = self._sites[siteIndex]
+            if not 0 <= stateIndex < len(site.protonationStates):
                 raise ValueError(
-                    f"state {state_index} out of range for site {site_index} "
-                    f"({len(site.protonation_states)} states).")
-            self._lambdas.set_state(self.context, site_index, state_index)
-            for atom in site.protonation_states[state_index].atoms:
-                self._charges[atom.index] = atom.nonbonded_params.charge
+                    f"state {stateIndex} out of range for site {siteIndex} "
+                    f"({len(site.protonationStates)} states).")
+            self._lambdas.setState(self.context, siteIndex, stateIndex)
+            for atom in site.protonationStates[stateIndex].atoms:
+                self._charges[atom.index] = atom.nonbondedParams.charge
                 params = list(self._gb_force.getParticleParameters(atom.index))
-                params[0] = atom.nonbonded_params.charge
+                params[0] = atom.nonbondedParams.charge
                 self._gb_force.setParticleParameters(atom.index, params)
-            self._states[site_index] = state_index
+            self._states[siteIndex] = stateIndex
             changed = True
         if changed:
             self._gb_force.updateParametersInContext(self.context)
@@ -670,7 +670,7 @@ class GBSoluteModel:
         """
         if isinstance(positions, u.Quantity):
             positions = positions.value_in_unit(u.nanometer)
-        x = np.asarray(positions, dtype=float)[self.solute_atoms]
+        x = np.asarray(positions, dtype=float)[self.soluteAtoms]
         if box is not None and self.periodic:
             if isinstance(box, u.Quantity):
                 box = box.value_in_unit(u.nanometer)
@@ -700,7 +700,7 @@ class GBSoluteModel:
                 u.kilojoule_per_mole)
         return self._energy_cache[key]
 
-    def switchEnergy(self, positions: Any, box: Any, state_vector: Sequence[int],
+    def switchEnergy(self, positions: Any, box: Any, stateVector: Sequence[int],
                      changes: Sequence[Tuple[int, int]]) -> float:
         """
         GB energy change of a protonation move at fixed coordinates, in kJ/mol.
@@ -709,23 +709,23 @@ class GBSoluteModel:
         ----------
         positions, box
             The explicit system's coordinates and box (see :meth:`setPositions`).
-        state_vector : sequence of int
+        stateVector : sequence of int
             The protonation state of every site before the move.
         changes : sequence of (int, int)
-            ``(site_index, new_state)`` for every site the move changes.
+            ``(siteIndex, new_state)`` for every site the move changes.
 
         Returns
         -------
         float
             ``E_GB(after) - E_GB(before)``. The GB Context is left in the ``after`` states; the
-            next call puts it back wherever its ``state_vector`` says.
+            next call puts it back wherever its ``stateVector`` says.
         """
         self.setPositions(positions, box)
-        self.setStates(state_vector)
+        self.setStates(stateVector)
         before = self.energy()
-        after_vector = list(state_vector)
-        for site_index, new_state in changes:
-            after_vector[site_index] = int(new_state)
+        after_vector = list(stateVector)
+        for siteIndex, new_state in changes:
+            after_vector[siteIndex] = int(new_state)
         self.setStates(after_vector)
         return self.energy() - before
 
@@ -749,20 +749,20 @@ class HybridGBMove:
     ----------
     context : openmm.Context
         The explicit-solvent Context.
-    gb_model : GBSoluteModel
+    gbModel : GBSoluteModel
         The GB solute the energies are evaluated in.
-    titration_sites : sequence of TitrationSite
-        The sites whose ``current_state`` is the state before each move.
+    titrationSites : sequence of TitrationSite
+        The sites whose ``currentState`` is the state before each move.
     relaxation : NCMCMove
         The move that switches the explicit charges and relaxes the solvent, built with
         :meth:`HybridGBOptions.relaxationDriver`. Its work is discarded.
     """
 
-    def __init__(self, context: mm.Context, gb_model: GBSoluteModel,
-                 titration_sites: Sequence[Any], relaxation: NCMCMove) -> None:
+    def __init__(self, context: mm.Context, gbModel: GBSoluteModel,
+                 titrationSites: Sequence[Any], relaxation: NCMCMove) -> None:
         self.context = context
-        self.gb_model = gb_model
-        self.titration_sites = titration_sites
+        self.gbModel = gbModel
+        self.titrationSites = titrationSites
         self.relaxation = relaxation
 
     @property
@@ -783,25 +783,25 @@ class HybridGBMove:
         -------
         work : openmm.unit.Quantity
             ``E_GB(new) - E_GB(old)`` of the solute, in kJ/mol.
-        cached_state : None
+        cachedState : None
             Nothing to restore on rejection.
         """
         state = self.context.getState(getPositions=True)
         positions = state.getPositions(asNumpy=True)
         box = state.getPeriodicBoxVectors(asNumpy=True)
-        before = [int(site.current_state) for site in self.titration_sites]
-        changes = list(zip(proposal.sites, proposal.new_states))
-        work = self.gb_model.switchEnergy(positions, box, before, changes)
+        before = [int(site.currentState) for site in self.titrationSites]
+        changes = list(zip(proposal.sites, proposal.newStates))
+        work = self.gbModel.switchEnergy(positions, box, before, changes)
         return work * u.kilojoule_per_mole, None
 
-    def reject(self, cached_state) -> None:
+    def reject(self, cachedState) -> None:
         """
         Nothing to undo: :meth:`run` moved no coordinates and changed no explicit charges, and the
         GB Context is resynchronized lazily by the next :meth:`run`. Velocities are kept as they
         are -- the move is instantaneous, so there is no trajectory to time-reverse.
         """
 
-    def accept(self, proposal, cached_state) -> None:
+    def accept(self, proposal, cachedState) -> None:
         """
         Carry an accepted move into the explicit system: switch the charges, then relax the solvent.
 
@@ -817,7 +817,7 @@ class HybridGBMove:
             self.relaxation.abandon(cached)         # the solvent as it was before the relaxation
             raise
 
-    def abandon(self, cached_state) -> None:
+    def abandon(self, cachedState) -> None:
         """
         Nothing of this move's to put back when an error or an interrupt arrives before its
         decision: :meth:`run` moved no coordinates. An accepted move that is interrupted while

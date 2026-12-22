@@ -31,25 +31,25 @@ Pass a {class}`~protonica.hybrid.HybridGBOptions` as `hybrid`:
 from protonica.hybrid import HybridGBOptions
 
 sim = CpHSimulation(topology, system, integrator, sites, platform=platform,
-                    hybrid=HybridGBOptions(gb_model="OBC1",           # Amber igb=2
+                    hybrid=HybridGBOptions(gbModel="OBC1",           # Amber igb=2
                                            salt_concentration_M=0.15,  # Amber saltcon
-                                           relaxation_steps=200))      # Amber ntrelax
+                                           relaxationSteps=200))      # Amber ntrelax
 ```
 
 Everything else is unchanged: the same move set, logging, `runCpHMD` loop and acceptance-rate
-diagnostics. The switching-protocol arguments (`ncmc_driver`, `perturbation_steps`,
-`propagation_steps`) do not apply and are refused, and `rejection_velocities` is unused, since a
+diagnostics. The switching-protocol arguments (`ncmcDriver`, `perturbationSteps`,
+`propagationSteps`) do not apply and are refused, and `rejectionVelocities` is unused, since a
 rejected hybrid move leaves positions and velocities untouched.
 
 | Option | Default | Amber | Meaning |
 | --- | --- | --- | --- |
-| `gb_model` | `"OBC1"` | `igb=2` | GB model: `"HCT"` (igb=1), `"OBC1"` (igb=2), `"OBC2"` (igb=5), `"GBn"` (igb=7), `"GBn2"` (igb=8). |
+| `gbModel` | `"OBC1"` | `igb=2` | GB model: `"HCT"` (igb=1), `"OBC1"` (igb=2), `"OBC2"` (igb=5), `"GBn"` (igb=7), `"GBn2"` (igb=8). |
 | `salt_concentration_M` | `0.1` | `saltcon` | Debye screening in the GB evaluation only. The default matches the reference pKa's and the shipped reference energies; a file calibrated at another salt is refused. |
 | `carboxylate_radius_nm` | `0.13` | `cpinutil.py -op` | GB radius of the AS4/GL4 carboxylate oxygens; `None` keeps the standard 1.5 Å. |
-| `solute_dielectric` | `1.0` | `intdiel` | Interior dielectric. |
-| `solvent_dielectric` | `78.5` | `extdiel` | Solvent dielectric. |
-| `relaxation_steps` | `200` | `ntrelax` | Steps of solvent relaxation after an accepted move; `0` switches without relaxing. |
-| `relaxation_thermostat` | `True` | | Relax under the MD integrator's Langevin thermostat; `False` for velocity Verlet. |
+| `soluteDielectric` | `1.0` | `intdiel` | Interior dielectric. |
+| `solventDielectric` | `78.5` | `extdiel` | Solvent dielectric. |
+| `relaxationSteps` | `200` | `ntrelax` | Steps of solvent relaxation after an accepted move; `0` switches without relaxing. |
+| `relaxationThermostat` | `True` | | Relax under the MD integrator's Langevin thermostat; `False` for velocity Verlet. |
 | `platform` | the simulation's | | Platform of the GB Context (see below). |
 
 The GB model has no cutoff and no surface-area term (it depends on the radii alone, so it cancels from
@@ -70,7 +70,7 @@ During the relaxation, the `freeze` selection is what stays fixed (`"solute"` by
 non-water atom). As in Amber, the solvent relaxes under the thermostat: the NCMC propagator is rebuilt
 as a Langevin integrator (the LFMiddle discretization of the structural MD, at its temperature and
 friction) acting on the mobile atoms only, so the energy released by the new charges is carried off
-rather than left in the water. `relaxation_thermostat=False` relaxes by constant-energy velocity Verlet
+rather than left in the water. `relaxationThermostat=False` relaxes by constant-energy velocity Verlet
 instead. NCMC switches always keep the deterministic velocity Verlet their detailed-balance argument
 needs. The relaxation runs as a one-segment switch whose work is discarded, at fixed volume: the
 barostat is held off for its duration exactly as during an NCMC switch.
@@ -79,7 +79,7 @@ barostat is held off for its duration exactly as during an NCMC switch.
 
 The GB solute gets its own small OpenMM Context. By default it runs on the simulation's platform, with
 the same device and precision, which is where an all-pairs evaluation pays off for a protein. On a CPU
-simulation it runs on CPU. Override it with `HybridGBOptions(platform=..., platform_properties=...)`.
+simulation it runs on CPU. Override it with `HybridGBOptions(platform=..., platformProperties=...)`.
 Within a sweep the solute does not move while the moves are evaluated (nor, with the default freeze,
 during a relaxation), so each attempt's starting energy is usually reused from the previous attempt and
 most attempts cost a single GB evaluation.
@@ -93,7 +93,7 @@ image and should not be titrated this way.
 
 The hybrid engine's reference energies are GB charging free energies, a different quantity from the
 explicit NCMC calibration, so they are never borrowed from it. They are looked up in
-`protonica/data/reference_energies/<forcefield_water>/hybrid_<gb_model>.json`, for example
+`protonica/data/reference_energies/<forcefieldWater>/hybrid_<gbModel>.json`, for example
 `amber10_tip3p/hybrid_obc1.json`, which is shipped for OBC1 at 0.1 M GB salt, 298.15 K,
 calibrated by the procedure below with 44 h of sampling per compound (95 % confidence intervals of
 0.03 pKa or better). The file records the GB salt and carboxylate radius it was calibrated with, and a
@@ -102,17 +102,17 @@ mismatched reference. It is calibrated at the default 1.3 Å carboxylate radius,
 titrating each model compound at its half-point for 2 M sweeps: every protonated fraction lies within
 0.013 of 50 % (0.02 pKa). Any other GB model has no file, and
 constructing a hybrid simulation with it raises `NotImplementedError`; calibrate one, or pass a table as
-`reference_energies`:
+`referenceEnergies`:
 
 ```python
 sim = CpHSimulation(..., hybrid=HybridGBOptions(),
-                    reference_energies={"metadata": {"units": "kJ/mol"},
+                    referenceEnergies={"metadata": {"units": "kJ/mol"},
                                         "residues": {"AS4": {"default": -120.0}}})
 ```
 
 The calibration is the same two steps as for NCMC (see {doc}`calibration`), and the same functions carry
-it out. {func}`~protonica.calibration.calibrate_site` recognizes a hybrid simulation and estimates each
-channel by {func}`~protonica.calibration.hybrid_charging_free_energy`: the model compound is simulated in
+it out. {func}`~protonica.calibration.calibrateSite` recognizes a hybrid simulation and estimates each
+channel by {func}`~protonica.calibration.hybridChargingFreeEnergy`: the model compound is simulated in
 explicit solvent in each end state, the GB energy of switching to the other end state is recorded at
 every sample, and the two sets are combined by the Bennett acceptance ratio. No lambda windows are
 needed, because the perturbation is a charge swap in continuum solvent. Degenerate microstates are
@@ -120,23 +120,23 @@ combined as for NCMC (the degeneracy-free log-mean-exp convention). The estimate
 titrating at $\text{pH} = \text{p}K_\text{a}$ and refined, which measures the chain that actually runs:
 
 ```python
-from protonica.calibration import (CalibrationProtocol, build_solvated_model_compound,
-                                   calibrate_site)
+from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompound,
+                                   calibrateSite)
 
-sim = build_solvated_model_compound(pdb, forcefield, extra_forcefield_files=["tip3p.xml"],
-                                    pressure_bar=1.0, equilibration_steps=50_000,
+sim = buildSolvatedModelCompound(pdb, forcefield, extraForcefieldFiles=["tip3p.xml"],
+                                    pressure_bar=1.0, equilibrationSteps=50_000,
                                     hybrid=HybridGBOptions(), platform=platform,
                                     # blank: the table under calibration is the one being filled
-                                    reference_energies={"metadata": {"units": "kJ/mol"},
+                                    referenceEnergies={"metadata": {"units": "kJ/mol"},
                                                         "residues": {}})
-estimates = calibrate_site(sim, CalibrationProtocol(equilibration_steps=25_000,
-                                                    production_steps=1_000_000,
-                                                    sample_interval=500, n_bootstrap=200))
+estimates = calibrateSite(sim, CalibrationProtocol(equilibrationSteps=25_000,
+                                                    productionSteps=1_000_000,
+                                                    sampleInterval=500, numBootstrap=200))
 ```
 
-`build_solvated_model_compound(..., hybrid=...)` loads the shipped hybrid reference table unless
-`reference_energies=` is given; to calibrate, pass an empty one, as the top-level
-{func}`~protonica.calibration.calibrate_reference_energies` does. It takes
+`buildSolvatedModelCompound(..., hybrid=...)` loads the shipped hybrid reference table unless
+`referenceEnergies=` is given; to calibrate, pass an empty one, as the top-level
+{func}`~protonica.calibration.calibrateReferenceEnergies` does. It takes
 `solvation={"hybrid": HybridGBOptions()}` and writes the file under the hybrid name.
 
 ## What it is and is not

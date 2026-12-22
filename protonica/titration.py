@@ -51,13 +51,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from openmm import unit as u
 from .titration_data import TitrationSite, _toggling_protons
-from .ncmc import cache_state, NCMCMove, NCMCDriver
+from .ncmc import cacheState, NCMCMove, NCMCDriver
 from .prescreen import InherentPKaPrescreen
 from .hybrid import GBSoluteModel, HybridGBMove, HybridGBOptions, defaultGBPlatform
 from .moves import Scheduler, Proposal
 
 
-def assign_macrostates(sites: List[TitrationSite], pka_map: Dict[str, Any]) -> None:
+def assignMacrostates(sites: List[TitrationSite], pKaMap: Dict[str, Any]) -> None:
     """
     Annotate every protonation state with its macrostate identity (pKa signature).
 
@@ -76,7 +76,7 @@ def assign_macrostates(sites: List[TitrationSite], pka_map: Dict[str, Any]) -> N
       proton it KEEPS, which is the pKa of the channel leading to the OTHER tautomer.
 
     The pKa is resolved by titratable-atom name (falling back to the residue ``default``),
-    the same lookup :func:`protonation_bias` uses, so the grouping and the acceptance bias
+    the same lookup :func:`protonationBias` uses, so the grouping and the acceptance bias
     stay consistent. The signature is written to
     :attr:`~protonica.titration_data.ProtonationState.macrostate` in place.
 
@@ -84,27 +84,27 @@ def assign_macrostates(sites: List[TitrationSite], pka_map: Dict[str, Any]) -> N
     ----------
     sites : list of TitrationSite
         The titratable sites to annotate; modified in place.
-    pka_map : dict
+    pKaMap : dict
         The parsed ``pKa.json`` mapping, i.e. ``{"residues": {resname: {atom|default: pKa}}}``.
 
     Notes
     -----
     A site whose titratable protons are not identifiable as charge-toggling dummies, or a
-    residue absent from ``pka_map``, is left unannotated (``macrostate = None``); the move
+    residue absent from ``pKaMap``, is left unannotated (``macrostate = None``); the move
     base then falls back to grouping that site by proton count.
     """
-    residues = pka_map.get("residues", {})
+    residues = pKaMap.get("residues", {})
     for site in sites:
-        res = residues.get(site.reference_key)
+        res = residues.get(site.referenceKey)
         titratable = set(site.getTitratableHydrogens())
         if res is None or not titratable:
             continue  # no pKa data or no dummy protons: leave the proton-count fallback
 
-        for state in site.protonation_states:
+        for state in site.protonationStates:
             signature = []
             resolved = True
             for atom in state.atoms:
-                if atom.name in titratable and atom.nonbonded_params.charge != 0:
+                if atom.name in titratable and atom.nonbondedParams.charge != 0:
                     pka = res.get(atom.name, res.get("default"))
                     if pka is None:
                         resolved = False
@@ -113,9 +113,9 @@ def assign_macrostates(sites: List[TitrationSite], pka_map: Dict[str, Any]) -> N
             state.macrostate = tuple(sorted(signature)) if resolved else None
 
 
-def protonation_bias(proposal: Proposal, titration_sites: List[TitrationSite],
-                     pka_map: Dict[str, Any], gref_map: Dict[str, Any],
-                     pH: float, rt_energy: Any) -> Any:
+def protonationBias(proposal: Proposal, titrationSites: List[TitrationSite],
+                     pKaMap: Dict[str, Any], grefMap: Dict[str, Any],
+                     pH: float, rtEnergy: Any) -> Any:
     """
     Reference + pH free-energy bias of a protonation move (semi-grand-canonical term).
 
@@ -137,15 +137,15 @@ def protonation_bias(proposal: Proposal, titration_sites: List[TitrationSite],
     ----------
     proposal : Proposal
         The proposed protonation change.
-    titration_sites : list of TitrationSite
+    titrationSites : list of TitrationSite
         Sites indexed by ``proposal.sites``.
-    pka_map, gref_map : dict
+    pKaMap, grefMap : dict
         Parsed pKa.json / reference-energy JSON, each shaped
         ``{"residues": {resname: {atom_name | "default": value}}}``. pKa values are
         dimensionless; reference energies are in kJ/mol.
     pH : float
         Solution pH.
-    rt_energy : openmm.unit.Quantity
+    rtEnergy : openmm.unit.Quantity
         Thermal energy RT in OpenMM energy units.
 
     Returns
@@ -159,25 +159,25 @@ def protonation_bias(proposal: Proposal, titration_sites: List[TitrationSite],
         If a changed site has no toggling proton, or a toggling proton lacks a pKa or
         reference energy for its residue.
     """
-    pka_residues = pka_map["residues"]
-    gref_residues = gref_map["residues"]
+    pka_residues = pKaMap["residues"]
+    gref_residues = grefMap["residues"]
     ln10 = math.log(10.0)
 
-    bias = 0.0 * rt_energy
-    for site_idx, old_idx, new_idx in zip(proposal.sites, proposal.old_states, proposal.new_states):
+    bias = 0.0 * rtEnergy
+    for site_idx, old_idx, new_idx in zip(proposal.sites, proposal.oldStates, proposal.newStates):
         if old_idx == new_idx:
             continue  # this site does not change -> no contribution
 
-        site = titration_sites[site_idx]
-        toggling = _toggling_protons(site.protonation_states[old_idx],
-                                     site.protonation_states[new_idx])
+        site = titrationSites[site_idx]
+        toggling = _toggling_protons(site.protonationStates[old_idx],
+                                     site.protonationStates[new_idx])
         if not toggling:
             raise ValueError(
                 f"No titratable proton toggles at site {site_idx} (residue "
-                f"{site.residue_name}) for state change {old_idx} -> {new_idx}."
+                f"{site.residueName}) for state change {old_idx} -> {new_idx}."
             )
 
-        key = site.reference_key
+        key = site.referenceKey
         pka_res = pka_residues.get(key, {})
         gref_res = gref_residues.get(key, {})
         for name, nu in toggling:
@@ -188,7 +188,7 @@ def protonation_bias(proposal: Proposal, titration_sites: List[TitrationSite],
             if dg_ref is None:
                 raise ValueError(f"No reference energy defined for {key}:{name}.")
 
-            bias += nu * (ln10 * rt_energy * (pH - pka) + dg_ref * u.kilojoule_per_mole)
+            bias += nu * (ln10 * rtEnergy * (pH - pka) + dg_ref * u.kilojoule_per_mole)
 
     return bias
 
@@ -200,21 +200,21 @@ def protonation_bias(proposal: Proposal, titration_sites: List[TitrationSite],
 _UNCALIBRATED_REFERENCE_MODELS = frozenset({"charge_neutralization_K+"})
 
 
-def reference_energy_path(reference_model: Optional[str], forcefield_water: str,
+def referenceEnergyPath(referenceModel: Optional[str], forcefieldWater: str,
                           hybrid: Optional[Any] = None) -> Path:
     """
     The reference-energy file that :class:`TitrationManager` reads for these settings when no
-    ``reference_energies`` map is passed, ``data/reference_energies/{forcefield_water}/
-    {reference_model}.json`` next to this module: ``reference_model`` defaults to the hybrid
+    ``referenceEnergies`` map is passed, ``data/reference_energies/{forcefieldWater}/
+    {referenceModel}.json`` next to this module: ``referenceModel`` defaults to the hybrid
     engine's model with ``hybrid``, else to ``"charge_accumulation"``.
     """
-    if reference_model is None:
-        reference_model = hybrid.reference_model if hybrid is not None else "charge_accumulation"
+    if referenceModel is None:
+        referenceModel = hybrid.referenceModel if hybrid is not None else "charge_accumulation"
     data_dir = Path(__file__).resolve().parent / "data"          # read at call time, like pKa.json
-    return data_dir / "reference_energies" / forcefield_water / f"{reference_model}.json"
+    return data_dir / "reference_energies" / forcefieldWater / f"{referenceModel}.json"
 
 
-def reference_energy_force_field(path: Path) -> Optional[str]:
+def referenceEnergyForceField(path: Path) -> Optional[str]:
     """The force field a reference-energy file declares it is calibrated for (its metadata), if any."""
     try:
         with open(path, "r", encoding="utf-8") as file:
@@ -233,24 +233,24 @@ class TitrationManager:
 
     Attributes
     ----------
-    n_attempts : int
+    numAttempts : int
         Non-null titration moves attempted since construction or the last :meth:`resetCounts`.
-    n_switches : int
+    numSwitches : int
         Those whose switch was run: every attempt without a pre-screen, the ones stage 1 let
         through with one.
-    n_accepted : int
+    numAccepted : int
         Those accepted.
     prescreen : InherentPKaPrescreen or None
         The inherent-pKa pre-screen in force, if any.
     """
 
     def __init__(self, simulation: Any, scheduler: Optional[Scheduler] = None,
-                 reference_model: Optional[str] = None,
-                 forcefield_water: str = "amber10_tip3p",
-                 rejection_velocities: str = "reverse",
-                 ncmc_driver: Optional[NCMCDriver] = None,
+                 referenceModel: Optional[str] = None,
+                 forcefieldWater: str = "amber10_tip3p",
+                 rejectionVelocities: str = "reverse",
+                 ncmcDriver: Optional[NCMCDriver] = None,
                  hybrid: Optional[HybridGBOptions] = None,
-                 reference_energies: Optional[Dict[str, Any]] = None,
+                 referenceEnergies: Optional[Dict[str, Any]] = None,
                  prescreen: Optional[InherentPKaPrescreen] = None) -> None:
         """
         Initializes the TitrationManager with a given simulation context.
@@ -263,35 +263,35 @@ class TitrationManager:
         scheduler : Scheduler, optional
             The move scheduler that builds each NCMC stage's sweep. Defaults to
             ``Scheduler()`` -- the two-move base: single-site moves plus proton transfers
-            between neighboring sites at a 25% pair probability (``run_ncmc_stage`` feeds it
+            between neighboring sites at a 25% pair probability (``runNCMCStage`` feeds it
             the context positions). Pass a configured ``Scheduler`` to change the move base
-            or its probability, e.g. ``Scheduler(pair_probability=0.0)`` for single-site
-            only, or ``Scheduler(pair_probability=0.4, cutoff_nm=0.25)``.
-        reference_model : str, optional
+            or its probability, e.g. ``Scheduler(pairProbability=0.0)`` for single-site
+            only, or ``Scheduler(pairProbability=0.4, cutoff_nm=0.25)``.
+        referenceModel : str, optional
             Scheme selecting the reference-energy file
-            ``protonica/data/reference_energies/{forcefield_water}/{reference_model}.json``.
+            ``protonica/data/reference_energies/{forcefieldWater}/{referenceModel}.json``.
             Defaults to ``"charge_accumulation"`` for the NCMC engine, which uses the uniform
             Ewald neutralizing background (the calibrated default), and to
-            ``hybrid.reference_model`` (e.g. ``"hybrid_obc1"``) for the hybrid engine, whose
+            ``hybrid.referenceModel`` (e.g. ``"hybrid_obc1"``) for the hybrid engine, whose
             reference energies are GB charging free energies. ``"charge_neutralization_K+"``
             (explicit K+ co-ion) is under construction: it is not yet calibrated (no
             reference-energy file is shipped) and currently raises :class:`NotImplementedError`
             at construction, as does a hybrid scheme with no calibrated file.
-        forcefield_water : str, default="amber10_tip3p"
+        forcefieldWater : str, default="amber10_tip3p"
             Force-field + water-model combination naming the reference-energy folder.
-        rejection_velocities : {"reverse", "reinitialize"}, default="reverse"
+        rejectionVelocities : {"reverse", "reinitialize"}, default="reverse"
             Velocity protocol applied to a REJECTED NCMC move (see :meth:`NCMCMove.reject`):
             ``"reverse"`` flips the momenta (the standard NCMC momentum flip), while
             ``"reinitialize"`` redraws them from the Maxwell-Boltzmann distribution at the
             simulation temperature. Both preserve the equilibrium distribution; the flip is
             required if velocities are otherwise carried across moves.
-        ncmc_driver : NCMCDriver, optional
+        ncmcDriver : NCMCDriver, optional
             The nonequilibrium switching protocol. Defaults to ``NCMCDriver()`` -- a linear
-            charge path of ``n_segments`` perturbation steps (default 400), each embedded in
-            ``steps_per_segment`` MD propagation steps (default 50, half before and half after the
-            perturbation; see ``PropagationKernel.segment_order``). Pass a configured
+            charge path of ``numSegments`` perturbation steps (default 400), each embedded in
+            ``stepsPerSegment`` MD propagation steps (default 50, half before and half after the
+            perturbation; see ``PropagationKernel.segmentOrder``). Pass a configured
             ``NCMCDriver`` to change the switch length, e.g.
-            ``NCMCDriver(n_segments=28, propagation_kernel=PropagationKernel(steps_per_segment=20))``.
+            ``NCMCDriver(numSegments=28, propagationKernel=PropagationKernel(stepsPerSegment=20))``.
             Under the hybrid engine this is the post-acceptance relaxation instead, and defaults
             to ``hybrid.relaxationDriver()``.
         hybrid : HybridGBOptions, optional
@@ -299,19 +299,19 @@ class TitrationManager:
             each move is decided on the GB energy change of the stripped solute and applied
             instantaneously, with a frozen-solute solvent relaxation after an acceptance.
             ``None`` (the default) keeps the NCMC engine. Requires the simulation's topology.
-        reference_energies : dict, optional
+        referenceEnergies : dict, optional
             An in-memory reference-energy map in the file schema (``{"metadata": {"units":
             "kJ/mol", ...}, "residues": {...}}``), used instead of the file named by
-            ``forcefield_water`` / ``reference_model``. It is deep-copied. For a calibration of
+            ``forcefieldWater`` / ``referenceModel``. It is deep-copied. For a calibration of
             your own, or to build a simulation whose reference energies are about to be fitted.
         prescreen : InherentPKaPrescreen, optional
             Pre-screen every non-null proposal on its inherent pKa before the switch is run (the
             two-step scheme of Chen and Roux, see :mod:`protonica.prescreen`): the switch runs with
             probability ``min{1, exp(c - b_i/kT)}`` from the chemical term ``b_i`` of the change,
-            a move stopped there is rejected with the ``rejection_velocities`` protocol, and the
+            a move stopped there is rejected with the ``rejectionVelocities`` protocol, and the
             acceptance of a switch that was run carries the stage-1 probability of the reverse move.
             Exact for any inherent pKa and leniency; it changes how many switches are run, which
-            :attr:`n_switches` and :attr:`prescreen_rate` report, and nothing about the ensemble.
+            :attr:`numSwitches` and :attr:`prescreenRate` report, and nothing about the ensemble.
             ``None`` (the default) runs every switch.
         """
         self.simulation = simulation
@@ -322,57 +322,57 @@ class TitrationManager:
         # TitrationManager is CpHSimulation's own acceptance driver, so it reads the
         # simulation's titration data directly (intentional tight coupling).
         # noinspection PyProtectedMember
-        self.titration_data = simulation._titration_data
+        self.titrationData = simulation._titration_data
 
         # Build pKa map for future reference
         data_dir = Path(__file__).resolve().parent / "data"
         with open(data_dir / "pKa.json", 'r', encoding='utf-8') as file:
-            self.pka_map = json.load(file)
+            self.pKaMap = json.load(file)
 
         # Reference deprotonation free energies (Delta G_ref), selected by force field +
         # water model (folder) and charge-neutrality scheme (file); paired 1:1 with the pKa
         # map by residue + titratable-proton name. The hybrid engine's reference energies are GB
         # charging free energies, a different quantity, so its default file is its own.
-        if reference_model is None:
-            reference_model = (hybrid.reference_model if hybrid is not None
+        if referenceModel is None:
+            referenceModel = (hybrid.referenceModel if hybrid is not None
                                else "charge_accumulation")
-        self.reference_model = reference_model
-        self.forcefield_water = forcefield_water
-        gref_path = reference_energy_path(reference_model, forcefield_water, hybrid)
+        self.referenceModel = referenceModel
+        self.forcefieldWater = forcefieldWater
+        gref_path = referenceEnergyPath(referenceModel, forcefieldWater, hybrid)
         try:
-            if reference_energies is not None:
-                self.gref_map = copy.deepcopy(reference_energies)
-                gref_path = "the reference_energies map passed in"
+            if referenceEnergies is not None:
+                self.grefMap = copy.deepcopy(referenceEnergies)
+                gref_path = "the referenceEnergies map passed in"
             else:
                 with open(gref_path, 'r', encoding='utf-8') as file:
-                    self.gref_map = json.load(file)
+                    self.grefMap = json.load(file)
         except FileNotFoundError as exc:
-            if reference_model.startswith("hybrid_"):
+            if referenceModel.startswith("hybrid_"):
                 raise NotImplementedError(
                     f"No reference energies are calibrated for the hybrid scheme "
-                    f"{reference_model!r} with forcefield_water={forcefield_water!r} (looked for "
+                    f"{referenceModel!r} with forcefieldWater={forcefieldWater!r} (looked for "
                     f"{gref_path}). Hybrid reference energies are GB charging free energies and "
                     f"cannot be borrowed from the explicit NCMC calibration; calibrate them with "
-                    f"protonica.calibration.calibrate_site on a hybrid model-compound simulation "
-                    f"(see the hybrid-solvent guide), and pass the result as reference_energies "
+                    f"protonica.calibration.calibrateSite on a hybrid model-compound simulation "
+                    f"(see the hybrid-solvent guide), and pass the result as referenceEnergies "
                     f"or ship it as that file."
                 ) from exc
-            if reference_model in _UNCALIBRATED_REFERENCE_MODELS:
+            if referenceModel in _UNCALIBRATED_REFERENCE_MODELS:
                 raise NotImplementedError(
-                    f"The {reference_model!r} reference-energy scheme (explicit K+ co-ion) is under "
+                    f"The {referenceModel!r} reference-energy scheme (explicit K+ co-ion) is under "
                     f"construction and not yet calibrated, so no reference-energy file is shipped for "
                     f"it; a run would otherwise drop the reference-energy term from the acceptance "
                     f"criterion. Use the default 'charge_accumulation' scheme (see the net-charge "
                     f"treatment in the docs)."
                 ) from exc
             raise FileNotFoundError(
-                f"No reference-energy file for forcefield_water={forcefield_water!r}, "
-                f"reference_model={reference_model!r} (looked for {gref_path})."
+                f"No reference-energy file for forcefieldWater={forcefieldWater!r}, "
+                f"referenceModel={referenceModel!r} (looked for {gref_path})."
             ) from exc
-        if hybrid is not None and reference_energies is None:
+        if hybrid is not None and referenceEnergies is None:
             # The GB salt is part of what a hybrid reference energy is, and the file name does not
             # carry it, so a file calibrated at another salt would be silently wrong.
-            calibrated = (self.gref_map.get("metadata", {}).get("conditions", {})
+            calibrated = (self.grefMap.get("metadata", {}).get("conditions", {})
                           .get("ionic_strength"))
             if calibrated is not None and not math.isclose(
                     float(calibrated), hybrid.salt_concentration_M, abs_tol=1e-9):
@@ -380,15 +380,15 @@ class TitrationManager:
                     f"The hybrid reference energies in {gref_path} were calibrated at a GB salt of "
                     f"{calibrated} M, but this run screens at {hybrid.salt_concentration_M} M "
                     f"(HybridGBOptions.salt_concentration_M). Match the calibration, or calibrate "
-                    f"for this salt and pass the result as reference_energies.")
-        if hybrid is not None and reference_energies is None:
+                    f"for this salt and pass the result as referenceEnergies.")
+        if hybrid is not None and referenceEnergies is None:
             # The carboxylate oxygens' GB radius is part of what an AS4/GL4 hybrid reference energy
             # is, and nothing else depends on it. A file without the record predates the option and
             # was calibrated at the model's standard radius.
             from .hybrid import CARBOXYLATE_RESIDUES
-            titrates_carboxylates = any(site.residue_name in CARBOXYLATE_RESIDUES
-                                        for site in self.titration_data.titration_sites)
-            calibrated = self.gref_map.get("metadata", {}).get("gb", {}).get(
+            titrates_carboxylates = any(site.residueName in CARBOXYLATE_RESIDUES
+                                        for site in self.titrationData.titrationSites)
+            calibrated = self.grefMap.get("metadata", {}).get("gb", {}).get(
                 "carboxylate_radius_nm")
             wanted = hybrid.carboxylate_radius_nm
             same = (calibrated is None and wanted is None) or (
@@ -402,8 +402,8 @@ class TitrationManager:
                     f"run uses {'the standard value' if wanted is None else f'{wanted} nm'} "
                     f"(HybridGBOptions.carboxylate_radius_nm), and it titrates AS4/GL4, whose "
                     f"reference energies depend on it. Match the calibration, or calibrate for "
-                    f"this radius and pass the result as reference_energies.")
-        gref_units = self.gref_map.get("metadata", {}).get("units")
+                    f"this radius and pass the result as referenceEnergies.")
+        gref_units = self.grefMap.get("metadata", {}).get("units")
         if gref_units != "kJ/mol":
             raise ValueError(
                 f"Reference energies in {gref_path} are declared in {gref_units!r}; "
@@ -413,7 +413,7 @@ class TitrationManager:
         # Label every microstate with its macrostate (pKa signature) so SingleSiteMove
         # collapses representationally degenerate microstates but keeps distinct tautomers
         # (e.g. histidine HID vs HIE) as separate macrostates.
-        assign_macrostates(self.titration_data.titration_sites, self.pka_map)
+        assignMacrostates(self.titrationData.titrationSites, self.pKaMap)
 
         # The pre-screen's overrides must name sites and protons of this simulation. Checked once,
         # here, because a misnamed site or proton would otherwise fall back to the reference pKa
@@ -423,108 +423,108 @@ class TitrationManager:
                 raise TypeError(
                     f"prescreen must be an InherentPKaPrescreen or None, got "
                     f"{type(prescreen).__name__}.")
-            prescreen.validate(self.titration_data.titration_sites)
+            prescreen.validate(self.titrationData.titrationSites)
 
         # NCMC engine responsible for the physical charge-changing work protocol; it also
         # applies the rejected-move velocity protocol (momentum flip or MB reinitialization).
         # Under the hybrid engine the same machinery carries an ACCEPTED move into the explicit
         # system instead: one instantaneous segment plus the frozen-solute solvent relaxation.
         self.hybrid = hybrid
-        if hybrid is not None and ncmc_driver is None:
-            ncmc_driver = hybrid.relaxationDriver()
-        self.ncmc_move = NCMCMove(
+        if hybrid is not None and ncmcDriver is None:
+            ncmcDriver = hybrid.relaxationDriver()
+        self.ncmcMove = NCMCMove(
             context=simulation.context,
-            compound_integrator=simulation.compoundIntegrator,
+            compoundIntegrator=simulation.compoundIntegrator,
             lambdas=simulation._lambdas,
-            driver=ncmc_driver,
-            rejection_velocities=rejection_velocities,
+            driver=ncmcDriver,
+            rejectionVelocities=rejectionVelocities,
             temperature=simulation.temperature,
         )
 
         # The move every proposal runs through: the NCMC switch itself, or the hybrid move, which
         # decides on the GB energy of the stripped solute and uses the NCMC move above only to
         # apply what it accepts.
-        self.move = self.ncmc_move
+        self.move = self.ncmcMove
         if hybrid is not None:
             if getattr(simulation, "topology", None) is None:
                 raise ValueError(
                     "The hybrid engine needs the simulation's topology, to strip the solvent and "
                     "assign the GB radii.")
-            platform, properties = (hybrid.platform, hybrid.platform_properties)
+            platform, properties = (hybrid.platform, hybrid.platformProperties)
             if platform is None:
                 platform, default_properties = defaultGBPlatform(simulation.context)
                 properties = properties if properties is not None else default_properties
-            gb_model = GBSoluteModel(
-                simulation.system, simulation.topology, self.titration_data.titration_sites,
+            gbModel = GBSoluteModel(
+                simulation.system, simulation.topology, self.titrationData.titrationSites,
                 hybrid, temperature=simulation.temperature,
-                platform=platform, platform_properties=properties,
+                platform=platform, platformProperties=properties,
             )
-            self.move = HybridGBMove(simulation.context, gb_model,
-                                     self.titration_data.titration_sites, self.ncmc_move)
+            self.move = HybridGBMove(simulation.context, gbModel,
+                                     self.titrationData.titrationSites, self.ncmcMove)
 
-        # Move statistics: non-null proposals attempted and accepted (see acceptance_rate).
+        # Move statistics: non-null proposals attempted and accepted (see acceptanceRate).
         # A low acceptance rate signals a poorly tuned NCMC protocol, so this is the primary
         # health diagnostic of a running simulation. Counters accumulate until resetCounts.
-        # n_switches counts the moves that ran their switch (every attempt without a pre-screen),
-        # so n_attempts - n_switches is the number of switches the pre-screen saved.
-        self.n_attempts = 0
-        self.n_accepted = 0
-        self.n_switches = 0
+        # numSwitches counts the moves that ran their switch (every attempt without a pre-screen),
+        # so numAttempts - numSwitches is the number of switches the pre-screen saved.
+        self.numAttempts = 0
+        self.numAccepted = 0
+        self.numSwitches = 0
 
     # ------------------------------------------------------------------
     # Move statistics
     # ------------------------------------------------------------------
 
     @property
-    def acceptance_rate(self) -> float:
+    def acceptanceRate(self) -> float:
         """
         Fraction of non-null titration moves accepted so far.
 
         Returns
         -------
         float
-            ``n_accepted / n_attempts`` over the moves run since construction or the last
+            ``numAccepted / numAttempts`` over the moves run since construction or the last
             :meth:`resetCounts`, or ``nan`` before any non-null move has been attempted. Null
             "stay" proposals are not counted -- they run no NCMC switch and no acceptance
             test -- so this is the acceptance rate of the moves that actually attempted a
-            state change. With a pre-screen, :attr:`switch_acceptance_rate` gives the acceptance
+            state change. With a pre-screen, :attr:`switchAcceptanceRate` gives the acceptance
             per switch actually run.
         """
-        if self.n_attempts == 0:
+        if self.numAttempts == 0:
             return float("nan")
-        return self.n_accepted / self.n_attempts
+        return self.numAccepted / self.numAttempts
 
     @property
-    def switch_acceptance_rate(self) -> float:
+    def switchAcceptanceRate(self) -> float:
         """
         Fraction of the switches actually run that were accepted.
 
         Returns
         -------
         float
-            ``n_accepted / n_switches`` since construction or the last :meth:`resetCounts`, or
+            ``numAccepted / numSwitches`` since construction or the last :meth:`resetCounts`, or
             ``nan`` before any switch has been run. Without a pre-screen this equals
-            :attr:`acceptance_rate`; with one it is the number that diagnoses the switch
+            :attr:`acceptanceRate`; with one it is the number that diagnoses the switch
             protocol, since the moves the pre-screen stops never reach the switch.
         """
-        if self.n_switches == 0:
+        if self.numSwitches == 0:
             return float("nan")
-        return self.n_accepted / self.n_switches
+        return self.numAccepted / self.numSwitches
 
     @property
-    def prescreen_rate(self) -> float:
+    def prescreenRate(self) -> float:
         """
         Fraction of non-null titration moves stopped by the pre-screen (switch not run).
 
         Returns
         -------
         float
-            ``1 - n_switches / n_attempts`` since construction or the last :meth:`resetCounts`,
+            ``1 - numSwitches / numAttempts`` since construction or the last :meth:`resetCounts`,
             ``nan`` before any non-null move; zero without a pre-screen.
         """
-        if self.n_attempts == 0:
+        if self.numAttempts == 0:
             return float("nan")
-        return 1.0 - self.n_switches / self.n_attempts
+        return 1.0 - self.numSwitches / self.numAttempts
 
     def resetCounts(self) -> None:
         """
@@ -532,18 +532,18 @@ class TitrationManager:
 
         Call between phases whose acceptance you want to measure separately -- e.g. after
         equilibration, before production -- since the counters otherwise accumulate across
-        every :meth:`run_ncmc_stage` (and every
+        every :meth:`runNCMCStage` (and every
         :meth:`~protonica.cphsimulation.CpHSimulation.runCpHMD`).
         """
-        self.n_attempts = 0
-        self.n_accepted = 0
-        self.n_switches = 0
+        self.numAttempts = 0
+        self.numAccepted = 0
+        self.numSwitches = 0
 
     # ------------------------------------------------------------------
     # NCMC stage: sweep every site once
     # ------------------------------------------------------------------
 
-    def run_ncmc_stage(self, record: bool = True) -> List[int]:
+    def runNCMCStage(self, record: bool = True) -> List[int]:
         """
         Run one NCMC stage: sweep every titratable site once and return the resulting
         protonation-state vector (one state index per site), which the IO layer records.
@@ -596,17 +596,17 @@ class TitrationManager:
             .getPositions(asNumpy=True)
             .value_in_unit(u.nanometer)
         )
-        proposals = self.scheduler.propose_sweep(self.titration_data, positions=positions)
+        proposals = self.scheduler.proposeSweep(self.titrationData, positions=positions)
         self._checkProposalsAgainstFreeze(proposals)
         for proposal in proposals:
             self._run_proposal(proposal)
 
-        state_vector = self.protonation.getStateVector()
+        stateVector = self.protonation.getStateVector()
         if record:
             # Log one line per completed sweep (no-op unless a log is attached). Reading the
-            # live current_state here keeps the record aligned with the returned vector.
+            # live currentState here keeps the record aligned with the returned vector.
             self.simulation.recordProtonationState()
-        return state_vector
+        return stateVector
 
     def _checkProposalsAgainstFreeze(self, proposals) -> None:
         """Reject a multi-site proposal when nothing is frozen during the switch.
@@ -619,7 +619,7 @@ class TitrationManager:
 
         :class:`~protonica.cphsimulation.CpHSimulation` already refuses that combination at build
         time, but only from the scheduler it was handed. This check reads the proposals actually
-        produced, so it also covers a ``pair_probability`` raised after construction and a
+        produced, so it also covers a ``pairProbability`` raised after construction and a
         scheduler of the caller's own that pairs by some other rule. Single-site proposals read no
         geometry at all and are always allowed.
 
@@ -637,7 +637,7 @@ class TitrationManager:
                     f"{list(proposal.sites)}, but this simulation was built with freeze=None, so "
                     f"the titrating hydrogens move during the switch and a transfer's pairing "
                     f"probability no longer cancels between the forward and reverse moves. Set "
-                    f"pair_probability=0.0 on the scheduler for a pure single-site titration, or "
+                    f"pairProbability=0.0 on the scheduler for a pure single-site titration, or "
                     f"rebuild with freeze='titratable', which pins only the residues hosting a "
                     f"site and so keeps the neighbor graph fixed."
                 )
@@ -657,10 +657,10 @@ class TitrationManager:
         5. On acceptance, let the move finish (the hybrid move switches the explicit charges and
            relaxes the solvent); on rejection, revert the parameters and coordinates.
 
-        A null proposal (every site stays; :attr:`Proposal.is_null`) is a no-op stay: it
+        A null proposal (every site stays; :attr:`Proposal.isNull`) is a no-op stay: it
         needs no NCMC switch or acceptance test, and is skipped here. Without this guard the
         proposal would still run a pointless NCMC switch (identical endpoints, zero work) and
-        then be spuriously "accepted". (``protonation_bias`` skips the unchanged site, so
+        then be spuriously "accepted". (``protonationBias`` skips the unchanged site, so
         ``bias = 0`` and ``log_accept = 0`` -> accept).
 
         Parameters
@@ -675,16 +675,16 @@ class TitrationManager:
 
         Notes
         -----
-        Every non-null proposal increments :attr:`n_attempts`, every one whose switch is run
-        increments :attr:`n_switches`, and an accepted one also increments :attr:`n_accepted`,
-        feeding :attr:`acceptance_rate`, :attr:`prescreen_rate` and
-        :attr:`switch_acceptance_rate`. Null stays are not counted (they short-circuit before
+        Every non-null proposal increments :attr:`numAttempts`, every one whose switch is run
+        increments :attr:`numSwitches`, and an accepted one also increments :attr:`numAccepted`,
+        feeding :attr:`acceptanceRate`, :attr:`prescreenRate` and
+        :attr:`switchAcceptanceRate`. Null stays are not counted (they short-circuit before
         the acceptance test).
         """
-        if proposal.is_null:
+        if proposal.isNull:
             return False
 
-        self.n_attempts += 1
+        self.numAttempts += 1
 
         # Stage 1 of the two-step scheme, if a pre-screen is set: decide from the protonation states
         # and the pH alone whether the switch is run. A move stopped here is a rejection and gets
@@ -694,10 +694,10 @@ class TitrationManager:
         # indistinguishable from a rejected one.
         log_correction = 0.0
         if self.prescreen is not None:
-            inherent = self.prescreen.inherent_bias_kT(
-                proposal, self.titration_data.titration_sites, self.pka_map,
+            inherent = self.prescreen.inherentBiasKT(
+                proposal, self.titrationData.titrationSites, self.pKaMap,
                 float(self.simulation.getpH()))
-            log_g, log_g_rev = self.prescreen.log_stage1(inherent)
+            log_g, log_g_rev = self.prescreen.logStage1(inherent)
             if log_g < 0.0:
                 # Run the switch with probability g: stop when u >= g, i.e. ln u >= ln g (u = 0
                 # passes, its logarithm being minus infinity).
@@ -705,8 +705,8 @@ class TitrationManager:
                 if u > 0.0 and math.log(u) >= log_g:
                     # The NCMC move's rejected-move protocol acts on the cached velocities; the
                     # hybrid move's rejection is a no-op and needs no state read back.
-                    self.move.reject(cache_state(self.simulation.context)
-                                     if self.move is self.ncmc_move else None)
+                    self.move.reject(cacheState(self.simulation.context)
+                                     if self.move is self.ncmcMove else None)
                     return False
             log_correction = log_g_rev - log_g
 
@@ -719,7 +719,7 @@ class TitrationManager:
             # Execute the move: the NCMC switch (which modifies the OpenMM parameters and
             # coordinates as it goes), or the hybrid move's GB evaluation (which touches neither).
             work, cached_context = self.move.run(proposal)
-            self.n_switches += 1
+            self.numSwitches += 1
 
             accepted = self._acceptMove(proposal, work, log_correction)
 
@@ -729,7 +729,7 @@ class TitrationManager:
                 self.move.accept(proposal, cached_context)
                 carried_out = True
                 self._applyProposal(proposal)
-                self.n_accepted += 1
+                self.numAccepted += 1
                 return True
 
             # Move rejected: restore the original particle parameters and coordinate states
@@ -764,7 +764,7 @@ class TitrationManager:
                         + sum_i nu_i ( kT ln10 (pH - pKa_ref_i) + Delta G_ref(A-,i) ) )
                         + ln q_rev - ln q_fwd + ln g_rev - ln g ] },
 
-        where ``Delta U`` is the accumulated NCMC work, the sum (via :func:`protonation_bias`)
+        where ``Delta U`` is the accumulated NCMC work, the sum (via :func:`protonationBias`)
         runs over every titratable proton whose charge toggles (``nu_i = n'_i - n_i``), and the
         proposal log-densities cancel (``log_q = 0``) for the balanced SingleSiteMove /
         PairTransferMove. The pKa term carries the experimental protonation reaction; the
@@ -788,23 +788,23 @@ class TitrationManager:
         """
         # Thermal energy RT from the simulation's internal helper (intentional collaborator access).
         # noinspection PyProtectedMember
-        rt_energy = self.simulation._RT()
+        rtEnergy = self.simulation._RT()
         pH = float(self.simulation.getpH())
 
-        bias = protonation_bias(
+        bias = protonationBias(
             proposal,
-            self.titration_data.titration_sites,
-            self.pka_map,
-            self.gref_map,
+            self.titrationData.titrationSites,
+            self.pKaMap,
+            self.grefMap,
             pH,
-            rt_energy,
+            rtEnergy,
         )
 
-        # Log-space acceptance probability: -beta*Delta U - beta*bias + (log_q_rev - log_q_fwd).
+        # Log-space acceptance probability: -beta*Delta U - beta*bias + (logQRev - logQFwd).
         log_accept = float(
-            -(work / rt_energy)
-            - (bias / rt_energy)
-            + (proposal.log_q_rev - proposal.log_q_fwd)
+            -(work / rtEnergy)
+            - (bias / rtEnergy)
+            + (proposal.logQRev - proposal.logQFwd)
             + log_correction
         )
 
@@ -821,7 +821,7 @@ class TitrationManager:
         Updates the Python-side tracking arrays following an accepted move.
 
         The switch already left the site's globals at the new vertex, so the Context holds the
-        new state; this advances ``current_state`` through the controller, whose idempotent
+        new state; this advances ``currentState`` through the controller, whose idempotent
         rewrite of the same globals is harmless.
 
         Parameters
@@ -829,5 +829,5 @@ class TitrationManager:
         proposal : Proposal
             The accepted move containing the indices of the altered sites and states.
         """
-        for site_idx, new_state_idx in zip(proposal.sites, proposal.new_states):
+        for site_idx, new_state_idx in zip(proposal.sites, proposal.newStates):
             self.protonation.setState(site_idx, new_state_idx, strict=False)

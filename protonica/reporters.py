@@ -64,7 +64,7 @@ import os
 import warnings
 from typing import Any, Optional
 
-from .io import FRAME_LOG_FORMAT, CpHMDLogWriter, is_frame_log, iter_records
+from .io import FRAME_LOG_FORMAT, CpHMDLogWriter, isFrameLog, iterRecords
 
 __all__ = ["FrameLogReporter"]
 
@@ -102,9 +102,9 @@ class FrameLogReporter:
         the wrapped reporter replaces its trajectory. When continuing an XTC file, its frames are
         counted first. If a run that was killed between writing a frame and its record left it
         with more frames than the log has records, the log is filled up with records that mark
-        those frames as unknown (:func:`~protonica.io.is_void_record`), and a warning says so.
+        those frames as unknown (:func:`~protonica.io.isVoidRecord`), and a warning says so.
         If it has fewer, or ends in a half-written frame, a ``ValueError`` says what to do.
-    system_name : str, optional
+    systemName : str, optional
         Label stored in the log's header. Defaults to that of the simulation's open sweep log, or
         ``"Protonica"`` when none is open.
     ionic_strength_M : float, optional
@@ -135,7 +135,7 @@ class FrameLogReporter:
     """
 
     def __init__(self, reporter: Any, file: str, *, append: bool = False,
-                 system_name: Optional[str] = None, ionic_strength_M: Optional[float] = None,
+                 systemName: Optional[str] = None, ionic_strength_M: Optional[float] = None,
                  sync: bool = False, trajectory: Optional[str] = None) -> None:
         for method in ("describeNextReport", "report"):
             if not callable(getattr(reporter, method, None)):
@@ -144,7 +144,7 @@ class FrameLogReporter:
         self._reporter = reporter
         self.path = os.fspath(file)
         self._append = bool(append)
-        self._system_name = system_name
+        self._system_name = systemName
         self._ionic_strength_M = ionic_strength_M
         self._sync = bool(sync)
         if trajectory is None:
@@ -199,7 +199,7 @@ class FrameLogReporter:
             step=int(simulation.currentStep),
             time=float(state.getTime().value_in_unit(unit.picosecond)),
             pH=float(simulation.getpH()),
-            states={str(site.residue_index): int(site.current_state)
+            states={str(site.residueIndex): int(site.currentState)
                     for site in simulation.titrationSites},
         )
         self._reporter.report(simulation, state)
@@ -228,7 +228,7 @@ class FrameLogReporter:
                                 f"CpHSimulation; {type(simulation).__name__} has none.")
         simulation.getpH()                              # raises if the pH is not set yet
 
-        sweep_log = getattr(simulation, "protonation_log", None)
+        sweep_log = getattr(simulation, "protonationLog", None)
         defaults = sweep_log.header if sweep_log is not None else {}
         header = simulation._buildLogHeader(
             self._system_name if self._system_name is not None
@@ -241,9 +241,9 @@ class FrameLogReporter:
             self.writer = CpHMDLogWriter.create(self.path, header, overwrite=True, sync=self._sync)
             return
 
-        writer = CpHMDLogWriter.open_existing(self.path, sync=self._sync)
+        writer = CpHMDLogWriter.openExisting(self.path, sync=self._sync)
         try:
-            if not is_frame_log(writer.header):
+            if not isFrameLog(writer.header):
                 raise ValueError(f"'{self.path}' is not a frame log (its format is "
                                  f"{writer.header.get('format')!r}); a sweep log cannot be continued "
                                  f"as one.")
@@ -260,23 +260,23 @@ class FrameLogReporter:
         """Bring a continued log to the length of its trajectory, where that can be counted."""
         if self._trajectory is None or not self._trajectory.lower().endswith(".xtc"):
             return
-        from .demux import index_xtc
+        from .demux import indexXTC
 
-        index = index_xtc(self._trajectory)
+        index = indexXTC(self._trajectory)
         if index.trailing:
             raise ValueError(
                 f"'{self._trajectory}' ends in {index.trailing} bytes of a half-written frame, left "
                 f"by a run that was killed while writing it. Cut them off before continuing "
                 f"(truncate -s {index.end} '{self._trajectory}').")
         frames = len(index)
-        records = sum(1 for _ in iter_records(self.path, states_as_dict=False))
+        records = sum(1 for _ in iterRecords(self.path, statesAsDict=False))
         if frames < records:
             raise ValueError(
                 f"'{self._trajectory}' has {frames} frames but its frame log '{self.path}' has "
                 f"{records} records, so they no longer belong together. Continue both from the "
                 f"same run, or start new files.")
         if frames > records:
-            states = {str(site.residue_index): int(site.current_state)
+            states = {str(site.residueIndex): int(site.currentState)
                       for site in simulation.titrationSites}
             for _ in range(frames - records):
                 writer.append(step=-1, time=math.nan, pH=math.nan, states=states)

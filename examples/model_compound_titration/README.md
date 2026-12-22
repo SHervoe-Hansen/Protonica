@@ -14,7 +14,7 @@ at the top of [`titrate_model_compound.py`](titrate_model_compound.py), and run 
 python titrate_model_compound.py
 ```
 
-The script builds the solvated model compound in a single call to `build_solvated_model_compound`,
+The script builds the solvated model compound in a single call to `buildSolvatedModelCompound`,
 relaxing its density at 1 bar as the reference energies were calibrated, writes the sampled protonation
 states to `protonation_data_ACE-<residue>-NME.pro`, and prints the protonated fraction with its block
 error (via `protonica.analysis`). Short runs scatter around one half; the shipped values were validated

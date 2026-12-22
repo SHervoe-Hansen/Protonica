@@ -81,14 +81,14 @@ class ExceptionParams:
 
     Attributes
     ----------
-    exception_index : int
+    exceptionIndex : int
         Index of this exception in the ``NonbondedForce`` (the ``k`` accepted by
         :meth:`openmm.NonbondedForce.setExceptionParameters`). Stable across states -- only
         the parameters below change.
     particle1, particle2 : int
         Topology indices of the exception's two particles. ``setExceptionParameters``
         requires them alongside the index, and they are identical across states.
-    charge_product : float
+    chargeProduct : float
         Scaled product of the two partners' charges, ``coulomb14scale * q_i * q_j`` (units
         of elementary charge squared), for this state.
     sigma : float
@@ -98,10 +98,10 @@ class ExceptionParams:
         ``lj14scale * sqrt(epsilon_i * epsilon_j)``.
     """
 
-    exception_index: int
+    exceptionIndex: int
     particle1: int = -1
     particle2: int = -1
-    charge_product: float = 0.0
+    chargeProduct: float = 0.0
     sigma: float = 0.0
     epsilon: float = 0.0
 
@@ -120,17 +120,17 @@ class Atom:
         left ``None`` in the force-field definition and is assigned by the builder
         once the state is bound to a concrete topology (see
         :meth:`protonica.protonationbuilder.ProtonationBuilder._buildTitrationSite`).
-    nonbonded_params : NonBondedParams
+    nonbondedParams : NonBondedParams
         Charge and Lennard-Jones parameters of this atom in the owning state.
     """
 
     name: str = ""
     index: Optional[int] = None
-    nonbonded_params: NonBondedParams = field(default_factory=NonBondedParams)
+    nonbondedParams: NonBondedParams = field(default_factory=NonBondedParams)
     #: The force-field atom type the atom has in the owning state, when the force field names one;
     #: the bonded terms of a state are derived from these types (see
     #: :meth:`protonica.cphforcefield.CpHForceField.getResidueStates`).
-    atom_type: Optional[str] = None
+    atomType: Optional[str] = None
 
 
 @dataclass
@@ -199,11 +199,11 @@ class ProtonationState:
         :func:`protonica.protonationbuilder.bindNonbondedExceptions`; empty also for systems
         that define no such exceptions. Kept in the same order across every state of a site,
         so the writers can zip the from/to lists during an NCMC switch.
-    reference_energy : float
+    referenceEnergy : float
         Reference free energy ``g_k`` for this state (from the XML force field).
         Note: these values are not yet calibrated for the explicit-solvent model and
         are currently all ``0.0``; see the project notes on reference energies.
-    proton_count : int
+    protonCount : int
         Number of titratable protons present in this state.
     bonds, angles, torsions : list of BondTerm / AngleTerm / TorsionTerm
         The bonded terms the residue's atoms take part in while in this state, by atom names.
@@ -220,12 +220,12 @@ class ProtonationState:
         syn/anti microstates) and are collapsed by ``SingleSiteMove``; distinct tautomers
         (HID vs HIE) carry distinct keys and are sampled as separate macrostates. The key
         is the state's pKa signature, assigned by
-        :func:`protonica.titration.assign_macrostates`. Left ``None`` when unassigned, in
-        which case the move base falls back to grouping by :attr:`proton_count`.
+        :func:`protonica.titration.assignMacrostates`. Left ``None`` when unassigned, in
+        which case the move base falls back to grouping by :attr:`protonCount`.
 
         See Also
         --------
-        This is the degeneracy key only; :attr:`proton_count` remains the stoichiometry
+        This is the degeneracy key only; :attr:`protonCount` remains the stoichiometry
         used for the pH bias and for proton-transfer targeting.
     source : str, optional
         Where the state was read from, as :class:`~protonica.cphforcefield.CpHForceField`
@@ -238,8 +238,8 @@ class ProtonationState:
 
     atoms: List[Atom] = field(default_factory=list)
     exceptions: List[ExceptionParams] = field(default_factory=list)
-    reference_energy: float = 0.0
-    proton_count: int = 0
+    referenceEnergy: float = 0.0
+    protonCount: int = 0
     macrostate: Optional[Any] = None
     bonds: List[BondTerm] = field(default_factory=list)
     angles: List[AngleTerm] = field(default_factory=list)
@@ -279,8 +279,8 @@ def _toggling_protons(old_state: ProtonationState,
         ``(atom_name, nu)`` for every toggling proton, with ``nu = n'_i - n_i`` (+1 for a
         proton added, zero -> non-zero; -1 for one removed). Sorted by atom name.
     """
-    old_charges = {atom.name: atom.nonbonded_params.charge for atom in old_state.atoms}
-    new_charges = {atom.name: atom.nonbonded_params.charge for atom in new_state.atoms}
+    old_charges = {atom.name: atom.nonbondedParams.charge for atom in old_state.atoms}
+    new_charges = {atom.name: atom.nonbondedParams.charge for atom in new_state.atoms}
 
     toggling: List[Tuple[str, int]] = []
     for name in sorted(old_charges.keys() & new_charges.keys()):
@@ -302,39 +302,39 @@ class TitrationSite:
 
     Attributes
     ----------
-    residue_index : int
+    residueIndex : int
         Index of the residue in the OpenMM topology.
-    residue_name : str
+    residueName : str
         Name of the residue template whose states the site has (e.g. ``"AS4"``, ``"GL4"``,
         ``"HIP"``; a terminus: ``"NALA"``, ``"CALA4"``).
-    protonation_states : list of ProtonationState
+    protonationStates : list of ProtonationState
         All enumerated protonation states for this residue.
-    current_state : int, default=0
-        Index into :attr:`protonation_states` of the currently active state.
+    currentState : int, default=0
+        Index into :attr:`protonationStates` of the currently active state.
     family : str, optional
         The family the template's ``<Protons>`` block names (``family="NTERM"``), under which the
         site's pKa and reference free energy are looked up, shared by every template of the family
         (the titratable termini of ``ff19SB-constph.xml``). ``None``: the residue name is the key.
     """
 
-    residue_index: int
-    residue_name: str
-    protonation_states: List[ProtonationState]
-    current_state: int = 0
+    residueIndex: int
+    residueName: str
+    protonationStates: List[ProtonationState]
+    currentState: int = 0
     family: Optional[str] = None
 
     @property
-    def reference_key(self) -> str:
+    def referenceKey(self) -> str:
         """The key of the site's pKa and reference free energies: its family, else its residue name."""
-        return self.family if self.family is not None else self.residue_name
+        return self.family if self.family is not None else self.residueName
 
     def __repr__(self) -> str:
         family = "" if self.family is None else f", family={self.family!r}"
         return (
-            f"TitrationSite(residue_name={self.residue_name!r}, "
-            f"residue_index={self.residue_index}, "
-            f"protonation_states={self.protonation_states}, "
-            f"current_state={self.current_state}{family})"
+            f"TitrationSite(residueName={self.residueName!r}, "
+            f"residueIndex={self.residueIndex}, "
+            f"protonationStates={self.protonationStates}, "
+            f"currentState={self.currentState}{family})"
         )
 
     def getTitratableHydrogens(self) -> List[str]:
@@ -355,10 +355,10 @@ class TitrationSite:
         charge_state = {}
         result = set()
 
-        for state in self.protonation_states:
+        for state in self.protonationStates:
             for atom in state.atoms:
                 name = atom.name
-                charge = atom.nonbonded_params.charge
+                charge = atom.nonbondedParams.charge
 
                 if name not in charge_state:
                     charge_state[name] = {"zero": False, "nonzero": False}
@@ -388,9 +388,9 @@ class TitrationSite:
         list of str
             Atom names, or an empty list if no states are defined.
         """
-        if not self.protonation_states:
+        if not self.protonationStates:
             return []
-        return [atom.name for atom in self.protonation_states[0].atoms]
+        return [atom.name for atom in self.protonationStates[0].atoms]
 
     def getAtomIndices(self) -> List[Optional[int]]:
         """
@@ -402,9 +402,9 @@ class TitrationSite:
             Atom indices, or an empty list if no states are defined. Entries are
             ``None`` until the site has been bound to a concrete topology by the builder.
         """
-        if not self.protonation_states:
+        if not self.protonationStates:
             return []
-        return [atom.index for atom in self.protonation_states[0].atoms]
+        return [atom.index for atom in self.protonationStates[0].atoms]
 
     def getCurrentState(self) -> ProtonationState:
         """
@@ -413,9 +413,9 @@ class TitrationSite:
         Returns
         -------
         ProtonationState
-            The state at index :attr:`current_state`.
+            The state at index :attr:`currentState`.
         """
-        return self.protonation_states[self.current_state]
+        return self.protonationStates[self.currentState]
 
     def getRandomState(self, rng: Optional[np.random.Generator] = None) -> ProtonationState:
         """
@@ -430,24 +430,24 @@ class TitrationSite:
         Returns
         -------
         ProtonationState
-            A uniformly chosen state other than :attr:`current_state`.
+            A uniformly chosen state other than :attr:`currentState`.
 
         Raises
         ------
         ValueError
             If the site has fewer than two protonation states.
         """
-        if len(self.protonation_states) <= 1:
+        if len(self.protonationStates) <= 1:
             raise ValueError("Need at least 2 states to get an alternative")
 
         if rng is None:
             rng = np.random.default_rng()
 
-        indices = list(range(len(self.protonation_states)))
-        indices.remove(self.current_state)
+        indices = list(range(len(self.protonationStates)))
+        indices.remove(self.currentState)
 
         random_index = int(rng.choice(indices))
-        return self.protonation_states[random_index]
+        return self.protonationStates[random_index]
 
     def getCurrentStateIndex(self) -> int:
         """
@@ -456,9 +456,9 @@ class TitrationSite:
         Returns
         -------
         int
-            The value of :attr:`current_state`.
+            The value of :attr:`currentState`.
         """
-        return self.current_state
+        return self.currentState
 
     def getState(self, index: int) -> ProtonationState:
         """
@@ -467,14 +467,14 @@ class TitrationSite:
         Parameters
         ----------
         index : int
-            Index into :attr:`protonation_states`.
+            Index into :attr:`protonationStates`.
 
         Returns
         -------
         ProtonationState
             The requested state.
         """
-        return self.protonation_states[index]
+        return self.protonationStates[index]
 
     def getNumStates(self) -> int:
         """
@@ -483,9 +483,9 @@ class TitrationSite:
         Returns
         -------
         int
-            ``len(self.protonation_states)``.
+            ``len(self.protonationStates)``.
         """
-        return len(self.protonation_states)
+        return len(self.protonationStates)
 
 
 class TitrationData:
@@ -493,25 +493,25 @@ class TitrationData:
     Lightweight, indexed accessor over a collection of :class:`TitrationSite` objects.
 
     ``TitrationData`` wraps the list of titration sites produced by the builder and
-    exposes convenient ``(site_index, state_index)`` lookups of the per-state charges,
+    exposes convenient ``(siteIndex, stateIndex)`` lookups of the per-state charges,
     reference energies, proton counts, and atom indices. It is a thin metadata accessor
     over the same sites the Monte Carlo proposal and NCMC kernels use -- those read the
-    ``protonation_states`` directly rather than through these accessors. It does not modify
+    ``protonationStates`` directly rather than through these accessors. It does not modify
     the OpenMM ``System``; it only organizes existing metadata for fast access.
 
     Parameters
     ----------
-    titration_sites : list of TitrationSite
+    titrationSites : list of TitrationSite
         The titratable residues (with their protonation states) to manage.
 
     Attributes
     ----------
-    titration_sites : list of TitrationSite
+    titrationSites : list of TitrationSite
         The wrapped titration sites, in the order supplied.
     """
 
-    def __init__(self, titration_sites: List[TitrationSite]) -> None:
-        self.titration_sites = titration_sites
+    def __init__(self, titrationSites: List[TitrationSite]) -> None:
+        self.titrationSites = titrationSites
 
     def getNumSites(self) -> int:
         """
@@ -520,17 +520,17 @@ class TitrationData:
         Returns
         -------
         int
-            ``len(self.titration_sites)``.
+            ``len(self.titrationSites)``.
         """
-        return len(self.titration_sites)
+        return len(self.titrationSites)
 
-    def getAtomIndices(self, site_index: int) -> List[Optional[int]]:
+    def getAtomIndices(self, siteIndex: int) -> List[Optional[int]]:
         """
         Return the topology atom indices for a site.
 
         Parameters
         ----------
-        site_index : int
+        siteIndex : int
             Index of the titration site.
 
         Returns
@@ -538,17 +538,17 @@ class TitrationData:
         list of int
             Atom indices for the site (``None`` entries until bound to a topology).
         """
-        return self.titration_sites[site_index].getAtomIndices()
+        return self.titrationSites[siteIndex].getAtomIndices()
 
-    def getCharges(self, site_index: int, state_index: int) -> List[float]:
+    def getCharges(self, siteIndex: int, stateIndex: int) -> List[float]:
         """
         Return the per-atom partial charges of a given state of a site.
 
         Parameters
         ----------
-        site_index : int
+        siteIndex : int
             Index of the titration site.
-        state_index : int
+        stateIndex : int
             Index of the protonation state within that site.
 
         Returns
@@ -556,18 +556,18 @@ class TitrationData:
         list of float
             Partial charges, in the site's atom order.
         """
-        state = self.titration_sites[site_index].protonation_states[state_index]
-        return [atom.nonbonded_params.charge for atom in state.atoms]
+        state = self.titrationSites[siteIndex].protonationStates[stateIndex]
+        return [atom.nonbondedParams.charge for atom in state.atoms]
 
-    def getReferenceEnergy(self, site_index: int, state_index: int) -> float:
+    def getReferenceEnergy(self, siteIndex: int, stateIndex: int) -> float:
         """
         Return the per-state ``g_k`` carried on the constant-pH force-field XML ``<State>``.
 
         Parameters
         ----------
-        site_index : int
+        siteIndex : int
             Index of the titration site.
-        state_index : int
+        stateIndex : int
             Index of the protonation state within that site.
 
         Returns
@@ -579,17 +579,17 @@ class TitrationData:
             ``Delta G_ref`` loaded from ``data/reference_energies/`` by
             :class:`~protonica.titration.TitrationManager`, not this field.
         """
-        return self.titration_sites[site_index].protonation_states[state_index].reference_energy
+        return self.titrationSites[siteIndex].protonationStates[stateIndex].referenceEnergy
 
-    def getProtonCount(self, site_index: int, state_index: int) -> int:
+    def getProtonCount(self, siteIndex: int, stateIndex: int) -> int:
         """
         Return the proton count of a given state of a site.
 
         Parameters
         ----------
-        site_index : int
+        siteIndex : int
             Index of the titration site.
-        state_index : int
+        stateIndex : int
             Index of the protonation state within that site.
 
         Returns
@@ -597,20 +597,20 @@ class TitrationData:
         int
             Number of titratable protons in the state.
         """
-        return self.titration_sites[site_index].protonation_states[state_index].proton_count
+        return self.titrationSites[siteIndex].protonationStates[stateIndex].protonCount
 
 
 # ---------------------------------------------------------------------------
 # Bonded terms across the states of a site
 # ---------------------------------------------------------------------------
 
-def oriented_key(names: Sequence[str]) -> Tuple[str, ...]:
+def orientedKey(names: Sequence[str]) -> Tuple[str, ...]:
     """A key that identifies a bonded term independently of the direction it was written in."""
     forward, backward = tuple(names), tuple(reversed(names))
     return min(forward, backward)
 
 
-def bonded_term_tables(state: ProtonationState) -> Dict[str, Dict[Tuple[str, ...], Any]]:
+def bondedTermTables(state: ProtonationState) -> Dict[str, Dict[Tuple[str, ...], Any]]:
     """
     The bonded terms of a state as dictionaries keyed by oriented atom-name tuples.
 
@@ -618,16 +618,16 @@ def bonded_term_tables(state: ProtonationState) -> Dict[str, Dict[Tuple[str, ...
     "torsions": {key: [(periodicity, phase, k), ...]}}``, the torsion lists sorted.
     """
     bonds = {tuple(sorted(t.atoms)): (t.length, t.k) for t in state.bonds}
-    angles = {oriented_key(t.atoms): (t.angle, t.k) for t in state.angles}
+    angles = {orientedKey(t.atoms): (t.angle, t.k) for t in state.angles}
     torsions: Dict[Tuple[str, ...], List[Tuple[int, float, float]]] = {}
     for t in state.torsions:
-        torsions.setdefault(oriented_key(t.atoms), []).append((t.periodicity, t.phase, t.k))
+        torsions.setdefault(orientedKey(t.atoms), []).append((t.periodicity, t.phase, t.k))
     for terms in torsions.values():
         terms.sort()
     return {"bonds": bonds, "angles": angles, "torsions": torsions}
 
 
-def state_dependent_terms(site: "TitrationSite") -> Dict[str, List[Tuple[str, ...]]]:
+def stateDependentTerms(site: "TitrationSite") -> Dict[str, List[Tuple[str, ...]]]:
     """
     The bonded terms of a site whose parameters differ between any two of its states.
 
@@ -641,8 +641,8 @@ def state_dependent_terms(site: "TitrationSite") -> Dict[str, List[Tuple[str, ..
     ValueError
         If some states carry a CMAP term and others none, or the CMAP atoms differ.
     """
-    states = site.protonation_states
-    tables = [bonded_term_tables(s) for s in states]
+    states = site.protonationStates
+    tables = [bondedTermTables(s) for s in states]
     out: Dict[str, List[Tuple[str, ...]]] = {}
     for kind, absent in (("bonds", None), ("angles", None), ("torsions", [])):
         keys = sorted({k for t in tables for k in t[kind]})
@@ -650,11 +650,11 @@ def state_dependent_terms(site: "TitrationSite") -> Dict[str, List[Tuple[str, ..
                      if any(t[kind].get(k, absent) != tables[0][kind].get(k, absent) for t in tables[1:])]
     cmaps = [s.cmap for s in states]
     if any(c is None for c in cmaps) != all(c is None for c in cmaps):
-        raise ValueError(f"{site.residue_name} {site.residue_index}: some states carry a CMAP term and others do not")
+        raise ValueError(f"{site.residueName} {site.residueIndex}: some states carry a CMAP term and others do not")
     out["cmap"] = []
     if cmaps[0] is not None:
         if any(c.atoms != cmaps[0].atoms for c in cmaps):
-            raise ValueError(f"{site.residue_name} {site.residue_index}: the CMAP atoms differ between states")
+            raise ValueError(f"{site.residueName} {site.residueIndex}: the CMAP atoms differ between states")
         if any(c.size != cmaps[0].size or list(c.energies) != list(cmaps[0].energies) for c in cmaps[1:]):
             out["cmap"] = [cmaps[0].atoms]
     return out
@@ -666,24 +666,24 @@ SHIPPED_FORCE_FIELD = "amber10-constph.xml"
 SHIPPED_REFERENCE_LABEL = "amber10"
 
 
-def foreign_state_sources(sites: Sequence["TitrationSite"]) -> List[str]:
+def foreignStateSources(sites: Sequence["TitrationSite"]) -> List[str]:
     """
     The XML files, other than :data:`SHIPPED_FORCE_FIELD`, that the sites' states were read from
     (their absolute paths): states the shipped reference free energies are not calibrated for.
     States with no recorded source (built by hand) are not counted.
     """
-    return sorted({state.source for site in sites for state in site.protonation_states
+    return sorted({state.source for site in sites for state in site.protonationStates
                    if state.source is not None and state.source != SHIPPED_FORCE_FIELD})
 
 
-def has_state_dependent_terms(sites: Sequence["TitrationSite"]) -> bool:
+def hasStateDependentTerms(sites: Sequence["TitrationSite"]) -> bool:
     """Whether any site switches a bonded or CMAP term, or a Lennard-Jones parameter, with its state."""
     for site in sites:
-        if any(state_dependent_terms(site).values()):
+        if any(stateDependentTerms(site).values()):
             return True
         for name in site.getAtomNames():
-            lj = {(a.nonbonded_params.sigma, a.nonbonded_params.epsilon)
-                  for s in site.protonation_states for a in s.atoms if a.name == name}
+            lj = {(a.nonbondedParams.sigma, a.nonbondedParams.epsilon)
+                  for s in site.protonationStates for a in s.atoms if a.name == name}
             if len(lj) > 1:
                 return True
     return False

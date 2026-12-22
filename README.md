@@ -100,27 +100,27 @@ A minimal constant-pH run on a capped aspartate model compound:
 from openmm import app, unit as u
 from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
-from protonica.calibration import build_solvated_model_compound
+from protonica.calibration import buildSolvatedModelCompound
 
 ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
-sim = build_solvated_model_compound(
+sim = buildSolvatedModelCompound(
     app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")), ff,
-    hydrodef_xml=str(DATA_DIR / "carboxylprotons.xml"), extra_forcefield_files=["tip3p.xml"],
+    hydrodefXML=str(DATA_DIR / "carboxylprotons.xml"), extraForcefieldFiles=["tip3p.xml"],
     padding_nm=1.2, temperature=298.15 * u.kelvin,
-    pressure_bar=1.0, equilibration_steps=50_000,   # the 1 bar the reference energies assume
+    pressure_bar=1.0, equilibrationSteps=50_000,   # the 1 bar the reference energies assume
 )
 sim.setpH(4.0)
-sim.openProtonationLog("asp_states.pro", system_name="ACE-ASP-NME", overwrite=True)
-sim.runCpHMD(iterations=500, md_steps_per_iteration=1000)   # 500 sweeps · 2 ps MD each
+sim.openProtonationLog("asp_states.pro", systemName="ACE-ASP-NME", overwrite=True)
+sim.runCpHMD(iterations=500, mdStepsPerIteration=1000)   # 500 sweeps · 2 ps MD each
 sim.closeProtonationLog()
-print(f"acceptance: {sim.acceptance_rate:.2f}")
+print(f"acceptance: {sim.acceptanceRate:.2f}")
 
 from protonica.analysis import TitrationCurves
-point = TitrationCurves.from_logs("asp_states.pro").sites[0].points[0]
+point = TitrationCurves.fromLogs("asp_states.pro").sites[0].points[0]
 print(f"protonated at pH 4.0: {point.fraction:.2f}")     # ~0.5: pH 4.0 is aspartate's pKa
 ```
 
-Pass `hybrid=HybridGBOptions()` (from `protonica.hybrid`) to `build_solvated_model_compound`, or to
+Pass `hybrid=HybridGBOptions()` (from `protonica.hybrid`) to `buildSolvatedModelCompound`, or to
 `CpHSimulation`, to titrate with the hybrid engine instead.
 
 The reference free energies $\Delta G_\mathrm{ref}$ that enter the acceptance criterion are distributed with the

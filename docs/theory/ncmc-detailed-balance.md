@@ -147,7 +147,7 @@ the negated velocity half a step ahead, and $\bar z$ means $R$ applied to $z$. $
 leapfrog's own time reversal (one frictionless step from $R(x(t), u)$ lands on $x(t-\Delta t)$), and the
 friction and noise of the integrator are symmetric under it. A rejected move restores $x_0$ and sets
 $R(u_0)$, computed with the old state's forces before the switch
-({func}`~protonica.ncmc.leapfrog_reversed_velocities`); every change of velocities is projected onto the
+({func}`~protonica.ncmc.leapfrogReversedVelocities`); every change of velocities is projected onto the
 constraints. A structural integrator that keeps synchronous velocities needs no conversion and is
 reversed by $u \mapsto -u$; Protonica treats any integrator it does not know to be leapfrog that way and
 warns unless it is a `CustomIntegrator`.
@@ -237,5 +237,5 @@ directions, keeping the proposal ratio symmetric as assumed in the {doc}`accepta
 The deterministic switch integrator and its momentum handling are in {mod}`protonica.integrator`. The
 protocol and the work accumulator are in {mod}`protonica.ncmc`, and the parameter path they drive is
 delivered by {mod}`protonica.offsets` (see {doc}`parameter offsets <parameter-offsets>`). The velocity
-treatment on rejection is the `rejection_velocities` option (see {doc}`../guide/titration-settings`).
+treatment on rejection is the `rejectionVelocities` option (see {doc}`../guide/titration-settings`).
 ```

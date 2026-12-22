@@ -11,7 +11,7 @@ indices and rejects the unimplemented whole-system-relaxes mode.
 The propagator also has to leave the box and the momenta alone: it omits ``addUpdateContextState``,
 which is where a Monte Carlo barostat attempts its volume moves and an Andersen thermostat its
 velocity collisions, so neither can act during a switch (the driver-side guards for propagators
-built elsewhere are ``protonica.ncmc.suspend_barostats`` and ``suspend_thermostats``, tested in
+built elsewhere are ``protonica.ncmc.suspendBarostats`` and ``suspendThermostats``, tested in
 test_ncmc.py).
 """
 import numpy as np
@@ -91,9 +91,9 @@ def _titratable_topology():
     return top
 
 
-def _site(residue_index):
-    return TitrationSite(residue_index=residue_index, residue_name="AS4",
-                         protonation_states=[ProtonationState(proton_count=0)], current_state=0)
+def _site(residueIndex):
+    return TitrationSite(residueIndex=residueIndex, residueName="AS4",
+                         protonationStates=[ProtonationState(protonCount=0)], currentState=0)
 
 
 def _barostatted_lj_context(compound, box=2.5, n=64):
@@ -138,13 +138,13 @@ def _switching_sites():
         return ProtonationState(
             atoms=[Atom(name, index, NonBondedParams(q, 0.3, 0.5))
                    for name, index, q in charges],
-            proton_count=protons)
+            protonCount=protons)
 
     return [
-        TitrationSite(residue_index=0, residue_name="CYS", current_state=0,
-                      protonation_states=[state([("A", 0, 0.4)], 1), state([("A", 0, -0.6)], 0)]),
-        TitrationSite(residue_index=1, residue_name="HIS", current_state=0,
-                      protonation_states=[state([("B", 1, 0.3)], 2), state([("B", 1, -0.1)], 1),
+        TitrationSite(residueIndex=0, residueName="CYS", currentState=0,
+                      protonationStates=[state([("A", 0, 0.4)], 1), state([("A", 0, -0.6)], 0)]),
+        TitrationSite(residueIndex=1, residueName="HIS", currentState=0,
+                      protonationStates=[state([("B", 1, 0.3)], 2), state([("B", 1, -0.1)], 1),
                                           state([("B", 1, 0.1)], 1)]),
     ]
 
@@ -235,7 +235,7 @@ def test_selectFrozenAtoms_solute_freezes_non_water():
 
 def test_selectFrozenAtoms_titratable_freezes_only_titratable_residues():
     # "titratable" = only residues hosting a site: AS4 (0,1,2); ALA and water relax.
-    frozen = selectFrozenAtoms(_titratable_topology(), "titratable", titration_sites=[_site(0)])
+    frozen = selectFrozenAtoms(_titratable_topology(), "titratable", titrationSites=[_site(0)])
     assert frozen == {0, 1, 2}
 
 
@@ -262,7 +262,7 @@ def test_selectFrozenAtoms_titratable_missing_residue_index_raises():
     # A titration site pointing at a residue index absent from the topology gets a descriptive
     # ValueError, not a bare KeyError (the sites and the topology must come from the same system).
     with pytest.raises(ValueError, match="residue index"):
-        selectFrozenAtoms(_titratable_topology(), "titratable", titration_sites=[_site(999)])
+        selectFrozenAtoms(_titratable_topology(), "titratable", titrationSites=[_site(999)])
 
 
 def test_integrator_indices_match_the_compound_layout():
@@ -286,12 +286,12 @@ def test_createCpHMDIntegrator_applies_non_default_parameters():
     # The defaults are exercised everywhere else; pin that the non-default knobs actually reach both
     # integrators of the compound (index 0 Langevin MD, index 1 NCMC velocity-Verlet).
     integ = createCpHMDIntegrator(
-        langevin_temperature=310.0 * u.kelvin,
-        langevin_friction_coefficient=2.0 * u.picosecond**-1,
-        langevin_stepsize=1.5 * u.femtosecond,
-        langevin_constraint_tolerance=1e-6,
-        vv_stepsize=0.5 * u.femtosecond,
-        vv_constraint_tolerance=1e-7,
+        langevinTemperature=310.0 * u.kelvin,
+        langevinFrictionCoefficient=2.0 * u.picosecond**-1,
+        langevinStepsize=1.5 * u.femtosecond,
+        langevinConstraintTolerance=1e-6,
+        vvStepsize=0.5 * u.femtosecond,
+        vvConstraintTolerance=1e-7,
     )
     md = integ.getIntegrator(MD_INTEGRATOR_INDEX)
     ncmc = integ.getIntegrator(NCMC_INTEGRATOR_INDEX)
@@ -404,7 +404,7 @@ def test_thermostat_does_not_redraw_velocities_during_ncmc_propagation():
     thermostat = mm.AndersenThermostat(298.15 * u.kelvin, 1000.0 / u.picosecond)
     thermostat.setRandomNumberSeed(31)
     system.addForce(thermostat)
-    compound = createCpHMDIntegrator(langevin_temperature=298.15 * u.kelvin)
+    compound = createCpHMDIntegrator(langevinTemperature=298.15 * u.kelvin)
     ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions(np.zeros((32, 3)) * u.nanometer)
     ctx.setVelocitiesToTemperature(298.15 * u.kelvin, 5)
@@ -433,7 +433,7 @@ def test_ncmc_propagator_conserves_energy_with_constraints():
     for i in range(3):
         ext.addParticle(i, [])
     system.addForce(ext)
-    compound = createCpHMDIntegrator(vv_stepsize=1.0 * u.femtoseconds)
+    compound = createCpHMDIntegrator(vvStepsize=1.0 * u.femtoseconds)
     ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions([mm.Vec3(0.1, 0, 0), mm.Vec3(0.1 + 0.0957, 0, 0),
                       mm.Vec3(0.1 + 0.024, 0.0927, 0)] * u.nanometer)
@@ -455,7 +455,7 @@ def test_ncmc_propagator_conserves_energy_with_constraints():
 # ---------------------------------------------------------------------------
 # The on-device switching program
 #
-# With titration_sites and steps_per_segment, the propagator carries the whole NCMC segment --
+# With titrationSites and stepsPerSegment, the propagator carries the whole NCMC segment --
 # perturbation, work accumulation, propagation -- so one step() is one segment and NCMCDriver runs
 # a switch with a single call. Without them it is the plain per-MD-step propagator every test above
 # exercises, which is what keeps a caller-supplied CompoundIntegrator working.
@@ -475,16 +475,16 @@ def test_ncmcOnDeviceSwitch_ignores_a_stock_integrator():
 
 def test_on_device_propagator_reports_its_protocol_and_globals():
     sites = _switching_sites()
-    compound = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=8)
+    compound = createCpHMDIntegrator(titrationSites=sites, stepsPerSegment=8)
     switch = ncmcOnDeviceSwitch(compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
-    assert switch.steps_per_segment == 8
-    assert switch.segment_order == SEGMENT_ORDER_SYMMETRIC                  # the default
+    assert switch.stepsPerSegment == 8
+    assert switch.segmentOrder == SEGMENT_ORDER_SYMMETRIC                  # the default
     # One global per NON-reference state: 1 for the two-state site, 2 for the three-state one.
     assert switch.driveable == set(ProtonationLambdas(sites).names())
     assert len(switch.driveable) == 3
-    legacy = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=7,
-                                   segment_order=SEGMENT_ORDER_PERTURB_FIRST)
-    assert ncmcOnDeviceSwitch(legacy.getIntegrator(NCMC_INTEGRATOR_INDEX)).segment_order \
+    legacy = createCpHMDIntegrator(titrationSites=sites, stepsPerSegment=7,
+                                   segmentOrder=SEGMENT_ORDER_PERTURB_FIRST)
+    assert ncmcOnDeviceSwitch(legacy.getIntegrator(NCMC_INTEGRATOR_INDEX)).segmentOrder \
         == SEGMENT_ORDER_PERTURB_FIRST
 
 
@@ -497,25 +497,25 @@ def test_on_device_propagator_unrolls_the_propagation():
     n_globals = len(ProtonationLambdas(sites).names())
     plain = createCpHMDIntegrator()
     per_step = len(_program(plain.getIntegrator(NCMC_INTEGRATOR_INDEX)))
-    for segment_order, counts in ((SEGMENT_ORDER_SYMMETRIC, (2, 6, 24)),
+    for segmentOrder, counts in ((SEGMENT_ORDER_SYMMETRIC, (2, 6, 24)),
                                   (SEGMENT_ORDER_PERTURB_FIRST, (1, 5, 25))):
-        for steps_per_segment in counts:
-            compound = createCpHMDIntegrator(titration_sites=sites,
-                                             steps_per_segment=steps_per_segment,
-                                             segment_order=segment_order)
+        for stepsPerSegment in counts:
+            compound = createCpHMDIntegrator(titrationSites=sites,
+                                             stepsPerSegment=stepsPerSegment,
+                                             segmentOrder=segmentOrder)
             program = _program(compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
             constrain_positions = program.count(mm.CustomIntegrator.ConstrainPositions)
-            assert constrain_positions == steps_per_segment
+            assert constrain_positions == stepsPerSegment
             # 2 energy reads + index + lambda + one write per switching global, and the propagation
             # -- the same length whichever side of the perturbation the steps sit on.
-            assert len(program) == 4 + n_globals + steps_per_segment * per_step
+            assert len(program) == 4 + n_globals + stepsPerSegment * per_step
 
 
 def test_on_device_propagator_with_zero_propagation_has_no_dynamics():
-    # steps_per_segment=0 is the instantaneous limit the correctness tests use: perturbation and
+    # stepsPerSegment=0 is the instantaneous limit the correctness tests use: perturbation and
     # work only, no propagation at all.
     sites = _switching_sites()
-    compound = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=0)
+    compound = createCpHMDIntegrator(titrationSites=sites, stepsPerSegment=0)
     program = _program(compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert mm.CustomIntegrator.ComputePerDof not in program
     assert (program.count(mm.CustomIntegrator.ComputeGlobal)
@@ -526,7 +526,7 @@ def test_on_device_propagator_with_zero_propagation_has_no_dynamics():
 def test_on_device_propagator_has_no_update_context_state_step():
     # The invariant of test_ncmc_propagator_has_no_update_context_state_step must survive the
     # bigger program: a barostat or thermostat still cannot act during a switch.
-    compound = createCpHMDIntegrator(titration_sites=_switching_sites(), steps_per_segment=6)
+    compound = createCpHMDIntegrator(titrationSites=_switching_sites(), stepsPerSegment=6)
     program = _program(compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert program
     assert mm.CustomIntegrator.UpdateContextState not in program
@@ -535,7 +535,7 @@ def test_on_device_propagator_has_no_update_context_state_step():
 def test_on_device_propagator_keeps_the_freeze_mask():
     # setFrozenAtoms writes the per-DOF 'mobile' variable, which the bigger program still carries.
     sites = _switching_sites()
-    compound = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=4)
+    compound = createCpHMDIntegrator(titrationSites=sites, stepsPerSegment=4)
     system = _switching_system(sites)
     ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
@@ -551,7 +551,7 @@ def test_on_device_propagator_needs_the_globals_registered_first():
     # has to: offsets cannot be added to a live Context), so this only bites someone assembling a
     # Context by hand -- and it should bite loudly rather than silently not switching.
     sites = _switching_sites()
-    compound = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=2)
+    compound = createCpHMDIntegrator(titrationSites=sites, stepsPerSegment=2)
     bare = mm.System()                                   # no ProtonationLambdas registered
     nb = mm.NonbondedForce()
     for _ in sites:
@@ -563,47 +563,47 @@ def test_on_device_propagator_needs_the_globals_registered_first():
 
 
 def test_createCpHMDIntegrator_requires_both_on_device_arguments():
-    # Half a specification cannot build the program: the propagation is unrolled steps_per_segment
+    # Half a specification cannot build the program: the propagation is unrolled stepsPerSegment
     # times and needs one addComputeGlobal per site global, so both are structural.
-    with pytest.raises(ValueError, match="both titration_sites and steps_per_segment"):
-        createCpHMDIntegrator(titration_sites=_switching_sites())
-    with pytest.raises(ValueError, match="both titration_sites and steps_per_segment"):
-        createCpHMDIntegrator(steps_per_segment=10)
+    with pytest.raises(ValueError, match="both titrationSites and stepsPerSegment"):
+        createCpHMDIntegrator(titrationSites=_switching_sites())
+    with pytest.raises(ValueError, match="both titrationSites and stepsPerSegment"):
+        createCpHMDIntegrator(stepsPerSegment=10)
 
 
 def test_createCpHMDIntegrator_rejects_negative_steps_per_segment():
     with pytest.raises(ValueError, match=">= 0"):
-        createCpHMDIntegrator(titration_sites=_switching_sites(), steps_per_segment=-1)
+        createCpHMDIntegrator(titrationSites=_switching_sites(), stepsPerSegment=-1)
 
 
 def test_armNCMCSwitch_writes_the_edge_and_resets_the_accumulator():
     sites = _switching_sites()
     lambdas = ProtonationLambdas(sites)
-    compound = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=2)
+    compound = createCpHMDIntegrator(titrationSites=sites, stepsPerSegment=2)
     propagator = compound.getIntegrator(NCMC_INTEGRATOR_INDEX)
     propagator.setGlobalVariableByName("ncmc_work", 12.5)          # stale value from a past switch
     propagator.setGlobalVariableByName("ncmc_index", 99.0)
 
     coefficients = {name: (0.0, 0.0) for name in lambdas.names()}
     coefficients.update(lambdas.edge(1, 1, 2))                     # a non-reference cross-fade
-    armNCMCSwitch(propagator, coefficients, n_segments=40)
+    armNCMCSwitch(propagator, coefficients, numSegments=40)
 
     assert readNCMCWork(propagator) == 0.0
     assert propagator.getGlobalVariableByName("ncmc_index") == 0.0
     assert propagator.getGlobalVariableByName("ncmc_nseg") == 40.0
     # State 1 ramps down and state 2 ramps up; the two-state site's global stands still.
-    assert propagator.getGlobalVariableByName(f"{lambdas.global_name(1, 1)}_start") == 1.0
-    assert propagator.getGlobalVariableByName(f"{lambdas.global_name(1, 1)}_delta") == -1.0
-    assert propagator.getGlobalVariableByName(f"{lambdas.global_name(1, 2)}_start") == 0.0
-    assert propagator.getGlobalVariableByName(f"{lambdas.global_name(1, 2)}_delta") == 1.0
-    assert propagator.getGlobalVariableByName(f"{lambdas.global_name(0, 1)}_delta") == 0.0
+    assert propagator.getGlobalVariableByName(f"{lambdas.globalName(1, 1)}_start") == 1.0
+    assert propagator.getGlobalVariableByName(f"{lambdas.globalName(1, 1)}_delta") == -1.0
+    assert propagator.getGlobalVariableByName(f"{lambdas.globalName(1, 2)}_start") == 0.0
+    assert propagator.getGlobalVariableByName(f"{lambdas.globalName(1, 2)}_delta") == 1.0
+    assert propagator.getGlobalVariableByName(f"{lambdas.globalName(0, 1)}_delta") == 0.0
 
 
 def test_armNCMCSwitch_rejects_a_global_the_propagator_cannot_drive():
     # Building the integrator from different titration sites than the switch uses has to fail
     # loudly rather than silently leaving that site behind.
     sites = _switching_sites()
-    compound = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=2)
+    compound = createCpHMDIntegrator(titrationSites=sites, stepsPerSegment=2)
     with pytest.raises(Exception):
         armNCMCSwitch(compound.getIntegrator(NCMC_INTEGRATOR_INDEX),
-                      {"protonica_lambda_9_1": (0.0, 1.0)}, n_segments=4)
+                      {"protonica_lambda_9_1": (0.0, 1.0)}, numSegments=4)

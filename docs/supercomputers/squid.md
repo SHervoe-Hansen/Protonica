@@ -74,7 +74,7 @@ if node.size != GPUS_PER_NODE:                       # 8 on SQUID
     sys.exit(f"{node.size} ranks on this node, but GPUS_PER_NODE = {GPUS_PER_NODE}")
 platform = mm.Platform.getPlatformByName("CUDA")
 properties = {"Precision": "mixed", "DeviceIndex": str(node.rank)}
-sim = CpHSimulation(..., platform=platform, platform_properties=properties)
+sim = CpHSimulation(..., platform=platform, platformProperties=properties)
 ```
 
 The check is worth its three lines: it is what turned the wrong launch line below into an error after

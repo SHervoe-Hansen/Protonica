@@ -19,7 +19,7 @@ What they check, and why it matters
   quantifies this: it compares a small-lambda-step energy difference at single / mixed / double
   precision on one fixed configuration, and asserts that mixed tracks double. The single-vs-
   double gap it prints is the discussion point -- it is why production and calibration should
-  use ``platform_properties={"Precision": "mixed"}`` (or double).
+  use ``platformProperties={"Precision": "mixed"}`` (or double).
 
 * PARAMETER OFFSETS. The production switch drives NonbondedForce global parameters
   (``Context.setParameter``) rather than rewriting per-particle charges, so it is not bit-identical
@@ -44,9 +44,9 @@ from protonica.protonationbuilder import ProtonationBuilder
 from protonica.moves import Proposal
 from protonica.calibration import (
     CalibrationProtocol,
-    build_solvated_model_compound,
-    calibrate_site,
-    identify_transformations,
+    buildSolvatedModelCompound,
+    calibrateSite,
+    identifyTransformations,
 )
 from ._amber_inputs import amber_input
 
@@ -74,17 +74,17 @@ pytestmark = [
 def _cys_model_compound(precision="mixed", padding_nm=1.0, **switch_kwargs):
     """A small solvated ACE-CYS-NME model compound on CUDA at the given precision.
 
-    Extra keyword arguments go on to ``build_solvated_model_compound``, which is how a test picks
-    the switching protocol (``perturbation_steps`` / ``propagation_steps`` / ``ncmc_driver``).
+    Extra keyword arguments go on to ``buildSolvatedModelCompound``, which is how a test picks
+    the switching protocol (``perturbationSteps`` / ``propagationSteps`` / ``ncmcDriver``).
     That has to be settled here rather than afterwards: :class:`CpHSimulation` builds the
     propagator's switching program to match the driver it is given, and the program is unrolled
-    for one ``steps_per_segment``, so a driver reassigned later would disagree with it.
+    for one ``stepsPerSegment``, so a driver reassigned later would disagree with it.
     """
-    cph_ff = CpHForceField(_XML)
-    sim = build_solvated_model_compound(
-        amber_input("CYS"), cph_ff, hydrodef_xml=_HDEF,
-        extra_forcefield_files=["tip3p.xml"], padding_nm=padding_nm,
-        platform=CUDA, platform_properties={"Precision": precision},
+    cphFF = CpHForceField(_XML)
+    sim = buildSolvatedModelCompound(
+        amber_input("CYS"), cphFF, hydrodefXML=_HDEF,
+        extraForcefieldFiles=["tip3p.xml"], padding_nm=padding_nm,
+        platform=CUDA, platformProperties={"Precision": precision},
         **switch_kwargs,
     )
     sim.setpH(8.5)                                          # CYS pKa
@@ -108,8 +108,8 @@ def test_cuda_build_and_run_is_finite_and_sane():
     # A valid protonation trajectory and a sane acceptance rate (moves were attempted, and the
     # rate is a real fraction -- not nan, which is what noisy/NaN work would produce).
     assert all(0 <= s < site.getNumStates() for s in final)
-    assert sim.titration.n_attempts > 0
-    assert 0.0 <= sim.acceptance_rate <= 1.0
+    assert sim.titration.numAttempts > 0
+    assert 0.0 <= sim.acceptanceRate <= 1.0
     # Energy is still finite after the run (no NaN blow-up from the switching).
     post = (sim.context.getState(getEnergy=True).getPotentialEnergy()
             .value_in_unit(u.kilojoule_per_mole))
@@ -118,14 +118,14 @@ def test_cuda_build_and_run_is_finite_and_sane():
 
 def test_cuda_short_calibration_is_finite():
     sim = _cys_model_compound(precision="mixed")
-    protocol = CalibrationProtocol(n_windows=6, equilibration_steps=200, production_steps=1000,
-                                   sample_interval=100, n_bootstrap=50, seed=1)
-    result = calibrate_site(sim, protocol)
+    protocol = CalibrationProtocol(numWindows=6, equilibrationSteps=200, productionSteps=1000,
+                                   sampleInterval=100, numBootstrap=50, seed=1)
+    result = calibrateSite(sim, protocol)
     assert set(result) == {"default"}
-    delta_g, std = result["default"]
-    assert math.isfinite(delta_g)
+    deltaG, std = result["default"]
+    assert math.isfinite(deltaG)
     assert math.isfinite(std) and std >= 0.0
-    print(f"\n[CUDA mixed] CYS charging Delta G_ref = {delta_g:.2f} +/- {std:.2f} kJ/mol "
+    print(f"\n[CUDA mixed] CYS charging Delta G_ref = {deltaG:.2f} +/- {std:.2f} kJ/mol "
           f"(SHORT/unconverged -- scale the protocol for production)")
 
 
@@ -143,7 +143,7 @@ def test_cuda_precision_energy_difference_mixed_tracks_double():
     site = sim.titrationSites[0]
     lambdas = sim._lambdas
 
-    transform = identify_transformations(site, ["default"])[0]
+    transform = identifyTransformations(site, ["default"])[0]
 
     def energy_difference(precision, lam_step=0.1):
         context = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtoseconds),
@@ -152,8 +152,8 @@ def test_cuda_precision_energy_difference_mixed_tracks_double():
 
         def energy(lam):
             # the production path: the site's globals a fraction lam along the edge
-            for name, value in lambdas.interpolated(0, transform.protonated_state,
-                                                    transform.deprotonated_state, lam).items():
+            for name, value in lambdas.interpolated(0, transform.protonatedState,
+                                                    transform.deprotonatedState, lam).items():
                 context.setParameter(name, value)
             return (context.getState(getEnergy=True).getPotentialEnergy()
                     .value_in_unit(u.kilojoule_per_mole))
@@ -186,10 +186,10 @@ def test_cuda_charge_update_matches_fresh_pme_context():
     positions = sim.context.getState(getPositions=True).getPositions()
     site = sim.titrationSites[0]
 
-    transform = identify_transformations(site, ["default"])[0]
+    transform = identifyTransformations(site, ["default"])[0]
 
     # Switch to the deprotonated state via the production path: the site's globals.
-    sim._lambdas.set_state(sim.context, 0, transform.deprotonated_state)
+    sim._lambdas.setState(sim.context, 0, transform.deprotonatedState)
     updated = (sim.context.getState(getEnergy=True).getPotentialEnergy()
                .value_in_unit(u.kilojoule_per_mole))
 
@@ -197,7 +197,7 @@ def test_cuda_charge_update_matches_fresh_pme_context():
     fresh_context = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtoseconds),
                                CUDA, {"Precision": "mixed"})
     fresh_context.setPositions(positions)
-    sim._lambdas.set_state(fresh_context, 0, transform.deprotonated_state)
+    sim._lambdas.setState(fresh_context, 0, transform.deprotonatedState)
     fresh = (fresh_context.getState(getEnergy=True).getPotentialEnergy()
              .value_in_unit(u.kilojoule_per_mole))
 
@@ -224,7 +224,7 @@ def _energy_kJ(context):
     return context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
 
 
-def _fresh_context_energy_in_state(system, positions, site, state_index, platform, precision):
+def _fresh_context_energy_in_state(system, positions, site, stateIndex, platform, precision):
     """
     Ground-truth energy of a protonation state, built the direct way (no offset globals driven).
 
@@ -241,11 +241,11 @@ def _fresh_context_energy_in_state(system, positions, site, state_index, platfor
                 if force.getGlobalParameterName(j).startswith("protonica_lambda_"):
                     force.setGlobalParameterDefaultValue(j, 0.0)
     nonbonded = next(f for f in clean.getForces() if isinstance(f, mm.NonbondedForce))
-    reference = site.protonation_states[0]
-    target = site.protonation_states[state_index]
+    reference = site.protonationStates[0]
+    target = site.protonationStates[stateIndex]
     LinearPerturbation().apply(nonbonded, reference.atoms, target.atoms, 1.0,
                                reference.exceptions, target.exceptions,
-                               ignore_offsets=True)        # every global is zero: base is what runs
+                               ignoreOffsets=True)        # every global is zero: base is what runs
     context = mm.Context(clean, mm.VerletIntegrator(1.0 * u.femtoseconds), platform,
                          {"Precision": precision})
     context.setPositions(positions)
@@ -263,15 +263,15 @@ def test_cuda_offset_switch_matches_direct_build_per_state(precision, tol):
     site = sim.titrationSites[0]
 
     worst = 0.0
-    for state_index in range(site.getNumStates()):
-        sim.protonation.setStateVector([state_index])              # drive the switch via offset globals
+    for stateIndex in range(site.getNumStates()):
+        sim.protonation.setStateVector([stateIndex])              # drive the switch via offset globals
         offset_energy = _energy_kJ(sim.context)
         direct_energy = _fresh_context_energy_in_state(
-            sim.system, positions, site, state_index, CUDA, precision)
+            sim.system, positions, site, stateIndex, CUDA, precision)
         gap = abs(offset_energy - direct_energy)
         worst = max(worst, gap)
         assert math.isfinite(offset_energy) and math.isfinite(direct_energy)
-        assert gap < tol, (f"state {state_index} at {precision}: offset {offset_energy:.4f} vs "
+        assert gap < tol, (f"state {stateIndex} at {precision}: offset {offset_energy:.4f} vs "
                            f"direct {direct_energy:.4f} kJ/mol (gap {gap:.4f})")
     print(f"\n[CUDA {precision}] offset-vs-direct energy: worst per-state gap = {worst:.6f} kJ/mol "
           f"(tol {tol})")
@@ -284,8 +284,8 @@ def test_cuda_offset_switch_work_telescopes_to_delta_U():
     # segment) and the work accumulation together, on CUDA mixed precision.
     # The protocol is chosen at construction, not by reassigning the driver afterwards: the
     # propagator's switching program is built to match the driver and unrolled for its
-    # steps_per_segment, so the two cannot be made to disagree on a live Context.
-    sim = _cys_model_compound(precision="mixed", perturbation_steps=50, propagation_steps=0)
+    # stepsPerSegment, so the two cannot be made to disagree on a live Context.
+    sim = _cys_model_compound(precision="mixed", perturbationSteps=50, propagationSteps=0)
 
     old, new = 0, 1
     sim.protonation.setStateVector([old])
@@ -295,7 +295,7 @@ def test_cuda_offset_switch_work_telescopes_to_delta_U():
     sim.protonation.setStateVector([old])                          # back to old before the switch
     delta_u = u_new - u_old
 
-    work = sim.titration.ncmc_move.run(Proposal(sites=[0], old_states=[old], new_states=[new]))[0]
+    work = sim.titration.ncmcMove.run(Proposal(sites=[0], oldStates=[old], newStates=[new]))[0]
     work_kJ = work.value_in_unit(u.kilojoule_per_mole)
     print(f"\n[CUDA mixed] offset switch work = {work_kJ:.4f} kJ/mol, Delta U = {delta_u:.4f} "
           f"kJ/mol (|diff| = {abs(work_kJ - delta_u):.6f})")
@@ -333,30 +333,30 @@ def _load_hewl_pdb():
 @pytest.mark.parametrize("on_device,tol", [(False, 2.0), (True, 1e-2)])
 def test_cuda_offset_switch_on_solvated_hewl_telescopes(on_device, tol):
     # Run once with the switch driven segment by segment from Python and once with it carried by
-    # the propagator (createCpHMDIntegrator(titration_sites=..., steps_per_segment=...)). Both must
+    # the propagator (createCpHMDIntegrator(titrationSites=..., stepsPerSegment=...)). Both must
     # telescope, but not equally well: the on-device path reuses each segment's final energy as the
     # next one's starting energy, so the sum cancels term by term instead of accumulating
     # mixed-precision round-off twice per segment, and it holds a ~100x tighter tolerance here.
-    cph_ff = CpHForceField(_XML)
-    cph_ff.loadFile("tip3p.xml")
-    builder = ProtonationBuilder(_load_hewl_pdb(), cph_ff, hydrodef_xml=_HDEF)
+    cphFF = CpHForceField(_XML)
+    cphFF.loadFile("tip3p.xml")
+    builder = ProtonationBuilder(_load_hewl_pdb(), cphFF, hydrodefXML=_HDEF)
     titratable = [index for index, _ in builder.findTitratableResidues()]
-    sites = builder.initializeTitrationSites(titratable, add_hydrogen=True, auto_fix_h=True,
+    sites = builder.initializeTitrationSites(titratable, addHydrogen=True, autoFixH=True,
                                              verbose=False)
 
     modeller = app.Modeller(builder.getTopology(), builder.getPositions())
-    modeller.addSolvent(cph_ff, model="tip3p", padding=1.0 * u.nanometer, neutralize=False)
-    system = cph_ff.createSystem(modeller.topology, nonbondedMethod=app.PME,
+    modeller.addSolvent(cphFF, model="tip3p", padding=1.0 * u.nanometer, neutralize=False)
+    system = cphFF.createSystem(modeller.topology, nonbondedMethod=app.PME,
                                  nonbondedCutoff=1.0 * u.nanometer,
                                  constraints=app.HBonds, rigidWater=True)
 
-    switch_kwargs = dict(titration_sites=sites, steps_per_segment=0) if on_device else {}
+    switch_kwargs = dict(titrationSites=sites, stepsPerSegment=0) if on_device else {}
     sim = CpHSimulation(
         modeller.topology, system,
-        createCpHMDIntegrator(langevin_temperature=298.15 * u.kelvin, **switch_kwargs),
-        sites, platform=CUDA, platform_properties={"Precision": "mixed"}, freeze="solute",
-        ncmc_driver=NCMCDriver(n_segments=50,
-                               propagation_kernel=PropagationKernel(steps_per_segment=0)))
+        createCpHMDIntegrator(langevinTemperature=298.15 * u.kelvin, **switch_kwargs),
+        sites, platform=CUDA, platformProperties={"Precision": "mixed"}, freeze="solute",
+        ncmcDriver=NCMCDriver(numSegments=50,
+                               propagationKernel=PropagationKernel(stepsPerSegment=0)))
     sim.context.setPositions(modeller.positions)
 
     assert len(sim.titrationSites) > 1, "expected HEWL to carry several titratable sites"
@@ -364,22 +364,22 @@ def test_cuda_offset_switch_on_solvated_hewl_telescopes(on_device, tol):
     assert len(sim._lambdas.names()) > len(sim.titrationSites)
 
     site0 = sim.titrationSites[0]
-    old = site0.current_state
+    old = site0.currentState
     new = (old + 1) % site0.getNumStates()
     before = sim.protonation.getStateVector()
     switched = list(before)
     switched[0] = new
 
     # Delta U at the (fixed) starting coordinates, read by selecting each state vector.
-    sim._lambdas.set_state_vector(sim.context, before)
+    sim._lambdas.setStateVector(sim.context, before)
     u_old = _energy_kJ(sim.context)
-    sim._lambdas.set_state_vector(sim.context, switched)
+    sim._lambdas.setStateVector(sim.context, switched)
     u_new = _energy_kJ(sim.context)
-    sim._lambdas.set_state_vector(sim.context, before)          # back to the pre-switch state
+    sim._lambdas.setStateVector(sim.context, before)          # back to the pre-switch state
     delta_u = u_new - u_old
 
-    work = sim.titration.ncmc_move.run(
-        Proposal(sites=[0], old_states=[old], new_states=[new]))[0]
+    work = sim.titration.ncmcMove.run(
+        Proposal(sites=[0], oldStates=[old], newStates=[new]))[0]
     work_kJ = work.value_in_unit(u.kilojoule_per_mole)
 
     print(f"\n[CUDA mixed] solvated HEWL ({'on-device' if on_device else 'host-driven'} switch): "
@@ -396,7 +396,7 @@ def test_cuda_offset_switch_on_solvated_hewl_telescopes(on_device, tol):
     assert sim.protonation.getStateVector()[1:] == before[1:]
     if on_device:
         # lambda = ncmc_index/ncmc_nseg lands on the target vertex exactly, not a few ulp short.
-        assert sim.context.getParameter(sim._lambdas.global_name(0, new)) == 1.0
+        assert sim.context.getParameter(sim._lambdas.globalName(0, new)) == 1.0
 
 
 def test_cuda_takes_one_seed_for_the_integrators_and_an_andersen_thermostat():
@@ -427,7 +427,7 @@ def test_cuda_takes_one_seed_for_the_integrators_and_an_andersen_thermostat():
     integrator = createCpHMDIntegrator()
     integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(12345)
     sim = CpHSimulation(topology, system, integrator, [site], CUDA,
-                        scheduler=Scheduler(pair_probability=0.0))
+                        scheduler=Scheduler(pairProbability=0.0))
     assert [sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
             for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)] == [12345, 12345]
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * u.nanometer)

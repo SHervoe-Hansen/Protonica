@@ -100,7 +100,7 @@ trajectory. Three features of the implementation keep the failures described abo
 
 First, the reverse trajectory is never integrated. The reverse switch appears in the derivation of the
 acceptance criterion as a theoretical device, and the algorithm never executes it. Before the switch,
-`cache_state` snapshots the positions, velocities, and box vectors. On rejection, `NCMCMove.reject`
+`cacheState` snapshots the positions, velocities, and box vectors. On rejection, `NCMCMove.reject`
 writes the cached positions back and sets the momentum reversal of the cached velocities, computed from
 them and the forces at the cached positions before the switch, both in {mod}`protonica.ncmc` (see
 {doc}`ncmc-detailed-balance` for the reversal of the structural integrator's leapfrog velocities). The
@@ -149,7 +149,7 @@ The work is a sum of *differences* of large PME energies, so the quantity of int
 with the numbers from which it is computed. In single precision those differences are dominated by
 round-off, which biases the work, the acceptance, and consequently the calibrated
 $\Delta G_\text{ref}$. Production and calibration on CUDA should therefore use mixed or double
-precision, set with `platform_properties={"Precision": "mixed"}` when the simulation is built.
+precision, set with `platformProperties={"Precision": "mixed"}` when the simulation is built.
 `test_cuda_platform.py` asserts that mixed precision tracks double, and prints the single-precision gap
 that motivates the recommendation.
 ```
@@ -170,6 +170,6 @@ because it is not a property the method possesses or requires.
 The switching propagator and its constraint handling are in {mod}`protonica.integrator`. The snapshot,
 restore, and momentum-flip machinery is in {mod}`protonica.ncmc`. The timestep and the switch length are
 set through the driver (see {doc}`../guide/titration-settings`). Precision is a platform property, set
-with `platform_properties={"Precision": "mixed"}` when the simulation is built (see
+with `platformProperties={"Precision": "mixed"}` when the simulation is built (see
 {doc}`../guide/running-cphmd`).
 ```

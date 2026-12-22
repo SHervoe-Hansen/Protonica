@@ -13,7 +13,7 @@ from protonica.integrator import (createCpHMDIntegrator, ncmcOnDeviceSwitch,
 from protonica.ncmc import NCMCDriver, PropagationKernel
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 from protonica.moves import Scheduler
-from protonica.io import load_log
+from protonica.io import loadLog
 
 
 from protonica.tests._offset_reads import effective_charge as _effective_charge
@@ -37,25 +37,25 @@ def dummy_titration_sites():
     # 2 atoms per site, 2 states each
     state0 = ProtonationState(
         atoms=[
-            Atom(name="N", index=0, nonbonded_params=NonBondedParams(charge=-0.5, sigma=1.0, epsilon=0.0)),
-            Atom(name="CA", index=1, nonbonded_params=NonBondedParams(charge=0.5, sigma=1.0, epsilon=0.0)),
+            Atom(name="N", index=0, nonbondedParams=NonBondedParams(charge=-0.5, sigma=1.0, epsilon=0.0)),
+            Atom(name="CA", index=1, nonbondedParams=NonBondedParams(charge=0.5, sigma=1.0, epsilon=0.0)),
         ],
-        reference_energy=0.0,
-        proton_count=0,
+        referenceEnergy=0.0,
+        protonCount=0,
     )
     state1 = ProtonationState(
         atoms=[
-            Atom(name="N", index=0, nonbonded_params=NonBondedParams(charge=0.3, sigma=1.0, epsilon=0.0)),
-            Atom(name="CA", index=1, nonbonded_params=NonBondedParams(charge=-0.3, sigma=1.0, epsilon=0.0)),
+            Atom(name="N", index=0, nonbondedParams=NonBondedParams(charge=0.3, sigma=1.0, epsilon=0.0)),
+            Atom(name="CA", index=1, nonbondedParams=NonBondedParams(charge=-0.3, sigma=1.0, epsilon=0.0)),
         ],
-        reference_energy=0.0,
-        proton_count=1,
+        referenceEnergy=0.0,
+        protonCount=1,
     )
     site = TitrationSite(
-        residue_index=0,
-        residue_name="ASP",
-        protonation_states=[state0, state1],
-        current_state=0,
+        residueIndex=0,
+        residueName="ASP",
+        protonationStates=[state0, state1],
+        currentState=0,
     )
     return [site]
 
@@ -69,7 +69,7 @@ def dummy_simulation(dummy_system, dummy_titration_sites):
 
 def test_setProtonationStateVector(dummy_simulation):
     sim = dummy_simulation
-    nb, ctx = sim.nonbonded_force, sim.context
+    nb, ctx = sim.nonbondedForce, sim.context
 
     # Construction registers offsets (base := reference state 0) and pushes the current state, so
     # the context starts effectively in state 0: (-0.5, 0.5).
@@ -111,7 +111,7 @@ def test_freeze_none_rejected_with_a_pairing_scheduler(dummy_system, dummy_titra
         CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform, freeze=None)
     with pytest.raises(ValueError, match="pair"):
         CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
-                      freeze=None, scheduler=Scheduler(pair_probability=0.25))
+                      freeze=None, scheduler=Scheduler(pairProbability=0.25))
 
 
 def test_freeze_none_allowed_for_a_pure_single_site_titration(dummy_system,
@@ -121,27 +121,27 @@ def test_freeze_none_allowed_for_a_pure_single_site_titration(dummy_system,
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
-                        freeze=None, scheduler=Scheduler(pair_probability=0.0))
+                        freeze=None, scheduler=Scheduler(pairProbability=0.0))
     assert sim.freeze is None
-    assert not sim.frozen_atoms                            # nothing pinned
+    assert not sim.frozenAtoms                            # nothing pinned
 
 
 def test_freeze_none_rejects_a_transfer_proposed_at_run_time(dummy_system,
                                                              dummy_titration_sites):
     # The build-time check reads only the scheduler it was handed, so it cannot see a
-    # pair_probability raised afterwards, or a scheduler of the caller's own that pairs by some
+    # pairProbability raised afterwards, or a scheduler of the caller's own that pairs by some
     # other rule. The guarantee is on the proposals themselves, every sweep.
     from protonica.moves import Proposal
 
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
-                        freeze=None, scheduler=Scheduler(pair_probability=0.0))
-    sim.titration.scheduler.pair_probability = 0.25        # the hole a build-time check leaves
+                        freeze=None, scheduler=Scheduler(pairProbability=0.0))
+    sim.titration.scheduler.pairProbability = 0.25        # the hole a build-time check leaves
 
-    single = Proposal(sites=[0], old_states=[0], new_states=[0])
+    single = Proposal(sites=[0], oldStates=[0], newStates=[0])
     sim.titration._checkProposalsAgainstFreeze([single])   # single-site reads no geometry
-    pair = Proposal(sites=[0, 1], old_states=[0, 0], new_states=[0, 0])
+    pair = Proposal(sites=[0, 1], oldStates=[0, 0], newStates=[0, 0])
     with pytest.raises(ValueError, match="freeze=None"):
         sim.titration._checkProposalsAgainstFreeze([single, pair])
 
@@ -152,7 +152,7 @@ def test_freeze_titratable_still_allows_transfers(dummy_system, dummy_titration_
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
-                  freeze="titratable", scheduler=Scheduler(pair_probability=0.25))
+                  freeze="titratable", scheduler=Scheduler(pairProbability=0.25))
 
 
 def test_invalid_freeze_token_rejected_without_topology(dummy_system, dummy_titration_sites):
@@ -166,17 +166,17 @@ def test_invalid_freeze_token_rejected_without_topology(dummy_system, dummy_titr
 
 def test_resolve_ncmc_driver_rejects_driver_and_scalars_together():
     with pytest.raises(ValueError, match="not both"):
-        _resolve_ncmc_driver(NCMCDriver(), perturbation_steps=10, propagation_steps=None)
+        _resolve_ncmc_driver(NCMCDriver(), perturbationSteps=10, propagationSteps=None)
 
 
 def test_resolve_ncmc_driver_rejects_nonpositive_perturbation_steps():
-    with pytest.raises(ValueError, match="perturbation_steps must be >= 1"):
-        _resolve_ncmc_driver(None, perturbation_steps=0, propagation_steps=None)
+    with pytest.raises(ValueError, match="perturbationSteps must be >= 1"):
+        _resolve_ncmc_driver(None, perturbationSteps=0, propagationSteps=None)
 
 
 def test_resolve_ncmc_driver_rejects_negative_propagation_steps():
-    with pytest.raises(ValueError, match="propagation_steps must be >= 0"):
-        _resolve_ncmc_driver(None, perturbation_steps=None, propagation_steps=-1)
+    with pytest.raises(ValueError, match="propagationSteps must be >= 0"):
+        _resolve_ncmc_driver(None, perturbationSteps=None, propagationSteps=-1)
 
 
 def test_buildLogHeader_metadata_topology_less(dummy_simulation):
@@ -188,12 +188,12 @@ def test_buildLogHeader_metadata_topology_less(dummy_simulation):
     assert header["ionic_strength_M"] == pytest.approx(0.15)
     assert header["temperature_K"] == pytest.approx(
         dummy_simulation.temperature.value_in_unit(unit.kelvin))
-    assert set(header["residues"]) == {str(s.residue_index) for s in dummy_simulation.titrationSites}
+    assert set(header["residues"]) == {str(s.residueIndex) for s in dummy_simulation.titrationSites}
     for site in dummy_simulation.titrationSites:
-        entry = header["residues"][str(site.residue_index)]
-        assert entry["name"] == site.residue_name
+        entry = header["residues"][str(site.residueIndex)]
+        assert entry["name"] == site.residueName
         assert entry["chain"] == ""                          # topology-less fallback
-        assert entry["resSeq"] == site.residue_index
+        assert entry["resSeq"] == site.residueIndex
         assert entry["possible_states"] == list(range(site.getNumStates()))
 
 
@@ -202,7 +202,7 @@ def test_freeze_solute_masks_non_water(dummy_system, dummy_titration_sites):
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
                         dummy_titration_sites, platform, freeze="solute")
-    assert sim.frozen_atoms == {0, 1, 2}       # ASP + ALA frozen; water (3) relaxes
+    assert sim.frozenAtoms == {0, 1, 2}       # ASP + ALA frozen; water (3) relaxes
 
 
 def test_freeze_titratable_masks_only_titratable_residue(dummy_system, dummy_titration_sites):
@@ -210,7 +210,7 @@ def test_freeze_titratable_masks_only_titratable_residue(dummy_system, dummy_tit
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
                         dummy_titration_sites, platform, freeze="titratable")
-    assert sim.frozen_atoms == {0, 1}          # only ASP; ALA (2) and water (3) relax
+    assert sim.frozenAtoms == {0, 1}          # only ASP; ALA (2) and water (3) relax
 
 
 def test_freeze_defaults_to_solute(dummy_system, dummy_titration_sites):
@@ -219,7 +219,7 @@ def test_freeze_defaults_to_solute(dummy_system, dummy_titration_sites):
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
                         dummy_titration_sites, platform)
     assert sim.freeze == "solute"
-    assert sim.frozen_atoms == {0, 1, 2}
+    assert sim.frozenAtoms == {0, 1, 2}
 
 
 def test_freeze_applies_mask_to_the_ncmc_integrator(dummy_system, dummy_titration_sites):
@@ -233,7 +233,7 @@ def test_freeze_applies_mask_to_the_ncmc_integrator(dummy_system, dummy_titratio
     mask = sim.compoundIntegrator.getIntegrator(
         NCMC_INTEGRATOR_INDEX).getPerDofVariableByName("mobile")
     for i in range(dummy_system.getNumParticles()):
-        want = 0.0 if i in sim.frozen_atoms else 1.0        # frozen -> (0,0,0), mobile -> (1,1,1)
+        want = 0.0 if i in sim.frozenAtoms else 1.0        # frozen -> (0,0,0), mobile -> (1,1,1)
         assert (mask[i].x, mask[i].y, mask[i].z) == (want, want, want)
 
 
@@ -284,9 +284,9 @@ def test_propagation_temperature_mismatch_raises(dummy_system, dummy_titration_s
 
 def test_rejection_velocities_forwarded_to_ncmc_move(dummy_system, dummy_titration_sites):
     sim = CpHSimulation(None, dummy_system, createCpHMDIntegrator(), dummy_titration_sites,
-                        Platform.getPlatformByName("Reference"), rejection_velocities="reinitialize")
-    assert sim.titration.ncmc_move.rejection_velocities == "reinitialize"
-    assert sim.titration.ncmc_move.temperature is not None      # temperature threaded for the MB draw
+                        Platform.getPlatformByName("Reference"), rejectionVelocities="reinitialize")
+    assert sim.titration.ncmcMove.rejectionVelocities == "reinitialize"
+    assert sim.titration.ncmcMove.temperature is not None      # temperature threaded for the MB draw
 
 
 # ---------------------------------------------------------------------------
@@ -312,17 +312,17 @@ def _live_as4_sim(pH=7.0):
     top.addAtom("O", app.element.oxygen, hoh)
 
     site = TitrationSite(
-        residue_index=0, residue_name="AS4", current_state=0,
-        protonation_states=[
+        residueIndex=0, residueName="AS4", currentState=0,
+        protonationStates=[
             ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.8, 0.3, 0.5)),
-                                    Atom("HD11", 1, NonBondedParams(0.0, 0.3, 0.5))], proton_count=0),
+                                    Atom("HD11", 1, NonBondedParams(0.0, 0.3, 0.5))], protonCount=0),
             ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.5, 0.3, 0.5)),
-                                    Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], proton_count=1),
+                                    Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], protonCount=1),
         ],
     )
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         Platform.getPlatformByName("Reference"),
-                        scheduler=Scheduler(pair_probability=0.0))
+                        scheduler=Scheduler(pairProbability=0.0))
     sim.setpH(pH)
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * unit.nanometer)
     sim.context.setVelocitiesToTemperature(300 * unit.kelvin, 7)
@@ -354,14 +354,14 @@ def _as4_pieces():
     hoh = top.addResidue("HOH", chain, id="2")
     top.addAtom("O", app.element.oxygen, hoh)
     site = TitrationSite(
-        residue_index=0, residue_name="AS4", current_state=0,
-        protonation_states=[
+        residueIndex=0, residueName="AS4", currentState=0,
+        protonationStates=[
             ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.8, 0.3, 0.5)),
                                     Atom("HD11", 1, NonBondedParams(0.0, 0.3, 0.5))],
-                             proton_count=0),
+                             protonCount=0),
             ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.5, 0.3, 0.5)),
                                     Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))],
-                             proton_count=1),
+                             protonCount=1),
         ],
     )
     return system, top, site
@@ -373,11 +373,11 @@ def test_cphsimulation_gives_a_plain_integrator_the_on_device_switch():
     system, top, site = _as4_pieces()
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         Platform.getPlatformByName("Reference"),
-                        propagation_steps=4, scheduler=Scheduler(pair_probability=0.0))
+                        propagationSteps=4, scheduler=Scheduler(pairProbability=0.0))
     switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert switch is not None
-    assert switch.steps_per_segment == 4
-    assert switch.segment_order == "symmetric"             # the default: a time-symmetric segment
+    assert switch.stepsPerSegment == 4
+    assert switch.segmentOrder == "symmetric"             # the default: a time-symmetric segment
     assert set(sim._lambdas.names()) <= switch.driveable
 
 
@@ -388,19 +388,19 @@ def test_cphsimulation_refuses_an_odd_propagation_count_under_the_symmetric_orde
     with pytest.raises(ValueError, match="odd"):
         CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                       Platform.getPlatformByName("Reference"),
-                      propagation_steps=5, scheduler=Scheduler(pair_probability=0.0))
+                      propagationSteps=5, scheduler=Scheduler(pairProbability=0.0))
 
 
 def test_cphsimulation_rebuild_preserves_the_integrator_settings():
     # The rebuilt compound is configured from readbacks of the one handed in, so every setting the
     # caller chose survives the substitution.
     system, top, site = _as4_pieces()
-    integrator = createCpHMDIntegrator(langevin_temperature=310.0 * unit.kelvin,
-                                       langevin_friction_coefficient=5.0 / unit.picosecond,
-                                       langevin_stepsize=1.5 * unit.femtosecond,
-                                       langevin_constraint_tolerance=1e-7,
-                                       vv_stepsize=0.5 * unit.femtosecond,
-                                       vv_constraint_tolerance=1e-8)
+    integrator = createCpHMDIntegrator(langevinTemperature=310.0 * unit.kelvin,
+                                       langevinFrictionCoefficient=5.0 / unit.picosecond,
+                                       langevinStepsize=1.5 * unit.femtosecond,
+                                       langevinConstraintTolerance=1e-7,
+                                       vvStepsize=0.5 * unit.femtosecond,
+                                       vvConstraintTolerance=1e-8)
     sim = CpHSimulation(top, system, integrator, [site],
                         Platform.getPlatformByName("Reference"))
     md = sim.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX)
@@ -430,7 +430,7 @@ def _seeded_as4_sim(seeds, platform="Reference", thermostat_seed=None):
         integrator.getIntegrator(index).setRandomNumberSeed(seed)
     return CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName(platform),
                          {"Threads": "1"} if platform == "CPU" else None,
-                         scheduler=Scheduler(pair_probability=0.0))
+                         scheduler=Scheduler(pairProbability=0.0))
 
 
 @pytest.mark.parametrize("index", [MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX])
@@ -477,7 +477,7 @@ def test_a_whole_protocol_repeats_from_its_seeds():
     def run(seed):
         sim = _seeded_as4_sim({MD_INTEGRATOR_INDEX: seed})
         sim.setpH(7.0)
-        sim.titration.gref_map["residues"]["AS4"] = {"default": 0.0}
+        sim.titration.grefMap["residues"]["AS4"] = {"default": 0.0}
         sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * unit.nanometer)
         sim.context.setVelocitiesToTemperature(300 * unit.kelvin, seed)
         random.seed(seed)
@@ -487,7 +487,7 @@ def test_a_whole_protocol_repeats_from_its_seeds():
             states.append(sim.protonation.getStateVector()[0])
         positions = sim.context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(
             unit.nanometer)
-        return states, positions.tobytes(), sim.titration.n_switches
+        return states, positions.tobytes(), sim.titration.numSwitches
 
     first, again, other = run(12345), run(12345), run(54321)
     assert first == again
@@ -634,15 +634,15 @@ def test_the_rebuild_carries_every_setting_of_the_two_integrators():
 
 def test_cphsimulation_rebuilds_a_propagator_built_for_another_protocol():
     # The propagation is written into the program, so an integrator built for another
-    # steps_per_segment cannot run this driver's switch. It is rebuilt for the driver rather than
+    # stepsPerSegment cannot run this driver's switch. It is rebuilt for the driver rather than
     # rejected: the driver states the protocol, and the integrator argument no longer votes.
     system, top, site = _as4_pieces()
     sim = CpHSimulation(top, system,
-                        createCpHMDIntegrator(titration_sites=[site], steps_per_segment=4),
+                        createCpHMDIntegrator(titrationSites=[site], stepsPerSegment=4),
                         [site], Platform.getPlatformByName("Reference"),
-                        propagation_steps=8)
+                        propagationSteps=8)
     assert ncmcOnDeviceSwitch(
-        sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)).steps_per_segment == 8
+        sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)).stepsPerSegment == 8
 
 
 def test_cphsimulation_rebuilds_a_propagator_built_from_other_sites():
@@ -650,14 +650,14 @@ def test_cphsimulation_rebuilds_a_propagator_built_from_other_sites():
     # third protonation state was added cannot drive that state's global, and the switch would
     # silently never reach it. The rebuild takes the sites from the simulation, so it always can.
     system, top, site = _as4_pieces()
-    two_state = TitrationSite(residue_index=0, residue_name="AS4", current_state=0,
-                              protonation_states=list(site.protonation_states))
-    site.protonation_states.append(
+    two_state = TitrationSite(residueIndex=0, residueName="AS4", currentState=0,
+                              protonationStates=list(site.protonationStates))
+    site.protonationStates.append(
         ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.6, 0.3, 0.5)),
                                 Atom("HD11", 1, NonBondedParams(0.3, 0.3, 0.5))],
-                         proton_count=1))
+                         protonCount=1))
     sim = CpHSimulation(top, system,
-                        createCpHMDIntegrator(titration_sites=[two_state], steps_per_segment=50),
+                        createCpHMDIntegrator(titrationSites=[two_state], stepsPerSegment=50),
                         [site], Platform.getPlatformByName("Reference"))
     driveable = ncmcOnDeviceSwitch(
         sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)).driveable
@@ -694,13 +694,13 @@ def test_runCpHMD_without_pH_raises(dummy_simulation):
 
 
 def test_runCpHMD_syncs_current_state_into_context(dummy_simulation):
-    # runCpHMD asserts current_state into the Context before running, so dynamics use the real
+    # runCpHMD asserts currentState into the Context before running, so dynamics use the real
     # charges even if a prior half-finished switch left a global off its committed value.
     sim = dummy_simulation
     sim.setpH(7.0)
-    nb, ctx = sim.nonbonded_force, sim.context
-    # Desync: move site 0's state-1 global on without advancing bookkeeping (current_state stays 0).
-    ctx.setParameter(sim._lambdas.global_name(0, 1), 1.0)
+    nb, ctx = sim.nonbondedForce, sim.context
+    # Desync: move site 0's state-1 global on without advancing bookkeeping (currentState stays 0).
+    ctx.setParameter(sim._lambdas.globalName(0, 1), 1.0)
     assert _effective_charge(nb, ctx, 0) == pytest.approx(0.3)       # context effectively in state 1
     # The Context now sits on a state the simulation did not put there, which is also what a state
     # loaded straight into it looks like: the bookkeeping still wins, and says so.
@@ -717,7 +717,7 @@ def test_runCpHMD_advances_clock_and_logs_one_record_per_iteration(tmp_path):
     sim.closeProtonationLog()
 
     assert sim.currentStep == 40                          # 4 iters x 10 MD steps; NCMC adds nothing
-    records = load_log(path)["records"]
+    records = loadLog(path)["records"]
     assert [r["step"] for r in records] == [10, 20, 30, 40]     # one record per iteration, clean clock
     assert len(final) == 1 and final[0] in (0, 1)
     assert final == sim.protonation.getStateVector()
@@ -731,7 +731,7 @@ def test_runCpHMD_record_false_suppresses_logging_but_still_runs_md(tmp_path):
     sim.closeProtonationLog()
 
     assert sim.currentStep == 30                          # MD still ran
-    assert load_log(path)["records"] == []                # but nothing was recorded
+    assert loadLog(path)["records"] == []                # but nothing was recorded
 
 
 def test_runCpHMD_actually_propagates_dynamics():
@@ -754,7 +754,7 @@ def test_runCpHMD_zero_iterations_is_a_noop_run(tmp_path):
 
     assert sim.currentStep == 0                            # no MD ran
     assert result == sim.protonation.getStateVector()
-    assert load_log(path)["records"] == []
+    assert loadLog(path)["records"] == []
 
 
 def test_runCpHMD_md_steps_zero_is_pure_titration(tmp_path):
@@ -766,7 +766,7 @@ def test_runCpHMD_md_steps_zero_is_pure_titration(tmp_path):
     sim.runCpHMD(3, 0)
     sim.closeProtonationLog()
 
-    records = load_log(path)["records"]
+    records = loadLog(path)["records"]
     assert sim.currentStep == 0
     assert len(records) == 3 and all(r["step"] == 0 for r in records)
 
@@ -781,7 +781,7 @@ def test_runCpHMD_successive_calls_append_to_one_log(tmp_path):
     sim.runCpHMD(2, 10)
     sim.closeProtonationLog()
 
-    steps = [r["step"] for r in load_log(path)["records"]]
+    steps = [r["step"] for r in loadLog(path)["records"]]
     assert steps == [10, 20, 30, 40]
 
 
@@ -790,8 +790,8 @@ def test_runCpHMD_pushes_nonzero_current_state_into_context(dummy_simulation):
     # still in state 0 must be reconciled before dynamics.
     sim = dummy_simulation
     sim.setpH(7.0)
-    nb, ctx = sim.nonbonded_force, sim.context
-    sim.titrationSites[0].current_state = 1                        # desync: bookkeeping only
+    nb, ctx = sim.nonbondedForce, sim.context
+    sim.titrationSites[0].currentState = 1                        # desync: bookkeeping only
     assert _effective_charge(nb, ctx, 0) == pytest.approx(-0.5)    # Context still in state 0
     sim.runCpHMD(0, 0)
     assert _effective_charge(nb, ctx, 0) == pytest.approx(0.3)     # state 1 pushed into Context
@@ -827,15 +827,15 @@ class _VolumeRecordingDriver(NCMCDriver):
         super().__post_init__()
         self.volumes = []
 
-    def run(self, context, compound_integrator, apply_at, arm=None):
+    def run(self, context, compoundIntegrator, applyAt, arm=None):
         before = _volume(context)
         try:
-            return super().run(context, compound_integrator, apply_at, arm)
+            return super().run(context, compoundIntegrator, applyAt, arm)
         finally:
             self.volumes.append((before, _volume(context)))
 
 
-def _npt_as4_sim(pH=7.0, ncmc_driver=None, barostat_frequency=25, box=2.5, n_solvent=60):
+def _npt_as4_sim(pH=7.0, ncmcDriver=None, barostat_frequency=25, box=2.5, n_solvent=60):
     """
     The live AS4 site above, made periodic and coupled to a MonteCarloBarostat.
 
@@ -869,21 +869,21 @@ def _npt_as4_sim(pH=7.0, ncmc_driver=None, barostat_frequency=25, box=2.5, n_sol
     system.addForce(barostat)
 
     site = TitrationSite(
-        residue_index=0, residue_name="AS4", current_state=0,
-        protonation_states=[
+        residueIndex=0, residueName="AS4", currentState=0,
+        protonationStates=[
             ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.8, 0.3, 0.5)),
-                                    Atom("HD11", 1, NonBondedParams(0.0, 0.3, 0.5))], proton_count=0),
+                                    Atom("HD11", 1, NonBondedParams(0.0, 0.3, 0.5))], protonCount=0),
             ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.5, 0.3, 0.5)),
-                                    Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], proton_count=1),
+                                    Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], protonCount=1),
         ],
     )
 
-    integrator = createCpHMDIntegrator(langevin_temperature=300 * unit.kelvin)
+    integrator = createCpHMDIntegrator(langevinTemperature=300 * unit.kelvin)
     integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
     sim = CpHSimulation(top, system, integrator, [site],
                         Platform.getPlatformByName("Reference"),
-                        scheduler=Scheduler(pair_probability=0.0),
-                        ncmc_driver=ncmc_driver)
+                        scheduler=Scheduler(pairProbability=0.0),
+                        ncmcDriver=ncmcDriver)
     sim.setpH(pH)
     positions = np.empty((system.getNumParticles(), 3))
     positions[0] = [0.0, 0.0, 0.0]
@@ -902,9 +902,9 @@ def test_runCpHMD_under_a_barostat_switches_at_fixed_volume():
     # of a short run (a null proposal runs no switch), which would leave nothing to assert on.
     import random
     random.seed(1234)
-    driver = _VolumeRecordingDriver(n_segments=4,
-                                    propagation_kernel=PropagationKernel(steps_per_segment=10))
-    sim, barostat = _npt_as4_sim(ncmc_driver=driver)
+    driver = _VolumeRecordingDriver(numSegments=4,
+                                    propagationKernel=PropagationKernel(stepsPerSegment=10))
+    sim, barostat = _npt_as4_sim(ncmcDriver=driver)
     volume_start = _volume(sim.context)
 
     sim.runCpHMD(4, 50)
@@ -918,7 +918,7 @@ def test_runCpHMD_under_a_barostat_switches_at_fixed_volume():
 
 def test_acceptance_rate_is_nan_before_any_move():
     sim = _live_as4_sim(pH=7.0)
-    assert math.isnan(sim.acceptance_rate)
+    assert math.isnan(sim.acceptanceRate)
 
 
 def test_acceptance_counts_accumulate_over_a_run_and_reset():
@@ -927,13 +927,13 @@ def test_acceptance_counts_accumulate_over_a_run_and_reset():
     sim = _live_as4_sim(pH=7.0)
     sim.runCpHMD(30, 2)
 
-    assert sim.titration.n_attempts > 0                   # non-null moves did occur
-    assert sim.titration.n_accepted <= sim.titration.n_attempts
-    assert 0.0 <= sim.acceptance_rate <= 1.0
+    assert sim.titration.numAttempts > 0                   # non-null moves did occur
+    assert sim.titration.numAccepted <= sim.titration.numAttempts
+    assert 0.0 <= sim.acceptanceRate <= 1.0
 
     sim.resetAcceptanceCounts()
-    assert sim.titration.n_attempts == 0
-    assert math.isnan(sim.acceptance_rate)
+    assert sim.titration.numAttempts == 0
+    assert math.isnan(sim.acceptanceRate)
 
 
 def test_context_manager_closes_log_on_normal_exit(tmp_path):
@@ -941,9 +941,9 @@ def test_context_manager_closes_log_on_normal_exit(tmp_path):
     with _live_as4_sim(pH=7.0) as sim:
         sim.openProtonationLog(path, sync=False)
         sim.runCpHMD(3, 10)
-        assert sim.protonation_log is not None
-    assert sim.protonation_log is None                    # closed on block exit
-    assert len(load_log(path)["records"]) == 3            # buffered records flushed on close
+        assert sim.protonationLog is not None
+    assert sim.protonationLog is None                    # closed on block exit
+    assert len(loadLog(path)["records"]) == 3            # buffered records flushed on close
 
 
 def test_context_manager_closes_log_on_exception(tmp_path):
@@ -954,5 +954,5 @@ def test_context_manager_closes_log_on_exception(tmp_path):
             sim.openProtonationLog(path, sync=False)
             sim.runCpHMD(2, 10)
             raise RuntimeError("boom mid-run")
-    assert sim.protonation_log is None                    # closed despite the exception
-    assert len(load_log(path)["records"]) == 2            # records written so far survive
+    assert sim.protonationLog is None                    # closed despite the exception
+    assert len(loadLog(path)["records"]) == 2            # records written so far survive

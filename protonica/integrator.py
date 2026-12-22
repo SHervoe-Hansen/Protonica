@@ -88,11 +88,11 @@ NCMC_SEGMENTS_VARIABLE = "ncmc_nseg"
 #: Integrator global variable holding the protocol coordinate, ``ncmc_index / ncmc_nseg``.
 NCMC_LAMBDA_VARIABLE = "ncmc_lambda"
 
-#: Integrator global variable recording the ``steps_per_segment`` the program was unrolled for.
+#: Integrator global variable recording the ``stepsPerSegment`` the program was unrolled for.
 NCMC_STEPS_PER_SEGMENT_VARIABLE = "ncmc_steps_per_segment"
 
 #: Integrator global variable holding the friction (1/ps) of a thermostatted propagator; present only
-#: on one built with ``propagator_friction`` (the hybrid engine's post-acceptance relaxation).
+#: on one built with ``propagatorFriction`` (the hybrid engine's post-acceptance relaxation).
 NCMC_FRICTION_VARIABLE = "ncmc_friction"
 
 #: Integrator global variable counting the propagation steps a STEPPED program has begun (one per
@@ -100,7 +100,7 @@ NCMC_FRICTION_VARIABLE = "ncmc_friction"
 NCMC_SUBSTEP_VARIABLE = "ncmc_substep"
 
 #: Integrator global variable holding the number of propagation steps in a stepped program's switch,
-#: ``n_segments * steps_per_segment``, written by :func:`armNCMCSwitch`.
+#: ``numSegments * stepsPerSegment``, written by :func:`armNCMCSwitch`.
 NCMC_SUBSTEPS_VARIABLE = "ncmc_nsub"
 
 #: Per-DOF variable carrying the switching propagator's freeze mask, and this module's signature
@@ -132,21 +132,21 @@ SEGMENT_ORDER_PERTURB_FIRST = "perturb-first"
 SEGMENT_ORDERS = (SEGMENT_ORDER_SYMMETRIC, SEGMENT_ORDER_PERTURB_FIRST)
 
 
-def splitPropagation(steps_per_segment: int, segment_order: str) -> Tuple[int, int]:
+def splitPropagation(stepsPerSegment: int, segmentOrder: str) -> Tuple[int, int]:
     """
     Resolve a segment order into the propagation steps before and after the perturbation.
 
     Parameters
     ----------
-    steps_per_segment : int
+    stepsPerSegment : int
         MD steps in the segment, ``>= 0``.
-    segment_order : str
+    segmentOrder : str
         One of :data:`SEGMENT_ORDERS`.
 
     Returns
     -------
     tuple of (int, int)
-        ``(steps before the perturbation, steps after it)``; the two sum to ``steps_per_segment``.
+        ``(steps before the perturbation, steps after it)``; the two sum to ``stepsPerSegment``.
 
     Raises
     ------
@@ -157,33 +157,33 @@ def splitPropagation(steps_per_segment: int, segment_order: str) -> Tuple[int, i
         time-symmetric. Choose an even count, or :data:`SEGMENT_ORDER_PERTURB_FIRST` to keep the
         original order.
     """
-    if segment_order not in SEGMENT_ORDERS:
-        raise ValueError(f"segment_order must be one of {SEGMENT_ORDERS}, got {segment_order!r}.")
-    steps_per_segment = int(steps_per_segment)
-    if steps_per_segment < 0:
-        raise ValueError(f"steps_per_segment must be >= 0 (got {steps_per_segment}).")
-    if segment_order == SEGMENT_ORDER_PERTURB_FIRST:
-        return 0, steps_per_segment
-    if steps_per_segment % 2:
+    if segmentOrder not in SEGMENT_ORDERS:
+        raise ValueError(f"segmentOrder must be one of {SEGMENT_ORDERS}, got {segmentOrder!r}.")
+    stepsPerSegment = int(stepsPerSegment)
+    if stepsPerSegment < 0:
+        raise ValueError(f"stepsPerSegment must be >= 0 (got {stepsPerSegment}).")
+    if segmentOrder == SEGMENT_ORDER_PERTURB_FIRST:
+        return 0, stepsPerSegment
+    if stepsPerSegment % 2:
         raise ValueError(
-            f"steps_per_segment={steps_per_segment} is odd, and the time-symmetric segment order "
+            f"stepsPerSegment={stepsPerSegment} is odd, and the time-symmetric segment order "
             f"({SEGMENT_ORDER_SYMMETRIC!r}) needs the same number of propagation steps on both sides "
             f"of the perturbation. Use an even number of steps per segment, or "
-            f"segment_order={SEGMENT_ORDER_PERTURB_FIRST!r} for the original perturb-then-propagate "
+            f"segmentOrder={SEGMENT_ORDER_PERTURB_FIRST!r} for the original perturb-then-propagate "
             f"segment (whose reverse move retraces the forward switch only up to one propagation block)."
         )
-    half = steps_per_segment // 2
+    half = stepsPerSegment // 2
     return half, half
 
 
-def _startVariable(global_name: str) -> str:
+def _startVariable(globalName: str) -> str:
     """Integrator variable holding a switching global's value at ``lambda = 0``."""
-    return f"{global_name}_start"
+    return f"{globalName}_start"
 
 
-def _deltaVariable(global_name: str) -> str:
+def _deltaVariable(globalName: str) -> str:
     """Integrator variable holding a switching global's ``lambda = 1`` value minus its start."""
-    return f"{global_name}_delta"
+    return f"{globalName}_delta"
 
 
 # Residue names treated as solvent water. Everything else is "solute" for the purposes of
@@ -198,17 +198,17 @@ WATER_RESIDUE_NAMES = frozenset({
 #   openmm.unit builds its unit attributes (picoseconds, femtoseconds, ...) dynamically, so
 #   static analyzers cannot resolve them; the references are valid at runtime.
 def createCpHMDIntegrator(
-        langevin_temperature: u.Quantity = 298.15 * u.kelvin,
-        langevin_friction_coefficient: u.Quantity = 1.0 / u.picoseconds,
-        langevin_stepsize: u.Quantity = 2.0 * u.femtoseconds,
-        langevin_constraint_tolerance: float = 1e-5,
-        vv_stepsize: u.Quantity = 2.0 * u.femtoseconds,
-        vv_constraint_tolerance: float = 1e-5,
-        titration_sites: Optional[Sequence[Any]] = None,
-        steps_per_segment: Optional[int] = None,
-        propagator_friction: Optional[u.Quantity] = None,
-        segment_order: str = SEGMENT_ORDER_SYMMETRIC,
-        virtual_sites: bool = False,
+        langevinTemperature: u.Quantity = 298.15 * u.kelvin,
+        langevinFrictionCoefficient: u.Quantity = 1.0 / u.picoseconds,
+        langevinStepsize: u.Quantity = 2.0 * u.femtoseconds,
+        langevinConstraintTolerance: float = 1e-5,
+        vvStepsize: u.Quantity = 2.0 * u.femtoseconds,
+        vvConstraintTolerance: float = 1e-5,
+        titrationSites: Optional[Sequence[Any]] = None,
+        stepsPerSegment: Optional[int] = None,
+        propagatorFriction: Optional[u.Quantity] = None,
+        segmentOrder: str = SEGMENT_ORDER_SYMMETRIC,
+        virtualSites: bool = False,
 ) -> CompoundIntegrator:
     """
     Construct the CompoundIntegrator used for constant-pH MD (CpHMD).
@@ -244,44 +244,44 @@ def createCpHMDIntegrator(
 
     Parameters
     ----------
-    langevin_temperature : openmm.unit.Quantity, optional
+    langevinTemperature : openmm.unit.Quantity, optional
         Target temperature of the Langevin thermostat. Default is 298.15 K.
-    langevin_friction_coefficient : openmm.unit.Quantity, optional
+    langevinFrictionCoefficient : openmm.unit.Quantity, optional
         Friction coefficient :math:`γ` for the Langevin integrator. Default is 1/ps.
-    langevin_stepsize : openmm.unit.Quantity, optional
+    langevinStepsize : openmm.unit.Quantity, optional
         Time step for the Langevin integrator. Default is 2 fs.
-    langevin_constraint_tolerance : float, optional
+    langevinConstraintTolerance : float, optional
         Constraint tolerance applied to the Langevin integrator. Default is 1e-5.
-    vv_stepsize : openmm.unit.Quantity, optional
+    vvStepsize : openmm.unit.Quantity, optional
         Time step for the NCMC velocity-Verlet integrator. Default is 2 fs.
-    vv_constraint_tolerance : float, optional
+    vvConstraintTolerance : float, optional
         Constraint tolerance applied to the NCMC velocity-Verlet integrator. Default is 1e-5.
-    titration_sites : sequence of TitrationSite, optional
+    titrationSites : sequence of TitrationSite, optional
         The titratable residues the switch will drive, used only to derive the names of the global
         parameters :class:`~protonica.offsets.ProtonationLambdas` will register for them. Supplied
         by :class:`~protonica.cphsimulation.CpHSimulation` through :func:`rebuildWithNCMCSwitch`,
         which is where the sites and the protocol are both known; there is no need to pass it here.
-    steps_per_segment : int, optional
-        The ``PropagationKernel.steps_per_segment`` the switch will use. The propagation is written
+    stepsPerSegment : int, optional
+        The ``PropagationKernel.stepsPerSegment`` the switch will use. The propagation is written
         out this many times in the integrator's program, so the value is baked in and the
         propagator can only be used with a matching :class:`~protonica.ncmc.NCMCDriver`. Supplied
-        together with ``titration_sites``, and for the same reason.
-    virtual_sites : bool, default=False
+        together with ``titrationSites``, and for the same reason.
+    virtualSites : bool, default=False
         Write the switching program one propagation step per ``step()`` call, as a System with
         virtual sites needs on a platform that places them only at the end of a call
         (:func:`steppedSwitchNeeded`; ``stepped`` in :func:`_createNCMCPropagator`).
-    propagator_friction : openmm.unit.Quantity, optional
+    propagatorFriction : openmm.unit.Quantity, optional
         Make the propagator a Langevin one (the LFMiddle discretization of index 0, at
-        ``langevin_temperature``) with this friction, acting on the mobile degrees of freedom only.
+        ``langevinTemperature``) with this friction, acting on the mobile degrees of freedom only.
         ``None`` (the default) keeps the velocity-Verlet propagator an NCMC switch needs. Only the
         hybrid engine's post-acceptance solvent relaxation asks for it, as Amber relaxes under its
         thermostat; :class:`~protonica.cphsimulation.CpHSimulation` supplies it through
         :func:`rebuildWithNCMCSwitch`.
-    segment_order : str, optional
+    segmentOrder : str, optional
         Where in a segment the perturbation sits: :data:`SEGMENT_ORDER_SYMMETRIC` (the default)
         propagates half the steps, perturbs, and propagates the other half, which makes the switch
         exactly time-reversible; :data:`SEGMENT_ORDER_PERTURB_FIRST` perturbs first and then
-        propagates the whole segment. The symmetric order needs an even ``steps_per_segment``.
+        propagates the whole segment. The symmetric order needs an even ``stepsPerSegment``.
         Supplied by :class:`~protonica.cphsimulation.CpHSimulation` from the driver's
         :class:`~protonica.ncmc.PropagationKernel`.
 
@@ -307,15 +307,15 @@ def createCpHMDIntegrator(
 
     Both are perfectly welcome on a CpHMD system: they act during the structural sampling
     at index 0, and the propagator here, together with
-    :func:`protonica.ncmc.suspend_barostats` and
-    :func:`protonica.ncmc.suspend_thermostats`, keeps them out of every switch.
+    :func:`protonica.ncmc.suspendBarostats` and
+    :func:`protonica.ncmc.suspendThermostats`, keeps them out of every switch.
 
     Raises
     ------
     ValueError
-        If only one of ``titration_sites`` / ``steps_per_segment`` is given (the on-device switch
-        needs both), if ``steps_per_segment`` is negative, if ``segment_order`` is unknown, or if
-        it is :data:`SEGMENT_ORDER_SYMMETRIC` with an odd ``steps_per_segment`` (see
+        If only one of ``titrationSites`` / ``stepsPerSegment`` is given (the on-device switch
+        needs both), if ``stepsPerSegment`` is negative, if ``segmentOrder`` is unknown, or if
+        it is :data:`SEGMENT_ORDER_SYMMETRIC` with an odd ``stepsPerSegment`` (see
         :func:`splitPropagation`).
 
     Examples
@@ -327,50 +327,50 @@ def createCpHMDIntegrator(
     Hand it to :class:`~protonica.cphsimulation.CpHSimulation`, which rebuilds the propagator for
     the protocol it is given so that the switch runs on the device.
     """
-    if (titration_sites is None) != (steps_per_segment is None):
+    if (titrationSites is None) != (stepsPerSegment is None):
         raise ValueError(
-            "createCpHMDIntegrator needs both titration_sites and steps_per_segment to build the "
+            "createCpHMDIntegrator needs both titrationSites and stepsPerSegment to build the "
             "on-device switching propagator, or neither for the plain one; got "
-            f"titration_sites={'a sequence' if titration_sites is not None else None} and "
-            f"steps_per_segment={steps_per_segment!r}. The propagation is unrolled "
-            "steps_per_segment times inside the integrator, so the protocol has to be known here."
+            f"titrationSites={'a sequence' if titrationSites is not None else None} and "
+            f"stepsPerSegment={stepsPerSegment!r}. The propagation is unrolled "
+            "stepsPerSegment times inside the integrator, so the protocol has to be known here."
         )
-    if steps_per_segment is not None and steps_per_segment < 0:
-        raise ValueError(f"steps_per_segment must be >= 0 (got {steps_per_segment}).")
-    if segment_order not in SEGMENT_ORDERS:
-        raise ValueError(f"segment_order must be one of {SEGMENT_ORDERS}, got {segment_order!r}.")
-    if steps_per_segment is not None:
-        splitPropagation(steps_per_segment, segment_order)      # rejects an odd symmetric segment
+    if stepsPerSegment is not None and stepsPerSegment < 0:
+        raise ValueError(f"stepsPerSegment must be >= 0 (got {stepsPerSegment}).")
+    if segmentOrder not in SEGMENT_ORDERS:
+        raise ValueError(f"segmentOrder must be one of {SEGMENT_ORDERS}, got {segmentOrder!r}.")
+    if stepsPerSegment is not None:
+        splitPropagation(stepsPerSegment, segmentOrder)      # rejects an odd symmetric segment
 
     # ============================================================
     # Langevin dynamics with LFMiddle discretization (index 0 -- structural MD)
     # ============================================================
-    md_integrator = LangevinMiddleIntegrator(langevin_temperature, langevin_friction_coefficient, langevin_stepsize)
-    md_integrator.setConstraintTolerance(langevin_constraint_tolerance)
+    md_integrator = LangevinMiddleIntegrator(langevinTemperature, langevinFrictionCoefficient, langevinStepsize)
+    md_integrator.setConstraintTolerance(langevinConstraintTolerance)
 
     # ============================================================
     # NCMC switching propagator (freeze-capable Velocity Verlet + RATTLE)
     # ============================================================
     switching_globals: Sequence[str] = ()
-    if titration_sites is not None:
-        # Imported here rather than at module scope: offsets imports titration_data, which has no
+    if titrationSites is not None:
+        # Imported here rather than at module scope: offsets imports titrationData, which has no
         # need of this module, and a top-level import would tie the integrator to the offset
         # machinery for every caller including those building the plain propagator.
         from .offsets import ProtonationLambdas
-        switching_globals = ProtonationLambdas(titration_sites).names()
+        switching_globals = ProtonationLambdas(titrationSites).names()
 
-    ncmc_integrator = _createNCMCPropagator(vv_stepsize, vv_constraint_tolerance,
+    ncmcIntegrator = _createNCMCPropagator(vvStepsize, vvConstraintTolerance,
                                             switching_globals=switching_globals,
-                                            steps_per_segment=steps_per_segment,
-                                            friction=propagator_friction,
-                                            temperature=langevin_temperature,
-                                            segment_order=segment_order,
-                                            stepped=virtual_sites)
+                                            stepsPerSegment=stepsPerSegment,
+                                            friction=propagatorFriction,
+                                            temperature=langevinTemperature,
+                                            segmentOrder=segmentOrder,
+                                            stepped=virtualSites)
 
     cphmd_compound = CompoundIntegrator()
     # addIntegrator appends, so the call order is what fixes the two indices.
     cphmd_compound.addIntegrator(md_integrator)    # index MD_INTEGRATOR_INDEX (0)
-    cphmd_compound.addIntegrator(ncmc_integrator)  # index NCMC_INTEGRATOR_INDEX (1)
+    cphmd_compound.addIntegrator(ncmcIntegrator)  # index NCMC_INTEGRATOR_INDEX (1)
     return cphmd_compound
 
 
@@ -378,10 +378,10 @@ def _createNCMCPropagator(
         stepsize: u.Quantity,
         constraint_tolerance: float,
         switching_globals: Sequence[str] = (),
-        steps_per_segment: Optional[int] = None,
+        stepsPerSegment: Optional[int] = None,
         friction: Optional[u.Quantity] = None,
         temperature: Optional[u.Quantity] = None,
-        segment_order: str = SEGMENT_ORDER_SYMMETRIC,
+        segmentOrder: str = SEGMENT_ORDER_SYMMETRIC,
         stepped: bool = False,
 ) -> CustomIntegrator:
     """
@@ -393,17 +393,17 @@ def _createNCMCPropagator(
     by the NCMC protocol. With the mask left at its default the integrator is a plain VV+RATTLE
     kernel, identical to the unmasked propagator. Set the mask with :func:`setFrozenAtoms`.
 
-    Given ``switching_globals`` and ``steps_per_segment``, the program additionally carries a whole
+    Given ``switching_globals`` and ``stepsPerSegment``, the program additionally carries a whole
     NCMC segment, so one ``step()`` is one segment and :class:`~protonica.ncmc.NCMCDriver` runs a
     switch with a single call. With the default :data:`SEGMENT_ORDER_SYMMETRIC`::
 
-        <velocity Verlet + RATTLE>  x steps_per_segment/2
+        <velocity Verlet + RATTLE>  x stepsPerSegment/2
         ncmc_work   = ncmc_work - energy          # U(lambda_k, x_k)
         ncmc_index  = ncmc_index + 1
         ncmc_lambda = ncmc_index/ncmc_nseg        # exactly 1.0 on the last segment
         <g = g_start + ncmc_lambda*g_delta>       # one step per switching global
         ncmc_work   = ncmc_work + energy          # U(lambda_k+1, x_k)
-        <velocity Verlet + RATTLE>  x steps_per_segment/2
+        <velocity Verlet + RATTLE>  x stepsPerSegment/2
 
     and with :data:`SEGMENT_ORDER_PERTURB_FIRST` the perturbation block comes first and the whole
     propagation follows it. The perturbation changes the Hamiltonian, not the phase-space point, so
@@ -425,7 +425,7 @@ def _createNCMCPropagator(
         Every ``NonbondedForce`` global parameter the switch may drive, i.e.
         ``ProtonationLambdas.names()``. Each gets a ``<name>_start`` / ``<name>_delta`` pair of
         integrator variables, written once per move by :class:`~protonica.ncmc.NCMCMove`.
-    steps_per_segment : int, optional
+    stepsPerSegment : int, optional
         Number of propagation steps per segment, written out that many times in the program.
     friction, temperature : openmm.unit.Quantity, optional
         Given a friction, each propagation step is a Langevin step instead -- the LFMiddle
@@ -433,14 +433,14 @@ def _createNCMCPropagator(
         kicks, drifts and the Ornstein-Uhlenbeck velocity update all masked by ``mobile``, so frozen
         atoms stay put and keep their velocities. For the hybrid engine's post-acceptance relaxation
         only, whose work is discarded; an NCMC switch keeps the deterministic velocity Verlet.
-    segment_order : str, optional
+    segmentOrder : str, optional
         :data:`SEGMENT_ORDER_SYMMETRIC` (default) or :data:`SEGMENT_ORDER_PERTURB_FIRST`; see
-        :func:`splitPropagation`, which also rejects an odd ``steps_per_segment`` under the
+        :func:`splitPropagation`, which also rejects an odd ``stepsPerSegment`` under the
         symmetric order.
     stepped : bool, default=False
         Write the on-device program one propagation step per ``step()`` call instead of one segment
         per call -- what a System with virtual sites (a four-site water such as OPC or TIP4P-Ew)
-        needs; see "Virtual sites" below. Ignored without ``steps_per_segment`` or when it is 0
+        needs; see "Virtual sites" below. Ignored without ``stepsPerSegment`` or when it is 0
         (nothing then moves between force evaluations).
 
     Returns
@@ -485,7 +485,7 @@ def _createNCMCPropagator(
     second half-kick, applies the perturbation when one is due, and opens the next step with the first
     half-kick and the drift. The arithmetic is the unrolled program's, in the same order -- for a
     system without virtual sites the two trajectories agree to round-off -- moved across call
-    boundaries, so a switch of ``n_segments`` segments is ``n_segments * steps_per_segment + 1``
+    boundaries, so a switch of ``numSegments`` segments is ``numSegments * stepsPerSegment + 1``
     calls, the last one only closing the last step (:meth:`OnDeviceSwitch.calls`). The perturbation
     sits in an ``if`` block on the step counter, and OpenMM then computes the energy with every force
     evaluation (see the first note), so the stepped switch costs more than the unrolled one; it is
@@ -505,8 +505,8 @@ def _createNCMCPropagator(
     its own: a volume move would displace the atoms the ``mobile`` mask pins and add box work that
     :class:`~protonica.ncmc.NCMCDriver` does not measure, and a velocity collision would overwrite
     the momenta the mask is there to preserve and break the time-reversal that the rejected-move
-    protocol undoes. Do not add the step. :func:`protonica.ncmc.suspend_barostats` and
-    :func:`protonica.ncmc.suspend_thermostats` enforce the same invariants from the driver side,
+    protocol undoes. Do not add the step. :func:`protonica.ncmc.suspendBarostats` and
+    :func:`protonica.ncmc.suspendThermostats` enforce the same invariants from the driver side,
     for propagators this module did not build.
     """
     integrator = CustomIntegrator(stepsize)
@@ -517,11 +517,11 @@ def _createNCMCPropagator(
     # Scratch: the unconstrained drifted positions, for the SHAKE velocity correction below.
     integrator.addPerDofVariable('x1', 0.0)
 
-    # steps_per_segment alone decides, so a system whose sites happen to own no globals (every site
+    # stepsPerSegment alone decides, so a system whose sites happen to own no globals (every site
     # single-state, which only arises in degenerate test systems) still gets the program it asked
     # for rather than silently falling back to the plain propagator. createCpHMDIntegrator has
     # already rejected one argument without the other.
-    on_device = steps_per_segment is not None
+    on_device = stepsPerSegment is not None
     langevin = friction is not None
     if langevin:
         if temperature is None:
@@ -533,14 +533,14 @@ def _createNCMCPropagator(
         integrator.addGlobalVariable('a', 0.0)
         integrator.addGlobalVariable('b', 0.0)
     if on_device:
-        before, after = splitPropagation(steps_per_segment, segment_order)
+        before, after = splitPropagation(stepsPerSegment, segmentOrder)
         integrator.addGlobalVariable(NCMC_WORK_VARIABLE, 0.0)
         integrator.addGlobalVariable(NCMC_INDEX_VARIABLE, 0.0)
         integrator.addGlobalVariable(NCMC_SEGMENTS_VARIABLE, 1.0)
         integrator.addGlobalVariable(NCMC_LAMBDA_VARIABLE, 0.0)
-        integrator.addGlobalVariable(NCMC_STEPS_PER_SEGMENT_VARIABLE, float(steps_per_segment))
+        integrator.addGlobalVariable(NCMC_STEPS_PER_SEGMENT_VARIABLE, float(stepsPerSegment))
         integrator.addGlobalVariable(NCMC_SYMMETRIC_VARIABLE,
-                                     1.0 if segment_order == SEGMENT_ORDER_SYMMETRIC else 0.0)
+                                     1.0 if segmentOrder == SEGMENT_ORDER_SYMMETRIC else 0.0)
         for name in switching_globals:
             integrator.addGlobalVariable(_startVariable(name), 0.0)   # value at lambda = 0
             integrator.addGlobalVariable(_deltaVariable(name), 0.0)   # lambda = 1 value, minus it
@@ -601,7 +601,7 @@ def _createNCMCPropagator(
         integrator.addComputePerDof('v', 'v + mobile*((x - x1)/dt + 0.5*dt*f/m)')
         integrator.addConstrainVelocities()
 
-    if on_device and stepped and steps_per_segment > 0:
+    if on_device and stepped and stepsPerSegment > 0:
         # One propagation step per call, every force evaluated before the call's only drift, so
         # that each sees the virtual sites OpenMM placed at the end of the previous call (see Notes).
         integrator.addGlobalVariable(NCMC_SUBSTEP_VARIABLE, 0.0)
@@ -615,10 +615,10 @@ def _createNCMCPropagator(
             integrator.addConstrainVelocities()
             integrator.endBlock()
         # The perturbation, when the next one is due before this step: perturbation k comes after
-        # k*steps_per_segment + before propagation steps, as in the unrolled program.
+        # k*stepsPerSegment + before propagation steps, as in the unrolled program.
         integrator.addComputeGlobal(
             'ncmc_due',
-            f'delta({NCMC_SUBSTEP_VARIABLE} - {NCMC_INDEX_VARIABLE}*{int(steps_per_segment)} - {int(before)})'
+            f'delta({NCMC_SUBSTEP_VARIABLE} - {NCMC_INDEX_VARIABLE}*{int(stepsPerSegment)} - {int(before)})'
             f'*step({NCMC_SEGMENTS_VARIABLE} - {NCMC_INDEX_VARIABLE} - 0.5)')
         integrator.beginIfBlock('ncmc_due > 0.5')
         perturbation()
@@ -656,20 +656,20 @@ def _createNCMCPropagator(
 class OnDeviceSwitch(NamedTuple):
     """What :func:`ncmcOnDeviceSwitch` reads back off a propagator carrying the switching program."""
 
-    #: The ``steps_per_segment`` the program was unrolled for.
-    steps_per_segment: int
+    #: The ``stepsPerSegment`` the program was unrolled for.
+    stepsPerSegment: int
     #: The global parameters the program can drive.
     driveable: FrozenSet[str]
     #: The segment order the program was built with, one of :data:`SEGMENT_ORDERS`.
-    segment_order: str
+    segmentOrder: str
     #: Whether the program takes one propagation step per ``step()`` call (``stepped`` in
     #: :func:`_createNCMCPropagator`, for Systems with virtual sites) rather than one segment.
     stepped: bool = False
 
-    def calls(self, n_segments: int) -> int:
-        """The ``step()`` calls a switch of ``n_segments`` segments takes: one per segment, or, for a
+    def calls(self, numSegments: int) -> int:
+        """The ``step()`` calls a switch of ``numSegments`` segments takes: one per segment, or, for a
         stepped program, one per propagation step and one to close the last."""
-        return n_segments * self.steps_per_segment + 1 if self.stepped else n_segments
+        return numSegments * self.stepsPerSegment + 1 if self.stepped else numSegments
 
 
 #: Platforms whose ``CustomIntegrator`` places virtual sites only at the end of each ``step()`` call:
@@ -696,7 +696,7 @@ def steppedSwitchNeeded(system: Any, platform: Any = None) -> bool:
 
 
 def ncmcOnDeviceSwitch(
-        ncmc_integrator: Any) -> Optional[OnDeviceSwitch]:
+        ncmcIntegrator: Any) -> Optional[OnDeviceSwitch]:
     """
     Describe the on-device switching program a propagator carries, if it carries one.
 
@@ -705,7 +705,7 @@ def ncmcOnDeviceSwitch(
 
     Parameters
     ----------
-    ncmc_integrator : openmm.Integrator
+    ncmcIntegrator : openmm.Integrator
         The propagator at :data:`NCMC_INTEGRATOR_INDEX`. Anything that is not a
         ``CustomIntegrator`` carrying the program (a stock OpenMM integrator, a caller's own
         propagator, or the plain one :func:`createCpHMDIntegrator` returns before
@@ -714,39 +714,39 @@ def ncmcOnDeviceSwitch(
     Returns
     -------
     OnDeviceSwitch or None
-        The ``steps_per_segment`` the program was unrolled for, the global parameters it can
+        The ``stepsPerSegment`` the program was unrolled for, the global parameters it can
         drive, and its segment order; ``None`` if the propagator carries no such program.
     """
     try:
-        names = {ncmc_integrator.getGlobalVariableName(i)
-                 for i in range(ncmc_integrator.getNumGlobalVariables())}
+        names = {ncmcIntegrator.getGlobalVariableName(i)
+                 for i in range(ncmcIntegrator.getNumGlobalVariables())}
     except AttributeError:                       # not a CustomIntegrator
         return None
     if NCMC_WORK_VARIABLE not in names:
         return None
-    steps_per_segment = int(round(
-        ncmc_integrator.getGlobalVariableByName(NCMC_STEPS_PER_SEGMENT_VARIABLE)))
+    stepsPerSegment = int(round(
+        ncmcIntegrator.getGlobalVariableByName(NCMC_STEPS_PER_SEGMENT_VARIABLE)))
     suffix = _startVariable("")
     driveable = frozenset(name[:-len(suffix)] for name in names if name.endswith(suffix))
     # A program without the marker predates the symmetric segment and is perturb-first.
     symmetric = (NCMC_SYMMETRIC_VARIABLE in names
-                 and ncmc_integrator.getGlobalVariableByName(NCMC_SYMMETRIC_VARIABLE) > 0.5)
-    return OnDeviceSwitch(steps_per_segment, driveable,
+                 and ncmcIntegrator.getGlobalVariableByName(NCMC_SYMMETRIC_VARIABLE) > 0.5)
+    return OnDeviceSwitch(stepsPerSegment, driveable,
                           SEGMENT_ORDER_SYMMETRIC if symmetric else SEGMENT_ORDER_PERTURB_FIRST,
                           NCMC_SUBSTEP_VARIABLE in names)
 
 
-def rebuildWithNCMCSwitch(compound_integrator: Any,
-                          titration_sites: Sequence[Any],
-                          steps_per_segment: int,
+def rebuildWithNCMCSwitch(compoundIntegrator: Any,
+                          titrationSites: Sequence[Any],
+                          stepsPerSegment: int,
                           thermostat: bool = False,
-                          segment_order: str = SEGMENT_ORDER_SYMMETRIC,
-                          virtual_sites: bool = False,
+                          segmentOrder: str = SEGMENT_ORDER_SYMMETRIC,
+                          virtualSites: bool = False,
                           system: Any = None) -> Optional[CompoundIntegrator]:
     """
     Rebuild a compound integrator so that its propagator carries the on-device switching program.
 
-    The program is unrolled for one ``steps_per_segment`` and carries one compute step per
+    The program is unrolled for one ``stepsPerSegment`` and carries one compute step per
     switching global, so it can only be built once the titration sites and the protocol are known.
     That is when :class:`~protonica.cphsimulation.CpHSimulation` is constructed rather than when the
     caller builds the integrator, so CpHSimulation calls this before the ``Context`` exists and
@@ -765,22 +765,22 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
 
     Parameters
     ----------
-    compound_integrator : openmm.CompoundIntegrator
+    compoundIntegrator : openmm.CompoundIntegrator
         The compound integrator to rebuild, normally the one from :func:`createCpHMDIntegrator`.
         It must not yet be bound to a ``Context``.
-    titration_sites : sequence of TitrationSite
+    titrationSites : sequence of TitrationSite
         The sites whose global parameters the switch drives, used to derive the names
         :class:`~protonica.offsets.ProtonationLambdas` registers for them.
-    steps_per_segment : int
-        The driver's ``PropagationKernel.steps_per_segment``, written into the program.
+    stepsPerSegment : int
+        The driver's ``PropagationKernel.stepsPerSegment``, written into the program.
     thermostat : bool, default=False
         Give the propagator the structural-MD integrator's Langevin thermostat (its temperature and
         friction), for the hybrid engine's post-acceptance relaxation. See
-        :func:`createCpHMDIntegrator` (``propagator_friction``).
-    segment_order : str, optional
-        The driver's ``PropagationKernel.segment_order``, written into the program. See
+        :func:`createCpHMDIntegrator` (``propagatorFriction``).
+    segmentOrder : str, optional
+        The driver's ``PropagationKernel.segmentOrder``, written into the program. See
         :func:`createCpHMDIntegrator`.
-    virtual_sites : bool, default=False
+    virtualSites : bool, default=False
         Write the program one propagation step per call, as a System with virtual sites needs on a
         platform that places them late (:func:`steppedSwitchNeeded`; ``stepped`` in
         :func:`_createNCMCPropagator`).
@@ -800,16 +800,16 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
         If the two integrators carry different random number seeds (:func:`compoundRandomSeed`) or
         integrate different force groups (:func:`compoundForceGroups`).
     """
-    settings = _factorySettings(compound_integrator)
+    settings = _factorySettings(compoundIntegrator)
     if settings is None:
         return None
     if thermostat:
-        settings["propagator_friction"] = settings["langevin_friction_coefficient"]
-    seed = compoundRandomSeed(compound_integrator, system)
-    groups = compoundForceGroups(compound_integrator)
-    rebuilt = createCpHMDIntegrator(titration_sites=titration_sites,
-                                    steps_per_segment=steps_per_segment,
-                                    segment_order=segment_order, virtual_sites=virtual_sites, **settings)
+        settings["propagatorFriction"] = settings["langevinFrictionCoefficient"]
+    seed = compoundRandomSeed(compoundIntegrator, system)
+    groups = compoundForceGroups(compoundIntegrator)
+    rebuilt = createCpHMDIntegrator(titrationSites=titrationSites,
+                                    stepsPerSegment=stepsPerSegment,
+                                    segmentOrder=segmentOrder, virtualSites=virtualSites, **settings)
     # What a caller can set on the two integrators and the factory has no argument for. Leaving
     # any of it behind would silently drop a request: a seed that was set, or force groups, which
     # change the dynamics.
@@ -818,13 +818,13 @@ def rebuildWithNCMCSwitch(compound_integrator: Any,
     structural.setIntegrationForceGroups(groups)
     propagator.setIntegrationForceGroups(groups)
     propagator.setKineticEnergyExpression(
-        compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX).getKineticEnergyExpression())
+        compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX).getKineticEnergyExpression())
     structural.setRandomNumberSeed(seed)
     propagator.setRandomNumberSeed(seed)
     return rebuilt
 
 
-def _factorySettings(compound_integrator: Any) -> Optional[Dict[str, Any]]:
+def _factorySettings(compoundIntegrator: Any) -> Optional[Dict[str, Any]]:
     """
     Return the arguments :func:`createCpHMDIntegrator` gave the two integrators of a compound it
     built, read back from them, or ``None`` for any other object.
@@ -836,31 +836,31 @@ def _factorySettings(compound_integrator: Any) -> Optional[Dict[str, Any]]:
     :func:`compoundRandomSeed` and :func:`compoundForceGroups` apply; any other is the caller's and
     is left exactly as it is.
     """
-    if not isinstance(compound_integrator, CompoundIntegrator):
+    if not isinstance(compoundIntegrator, CompoundIntegrator):
         return None
-    if compound_integrator.getNumIntegrators() != 2:
+    if compoundIntegrator.getNumIntegrators() != 2:
         return None
-    md_integrator = compound_integrator.getIntegrator(MD_INTEGRATOR_INDEX)
-    ncmc_integrator = compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    md_integrator = compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX)
+    ncmcIntegrator = compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
     if not isinstance(md_integrator, LangevinMiddleIntegrator):
         return None                              # not the structural integrator this module builds
     try:
-        if not any(ncmc_integrator.getPerDofVariableName(i) == NCMC_MOBILE_VARIABLE
-                   for i in range(ncmc_integrator.getNumPerDofVariables())):
+        if not any(ncmcIntegrator.getPerDofVariableName(i) == NCMC_MOBILE_VARIABLE
+                   for i in range(ncmcIntegrator.getNumPerDofVariables())):
             return None
         return dict(
-            langevin_temperature=md_integrator.getTemperature(),
-            langevin_friction_coefficient=md_integrator.getFriction(),
-            langevin_stepsize=md_integrator.getStepSize(),
-            langevin_constraint_tolerance=md_integrator.getConstraintTolerance(),
-            vv_stepsize=ncmc_integrator.getStepSize(),
-            vv_constraint_tolerance=ncmc_integrator.getConstraintTolerance(),
+            langevinTemperature=md_integrator.getTemperature(),
+            langevinFrictionCoefficient=md_integrator.getFriction(),
+            langevinStepsize=md_integrator.getStepSize(),
+            langevinConstraintTolerance=md_integrator.getConstraintTolerance(),
+            vvStepsize=ncmcIntegrator.getStepSize(),
+            vvConstraintTolerance=ncmcIntegrator.getConstraintTolerance(),
         )
     except AttributeError:                       # not the pair createCpHMDIntegrator builds
         return None
 
 
-def compoundRandomSeed(compound_integrator: Any, system: Any = None) -> int:
+def compoundRandomSeed(compoundIntegrator: Any, system: Any = None) -> int:
     """
     Return the random number seed a compound integrator from :func:`createCpHMDIntegrator` runs
     with: the one seed its two integrators, and an ``AndersenThermostat`` of the System, share.
@@ -881,7 +881,7 @@ def compoundRandomSeed(compound_integrator: Any, system: Any = None) -> int:
 
     Parameters
     ----------
-    compound_integrator : openmm.CompoundIntegrator
+    compoundIntegrator : openmm.CompoundIntegrator
         The compound integrator.
     system : openmm.System, optional
         The System it will run, for the seed of an ``AndersenThermostat`` in it.
@@ -896,11 +896,11 @@ def compoundRandomSeed(compound_integrator: Any, system: Any = None) -> int:
     ValueError
         If two of the pieces carry different seeds (both set, and not the same).
     """
-    if _factorySettings(compound_integrator) is None:
+    if _factorySettings(compoundIntegrator) is None:
         return 0
     seeds = {}
-    for index in range(compound_integrator.getNumIntegrators()):
-        seed = compound_integrator.getIntegrator(index).getRandomNumberSeed()
+    for index in range(compoundIntegrator.getNumIntegrators()):
+        seed = compoundIntegrator.getIntegrator(index).getRandomNumberSeed()
         if seed != 0:
             seeds[f"integrator {index}"] = seed
     for index, force in enumerate(system.getForces() if system is not None else ()):
@@ -939,7 +939,7 @@ def seedAndersenThermostats(system: Any, seed: int) -> None:
             force.setRandomNumberSeed(seed)
 
 
-def compoundForceGroups(compound_integrator: Any) -> Optional[int]:
+def compoundForceGroups(compoundIntegrator: Any) -> Optional[int]:
     """
     Return the force groups a compound integrator from :func:`createCpHMDIntegrator` integrates:
     those of its structural integrator, which its propagator integrates as well.
@@ -952,7 +952,7 @@ def compoundForceGroups(compound_integrator: Any) -> Optional[int]:
 
     Parameters
     ----------
-    compound_integrator : openmm.CompoundIntegrator
+    compoundIntegrator : openmm.CompoundIntegrator
         The compound integrator.
 
     Returns
@@ -966,10 +966,10 @@ def compoundForceGroups(compound_integrator: Any) -> Optional[int]:
     ValueError
         If the propagator was set to integrate other groups than the structural integrator.
     """
-    if _factorySettings(compound_integrator) is None:
+    if _factorySettings(compoundIntegrator) is None:
         return None
-    structural = compound_integrator.getIntegrator(MD_INTEGRATOR_INDEX).getIntegrationForceGroups()
-    propagator = compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX).getIntegrationForceGroups()
+    structural = compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX).getIntegrationForceGroups()
+    propagator = compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX).getIntegrationForceGroups()
     every_group = CustomIntegrator(0.001).getIntegrationForceGroups()
 
     def named(mask):
@@ -984,54 +984,54 @@ def compoundForceGroups(compound_integrator: Any) -> Optional[int]:
     return structural
 
 
-def armNCMCSwitch(ncmc_integrator: Any,
-                  edge_coefficients: Mapping[str, Tuple[float, float]],
-                  n_segments: int) -> None:
+def armNCMCSwitch(ncmcIntegrator: Any,
+                  edgeCoefficients: Mapping[str, Tuple[float, float]],
+                  numSegments: int) -> None:
     """
     Prepare a propagator carrying the on-device program to run one switch.
 
     Writes each switching global's edge as the affine pair ``(start, delta)`` that the program's
     ``addComputeGlobal`` steps replay -- ``value(lam) = start + lam*delta`` -- then zeroes the work
     accumulator and the segment counter and sets the switch length. After this the switch is
-    ``compound_integrator.step(n_segments)``, or ``n_segments * steps_per_segment + 1`` calls for a
+    ``compoundIntegrator.step(numSegments)``, or ``numSegments * stepsPerSegment + 1`` calls for a
     stepped program (:meth:`OnDeviceSwitch.calls`); :meth:`protonica.ncmc.NCMCDriver._run_on_device`
     does exactly that.
 
     Parameters
     ----------
-    ncmc_integrator : openmm.CustomIntegrator
+    ncmcIntegrator : openmm.CustomIntegrator
         The propagator at :data:`NCMC_INTEGRATOR_INDEX`, carrying the on-device program.
-    edge_coefficients : mapping of str to (float, float)
+    edgeCoefficients : mapping of str to (float, float)
         ``{global parameter name: (start, delta)}`` for **every** global the program can drive, from
         :meth:`protonica.offsets.ProtonationLambdas.edge`. A site that is not switching this move
         gets ``(its current value, 0.0)`` so it stands still; leaving one out would let it keep the
         previous move's edge.
-    n_segments : int
+    numSegments : int
         Number of segments in the switch (the ``step()`` calls to come: :meth:`OnDeviceSwitch.calls`).
 
     Raises
     ------
     openmm.OpenMMException
-        If a name in ``edge_coefficients`` is not one the propagator was built to drive (which
+        If a name in ``edgeCoefficients`` is not one the propagator was built to drive (which
         means the integrator was built from different titration sites than the switch is using).
     """
-    for name, (start, delta) in edge_coefficients.items():
-        ncmc_integrator.setGlobalVariableByName(_startVariable(name), float(start))
-        ncmc_integrator.setGlobalVariableByName(_deltaVariable(name), float(delta))
-    ncmc_integrator.setGlobalVariableByName(NCMC_WORK_VARIABLE, 0.0)
-    ncmc_integrator.setGlobalVariableByName(NCMC_INDEX_VARIABLE, 0.0)
-    ncmc_integrator.setGlobalVariableByName(NCMC_LAMBDA_VARIABLE, 0.0)
-    ncmc_integrator.setGlobalVariableByName(NCMC_SEGMENTS_VARIABLE, float(n_segments))
-    switch = ncmcOnDeviceSwitch(ncmc_integrator)
+    for name, (start, delta) in edgeCoefficients.items():
+        ncmcIntegrator.setGlobalVariableByName(_startVariable(name), float(start))
+        ncmcIntegrator.setGlobalVariableByName(_deltaVariable(name), float(delta))
+    ncmcIntegrator.setGlobalVariableByName(NCMC_WORK_VARIABLE, 0.0)
+    ncmcIntegrator.setGlobalVariableByName(NCMC_INDEX_VARIABLE, 0.0)
+    ncmcIntegrator.setGlobalVariableByName(NCMC_LAMBDA_VARIABLE, 0.0)
+    ncmcIntegrator.setGlobalVariableByName(NCMC_SEGMENTS_VARIABLE, float(numSegments))
+    switch = ncmcOnDeviceSwitch(ncmcIntegrator)
     if switch is not None and switch.stepped:
-        ncmc_integrator.setGlobalVariableByName(NCMC_SUBSTEP_VARIABLE, 0.0)
-        ncmc_integrator.setGlobalVariableByName(NCMC_SUBSTEPS_VARIABLE,
-                                                float(n_segments * switch.steps_per_segment))
+        ncmcIntegrator.setGlobalVariableByName(NCMC_SUBSTEP_VARIABLE, 0.0)
+        ncmcIntegrator.setGlobalVariableByName(NCMC_SUBSTEPS_VARIABLE,
+                                                float(numSegments * switch.stepsPerSegment))
 
 
-def readNCMCWork(ncmc_integrator: Any) -> float:
+def readNCMCWork(ncmcIntegrator: Any) -> float:
     """Return the protocol work accumulated by the on-device switch, in kJ/mol (unitless float)."""
-    return ncmc_integrator.getGlobalVariableByName(NCMC_WORK_VARIABLE)
+    return ncmcIntegrator.getGlobalVariableByName(NCMC_WORK_VARIABLE)
 
 
 # ============================================================
@@ -1039,7 +1039,7 @@ def readNCMCWork(ncmc_integrator: Any) -> float:
 # ============================================================
 
 def selectFrozenAtoms(topology: Any, freeze: Optional[str],
-                      titration_sites: Optional[Iterable[Any]] = None) -> Set[int]:
+                      titrationSites: Optional[Iterable[Any]] = None) -> Set[int]:
     """
     Resolve a freeze selection to the set of atom indices held fixed during the NCMC switch.
 
@@ -1061,8 +1061,8 @@ def selectFrozenAtoms(topology: Any, freeze: Optional[str],
         * ``None`` -- nothing is held fixed and the whole system relaxes around the changing
           charges. Legal only when no proposal reads the geometry, i.e. when the move set
           cannot produce a proton transfer (see Notes).
-    titration_sites : list of TitrationSite, optional
-        Required when ``freeze == "titratable"``: their ``residue_index`` values select
+    titrationSites : list of TitrationSite, optional
+        Required when ``freeze == "titratable"``: their ``residueIndex`` values select
         which residues to freeze. Ignored otherwise.
 
     Returns
@@ -1074,7 +1074,7 @@ def selectFrozenAtoms(topology: Any, freeze: Optional[str],
     ------
     ValueError
         If ``freeze`` is an unknown string, ``"titratable"`` is requested without
-        ``titration_sites``, or a titration site references a residue index absent from
+        ``titrationSites``, or a titration site references a residue index absent from
         ``topology``.
 
     Notes
@@ -1094,7 +1094,7 @@ def selectFrozenAtoms(topology: Any, freeze: Optional[str],
     both ends of the switch. Freezing the titratable residues guarantees that; ``freeze=None``
     does not, so it is legal only when no transfer can be proposed. That condition is enforced
     where the move set is known -- by :class:`~protonica.cphsimulation.CpHSimulation` at build
-    time and by :meth:`~protonica.titration.TitrationManager.run_ncmc_stage` on every sweep --
+    time and by :meth:`~protonica.titration.TitrationManager.runNCMCStage` on every sweep --
     rather than here, since this function sees only the topology.
     """
     if freeze is None:
@@ -1108,18 +1108,18 @@ def selectFrozenAtoms(topology: Any, freeze: Optional[str],
         return frozen
 
     if freeze == "titratable":
-        if titration_sites is None:
-            raise ValueError("freeze='titratable' requires titration_sites to identify them.")
+        if titrationSites is None:
+            raise ValueError("freeze='titratable' requires titrationSites to identify them.")
         residues_by_index = {residue.index: residue for residue in topology.residues()}
         frozen = set()
-        for site in titration_sites:
-            if site.residue_index not in residues_by_index:
+        for site in titrationSites:
+            if site.residueIndex not in residues_by_index:
                 raise ValueError(
-                    f"Titration site references residue index {site.residue_index}, which is not in "
+                    f"Titration site references residue index {site.residueIndex}, which is not in "
                     f"the topology ({len(residues_by_index)} residues); the titration sites and the "
                     f"topology passed to selectFrozenAtoms must come from the same system."
                 )
-            residue = residues_by_index[site.residue_index]
+            residue = residues_by_index[site.residueIndex]
             frozen.update(atom.index for atom in residue.atoms())
         return frozen
 
@@ -1129,27 +1129,27 @@ def selectFrozenAtoms(topology: Any, freeze: Optional[str],
 
 
 def setFrozenAtoms(
-        ncmc_integrator: CustomIntegrator,
-        frozen_indices: Iterable[int],
-        num_particles: int,
+        ncmcIntegrator: CustomIntegrator,
+        frozenIndices: Iterable[int],
+        numParticles: int,
 ) -> None:
     """
     Write the per-DOF freeze mask onto an NCMC propagator from :func:`createCpHMDIntegrator`.
 
     Parameters
     ----------
-    ncmc_integrator : openmm.CustomIntegrator
+    ncmcIntegrator : openmm.CustomIntegrator
         The switching propagator, e.g.
-        ``compound_integrator.getIntegrator(NCMC_INTEGRATOR_INDEX)``. It must expose the
+        ``compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)``. It must expose the
         ``mobile`` per-DOF variable and its Context must already exist.
-    frozen_indices : iterable of int
+    frozenIndices : iterable of int
         Atom indices to pin (``mobile = 0``); every other atom relaxes (``mobile = 1``).
-    num_particles : int
+    numParticles : int
         Total particle count in the system (the mask has one entry per particle).
     """
-    frozen = set(frozen_indices)
+    frozen = set(frozenIndices)
     mobile = [
         Vec3(0.0, 0.0, 0.0) if i in frozen else Vec3(1.0, 1.0, 1.0)
-        for i in range(num_particles)
+        for i in range(numParticles)
     ]
-    ncmc_integrator.setPerDofVariableByName(NCMC_MOBILE_VARIABLE, mobile)
+    ncmcIntegrator.setPerDofVariableByName(NCMC_MOBILE_VARIABLE, mobile)

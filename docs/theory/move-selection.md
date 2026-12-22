@@ -87,7 +87,7 @@ is not whenever $g(\mathbf{n}) \neq g(\mathbf{n}')$, but because this particular
 uncorrected, is precisely what a degeneracy-free population requires.
 
 ```{seealso}
-The macrostate signature is assigned by `assign_macrostates` in {mod}`protonica.titration`, and the two
+The macrostate signature is assigned by `assignMacrostates` in {mod}`protonica.titration`, and the two
 groupings it feeds are `_macrostate_groups` (by macrostate, for single-site moves) and
 `_macrostates_by_proton_count` (the $K_x(c)$ below, for transfers) in {mod}`protonica.moves`. The
 balanced single-site proposal is {class}`~protonica.moves.SingleSiteMove`. The acceptance that reads it,
@@ -171,7 +171,7 @@ all, where there is no pairing probability left to cancel.
 
 ```{seealso}
 The transfer move is {class}`~protonica.moves.PairTransferMove` and the sweep is
-{class}`~protonica.moves.Scheduler`. The move base and its two knobs, `pair_probability` and
+{class}`~protonica.moves.Scheduler`. The move base and its two knobs, `pairProbability` and
 `cutoff_nm`, are set on the Scheduler passed to the simulation, as described in
 {doc}`../guide/titration-settings`.
 ```

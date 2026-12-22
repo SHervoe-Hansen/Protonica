@@ -37,8 +37,8 @@ from protonica.replica_exchange import PHReplicaExchange
 ladder = [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8]          # one pH per rank
 sim = ...                                                  # build and equilibrate as usual
 sim.openProtonationLog(f"replica_{MPI.COMM_WORLD.rank}.pro")
-remd = PHReplicaExchange(sim, ladder, exchange_log="exchange.log")   # rank r starts at ladder[r]
-remd.run(cycles=300_000, md_steps_per_cycle=250)           # a sweep, then a swap round, per cycle
+remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log")   # rank r starts at ladder[r]
+remd.run(cycles=300_000, mdStepsPerCycle=250)           # a sweep, then a swap round, per cycle
 print(remd.acceptance)                                     # swap acceptance per neighbour pair
 ```
 
@@ -78,11 +78,11 @@ from openmm import app
 from protonica.reporters import FrameLogReporter
 
 rank = MPI.COMM_WORLD.rank
-remd = PHReplicaExchange(sim, ladder, exchange_log="exchange.log")
+remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log")
 sim.reporters.append(FrameLogReporter(app.XTCReporter(f"replica_{rank}.xtc", 5000),
                                       f"replica_{rank}.frames.pro"))
 sim.openProtonationLog(f"replica_{rank}.pro")
-remd.run(cycles=300_000, md_steps_per_cycle=250)
+remd.run(cycles=300_000, mdStepsPerCycle=250)
 ```
 
 Attach the reporter once `PHReplicaExchange` has been constructed, because that is what places each
@@ -120,30 +120,30 @@ pattern such as `"replica_*.pro"` also matches the frame logs; the analysis leav
 so, since their records repeat moments the sweep logs already hold.
 
 The frame log is a protonation log like any other (see {doc}`running-cphmd`), so the protonation
-states that go with a frame are read with {func}`~protonica.io.load_log`:
+states that go with a frame are read with {func}`~protonica.io.loadLog`:
 
 ```python
-from protonica.io import load_log
+from protonica.io import loadLog
 
-records = load_log("pH_4.0.frames.pro")["records"]
-records[120]["states"]              # of frame 120 of pH_4.0.xtc: {residue_id: state index}
+records = loadLog("pH_4.0.frames.pro")["records"]
+records[120]["states"]              # of frame 120 of pH_4.0.xtc: {residueId: state index}
 ```
 
 The command sorts XTC trajectories. `FrameLogReporter` wraps any reporter, a `DCDReporter` as well,
-and for a trajectory in another format {func}`~protonica.demux.plan_demux` reads the frame logs and
+and for a trajectory in another format {func}`~protonica.demux.planDemux` reads the frame logs and
 returns, for each pH, the replica and the frame every frame is to be taken from, which is all a
 trajectory library needs:
 
 ```python
-from protonica.demux import plan_demux
+from protonica.demux import planDemux
 
-plan = plan_demux([f"replica_{r}.frames.pro" for r in range(12)])
+plan = planDemux([f"replica_{r}.frames.pro" for r in range(12)])
 replica, frame = plan.source(5)     # frame t at pH plan.ladder[5] is frame[t] of replica[t]
 ```
 
 ## The exchange log
 
-Given `exchange_log=`, rank 0 writes a small text file with one line per round of swaps. After a few
+Given `exchangeLog=`, rank 0 writes a small text file with one line per round of swaps. After a few
 comment lines that hold the ladder and the seed, each line gives the round, the MD step and time it
 took place at, and the ladder position of every replica after it:
 
@@ -181,10 +181,10 @@ replicas still stay within a few rungs of where they started, and then a conform
 never reaches high pH, which was the purpose of coupling the runs. A run in which few replicas
 complete a round trip is too short for its ladder, or the ladder has a pair that rarely swaps.
 
-{func}`~protonica.replica_exchange.load_exchange_log` returns the same record as an
+{func}`~protonica.replica_exchange.loadExchangeLog` returns the same record as an
 {class}`~protonica.replica_exchange.ExchangeLog`, with the acceptance, the round trips and the ladder
 position of every replica after every round as arrays. Its
-{meth}`~protonica.replica_exchange.ExchangeLog.index_at` gives the ladder position of every replica at
+{meth}`~protonica.replica_exchange.ExchangeLog.indexAt` gives the ladder position of every replica at
 any MD step, from a source independent of the replicas' own logs.
 
 ## Continuing a run
@@ -203,11 +203,11 @@ sim = ...                                                  # build as before, wi
 sim.loadState(f"{name}.xml")                               # coordinates, velocities, box, step, time,
                                                            # and the protonation states
 
-remd = PHReplicaExchange(sim, ladder, exchange_log="exchange.log", resume=True)
+remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log", resume=True)
 sim.reporters.append(FrameLogReporter(app.XTCReporter(f"{name}.xtc", 5000, append=True),
                                       f"{name}.frames.pro", append=True))
-sim.protonation_log = CpHMDLogWriter.open_existing(f"{name}.pro")
-remd.run(cycles=300_000, md_steps_per_cycle=250)
+sim.protonationLog = CpHMDLogWriter.openExisting(f"{name}.pro")
+remd.run(cycles=300_000, mdStepsPerCycle=250)
 
 sim.saveState(f"{name}.xml")                               # for the next continuation
 ```

@@ -25,7 +25,7 @@ from openmm import app, unit
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_MOBILE_VARIABLE,
                                   NCMC_STEPS_PER_SEGMENT_VARIABLE, createCpHMDIntegrator, setFrozenAtoms)
-from protonica.io import load_log
+from protonica.io import loadLog
 from protonica.moves import Scheduler
 from protonica.offsets import SITES_PARAMETER
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
@@ -47,16 +47,16 @@ def _atom(name, index, charge):
 
 def _sites(only_first=False):
     """A two-state acid (AS4) and a three-state histidine (HIP), bound to particles 0-1 and 2-4."""
-    acid = TitrationSite(residue_index=0, residue_name="AS4", current_state=0, protonation_states=[
-        ProtonationState(atoms=[_atom("OD1", 0, -0.8), _atom("HD11", 1, 0.0)], proton_count=0),
-        ProtonationState(atoms=[_atom("OD1", 0, -0.5), _atom("HD11", 1, 0.4)], proton_count=1)])
-    histidine = TitrationSite(residue_index=1, residue_name="HIP", current_state=0, protonation_states=[
+    acid = TitrationSite(residueIndex=0, residueName="AS4", currentState=0, protonationStates=[
+        ProtonationState(atoms=[_atom("OD1", 0, -0.8), _atom("HD11", 1, 0.0)], protonCount=0),
+        ProtonationState(atoms=[_atom("OD1", 0, -0.5), _atom("HD11", 1, 0.4)], protonCount=1)])
+    histidine = TitrationSite(residueIndex=1, residueName="HIP", currentState=0, protonationStates=[
         ProtonationState(atoms=[_atom("NE2", 2, -0.2), _atom("HD1", 3, 0.4), _atom("HE2", 4, 0.4)],
-                         proton_count=2),
+                         protonCount=2),
         ProtonationState(atoms=[_atom("NE2", 2, -0.5), _atom("HD1", 3, 0.4), _atom("HE2", 4, 0.0)],
-                         proton_count=1),
+                         protonCount=1),
         ProtonationState(atoms=[_atom("NE2", 2, -0.6), _atom("HD1", 3, 0.0), _atom("HE2", 4, 0.4)],
-                         proton_count=1)])
+                         protonCount=1)])
     return [acid] if only_first else [acid, histidine]
 
 
@@ -82,10 +82,10 @@ def _pieces():
 
 
 def _built(topology, system, sites, positions=True, **settings):
-    settings.setdefault("scheduler", Scheduler(pair_probability=0.0))
-    settings.setdefault("perturbation_steps", 2)
-    settings.setdefault("propagation_steps", 2)
-    settings.setdefault("reference_energies", _GREF)
+    settings.setdefault("scheduler", Scheduler(pairProbability=0.0))
+    settings.setdefault("perturbationSteps", 2)
+    settings.setdefault("propagationSteps", 2)
+    settings.setdefault("referenceEnergies", _GREF)
     simulation = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE, **settings)
     simulation.setpH(7.0)
     if positions:
@@ -99,7 +99,7 @@ def _simulation(states=None, only_first=False, **settings):
     system, topology = _pieces()
     sites = _sites(only_first)
     for site, state in zip(sites, states or []):
-        site.current_state = state
+        site.currentState = state
     return _built(topology, system, sites, **settings)
 
 
@@ -122,14 +122,14 @@ def _two_acids(order=(0, 1), residues=(0, 1)):
         topology.addAtom("OD1", app.element.oxygen, residue)
         topology.addAtom("HD11", app.element.hydrogen, residue)
 
-    def acid(residue_index):
-        first = 2 * residue_index
+    def acid(residueIndex):
+        first = 2 * residueIndex
         return TitrationSite(
-            residue_index=residue_index, residue_name="AS4", current_state=0, protonation_states=[
+            residueIndex=residueIndex, residueName="AS4", currentState=0, protonationStates=[
                 ProtonationState(atoms=[_atom("OD1", first, -0.8), _atom("HD11", first + 1, 0.0)],
-                                 proton_count=0),
+                                 protonCount=0),
                 ProtonationState(atoms=[_atom("OD1", first, -0.5), _atom("HD11", first + 1, 0.4)],
-                                 proton_count=1)])
+                                 protonCount=1)])
 
     return _built(topology, system, [acid(residues[index]) for index in order], freeze=None)
 
@@ -268,7 +268,7 @@ def test_the_first_sweep_after_a_load_starts_from_the_loaded_states(tmp_path, ki
     fresh.openProtonationLog(log, overwrite=True)
     assert fresh.runCpHMD(1, 2) == [1, 2]             # every move rejected: the loaded states stand
     fresh.closeProtonationLog()
-    assert load_log(log)["records"][0]["states"] == {"0": 1, "1": 2}
+    assert loadLog(log)["records"][0]["states"] == {"0": 1, "1": 2}
     assert fresh.protonation.getTotalProtons() == 2   # what replica exchange reads
 
 
@@ -290,8 +290,8 @@ def test_a_real_site_with_many_states_and_exceptions_round_trips(tmp_path):
     def build():
         system, topology, positions, sites = _vacuum_compound("AS4")
         simulation = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                                   freeze=None, scheduler=Scheduler(pair_probability=0.0),
-                                   perturbation_steps=2, propagation_steps=2)
+                                   freeze=None, scheduler=Scheduler(pairProbability=0.0),
+                                   perturbationSteps=2, propagationSteps=2)
         simulation.setpH(4.0)
         simulation.context.setPositions(positions)
         return simulation
@@ -553,7 +553,7 @@ def test_a_file_without_states_does_not_leave_another_simulations_number_behind(
 def test_a_load_keeps_the_freeze_mask_the_switch_program_and_the_structural_integrator(tmp_path, kind):
     # Written by a simulation that freezes nothing, runs another switch length, and happened to
     # have its propagator selected when it saved.
-    writer = _simulation(freeze=None, propagation_steps=4)
+    writer = _simulation(freeze=None, propagationSteps=4)
     writer.protonation.setStateVector([1, 0])
     writer.compoundIntegrator.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
     path = _save(writer, kind, tmp_path)
@@ -575,7 +575,7 @@ def test_a_load_keeps_the_freeze_mask_the_switch_program_and_the_structural_inte
 def test_a_load_keeps_a_freeze_mask_and_a_program_variable_set_after_construction(tmp_path, kind):
     """What a load keeps is what was in force just before it, not what the simulation was built
     with: a mask set later with the public call survives the simulation's own file and another's."""
-    writer = _simulation(freeze=None, propagation_steps=4)
+    writer = _simulation(freeze=None, propagationSteps=4)
     writer.protonation.setStateVector([1, 0])
     foreign = _save(writer, kind, tmp_path, "foreign")
 
@@ -605,15 +605,15 @@ def test_states_set_by_hand_and_states_loaded_last_writer_wins(tmp_path):
     path = _save(saved, "state", tmp_path)
 
     edited_first = _simulation()
-    edited_first.titrationSites[0].current_state = 1
-    edited_first.titrationSites[1].current_state = 1
+    edited_first.titrationSites[0].currentState = 1
+    edited_first.titrationSites[1].currentState = 1
     edited_first.loadState(path)
     edited_first.runCpHMD(0, 0)
     assert edited_first.protonation.getContextStateVector() == [1, 2]
 
     loaded_first = _simulation()
     loaded_first.loadState(path)
-    loaded_first.titrationSites[0].current_state = 0
+    loaded_first.titrationSites[0].currentState = 0
     with warnings.catch_warnings():
         warnings.simplefilter("error")                # an edit by hand is not a foreign Context
         loaded_first.runCpHMD(0, 0)
@@ -686,7 +686,7 @@ def test_states_written_after_a_foreign_file_make_the_context_this_simulations_a
 
 def test_a_push_makes_the_pushed_states_the_ones_the_controller_wrote():
     simulation = _simulation()
-    simulation.titrationSites[0].current_state = 1    # by hand, as a script may
+    simulation.titrationSites[0].currentState = 1    # by hand, as a script may
     assert simulation.protonation.getStatesSetOutside() is None    # the Context still holds [0, 0]
     simulation.protonation.pushCurrentState()
     assert simulation.protonation.getContextStateVector() == [1, 0]
@@ -762,8 +762,8 @@ def _positions(simulation):
 def _one_move(simulation):
     """Force the acid's proposal to change state, so that a switch runs."""
     from protonica.moves import Proposal
-    return Proposal(sites=[0], old_states=[simulation.titrationSites[0].current_state],
-                    new_states=[1 - simulation.titrationSites[0].current_state])
+    return Proposal(sites=[0], oldStates=[simulation.titrationSites[0].currentState],
+                    newStates=[1 - simulation.titrationSites[0].currentState])
 
 
 @pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
@@ -790,7 +790,7 @@ def test_an_interrupt_inside_the_switch_rolls_the_move_back(monkeypatch):
     simulation = _simulation(freeze=None)
     simulation.runCpHMD(0, 0)
     before = _positions(simulation)
-    driver = simulation.titration.ncmc_move.driver
+    driver = simulation.titration.ncmcMove.driver
     run = driver.run
 
     def interrupted(*args, **kwargs):
@@ -810,7 +810,7 @@ def test_an_interrupt_while_the_switch_takes_over_the_velocities_puts_them_back(
     synchronous ones); an interrupt right there is undone like one later in the switch."""
     simulation = _simulation(freeze=None)
     simulation.runCpHMD(0, 0)
-    move = simulation.titration.ncmc_move
+    move = simulation.titration.ncmcMove
     assert move._converts()                           # or the test would have nothing to interrupt
 
     def velocities():

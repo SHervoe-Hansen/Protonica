@@ -49,14 +49,14 @@ def main(argv=None):
     args = p.parse_args(argv)
 
     logs = os.path.join(args.results_dir, args.pattern)
-    curves = TitrationCurves.from_logs(logs, burnin=args.burnin)
-    print(f"{curves.n_logs} logs · pH {', '.join(f'{v:g}' for v in curves.pH_values)} · "
+    curves = TitrationCurves.fromLogs(logs, burnin=args.burnin)
+    print(f"{curves.numLogs} logs · pH {', '.join(f'{v:g}' for v in curves.pHValues)} · "
           f"{len(curves.sites)} sites")
-    curves.print_table(REFERENCE_PKA, title="HEWL pKa")
+    curves.printTable(REFERENCE_PKA, title="HEWL pKa")
 
     prefix = os.path.join(args.results_dir, args.out_prefix)
-    curves.write_csv(f"{prefix}_titration.csv")
-    curves.write_json(f"{prefix}_pka.json", REFERENCE_PKA,
+    curves.writeCSV(f"{prefix}_titration.csv")
+    curves.writeJSON(f"{prefix}_pka.json", REFERENCE_PKA,
                       report="Protonica HEWL titration -- fitted pKa",
                       reference_pKa_note="APPROXIMATE NMR-literature values; verify/replace "
                                          "(see REFERENCE_PKA).")

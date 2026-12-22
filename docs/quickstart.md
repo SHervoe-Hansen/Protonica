@@ -8,7 +8,7 @@ through `DATA_DIR`, so the snippet runs from any working directory.
 from openmm import app, unit as u
 from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
-from protonica.calibration import build_solvated_model_compound
+from protonica.calibration import buildSolvatedModelCompound
 
 # 1. A constant-pH force field: amber10 plus the carboxyl dummy-proton definitions.
 ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
@@ -17,25 +17,25 @@ ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
 #    The builder finds the titratable sites, adds the titratable protons, solvates in a
 #    PME water box, relaxes its density at 1 bar (the shipped reference energies were
 #    calibrated at 1 bar), and returns a ready-to-run CpHSimulation.
-sim = build_solvated_model_compound(
+sim = buildSolvatedModelCompound(
     app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")), ff,
-    hydrodef_xml=str(DATA_DIR / "carboxylprotons.xml"),
-    extra_forcefield_files=["tip3p.xml"],
+    hydrodefXML=str(DATA_DIR / "carboxylprotons.xml"),
+    extraForcefieldFiles=["tip3p.xml"],
     padding_nm=1.2,
     temperature=298.15 * u.kelvin,
-    pressure_bar=1.0, equilibration_steps=50_000,
+    pressure_bar=1.0, equilibrationSteps=50_000,
 )
 
-# 3. Set the solution pH and run: each iteration is `md_steps_per_iteration` steps of MD
+# 3. Set the solution pH and run: each iteration is `mdStepsPerIteration` steps of MD
 #    followed by one NCMC titration sweep (every site attempts to change state once).
 sim.setpH(4.0)
-sim.openProtonationLog("asp_states.pro", system_name="ACE-ASP-NME", overwrite=True)
-sim.runCpHMD(iterations=500, md_steps_per_iteration=1000)   # 500 sweeps · 2 ps MD each
+sim.openProtonationLog("asp_states.pro", systemName="ACE-ASP-NME", overwrite=True)
+sim.runCpHMD(iterations=500, mdStepsPerIteration=1000)   # 500 sweeps · 2 ps MD each
 sim.closeProtonationLog()
 
-print(f"acceptance rate: {sim.acceptance_rate:.2f}")
+print(f"acceptance rate: {sim.acceptanceRate:.2f}")
 for site in sim.titrationSites:
-    print(site.residue_name, "current state index:", site.current_state)
+    print(site.residueName, "current state index:", site.currentState)
 ```
 
 Read the sampled protonation states back from the crash-safe log. At pH 4.0, the model-compound pKa
@@ -44,7 +44,7 @@ of aspartate, the protonated fraction should come out near one half:
 ```python
 from protonica.analysis import TitrationCurves
 
-point = TitrationCurves.from_logs("asp_states.pro").sites[0].points[0]
+point = TitrationCurves.fromLogs("asp_states.pro").sites[0].points[0]
 print(f"protonated fraction at pH {point.pH:g}: {point.fraction:.2f} +/- {point.sem:.2f}")
 ```
 

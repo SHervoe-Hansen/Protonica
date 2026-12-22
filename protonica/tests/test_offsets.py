@@ -96,15 +96,15 @@ def _make_system(site_params, filler_q=_FILLER_Q, pme=False, box=2.5, cutoff=0.9
     return system, nb
 
 
-def _site(states=_SITE_STATES, current_state=0):
+def _site(states=_SITE_STATES, currentState=0):
     """A TitrationSite over the given per-state (q, sigma, eps) tuples; atoms at indices 0..k-1."""
-    protonation_states = []
+    protonationStates = []
     for state in states:
         atoms = [Atom(f"X{i}", i, NonBondedParams(q, sigma, eps))
                  for i, (q, sigma, eps) in enumerate(state)]
-        protonation_states.append(ProtonationState(atoms=atoms, proton_count=0))
-    return TitrationSite(residue_index=0, residue_name="LIG",
-                         protonation_states=protonation_states, current_state=current_state)
+        protonationStates.append(ProtonationState(atoms=atoms, protonCount=0))
+    return TitrationSite(residueIndex=0, residueName="LIG",
+                         protonationStates=protonationStates, currentState=currentState)
 
 
 def _energy(system, positions):
@@ -132,17 +132,17 @@ def _blend(a, b, lam):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("pme", [False, True])
-@pytest.mark.parametrize("state_index", [0, 1, 2])
-def test_offsets_reproduce_each_state_energy(pme, state_index):
+@pytest.mark.parametrize("stateIndex", [0, 1, 2])
+def test_offsets_reproduce_each_state_energy(pme, stateIndex):
     n = len(_SITE_STATES[0]) + len(_FILLER_Q)
     positions = _positions(n)
 
-    fresh_system, _ = _make_system(_SITE_STATES[state_index], pme=pme)
+    fresh_system, _ = _make_system(_SITE_STATES[stateIndex], pme=pme)
     energy_fresh = _energy(fresh_system, positions)
 
     context, lambdas = _offset_context(_site(), pme=pme)
     context.setPositions(positions)
-    lambdas.set_state(context, 0, state_index)
+    lambdas.setState(context, 0, stateIndex)
     energy_offset = (context.getState(getEnergy=True).getPotentialEnergy()
                      .value_in_unit(u.kilojoule_per_mole))
 
@@ -224,7 +224,7 @@ def test_offsets_do_not_track_lj_dispersion_correction():
         lambdas.register(nb)
         context = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtosecond), _REF)
         context.setPositions(positions)
-        lambdas.set_state(context, 0, 1)
+        lambdas.setState(context, 0, 1)
         return (context.getState(getEnergy=True).getPotentialEnergy()
                 .value_in_unit(u.kilojoule_per_mole))
 
@@ -256,11 +256,11 @@ def test_vertex_and_names():
     assert len(reference) == 2 and set(reference.values()) == {0.0}
 
     non_reference = lambdas.vertex(0, 1)
-    assert non_reference[lambdas.global_name(0, 1)] == 1.0
-    assert non_reference[lambdas.global_name(0, 2)] == 0.0
+    assert non_reference[lambdas.globalName(0, 1)] == 1.0
+    assert non_reference[lambdas.globalName(0, 2)] == 0.0
 
     with pytest.raises(KeyError):                       # reference state has no global name
-        lambdas.global_name(0, 0)
+        lambdas.globalName(0, 0)
     with pytest.raises(IndexError):                     # out-of-range state
         lambdas.vertex(0, 9)
 
@@ -282,13 +282,13 @@ def test_decode_reads_a_state_from_its_exact_vertex_only():
 
 
 def test_identity_tells_sites_of_the_same_shape_apart():
-    def acid(residue_index, first):
+    def acid(residueIndex, first):
         states = [ProtonationState(atoms=[Atom("O", first, NonBondedParams(q, _SIGMA, _EPS)),
                                           Atom("H", first + 1, NonBondedParams(h, _SIGMA, _EPS))],
-                                   proton_count=n)
+                                   protonCount=n)
                   for n, (q, h) in enumerate(((-0.8, 0.0), (-0.5, 0.4)))]
-        return TitrationSite(residue_index=residue_index, residue_name="AS4",
-                             protonation_states=states, current_state=0)
+        return TitrationSite(residueIndex=residueIndex, residueName="AS4",
+                             protonationStates=states, currentState=0)
 
     def identity(*sites):
         return ProtonationLambdas(list(sites)).identity()
@@ -304,7 +304,7 @@ def test_identity_tells_sites_of_the_same_shape_apart():
     assert identity(acid(0, 0)) != reference                         # fewer sites
     # The current state is not part of it, and the number is an integer a double holds exactly.
     moved = [acid(0, 0), acid(1, 2)]
-    moved[0].current_state = 1
+    moved[0].currentState = 1
     assert ProtonationLambdas(moved).identity() == reference
     assert reference == int(reference) and 0 <= reference < 2 ** 48
 
@@ -319,11 +319,11 @@ def test_identity_tells_the_states_of_a_site_apart_and_not_their_charges():
             [("NE2", 0, n - 0.4), ("HD1", 1, 0.0), ("HE2", 2, q)],
         ]
         counts = [2, 1, 1]
-        return TitrationSite(residue_index=4, residue_name="HIP", current_state=0, protonation_states=[
+        return TitrationSite(residueIndex=4, residueName="HIP", currentState=0, protonationStates=[
             ProtonationState(atoms=[Atom(name, index, NonBondedParams(charge, _SIGMA, _EPS))
                                     for name, index, charge in (reversed(states[k]) if reverse_atoms
                                                                 else states[k])],
-                             proton_count=counts[k]) for k in order])
+                             protonCount=counts[k]) for k in order])
 
     def identity(site):
         return ProtonationLambdas([site]).identity()
@@ -411,18 +411,18 @@ def test_exception_offset_promotes_and_reproduces_state():
 
     state0 = ProtonationState(atoms=[_atom_a(0.0)],
                               exceptions=[ExceptionParams(k, 0, 3, 0.0, _SIGMA, 0.0)],
-                              proton_count=0)
+                              protonCount=0)
     state1 = ProtonationState(atoms=[_atom_a(0.5)],
                               exceptions=[ExceptionParams(k, 0, 3, cp1, _SIGMA, eps1)],
-                              proton_count=1)
-    site = TitrationSite(residue_index=0, residue_name="LIG",
-                         protonation_states=[state0, state1], current_state=0)
+                              protonCount=1)
+    site = TitrationSite(residueIndex=0, residueName="LIG",
+                         protonationStates=[state0, state1], currentState=0)
     lambdas = ProtonationLambdas([site])
     lambdas.register(nb)
 
     context = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtosecond), _REF)  # partition frozen
     context.setPositions(positions)
-    lambdas.set_state(context, 0, 1)          # switch the (0, 0)-in-reference exception ON
+    lambdas.setState(context, 0, 1)          # switch the (0, 0)-in-reference exception ON
     energy_offset = (context.getState(getEnergy=True).getPotentialEnergy()
                      .value_in_unit(u.kilojoule_per_mole))
 
@@ -449,21 +449,21 @@ def _chain_system_for_sim():
     return _chain(0.5, SCEE * 0.5 * 0.2, SCNB * math.sqrt(0.5 * 0.5))[:2]
 
 
-def _chain_site_2state(current_state):
+def _chain_site_2state(currentState):
     def _atom_a(charge):
         return Atom("A", 0, NonBondedParams(charge, _SIGMA, 0.5))
-    state0 = ProtonationState(atoms=[_atom_a(0.0)], proton_count=0)
-    state1 = ProtonationState(atoms=[_atom_a(0.5)], proton_count=1)
-    return TitrationSite(residue_index=0, residue_name="LIG",
-                         protonation_states=[state0, state1], current_state=current_state)
+    state0 = ProtonationState(atoms=[_atom_a(0.0)], protonCount=0)
+    state1 = ProtonationState(atoms=[_atom_a(0.5)], protonCount=1)
+    return TitrationSite(residueIndex=0, residueName="LIG",
+                         protonationStates=[state0, state1], currentState=currentState)
 
 
 _CHAIN_POS = np.array([(0.0, 0, 0), (0.15, 0, 0), (0.30, 0, 0), (0.45, 0, 0)]) * u.nanometer
 
 
-def _fresh_chain_energy(state_index):
-    """Energy of the chain freshly built in ``state_index`` (atom A's charge and its A-D 1-4)."""
-    charge_a = 0.0 if state_index == 0 else 0.5
+def _fresh_chain_energy(stateIndex):
+    """Energy of the chain freshly built in ``stateIndex`` (atom A's charge and its A-D 1-4)."""
+    charge_a = 0.0 if stateIndex == 0 else 0.5
     system = mm.System()
     nb = mm.NonbondedForce()
     for q in (charge_a, -0.4, 0.3, 0.2):
@@ -476,11 +476,11 @@ def _fresh_chain_energy(state_index):
     return _energy(system, _CHAIN_POS)
 
 
-def _chain_sim(current_state=0, **kwargs):
+def _chain_sim(currentState=0, **kwargs):
     """An offsets-only CpHSimulation on the chain, positioned at _CHAIN_POS."""
     system, _ = _chain_system_for_sim()
     sim = CpHSimulation(_chain_topology(), system, createCpHMDIntegrator(),
-                        [_chain_site_2state(current_state)], platform=_REF, freeze="solute", **kwargs)
+                        [_chain_site_2state(currentState)], platform=_REF, freeze="solute", **kwargs)
     sim.context.setPositions(_CHAIN_POS)
     return sim
 
@@ -490,13 +490,13 @@ def _energy_of(sim):
             .value_in_unit(u.kilojoule_per_mole))
 
 
-@pytest.mark.parametrize("current_state", [0, 1])
-def test_cphsimulation_build_puts_current_state_into_context(current_state):
+@pytest.mark.parametrize("currentState", [0, 1])
+def test_cphsimulation_build_puts_current_state_into_context(currentState):
     # Built offsets-only, the Context energy at construction matches a fresh system baked in the
-    # site's current state: the registered globals encode current_state (the base params are the
+    # site's current state: the registered globals encode currentState (the base params are the
     # reference state), so the effective parameters are the current state's.
-    sim = _chain_sim(current_state)
-    assert _energy_of(sim) == pytest.approx(_fresh_chain_energy(current_state), abs=1e-4)
+    sim = _chain_sim(currentState)
+    assert _energy_of(sim) == pytest.approx(_fresh_chain_energy(currentState), abs=1e-4)
 
 
 def _live_sim(pH):
@@ -517,19 +517,19 @@ def _live_sim(pH):
     top.addAtom("O", app.element.oxygen, hoh)
 
     site = TitrationSite(
-        residue_index=0, residue_name="AS4", current_state=0,
-        protonation_states=[
+        residueIndex=0, residueName="AS4", currentState=0,
+        protonationStates=[
             ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.8, 0.3, 0.5)),
-                                    Atom("HD11", 1, NonBondedParams(0.0, 0.3, 0.5))], proton_count=0),
+                                    Atom("HD11", 1, NonBondedParams(0.0, 0.3, 0.5))], protonCount=0),
             ProtonationState(atoms=[Atom("OD1", 0, NonBondedParams(-0.5, 0.3, 0.5)),
-                                    Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], proton_count=1),
+                                    Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], protonCount=1),
         ],
     )
     sim = CpHSimulation(
         top, system, createCpHMDIntegrator(), [site], _REF,
-        scheduler=Scheduler(pair_probability=0.0),
-        ncmc_driver=NCMCDriver(n_segments=4,
-                               propagation_kernel=PropagationKernel(steps_per_segment=0)))
+        scheduler=Scheduler(pairProbability=0.0),
+        ncmcDriver=NCMCDriver(numSegments=4,
+                               propagationKernel=PropagationKernel(stepsPerSegment=0)))
     sim.setpH(pH)
     sim.context.setPositions(
         [mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
@@ -541,7 +541,7 @@ def test_runcphmd_runs_end_to_end():
     # The full constant-pH loop (switch + acceptance + apply/reject) runs end to end on the
     # parameter-offset path.
     sim = _live_sim(pH=7.0)
-    vec = sim.runCpHMD(iterations=3, md_steps_per_iteration=0)
+    vec = sim.runCpHMD(iterations=3, mdStepsPerIteration=0)
     assert vec == sim.protonation.getStateVector()       # bookkeeping and Context agree
     assert vec[0] in (0, 1)
 
@@ -552,28 +552,28 @@ def test_runcphmd_runs_end_to_end():
 
 @pytest.mark.parametrize("target", [0, 1])
 def test_controller_setState_puts_state_into_context(target):
-    sim = _chain_sim(current_state=0)
+    sim = _chain_sim(currentState=0)
     sim.protonation.setState(0, target, strict=False)
     assert _energy_of(sim) == pytest.approx(_fresh_chain_energy(target), abs=1e-4)
     assert sim.protonation.getState(0) == target          # bookkeeping advances
 
 
 def test_controller_setStateVector_reverts_state():
-    sim = _chain_sim(current_state=1)
+    sim = _chain_sim(currentState=1)
     sim.protonation.setStateVector([0])                   # authoritative revert to state 0
     assert _energy_of(sim) == pytest.approx(_fresh_chain_energy(0), abs=1e-4)
     assert sim.protonation.getState(0) == 0
 
 
 def test_controller_pushCurrentState_asserts_current_state():
-    sim = _chain_sim(current_state=1)
+    sim = _chain_sim(currentState=1)
     sim.protonation.pushCurrentState()
     assert _energy_of(sim) == pytest.approx(_fresh_chain_energy(1), abs=1e-4)
 
 
 def test_controller_never_calls_updateParametersInContext():
     # The offset path drives Context.setParameter only; it must never touch the NonbondedForce.
-    sim = _chain_sim(current_state=0)
+    sim = _chain_sim(currentState=0)
 
     class _Guard:
         """Forwards to the real force but trips if updateParametersInContext is ever called."""
@@ -585,7 +585,7 @@ def test_controller_never_calls_updateParametersInContext():
                 raise AssertionError("the offset path must not call updateParametersInContext")
             return getattr(object.__getattribute__(self, "_real"), name)
 
-    sim.protonation.nonbonded_force = _Guard(sim.nonbonded_force)
+    sim.protonation.nonbondedForce = _Guard(sim.nonbondedForce)
     sim.protonation.setState(0, 1, strict=False)          # a switch
     sim.protonation.setStateVector([0])                   # an authoritative revert
     sim.protonation.pushCurrentState()                    # a re-assert
@@ -601,15 +601,15 @@ def test_ncmc_switch_work_telescopes_to_delta_U():
     # coordinates -- the identity the acceptance criterion consumes -- here on the offset path. The
     # two state energies are read from the same sim by selecting each vertex.
     sim = _chain_sim(
-        current_state=0,
-        ncmc_driver=NCMCDriver(n_segments=8,
-                               propagation_kernel=PropagationKernel(steps_per_segment=0)))
-    sim._lambdas.set_state_vector(sim.context, [0])
+        currentState=0,
+        ncmcDriver=NCMCDriver(numSegments=8,
+                               propagationKernel=PropagationKernel(stepsPerSegment=0)))
+    sim._lambdas.setStateVector(sim.context, [0])
     e0 = _energy_of(sim)
-    sim._lambdas.set_state_vector(sim.context, [1])
+    sim._lambdas.setStateVector(sim.context, [1])
     e1 = _energy_of(sim)
-    sim._lambdas.set_state_vector(sim.context, [0])        # restore the initial state
-    work, _ = sim.titration.ncmc_move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    sim._lambdas.setStateVector(sim.context, [0])        # restore the initial state
+    work, _ = sim.titration.ncmcMove.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
     assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(e1 - e0, abs=1e-4)
 
 
@@ -636,19 +636,19 @@ def _multisite_sites(current=(0, 0, 0)):
     sites = []
     for index, charges in enumerate(_MULTI):
         states = [ProtonationState(atoms=[Atom(f"S{index}", index, NonBondedParams(q, _SIGMA, _EPS))],
-                                   proton_count=0)
+                                   protonCount=0)
                   for q in charges]
-        sites.append(TitrationSite(residue_index=index, residue_name="LIG",
-                                   protonation_states=states, current_state=current[index]))
+        sites.append(TitrationSite(residueIndex=index, residueName="LIG",
+                                   protonationStates=states, currentState=current[index]))
     return sites
 
 
-def _multisite_system(state_vector):
-    """The three sites' atoms baked into ``state_vector``, followed by the usual filler charges."""
-    return _make_system([(_MULTI[i][s], _SIGMA, _EPS) for i, s in enumerate(state_vector)])
+def _multisite_system(stateVector):
+    """The three sites' atoms baked into ``stateVector``, followed by the usual filler charges."""
+    return _make_system([(_MULTI[i][s], _SIGMA, _EPS) for i, s in enumerate(stateVector)])
 
 
-def _multisite_context(current=(0, 0, 0), n_segments=8):
+def _multisite_context(current=(0, 0, 0), numSegments=8):
     """An offset-registered context over the three sites, plus an NCMCMove that drives them."""
     system, nb = _multisite_system([0, 0, 0])          # register() overwrites the base anyway
     lambdas = ProtonationLambdas(_multisite_sites(current))
@@ -656,10 +656,10 @@ def _multisite_context(current=(0, 0, 0), n_segments=8):
     integrator = createCpHMDIntegrator()
     context = mm.Context(system, integrator, _REF)
     context.setPositions(_positions(_MULTI_N))
-    lambdas.set_state_vector(context, list(current))
+    lambdas.setStateVector(context, list(current))
     move = NCMCMove(context, integrator, lambdas,
-                    driver=NCMCDriver(n_segments=n_segments,
-                                      propagation_kernel=PropagationKernel(steps_per_segment=0)))
+                    driver=NCMCDriver(numSegments=numSegments,
+                                      propagationKernel=PropagationKernel(stepsPerSegment=0)))
     return context, lambdas, move
 
 
@@ -668,13 +668,13 @@ def _context_energy(context):
             .value_in_unit(u.kilojoule_per_mole))
 
 
-@pytest.mark.parametrize("state_vector", [(0, 0, 0), (1, 2, 1), (0, 1, 1), (1, 0, 0)])
-def test_multisite_state_vector_reproduces_energy(state_vector):
+@pytest.mark.parametrize("stateVector", [(0, 0, 0), (1, 2, 1), (0, 1, 1), (1, 0, 0)])
+def test_multisite_state_vector_reproduces_energy(stateVector):
     # Each site's globals select its own state and nothing else: every combination reproduces the
     # energy of a system built with those states baked in.
-    fresh = _energy(_multisite_system(state_vector)[0], _positions(_MULTI_N))
+    fresh = _energy(_multisite_system(stateVector)[0], _positions(_MULTI_N))
     context, lambdas, _ = _multisite_context()
-    lambdas.set_state_vector(context, list(state_vector))
+    lambdas.setStateVector(context, list(stateVector))
     assert _context_energy(context) == pytest.approx(fresh, abs=1e-4)
 
 
@@ -684,15 +684,15 @@ def test_multisite_simultaneous_switch_work_telescopes_and_leaves_others():
     # must still telescope to Delta U, and the site that was not proposed must not move.
     context, lambdas, move = _multisite_context(current=(0, 1, 1))
 
-    lambdas.set_state_vector(context, [0, 1, 1])
+    lambdas.setStateVector(context, [0, 1, 1])
     u_old = _context_energy(context)
-    lambdas.set_state_vector(context, [1, 2, 1])
+    lambdas.setStateVector(context, [1, 2, 1])
     u_new = _context_energy(context)
-    lambdas.set_state_vector(context, [0, 1, 1])            # back to the pre-switch state
+    lambdas.setStateVector(context, [0, 1, 1])            # back to the pre-switch state
 
-    work, _ = move.run(Proposal(sites=[0, 1], old_states=[0, 1], new_states=[1, 2]))
+    work, _ = move.run(Proposal(sites=[0, 1], oldStates=[0, 1], newStates=[1, 2]))
 
     assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(u_new - u_old, abs=1e-4)
     # The switch ended on the target vertex, and untouched site 2 still selects its state 1.
     assert _context_energy(context) == pytest.approx(u_new, abs=1e-4)
-    assert context.getParameter(lambdas.global_name(2, 1)) == pytest.approx(1.0)
+    assert context.getParameter(lambdas.globalName(2, 1)) == pytest.approx(1.0)

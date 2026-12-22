@@ -55,7 +55,7 @@ _SIGMA = 0.30
 
 
 def _chain_force(qA=_CHARGES[0], epsA=_EPS[0]):
-    """Return (system, nonbonded_force, index_of_the_1_4) for the chain."""
+    """Return (system, nonbondedForce, index_of_the_1_4) for the chain."""
     system = mm.System()
     nb = mm.NonbondedForce()
     charges = (qA,) + _CHARGES[1:]
@@ -85,15 +85,15 @@ def _chain_topology():
     return top
 
 
-def _chain_site(current_state=0, epsA=_EPS[0]):
+def _chain_site(currentState=0, epsA=_EPS[0]):
     """Site where atom A toggles between charge 0.5 (protonated) and 0.0 (deprotonated)."""
     def atom_a(charge):
         return Atom("A", 0, NonBondedParams(charge=charge, sigma=_SIGMA, epsilon=epsA))
-    protonated = ProtonationState(atoms=[atom_a(0.5)], proton_count=1)
-    deprotonated = ProtonationState(atoms=[atom_a(0.0)], proton_count=0)
+    protonated = ProtonationState(atoms=[atom_a(0.5)], protonCount=1)
+    deprotonated = ProtonationState(atoms=[atom_a(0.0)], protonCount=0)
     return TitrationSite(
-        residue_index=0, residue_name="LIG",
-        protonation_states=[protonated, deprotonated], current_state=current_state,
+        residueIndex=0, residueName="LIG",
+        protonationStates=[protonated, deprotonated], currentState=currentState,
     )
 
 
@@ -113,8 +113,8 @@ def test_bind_captures_only_the_scaled_14_exception():
     bindNonbondedExceptions(nb, _chain_topology(), [site])
 
     # Every state carries exactly the one 1-4 exception; the five exclusions are skipped.
-    for state in site.protonation_states:
-        assert [e.exception_index for e in state.exceptions] == [k14]
+    for state in site.protonationStates:
+        assert [e.exceptionIndex for e in state.exceptions] == [k14]
         exc = state.exceptions[0]
         assert (exc.particle1, exc.particle2) == (0, 3)
 
@@ -125,10 +125,10 @@ def test_bind_charge_product_tracks_the_titrating_charge():
 
     bindNonbondedExceptions(nb, _chain_topology(), [site])
 
-    protonated, deprotonated = site.protonation_states
+    protonated, deprotonated = site.protonationStates
     # chargeProd = coulomb14scale * q_A(state) * q_D
-    assert protonated.exceptions[0].charge_product == pytest.approx(SCEE * 0.5 * 0.2)
-    assert deprotonated.exceptions[0].charge_product == pytest.approx(0.0)
+    assert protonated.exceptions[0].chargeProduct == pytest.approx(SCEE * 0.5 * 0.2)
+    assert deprotonated.exceptions[0].chargeProduct == pytest.approx(0.0)
     # The pair's sigma is the arithmetic mean; A/D share sigma so it is unchanged.
     assert protonated.exceptions[0].sigma == pytest.approx(_SIGMA)
 
@@ -141,7 +141,7 @@ def test_bind_is_idempotent():
     bindNonbondedExceptions(nb, top, [site])
     bindNonbondedExceptions(nb, top, [site])   # a second pass must not accumulate
 
-    assert all(len(state.exceptions) == 1 for state in site.protonation_states)
+    assert all(len(state.exceptions) == 1 for state in site.protonationStates)
 
 
 def test_bind_is_noop_without_exceptions():
@@ -155,7 +155,7 @@ def test_bind_is_noop_without_exceptions():
 
     bindNonbondedExceptions(nb, _chain_topology(), [site])
 
-    assert all(state.exceptions == [] for state in site.protonation_states)
+    assert all(state.exceptions == [] for state in site.protonationStates)
 
 
 def test_bind_skips_sites_that_never_change():
@@ -164,23 +164,23 @@ def test_bind_skips_sites_that_never_change():
     system, nb, k14 = _chain_force()
     fixed = Atom("A", 0, NonBondedParams(charge=0.5, sigma=_SIGMA, epsilon=_EPS[0]))
     site = TitrationSite(
-        residue_index=0, residue_name="LIG",
-        protonation_states=[ProtonationState(atoms=[fixed], proton_count=1),
-                            ProtonationState(atoms=[fixed], proton_count=1)],
-        current_state=0,
+        residueIndex=0, residueName="LIG",
+        protonationStates=[ProtonationState(atoms=[fixed], protonCount=1),
+                            ProtonationState(atoms=[fixed], protonCount=1)],
+        currentState=0,
     )
 
     bindNonbondedExceptions(nb, _chain_topology(), [site])
 
-    assert all(state.exceptions == [] for state in site.protonation_states)
+    assert all(state.exceptions == [] for state in site.protonationStates)
 
 
 def _shared_site(charge=0.35):
     """Site whose atom A carries the same charge in both states, a charge the force was not built with."""
     shared = Atom("A", 0, NonBondedParams(charge=charge, sigma=_SIGMA, epsilon=_EPS[0]))
-    return TitrationSite(residue_index=0, residue_name="LIG", current_state=0,
-                         protonation_states=[ProtonationState(atoms=[shared], proton_count=1),
-                                             ProtonationState(atoms=[shared], proton_count=0)])
+    return TitrationSite(residueIndex=0, residueName="LIG", currentState=0,
+                         protonationStates=[ProtonationState(atoms=[shared], protonCount=1),
+                                             ProtonationState(atoms=[shared], protonCount=0)])
 
 
 def test_bind_rebases_an_atom_every_state_shares_onto_that_value():
@@ -191,7 +191,7 @@ def test_bind_rebases_an_atom_every_state_shares_onto_that_value():
     bindNonbondedExceptions(nb, _chain_topology(), [site])
     assert nb.getParticleParameters(0)[0].value_in_unit(unit.elementary_charge) == pytest.approx(0.35)
     assert _cp(nb, k14) == pytest.approx(SCEE * 0.35 * 0.2)
-    assert all(state.exceptions == [] for state in site.protonation_states)
+    assert all(state.exceptions == [] for state in site.protonationStates)
     # exclusions untouched
     assert all(nb.getExceptionParameters(k)[2].value_in_unit(_E2) == 0.0 for k in range(nb.getNumExceptions()) if k != k14)
 
@@ -209,10 +209,10 @@ def test_a_rebased_atom_enters_the_states_of_a_changing_partner():
     shared = _shared_site()
     def atom_d(q):
         return Atom("D", 3, NonBondedParams(charge=q, sigma=_SIGMA, epsilon=_EPS[3]))
-    switching = TitrationSite(residue_index=1, residue_name="LIG", current_state=0, protonation_states=[
-        ProtonationState(atoms=[atom_d(0.2)], proton_count=1), ProtonationState(atoms=[atom_d(-0.2)], proton_count=0)])
+    switching = TitrationSite(residueIndex=1, residueName="LIG", currentState=0, protonationStates=[
+        ProtonationState(atoms=[atom_d(0.2)], protonCount=1), ProtonationState(atoms=[atom_d(-0.2)], protonCount=0)])
     bindNonbondedExceptions(nb, top, [shared, switching])
-    assert [e.charge_product for e in (s.exceptions[0] for s in switching.protonation_states)] == \
+    assert [e.chargeProduct for e in (s.exceptions[0] for s in switching.protonationStates)] == \
         [pytest.approx(SCEE * 0.35 * 0.2), pytest.approx(SCEE * 0.35 * -0.2)]
 
 
@@ -282,16 +282,16 @@ def test_bind_rejects_cross_site_14_coupling():
     # would depend on both sites' states, which is not modeled.
     system, nb, k14 = _chain_force()
     site_a = TitrationSite(
-        residue_index=0, residue_name="LIG",
-        protonation_states=[ProtonationState(atoms=[Atom("A", 0, NonBondedParams(0.5, _SIGMA, 0.6))], proton_count=1),
-                            ProtonationState(atoms=[Atom("A", 0, NonBondedParams(0.0, _SIGMA, 0.6))], proton_count=0)],
-        current_state=0,
+        residueIndex=0, residueName="LIG",
+        protonationStates=[ProtonationState(atoms=[Atom("A", 0, NonBondedParams(0.5, _SIGMA, 0.6))], protonCount=1),
+                            ProtonationState(atoms=[Atom("A", 0, NonBondedParams(0.0, _SIGMA, 0.6))], protonCount=0)],
+        currentState=0,
     )
     site_d = TitrationSite(
-        residue_index=1, residue_name="LIG",
-        protonation_states=[ProtonationState(atoms=[Atom("D", 3, NonBondedParams(0.2, _SIGMA, 0.5))], proton_count=1),
-                            ProtonationState(atoms=[Atom("D", 3, NonBondedParams(0.0, _SIGMA, 0.5))], proton_count=0)],
-        current_state=0,
+        residueIndex=1, residueName="LIG",
+        protonationStates=[ProtonationState(atoms=[Atom("D", 3, NonBondedParams(0.2, _SIGMA, 0.5))], protonCount=1),
+                            ProtonationState(atoms=[Atom("D", 3, NonBondedParams(0.0, _SIGMA, 0.5))], protonCount=0)],
+        currentState=0,
     )
 
     with pytest.raises(NotImplementedError, match="two different"):
@@ -312,17 +312,17 @@ def _bare_exception_force():
 
 def test_apply_interpolates_exceptions_at_endpoints_and_midpoint():
     nb, k = _bare_exception_force()
-    exc_from = [ExceptionParams(k, 0, 1, charge_product=1.0, sigma=0.30, epsilon=0.4)]
-    exc_to = [ExceptionParams(k, 0, 1, charge_product=0.0, sigma=0.20, epsilon=0.0)]
+    exc_from = [ExceptionParams(k, 0, 1, chargeProduct=1.0, sigma=0.30, epsilon=0.4)]
+    exc_to = [ExceptionParams(k, 0, 1, chargeProduct=0.0, sigma=0.20, epsilon=0.0)]
     pert = LinearPerturbation()
 
-    pert.apply(nb, [], [], lam=0.0, exceptions_from=exc_from, exceptions_to=exc_to)
+    pert.apply(nb, [], [], lam=0.0, exceptionsFrom=exc_from, exceptionsTo=exc_to)
     assert _cp(nb, k) == pytest.approx(1.0)
 
-    pert.apply(nb, [], [], lam=1.0, exceptions_from=exc_from, exceptions_to=exc_to)
+    pert.apply(nb, [], [], lam=1.0, exceptionsFrom=exc_from, exceptionsTo=exc_to)
     assert _cp(nb, k) == pytest.approx(0.0)
 
-    pert.apply(nb, [], [], lam=0.5, exceptions_from=exc_from, exceptions_to=exc_to)
+    pert.apply(nb, [], [], lam=0.5, exceptionsFrom=exc_from, exceptionsTo=exc_to)
     p1, p2, cp, sigma, eps = nb.getExceptionParameters(k)
     assert cp.value_in_unit(_E2) == pytest.approx(0.5)
     assert sigma.value_in_unit(unit.nanometer) == pytest.approx(0.25)
@@ -359,7 +359,7 @@ def test_cphsimulation_switch_updates_live_14_exception():
     site = _chain_site()
     sim = CpHSimulation(_chain_topology(), system, createCpHMDIntegrator(), [site],
                         mm.Platform.getPlatformByName("Reference"))
-    nbf, ctx = sim.nonbonded_force, sim.context
+    nbf, ctx = sim.nonbondedForce, sim.context
 
     # State 0 (the reference) is protonated. The switch is driven by the exception's global
     # parameter, so the live value is the *effective* chargeProd (base + offset), not the base
@@ -401,18 +401,18 @@ def _build_residue_sim(cph_name, amber_kwargs):
     ``as_pdb`` path for the genuine user pipeline, or empty for the AMBER-bonded input.
     """
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-    cph_ff = CpHForceField(os.path.join(root, "protonica", "data", "amber10-constph.xml"))
+    cphFF = CpHForceField(os.path.join(root, "protonica", "data", "amber10-constph.xml"))
     source = amber_input(cph_name, **amber_kwargs)
-    builder = ProtonationBuilder(source, cph_ff,
-                                 hydrodef_xml=os.path.join(root, "protonica", "data", "carboxylprotons.xml"))
-    sites = builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=False)
+    builder = ProtonationBuilder(source, cphFF,
+                                 hydrodefXML=os.path.join(root, "protonica", "data", "carboxylprotons.xml"))
+    sites = builder.initializeTitrationSites([1], addHydrogen=True, autoFixH=True, verbose=False)
     topology = builder.getTopology()
     positions = builder.getPositions()
-    system = cph_ff.createSystem(topology)
+    system = cphFF.createSystem(topology)
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites,
                         mm.Platform.getPlatformByName("Reference"))
     sim.context.setPositions(positions)
-    return sim, sites[0], sim.nonbonded_force
+    return sim, sites[0], sim.nonbondedForce
 
 
 def _extract_coulomb14scale(nonbonded):
@@ -438,19 +438,19 @@ def test_as4_binds_state_dependent_exceptions(as4_sim):
     _sim, site, _nb = as4_sim
 
     # Every state carries the same, non-empty set of switchable 1-4 exceptions.
-    counts = {len(state.exceptions) for state in site.protonation_states}
-    assert counts == {len(site.protonation_states[0].exceptions)}
+    counts = {len(state.exceptions) for state in site.protonationStates}
+    assert counts == {len(site.protonationStates[0].exceptions)}
     assert 0 not in counts
 
     # At least one 1-4 turns on from the deprotonated state to a protonated microstate --
     # this is a charge-free syn/anti dummy proton becoming a real proton.
-    deprotonated = next(s for s in site.protonation_states if s.proton_count == 0)
-    dep = {e.exception_index: e.charge_product for e in deprotonated.exceptions}
+    deprotonated = next(s for s in site.protonationStates if s.protonCount == 0)
+    dep = {e.exceptionIndex: e.chargeProduct for e in deprotonated.exceptions}
     turned_on = [
-        e.exception_index
-        for state in site.protonation_states if state.proton_count == 1
+        e.exceptionIndex
+        for state in site.protonationStates if state.protonCount == 1
         for e in state.exceptions
-        if abs(dep.get(e.exception_index, 0.0)) < 1e-9 and abs(e.charge_product) > 1e-3
+        if abs(dep.get(e.exceptionIndex, 0.0)) < 1e-9 and abs(e.chargeProduct) > 1e-3
     ]
     assert turned_on, "expected a dummy-proton 1-4 to switch on upon protonation"
 
@@ -467,8 +467,8 @@ def test_titratable_residue_14_exceptions_track_charges(cph_name, amber_kwargs):
     sim, site, nb = _build_residue_sim(cph_name, amber_kwargs)
     ctx = sim.context
 
-    counts = {len(state.exceptions) for state in site.protonation_states}
-    assert counts == {len(site.protonation_states[0].exceptions)}
+    counts = {len(state.exceptions) for state in site.protonationStates}
+    assert counts == {len(site.protonationStates[0].exceptions)}
     assert 0 not in counts, f"{cph_name}: no switchable 1-4 exceptions were captured"
 
     scee = _extract_coulomb14scale(nb)
@@ -477,7 +477,7 @@ def test_titratable_residue_14_exceptions_track_charges(cph_name, amber_kwargs):
         if sim.protonation.getState(0) != target:      # avoid a no-op same-state switch
             sim.protonation.setState(0, target)
         for exc in site.getCurrentState().exceptions:
-            k = exc.exception_index
+            k = exc.exceptionIndex
             p1, p2 = nb.getExceptionParameters(k)[:2]
             charge_prod = effective_exception_chargeprod(nb, ctx, k)
             q1 = effective_charge(nb, ctx, p1)
@@ -502,10 +502,10 @@ def test_no_switchable_exception_is_ever_a_pure_exclusion(cph_name, amber_kwargs
     # OpenMM 8.2. (On the lenient 8.5 the raw exception is all-zero but tolerated, so this test
     # is what actually pins the invariant on any version.)
     _sim, site, _nb = _build_residue_sim(cph_name, amber_kwargs)
-    for state_index, state in enumerate(site.protonation_states):
+    for stateIndex, state in enumerate(site.protonationStates):
         for exc in state.exceptions:
-            assert not (exc.charge_product == 0.0 and exc.epsilon == 0.0), (
-                f"{cph_name} state {state_index} exception {exc.exception_index} is a pure "
+            assert not (exc.chargeProduct == 0.0 and exc.epsilon == 0.0), (
+                f"{cph_name} state {stateIndex} exception {exc.exceptionIndex} is a pure "
                 f"exclusion (chargeProd == epsilon == 0) -- it would flip the Context exclusion "
                 f"partition and break updateParametersInContext on OpenMM 8.2."
             )

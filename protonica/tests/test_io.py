@@ -9,7 +9,7 @@ Two layers:
   record is truncated on reopen, and appending resumes cleanly).
 * the simulation wiring -- ``openProtonationLog`` builds the header from the titratable
   sites (name / chain / resSeq / possible_states, with a topology-less fallback), and one
-  record is appended per completed ``run_ncmc_stage`` sweep (suppressible, and a no-op when
+  record is appended per completed ``runNCMCStage`` sweep (suppressible, and a no-op when
   no log is attached), with step / time / pH read from the running context.
 """
 import math
@@ -23,11 +23,11 @@ from openmm import unit as u
 import protonica.io as cph_io
 from protonica.io import (
     CpHMDLogWriter,
-    load_log,
-    iter_records,
-    read_header,
-    is_frame_log,
-    is_void_record,
+    loadLog,
+    iterRecords,
+    readHeader,
+    isFrameLog,
+    isVoidRecord,
     FRAME_LOG_FORMAT,
     SWEEP_LOG_FORMAT,
     REC_MAGIC,
@@ -77,7 +77,7 @@ def test_io_roundtrip_dict_and_list_states(tmp_path):
         log.append(step=1, time=0.5, pH=7.0, states={"0": 1, "1": 2})   # dict form
         log.append(step=2, time=1.0, pH=7.0, states=[0, 1])             # dense-list form
 
-    decoded = load_log(path, states_as_dict=True)
+    decoded = loadLog(path, statesAsDict=True)
 
     # Header round-trips verbatim.
     assert decoded["system_name"] == "test_system"
@@ -97,7 +97,7 @@ def test_io_possible_states_and_metadata_roundtrip(tmp_path):
     path = str(tmp_path / "hdr.logbin")
     CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False).close()
 
-    header = read_header(path)
+    header = readHeader(path)
     assert header["residues"]["0"]["possible_states"] == [0, 1]
     assert header["residues"]["1"]["possible_states"] == [0, 1, 2]
     assert header["residues"]["1"]["name"] == "HIP"
@@ -111,7 +111,7 @@ def test_io_iter_records_streams_same_as_load(tmp_path):
         for i in range(5):
             log.append(step=i, time=float(i), pH=6.0, states=[i % 2, i % 3])
 
-    streamed = list(iter_records(path, states_as_dict=False))
+    streamed = list(iterRecords(path, statesAsDict=False))
     assert [r["step"] for r in streamed] == [0, 1, 2, 3, 4]
     assert [r["states"] for r in streamed] == [[0, 0], [1, 1], [0, 2], [1, 0], [0, 1]]
 
@@ -135,11 +135,11 @@ def test_io_crash_recovery_truncates_partial_record(tmp_path):
 
     # Reopen with recovery: the partial frame is truncated, and the two committed records
     # survive. A fresh append then lands cleanly after them.
-    with CpHMDLogWriter.open_existing(path, sync=False, recover=True) as log:
+    with CpHMDLogWriter.openExisting(path, sync=False, recover=True) as log:
         assert os.path.getsize(path) < torn_size          # partial frame was truncated
         log.append(step=3, time=3.0, pH=7.0, states=[1, 1])
 
-    records = load_log(path, states_as_dict=False)["records"]
+    records = loadLog(path, statesAsDict=False)["records"]
     assert [r["step"] for r in records] == [1, 2, 3]
     assert records[-1]["states"] == [1, 1]
 
@@ -162,9 +162,9 @@ def test_empty_log_has_header_but_no_records(tmp_path):
     path = str(tmp_path / "empty.logbin")
     CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False).close()
 
-    decoded = load_log(path)
+    decoded = loadLog(path)
     assert decoded["records"] == []
-    assert list(iter_records(path)) == []
+    assert list(iterRecords(path)) == []
     assert set(decoded["residues"]) == {"0", "1"}
 
 
@@ -177,7 +177,7 @@ def test_zero_residue_log_roundtrips(tmp_path):
         log.append(step=1, time=1.0, pH=7.0, states=[])
         log.append(step=2, time=2.0, pH=7.0, states={})
 
-    decoded = load_log(path, states_as_dict=True)
+    decoded = loadLog(path, statesAsDict=True)
     assert decoded["residues"] == {}
     assert [r["step"] for r in decoded["records"]] == [1, 2]
     assert decoded["records"][0]["states"] == {}
@@ -194,7 +194,7 @@ def test_create_without_overwrite_on_existing_file_raises(tmp_path):
 def test_open_existing_nonexistent_path_raises(tmp_path):
     # Reopening a log that does not exist must fail cleanly (the file is opened to find the valid end).
     with pytest.raises(FileNotFoundError):
-        CpHMDLogWriter.open_existing(str(tmp_path / "does_not_exist.logbin"))
+        CpHMDLogWriter.openExisting(str(tmp_path / "does_not_exist.logbin"))
 
 
 def test_create_overwrite_replaces_existing_log(tmp_path):
@@ -210,7 +210,7 @@ def test_create_overwrite_replaces_existing_log(tmp_path):
     })
     CpHMDLogWriter.create(path, new_header, overwrite=True, sync=False).close()
 
-    decoded = load_log(path)
+    decoded = loadLog(path)
     assert decoded["system_name"] == "fresh"
     assert set(decoded["residues"]) == {"0"}
     assert decoded["records"] == []
@@ -224,10 +224,10 @@ def test_open_existing_reopen_and_append(tmp_path):
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
         log.append(step=2, time=2.0, pH=7.0, states=[1, 1])
 
-    with CpHMDLogWriter.open_existing(path, sync=False) as log:
+    with CpHMDLogWriter.openExisting(path, sync=False) as log:
         log.append(step=3, time=3.0, pH=7.0, states=[0, 2])
 
-    records = load_log(path, states_as_dict=False)["records"]
+    records = loadLog(path, statesAsDict=False)["records"]
     assert [r["step"] for r in records] == [1, 2, 3]
     assert records[-1]["states"] == [0, 2]
 
@@ -240,11 +240,11 @@ def test_open_existing_recover_false_is_nondestructive_on_clean_log(tmp_path):
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
 
     size_before = os.path.getsize(path)
-    with CpHMDLogWriter.open_existing(path, sync=False, recover=False) as log:
+    with CpHMDLogWriter.openExisting(path, sync=False, recover=False) as log:
         log.append(step=2, time=2.0, pH=7.0, states=[1, 1])
 
     assert os.path.getsize(path) > size_before          # appended at the end, nothing truncated
-    records = load_log(path, states_as_dict=False)["records"]
+    records = loadLog(path, statesAsDict=False)["records"]
     assert [r["step"] for r in records] == [1, 2]
 
 
@@ -266,7 +266,7 @@ def test_corrupt_header_rejected(tmp_path, offset, match):
         f.write(bytes([original[0] ^ 0xFF]))
 
     with pytest.raises(ValueError, match=match):
-        read_header(path)
+        readHeader(path)
 
 
 def test_record_crc_corruption_lenient_stops_strict_raises(tmp_path):
@@ -283,10 +283,10 @@ def test_record_crc_corruption_lenient_stops_strict_raises(tmp_path):
         f.seek(-8, os.SEEK_END)
         f.write(bytes([original[0] ^ 0xFF]))
 
-    lenient = load_log(path, states_as_dict=False)["records"]
+    lenient = loadLog(path, statesAsDict=False)["records"]
     assert [r["step"] for r in lenient] == [1]              # good record kept, corrupt one dropped
     with pytest.raises(ValueError, match="CRC"):
-        load_log(path, strict=True)
+        loadLog(path, strict=True)
 
 
 def test_truncated_trailing_record_strict_raises_lenient_stops(tmp_path):
@@ -302,10 +302,10 @@ def test_truncated_trailing_record_strict_raises_lenient_stops(tmp_path):
         f.write(U64.pack(payload_len))                      # correct length...
         f.write(b"\x00\x00")                                # ...but far short of the payload
 
-    lenient = load_log(path, states_as_dict=False)["records"]
+    lenient = loadLog(path, statesAsDict=False)["records"]
     assert [r["step"] for r in lenient] == [1]
     with pytest.raises((EOFError, ValueError)):
-        load_log(path, strict=True)
+        loadLog(path, strict=True)
 
 
 def test_corrupt_record_commit_marker_lenient_stops_strict_raises(tmp_path):
@@ -320,10 +320,10 @@ def test_corrupt_record_commit_marker_lenient_stops_strict_raises(tmp_path):
         f.seek(-4, os.SEEK_END)             # the trailing REC_COMMIT ("DONE") marker
         f.write(b"XXXX")                    # 4 bytes, present but not "DONE"
 
-    lenient = load_log(path, states_as_dict=False)["records"]
+    lenient = loadLog(path, statesAsDict=False)["records"]
     assert [r["step"] for r in lenient] == [1]              # the uncommitted record is dropped
     with pytest.raises((EOFError, ValueError)):
-        load_log(path, strict=True)
+        loadLog(path, strict=True)
 
 
 def _layout_sizes(tmp_path):
@@ -340,7 +340,7 @@ def _layout_sizes(tmp_path):
 
 def test_open_existing_crc_recovery_truncates_bitrotted_record(tmp_path):
     # A COMMITTED record whose payload has silently bit-rotted (framing, declared length and
-    # commit marker all still valid -- only the stored CRC no longer matches). check_crc_on_recover
+    # commit marker all still valid -- only the stored CRC no longer matches). checkCRCOnRecover
     # must detect it during the recovery scan and truncate from that record on; the default
     # framing-only scan cannot see it. The existing record-CRC test only exercises the *reader*.
     header_size, record_size = _layout_sizes(tmp_path)
@@ -359,15 +359,15 @@ def test_open_existing_crc_recovery_truncates_bitrotted_record(tmp_path):
         f.write(bytes([byte[0] ^ 0xFF]))
 
     # Framing-only recovery keeps all three frames (it never checks the CRC).
-    with CpHMDLogWriter.open_existing(path, sync=False, recover=True, check_crc_on_recover=False):
+    with CpHMDLogWriter.openExisting(path, sync=False, recover=True, checkCRCOnRecover=False):
         pass
     assert os.path.getsize(path) == header_size + 3 * record_size
 
     # CRC-aware recovery detects the bit-rot and truncates record 1 (and everything after it).
-    with CpHMDLogWriter.open_existing(path, sync=False, recover=True, check_crc_on_recover=True) as log:
+    with CpHMDLogWriter.openExisting(path, sync=False, recover=True, checkCRCOnRecover=True) as log:
         assert os.path.getsize(path) == header_size + record_size    # only record 0 survived
         log.append(step=99, time=99.0, pH=7.0, states=[1, 0])
-    assert [r["step"] for r in load_log(path, states_as_dict=False)["records"]] == [0, 99]
+    assert [r["step"] for r in loadLog(path, statesAsDict=False)["records"]] == [0, 99]
 
 
 def _torn_frame_offsets(record_size):
@@ -399,9 +399,9 @@ def test_reader_torn_frame_boundaries_strict_vs_lenient(tmp_path, boundary):
     with open(path, "r+b") as f:
         f.truncate(cut)
 
-    assert [r["step"] for r in load_log(path, states_as_dict=False)["records"]] == [0]   # lenient
+    assert [r["step"] for r in loadLog(path, statesAsDict=False)["records"]] == [0]   # lenient
     with pytest.raises((EOFError, ValueError)):
-        load_log(path, strict=True)
+        loadLog(path, strict=True)
 
 
 def test_reader_bad_record_magic_strict_raises_lenient_stops(tmp_path):
@@ -411,9 +411,9 @@ def test_reader_bad_record_magic_strict_raises_lenient_stops(tmp_path):
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
     with open(path, "ab") as f:
         f.write(b"\xff" * len(REC_MAGIC))
-    assert [r["step"] for r in load_log(path, states_as_dict=False)["records"]] == [1]
+    assert [r["step"] for r in loadLog(path, statesAsDict=False)["records"]] == [1]
     with pytest.raises(ValueError, match="Bad record magic"):
-        load_log(path, strict=True)
+        loadLog(path, strict=True)
 
 
 def test_reader_wrong_payload_length_strict_raises_lenient_stops(tmp_path):
@@ -424,9 +424,9 @@ def test_reader_wrong_payload_length_strict_raises_lenient_stops(tmp_path):
     with open(path, "ab") as f:
         f.write(REC_MAGIC)
         f.write(U64.pack(999999))
-    assert [r["step"] for r in load_log(path, states_as_dict=False)["records"]] == [1]
+    assert [r["step"] for r in loadLog(path, statesAsDict=False)["records"]] == [1]
     with pytest.raises(ValueError, match="payload length"):
-        load_log(path, strict=True)
+        loadLog(path, strict=True)
 
 
 def test_corrupt_header_commit_marker_rejected(tmp_path):
@@ -440,7 +440,7 @@ def test_corrupt_header_commit_marker_rejected(tmp_path):
         f.seek(-1, os.SEEK_END)
         f.write(bytes([last[0] ^ 0xFF]))
     with pytest.raises(ValueError, match="commit marker"):
-        read_header(path)
+        readHeader(path)
 
 
 def test_decode_header_payload_rejects_trailing_bytes():
@@ -477,7 +477,7 @@ def test_state_index_at_int16_bounds_roundtrips(tmp_path):
         log.append(step=1, time=1.0, pH=7.0, states=[32767])
         log.append(step=2, time=2.0, pH=7.0, states=[-32768])
 
-    states = [r["states"]["0"] for r in load_log(path)["records"]]
+    states = [r["states"]["0"] for r in loadLog(path)["records"]]
     assert states == [32767, -32768]
 
 
@@ -497,17 +497,17 @@ def test_int_keyed_states_dict_roundtrips(tmp_path):
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states={0: 1, 1: 2})   # int keys, not "0"/"1"
 
-    rec = load_log(path, states_as_dict=True)["records"][0]
+    rec = loadLog(path, statesAsDict=True)["records"][0]
     assert rec["states"] == {"0": 1, "1": 2}
 
 
 def test_append_record_matches_append(tmp_path):
-    # The append_record dict adapter writes the same frame as the keyword append.
+    # The appendRecord dict adapter writes the same frame as the keyword append.
     path = str(tmp_path / "adapter.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
-        log.append_record({"step": 7, "time": 3.5, "pH": 6.2, "states": {"0": 1, "1": 0}})
+        log.appendRecord({"step": 7, "time": 3.5, "pH": 6.2, "states": {"0": 1, "1": 0}})
 
-    rec = load_log(path)["records"][0]
+    rec = loadLog(path)["records"][0]
     assert (rec["step"], rec["time"], rec["pH"]) == (7, pytest.approx(3.5), pytest.approx(6.2))
     assert rec["states"] == {"0": 1, "1": 0}
 
@@ -518,7 +518,7 @@ def test_sync_true_roundtrips(tmp_path):
     with CpHMDLogWriter.create(path, _header(), sync=True) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[1, 2])
 
-    assert load_log(path)["records"][0]["states"] == {"0": 1, "1": 2}
+    assert loadLog(path)["records"][0]["states"] == {"0": 1, "1": 2}
 
 
 def test_flush_makes_records_readable_while_the_log_is_open(tmp_path):
@@ -528,15 +528,15 @@ def test_flush_makes_records_readable_while_the_log_is_open(tmp_path):
     path = str(tmp_path / "open.logbin")
     log = CpHMDLogWriter.create(path, _header(), sync=False)
     log.append(step=1, time=0.002, pH=7.0, states=[1, 2])
-    assert load_log(path)["records"] == []
+    assert loadLog(path)["records"] == []
     log.flush()
-    assert [r["step"] for r in load_log(path)["records"]] == [1]
+    assert [r["step"] for r in loadLog(path)["records"]] == [1]
     log.append(step=2, time=0.004, pH=7.0, states=[0, 0])
     log.flush()
-    assert [r["step"] for r in iter_records(path)] == [1, 2]
+    assert [r["step"] for r in iterRecords(path)] == [1, 2]
     log.close()
     log.flush()                                           # a no-op once closed
-    assert len(load_log(path)["records"]) == 2
+    assert len(loadLog(path)["records"]) == 2
 
 
 def test_frame_logs_are_told_from_sweep_logs_by_their_format(tmp_path):
@@ -546,8 +546,8 @@ def test_frame_logs_are_told_from_sweep_logs_by_their_format(tmp_path):
     sweeps, frames = str(tmp_path / "run.pro"), str(tmp_path / "run.frames.pro")
     CpHMDLogWriter.create(sweeps, _header(), sync=False).close()
     CpHMDLogWriter.create(frames, _header(format=FRAME_LOG_FORMAT), sync=False).close()
-    assert is_frame_log(read_header(frames)) and is_frame_log(load_log(frames))
-    assert not is_frame_log(read_header(sweeps)) and not is_frame_log({})
+    assert isFrameLog(readHeader(frames)) and isFrameLog(loadLog(frames))
+    assert not isFrameLog(readHeader(sweeps)) and not isFrameLog({})
 
 
 def test_a_record_without_a_ph_marks_an_unknown_frame(tmp_path):
@@ -558,10 +558,10 @@ def test_a_record_without_a_ph_marks_an_unknown_frame(tmp_path):
         log.append(step=5, time=0.01, pH=4.0, states=[1, 2])
         log.append(step=-1, time=math.nan, pH=math.nan, states=[0, 0])
         log.append(step=15, time=0.03, pH=4.0, states=[0, 1])
-    records = load_log(path)["records"]
-    assert [is_void_record(r) for r in records] == [False, True, False]
+    records = loadLog(path)["records"]
+    assert [isVoidRecord(r) for r in records] == [False, True, False]
     assert records[1]["step"] == -1 and math.isnan(records[1]["time"])
-    assert [is_void_record(r) for r in iter_records(path, states_as_dict=False)] == [False, True, False]
+    assert [isVoidRecord(r) for r in iterRecords(path, statesAsDict=False)] == [False, True, False]
 
 
 def test_multichunk_state_vector_and_possible_states_roundtrip(tmp_path, monkeypatch):
@@ -581,7 +581,7 @@ def test_multichunk_state_vector_and_possible_states_roundtrip(tmp_path, monkeyp
     with CpHMDLogWriter.create(path, _header(residues=residues), overwrite=True, sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=states)
 
-    decoded = load_log(path, states_as_dict=False)
+    decoded = loadLog(path, statesAsDict=False)
     assert decoded["residues"]["0"]["possible_states"] == list(range(9))
     assert decoded["records"][0]["states"] == states
 
@@ -596,7 +596,7 @@ def test_read_header_on_truncated_file_raises(tmp_path, content):
     path = tmp_path / "trunc.logbin"
     path.write_bytes(content)
     with pytest.raises((EOFError, ValueError)):
-        read_header(str(path))
+        readHeader(str(path))
 
 
 # ---------------------------------------------------------------------------
@@ -605,7 +605,7 @@ def test_read_header_on_truncated_file_raises(tmp_path, content):
 
 def _live_single_site(pH=7.0):
     """One AS4-like site (2 states) + a water, real topology, on the Reference platform --
-    the same shape proven end-to-end in test_ncmc, so run_ncmc_stage really switches."""
+    the same shape proven end-to-end in test_ncmc, so runNCMCStage really switches."""
     system = mm.System()
     nb = mm.NonbondedForce()
     for _ in range(3):                                      # OD1, HD11, water O
@@ -622,15 +622,15 @@ def _live_single_site(pH=7.0):
     top.addAtom("O", app.element.oxygen, hoh)
 
     site = TitrationSite(
-        residue_index=0, residue_name="AS4", current_state=0,
-        protonation_states=[
-            ProtonationState(atoms=[_atom("OD1", 0, -0.8), _atom("HD11", 1, 0.0)], proton_count=0),
-            ProtonationState(atoms=[_atom("OD1", 0, -0.5), _atom("HD11", 1, 0.4)], proton_count=1),
+        residueIndex=0, residueName="AS4", currentState=0,
+        protonationStates=[
+            ProtonationState(atoms=[_atom("OD1", 0, -0.8), _atom("HD11", 1, 0.0)], protonCount=0),
+            ProtonationState(atoms=[_atom("OD1", 0, -0.5), _atom("HD11", 1, 0.4)], protonCount=1),
         ],
     )
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         mm.Platform.getPlatformByName("Reference"),
-                        scheduler=Scheduler(pair_probability=0.0))
+                        scheduler=Scheduler(pairProbability=0.0))
     sim.setpH(pH)
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 7)
@@ -660,32 +660,32 @@ def _two_site_header_sim():
     top.addAtom("HE2", app.element.hydrogen, his)
 
     as4_site = TitrationSite(
-        residue_index=0, residue_name="AS4", current_state=0,
-        protonation_states=[
-            ProtonationState(atoms=[_atom("OD1", 0, -0.8), _atom("HD11", 1, 0.0)], proton_count=0),
-            ProtonationState(atoms=[_atom("OD1", 0, -0.5), _atom("HD11", 1, 0.4)], proton_count=1),
+        residueIndex=0, residueName="AS4", currentState=0,
+        protonationStates=[
+            ProtonationState(atoms=[_atom("OD1", 0, -0.8), _atom("HD11", 1, 0.0)], protonCount=0),
+            ProtonationState(atoms=[_atom("OD1", 0, -0.5), _atom("HD11", 1, 0.4)], protonCount=1),
         ],
     )
     his_site = TitrationSite(
-        residue_index=1, residue_name="HIP", current_state=2,
-        protonation_states=[
+        residueIndex=1, residueName="HIP", currentState=2,
+        protonationStates=[
             ProtonationState(atoms=[_atom("ND1", 2, -0.5), _atom("HD1", 3, 0.0),
-                                    _atom("NE2", 4, -0.5), _atom("HE2", 5, 0.4)], proton_count=1),
+                                    _atom("NE2", 4, -0.5), _atom("HE2", 5, 0.4)], protonCount=1),
             ProtonationState(atoms=[_atom("ND1", 2, -0.5), _atom("HD1", 3, 0.4),
-                                    _atom("NE2", 4, -0.5), _atom("HE2", 5, 0.0)], proton_count=1),
+                                    _atom("NE2", 4, -0.5), _atom("HE2", 5, 0.0)], protonCount=1),
             ProtonationState(atoms=[_atom("ND1", 2, -0.5), _atom("HD1", 3, 0.4),
-                                    _atom("NE2", 4, -0.5), _atom("HE2", 5, 0.4)], proton_count=2),
+                                    _atom("NE2", 4, -0.5), _atom("HE2", 5, 0.4)], protonCount=2),
         ],
     )
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [as4_site, his_site],
                         mm.Platform.getPlatformByName("Reference"),
-                        scheduler=Scheduler(pair_probability=0.0))
+                        scheduler=Scheduler(pairProbability=0.0))
     sim.context.setPositions([mm.Vec3(i, 0, 0) for i in range(6)] * u.nanometer)
     return sim
 
 
 def _topology_less_sim(pH=7.0):
-    """A topology-less CpHSimulation (residue_index used for the log's resSeq fallback)."""
+    """A topology-less CpHSimulation (residueIndex used for the log's resSeq fallback)."""
     system = mm.System()
     nb = mm.NonbondedForce()
     for _ in range(2):
@@ -693,15 +693,15 @@ def _topology_less_sim(pH=7.0):
         nb.addParticle(0.0, 0.3, 0.5)
     system.addForce(nb)
     site = TitrationSite(
-        residue_index=5, residue_name="AS4", current_state=1,
-        protonation_states=[
-            ProtonationState(atoms=[_atom("OD1", 0, -0.8), _atom("HD11", 1, 0.0)], proton_count=0),
-            ProtonationState(atoms=[_atom("OD1", 0, -0.5), _atom("HD11", 1, 0.4)], proton_count=1),
+        residueIndex=5, residueName="AS4", currentState=1,
+        protonationStates=[
+            ProtonationState(atoms=[_atom("OD1", 0, -0.8), _atom("HD11", 1, 0.0)], protonCount=0),
+            ProtonationState(atoms=[_atom("OD1", 0, -0.5), _atom("HD11", 1, 0.4)], protonCount=1),
         ],
     )
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
                         mm.Platform.getPlatformByName("Reference"),
-                        scheduler=Scheduler(pair_probability=0.0))
+                        scheduler=Scheduler(pairProbability=0.0))
     sim.setpH(pH)
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0)] * u.nanometer)
     return sim
@@ -714,16 +714,16 @@ def _topology_less_sim(pH=7.0):
 def test_open_log_builds_header_from_sites(tmp_path):
     sim = _two_site_header_sim()
     path = str(tmp_path / "run.logbin")
-    sim.openProtonationLog(path, system_name="dipeptide", ionic_strength_M=0.1)
+    sim.openProtonationLog(path, systemName="dipeptide", ionic_strength_M=0.1)
     sim.closeProtonationLog()
 
-    header = read_header(path)
+    header = readHeader(path)
     assert header["system_name"] == "dipeptide"
     assert header["temperature_K"] == pytest.approx(298.15)   # createCpHMDIntegrator default
     assert header["ionic_strength_M"] == pytest.approx(0.1)
 
     residues = header["residues"]
-    assert set(residues) == {"0", "1"}                        # keyed by residue_index
+    assert set(residues) == {"0", "1"}                        # keyed by residueIndex
     assert residues["0"] == {"name": "AS4", "chain": "B", "resSeq": 7, "possible_states": [0, 1]}
     assert residues["1"] == {"name": "HIP", "chain": "B", "resSeq": 42, "possible_states": [0, 1, 2]}
 
@@ -734,9 +734,9 @@ def test_topology_less_header_falls_back_to_residue_index(tmp_path):
     sim.openProtonationLog(path)
     sim.closeProtonationLog()
 
-    res = read_header(path)["residues"]["5"]                  # residue_index 5 -> key "5"
+    res = readHeader(path)["residues"]["5"]                  # residueIndex 5 -> key "5"
     assert res["chain"] == ""                                 # no topology -> empty chain
-    assert res["resSeq"] == 5                                 # falls back to residue_index
+    assert res["resSeq"] == 5                                 # falls back to residueIndex
     assert res["possible_states"] == [0, 1]
 
 
@@ -752,10 +752,10 @@ def test_run_ncmc_stage_appends_one_record_per_sweep(tmp_path):
     n_sweeps = 6
     last_vec = None
     for _ in range(n_sweeps):
-        last_vec = sim.titration.run_ncmc_stage()
+        last_vec = sim.titration.runNCMCStage()
     sim.closeProtonationLog()
 
-    records = load_log(path, states_as_dict=True)["records"]
+    records = loadLog(path, statesAsDict=True)["records"]
     assert len(records) == n_sweeps                           # exactly one line per sweep
     # Every record carries the pH it was sampled at and a valid AS4 state index.
     assert all(r["pH"] == pytest.approx(7.0) for r in records)
@@ -774,10 +774,10 @@ def test_record_step_defaults_to_md_clock(tmp_path):
     sim.openProtonationLog(path, sync=False)
     for _ in range(3):
         sim.step(10)                                         # structural MD between outputs
-        sim.titration.run_ncmc_stage()
+        sim.titration.runNCMCStage()
     sim.closeProtonationLog()
 
-    steps = [r["step"] for r in load_log(path)["records"]]
+    steps = [r["step"] for r in loadLog(path)["records"]]
     assert steps == [10, 20, 30]                             # advances only with MD, by 10
 
 
@@ -790,11 +790,11 @@ def test_ncmc_switch_does_not_advance_md_clock(tmp_path):
     assert sim.currentStep == 0
     path = str(tmp_path / "restored.logbin")
     sim.openProtonationLog(path, sync=False)
-    sim.titration.run_ncmc_stage()
+    sim.titration.runNCMCStage()
     sim.closeProtonationLog()
 
     assert sim.currentStep == 0                              # switch restored the clock
-    assert load_log(path)["records"][0]["step"] == 0
+    assert loadLog(path)["records"][0]["step"] == 0
 
 
 def test_record_step_and_time_overridable(tmp_path):
@@ -805,7 +805,7 @@ def test_record_step_and_time_overridable(tmp_path):
     sim.recordProtonationState(step=1000, time=12.5)
     sim.closeProtonationLog()
 
-    rec = load_log(path)["records"][0]
+    rec = loadLog(path)["records"][0]
     assert rec["step"] == 1000
     assert rec["time"] == pytest.approx(12.5)
 
@@ -815,18 +815,18 @@ def test_record_false_suppresses_append(tmp_path):
     path = str(tmp_path / "suppressed.logbin")
     sim.openProtonationLog(path, sync=False)
 
-    sim.titration.run_ncmc_stage(record=False)               # sweep runs, but nothing logged
+    sim.titration.runNCMCStage(record=False)               # sweep runs, but nothing logged
     sim.closeProtonationLog()
 
-    assert load_log(path)["records"] == []
+    assert loadLog(path)["records"] == []
 
 
 def test_record_is_noop_without_open_log(tmp_path):
     sim = _live_single_site(pH=7.0)
     # No log attached: neither the explicit call nor a sweep should raise or write anything.
-    assert sim.protonation_log is None
+    assert sim.protonationLog is None
     sim.recordProtonationState()
-    vec = sim.titration.run_ncmc_stage()
+    vec = sim.titration.runNCMCStage()
     assert len(vec) == 1
     assert not any(p.suffix == ".logbin" for p in tmp_path.iterdir())
 
@@ -838,9 +838,9 @@ def test_recorded_states_match_statevector_dict_keys(tmp_path):
     sim.recordProtonationState()                             # record without a sweep
     sim.closeProtonationLog()
 
-    rec = load_log(path, states_as_dict=True)["records"][0]
-    # Keyed by str(residue_index); value is the site's live current_state.
-    assert rec["states"] == {"0": sim.titrationSites[0].current_state}
+    rec = loadLog(path, statesAsDict=True)["records"][0]
+    # Keyed by str(residueIndex); value is the site's live currentState.
+    assert rec["states"] == {"0": sim.titrationSites[0].currentState}
 
 
 def test_record_without_pH_raises(tmp_path):
@@ -856,8 +856,8 @@ def test_record_without_pH_raises(tmp_path):
 def test_close_log_is_idempotent(tmp_path):
     sim = _live_single_site(pH=7.0)
     sim.openProtonationLog(str(tmp_path / "close.logbin"), sync=False)
-    assert sim.protonation_log is not None
+    assert sim.protonationLog is not None
     sim.closeProtonationLog()
-    assert sim.protonation_log is None
+    assert sim.protonationLog is None
     sim.closeProtonationLog()                                # second close is a safe no-op
-    assert sim.protonation_log is None
+    assert sim.protonationLog is None

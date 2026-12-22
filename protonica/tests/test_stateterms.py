@@ -57,11 +57,11 @@ from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
 from protonica.moves import Proposal, Scheduler
-from protonica.ncmc import leapfrog_reversed_velocities
+from protonica.ncmc import leapfrogReversedVelocities
 from protonica.offsets import ProtonationLambdas
 from protonica.protonationbuilder import ProtonationBuilder, bindNonbondedExceptions
 from protonica.stateterms import attachStateDependentTerms
-from protonica.titration_data import TitrationSite, has_state_dependent_terms, state_dependent_terms
+from protonica.titration_data import TitrationSite, hasStateDependentTerms, stateDependentTerms
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
 FF19SB = "amber19/protein.ff19SB.xml"
@@ -98,7 +98,7 @@ CARBOXYL_PAIRS = {"AS4": [("HD11", "OD1", "HD12"), ("HD21", "OD2", "HD22")],
 
 
 #: Amber's constant-pH tyrosinate (the shipped force field's deprotonated tyrosine), without HH
-_AMBER_TYROSINATE = {a.name: a.nonbonded_params.charge for a in CpHForceField(CONSTPH_XML).getResidueStates("TYR")[1].atoms
+_AMBER_TYROSINATE = {a.name: a.nonbondedParams.charge for a in CpHForceField(CONSTPH_XML).getResidueStates("TYR")[1].atoms
                      if a.name != "HH"}
 
 
@@ -151,7 +151,7 @@ def _constant_ph_charges():
     for kind in KINDS:
         for s, state in enumerate(constph.getResidueStates(kind)):
             template, dummies, renames = _plain_form(kind, s)
-            these = {renames.get(a.name, a.name): a.nonbonded_params.charge for a in state.atoms if a.name not in dummies}
+            these = {renames.get(a.name, a.name): a.nonbondedParams.charge for a in state.atoms if a.name not in dummies}
             assert charges.setdefault(template, these) == these, template
     return charges
 
@@ -232,13 +232,13 @@ def _plain_form(kind, state):
     return acid, set(protons) - {proton}, renames
 
 
-def _build(ff, kind, source=None, indices=(1,), add_hydrogen=True, **kwargs):
+def _build(ff, kind, source=None, indices=(1,), addHydrogen=True, **kwargs):
     """The builder path on a shipped PDB (or a given structure): topology, positions, system, sites."""
     if source is None:
         source = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", f"ACE-{PDB_OF[kind]}-NME.pdb"))
     builder = ProtonationBuilder(source, ff)
-    sites = builder.initializeTitrationSites(list(indices), add_hydrogen=add_hydrogen,
-                                             auto_fix_h=kind in CARBOXYLATES, relax_hydrogens=False, verbose=False)
+    sites = builder.initializeTitrationSites(list(indices), addHydrogen=addHydrogen,
+                                             autoFixH=kind in CARBOXYLATES, relaxHydrogens=False, verbose=False)
     topology, positions = builder.getTopology(), builder.getPositions()
     system = ff.createSystem(topology, **(kwargs or SYSTEM_KWARGS))
     return topology, positions, system, sites
@@ -261,7 +261,7 @@ def _bound_context(system, topology, sites):
     lambdas = ProtonationLambdas(sites)
     lambdas.register(nb)
     ctx = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtosecond), REFERENCE)
-    lambdas.set_state_vector(ctx, [s.current_state for s in sites])
+    lambdas.setStateVector(ctx, [s.currentState for s in sites])
     return ctx, lambdas, replaced
 
 
@@ -292,7 +292,7 @@ def _real_state(kind, proton):
 _DUMMY_TERMS = weakref.WeakKeyDictionary()
 
 
-def _dummy_terms(plain, topology, positions, kinds, residue_index, proton, **kwargs):
+def _dummy_terms(plain, topology, positions, kinds, residueIndex, proton, **kwargs):
     """
     The bonded terms ``proton`` has in the plain ff19SB residue of the first state in which it is
     real, as (kind, atom indices of ``topology``, parameters): what a dummy carries in every state,
@@ -300,11 +300,11 @@ def _dummy_terms(plain, topology, positions, kinds, residue_index, proton, **kwa
     titratable residue of the topology to its kind; the others are put in their state 0.
     """
     cache = _DUMMY_TERMS.setdefault(topology, {})
-    key = (residue_index, proton, repr(sorted(kwargs.items())))
+    key = (residueIndex, proton, repr(sorted(kwargs.items())))
     if key in cache and cache[key][0] is plain:
         return cache[key][1]
     forms = {i: _plain_form(kind, 0) for i, kind in kinds.items()}
-    forms[residue_index] = _plain_form(kinds[residue_index], _real_state(kinds[residue_index], proton))
+    forms[residueIndex] = _plain_form(kinds[residueIndex], _real_state(kinds[residueIndex], proton))
     system, _, plain_topology = _plain_system(plain, topology, positions, forms, **kwargs)
     index_of = {(r.index, a.name): a.index for r in topology.residues() for a in r.atoms()}
     to_topology = {}
@@ -312,8 +312,8 @@ def _dummy_terms(plain, topology, positions, kinds, residue_index, proton, **kwa
         inverse = {new: old for old, new in forms[residue.index][2].items()} if residue.index in forms else {}
         for atom in residue.atoms():
             to_topology[atom.index] = index_of[(residue.index, inverse.get(atom.name, atom.name))]
-    target = next(a.index for a in list(plain_topology.residues())[residue_index].atoms()
-                  if a.name == forms[residue_index][2].get(proton, proton))
+    target = next(a.index for a in list(plain_topology.residues())[residueIndex].atoms()
+                  if a.name == forms[residueIndex][2].get(proton, proton))
     def plain_numbers(params):
         return tuple(v._value if isinstance(v, u.Quantity) else v for v in params)
 
@@ -341,7 +341,7 @@ def _dummy_terms(plain, topology, positions, kinds, residue_index, proton, **kwa
 _REPRESENTATION = weakref.WeakKeyDictionary()
 
 
-def _representation_terms(topology, residue_index):
+def _representation_terms(topology, residueIndex):
     """
     The terms of the four-placement representation of a carboxylate (those coupling two of its
     titratable protons: the H-O-H angle and the improper on each oxygen), as the shipped
@@ -350,9 +350,9 @@ def _representation_terms(topology, residue_index):
     one of the two protons is a dummy in every state.
     """
     cache = _REPRESENTATION.setdefault(topology, {})
-    if residue_index in cache:
-        return cache[residue_index]
-    residue = list(topology.residues())[residue_index]
+    if residueIndex in cache:
+        return cache[residueIndex]
+    residue = list(topology.residues())[residueIndex]
     chain = app.Topology()
     new_chain = chain.addChain()
     new_atom = {}
@@ -380,7 +380,7 @@ def _representation_terms(topology, residue_index):
                 atoms = tuple(old_index[p] for p in (p1, p2, p3, p4))
                 if len(set(atoms) & protons) >= 2:
                     terms.append(("torsion", atoms, (n, phase._value, k._value)))
-    cache[residue_index] = terms
+    cache[residueIndex] = terms
     return terms
 
 
@@ -392,7 +392,7 @@ def _dummy_energy(plain, topology, positions, states, **kwargs):
     (:func:`_representation_terms`). ``states`` lists (residue index, kind, state) for every
     titratable residue.
     """
-    kinds = {residue_index: kind for residue_index, kind, _ in states}
+    kinds = {residueIndex: kind for residueIndex, kind, _ in states}
     sub = mm.System()
     for _ in range(topology.getNumAtoms()):
         sub.addParticle(1.0)
@@ -400,16 +400,16 @@ def _dummy_energy(plain, topology, positions, states, **kwargs):
     for force in (bonds, angles, torsions):
         sub.addForce(force)
     seen = set()
-    for residue_index, kind, state in states:
+    for residueIndex, kind, state in states:
         for proton in sorted(_plain_form(kind, state)[1]):
-            for term in _dummy_terms(plain, topology, positions, kinds, residue_index, proton, **kwargs):
+            for term in _dummy_terms(plain, topology, positions, kinds, residueIndex, proton, **kwargs):
                 if term in seen:
                     continue
                 seen.add(term)
                 kind_, atoms, params = term
                 {"bond": bonds.addBond, "angle": angles.addAngle, "torsion": torsions.addTorsion}[kind_](*atoms, *params)
         if kind in CARBOXYL_PAIRS:
-            for kind_, atoms, params in _representation_terms(topology, residue_index):
+            for kind_, atoms, params in _representation_terms(topology, residueIndex):
                 if kind_ == "angle":
                     angles.addAngle(*atoms, *params)
                 elif kind_ == "torsion":
@@ -432,9 +432,9 @@ def _vertex_matches(ctx, lambdas, system, plain, topology, positions, states, to
     constant. The context is left at ``positions``.
     """
     forms = {}
-    for site_index, (residue_index, kind, state) in enumerate(states):
-        lambdas.set_state(ctx, site_index, state)
-        forms[residue_index] = _plain_form(kind, state)
+    for siteIndex, (residueIndex, kind, state) in enumerate(states):
+        lambdas.setState(ctx, siteIndex, state)
+        forms[residueIndex] = _plain_form(kind, state)
     for x in (positions, _displaced(positions)):
         ctx.setPositions(x)
         e_alch = ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
@@ -448,7 +448,7 @@ def _vertex_matches(ctx, lambdas, system, plain, topology, positions, states, to
 def _simulation(ff, kind, **kwargs):
     topology, positions, system, sites = _build(ff, kind)
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                        scheduler=Scheduler(pair_probability=0.0), reference_energies=_gref(kind), **kwargs)
+                        scheduler=Scheduler(pairProbability=0.0), referenceEnergies=_gref(kind), **kwargs)
     sim.context.setPositions(positions)
     return sim, sites, positions
 
@@ -463,10 +463,10 @@ def test_shipped_force_field_has_charge_only_states_and_gets_no_custom_forces():
         states = constph.getResidueStates(kind)
         assert not constph.statesChangeAtomTypes(kind)
         assert all(not s.bonds and not s.angles and not s.torsions and s.cmap is None for s in states)
-        assert not has_state_dependent_terms([TitrationSite(0, kind, states)])
+        assert not hasStateDependentTerms([TitrationSite(0, kind, states)])
     pdb = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", "ACE-ASP-NME.pdb"))
     builder = ProtonationBuilder(pdb, constph)
-    sites = builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, relax_hydrogens=False,
+    sites = builder.initializeTitrationSites([1], addHydrogen=True, autoFixH=True, relaxHydrogens=False,
                                              verbose=False)
     topology, positions = builder.getTopology(), builder.getPositions()
     system = constph.createSystem(topology, **SYSTEM_KWARGS)
@@ -474,7 +474,7 @@ def test_shipped_force_field_has_charge_only_states_and_gets_no_custom_forces():
     replaced = attachStateDependentTerms(system, topology, sites)
     assert replaced.isEmpty() and system.getNumForces() == n_forces
     CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                  scheduler=Scheduler(pair_probability=0.0), reference_energies=_gref("AS4"))
+                  scheduler=Scheduler(pairProbability=0.0), referenceEnergies=_gref("AS4"))
     assert system.getNumForces() == n_forces
 
 
@@ -486,24 +486,24 @@ def test_shipped_force_field_has_charge_only_states_and_gets_no_custom_forces():
 def test_ff19sb_states_are_derived_from_the_templates(ff, plain, kind):
     states = ff.getResidueStates(kind)
     assert ff.statesChangeAtomTypes(kind)
-    assert [s.proton_count for s in states] == PROTON_COUNTS[kind]
+    assert [s.protonCount for s in states] == PROTON_COUNTS[kind]
     for s, state in enumerate(states):
         template, dummies, renames = _plain_form(kind, s)
         plain_template = plain._templates[template]
         plain_atoms = {a.name: a for a in plain_template.atoms}
-        net = sum(a.nonbonded_params.charge for a in state.atoms)
+        net = sum(a.nonbondedParams.charge for a in state.atoms)
         assert net == pytest.approx(NET_CHARGE[template], abs=1e-6)
         assert {renames.get(a.name, a.name) for a in state.atoms if a.name not in dummies} == set(plain_atoms)
         for atom in state.atoms:
             if atom.name in dummies:
-                assert atom.nonbonded_params.charge == 0.0 and atom.nonbonded_params.epsilon == 0.0
+                assert atom.nonbondedParams.charge == 0.0 and atom.nonbondedParams.epsilon == 0.0
                 assert atom.name not in plain_atoms
             else:
                 plain_atom = plain_atoms[renames.get(atom.name, atom.name)]
-                assert atom.atom_type == plain_atom.type
-                assert atom.nonbonded_params.charge == pytest.approx(float(plain_atom.parameters["charge"]))
+                assert atom.atomType == plain_atom.type
+                assert atom.nonbondedParams.charge == pytest.approx(float(plain_atom.parameters["charge"]))
         assert state.bonds and state.angles and state.torsions and state.cmap is not None and state.cmap.size == 24
-    keys = state_dependent_terms(TitrationSite(0, kind, states))
+    keys = stateDependentTerms(TitrationSite(0, kind, states))
     n_bonds, n_angles, n_torsions, cmap_differs = EXPECTED_COUNTS[kind]
     assert (len(keys["bonds"]), len(keys["angles"]), len(keys["torsions"]), bool(keys["cmap"])) == \
         (n_bonds, n_angles, n_torsions, cmap_differs)
@@ -520,12 +520,12 @@ def test_ff19sb_states_are_derived_from_the_templates(ff, plain, kind):
 def test_carboxylate_placements_are_the_acid_with_its_proton_on_each_oxygen(ff, plain, kind):
     base, acid, acid_oxygen, acid_proton, placements = CARBOXYLATES[kind]
     states = ff.getResidueStates(kind)
-    assert len(states) == 5 and states[0].proton_count == 0
+    assert len(states) == 5 and states[0].protonCount == 0
     acid_atoms = {a.name: a for a in plain._templates[acid].atoms}
     carbonyl = next(n for n in {o for o, _ in placements} if n != acid_oxygen)
     for s, (oxygen, proton) in enumerate(placements, start=1):
-        charge = {a.name: a.nonbonded_params.charge for a in states[s].atoms}
-        types = {a.name: a.atom_type for a in states[s].atoms}
+        charge = {a.name: a.nonbondedParams.charge for a in states[s].atoms}
+        types = {a.name: a.atomType for a in states[s].atoms}
         other = next(o for o, _ in placements if o != oxygen)
         # the protonated oxygen is the acid's hydroxyl, the other its carbonyl oxygen
         assert types[oxygen] == acid_atoms[acid_oxygen].type == "protein-OH"
@@ -539,7 +539,7 @@ def test_carboxylate_placements_are_the_acid_with_its_proton_on_each_oxygen(ff, 
     # tables and the orientation conventions of the builder assume
     def real_protons(states_):
         return [[a.name for a in st.atoms if a.name in {h for _, h in placements}
-                 and a.nonbonded_params.charge != 0.0] for st in states_]
+                 and a.nonbondedParams.charge != 0.0] for st in states_]
     shipped = CpHForceField(CONSTPH_XML).getResidueStates(kind)
     assert real_protons(states) == real_protons(shipped) == [[]] + [[h] for _, h in placements]
     # no state carries a term between two placements (never real together); the dummy-dummy angle
@@ -575,18 +575,18 @@ def test_tyrosine_deprotonates_on_the_ff19sb_tyrosine_types(ff):
     # switch is a charge-only one, and gives the tyrosinate fitted charges beyond CB
     states = ff.getResidueStates("TYR")
     template = {a.name: a for a in app.ForceField(FF19SB)._templates["TYR"].atoms}
-    assert [s.proton_count for s in states] == [1, 0]
+    assert [s.protonCount for s in states] == [1, 0]
     for state in states:
         assert [a.name for a in state.atoms] == list(template)
-        assert all(a.atom_type == template[a.name].type for a in state.atoms)
-    assert sum(a.nonbonded_params.charge for a in states[1].atoms) == pytest.approx(-1.0, abs=1e-9)
+        assert all(a.atomType == template[a.name].type for a in state.atoms)
+    assert sum(a.nonbondedParams.charge for a in states[1].atoms) == pytest.approx(-1.0, abs=1e-9)
     hh = next(a for a in states[1].atoms if a.name == "HH")
-    assert hh.nonbonded_params.charge == 0.0 and hh.nonbonded_params.epsilon == 0.0
-    lj = [{a.name: (a.nonbonded_params.sigma, a.nonbonded_params.epsilon) for a in s.atoms if a.name != "HH"}
+    assert hh.nonbondedParams.charge == 0.0 and hh.nonbondedParams.epsilon == 0.0
+    lj = [{a.name: (a.nonbondedParams.sigma, a.nonbondedParams.epsilon) for a in s.atoms if a.name != "HH"}
           for s in states]
     assert lj[0] == lj[1]
     assert not ff.statesChangeAtomTypes("TYR") and all(not s.bonds and s.cmap is None for s in states)
-    assert not has_state_dependent_terms([TitrationSite(0, "TYR", states)])
+    assert not hasStateDependentTerms([TitrationSite(0, "TYR", states)])
     assert {os.path.basename(s.source) for s in states} == {"ff19SB-constph.xml"}
 
 
@@ -597,17 +597,17 @@ def test_the_constant_ph_charges_freeze_every_atom_with_a_1_4_partner_in_a_neigh
     # micro-electron
     micro = lambda q: int(round(q * 1_000_000))
     states = ff.getResidueStates(kind)
-    shared = [{a.name: micro(a.nonbonded_params.charge) for a in s.atoms if a.name in MAIN_CHAIN + ("CB",)}
+    shared = [{a.name: micro(a.nonbondedParams.charge) for a in s.atoms if a.name in MAIN_CHAIN + ("CB",)}
               for s in states]
     assert len(shared[0]) == 7 and all(x == shared[0] for x in shared[1:])
     for s, state in enumerate(states):
-        assert sum(micro(a.nonbonded_params.charge) for a in state.atoms) == \
+        assert sum(micro(a.nonbondedParams.charge) for a in state.atoms) == \
             NET_CHARGE[_plain_form(kind, s)[0]] * 1_000_000, s
     # the template keeps ff19SB's own charges (a residue that is not titrated is ff19SB's); AS4 and GL4,
     # which ff19SB lacks, carry their state 0's
     template = ff._templates[kind]
     if kind in CARBOXYLATES:
-        own = {a.name: a.nonbonded_params.charge for a in states[0].atoms}
+        own = {a.name: a.nonbondedParams.charge for a in states[0].atoms}
     else:
         own = {a.name: float(a.parameters["charge"]) for a in app.ForceField(FF19SB)._templates[kind].atoms}
     assert all(float(a.parameters["charge"]) == own[a.name] for a in template.atoms)
@@ -617,26 +617,26 @@ def test_states_read_from_a_titration_file_need_their_own_reference_energies(ff)
     # a charge-only switch from ff19SB-constph.xml must not fall back on the reference energies
     # calibrated for the shipped force field
     topology, positions, system, sites = _build(ff, "TYR")
-    assert not has_state_dependent_terms(sites)
+    assert not hasStateDependentTerms(sites)
     n_forces = system.getNumForces()
     with pytest.raises(ValueError, match="ff19SB-constph.xml"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                      scheduler=Scheduler(pair_probability=0.0))
+                      scheduler=Scheduler(pairProbability=0.0))
     nb = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
     assert nb.getNumGlobalParameters() == 0 and system.getNumForces() == n_forces     # refused before any change
     CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                  scheduler=Scheduler(pair_probability=0.0), reference_energies=_gref("TYR"))
+                  scheduler=Scheduler(pairProbability=0.0), referenceEnergies=_gref("TYR"))
     # the shipped force field's tyrosine takes the shipped reference energies
     _shipped_tyrosine_simulation(CONSTPH_XML)
 
 
-def _shipped_tyrosine_simulation(xml_file, **kwargs):
-    constph = CpHForceField(xml_file)
+def _shipped_tyrosine_simulation(xmlFile, **kwargs):
+    constph = CpHForceField(xmlFile)
     builder = ProtonationBuilder(app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", "ACE-TYR-NME.pdb")), constph)
-    sites = builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=False, relax_hydrogens=False,
+    sites = builder.initializeTitrationSites([1], addHydrogen=True, autoFixH=False, relaxHydrogens=False,
                                              verbose=False)
     return CpHSimulation(builder.getTopology(), constph.createSystem(builder.getTopology(), **SYSTEM_KWARGS),
-                         createCpHMDIntegrator(), sites, REFERENCE, scheduler=Scheduler(pair_probability=0.0),
+                         createCpHMDIntegrator(), sites, REFERENCE, scheduler=Scheduler(pairProbability=0.0),
                          **kwargs)
 
 
@@ -676,7 +676,7 @@ def test_the_guard_reads_the_reference_file_the_simulation_will_load(ff, tmp_pat
         path.write_text(json.dumps({"metadata": {"forcefield": label_, "units": "kJ/mol"},
                                     "residues": {"TYR": {"default": 1.5}}}))
     # where another folder is selected, the default one holds a file declaring the shipped force
-    # field, so that a guard that ignored forcefield_water and read the default folder would refuse
+    # field, so that a guard that ignored forcefieldWater and read the default folder would refuse
     # the run below
     write("amber10_tip3p", "amber10")
     write(folder, label)
@@ -686,22 +686,22 @@ def test_the_guard_reads_the_reference_file_the_simulation_will_load(ff, tmp_pat
 
     def build():
         return CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                             scheduler=Scheduler(pair_probability=0.0), forcefield_water=folder)
+                             scheduler=Scheduler(pairProbability=0.0), forcefieldWater=folder)
     if label == "amber10":
         with pytest.raises(ValueError, match="calibrated for the shipped"):
             build()
     else:
-        assert build().titration.gref_map["metadata"]["forcefield"] == label
+        assert build().titration.grefMap["metadata"]["forcefield"] == label
 
 
 def test_states_that_switch_more_than_charges_need_reference_energies_even_without_a_source(ff):
     # states built by hand carry no source; switching bonded terms is reason enough
     topology, positions, system, sites = _build(ff, "HIP")
-    for state in sites[0].protonation_states:
+    for state in sites[0].protonationStates:
         state.source = None
     with pytest.raises(ValueError, match="switch bonded terms"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                      scheduler=Scheduler(pair_probability=0.0))
+                      scheduler=Scheduler(pairProbability=0.0))
 
 
 def test_states_whose_types_do_not_change_stay_charge_only(tmp_path):
@@ -723,7 +723,7 @@ def test_states_whose_types_do_not_change_stay_charge_only(tmp_path):
         assert not ff2.statesChangeAtomTypes(kind)
         states = ff2.getResidueStates(kind)
         assert all(not s.bonds and s.cmap is None for s in states)
-        assert [s.proton_count for s in states] == PROTON_COUNTS[kind]
+        assert [s.protonCount for s in states] == PROTON_COUNTS[kind]
 
 
 def _openmm_ff19sb_path():
@@ -838,7 +838,7 @@ def test_vertices_reproduce_the_plain_ff19sb_templates(ff, plain, kind):
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     ctx.setPositions(positions)
     assert bool(replaced.forces[0]) == (kind not in ("LYS", "TYR"))
-    for s in range(len(sites[0].protonation_states)):
+    for s in range(len(sites[0].protonationStates)):
         _vertex_matches(ctx, lambdas, system, plain, topology, positions, [(1, kind, s)])
 
 
@@ -878,7 +878,7 @@ def test_cmap_blend_matches_openmm_cmap_torsion_force(ff, kind):
     cmap_custom.setForceGroup(9)
     ctx.reinitialize(preserveState=False)
     p1, p2, p3, p4, p5 = cmap_custom.getBondParameters(0)[0]
-    states = sites[0].protonation_states
+    states = sites[0].protonationStates
     rng = np.random.RandomState(3)
     base = np.array(positions.value_in_unit(u.nanometer))
     for s, state in enumerate(states):
@@ -889,7 +889,7 @@ def test_cmap_blend_matches_openmm_cmap_torsion_force(ff, kind):
         ref_force.addMap(state.cmap.size, list(state.cmap.energies))
         ref_force.addTorsion(0, p1, p2, p3, p4, p2, p3, p4, p5)
         ref_system.addForce(ref_force)
-        lambdas.set_state(ctx, 0, s)
+        lambdas.setState(ctx, 0, s)
         for trial in range(10):
             x = base + rng.normal(scale=0.03 if trial else 0.0, size=base.shape)
             ctx.setPositions(x * u.nanometer)
@@ -926,15 +926,15 @@ def test_energy_is_continuous_and_forces_are_its_gradient(ff, kind, edges):
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     x = np.array(positions.value_in_unit(u.nanometer))
     ctx.setPositions(x * u.nanometer)
-    for from_state, to_state in edges:               # a (de)protonation, and a tautomer / placement edge
+    for fromState, toState in edges:               # a (de)protonation, and a tautomer / placement edge
         energies = []
         for lam in np.linspace(0.0, 1.0, 11):
-            for name, value in lambdas.interpolated(0, from_state, to_state, lam).items():
+            for name, value in lambdas.interpolated(0, fromState, toState, lam).items():
                 ctx.setParameter(name, value)
             energies.append(ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole))
-        lambdas.set_state(ctx, 0, from_state)
+        lambdas.setState(ctx, 0, fromState)
         e0 = ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
-        lambdas.set_state(ctx, 0, to_state)
+        lambdas.setState(ctx, 0, toState)
         e1 = ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
         assert energies[0] == e0 and energies[-1] == e1 and np.all(np.isfinite(energies))
         # no jump: every step a small part of the energy's range along the path (the range, not the
@@ -943,7 +943,7 @@ def test_energy_is_continuous_and_forces_are_its_gradient(ff, kind, edges):
         span = max(energies) - min(energies)
         assert np.abs(np.diff(energies)).max() < 0.5 * span + 1.0
         assert np.abs(np.diff(energies, 2)).max() < 0.25 * span + 0.5
-        for name, value in lambdas.interpolated(0, from_state, to_state, 0.5).items():
+        for name, value in lambdas.interpolated(0, fromState, toState, 0.5).items():
             ctx.setParameter(name, value)
         forces = ctx.getState(getForces=True).getForces(asNumpy=True).value_in_unit(u.kilojoule_per_mole / u.nanometer)
         h = 1e-5
@@ -991,8 +991,8 @@ def _chain_from_templates(forcefield, names):
 
 def _cross_site_pairs(replaced):
     """The number of shared 1-4 pairs moved to the cross-site Coulomb force, checked against its forces."""
-    n = len(replaced.cross_site.get((0, 1), []))
-    assert len(replaced.cross_site_forces) == (1 if n else 0)
+    n = len(replaced.crossSite.get((0, 1), []))
+    assert len(replaced.crossSiteForces) == (1 if n else 0)
     return n
 
 
@@ -1004,7 +1004,7 @@ def test_adjacent_lysines_reproduce_every_combination(schemes, scheme, pairs):
     ff, plain = schemes[scheme]
     topology, positions = _chain_from_templates(plain, ["ACE", "LYS", "LYS", "NME"])
     topology, positions, system, sites = _build(ff, "LYS", source=app.Modeller(topology, positions),
-                                                indices=(1, 2), add_hydrogen=False)
+                                                indices=(1, 2), addHydrogen=False)
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     ctx.setPositions(positions)
     assert _cross_site_pairs(replaced) == pairs
@@ -1020,7 +1020,7 @@ def test_histidine_next_to_cysteine_reproduces_every_combination(schemes, scheme
     ff, plain = schemes[scheme]
     topology, positions = _chain_from_templates(plain, ["ACE", "HIP", "CYS", "NME"])
     topology, positions, system, sites = _build(ff, "HIP", source=app.Modeller(topology, positions),
-                                                indices=order, add_hydrogen=False)
+                                                indices=order, addHydrogen=False)
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     ctx.setPositions(positions)
     assert _cross_site_pairs(replaced) == pairs
@@ -1037,8 +1037,8 @@ def test_carboxylates_next_to_each_other_reproduce_every_combination(schemes, sc
     ff, plain = schemes[scheme]
     topology, positions = _chain_from_templates(ff, ["ACE", *order, "NME"])
     topology, positions, system, sites = _build(ff, "AS4", source=app.Modeller(topology, positions),
-                                                indices=(1, 2), add_hydrogen=False)
-    assert [s.residue_name for s in sites] == list(order)
+                                                indices=(1, 2), addHydrogen=False)
+    assert [s.residueName for s in sites] == list(order)
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     ctx.setPositions(positions)
     assert _cross_site_pairs(replaced) == pairs
@@ -1053,8 +1053,8 @@ def test_solvated_pme_vertices_match_the_templates(plain, kind):
     plain_water = _ff19sb_plain("amber14/tip3p.xml")
     pdb = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", f"ACE-{PDB_OF[kind]}-NME.pdb"))
     builder = ProtonationBuilder(pdb, ff_water)
-    sites = builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=kind in CARBOXYLATES,
-                                             relax_hydrogens=False, verbose=False)
+    sites = builder.initializeTitrationSites([1], addHydrogen=True, autoFixH=kind in CARBOXYLATES,
+                                             relaxHydrogens=False, verbose=False)
     modeller = app.Modeller(builder.getTopology(), builder.getPositions())
     modeller.addSolvent(ff_water, model="tip3p", padding=0.7 * u.nanometer)
     kwargs = dict(nonbondedMethod=app.PME, nonbondedCutoff=0.8 * u.nanometer, constraints=app.HBonds, rigidWater=True)
@@ -1068,10 +1068,10 @@ def test_solvated_pme_vertices_match_the_templates(plain, kind):
     bindNonbondedExceptions(nb, topology, sites)
     lambdas = ProtonationLambdas(sites)
     lambdas.register(nb)
-    residue = list(topology.residues())[sites[0].residue_index]
+    residue = list(topology.residues())[sites[0].residueIndex]
     index_of = {a.name: a.index for a in residue.atoms()}
-    n_states = len(sites[0].protonation_states)
-    initial = sites[0].current_state
+    n_states = len(sites[0].protonationStates)
+    initial = sites[0].currentState
 
     def alchemical_energies(use_dispersion, x=positions):
         nb.setUseDispersionCorrection(use_dispersion)
@@ -1079,13 +1079,13 @@ def test_solvated_pme_vertices_match_the_templates(plain, kind):
         ctx.setPositions(x)
         out = []
         for s in range(n_states):
-            lambdas.set_state(ctx, 0, s)
+            lambdas.setState(ctx, 0, s)
             out.append(ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole))
         del ctx
         return out
 
     def plain_energy(state, use_dispersion, x=positions):
-        sys_, pos_, _ = _plain_system(plain_water, topology, x, {sites[0].residue_index: _plain_form(kind, state)},
+        sys_, pos_, _ = _plain_system(plain_water, topology, x, {sites[0].residueIndex: _plain_form(kind, state)},
                                       **kwargs)
         next(f for f in sys_.getForces() if isinstance(f, mm.NonbondedForce)).setUseDispersionCorrection(use_dispersion)
         c = mm.Context(sys_, mm.VerletIntegrator(1.0 * u.femtosecond), platform)
@@ -1099,7 +1099,7 @@ def test_solvated_pme_vertices_match_the_templates(plain, kind):
     for x in (positions, _displaced(positions)):
         e_x = alchemical_energies(False, x)
         for s in range(n_states):
-            e_dummy = _dummy_energy(plain_water, topology, x, [(sites[0].residue_index, kind, s)], **kwargs)
+            e_dummy = _dummy_energy(plain_water, topology, x, [(sites[0].residueIndex, kind, s)], **kwargs)
             assert e_x[s] == pytest.approx(plain_energy(s, False, x) + e_dummy, abs=1e-6), (kind, s)
     e_off = alchemical_energies(False)
     # OpenMM evaluates the long-range dispersion correction once, from the initial state's parameters,
@@ -1112,7 +1112,7 @@ def test_solvated_pme_vertices_match_the_templates(plain, kind):
     corrections = {s: plain_energy(s, True) - plain_energy(s, False) for s in range(n_states)}
     assert constants[0] == pytest.approx(corrections[initial], abs=2e-3)
     assert all(abs(corrections[s] - corrections[initial]) < 0.1 for s in range(n_states))
-    if has_state_dependent_terms(sites):
+    if hasStateDependentTerms(sites):
         # the forms differ in their Lennard-Jones parameters, so their corrections differ
         assert all(abs(constants[0] - corrections[s]) > 0.01 for s in range(n_states) if s != initial)
     else:
@@ -1126,24 +1126,24 @@ def test_solvated_pme_vertices_match_the_templates(plain, kind):
 
 @pytest.mark.parametrize("kind", ["HIP", "TYR", "AS4"])
 def test_instantaneous_switch_work_is_the_energy_jump(ff, kind):
-    sim, sites, positions = _simulation(ff, kind, perturbation_steps=1, propagation_steps=0)
+    sim, sites, positions = _simulation(ff, kind, perturbationSteps=1, propagationSteps=0)
     ctx = sim.context
-    n_states = len(sites[0].protonation_states)
+    n_states = len(sites[0].protonationStates)
     energies = []
     for s in range(n_states):
-        sim._lambdas.set_state(ctx, 0, s)
+        sim._lambdas.setState(ctx, 0, s)
         energies.append(ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole))
-    sim._lambdas.set_state(ctx, 0, 0)
+    sim._lambdas.setState(ctx, 0, 0)
     for target in range(1, n_states):
-        work, cached = sim.titration.move.run(Proposal(sites=[0], old_states=[0], new_states=[target]))
+        work, cached = sim.titration.move.run(Proposal(sites=[0], oldStates=[0], newStates=[target]))
         assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(energies[target] - energies[0], abs=1e-6)
         sim.titration.move.reject(cached)
-        sim._lambdas.set_state(ctx, 0, 0)
+        sim._lambdas.setState(ctx, 0, 0)
 
 
 @pytest.mark.parametrize("kind, target", [("CYS", 1), ("AS4", 3)])
 def test_symmetric_switch_is_an_involution_with_a_cmap_change(ff, kind, target):
-    sim, sites, positions = _simulation(ff, kind, perturbation_steps=4, propagation_steps=4)
+    sim, sites, positions = _simulation(ff, kind, perturbationSteps=4, propagationSteps=4)
     ctx = sim.context
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 5)
     md = sim.compoundIntegrator.getIntegrator(0)
@@ -1154,7 +1154,7 @@ def test_symmetric_switch_is_an_involution_with_a_cmap_change(ff, kind, target):
 
     def reverse():
         # the momentum reversal of the structural (leapfrog) integrator's state, projected
-        ctx.setVelocities(leapfrog_reversed_velocities(ctx, velocities(), md.getStepSize(),
+        ctx.setVelocities(leapfrogReversedVelocities(ctx, velocities(), md.getStepSize(),
                                                        groups=md.getIntegrationForceGroups()))
         ctx.applyVelocityConstraints(md.getConstraintTolerance())
 
@@ -1163,8 +1163,8 @@ def test_symmetric_switch_is_an_involution_with_a_cmap_change(ff, kind, target):
     reverse()
     target_v = velocities()
     ctx.setVelocities(v0 * nm_ps)
-    forward, back = (Proposal(sites=[0], old_states=[0], new_states=[target]),
-                     Proposal(sites=[0], old_states=[target], new_states=[0]))
+    forward, back = (Proposal(sites=[0], oldStates=[0], newStates=[target]),
+                     Proposal(sites=[0], oldStates=[target], newStates=[0]))
     w_f, cached = sim.titration.move.run(forward)
     sim.titration.move.accept(forward, cached)
     reverse()
@@ -1177,14 +1177,14 @@ def test_symmetric_switch_is_an_involution_with_a_cmap_change(ff, kind, target):
 
 def _assert_consistent(sim):
     lambdas = sim._lambdas
-    sites = sim.titration.titration_data.titration_sites
+    sites = sim.titration.titrationData.titrationSites
     vector = sim.protonation.getStateVector()
-    assert vector == [s.current_state for s in sites]
-    for site_index, state in enumerate(vector):
-        for name, value in lambdas.vertex(site_index, state).items():
+    assert vector == [s.currentState for s in sites]
+    for siteIndex, state in enumerate(vector):
+        for name, value in lambdas.vertex(siteIndex, state).items():
             assert sim.context.getParameter(name) == value
     e = sim.context.getState(getEnergy=True).getPotentialEnergy()
-    lambdas.set_state_vector(sim.context, vector)
+    lambdas.setStateVector(sim.context, vector)
     assert sim.context.getState(getEnergy=True).getPotentialEnergy() == e
 
 
@@ -1193,8 +1193,8 @@ def _assert_consistent(sim):
 def test_bookkeeping_stays_consistent_through_the_moves(ff, kind, prescreen):
     from protonica.prescreen import InherentPKaPrescreen
     random.seed(20261218)
-    sim, sites, positions = _simulation(ff, kind, perturbation_steps=1, propagation_steps=0,
-                                        prescreen=InherentPKaPrescreen(leniency_kT=0.5) if prescreen else None)
+    sim, sites, positions = _simulation(ff, kind, perturbationSteps=1, propagationSteps=0,
+                                        prescreen=InherentPKaPrescreen(leniencyKT=0.5) if prescreen else None)
     ctx = sim.context
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 2)
     _assert_consistent(sim)
@@ -1203,20 +1203,20 @@ def test_bookkeeping_stays_consistent_through_the_moves(ff, kind, prescreen):
         sim.setpH(ph)
         for _ in range(40):
             before = sim.protonation.getStateVector()
-            attempts, accepted, switches = sim.titration.n_attempts, sim.titration.n_accepted, sim.titration.n_switches
+            attempts, accepted, switches = sim.titration.numAttempts, sim.titration.numAccepted, sim.titration.numSwitches
             sim.runCpHMD(1, 2, record=False)
             after = sim.protonation.getStateVector()
             _assert_consistent(sim)
-            if sim.titration.n_attempts > attempts:
-                if sim.titration.n_accepted > accepted:
+            if sim.titration.numAttempts > attempts:
+                if sim.titration.numAccepted > accepted:
                     outcomes.add("accepted"); assert after != before
-                elif sim.titration.n_switches > switches:
+                elif sim.titration.numSwitches > switches:
                     outcomes.add("rejected"); assert after == before
                 else:
                     outcomes.add("stopped"); assert after == before
             else:
                 assert after == before
-    assert sim.titration.n_attempts > 0
+    assert sim.titration.numAttempts > 0
     assert ("stopped" if prescreen else "rejected") in outcomes, outcomes
 
 
@@ -1227,10 +1227,10 @@ def test_the_hybrid_engine_refuses_these_states_before_touching_the_system(ff):
     n_forces = system.getNumForces()
     with pytest.raises(NotImplementedError, match="hybrid engine"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE, hybrid=HybridGBOptions(),
-                      reference_energies=_gref("HIP"))
+                      referenceEnergies=_gref("HIP"))
     assert nb.getNumGlobalParameters() == 0 and system.getNumForces() == n_forces
     CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                  scheduler=Scheduler(pair_probability=0.0), reference_energies=_gref("HIP"))
+                  scheduler=Scheduler(pairProbability=0.0), referenceEnergies=_gref("HIP"))
 
 
 @pytest.mark.parametrize("kind, hydrogens, n_macrostates", [
@@ -1241,13 +1241,13 @@ def test_the_hybrid_engine_refuses_these_states_before_touching_the_system(ff):
 ])
 def test_the_builder_names_the_sites_for_the_pka_table(ff, kind, hydrogens, n_macrostates):
     topology, positions, system, sites = _build(ff, kind)
-    assert sites[0].residue_name == kind and list(topology.residues())[1].name == kind
+    assert sites[0].residueName == kind and list(topology.residues())[1].name == kind
     assert {a.name for a in list(topology.residues())[1].atoms()} >= set(hydrogens)
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                        scheduler=Scheduler(pair_probability=0.0), reference_energies=_gref(kind))
-    site = sim.titration.titration_data.titration_sites[0]
+                        scheduler=Scheduler(pairProbability=0.0), referenceEnergies=_gref(kind))
+    site = sim.titration.titrationData.titrationSites[0]
     assert sorted(site.getTitratableHydrogens()) == hydrogens
-    assert len({s.macrostate for s in site.protonation_states}) == n_macrostates
+    assert len({s.macrostate for s in site.protonationStates}) == n_macrostates
 
 
 # ---------------------------------------------------------------------------
@@ -1264,8 +1264,8 @@ def test_tyrosine_next_to_histidine_reproduces_every_combination(schemes, scheme
     ff, plain = schemes[scheme]
     topology, positions = _chain_from_templates(plain, ["ACE", *order, "NME"])
     topology, positions, system, sites = _build(ff, "HIP", source=app.Modeller(topology, positions),
-                                                indices=(1, 2), add_hydrogen=False)
-    assert [s.residue_name for s in sites] == list(order)
+                                                indices=(1, 2), addHydrogen=False)
+    assert [s.residueName for s in sites] == list(order)
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     ctx.setPositions(positions)
     assert _cross_site_pairs(replaced) == pairs
@@ -1283,7 +1283,7 @@ def test_attaching_twice_is_refused(ff):
         attachStateDependentTerms(system, topology, sites)
     with pytest.raises(RuntimeError, match="already run"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                      scheduler=Scheduler(pair_probability=0.0), reference_energies=_gref("HIP"))
+                      scheduler=Scheduler(pairProbability=0.0), referenceEnergies=_gref("HIP"))
 
 
 #: the constraint modes each residue refuses: a bond that changes with the state must stay flexible, and
@@ -1309,7 +1309,7 @@ def test_each_constraint_mode_is_reproduced_or_refused(ff, plain, kind, mode):
     assert [system.getConstraintParameters(c) for c in range(system.getNumConstraints())] == constraints
     assert all(action[0] == "torsion" for action in replaced.reconciled[0])
     ctx.setPositions(positions)
-    for s in range(len(sites[0].protonation_states)):
+    for s in range(len(sites[0].protonationStates)):
         _vertex_matches(ctx, lambdas, system, plain, topology, positions, [(1, kind, s)], **kwargs)
 
 
@@ -1447,7 +1447,7 @@ def test_the_reconcile_step_restores_every_state_independent_term(ff, plain, per
                                                      and a[1][0].startswith("HD"))]
     assert base == [expected], replaced.reconciled[0]
     ctx.setPositions(positions)
-    for s in range(len(sites[0].protonation_states)):
+    for s in range(len(sites[0].protonationStates)):
         _vertex_matches(ctx, lambdas, system, plain, topology, positions, [(1, kind, s)], **kwargs)
 
 
@@ -1457,14 +1457,14 @@ def test_a_residue_that_is_not_titrated_keeps_ff19sbs_charges(ff, plain):
     native = app.ForceField(FF19SB)
     topology, positions = _chain_from_templates(native, ["ACE", "LYS", "LYS", "NME"])
     topology, positions, system, sites = _build(ff, "LYS", source=app.Modeller(topology, positions),
-                                                indices=(1,), add_hydrogen=False)
+                                                indices=(1,), addHydrogen=False)
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     nb = _force(system, mm.NonbondedForce)
     residues = list(topology.residues())
     charge = lambda i: nb.getParticleParameters(i)[0].value_in_unit(u.elementary_charge)
     ff19sb = {a.name: float(a.parameters["charge"]) for a in native._templates["LYS"].atoms}
     assert all(charge(a.index) == ff19sb[a.name] for a in residues[2].atoms())
-    state0 = {a.index: a.nonbonded_params.charge for a in sites[0].protonation_states[0].atoms}
+    state0 = {a.index: a.nonbondedParams.charge for a in sites[0].protonationStates[0].atoms}
     assert all(charge(a.index) == pytest.approx(state0[a.index], abs=1e-12) for a in residues[1].atoms())
     assert any(abs(state0[a.index] - ff19sb[a.name]) > 1e-3 for a in residues[1].atoms())
     index = {(r.index, a.name): a.index for r in residues for a in r.atoms()}
@@ -1487,8 +1487,8 @@ def test_binding_again_after_registration_reproduces_the_exceptions(ff, source, 
     nb = _force(system, mm.NonbondedForce)
 
     def exceptions():
-        return [[(e.exception_index, e.particle1, e.particle2, e.charge_product, e.sigma, e.epsilon)
-                 for e in state.exceptions] for state in sites[0].protonation_states]
+        return [[(e.exceptionIndex, e.particle1, e.particle2, e.chargeProduct, e.sigma, e.epsilon)
+                 for e in state.exceptions] for state in sites[0].protonationStates]
     bindNonbondedExceptions(nb, topology, sites)
     before = exceptions()
     assert any(e[4] == 0.0 for state in before for e in state)          # floored pairs carry sigma 0
@@ -1505,6 +1505,6 @@ def test_binding_again_after_registration_reproduces_the_exceptions(ff, source, 
 
 def test_reference_energies_are_required_for_these_states(ff):
     topology, positions, system, sites = _build(ff, "HIP")
-    with pytest.raises(ValueError, match="reference_energies"):
+    with pytest.raises(ValueError, match="referenceEnergies"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                      scheduler=Scheduler(pair_probability=0.0))
+                      scheduler=Scheduler(pairProbability=0.0))

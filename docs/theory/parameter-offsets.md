@@ -254,8 +254,8 @@ keep the fused segment.
 
 ```{seealso}
 The encoding is implemented by `ProtonationLambdas` in {mod}`protonica.offsets`, which registers the
-globals and offsets at build time and returns the values that select a vertex (`set_state`,
-`set_state_vector`) or a point along an edge (`interpolated`, or `edge` for the affine coefficients the
+globals and offsets at build time and returns the values that select a vertex (`setState`,
+`setStateVector`) or a point along an edge (`interpolated`, or `edge` for the affine coefficients the
 on-device switch replays). {mod}`protonica.cphsimulation` registers it before the context is created,
 {mod}`protonica.protonation` uses it for discrete state changes, and {mod}`protonica.ncmc` drives it
 along the switch, either segment by segment or through the propagator built by

@@ -4,7 +4,7 @@
 Protonica is under active development. None of the API calls are final.
 ```
 
-Each titratable site holds an integer, `current_state`, that indexes its list of protonation states. The
+Each titratable site holds an integer, `currentState`, that indexes its list of protonation states. The
 states come from the constant-pH force field, and their meaning is specific to each residue. There is no
 universal convention that index zero is deprotonated. What a state carries is a proton count and, for
 residues that can hold the same number of protons in more than one way, which microstate it is.
@@ -31,7 +31,7 @@ The state list of a site is available directly, so these counts can be inspected
 
 ```python
 for site in sim.titrationSites:
-    print(site.residue_name, site.getNumStates(), "states")
+    print(site.residueName, site.getNumStates(), "states")
 ```
 
 ## Reading the current state
@@ -40,7 +40,7 @@ The simplest handle is the site itself:
 
 ```python
 for site in sim.titrationSites:
-    print(site.residue_name, site.current_state)
+    print(site.residueName, site.currentState)
 ```
 
 The same information is available through the protonation controller, which also reports derived
@@ -50,7 +50,7 @@ the partial charges a site carries in its current state:
 ```python
 states = sim.protonation.getStateVector()            # one index per site
 protons = sim.protonation.getTotalProtons()
-charges = sim.protonation.getCharges(site_index)     # current state, in the site's atom order
+charges = sim.protonation.getCharges(siteIndex)     # current state, in the site's atom order
 ```
 
 {meth}`~protonica.cphsimulation.CpHSimulation.runCpHMD` returns the same state vector for the final
@@ -59,19 +59,19 @@ sweep, and the protonation log records it at every recorded sweep (see {doc}`run
 ## Setting the initial state
 
 The starting protonation of each site can be chosen rather than left at the default. Setting
-`current_state` on the site objects before the simulation is constructed is honored when the run begins,
+`currentState` on the site objects before the simulation is constructed is honored when the run begins,
 because {meth}`~protonica.cphsimulation.CpHSimulation.runCpHMD` writes the current states into the
 context before its first step:
 
 ```python
-sites[0].current_state = 1        # index into this site's own state list (see the table above)
+sites[0].currentState = 1        # index into this site's own state list (see the table above)
 ```
 
 Once the simulation exists, the initial state is set through the controller, which updates the context
 immediately:
 
 ```python
-sim.protonation.setState(site_index, 1)              # one site
+sim.protonation.setState(siteIndex, 1)              # one site
 sim.protonation.setStateVector([0, 1, 0, 0])         # one index per site, in site order
 ```
 

@@ -92,7 +92,7 @@ forcefield.loadFile("tip3p.xml")
 forcefield.loadFile(os.path.join(_DATA, "ions_jc_tip3p.xml"))   # Joung-Cheatham ions, as Amber
 
 builder = ProtonationBuilder(modeller, forcefield,
-                             hydrodef_xml=os.path.join(_DATA, "carboxylprotons.xml"))
+                             hydrodefXML=os.path.join(_DATA, "carboxylprotons.xml"))
 # findTitratableResidues lists every residue that could titrate; keep the types asked for. Each is
 # renamed to its constant-pH form (ASP -> AS4, GLU -> GL4, HIS -> HIP) and given its titratable protons.
 wanted = {TITRATABLE_NAME_MAP[name] for name in TITRATE}
@@ -121,9 +121,9 @@ if FRAME_EVERY_PS:
         app.PDBFile.writeFile(solvated.topology, solvated.positions, "solvated.pdb")
 
 # ---- The constant-pH simulation, one per replica ---------------------------
-integrator = createCpHMDIntegrator(langevin_temperature=temperature,
-                                   langevin_friction_coefficient=1.0 / u.picoseconds,
-                                   langevin_stepsize=2.0 * u.femtoseconds)
+integrator = createCpHMDIntegrator(langevinTemperature=temperature,
+                                   langevinFrictionCoefficient=1.0 / u.picoseconds,
+                                   langevinStepsize=2.0 * u.femtoseconds)
 try:
     platform = mm.Platform.getPlatformByName("CUDA")
     properties, where = {"Precision": "mixed", "DeviceIndex": device}, f"GPU {device}"
@@ -136,9 +136,9 @@ if ENGINE == "hybrid":
     engine_options = dict(hybrid=HybridGBOptions())
 else:
     # Nonequilibrium switches with the whole system relaxing, single-site moves only.
-    engine_options = dict(freeze=None, scheduler=Scheduler(pair_probability=0.0))
+    engine_options = dict(freeze=None, scheduler=Scheduler(pairProbability=0.0))
 sim = CpHSimulation(solvated.topology, system, integrator, sites, platform=platform,
-                    platform_properties=properties, **engine_options)
+                    platformProperties=properties, **engine_options)
 sim.context.setPositions(solvated.positions)
 log(f"{system.getNumParticles()} atoms, {len(sites)} titratable sites, engine {ENGINE}, "
     f"{where} of {MPI.Get_processor_name()}")
@@ -147,8 +147,8 @@ log(f"{system.getNumParticles()} atoms, {len(sites)} titratable sites, engine {E
 # Carboxylates deprotonated, histidine doubly protonated, as the paper started.
 default_states = []
 for site in sites:
-    counts = [state.proton_count for state in site.protonation_states]
-    default_states.append(counts.index(max(counts) if site.residue_name == "HIP" else min(counts)))
+    counts = [state.protonCount for state in site.protonationStates]
+    default_states.append(counts.index(max(counts) if site.residueName == "HIP" else min(counts)))
 sim.protonation.setStateVector(default_states)
 sim.minimizeEnergy()
 sim.context.setVelocitiesToTemperature(temperature)
@@ -160,8 +160,8 @@ log(f"equilibrated {EQUILIBRATION_NS:g} ns")
 # Replica r starts at PH_LADDER[r]; after every sweep, replicas at neighbouring pH try to swap. Each
 # replica's log follows its own trajectory and records, sweep by sweep, the pH it ran at. Rank 0
 # writes which replica held which pH after every round of swaps to exchange.log.
-remd = PHReplicaExchange(sim, PH_LADDER, exchange_log="exchange.log", overwrite=True)
-sim.openProtonationLog(f"protonation_data_replica_{rank}.pro", system_name="HEWL_3LZT",
+remd = PHReplicaExchange(sim, PH_LADDER, exchangeLog="exchange.log", overwrite=True)
+sim.openProtonationLog(f"protonation_data_replica_{rank}.pro", systemName="HEWL_3LZT",
                        ionic_strength_M=SALT_M, overwrite=True, sync=False)
 # The trajectory goes through a FrameLogReporter, which notes the step, pH and protonation states of
 # every frame in a frame log beside it: an XTC file has no place for them, and protonica.demux needs
@@ -179,7 +179,7 @@ if frame_log is not None:
     frame_log.close()
 remd.close()
 
-log(f"done; ends at pH {remd.pH:g}; titration acceptance {sim.acceptance_rate:.3f}")
+log(f"done; ends at pH {remd.pH:g}; titration acceptance {sim.acceptanceRate:.3f}")
 if rank == 0:
     pairs = ", ".join(f"{a:g}/{b:g}: {acc:.2f}"
                       for a, b, acc in zip(remd.ladder, remd.ladder[1:], remd.acceptance))

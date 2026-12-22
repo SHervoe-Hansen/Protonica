@@ -126,7 +126,7 @@ HISTIDINE_CPH_NAME = "HIP"
 # dihedrals differ by exactly 180 deg -- so this table's "trans" protons (the
 # first-numbered HD11/HD21, HE11/HE21) are chemistry's syn (Z), the rotamer ~2 kcal/mol
 # more stable in water that carries ~95% of the titration macrostate, and "cis" is
-# anti (E). calibration.carboxylate_symmetry_report labels by the chemistry convention;
+# anti (E). calibration.carboxylateSymmetryReport labels by the chemistry convention;
 # mixing the two conventions is how its labels were once swapped.
 # ---------------------------------------------------------------------------
 CARBOXYL_GEOMETRY: Dict[str, Dict[str, Any]] = {
@@ -332,10 +332,10 @@ class ProtonationBuilder:
     pdb : openmm.app.PDBFile
         Input structure to be processed. Any object exposing ``.topology`` and
         ``.positions`` (e.g. an ``openmm.app.Modeller``) is also accepted.
-    cph_ff : CpHForceField
+    cphFF : CpHForceField
         Constant-pH force field that defines available protonation states and
         atom-level charge/LJ parameters.
-    hydrodef_xml : str, optional
+    hydrodefXML : str, optional
         XML file providing hydrogen-addition definitions. If omitted, a bundled
         default (``carboxylprotons.xml``) is used.
 
@@ -346,8 +346,8 @@ class ProtonationBuilder:
     modeller : openmm.app.Modeller
         The working structure; mutated in place as residues are renamed, hydrogens are
         added, and orientations are corrected.
-    titratable_residues : list of (int, str)
-        ``(residue_index, residue_name)`` pairs discovered in the input topology.
+    titratableResidues : list of (int, str)
+        ``(residueIndex, residueName)`` pairs discovered in the input topology.
 
     Notes
     -----
@@ -356,7 +356,7 @@ class ProtonationBuilder:
     :meth:`initializeTitrationSites`. The side chain of a chain-terminal residue is not titratable.
     """
 
-    def __init__(self, pdb: app.PDBFile, cph_ff: CpHForceField, hydrodef_xml: Optional[str] = None) -> None:
+    def __init__(self, pdb: app.PDBFile, cphFF: CpHForceField, hydrodefXML: Optional[str] = None) -> None:
         """
         Initialize a ProtonationBuilder for constant-pH preparation.
 
@@ -364,9 +364,9 @@ class ProtonationBuilder:
         ----------
         pdb : openmm.app.PDBFile
             Input structure containing a Topology and coordinate set.
-        cph_ff : CpHForceField
+        cphFF : CpHForceField
             Constant-pH force field providing residue-specific protonation data.
-        hydrodef_xml : str, optional
+        hydrodefXML : str, optional
             Path to an XML file containing hydrogen-addition rules.
             If omitted, the package-bundled `carboxylprotons.xml` is used.
 
@@ -375,17 +375,17 @@ class ProtonationBuilder:
         The Modeller instance is internally stored and will be modified as
         residues are renamed, hydrogen atoms are added, and orientations are fixed.
         """
-        self.forcefield = cph_ff
+        self.forcefield = cphFF
         self.modeller = app.Modeller(pdb.topology, pdb.positions)
 
         # Load hydrogen-definitions XML (bundled default if not provided)
-        if hydrodef_xml is None:
-            hydrodef_xml = str(Path(__file__).resolve().parent / "data" / "carboxylprotons.xml")
+        if hydrodefXML is None:
+            hydrodefXML = str(Path(__file__).resolve().parent / "data" / "carboxylprotons.xml")
 
-        app.Modeller.loadHydrogenDefinitions(hydrodef_xml)
+        app.Modeller.loadHydrogenDefinitions(hydrodefXML)
         self._restoreCTerminalDummyBonds()
-        # titratable_residues is a list of (index, name) discovered in topology
-        self.titratable_residues = self.findTitratableResidues()
+        # titratableResidues is a list of (index, name) discovered in topology
+        self.titratableResidues = self.findTitratableResidues()
 
     # -----------------------
     # Public API (camelCase)
@@ -397,7 +397,7 @@ class ProtonationBuilder:
         Returns
         -------
         list of (int, str)
-            List of (residue_index, residue_name) pairs for residues that
+            List of (residueIndex, residueName) pairs for residues that
             the CpH workflow recognizes as titratable.
 
         Notes
@@ -456,7 +456,7 @@ class ProtonationBuilder:
         Returns
         -------
         list of (int, str)
-            ``(residue_index, terminus)`` pairs, ``terminus`` ``"N"`` or ``"C"``, in topology order:
+            ``(residueIndex, terminus)`` pairs, ``terminus`` ``"N"`` or ``"C"``, in topology order:
             every amino-acid residue whose backbone N (C) has no bond to another residue and whose
             residue type has a titratable N-terminal (C-terminal) template in the force field. A C
             terminus needs its second carboxyl oxygen (OXT, whatever it is named). Pass them, or a
@@ -501,13 +501,13 @@ class ProtonationBuilder:
                      if (a.index == c.index and b.index in oxygens) or (b.index == c.index and a.index in oxygens))
         return bonded >= 2
 
-    def loadCustomHydrogen(self, xml_file: str) -> None:
+    def loadCustomHydrogen(self, xmlFile: str) -> None:
         """
         Load additional hydrogen definitions for Modeller.
 
         Parameters
         ----------
-        xml_file : str
+        xmlFile : str
             Path to a hydrogen-definition XML file.
 
         Notes
@@ -515,7 +515,7 @@ class ProtonationBuilder:
         This allows support for non-standard residues or ligands containing
         pH-dependent hydrogens.
         """
-        app.Modeller.loadHydrogenDefinitions(xml_file)
+        app.Modeller.loadHydrogenDefinitions(xmlFile)
 
     def addHydrogen(self, platform: Optional[Platform] = None) -> None:
         """
@@ -556,7 +556,7 @@ class ProtonationBuilder:
             Mapping from residue index to a report of missing hydrogens::
 
                 {
-                    residue_index: {
+                    residueIndex: {
                         'name': str,
                         'missing_hydrogen': [str, ...]
                     },
@@ -673,7 +673,7 @@ class ProtonationBuilder:
         Returns
         -------
         dict
-            ``residue_index -> report`` where each report has either ``{'name', 'missing'}``
+            ``residueIndex -> report`` where each report has either ``{'name', 'missing'}``
             (required atoms absent) or ``{'name', 'angles_deg', 'orientation', 'target',
             'incorrect', 'reoriented'}`` (``reoriented`` lists the protons flipped basins).
         """
@@ -855,9 +855,9 @@ class ProtonationBuilder:
     def initializeTitrationSites(
             self,
             indices: List[int],
-            add_hydrogen: bool = True,
-            auto_fix_h: bool = True,
-            relax_hydrogens: bool = True,
+            addHydrogen: bool = True,
+            autoFixH: bool = True,
+            relaxHydrogens: bool = True,
             verbose: bool = False,
             platform: Optional[Platform] = None,
             termini: Optional[Sequence[Tuple[int, str]]] = None,
@@ -879,12 +879,12 @@ class ProtonationBuilder:
         ----------
         indices : list of int
             Residue indices to activate as titratable sites (their side chains).
-        add_hydrogen : bool, optional, default=True
+        addHydrogen : bool, optional, default=True
             If True, hydrogen are added automatically using the loaded force field.
-        auto_fix_h : bool, optional, default=True
+        autoFixH : bool, optional, default=True
             If True, automatically check and correct orientations of carboxyl hydrogen.
-        relax_hydrogens : bool, optional, default=True
-            If True (and ``add_hydrogen`` is True), energy-minimize the hydrogen
+        relaxHydrogens : bool, optional, default=True
+            If True (and ``addHydrogen`` is True), energy-minimize the hydrogen
             positions with all heavy atoms frozen, to clean up strained bonds
             occasionally left by ``Modeller.addHydrogens`` (which places hydrogens
             stochastically and only performs a brief internal minimization -- a soft,
@@ -899,12 +899,12 @@ class ProtonationBuilder:
             structures in a loop -- thousands of short-lived GPU (OpenCL) contexts can
             exhaust the driver on some systems.
         termini : sequence of (int, str), optional
-            Chain termini to activate as titratable sites, as ``(residue_index, "N" or "C")``
+            Chain termini to activate as titratable sites, as ``(residueIndex, "N" or "C")``
             pairs from :meth:`findTitratableTermini`. A terminus is a site of its own, after the
             side-chain sites in the returned list, named by its residue template (``"NALA"``,
             ``"CALA4"``) and looked up in the pKa and reference-energy tables by the template's
             family (``"NTERM"``, ``"CTERM_GLY"``, ...;
-            :attr:`~protonica.titration_data.TitrationSite.reference_key`). A
+            :attr:`~protonica.titration_data.TitrationSite.referenceKey`). A
             residue may carry one site: not its side chain and a terminus, nor both termini.
 
         Returns
@@ -922,7 +922,7 @@ class ProtonationBuilder:
             requested hydrogen addition.
         """
         residues = list(self.modeller.topology.residues())
-        titratable_dict = dict(self.titratable_residues)
+        titratable_dict = dict(self.titratableResidues)
         n_res = len(residues)
 
         # Validate the requested indices before using them to subscript `residues`.
@@ -953,7 +953,7 @@ class ProtonationBuilder:
         if invalid:
             raise ValueError(
                 f"Cannot activate non-titratable residues: {invalid}. "
-                f"Valid residues: {self.titratable_residues}"
+                f"Valid residues: {self.titratableResidues}"
             )
 
         # (d) termini: titratable ones, each once, and one site per residue
@@ -1012,7 +1012,7 @@ class ProtonationBuilder:
         self._clearCarboxylProtons(termini)
         h_before = sum(1 for a in self.modeller.topology.atoms() if a.element.symbol == "H")
         atoms_before_add = {(a.residue.index, a.name) for a in self.modeller.topology.atoms()}
-        if add_hydrogen:
+        if addHydrogen:
             self.modeller.addHydrogens(self.forcefield, variants=variants, platform=platform)
         h_after = sum(1 for a in self.modeller.topology.atoms() if a.element.symbol == "H")
         n_h_added = h_after - h_before
@@ -1030,15 +1030,15 @@ class ProtonationBuilder:
 
         # 3) Optionally check and fix carboxyl hydrogen orientations to the AMBER
         #    cis/trans convention.
-        if auto_fix_h:
+        if autoFixH:
             if verbose:
                 print("Checking and correcting AS4/GL4 carboxyl hydrogen orientations...")
             self.checkAndFixCarboxylHydrogenOrientation(verbose=verbose, fix=True)
 
         # 3b) Validation guard: each selected residue must now contain every atom its
         #     protonation states require. This converts the previously cryptic KeyError
-        #     (raised when add_hydrogen=False left the dummy protons absent) into a clear,
-        #     actionable error, so every add_hydrogen/auto_fix_h combination fails safely.
+        #     (raised when addHydrogen=False left the dummy protons absent) into a clear,
+        #     actionable error, so every addHydrogen/autoFixH combination fails safely.
         for i in list(indices) + [i for i, _ in termini]:
             missing = self._missingStateAtoms(residues[i], terminal_templates.get(i))
             if missing:
@@ -1058,14 +1058,14 @@ class ProtonationBuilder:
                 raise ValueError(
                     f"Residue {residues[i].index} ({residues[i].name}) is missing titratable "
                     f"protons required by its protonation states: {missing_h}. Call "
-                    f"initializeTitrationSites(..., add_hydrogen=True) (the default) so they "
+                    f"initializeTitrationSites(..., addHydrogen=True) (the default) so they "
                     f"are added, or supply a structure that already contains them."
                 )
 
         # 3c) If the caller skipped the orientation fix, still *check* orientation and warn
         #     about any dummy proton left in the wrong cis/trans basin -- the labels from
         #     stochastic addHydrogens are otherwise non-deterministic.
-        if not auto_fix_h:
+        if not autoFixH:
             check = self.checkAndFixCarboxylHydrogenOrientation(verbose=False, fix=False)
             selected = set(indices) | {i for i, terminus in termini if terminus == "C"}
             mislabeled = {idx: info["incorrect"] for idx, info in check.items()
@@ -1073,8 +1073,8 @@ class ProtonationBuilder:
             if mislabeled:
                 warnings.warn(
                     f"Carboxyl dummy protons are not in the AMBER cis/trans convention for "
-                    f"residues {mislabeled} (auto_fix_h=False); their orientation labels may "
-                    f"be inconsistent with the reference. Pass auto_fix_h=True to correct them.",
+                    f"residues {mislabeled} (autoFixH=False); their orientation labels may "
+                    f"be inconsistent with the reference. Pass autoFixH=True to correct them.",
                     UserWarning,
                     stacklevel=2,
                 )
@@ -1082,7 +1082,7 @@ class ProtonationBuilder:
         # 3d) Relax ONLY the hydrogens we just added (everything else frozen) to clean up
         #     any strained bonds left by Modeller's stochastic placement. Pre-existing,
         #     user-provided coordinates are left untouched.
-        if add_hydrogen and relax_hydrogens:
+        if addHydrogen and relaxHydrogens:
             added_indices = [a.index for a in self.modeller.topology.atoms()
                              if (a.residue.index, a.name) not in atoms_before_add]
             if added_indices:
@@ -1097,8 +1097,8 @@ class ProtonationBuilder:
                     )
 
         # 4) Build TitrationSite metadata aligned to current topology
-        titration_sites = [self._buildTitrationSite(residues[i]) for i in indices]
-        titration_sites += [self._buildTitrationSite(residues[i], terminal_templates[i]) for i, _ in termini]
+        titrationSites = [self._buildTitrationSite(residues[i]) for i in indices]
+        titrationSites += [self._buildTitrationSite(residues[i], terminal_templates[i]) for i, _ in termini]
 
         # 5) Verbose output
         if verbose:
@@ -1107,12 +1107,12 @@ class ProtonationBuilder:
                 print(f"  Residue {idx}: {old} -> {new}")
             for i, terminus in termini:
                 print(f"  Residue {i}: {terminus} terminus -> {terminal_templates[i]}")
-            if add_hydrogen:
+            if addHydrogen:
                 print(f"Added {n_h_added} hydrogen atoms.")
-            if auto_fix_h:
+            if autoFixH:
                 print("AS4/GL4 carboxyl hydrogen orientations checked and corrected where necessary.")
 
-        return titration_sites
+        return titrationSites
 
     def getTopology(self) -> app.Topology:
         """
@@ -1289,7 +1289,7 @@ class ProtonationBuilder:
         if residue.name in ("CYS", "CYX") and self._isDisulfideBonded(residue):
             types = ("CYX",)
         names = [("N" + t) if terminus == "N" else ("C" + t + "4") for t in types]
-        return [n for n in names if n in self.forcefield.protonation_states]
+        return [n for n in names if n in self.forcefield.protonationStates]
 
     def _restoreCTerminalDummyBonds(self) -> None:
         """
@@ -1337,8 +1337,8 @@ class ProtonationBuilder:
             if matches is None:
                 raise ValueError(
                     f"Residue {index} ({residue.name}): no template of the force field matches it as a "
-                    f"chain terminus; add its hydrogens (add_hydrogen=True) or supply a complete structure.")
-            if template.name in self.forcefield.protonation_states:
+                    f"chain terminus; add its hydrogens (addHydrogen=True) or supply a complete structure.")
+            if template.name in self.forcefield.protonationStates:
                 site_template = template.name           # NX, or a C terminus that has its dummies
             else:
                 site_template = template.name + "4"     # CX: its four-placement template
@@ -1506,7 +1506,7 @@ class ProtonationBuilder:
                     raise ValueError(
                         f"Residue {residue.index} ('{name}') is missing atom "
                         f"'{atom.name}' required by its protonation states. If this is a "
-                        f"titratable dummy proton, build the site with add_hydrogen=True "
+                        f"titratable dummy proton, build the site with addHydrogen=True "
                         f"or supply a fully-protonated structure; otherwise the residue "
                         f"template and the XML <Protons> block are inconsistent."
                     )
@@ -1515,10 +1515,10 @@ class ProtonationBuilder:
 
         # Return TitrationSite metadata
         return TitrationSite(
-            residue_index=residue.index,
-            residue_name=name,
-            protonation_states=states,
-            current_state=0,
+            residueIndex=residue.index,
+            residueName=name,
+            protonationStates=states,
+            currentState=0,
             family=self.forcefield.getResidueFamily(name),
         )
 
@@ -1607,7 +1607,7 @@ def _distances_within(adjacency: Dict[int, set], source: int, max_depth: int = 3
     return distance
 
 
-def _extract_nonbonded_14_scales(nonbonded_force, particle_params, tolerance):
+def _extract_nonbonded_14_scales(nonbondedForce, particle_params, tolerance):
     """
     Recover the global 1-4 scale factors from a force's existing exceptions.
 
@@ -1616,7 +1616,7 @@ def _extract_nonbonded_14_scales(nonbonded_force, particle_params, tolerance):
 
     Parameters
     ----------
-    nonbonded_force : openmm.NonbondedForce
+    nonbondedForce : openmm.NonbondedForce
         Force whose exceptions supply the scale factors.
     particle_params : list of tuple of float
         Per-particle ``(charge, sigma, epsilon)`` in OpenMM MD units, indexed by particle.
@@ -1636,8 +1636,8 @@ def _extract_nonbonded_14_scales(nonbonded_force, particle_params, tolerance):
     """
     coulomb_scales: List[float] = []
     lj_scales: List[float] = []
-    for k in range(nonbonded_force.getNumExceptions()):
-        p1, p2, charge_prod, _sigma, epsilon = nonbonded_force.getExceptionParameters(k)
+    for k in range(nonbondedForce.getNumExceptions()):
+        p1, p2, charge_prod, _sigma, epsilon = nonbondedForce.getExceptionParameters(k)
         charge_prod = charge_prod.value_in_unit(elementary_charge ** 2)
         epsilon = epsilon.value_in_unit(kilojoule_per_mole)
         q_product = particle_params[p1][0] * particle_params[p2][0]
@@ -1667,10 +1667,10 @@ def _extract_nonbonded_14_scales(nonbonded_force, particle_params, tolerance):
 def _lj_is_state_independent(site, atom_index: int) -> bool:
     """Whether ``atom_index`` has the same sigma and epsilon in every state of ``site``."""
     values = set()
-    for state in site.protonation_states:
+    for state in site.protonationStates:
         for atom in state.atoms:
             if atom.index == atom_index:
-                values.add((atom.nonbonded_params.sigma, atom.nonbonded_params.epsilon))
+                values.add((atom.nonbondedParams.sigma, atom.nonbondedParams.epsilon))
     return len(values) <= 1
 
 
@@ -1698,18 +1698,18 @@ def _changing_atom_indices(site) -> set:
         If any atom has no bound topology index (the site was never bound to a system).
     """
     params_by_index: Dict[int, set] = {}
-    for state in site.protonation_states:
+    for state in site.protonationStates:
         for atom in state.atoms:
             index = atom.index
             if index is None:
                 raise RuntimeError(
-                    f"Atom {atom.name!r} of residue {site.residue_name} has no topology "
+                    f"Atom {atom.name!r} of residue {site.residueName} has no topology "
                     f"index; bind the site to a system with the ProtonationBuilder first."
                 )
             params_by_index.setdefault(index, set()).add((
-                atom.nonbonded_params.charge,
-                atom.nonbonded_params.sigma,
-                atom.nonbonded_params.epsilon,
+                atom.nonbondedParams.charge,
+                atom.nonbondedParams.sigma,
+                atom.nonbondedParams.epsilon,
             ))
     return {idx for idx, values in params_by_index.items() if len(values) > 1}
 
@@ -1717,14 +1717,14 @@ def _changing_atom_indices(site) -> set:
 def _shared_atom_parameters(site) -> Dict[int, Tuple[float, float, float]]:
     """A site's atoms whose ``(charge, sigma, epsilon)`` every state shares, with that value."""
     values: Dict[int, set] = {}
-    for state in site.protonation_states:
+    for state in site.protonationStates:
         for atom in state.atoms:
-            nb = atom.nonbonded_params
+            nb = atom.nonbondedParams
             values.setdefault(atom.index, set()).add((nb.charge, nb.sigma, nb.epsilon))
     return {index: next(iter(v)) for index, v in values.items() if len(v) == 1 and index is not None}
 
 
-def _rebaseSharedParameters(nonbonded_force, titration_sites, particle_params, exception_by_pair,
+def _rebaseSharedParameters(nonbondedForce, titrationSites, particle_params, exception_by_pair,
                             adjacency, coulomb14scale, lj14scale,
                             tolerance: float = 1e-5) -> Dict[int, Tuple[float, float, float]]:
     """
@@ -1748,12 +1748,12 @@ def _rebaseSharedParameters(nonbonded_force, titration_sites, particle_params, e
     """
     rebased: Dict[int, Tuple[float, float, float]] = {}
     build = list(particle_params)
-    for site in titration_sites:
+    for site in titrationSites:
         for index, params in _shared_atom_parameters(site).items():
             if any(abs(a - b) > 1e-12 * max(1.0, abs(b)) for a, b in zip(params, particle_params[index])):
                 rebased[index] = params
     for index, (charge, sigma, epsilon) in rebased.items():
-        nonbonded_force.setParticleParameters(index, charge, sigma, epsilon)
+        nonbondedForce.setParticleParameters(index, charge, sigma, epsilon)
         particle_params[index] = (charge, sigma, epsilon)
     done = set()
     for index in rebased:
@@ -1763,7 +1763,7 @@ def _rebaseSharedParameters(nonbonded_force, titration_sites, particle_params, e
                 continue
             done.add(pair)
             exc_index, cp_force, sigma_force, eps_force = exception_by_pair[pair]
-            p1, p2, _, _, _ = nonbonded_force.getExceptionParameters(exc_index)
+            p1, p2, _, _, _ = nonbondedForce.getExceptionParameters(exc_index)
             # the force's exception must follow the 1-4 model from its own build parameters, or the
             # recomputation below would silently replace a force field's own choice
             cp_build, sigma_build, eps_build = _reconstruct_14_exception(
@@ -1780,7 +1780,7 @@ def _rebaseSharedParameters(nonbonded_force, titration_sites, particle_params, e
                     f"parameters, so it cannot be rebased onto the states' parameters.")
             charge_prod, sigma, epsilon = _reconstruct_14_exception(
                 p1, p2, particle_params, coulomb14scale, lj14scale)
-            nonbonded_force.setExceptionParameters(exc_index, p1, p2, charge_prod, sigma, epsilon)
+            nonbondedForce.setExceptionParameters(exc_index, p1, p2, charge_prod, sigma, epsilon)
             exception_by_pair[pair] = (exc_index, charge_prod, sigma, epsilon)
     return rebased
 
@@ -1813,7 +1813,7 @@ def _reconstruct_14_exception(idx1, idx2, particle_params, coulomb14scale, lj14s
     Returns
     -------
     tuple of float
-        The exception's ``(charge_product, sigma, epsilon)`` for this state.
+        The exception's ``(chargeProduct, sigma, epsilon)`` for this state.
 
     Raises
     ------
@@ -1836,10 +1836,10 @@ def _reconstruct_14_exception(idx1, idx2, particle_params, coulomb14scale, lj14s
     if eps_product > 0.0 and lj14scale is None:
         raise ValueError("Could not determine the Lennard-Jones 1-4 scale factor needed "
                          "to reconstruct a titratable exception from the force.")
-    charge_product = (coulomb14scale or 0.0) * q_product
+    chargeProduct = (coulomb14scale or 0.0) * q_product
     sigma = 0.5 * (s1 + s2)
     epsilon = (lj14scale or 0.0) * sqrt(eps_product) if eps_product > 0.0 else 0.0
-    return charge_product, sigma, epsilon
+    return chargeProduct, sigma, epsilon
 
 
 # Floor for stored 1-4 exception epsilon (kJ/mol). A dummy proton's 1-4 exception is
@@ -1860,7 +1860,7 @@ _EXCEPTION_EPSILON_FLOOR = 1e-10
 _E2 = elementary_charge ** 2
 
 
-def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
+def bindNonbondedExceptions(nonbondedForce, topology, titrationSites,
                             tolerance: float = 1e-5) -> None:
     """
     Attach per-state scaled 1-4 exception parameters to every protonation state.
@@ -1888,14 +1888,14 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
 
     Parameters
     ----------
-    nonbonded_force : openmm.NonbondedForce
+    nonbondedForce : openmm.NonbondedForce
         The force whose exceptions are read and whose per-state values are reconstructed.
         Its current particle parameters are taken to define the "build" state used to
         recover and verify the 1-4 scale factors.
     topology : openmm.app.Topology
         Topology supplying the bond graph used to classify 1-2 / 1-3 / 1-4 pairs. Must index
-        atoms consistently with ``nonbonded_force``.
-    titration_sites : list of TitrationSite
+        atoms consistently with ``nonbondedForce``.
+    titrationSites : list of TitrationSite
         Sites whose protonation states receive the reconstructed exceptions. Atom indices
         must already be bound (by :class:`ProtonationBuilder`).
     tolerance : float, default=1e-5
@@ -1913,17 +1913,17 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
         parameters would depend on the joint state of both sites.
     """
     # Idempotent: discard any previous binding first.
-    for site in titration_sites:
-        for state in site.protonation_states:
+    for site in titrationSites:
+        for state in site.protonationStates:
             state.exceptions = []
 
-    if nonbonded_force.getNumExceptions() == 0:
+    if nonbondedForce.getNumExceptions() == 0:
         return
 
     # Build-state particle parameters as plain floats in OpenMM MD units (e, nm, kJ/mol).
     particle_params: List[Tuple[float, float, float]] = []
-    for i in range(nonbonded_force.getNumParticles()):
-        charge, sigma, epsilon = nonbonded_force.getParticleParameters(i)
+    for i in range(nonbondedForce.getNumParticles()):
+        charge, sigma, epsilon = nonbondedForce.getParticleParameters(i)
         particle_params.append((
             charge.value_in_unit(elementary_charge),
             sigma.value_in_unit(nanometer),
@@ -1933,8 +1933,8 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
     # Map each unordered particle pair that owns an exception to its index and build-state
     # parameters, so a 1-4 pair can be resolved to the exception OpenMM already created.
     exception_by_pair: Dict[frozenset, Tuple[int, float, float, float]] = {}
-    for k in range(nonbonded_force.getNumExceptions()):
-        p1, p2, charge_prod, sigma, epsilon = nonbonded_force.getExceptionParameters(k)
+    for k in range(nonbondedForce.getNumExceptions()):
+        p1, p2, charge_prod, sigma, epsilon = nonbondedForce.getExceptionParameters(k)
         exception_by_pair[frozenset((p1, p2))] = (
             k,
             charge_prod.value_in_unit(elementary_charge ** 2),
@@ -1946,7 +1946,7 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
     # exceptions touching such an atom are state-dependent) and which site owns each.
     changing_by_site: List[set] = []
     site_of_changing: Dict[int, int] = {}
-    for site_id, site in enumerate(titration_sites):
+    for site_id, site in enumerate(titrationSites):
         changing = _changing_atom_indices(site)
         changing_by_site.append(changing)
         for idx in changing:
@@ -1955,14 +1955,14 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
     # Every atom of every site, changing or not: a pair that reaches into another site is
     # recognised by membership, not by whether the other atom's parameters change.
     site_of_atom: Dict[int, int] = {}
-    for site_id, site in enumerate(titration_sites):
-        for state in site.protonation_states:
+    for site_id, site in enumerate(titrationSites):
+        for state in site.protonationStates:
             for atom in state.atoms:
                 site_of_atom[atom.index] = site_id
 
     adjacency = _bond_adjacency(topology)
     coulomb14scale, lj14scale = _extract_nonbonded_14_scales(
-        nonbonded_force, particle_params, tolerance)
+        nonbondedForce, particle_params, tolerance)
 
     # Atoms that every state of their site gives the same parameters, but that the force was built
     # with others: a force field whose residue templates carry other charges than their states
@@ -1972,10 +1972,10 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
     # exceptions would either. Rebase them here, once, onto the states' value -- the particle
     # parameters and every scaled 1-4 exception they take part in, at the 1-4 scales of the build
     # state -- so that the per-state binding below, and its verification, read a consistent force.
-    _rebaseSharedParameters(nonbonded_force, titration_sites, particle_params, exception_by_pair,
+    _rebaseSharedParameters(nonbondedForce, titrationSites, particle_params, exception_by_pair,
                             adjacency, coulomb14scale, lj14scale, tolerance)
 
-    for site_id, site in enumerate(titration_sites):
+    for site_id, site in enumerate(titrationSites):
         changing = changing_by_site[site_id]
         if not changing:
             continue
@@ -1995,9 +1995,9 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
                     # sites' globals) has a zero charge product here and state-independent
                     # Lennard-Jones parameters on both atoms; it needs no per-state binding.
                     exc_index = exception_by_pair[pair][0]
-                    _, _, qq, _, _ = nonbonded_force.getExceptionParameters(exc_index)
+                    _, _, qq, _, _ = nonbondedForce.getExceptionParameters(exc_index)
                     lj_fixed = (_lj_is_state_independent(site, atom_index)
-                                and _lj_is_state_independent(titration_sites[site_of_atom[other]], other))
+                                and _lj_is_state_independent(titrationSites[site_of_atom[other]], other))
                     if abs(qq.value_in_unit(_E2)) < 1e-12 and lj_fixed:
                         continue
                     if other in site_of_changing:
@@ -2037,18 +2037,18 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
 
         # Precompute each state's atom parameter map once, then reconstruct per state.
         state_param_maps = [
-            {atom.index: (atom.nonbonded_params.charge,
-                          atom.nonbonded_params.sigma,
-                          atom.nonbonded_params.epsilon)
+            {atom.index: (atom.nonbondedParams.charge,
+                          atom.nonbondedParams.sigma,
+                          atom.nonbondedParams.epsilon)
              for atom in state.atoms}
-            for state in site.protonation_states
+            for state in site.protonationStates
         ]
 
         # Outer loop over sorted exceptions, inner over states, so every state's list ends
         # up in the same order -- the NCMC writer relies on that to zip from/to lists.
         for exc_index in sorted(relevant):
             p1, p2 = relevant[exc_index]
-            for state, state_params in zip(site.protonation_states, state_param_maps):
+            for state, state_params in zip(site.protonationStates, state_param_maps):
                 charge_prod, sigma, epsilon = _reconstruct_14_exception(
                     p1, p2, particle_params, coulomb14scale, lj14scale, state_params)
                 # Floor epsilon so a proton-off exception (chargeProd == epsilon == 0) never
@@ -2058,10 +2058,10 @@ def bindNonbondedExceptions(nonbonded_force, topology, titration_sites,
                 if epsilon == 0.0:
                     sigma = 0.0
                 state.exceptions.append(ExceptionParams(
-                    exception_index=exc_index,
+                    exceptionIndex=exc_index,
                     particle1=p1,
                     particle2=p2,
-                    charge_product=charge_prod,
+                    chargeProduct=charge_prod,
                     sigma=sigma,
                     epsilon=max(epsilon, _EXCEPTION_EPSILON_FLOOR),
                 ))

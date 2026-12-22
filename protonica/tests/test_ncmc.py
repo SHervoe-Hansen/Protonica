@@ -10,10 +10,10 @@ directly:
 - the lambda schedule,
 - NCMCDriver.run -- including the exact identity that with NO propagation the accumulated
   work telescopes to Delta U = U(final) - U(initial),
-- suspend_barostats / suspend_thermostats and the fixed-volume, own-momenta switch they
+- suspendBarostats / suspendThermostats and the fixed-volume, own-momenta switch they
   guarantee, whatever propagator sits at index 1,
 - NCMCMove.run/reject and its restore-on-exception guard,
-and finally a live run_ncmc_stage that drives a real switch + acceptance + apply/reject.
+and finally a live runNCMCStage that drives a real switch + acceptance + apply/reject.
 """
 import numpy as np
 import pytest
@@ -21,17 +21,17 @@ import openmm as mm
 from openmm import unit as u
 
 from protonica.ncmc import (
-    cache_state,
-    restore_state,
-    suspend_barostats,
-    suspend_thermostats,
+    cacheState,
+    restoreState,
+    suspendBarostats,
+    suspendThermostats,
     WorkAccumulator,
     LinearPerturbation,
     PropagationKernel,
     NCMCDriver,
     NCMCMove,
-    leapfrog_kick,
-    leapfrog_reversed_velocities,
+    leapfrogKick,
+    leapfrogReversedVelocities,
 )
 from protonica.integrator import (createCpHMDIntegrator,
                                   MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
@@ -86,15 +86,15 @@ def _make_barostat(kind):
     raise AssertionError(f"unknown barostat kind {kind!r}")
 
 
-def _barostat_context(kind="isotropic", ncmc_integrator=None, box=2.5, n=64):
+def _barostat_context(kind="isotropic", ncmcIntegrator=None, box=2.5, n=64):
     """
     A periodic Lennard-Jones gas under a seeded barostat, on a two-integrator compound.
 
     A dilute gas far from its equilibrium density, so an active barostat resizes the box
-    unmistakably within a couple of hundred steps. ``ncmc_integrator`` replaces the propagator at
+    unmistakably within a couple of hundred steps. ``ncmcIntegrator`` replaces the propagator at
     index 1: pass a stock OpenMM integrator (or any CustomIntegrator carrying
     ``addUpdateContextState``) to model a user-supplied propagator that does let a barostat act,
-    which is exactly the case suspend_barostats has to cover.
+    which is exactly the case suspendBarostats has to cover.
     """
     system = mm.System()
     system.setDefaultPeriodicBoxVectors(mm.Vec3(box, 0, 0), mm.Vec3(0, box, 0), mm.Vec3(0, 0, box))
@@ -111,13 +111,13 @@ def _barostat_context(kind="isotropic", ncmc_integrator=None, box=2.5, n=64):
     barostat.setRandomNumberSeed(31)
     system.addForce(barostat)
 
-    if ncmc_integrator is None:
+    if ncmcIntegrator is None:
         compound = createCpHMDIntegrator()
     else:
         compound = mm.CompoundIntegrator()
         compound.addIntegrator(mm.LangevinMiddleIntegrator(
             298.15 * u.kelvin, 1.0 / u.picosecond, 2.0 * u.femtosecond))
-        compound.addIntegrator(ncmc_integrator)
+        compound.addIntegrator(ncmcIntegrator)
     compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
 
     ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
@@ -131,7 +131,7 @@ def _volume(ctx):
     return (a[0] * b[1] * c[2]).value_in_unit(u.nanometer ** 3)
 
 
-def _thermostat_context(ncmc_integrator=None, collision_frequency=1000.0, n=32):
+def _thermostat_context(ncmcIntegrator=None, collision_frequency=1000.0, n=32):
     """
     Free particles under a seeded AndersenThermostat, on a two-integrator compound.
 
@@ -139,7 +139,7 @@ def _thermostat_context(ncmc_integrator=None, collision_frequency=1000.0, n=32):
     propagator leaves the velocities EXACTLY unchanged and any difference is a thermostat
     collision and nothing else. The collision frequency is deliberately extreme (1000/ps against a
     2 fs step is a ~86% chance per particle per step) to make that difference unmissable.
-    ``ncmc_integrator`` replaces the propagator at index 1, as in ``_barostat_context``.
+    ``ncmcIntegrator`` replaces the propagator at index 1, as in ``_barostat_context``.
     """
     system = mm.System()
     for _ in range(n):
@@ -148,13 +148,13 @@ def _thermostat_context(ncmc_integrator=None, collision_frequency=1000.0, n=32):
     thermostat.setRandomNumberSeed(31)
     system.addForce(thermostat)
 
-    if ncmc_integrator is None:
+    if ncmcIntegrator is None:
         compound = createCpHMDIntegrator()
     else:
         compound = mm.CompoundIntegrator()
         compound.addIntegrator(mm.LangevinMiddleIntegrator(
             298.15 * u.kelvin, 1.0 / u.picosecond, 2.0 * u.femtosecond))
-        compound.addIntegrator(ncmc_integrator)
+        compound.addIntegrator(ncmcIntegrator)
     compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
 
     ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
@@ -174,14 +174,14 @@ def _velocities(ctx):
 
 def _potential(ctx, nb, atoms, lam):
     """Set the nonbonded params to a single alchemical state and return the potential energy."""
-    LinearPerturbation().apply(nb, atoms, atoms, lam)   # atoms_from == atoms_to -> just writes them
+    LinearPerturbation().apply(nb, atoms, atoms, lam)   # atomsFrom == atomsTo -> just writes them
     nb.updateParametersInContext(ctx)
     return ctx.getState(getEnergy=True).getPotentialEnergy()
 
 
 def _linear_apply_at(ctx, nb, a_from, a_to):
     """
-    Build the ``apply_at(lam)`` closure the driver now expects, backed by ``LinearPerturbation``.
+    Build the ``applyAt(lam)`` closure the driver now expects, backed by ``LinearPerturbation``.
 
     The driver no longer knows how a switch is realized; the caller supplies a closure that puts
     the system at fraction ``lam`` of the switch. Here we drive it the direct-write way
@@ -191,11 +191,11 @@ def _linear_apply_at(ctx, nb, a_from, a_to):
     """
     pert = LinearPerturbation()
 
-    def apply_at(lam):
+    def applyAt(lam):
         pert.apply(nb, a_from, a_to, lam)
         nb.updateParametersInContext(ctx)
 
-    return apply_at
+    return applyAt
 
 
 # ---------------------------------------------------------------------------
@@ -213,7 +213,7 @@ def test_work_accumulator_add_value_reset():
 
 
 # ---------------------------------------------------------------------------
-# cache_state / restore_state
+# cacheState / restoreState
 # ---------------------------------------------------------------------------
 
 def test_cache_and_restore_state_roundtrip():
@@ -221,10 +221,10 @@ def test_cache_and_restore_state_roundtrip():
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 11)        # real velocities to cache
     v0 = ctx.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(
         u.nanometer / u.picosecond)
-    cached = cache_state(ctx)
+    cached = cacheState(ctx)
     ctx.setPositions([mm.Vec3(5, 5, 5), mm.Vec3(9, 9, 9)] * u.nanometer)
     ctx.setVelocitiesToTemperature(900 * u.kelvin, 99)        # clobber BOTH position and velocity
-    restore_state(ctx, cached)
+    restoreState(ctx, cached)
     pos = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
     vel = ctx.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(
         u.nanometer / u.picosecond)
@@ -234,21 +234,21 @@ def test_cache_and_restore_state_roundtrip():
 
 
 def test_cache_and_restore_state_restores_box_vectors():
-    # cache_state/restore_state also snapshot the periodic box vectors, so a box change during the
+    # cacheState/restoreState also snapshot the periodic box vectors, so a box change during the
     # switch (e.g. a barostat move) is reverted on restore/reject.
     _, _, _, ctx = _two_charge_context()
     box0 = ctx.getState().getPeriodicBoxVectors(asNumpy=True).value_in_unit(u.nanometer)
-    cached = cache_state(ctx)
+    cached = cacheState(ctx)
     ctx.setPeriodicBoxVectors(mm.Vec3(5, 0, 0) * u.nanometer,
                               mm.Vec3(0, 6, 0) * u.nanometer,
                               mm.Vec3(0, 0, 7) * u.nanometer)      # clobber the box
-    restore_state(ctx, cached)
+    restoreState(ctx, cached)
     box1 = ctx.getState().getPeriodicBoxVectors(asNumpy=True).value_in_unit(u.nanometer)
     assert np.allclose(box1, box0)
 
 
 # ---------------------------------------------------------------------------
-# suspend_barostats
+# suspendBarostats
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("kind", ["isotropic", "anisotropic", "membrane", "flexible"])
@@ -256,7 +256,7 @@ def test_suspend_barostats_disables_and_restores_every_flavour(kind):
     # All four barostats OpenMM ships are recognized, not just the isotropic one.
     _, barostat, _, ctx = _barostat_context(kind)
     assert barostat.getFrequency() == 1
-    with suspend_barostats(ctx) as suspended:
+    with suspendBarostats(ctx) as suspended:
         assert len(suspended) == 1
         assert barostat.getFrequency() == 0
     assert barostat.getFrequency() == 1
@@ -269,7 +269,7 @@ def test_suspend_barostats_reaches_the_live_context():
     _, _, compound, ctx = _barostat_context()
     compound.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
 
-    with suspend_barostats(ctx):
+    with suspendBarostats(ctx):
         volume_before = _volume(ctx)
         compound.step(200)
         assert _volume(ctx) == pytest.approx(volume_before, rel=1e-12)
@@ -284,7 +284,7 @@ def test_suspend_barostats_restores_frequency_on_exception():
     # the run, which would silently turn the remaining sampling into NVT.
     _, barostat, _, ctx = _barostat_context()
     with pytest.raises(RuntimeError):
-        with suspend_barostats(ctx):
+        with suspendBarostats(ctx):
             raise RuntimeError("switch failed mid-protocol")
     assert barostat.getFrequency() == 1
 
@@ -292,7 +292,7 @@ def test_suspend_barostats_restores_frequency_on_exception():
 def test_suspend_barostats_restores_the_original_frequency():
     _, barostat, _, ctx = _barostat_context()
     barostat.setFrequency(25)
-    with suspend_barostats(ctx):
+    with suspendBarostats(ctx):
         assert barostat.getFrequency() == 0
     assert barostat.getFrequency() == 25
 
@@ -303,7 +303,7 @@ def test_suspend_barostats_leaves_an_already_disabled_barostat_alone():
     # was deliberately disabled.
     _, barostat, _, ctx = _barostat_context()
     barostat.setFrequency(0)
-    with suspend_barostats(ctx) as suspended:
+    with suspendBarostats(ctx) as suspended:
         assert suspended == []
         assert barostat.getFrequency() == 0
     assert barostat.getFrequency() == 0
@@ -311,17 +311,17 @@ def test_suspend_barostats_leaves_an_already_disabled_barostat_alone():
 
 def test_suspend_barostats_without_a_barostat_is_a_noop():
     _, _, _, ctx = _two_charge_context()
-    with suspend_barostats(ctx) as suspended:
+    with suspendBarostats(ctx) as suspended:
         assert suspended == []
 
 
 # ---------------------------------------------------------------------------
-# suspend_thermostats
+# suspendThermostats
 # ---------------------------------------------------------------------------
 
 def test_suspend_thermostats_disables_and_restores_the_collision_frequency():
     _, _, _, ctx = _thermostat_context()
-    with suspend_thermostats(ctx) as suspended:
+    with suspendThermostats(ctx) as suspended:
         assert len(suspended) == 1
         assert _collision_frequency(ctx) == pytest.approx(0.0)
     assert _collision_frequency(ctx) == pytest.approx(1000.0)
@@ -330,11 +330,11 @@ def test_suspend_thermostats_disables_and_restores_the_collision_frequency():
 def test_suspend_thermostats_reaches_the_live_context():
     # As for the barostat, the suspension has to reach the RUNNING context. The system carries no
     # forces, so velocity-Verlet leaves the velocities untouched and any change is a collision.
-    _, _, compound, ctx = _thermostat_context(ncmc_integrator=mm.VerletIntegrator(
+    _, _, compound, ctx = _thermostat_context(ncmcIntegrator=mm.VerletIntegrator(
         2.0 * u.femtosecond))
     compound.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
 
-    with suspend_thermostats(ctx):
+    with suspendThermostats(ctx):
         before = _velocities(ctx).copy()
         compound.step(160)
         assert np.allclose(_velocities(ctx), before)
@@ -347,7 +347,7 @@ def test_suspend_thermostats_reaches_the_live_context():
 def test_suspend_thermostats_restores_frequency_on_exception():
     _, _, _, ctx = _thermostat_context()
     with pytest.raises(RuntimeError):
-        with suspend_thermostats(ctx):
+        with suspendThermostats(ctx):
             raise RuntimeError("switch failed mid-protocol")
     assert _collision_frequency(ctx) == pytest.approx(1000.0)
 
@@ -356,7 +356,7 @@ def test_suspend_thermostats_leaves_an_already_idle_thermostat_alone():
     # Collision frequency 0 already means "off": it is not reported as suspended, and the restore
     # must not switch it on in a run that deliberately left it idle.
     _, _, _, ctx = _thermostat_context(collision_frequency=0.0)
-    with suspend_thermostats(ctx) as suspended:
+    with suspendThermostats(ctx) as suspended:
         assert suspended == []
         assert _collision_frequency(ctx) == pytest.approx(0.0)
     assert _collision_frequency(ctx) == pytest.approx(0.0)
@@ -366,7 +366,7 @@ def test_suspend_thermostats_without_a_thermostat_is_a_noop():
     # No thermostat means no AndersenCollisionFrequency parameter either, so the guard must not
     # reach for it: touching it would raise on every switch of an ordinary Langevin run.
     _, _, _, ctx = _two_charge_context()
-    with suspend_thermostats(ctx) as suspended:
+    with suspendThermostats(ctx) as suspended:
         assert suspended == []
 
 
@@ -431,7 +431,7 @@ def test_linear_perturbation_unbound_index_raises():
 # ---------------------------------------------------------------------------
 
 def test_lambda_schedule_spans_zero_to_one_inclusive():
-    sched = NCMCDriver(n_segments=14).lambda_schedule()
+    sched = NCMCDriver(numSegments=14).lambdaSchedule()
     assert len(sched) == 15
     assert sched[0] == 0.0
     assert sched[-1] == pytest.approx(1.0)
@@ -439,16 +439,16 @@ def test_lambda_schedule_spans_zero_to_one_inclusive():
 
 
 def test_ncmc_driver_rejects_zero_segments():
-    # n_segments=0 would give a bare ZeroDivisionError in lambda_schedule; the constructor rejects it
-    # (n_segments=1 is the instantaneous minimum: a single lambda step from 0 to 1).
-    with pytest.raises(ValueError, match="n_segments must be >= 1"):
-        NCMCDriver(n_segments=0)
+    # numSegments=0 would give a bare ZeroDivisionError in lambdaSchedule; the constructor rejects it
+    # (numSegments=1 is the instantaneous minimum: a single lambda step from 0 to 1).
+    with pytest.raises(ValueError, match="numSegments must be >= 1"):
+        NCMCDriver(numSegments=0)
 
 
 def test_ncmc_driver_zero_propagation_work_equals_delta_U():
     """
     With no propagation the configuration is fixed, so the accumulated protocol work
-    telescopes exactly to Delta U = U(atoms_to) - U(atoms_from). This is the sharpest
+    telescopes exactly to Delta U = U(atomsTo) - U(atomsFrom). This is the sharpest
     check that the work is accumulated correctly.
     """
     _, nb, integ, ctx = _two_charge_context()
@@ -457,9 +457,9 @@ def test_ncmc_driver_zero_propagation_work_equals_delta_U():
 
     u_from = _potential(ctx, nb, a_from, 0.0)
     u_to = _potential(ctx, nb, a_to, 0.0)                # a_to written at lam=0 (identity) -> U(to)
-    _potential(ctx, nb, a_from, 0.0)                     # reset context to atoms_from
+    _potential(ctx, nb, a_from, 0.0)                     # reset context to atomsFrom
 
-    driver = NCMCDriver(n_segments=7, propagation_kernel=PropagationKernel(steps_per_segment=0))
+    driver = NCMCDriver(numSegments=7, propagationKernel=PropagationKernel(stepsPerSegment=0))
     work = driver.run(ctx, integ, _linear_apply_at(ctx, nb, a_from, a_to))
 
     assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(
@@ -468,17 +468,17 @@ def test_ncmc_driver_zero_propagation_work_equals_delta_U():
 
 
 def test_ncmc_driver_single_segment_is_the_instantaneous_limit():
-    # n_segments=1 is the instantaneous titration: a single lambda step 0 -> 1 with no propagation, so
-    # the work is exactly Delta U = U(atoms_to) - U(atoms_from).
-    assert NCMCDriver(n_segments=1).lambda_schedule() == [0.0, 1.0]
+    # numSegments=1 is the instantaneous titration: a single lambda step 0 -> 1 with no propagation, so
+    # the work is exactly Delta U = U(atomsTo) - U(atomsFrom).
+    assert NCMCDriver(numSegments=1).lambdaSchedule() == [0.0, 1.0]
     _, nb, integ, ctx = _two_charge_context()
     a_from = [_atom("A", 0, 0.8), _atom("B", 1, 0.8)]
     a_to = [_atom("A", 0, 0.8), _atom("B", 1, -0.8)]
     u_from = _potential(ctx, nb, a_from, 0.0)
     u_to = _potential(ctx, nb, a_to, 0.0)
-    _potential(ctx, nb, a_from, 0.0)                              # reset context to atoms_from
+    _potential(ctx, nb, a_from, 0.0)                              # reset context to atomsFrom
 
-    work = NCMCDriver(n_segments=1, propagation_kernel=PropagationKernel(steps_per_segment=0)).run(
+    work = NCMCDriver(numSegments=1, propagationKernel=PropagationKernel(stepsPerSegment=0)).run(
         ctx, integ, _linear_apply_at(ctx, nb, a_from, a_to))
     assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(
         (u_to - u_from).value_in_unit(u.kilojoule_per_mole), abs=1e-4)
@@ -489,11 +489,11 @@ def test_ncmc_driver_restores_md_integrator_and_applies_final_state():
     a_from = [_atom("A", 0, 0.8), _atom("B", 1, 0.8)]
     a_to = [_atom("A", 0, -0.5), _atom("B", 1, -0.5)]
     integ.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)                # pretend we were mid-NCMC
-    NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=2)).run(
+    NCMCDriver(numSegments=4, propagationKernel=PropagationKernel(stepsPerSegment=2)).run(
         ctx, integ, _linear_apply_at(ctx, nb, a_from, a_to))
     assert integ.getCurrentIntegrator() == 0             # switched back to MD (via finally)
     q, _, _ = nb.getParticleParameters(0)
-    assert q.value_in_unit(u.elementary_charge) == pytest.approx(-0.5)   # ended at atoms_to
+    assert q.value_in_unit(u.elementary_charge) == pytest.approx(-0.5)   # ended at atomsTo
 
 
 def test_ncmc_driver_restores_step_count_and_time():
@@ -506,7 +506,7 @@ def test_ncmc_driver_restores_step_count_and_time():
     time0 = ctx.getState().getTime().value_in_unit(u.picosecond)
     assert step0 == 7
 
-    NCMCDriver(n_segments=6, propagation_kernel=PropagationKernel(steps_per_segment=10)).run(
+    NCMCDriver(numSegments=6, propagationKernel=PropagationKernel(stepsPerSegment=10)).run(
         ctx, integ, _linear_apply_at(
             ctx, nb,
             [_atom("A", 0, 0.8), _atom("B", 1, 0.8)],
@@ -521,9 +521,9 @@ def test_ncmc_driver_holds_the_volume_fixed_under_a_barostat():
     # VerletIntegrator, which updates the context state at every step and therefore DOES let the
     # barostat act -- the positive control below stumps for that -- so the fixed volume across
     # driver.run is the guard's doing, not the propagator's.
-    _, barostat, compound, ctx = _barostat_context(ncmc_integrator=mm.VerletIntegrator(
+    _, barostat, compound, ctx = _barostat_context(ncmcIntegrator=mm.VerletIntegrator(
         2.0 * u.femtosecond))
-    driver = NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=40))
+    driver = NCMCDriver(numSegments=4, propagationKernel=PropagationKernel(stepsPerSegment=40))
 
     compound.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)             # positive control
     volume_before = _volume(ctx)
@@ -543,9 +543,9 @@ def test_ncmc_driver_leaves_the_momenta_to_the_switch_under_a_thermostat():
     # velocities mid-protocol would break that, and with a stock VerletIntegrator at index 1 it
     # can -- the positive control below does exactly that. The system carries no forces, so Verlet
     # conserves the velocities exactly and every difference is a collision.
-    _, _, compound, ctx = _thermostat_context(ncmc_integrator=mm.VerletIntegrator(
+    _, _, compound, ctx = _thermostat_context(ncmcIntegrator=mm.VerletIntegrator(
         2.0 * u.femtosecond))
-    driver = NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=40))
+    driver = NCMCDriver(numSegments=4, propagationKernel=PropagationKernel(stepsPerSegment=40))
 
     compound.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)             # positive control
     before = _velocities(ctx).copy()
@@ -568,7 +568,7 @@ def test_ncmc_driver_restores_the_thermostat_when_the_switch_fails():
         raise RuntimeError("perturbation failed")
 
     with pytest.raises(RuntimeError):
-        NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=2)).run(
+        NCMCDriver(numSegments=4, propagationKernel=PropagationKernel(stepsPerSegment=2)).run(
             ctx, compound, _boom)
 
     assert seen_mid_switch == [pytest.approx(0.0)]         # suspended while the switch ran
@@ -586,7 +586,7 @@ def test_ncmc_driver_restores_the_barostat_when_the_switch_fails():
         raise RuntimeError("perturbation failed")
 
     with pytest.raises(RuntimeError):
-        NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=2)).run(
+        NCMCDriver(numSegments=4, propagationKernel=PropagationKernel(stepsPerSegment=2)).run(
             ctx, compound, _boom)
 
     assert seen_mid_switch == [0]                          # suspended while the switch ran
@@ -598,7 +598,7 @@ def test_ncmc_driver_restores_the_barostat_when_the_switch_fails():
 # NCMCMove
 # ---------------------------------------------------------------------------
 
-def _offset_move_context(steps_per_segment=0, n_segments=4, integrator=None, **move_kwargs):
+def _offset_move_context(stepsPerSegment=0, numSegments=4, integrator=None, **move_kwargs):
     """
     A 2-particle context whose one 2-state site is switched through parameter offsets.
 
@@ -608,10 +608,10 @@ def _offset_move_context(steps_per_segment=0, n_segments=4, integrator=None, **m
     with ``Context.setParameter`` (no ``getParticleParameters``/``updateParametersInContext``).
     """
     site = TitrationSite(
-        residue_index=0, residue_name="X", current_state=0,
-        protonation_states=[
-            ProtonationState(atoms=[_atom("A", 0, 0.8), _atom("B", 1, 0.8)], proton_count=1),
-            ProtonationState(atoms=[_atom("A", 0, -0.8), _atom("B", 1, -0.8)], proton_count=0),
+        residueIndex=0, residueName="X", currentState=0,
+        protonationStates=[
+            ProtonationState(atoms=[_atom("A", 0, 0.8), _atom("B", 1, 0.8)], protonCount=1),
+            ProtonationState(atoms=[_atom("A", 0, -0.8), _atom("B", 1, -0.8)], protonCount=0),
         ],
     )
     system = mm.System()
@@ -626,30 +626,30 @@ def _offset_move_context(steps_per_segment=0, n_segments=4, integrator=None, **m
     ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 1234)
-    lambdas.set_state_vector(ctx, [site.current_state])       # start in the current state
+    lambdas.setStateVector(ctx, [site.currentState])       # start in the current state
     move = NCMCMove(
         ctx, integ, lambdas,
-        driver=NCMCDriver(n_segments=n_segments,
-                          propagation_kernel=PropagationKernel(steps_per_segment=steps_per_segment)),
+        driver=NCMCDriver(numSegments=numSegments,
+                          propagationKernel=PropagationKernel(stepsPerSegment=stepsPerSegment)),
         **move_kwargs)
     return system, nb, integ, ctx, lambdas, move
 
 
 def test_ncmc_move_run_returns_work_and_applies_new_state():
-    _, nb, integ, ctx, lambdas, move = _offset_move_context(steps_per_segment=0)
-    work, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    _, nb, integ, ctx, lambdas, move = _offset_move_context(stepsPerSegment=0)
+    work, cached = move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
     assert np.isfinite(work.value_in_unit(u.kilojoule_per_mole))
     # The new state is live in the CONTEXT via its global parameter (lambda_0_1 == 1 selects state
     # 1). Under offsets the state lives in base+globals, so getParticleParameters would return the
     # reference state, not the switched-to one -- the global parameter is the authoritative read.
-    assert ctx.getParameter(lambdas.global_name(0, 1)) == pytest.approx(1.0)
+    assert ctx.getParameter(lambdas.globalName(0, 1)) == pytest.approx(1.0)
     assert cached is not None
 
 
 def test_ncmc_move_reject_restores_positions():
-    _, nb, integ, ctx, lambdas, move = _offset_move_context(steps_per_segment=10)
+    _, nb, integ, ctx, lambdas, move = _offset_move_context(stepsPerSegment=10)
     before = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer).copy()
-    _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    _, cached = move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
     moved = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
     assert not np.allclose(before, moved)                   # propagation moved atoms
     move.reject(cached)
@@ -664,19 +664,19 @@ def test_ncmc_move_restores_state_on_driver_exception():
     _, nb, integ, ctx, lambdas, move = _offset_move_context()
     before = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer).copy()
 
-    def _boom(context, compound_integrator, apply_at, arm=None):
-        apply_at(0.5)                                       # get half way along the edge...
+    def _boom(context, compoundIntegrator, applyAt, arm=None):
+        applyAt(0.5)                                       # get half way along the edge...
         ctx.setPositions([mm.Vec3(7, 7, 7), mm.Vec3(8, 8, 8)] * u.nanometer)   # ...and move atoms
         raise RuntimeError("driver failed mid-switch")      # ...then fail
 
     move.driver.run = _boom
     with pytest.raises(RuntimeError):
-        move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+        move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
 
     after = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
     assert np.allclose(before, after)                       # snapshot restored despite the failure
     # Back on the old-state vertex, not stranded at the half-switched 0.5.
-    assert ctx.getParameter(lambdas.global_name(0, 1)) == pytest.approx(0.0)
+    assert ctx.getParameter(lambdas.globalName(0, 1)) == pytest.approx(0.0)
 
 
 # ---------------------------------------------------------------------------
@@ -685,19 +685,19 @@ def test_ncmc_move_restores_state_on_driver_exception():
 
 def test_ncmc_move_default_rejection_is_reverse():
     _, _, integ, ctx = _two_charge_context()
-    assert NCMCMove(ctx, integ, _LAMBDAS_STUB).rejection_velocities == "reverse"
+    assert NCMCMove(ctx, integ, _LAMBDAS_STUB).rejectionVelocities == "reverse"
 
 
 def test_ncmc_move_invalid_rejection_velocities_raises():
     _, _, integ, ctx = _two_charge_context()
     with pytest.raises(ValueError):
-        NCMCMove(ctx, integ, _LAMBDAS_STUB, rejection_velocities="keep")
+        NCMCMove(ctx, integ, _LAMBDAS_STUB, rejectionVelocities="keep")
 
 
 def test_ncmc_move_reinitialize_requires_temperature():
     _, _, integ, ctx = _two_charge_context()
     with pytest.raises(ValueError):
-        NCMCMove(ctx, integ, _LAMBDAS_STUB, rejection_velocities="reinitialize")   # no temperature
+        NCMCMove(ctx, integ, _LAMBDAS_STUB, rejectionVelocities="reinitialize")   # no temperature
 
 
 def test_ncmc_move_requires_lambdas():
@@ -711,29 +711,29 @@ def test_ncmc_move_requires_lambdas():
 # ---------------------------------------------------------------------------
 # The on-device switch
 #
-# A propagator built with titration_sites/steps_per_segment carries the whole segment, so the
+# A propagator built with titrationSites/stepsPerSegment carries the whole segment, so the
 # driver runs a switch with one step() call instead of a Python loop over segments. It must be the
 # SAME protocol: same lambda schedule, same work, same trajectory. On the Reference platform in
 # double precision the two paths are deterministic and agree to round-off, so these compare them
 # directly rather than to a tolerance argued from physics.
 # ---------------------------------------------------------------------------
 
-def _three_state_move_context(steps_per_segment=0, n_segments=4, on_device=False,
-                              segment_order=SEGMENT_ORDER_SYMMETRIC):
+def _three_state_move_context(stepsPerSegment=0, numSegments=4, on_device=False,
+                              segmentOrder=SEGMENT_ORDER_SYMMETRIC):
     """
     ``_offset_move_context``'s three-state twin, optionally with the switch inside the propagator.
 
     Three states so both kinds of edge can be exercised: 0 -> 1 ramps a single global up from the
     reference vertex, 0 -> 2 walks to the other non-reference vertex. The two variants differ
     ONLY in how the switch is delivered, so anything they disagree about is a real difference.
-    ``segment_order`` is handed to both the propagator and the driver's kernel.
+    ``segmentOrder`` is handed to both the propagator and the driver's kernel.
     """
     site = TitrationSite(
-        residue_index=0, residue_name="X", current_state=0,
-        protonation_states=[
-            ProtonationState(atoms=[_atom("A", 0, 0.8), _atom("B", 1, 0.8)], proton_count=1),
-            ProtonationState(atoms=[_atom("A", 0, -0.8), _atom("B", 1, -0.8)], proton_count=0),
-            ProtonationState(atoms=[_atom("A", 0, 0.2), _atom("B", 1, -0.5)], proton_count=0),
+        residueIndex=0, residueName="X", currentState=0,
+        protonationStates=[
+            ProtonationState(atoms=[_atom("A", 0, 0.8), _atom("B", 1, 0.8)], protonCount=1),
+            ProtonationState(atoms=[_atom("A", 0, -0.8), _atom("B", 1, -0.8)], protonCount=0),
+            ProtonationState(atoms=[_atom("A", 0, 0.2), _atom("B", 1, -0.5)], protonCount=0),
         ],
     )
     system = mm.System()
@@ -744,60 +744,60 @@ def _three_state_move_context(steps_per_segment=0, n_segments=4, on_device=False
     lambdas = ProtonationLambdas([site])
     lambdas.register(nb)
     system.addForce(nb)
-    integ = (createCpHMDIntegrator(titration_sites=[site], steps_per_segment=steps_per_segment,
-                                   segment_order=segment_order)
+    integ = (createCpHMDIntegrator(titrationSites=[site], stepsPerSegment=stepsPerSegment,
+                                   segmentOrder=segmentOrder)
              if on_device else createCpHMDIntegrator())
     ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 1234)
-    lambdas.set_state_vector(ctx, [site.current_state])
+    lambdas.setStateVector(ctx, [site.currentState])
     move = NCMCMove(
         ctx, integ, lambdas,
-        driver=NCMCDriver(n_segments=n_segments,
-                          propagation_kernel=PropagationKernel(steps_per_segment=steps_per_segment,
-                                                               segment_order=segment_order)))
+        driver=NCMCDriver(numSegments=numSegments,
+                          propagationKernel=PropagationKernel(stepsPerSegment=stepsPerSegment,
+                                                               segmentOrder=segmentOrder)))
     return system, nb, integ, ctx, lambdas, move
 
 
-def _run_switch(steps_per_segment, n_segments, new_state, on_device,
-                segment_order=SEGMENT_ORDER_SYMMETRIC):
+def _run_switch(stepsPerSegment, numSegments, new_state, on_device,
+                segmentOrder=SEGMENT_ORDER_SYMMETRIC):
     """Run one switch and report the work, the final globals, and the final positions."""
     _, _, _, ctx, lambdas, move = _three_state_move_context(
-        steps_per_segment=steps_per_segment, n_segments=n_segments, on_device=on_device,
-        segment_order=segment_order)
-    work, _ = move.run(Proposal(sites=[0], old_states=[0], new_states=[new_state]))
-    globals_after = tuple(ctx.getParameter(name) for name in lambdas.site_names(0))
+        stepsPerSegment=stepsPerSegment, numSegments=numSegments, on_device=on_device,
+        segmentOrder=segmentOrder)
+    work, _ = move.run(Proposal(sites=[0], oldStates=[0], newStates=[new_state]))
+    globals_after = tuple(ctx.getParameter(name) for name in lambdas.siteNames(0))
     positions = (ctx.getState(getPositions=True).getPositions(asNumpy=True)
                  .value_in_unit(u.nanometer).copy())
     return work.value_in_unit(u.kilojoule_per_mole), globals_after, positions
 
 
-@pytest.mark.parametrize("segment_order, steps_per_segment", [
+@pytest.mark.parametrize("segmentOrder, stepsPerSegment", [
     (SEGMENT_ORDER_SYMMETRIC, 0), (SEGMENT_ORDER_SYMMETRIC, 2), (SEGMENT_ORDER_SYMMETRIC, 4),
     (SEGMENT_ORDER_SYMMETRIC, 20), (SEGMENT_ORDER_PERTURB_FIRST, 0), (SEGMENT_ORDER_PERTURB_FIRST, 1),
     (SEGMENT_ORDER_PERTURB_FIRST, 5), (SEGMENT_ORDER_PERTURB_FIRST, 20)])
 @pytest.mark.parametrize("new_state", [1, 2])
-def test_on_device_switch_reproduces_the_host_driven_one(segment_order, steps_per_segment, new_state):
+def test_on_device_switch_reproduces_the_host_driven_one(segmentOrder, stepsPerSegment, new_state):
     # Both edges matter: 0 -> 1 ramps a single global from the reference vertex, 0 -> 2 walks to
     # the other non-reference vertex. Same protocol, so on Reference the two paths produce the same
     # work AND the same trajectory, not merely a compatible one -- under either segment order.
-    host = _run_switch(steps_per_segment, 8, new_state, on_device=False, segment_order=segment_order)
-    device = _run_switch(steps_per_segment, 8, new_state, on_device=True, segment_order=segment_order)
+    host = _run_switch(stepsPerSegment, 8, new_state, on_device=False, segmentOrder=segmentOrder)
+    device = _run_switch(stepsPerSegment, 8, new_state, on_device=True, segmentOrder=segmentOrder)
     assert device[0] == pytest.approx(host[0], abs=1e-9)
     assert device[1] == host[1]
     assert np.allclose(device[2], host[2], atol=1e-12)
 
 
-@pytest.mark.parametrize("n_segments", [1, 3, 7, 64])
-def test_on_device_switch_lands_exactly_on_the_target_vertex(n_segments):
+@pytest.mark.parametrize("numSegments", [1, 3, 7, 64])
+def test_on_device_switch_lands_exactly_on_the_target_vertex(numSegments):
     # lambda is ncmc_index/ncmc_nseg precisely so the last segment gives exactly 1.0 and the
     # globals land on the vertex to the last bit. An accumulated lambda += dlambda would leave the
     # Context a few ulp short, i.e. at a fractional protonation state.
-    _, _, _, ctx, lambdas, move = _three_state_move_context(steps_per_segment=0, on_device=True,
-                                                                 n_segments=n_segments)
-    move.run(Proposal(sites=[0], old_states=[0], new_states=[2]))
-    assert ctx.getParameter(lambdas.global_name(0, 2)) == 1.0       # exactly, not approx
-    assert ctx.getParameter(lambdas.global_name(0, 1)) == 0.0
+    _, _, _, ctx, lambdas, move = _three_state_move_context(stepsPerSegment=0, on_device=True,
+                                                                 numSegments=numSegments)
+    move.run(Proposal(sites=[0], oldStates=[0], newStates=[2]))
+    assert ctx.getParameter(lambdas.globalName(0, 2)) == 1.0       # exactly, not approx
+    assert ctx.getParameter(lambdas.globalName(0, 1)) == 0.0
 
 
 def test_on_device_switch_work_telescopes_to_delta_U():
@@ -805,19 +805,19 @@ def test_on_device_switch_work_telescopes_to_delta_U():
     # U(new) - U(old). The on-device path reuses each segment's final energy as the next one's
     # starting energy, so the sum telescopes term by term instead of accumulating round-off twice
     # per segment -- it is the sharper version of the host-driven check.
-    _, _, _, ctx, lambdas, move = _three_state_move_context(steps_per_segment=0, on_device=True,
-                                                                 n_segments=64)
+    _, _, _, ctx, lambdas, move = _three_state_move_context(stepsPerSegment=0, on_device=True,
+                                                                 numSegments=64)
 
     def energy():
         return ctx.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
 
-    lambdas.set_state(ctx, 0, 0)
+    lambdas.setState(ctx, 0, 0)
     u_old = energy()
-    lambdas.set_state(ctx, 0, 1)
+    lambdas.setState(ctx, 0, 1)
     u_new = energy()
-    lambdas.set_state(ctx, 0, 0)
+    lambdas.setState(ctx, 0, 0)
 
-    work = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))[0]
+    work = move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))[0]
     assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(u_new - u_old, abs=1e-9)
 
 
@@ -825,46 +825,46 @@ def test_on_device_switch_restores_the_context_clock():
     # One step() is one SEGMENT here, so the context clock advances differently from the
     # host-driven path -- and, as there, the switch is a Monte Carlo move whose propagation must
     # not show up in the structural-sampling clock at all.
-    _, _, integ, ctx, _, move = _three_state_move_context(steps_per_segment=6, n_segments=6, on_device=True)
+    _, _, integ, ctx, _, move = _three_state_move_context(stepsPerSegment=6, numSegments=6, on_device=True)
     integ.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
     integ.step(3)
     steps_before = ctx.getStepCount()
     time_before = ctx.getState().getTime()
-    move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
     assert ctx.getStepCount() == steps_before
     assert ctx.getState().getTime() == time_before
 
 
 def test_on_device_driver_rejects_a_mismatched_protocol():
     # The propagation is unrolled into the integrator's program, so it cannot be renegotiated on a
-    # live Context. Swapping in a driver with a different steps_per_segment has to say so rather
+    # live Context. Swapping in a driver with a different stepsPerSegment has to say so rather
     # than quietly running the wrong protocol (or quietly losing the speedup).
-    _, _, _, _, _, move = _three_state_move_context(steps_per_segment=6, n_segments=4, on_device=True)
-    move.driver = NCMCDriver(n_segments=4,
-                             propagation_kernel=PropagationKernel(steps_per_segment=8))
-    with pytest.raises(ValueError, match="unrolled for steps_per_segment=6"):
-        move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    _, _, _, _, _, move = _three_state_move_context(stepsPerSegment=6, numSegments=4, on_device=True)
+    move.driver = NCMCDriver(numSegments=4,
+                             propagationKernel=PropagationKernel(stepsPerSegment=8))
+    with pytest.raises(ValueError, match="unrolled for stepsPerSegment=6"):
+        move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
 
 
 def test_on_device_driver_rejects_a_mismatched_segment_order():
     # The order is written into the program too (the perturbation sits between two propagation
     # blocks or before one), so a kernel asking for the other order cannot be served either.
-    _, _, _, _, _, move = _three_state_move_context(steps_per_segment=6, n_segments=4, on_device=True)
-    move.driver = NCMCDriver(n_segments=4,
-                             propagation_kernel=PropagationKernel(
-                                 steps_per_segment=6, segment_order=SEGMENT_ORDER_PERTURB_FIRST))
-    with pytest.raises(ValueError, match="segment_order"):
-        move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    _, _, _, _, _, move = _three_state_move_context(stepsPerSegment=6, numSegments=4, on_device=True)
+    move.driver = NCMCDriver(numSegments=4,
+                             propagationKernel=PropagationKernel(
+                                 stepsPerSegment=6, segmentOrder=SEGMENT_ORDER_PERTURB_FIRST))
+    with pytest.raises(ValueError, match="segmentOrder"):
+        move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
 
 
 def test_driver_refuses_to_hand_drive_an_on_device_propagator():
     # One step() of that propagator is a whole SEGMENT, and it perturbs the switching globals from
-    # its own coefficients. Driving it with the segment-by-segment loop would step n_segments
+    # its own coefficients. Driving it with the segment-by-segment loop would step numSegments
     # segments per segment and drag every site to its reference state on the way, so the driver has
     # to refuse rather than produce a plausible-looking number.
-    _, _, integ, ctx, lambdas, _ = _three_state_move_context(steps_per_segment=2, n_segments=4,
+    _, _, integ, ctx, lambdas, _ = _three_state_move_context(stepsPerSegment=2, numSegments=4,
                                                              on_device=True)
-    driver = NCMCDriver(n_segments=4, propagation_kernel=PropagationKernel(steps_per_segment=2))
+    driver = NCMCDriver(numSegments=4, propagationKernel=PropagationKernel(stepsPerSegment=2))
     with pytest.raises(ValueError, match="on-device switching program"):
         driver.run(ctx, integ, lambda lam: None)          # no arm: the host loop would be wrong
 
@@ -873,14 +873,14 @@ def test_on_device_switch_leaves_other_sites_alone():
     # Every global is written on every segment, so a site outside the proposal has to be pinned by
     # a zero delta rather than simply omitted -- otherwise it would keep the previous move's edge.
     sites = [
-        TitrationSite(residue_index=0, residue_name="X", current_state=0,
-                      protonation_states=[
-                          ProtonationState(atoms=[_atom("A", 0, 0.8)], proton_count=1),
-                          ProtonationState(atoms=[_atom("A", 0, -0.8)], proton_count=0)]),
-        TitrationSite(residue_index=1, residue_name="Y", current_state=1,
-                      protonation_states=[
-                          ProtonationState(atoms=[_atom("B", 1, 0.5)], proton_count=1),
-                          ProtonationState(atoms=[_atom("B", 1, -0.5)], proton_count=0)]),
+        TitrationSite(residueIndex=0, residueName="X", currentState=0,
+                      protonationStates=[
+                          ProtonationState(atoms=[_atom("A", 0, 0.8)], protonCount=1),
+                          ProtonationState(atoms=[_atom("A", 0, -0.8)], protonCount=0)]),
+        TitrationSite(residueIndex=1, residueName="Y", currentState=1,
+                      protonationStates=[
+                          ProtonationState(atoms=[_atom("B", 1, 0.5)], protonCount=1),
+                          ProtonationState(atoms=[_atom("B", 1, -0.5)], protonCount=0)]),
     ]
     system = mm.System()
     nb = mm.NonbondedForce()
@@ -890,20 +890,20 @@ def test_on_device_switch_leaves_other_sites_alone():
     lambdas = ProtonationLambdas(sites)
     lambdas.register(nb)
     system.addForce(nb)
-    integ = createCpHMDIntegrator(titration_sites=sites, steps_per_segment=2)
+    integ = createCpHMDIntegrator(titrationSites=sites, stepsPerSegment=2)
     ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 1234)
-    lambdas.set_state_vector(ctx, [0, 1])
+    lambdas.setStateVector(ctx, [0, 1])
     move = NCMCMove(ctx, integ, lambdas,
-                    driver=NCMCDriver(n_segments=5,
-                                      propagation_kernel=PropagationKernel(steps_per_segment=2)))
+                    driver=NCMCDriver(numSegments=5,
+                                      propagationKernel=PropagationKernel(stepsPerSegment=2)))
 
     # Site 1 sits on its state-1 vertex; switching site 0 must leave it there, twice running.
     for _ in range(2):
-        move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
-        assert ctx.getParameter(lambdas.global_name(1, 1)) == 1.0
-        lambdas.set_state(ctx, 0, 0)
+        move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
+        assert ctx.getParameter(lambdas.globalName(1, 1)) == 1.0
+        lambdas.setState(ctx, 0, 0)
 
 
 def _positions(ctx):
@@ -920,10 +920,10 @@ def test_ncmc_move_reject_reverses_velocities():
     # LangevinMiddleIntegrator keeps v_0 half a step behind x_0, so the reversal is its time reversal
     # -(v_0 + dt F(x_0)/m), with the forces of the old state, and not merely -v_0.
     _, nb, integ, ctx, lambdas, move = _offset_move_context(
-        steps_per_segment=6, rejection_velocities="reverse")
+        stepsPerSegment=6, rejectionVelocities="reverse")
     v0, f0 = _velocities(ctx).copy(), _forces(ctx).copy()
     dt = integ.getIntegrator(MD_INTEGRATOR_INDEX).getStepSize().value_in_unit(u.picosecond)
-    _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    _, cached = move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
     move.reject(cached)
     assert np.abs(f0).max() > 1.0                           # the correction is not vanishing here
     assert np.allclose(_velocities(ctx), -(v0 + dt * f0 / 12.0), rtol=0, atol=1e-12)
@@ -936,29 +936,29 @@ def test_a_rejected_move_retraces_the_last_md_step(stopped_before_the_switch):
     # structural integrator lands on the positions one step earlier -- whether the switch ran or the
     # state was cached and rejected at once. Flipping the stored half-step velocity alone lands
     # elsewhere, by dt^2 F/m.
-    integrator = createCpHMDIntegrator(langevin_friction_coefficient=0.0 / u.picosecond)
-    _, nb, integ, ctx, lambdas, move = _offset_move_context(steps_per_segment=6, integrator=integrator)
+    integrator = createCpHMDIntegrator(langevinFrictionCoefficient=0.0 / u.picosecond)
+    _, nb, integ, ctx, lambdas, move = _offset_move_context(stepsPerSegment=6, integrator=integrator)
     x_before = _positions(ctx).copy()
     integ.step(1)                                           # (x_1, v_1/2)
     if stopped_before_the_switch:
-        cached = cache_state(ctx)
+        cached = cacheState(ctx)
     else:
-        _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
-        lambdas.set_state(ctx, 0, 0)                        # the titration manager restores the state first
+        _, cached = move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
+        lambdas.setState(ctx, 0, 0)                        # the titration manager restores the state first
     move.reject(cached)
     integ.step(1)
     assert np.allclose(_positions(ctx), x_before, rtol=0, atol=1e-10)
-    restore_state(ctx, cached)
+    restoreState(ctx, cached)
     ctx.setVelocities(-cached[1])
     integ.step(1)
     assert np.abs(_positions(ctx) - x_before).max() > 1e-5
 
 
-def _two_state_context(charges, steps_per_segment=0, n_segments=4, integrator=None, **move_kwargs):
+def _two_state_context(charges, stepsPerSegment=0, numSegments=4, integrator=None, **move_kwargs):
     """Two particles (12 Da) at 0.4 nm whose one site switches their charges from charges[0] to charges[1]."""
-    site = TitrationSite(residue_index=0, residue_name="X", current_state=0, protonation_states=[
-        ProtonationState(atoms=[_atom("A", 0, charges[0][0]), _atom("B", 1, charges[0][1])], proton_count=1),
-        ProtonationState(atoms=[_atom("A", 0, charges[1][0]), _atom("B", 1, charges[1][1])], proton_count=0)])
+    site = TitrationSite(residueIndex=0, residueName="X", currentState=0, protonationStates=[
+        ProtonationState(atoms=[_atom("A", 0, charges[0][0]), _atom("B", 1, charges[0][1])], protonCount=1),
+        ProtonationState(atoms=[_atom("A", 0, charges[1][0]), _atom("B", 1, charges[1][1])], protonCount=0)])
     system = mm.System()
     nb = mm.NonbondedForce()
     for _ in range(2):
@@ -971,15 +971,15 @@ def _two_state_context(charges, steps_per_segment=0, n_segments=4, integrator=No
     ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 1234)
-    lambdas.set_state_vector(ctx, [0])
+    lambdas.setStateVector(ctx, [0])
     move = NCMCMove(ctx, integ, lambdas, driver=NCMCDriver(
-        n_segments=n_segments, propagation_kernel=PropagationKernel(steps_per_segment=steps_per_segment)),
+        numSegments=numSegments, propagationKernel=PropagationKernel(stepsPerSegment=stepsPerSegment)),
         **move_kwargs)
     return integ, ctx, lambdas, move
 
 
 def _kick(ctx, integ):
-    return leapfrog_kick(ctx, integ.getIntegrator(MD_INTEGRATOR_INDEX).getStepSize())
+    return leapfrogKick(ctx, integ.getIntegrator(MD_INTEGRATOR_INDEX).getStepSize())
 
 
 def test_a_switch_that_changes_nothing_is_indistinguishable_from_md():
@@ -988,13 +988,13 @@ def test_a_switch_that_changes_nothing_is_indistinguishable_from_md():
     # hands it back as v - dt F/2m: MD, an accepted switch between two identical states and MD again
     # retrace plain MD of as many steps. Without the conversions the switch's first and last steps are
     # off by dt F/2m.
-    frictionless = dict(langevin_friction_coefficient=0.0 / u.picosecond)
+    frictionless = dict(langevinFrictionCoefficient=0.0 / u.picosecond)
     same = [(0.5, -0.5), (0.5, -0.5)]
-    integ, ctx, lambdas, move = _two_state_context(same, steps_per_segment=4, n_segments=5,
+    integ, ctx, lambdas, move = _two_state_context(same, stepsPerSegment=4, numSegments=5,
                                                    integrator=createCpHMDIntegrator(**frictionless))
     reference_integ, reference, _, _ = _two_state_context(same, integrator=createCpHMDIntegrator(**frictionless))
     integ.step(3)
-    proposal = Proposal(sites=[0], old_states=[0], new_states=[1])
+    proposal = Proposal(sites=[0], oldStates=[0], newStates=[1])
     _, cached = move.run(proposal)
     move.accept(proposal, cached)
     integ.step(3)
@@ -1006,9 +1006,9 @@ def test_a_switch_that_changes_nothing_is_indistinguishable_from_md():
 def test_an_accepted_switch_hands_back_half_step_velocities():
     # with no propagation the positions stay at x_0: the switch starts from v_0 + dt F_old/2m and the
     # accepted end point hands back v_0 + dt (F_old - F_new)/2m, the forces of both states at x_0
-    integ, ctx, lambdas, move = _two_state_context([(0.8, -0.8), (0.8, 0.8)], steps_per_segment=0)
+    integ, ctx, lambdas, move = _two_state_context([(0.8, -0.8), (0.8, 0.8)], stepsPerSegment=0)
     v0, k_old = _velocities(ctx).copy(), _kick(ctx, integ)
-    proposal = Proposal(sites=[0], old_states=[0], new_states=[1])
+    proposal = Proposal(sites=[0], oldStates=[0], newStates=[1])
     _, cached = move.run(proposal)
     k_new = _kick(ctx, integ)
     assert np.abs(k_old - k_new).max() > 1e-3
@@ -1019,9 +1019,9 @@ def test_an_accepted_switch_hands_back_half_step_velocities():
 def test_the_reversal_uses_the_old_state_whatever_the_context_holds():
     # the reversal is computed before the switch, from the forces of the old state at x_0; a caller that
     # rejects before putting the globals back (the context still in the new state) gets the same one
-    integ, ctx, lambdas, move = _two_state_context([(0.8, -0.8), (0.8, 0.8)], steps_per_segment=6)
+    integ, ctx, lambdas, move = _two_state_context([(0.8, -0.8), (0.8, 0.8)], stepsPerSegment=6)
     v0, k_old = _velocities(ctx).copy(), _kick(ctx, integ)
-    _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    _, cached = move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
     move.reject(cached)                                       # globals still on the new state's vertex
     assert np.allclose(_velocities(ctx), -(v0 + k_old), rtol=0, atol=1e-12)
 
@@ -1029,9 +1029,9 @@ def test_the_reversal_uses_the_old_state_whatever_the_context_holds():
 def test_a_snapshot_no_switch_took_is_reversed_where_it_stands():
     # rejecting a snapshot other than the switch's own (here the switched end point itself) reverses it
     # with the forces at its positions in the context's state, not with the switch's stored reversal
-    integ, ctx, lambdas, move = _two_state_context([(0.8, -0.8), (0.8, 0.8)], steps_per_segment=6)
-    move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
-    snapshot = cache_state(ctx)
+    integ, ctx, lambdas, move = _two_state_context([(0.8, -0.8), (0.8, 0.8)], stepsPerSegment=6)
+    move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
+    snapshot = cacheState(ctx)
     v, k = _velocities(ctx).copy(), _kick(ctx, integ)
     move.reject(snapshot)
     assert np.allclose(_velocities(ctx), -(v + k), rtol=0, atol=1e-12)
@@ -1050,7 +1050,7 @@ def test_massless_particles_take_no_kick():
     ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.3, 0, 0), mm.Vec3(0, 0.35, 0)] * u.nanometer)
     v = np.array([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6], [-0.1, 0.0, 0.2]])
     dt = integ.getIntegrator(MD_INTEGRATOR_INDEX).getStepSize()
-    reversed_v = leapfrog_reversed_velocities(ctx, v, dt).value_in_unit(u.nanometer / u.picosecond)
+    reversed_v = leapfrogReversedVelocities(ctx, v, dt).value_in_unit(u.nanometer / u.picosecond)
     assert np.all(np.isfinite(reversed_v)) and np.array_equal(reversed_v[1], -v[1])
     assert not np.allclose(reversed_v[[0, 2]], -v[[0, 2]])
 
@@ -1065,8 +1065,8 @@ def test_the_retrace_holds_under_a_constraint():
     nb.addException(0, 1, 0.0, 0.1, 0.0)
     system.addConstraint(0, 1, 0.11)
     system.addForce(nb)
-    integ = createCpHMDIntegrator(langevin_friction_coefficient=0.0 / u.picosecond,
-                                  langevin_constraint_tolerance=1e-10, vv_constraint_tolerance=1e-10)
+    integ = createCpHMDIntegrator(langevinFrictionCoefficient=0.0 / u.picosecond,
+                                  langevinConstraintTolerance=1e-10, vvConstraintTolerance=1e-10)
     ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.11, 0, 0), mm.Vec3(0.05, 0.3, 0)] * u.nanometer)
     ctx.applyConstraints(1e-10)
@@ -1076,7 +1076,7 @@ def test_the_retrace_holds_under_a_constraint():
     x_before = _positions(ctx).copy()
     integ.step(1)
     move = NCMCMove(ctx, integ, _LAMBDAS_STUB)
-    move.reject(cache_state(ctx))
+    move.reject(cacheState(ctx))
     integ.step(1)
     assert np.allclose(_positions(ctx), x_before, rtol=0, atol=1e-8)
 
@@ -1085,7 +1085,7 @@ def test_the_leapfrog_reversal_is_an_involution():
     _, nb, integ, ctx, lambdas, move = _offset_move_context()
     dt = integ.getIntegrator(MD_INTEGRATOR_INDEX).getStepSize()
     v = _velocities(ctx)
-    twice = leapfrog_reversed_velocities(ctx, leapfrog_reversed_velocities(ctx, v, dt), dt)
+    twice = leapfrogReversedVelocities(ctx, leapfrogReversedVelocities(ctx, v, dt), dt)
     assert np.allclose(twice.value_in_unit(u.nanometer / u.picosecond), v, rtol=0, atol=1e-12)
 
 
@@ -1105,10 +1105,10 @@ def test_a_structural_integrator_that_is_not_leapfrog_gets_the_plain_flip():
 def test_ncmc_move_reject_reinitializes_velocities():
     # Maxwell-Boltzmann reinitialization: positions restored, velocities redrawn (not v_0, not -v_0).
     _, nb, integ, ctx, lambdas, move = _offset_move_context(
-        steps_per_segment=6, rejection_velocities="reinitialize", temperature=300 * u.kelvin)
+        stepsPerSegment=6, rejectionVelocities="reinitialize", temperature=300 * u.kelvin)
     pos0 = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer).copy()
     v0 = _velocities(ctx).copy()
-    _, cached = move.run(Proposal(sites=[0], old_states=[0], new_states=[1]))
+    _, cached = move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
     move.reject(cached)
     after_pos = ctx.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
     assert np.allclose(after_pos, pos0)                     # positions restored to x_0
@@ -1117,7 +1117,7 @@ def test_ncmc_move_reject_reinitializes_velocities():
 
 
 # ---------------------------------------------------------------------------
-# Live end-to-end: run_ncmc_stage drives a real switch + acceptance + apply/reject
+# Live end-to-end: runNCMCStage drives a real switch + acceptance + apply/reject
 # ---------------------------------------------------------------------------
 
 def _live_simulation(pH):
@@ -1139,15 +1139,15 @@ def _live_simulation(pH):
     top.addAtom("O", app.element.oxygen, hoh)
 
     site = TitrationSite(
-        residue_index=0, residue_name="AS4", current_state=0,
-        protonation_states=[
-            ProtonationState(atoms=[_atom("OD1", 0, -0.8), _atom("HD11", 1, 0.0)], proton_count=0),
-            ProtonationState(atoms=[_atom("OD1", 0, -0.5), _atom("HD11", 1, 0.4)], proton_count=1),
+        residueIndex=0, residueName="AS4", currentState=0,
+        protonationStates=[
+            ProtonationState(atoms=[_atom("OD1", 0, -0.8), _atom("HD11", 1, 0.0)], protonCount=0),
+            ProtonationState(atoms=[_atom("OD1", 0, -0.5), _atom("HD11", 1, 0.4)], protonCount=1),
         ],
     )
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         mm.Platform.getPlatformByName("Reference"),
-                        scheduler=Scheduler(pair_probability=0.0))
+                        scheduler=Scheduler(pairProbability=0.0))
     sim.setpH(pH)
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 7)
@@ -1156,7 +1156,7 @@ def _live_simulation(pH):
 
 def test_run_ncmc_stage_live_returns_valid_state_vector():
     sim = _live_simulation(pH=7.0)
-    vec = sim.titration.run_ncmc_stage()                    # real NCMC switch + acceptance
+    vec = sim.titration.runNCMCStage()                    # real NCMC switch + acceptance
     assert len(vec) == 1
     assert vec[0] in (0, 1)                                  # a valid protonation-state index
     # bookkeeping and the Context agree on the accepted state's charges
@@ -1167,6 +1167,6 @@ def test_run_ncmc_stage_live_returns_valid_state_vector():
 def test_run_ncmc_stage_live_many_stages_stay_consistent():
     sim = _live_simulation(pH=7.0)
     for _ in range(15):
-        vec = sim.titration.run_ncmc_stage()
+        vec = sim.titration.runNCMCStage()
         assert vec == sim.protonation.getStateVector()      # never desync across accept/reject
         assert vec[0] in (0, 1)

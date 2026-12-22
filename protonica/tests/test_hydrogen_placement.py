@@ -1,7 +1,7 @@
 """
 Hydrogen-placement correctness tests for ``ProtonationBuilder.initializeTitrationSites``.
 
-These validate that, across the matrix of ``add_hydrogen`` / ``auto_fix_h`` flags, the
+These validate that, across the matrix of ``addHydrogen`` / ``autoFixH`` flags, the
 builder produces *safe and correct* structures whose carboxyl dummy-proton geometry
 matches the AMBER/tleap reference structures in ``tests/amber`` (bond lengths, C-O-H
 angles, and cis/trans basin per named proton).
@@ -116,7 +116,7 @@ def _amber_reference_geometry(res):
     return _proton_geometry(_res_coords_nm(leap.topology, leap.positions), cfg)
 
 
-def _build(res, add_hydrogen, auto_fix_h, from_leap=False, platform=None):
+def _build(res, addHydrogen, autoFixH, from_leap=False, platform=None):
     """
     Run the builder on residue `res`; return (builder, sites).
 
@@ -133,9 +133,9 @@ def _build(res, add_hydrogen, auto_fix_h, from_leap=False, platform=None):
         source = amber_input(res, strip=_titratable_protons(cfg),
                              rename_to=cfg["std"], as_pdb=True)
     ff = CpHForceField(XML)
-    builder = ProtonationBuilder(source, ff, hydrodef_xml=HDEF)
+    builder = ProtonationBuilder(source, ff, hydrodefXML=HDEF)
     sites = builder.initializeTitrationSites(
-        [1], add_hydrogen=add_hydrogen, auto_fix_h=auto_fix_h, verbose=False, platform=platform)
+        [1], addHydrogen=addHydrogen, autoFixH=autoFixH, verbose=False, platform=platform)
     return builder, sites
 
 
@@ -161,7 +161,7 @@ def test_amber_reference_uses_configured_convention(res):
 
 
 # ==========================================================================
-# add_hydrogen=True, auto_fix_h=True  ->  matches AMBER geometry, deterministically
+# addHydrogen=True, autoFixH=True  ->  matches AMBER geometry, deterministically
 # ==========================================================================
 @pytest.mark.stochastic
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
@@ -183,7 +183,7 @@ def test_add_and_fix_matches_amber_geometry(res):
 
     seen_basins = []
     for rep in range(5):  # a few independent stochastic placements
-        builder, _ = _build(res, add_hydrogen=True, auto_fix_h=True)
+        builder, _ = _build(res, addHydrogen=True, autoFixH=True)
         coords = _res_coords_nm(builder.getTopology(), builder.getPositions())
         for h in protons:
             assert h in coords, f"[{res} rep {rep}] missing dummy proton {h}"
@@ -205,7 +205,7 @@ def test_add_and_fix_matches_amber_geometry(res):
 
     # deterministic basin assignment across all reps
     assert all(b == seen_basins[0] for b in seen_basins), (
-        f"[{res}] basin assignment not deterministic with auto_fix_h=True: {seen_basins}")
+        f"[{res}] basin assignment not deterministic with autoFixH=True: {seen_basins}")
 
 
 # ==========================================================================
@@ -252,7 +252,7 @@ def test_carboxyl_placement_stress(res):
 
     wrong = []
     for rep in range(reps):
-        builder, _ = _build(res, add_hydrogen=True, auto_fix_h=True, platform=platform)
+        builder, _ = _build(res, addHydrogen=True, autoFixH=True, platform=platform)
         geo = _proton_geometry(_res_coords_nm(builder.getTopology(), builder.getPositions()), cfg)
         for h in protons:
             if geo[h]["basin"] != _expected_basin(cfg, h):
@@ -263,7 +263,7 @@ def test_carboxyl_placement_stress(res):
 
 
 # ==========================================================================
-# add_hydrogen=True, auto_fix_h=False  ->  geometry valid & collision-free,
+# addHydrogen=True, autoFixH=False  ->  geometry valid & collision-free,
 # one cis + one trans per oxygen, but labels may be inverted (warns).
 # ==========================================================================
 def _mislabel_warned(caught):
@@ -283,7 +283,7 @@ def test_add_without_fix_is_valid_but_may_warn(res):
     for rep in range(6):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            builder, _ = _build(res, add_hydrogen=True, auto_fix_h=False)
+            builder, _ = _build(res, addHydrogen=True, autoFixH=False)
             if _mislabel_warned(caught):
                 warned += 1
 
@@ -310,37 +310,37 @@ def test_add_without_fix_is_valid_but_may_warn(res):
         tries += 1
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            _build(res, add_hydrogen=True, auto_fix_h=False)
+            _build(res, addHydrogen=True, autoFixH=False)
             warned += _mislabel_warned(caught)
-    assert warned >= 1, "expected a mislabel warning from auto_fix_h=False stochastic placement"
+    assert warned >= 1, "expected a mislabel warning from autoFixH=False stochastic placement"
 
 
 # ==========================================================================
-# add_hydrogen=False on a proton-less input  ->  clear ValueError (not KeyError)
+# addHydrogen=False on a proton-less input  ->  clear ValueError (not KeyError)
 # ==========================================================================
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
-@pytest.mark.parametrize("auto_fix_h", [True, False])
-def test_no_addH_on_protonless_input_raises_clearly(res, auto_fix_h):
+@pytest.mark.parametrize("autoFixH", [True, False])
+def test_no_addH_on_protonless_input_raises_clearly(res, autoFixH):
     with pytest.raises(ValueError, match="missing titratable protons required by its protonation states"):
-        _build(res, add_hydrogen=False, auto_fix_h=auto_fix_h)
+        _build(res, addHydrogen=False, autoFixH=autoFixH)
 
 
 # ==========================================================================
-# add_hydrogen=False on the fully-protonated leap structure  ->  coords preserved,
+# addHydrogen=False on the fully-protonated leap structure  ->  coords preserved,
 # already in the AMBER basin (fix is a no-op).
 # ==========================================================================
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
-@pytest.mark.parametrize("auto_fix_h", [True, False])
-def test_no_addH_on_protonated_input_preserves_coords(res, auto_fix_h):
+@pytest.mark.parametrize("autoFixH", [True, False])
+def test_no_addH_on_protonated_input_preserves_coords(res, autoFixH):
     cfg = CARBOXYL_RESIDUES[res]
     pdb = PDBFile(os.path.join(AMBER_DIR, cfg["leap"]))
     before = np.array(pdb.positions.value_in_unit(angstrom))
 
     ff = CpHForceField(XML)
-    builder = ProtonationBuilder(pdb, ff, hydrodef_xml=HDEF)
+    builder = ProtonationBuilder(pdb, ff, hydrodefXML=HDEF)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        builder.initializeTitrationSites([1], add_hydrogen=False, auto_fix_h=auto_fix_h, verbose=False)
+        builder.initializeTitrationSites([1], addHydrogen=False, autoFixH=autoFixH, verbose=False)
     after = np.array(builder.getPositions().value_in_unit(angstrom))
 
     # No hydrogens added; already in the correct basin so fix must not move anything.
@@ -389,13 +389,13 @@ def _amber_stripped_source(res, protons):
 def test_reprotonation_reproduces_amber_positions(res):
     """
     Round-trip: strip the titratable protons from the AMBER reference, re-add them with
-    the builder (add_hydrogen=True, auto_fix_h=True), and confirm EVERY atom lands on top
+    the builder (addHydrogen=True, autoFixH=True), and confirm EVERY atom lands on top
     of its AMBER counterpart *by name*:
 
       * heavy atoms and non-titratable hydrogens are untouched  -> must match to <1e-3 A,
       * re-placed carboxyl protons must match to within PROTON_POS_TOL_A.
 
-    Repeated because hydrogen placement is stochastic (auto_fix_h makes the basin
+    Repeated because hydrogen placement is stochastic (autoFixH makes the basin
     assignment deterministic, but this guards the within-basin position too).
     """
     cfg = CARBOXYL_RESIDUES[res]
@@ -406,8 +406,8 @@ def test_reprotonation_reproduces_amber_positions(res):
         amber_ref = _coords_by_name(amber_topo, amber_pos)
 
         ff = CpHForceField(XML)
-        builder = ProtonationBuilder(stripped, ff, hydrodef_xml=HDEF)
-        builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=False)
+        builder = ProtonationBuilder(stripped, ff, hydrodefXML=HDEF)
+        builder.initializeTitrationSites([1], addHydrogen=True, autoFixH=True, verbose=False)
         produced = _coords_by_name(builder.getTopology(), builder.getPositions())
 
         for name, ref in amber_ref.items():
@@ -464,8 +464,8 @@ def test_reprotonation_bond_geometry_matches_amber(res):
     amber = _coords_by_name(amber_topo, amber_pos)
 
     ff = CpHForceField(XML)
-    builder = ProtonationBuilder(stripped, ff, hydrodef_xml=HDEF)
-    builder.initializeTitrationSites([1], add_hydrogen=True, auto_fix_h=True, verbose=False)
+    builder = ProtonationBuilder(stripped, ff, hydrodefXML=HDEF)
+    builder.initializeTitrationSites([1], addHydrogen=True, autoFixH=True, verbose=False)
     produced = _coords_by_name(builder.getTopology(), builder.getPositions())
 
     # heavy atoms and non-titratable hydrogens must be untouched

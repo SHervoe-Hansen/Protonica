@@ -12,13 +12,13 @@ site attempt one change of protonation state, each through a short nonequilibriu
 by default, only the solvent relaxes. (With the {doc}`hybrid engine <hybrid-solvent>` each attempt is
 decided instead in Generalized Born and applied instantly; everything on this page holds for both.)
 {meth}`~protonica.cphsimulation.CpHSimulation.runCpHMD` drives both, alternating
-`md_steps_per_iteration` steps of dynamics with one titration sweep for the requested number of
+`mdStepsPerIteration` steps of dynamics with one titration sweep for the requested number of
 iterations:
 
 ```python
 sim.setpH(7.0)
-sim.openProtonationLog("states.pro", system_name="my_system", overwrite=True)
-sim.runCpHMD(iterations=1000, md_steps_per_iteration=1000)
+sim.openProtonationLog("states.pro", systemName="my_system", overwrite=True)
+sim.runCpHMD(iterations=1000, mdStepsPerIteration=1000)
 sim.closeProtonationLog()
 ```
 
@@ -35,7 +35,7 @@ a whole protein.
 
 ### A model compound (short route)
 
-{func}`~protonica.calibration.build_solvated_model_compound` takes a capped single residue
+{func}`~protonica.calibration.buildSolvatedModelCompound` takes a capped single residue
 (`ACE-<residue>-NME`), adds its titratable protons, solvates it in a PME water box, builds the `System`,
 and returns a minimized simulation. It is the quickest way to exercise the machinery, and it is what the
 {doc}`../quickstart` uses:
@@ -44,19 +44,19 @@ and returns a minimized simulation. It is the quickest way to exercise the machi
 from openmm import app, unit as u
 from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
-from protonica.calibration import build_solvated_model_compound
+from protonica.calibration import buildSolvatedModelCompound
 
 ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
-sim = build_solvated_model_compound(
+sim = buildSolvatedModelCompound(
     app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")), ff,
-    extra_forcefield_files=["tip3p.xml"], padding_nm=1.2, temperature=298.15 * u.kelvin,
+    extraForcefieldFiles=["tip3p.xml"], padding_nm=1.2, temperature=298.15 * u.kelvin,
 )
 ```
 
-By default every titratable residue in the structure is activated. Passing `titratable_residues=[...]`,
+By default every titratable residue in the structure is activated. Passing `titratableResidues=[...]`,
 a list of residue indices, restricts the set. The call also exposes the box padding, the water model,
 the nonbonded cutoff, the constraints, and whether to neutralize the box with an explicit co-ion at
-build time. The reference-energy scheme itself is chosen separately through `reference_model`, and only
+build time. The reference-energy scheme itself is chosen separately through `referenceModel`, and only
 the uniform-background scheme is calibrated at present (see {doc}`titration-settings`).
 
 ### A protein (long route)
@@ -81,7 +81,7 @@ forcefield.loadFile("tip3p.xml")                     # water and ion templates (
 
 builder = ProtonationBuilder(pdb, forcefield)
 titratable = [index for index, name in builder.findTitratableResidues()]
-sites = builder.initializeTitrationSites(titratable, add_hydrogen=True, auto_fix_h=True)
+sites = builder.initializeTitrationSites(titratable, addHydrogen=True, autoFixH=True)
 
 modeller = app.Modeller(builder.getTopology(), builder.getPositions())
 modeller.addSolvent(forcefield, model="tip3p", padding=1.2 * u.nanometers, neutralize=False)
@@ -89,25 +89,25 @@ modeller.addSolvent(forcefield, model="tip3p", padding=1.2 * u.nanometers, neutr
 system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME,
                                  nonbondedCutoff=1.0 * u.nanometers,
                                  constraints=app.HBonds, rigidWater=True)
-integrator = createCpHMDIntegrator(langevin_temperature=298.15 * u.kelvin)
+integrator = createCpHMDIntegrator(langevinTemperature=298.15 * u.kelvin)
 sim = CpHSimulation(modeller.topology, system, integrator, sites, freeze="solute")
 sim.context.setPositions(modeller.positions)
 ```
 
 {meth}`~protonica.protonationbuilder.ProtonationBuilder.findTitratableResidues` returns a
-`(residue_index, residue_name)` pair for every aspartate, glutamate, histidine, lysine, cysteine, and
+`(residueIndex, residueName)` pair for every aspartate, glutamate, histidine, lysine, cysteine, and
 tyrosine it recognizes. A cysteine in a disulfide bond is identified from the `SG`-`SG` connectivity and
 excluded, and so, with a warning, is a residue at a chain end (such as lysozyme's Lys1): its side-chain
 states are those of a residue inside a chain and would overwrite the charges of its terminal amine or
 carboxylate. Where the force field titrates the termini (`ff19SB-constph.xml`, see the force-field
 guide), {meth}`~protonica.protonationbuilder.ProtonationBuilder.findTitratableTermini` lists them as
-`(residue_index, "N" or "C")` pairs, and passing them as `termini=` titrates them as sites of their
+`(residueIndex, "N" or "C")` pairs, and passing them as `termini=` titrates them as sites of their
 own, after the side chains. Passing the full list to
 {meth}`~protonica.protonationbuilder.ProtonationBuilder.initializeTitrationSites` titrates every site,
 whereas passing a subset of the indices titrates only those. The builder accepts either standard residue
 names (`ASP`, `GLU`, `HIS`, and so on) or the AMBER constant-pH names (`AS4`, `GL4`, `HIP`) and
-reconciles them internally, adding the missing titratable protons through `add_hydrogen=True` and
-rotating the carboxyl dummy protons into the AMBER convention through `auto_fix_h=True`. The default
+reconciles them internally, adding the missing titratable protons through `addHydrogen=True` and
+rotating the carboxyl dummy protons into the AMBER convention through `autoFixH=True`. The default
 `freeze="solute"` then holds the protein fixed during each switch so that only the water responds. The
 alternative is described in {doc}`titration-settings`.
 
@@ -126,24 +126,24 @@ sim.context.setVelocitiesToTemperature(298.15 * u.kelvin)
 sim.runCpHMD(20, 1000, record=False)                 # equilibration: 20 sweeps, unlogged
 
 sim.resetAcceptanceCounts()
-sim.openProtonationLog("states.pro", system_name="protein", overwrite=True)
+sim.openProtonationLog("states.pro", systemName="protein", overwrite=True)
 sim.runCpHMD(2000, 1000, record=True)                # production: 2000 logged sweeps
 sim.closeProtonationLog()
-print(f"acceptance rate: {sim.acceptance_rate:.2f}")
+print(f"acceptance rate: {sim.acceptanceRate:.2f}")
 ```
 
-The argument `iterations` sets how many MD-then-titration cycles run, and `md_steps_per_iteration` sets
+The argument `iterations` sets how many MD-then-titration cycles run, and `mdStepsPerIteration` sets
 how much dynamics separates one sweep from the next. With the default 2 fs step, 1000 steps corresponds
 to 2 ps. A barostat added to the `System` in the usual way (`system.addForce(MonteCarloBarostat(...))`)
 needs no further attention, and neither does an `AndersenThermostat`: both act during the MD portion
 of each cycle and are held inactive for the duration of every switch, which runs at constant volume
 and with momenta of its own. The keyword `record` decides whether each sweep is written to the open
 log, and is set to `False` during equilibration. The acceptance rate over the run is available from
-{attr}`~protonica.cphsimulation.CpHSimulation.acceptance_rate` and is the first quantity to check, since
+{attr}`~protonica.cphsimulation.CpHSimulation.acceptanceRate` and is the first quantity to check, since
 a low value points to a poorly tuned switch rather than to the physics (see {doc}`titration-settings`).
 {meth}`~protonica.cphsimulation.CpHSimulation.resetAcceptanceCounts` zeroes the counters, which is
 useful after equilibration so that the reported rate reflects production alone. The simulation is also a
-context manager, so `with build_solvated_model_compound(...) as sim:` closes the log automatically on
+context manager, so `with buildSolvatedModelCompound(...) as sim:` closes the log automatically on
 exit.
 
 ## Saving and continuing a run
@@ -195,10 +195,10 @@ same way:
 ```python
 from protonica.analysis import TitrationCurves
 
-curves = TitrationCurves.from_logs("results/*.pro")   # paths or glob patterns
-curves.print_table()                                  # fitted pKa and Hill n per site
-curves.write_csv("titration.csv")                     # fraction and block error per site and pH
-curves.write_json("pka.json")
+curves = TitrationCurves.fromLogs("results/*.pro")   # paths or glob patterns
+curves.printTable()                                  # fitted pKa and Hill n per site
+curves.writeCSV("titration.csv")                     # fraction and block error per site and pH
+curves.writeJSON("pka.json")
 curves.plot("titration.png")                          # one panel per site; needs matplotlib
 
 for site in curves.sites:
@@ -217,14 +217,14 @@ python -m protonica.analysis "results/*.pro" --out-prefix my_protein
 ### The raw log
 
 The protonation log is a crash-safe binary file, and its `.pro` extension is a convention rather than a
-requirement. {func}`~protonica.io.load_log` reads the whole file into memory, whereas
-{func}`~protonica.io.iter_records` streams it one record at a time for long runs:
+requirement. {func}`~protonica.io.loadLog` reads the whole file into memory, whereas
+{func}`~protonica.io.iterRecords` streams it one record at a time for long runs:
 
 ```python
-from protonica.io import load_log
+from protonica.io import loadLog
 
-data = load_log("states.pro")
-residues = data["residues"]         # {residue_id: {"name", "chain", "resSeq", "possible_states"}}
+data = loadLog("states.pro")
+residues = data["residues"]         # {residueId: {"name", "chain", "resSeq", "possible_states"}}
 records = data["records"]           # one entry per recorded sweep
 
 for res_id, meta in residues.items():
@@ -253,6 +253,6 @@ sim.reporters.append(FrameLogReporter(app.XTCReporter("traj.xtc", 5000), "traj.f
 
 The wrapped reporter writes the trajectory as it always does, and each time it writes a frame, one
 record goes to the frame log `traj.frames.pro`. The file has the format of the protonation log and is
-read the same way, so `load_log("traj.frames.pro")["records"][i]` holds the step, time, pH and states
+read the same way, so `loadLog("traj.frames.pro")["records"][i]` holds the step, time, pH and states
 of frame `i`. Attach the reporter after the pH is set. In a pH replica-exchange run the same file is
 what sorts the frames by pH, as described in {doc}`replica-exchange`.

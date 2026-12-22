@@ -28,50 +28,50 @@ TEST_XML_WITH_NONBONDED = """
 """
 
 @pytest.fixture
-def xml_file(tmp_path):
+def xmlFile(tmp_path):
     """Create a temporary XML file for testing."""
     file_path = tmp_path / "test_ff.xml"
     file_path.write_text(TEST_XML_WITH_NONBONDED)
     return str(file_path)
 
-def test_parse_protons(xml_file):
+def test_parse_protons(xmlFile):
     """Test that CpHForceField correctly parses protonation states."""
-    ff = CpHForceField(xml_file)
+    ff = CpHForceField(xmlFile)
     states = ff.getResidueStates("ASP")
     assert len(states) == 2
-    assert states[0].proton_count == 0
-    assert states[1].proton_count == 1
-    assert states[0].atoms[0].nonbonded_params.charge == -0.8
-    assert states[1].atoms[2].nonbonded_params.charge == 0.3
+    assert states[0].protonCount == 0
+    assert states[1].protonCount == 1
+    assert states[0].atoms[0].nonbondedParams.charge == -0.8
+    assert states[1].atoms[2].nonbondedParams.charge == 0.3
 
-def test_list_titratable_residues(xml_file):
+def test_list_titratable_residues(xmlFile):
     """The listed titratable residues are exactly those with a <Protons> block in the XML."""
-    ff = CpHForceField(xml_file)
+    ff = CpHForceField(xmlFile)
     # The test fixture XML defines exactly one titratable residue (ASP).
     assert list(ff.listTitratableResidues()) == ["ASP"]
 
 
-def test_get_states_returns_protonation_state_objects(xml_file):
+def test_get_states_returns_protonation_state_objects(xmlFile):
     """getResidueStates returns ProtonationState objects (not dicts)."""
-    ff = CpHForceField(xml_file)
+    ff = CpHForceField(xmlFile)
     states = ff.getResidueStates("ASP")
     assert all(isinstance(s, ProtonationState) for s in states)
 
 
-def test_get_states_unknown_residue_returns_empty(xml_file):
-    ff = CpHForceField(xml_file)
+def test_get_states_unknown_residue_returns_empty(xmlFile):
+    ff = CpHForceField(xmlFile)
     assert ff.getResidueStates("NOTARESIDUE") == []
 
 
-def test_get_states_returns_an_independent_copy_each_call(xml_file):
+def test_get_states_returns_an_independent_copy_each_call(xmlFile):
     """Each call owns its states: a ProtonationState is mutable and written in place.
 
-    assign_macrostates sets .macrostate and bindNonbondedExceptions fills .exceptions with
+    assignMacrostates sets .macrostate and bindNonbondedExceptions fills .exceptions with
     indices belonging to one specific System, so handing out the stored objects would alias
     every site of a residue type onto one another -- the second site built would silently
     inherit (and overwrite) the first's labels, exceptions and atom indices.
     """
-    ff = CpHForceField(xml_file)
+    ff = CpHForceField(xmlFile)
     first = ff.getResidueStates("ASP")
     second = ff.getResidueStates("ASP")
     assert first is not second
@@ -82,15 +82,15 @@ def test_get_states_returns_an_independent_copy_each_call(xml_file):
     first[0].macrostate = ("sentinel",)
     first[0].exceptions.append("sentinel")
     first[0].atoms[0].index = 12345
-    first[0].atoms[0].nonbonded_params.charge = 99.0
+    first[0].atoms[0].nonbondedParams.charge = 99.0
 
     third = ff.getResidueStates("ASP")
     assert third[0].macrostate is None
     assert third[0].exceptions == []
     assert third[0].atoms[0].index != 12345
-    assert third[0].atoms[0].nonbonded_params.charge == -0.8
+    assert third[0].atoms[0].nonbondedParams.charge == -0.8
     assert second[0].macrostate is None                                    # nor into a live handle
-    assert ff.protonation_states["ASP"][0].macrostate is None              # nor the stored originals
+    assert ff.protonationStates["ASP"][0].macrostate is None              # nor the stored originals
 
 
 # Protons atom with neither explicit sigma/epsilon nor a resolvable type default.
@@ -186,7 +186,7 @@ def test_real_forcefield_as4_states_and_lj_resolution():
     assert len(states) == 5
     for state in states:
         for atom in state.atoms:
-            nb = atom.nonbonded_params
+            nb = atom.nonbondedParams
             assert nb.charge is not None
             assert nb.sigma is not None and nb.sigma > 0.0
             assert nb.epsilon is not None
@@ -196,12 +196,12 @@ def test_real_forcefield_as4_states_and_lj_resolution():
 # Malformed-XML edge cases: clear errors, not cryptic ones
 # =========================================================
 
-def _one_residue_xml(charge="-0.8", g_k="0.0", proton_count="0", atom_name='name="OD1"'):
+def _one_residue_xml(charge="-0.8", g_k="0.0", protonCount="0", atom_name='name="OD1"'):
     return f"""
 <ForceField>
     <Residue name="ASP">
         <Protons>
-            <State index="0" g_k="{g_k}" proton_count="{proton_count}">
+            <State index="0" g_k="{g_k}" proton_count="{protonCount}">
                 <Atom {atom_name} charge="{charge}" sigma="0.1" epsilon="0.1"/>
             </State>
         </Protons>
@@ -229,7 +229,7 @@ def test_non_numeric_g_k_raises(tmp_path):
 
 
 def test_non_numeric_proton_count_raises(tmp_path):
-    path = _write_ff(tmp_path, _one_residue_xml(proton_count="two"))
+    path = _write_ff(tmp_path, _one_residue_xml(protonCount="two"))
     with pytest.raises(ValueError, match="proton_count.*not a valid integer"):
         CpHForceField(path)
 
@@ -274,7 +274,7 @@ def test_duplicate_residue_definition_warns_and_last_wins(tmp_path):
         ff = CpHForceField(path)
     states = ff.getResidueStates("ASP")
     assert len(states) == 1
-    assert states[0].proton_count == 1  # the later definition overrode the earlier one
+    assert states[0].protonCount == 1  # the later definition overrode the earlier one
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +356,7 @@ def test_the_states_do_not_depend_on_how_the_files_were_handed_over():
     assert together.getResidueStates("CYS")[0].torsions          # the terms are derived
     for other in (water_later, water_first):
         assert other.listTitratableResidues() == together.listTitratableResidues()
-        assert other.protonation_families == together.protonation_families
+        assert other.protonationFamilies == together.protonationFamilies
         for name in ("HIP", "CYS", "NALA"):
             assert other.getResidueStates(name) == together.getResidueStates(name)
 
@@ -397,15 +397,15 @@ def test_the_states_of_a_residue_follow_the_template_in_force(tmp_path, order):
         forcefield = CpHForceField(overlay, XML)
     else:
         forcefield = CpHForceField(XML)
-        assert forcefield.getResidueStates("HIP")[0].reference_energy != 111.0
+        assert forcefield.getResidueStates("HIP")[0].referenceEnergy != 111.0
         forcefield.loadFile(overlay)
     template = forcefield._templates["HIP"]
     assert template.overrideLevel == 1
     assert template.atoms[template.atomIndices["N"]].parameters["charge"] == pytest.approx(charge)
     states = forcefield.getResidueStates("HIP")
-    assert states[0].reference_energy == 111.0
+    assert states[0].referenceEnergy == 111.0
     for state in states:
-        assert next(a.nonbonded_params.charge for a in state.atoms if a.name == "N") == pytest.approx(charge)
+        assert next(a.nonbondedParams.charge for a in state.atoms if a.name == "N") == pytest.approx(charge)
     assert len(forcefield.listTitratableResidues()) == 14
 
 
@@ -539,11 +539,11 @@ def test_a_derivation_that_failed_is_tried_again(monkeypatch):
     derive = CpHForceField._deriveBondedTerms
     calls = []
 
-    def fails_once(self, res_name):
-        calls.append(res_name)
+    def fails_once(self, resName):
+        calls.append(resName)
         if len(calls) == 1:
             raise RuntimeError("interrupted")
-        return derive(self, res_name)
+        return derive(self, resName)
 
     monkeypatch.setattr(CpHForceField, "_deriveBondedTerms", fails_once)
     with pytest.raises(RuntimeError):
@@ -586,7 +586,7 @@ def test_a_load_that_fails_in_a_protons_block_is_undone(tmp_path):
     assert _summary(forcefield) == before
     forcefield.loadFile(good)                              # so the corrected file loads
     assert forcefield._templates["HIP"].overrideLevel == 1
-    assert forcefield.getResidueStates("HIP")[0].reference_energy == 111.0
+    assert forcefield.getResidueStates("HIP")[0].referenceEnergy == 111.0
 
 
 def test_a_load_the_base_method_gives_up_on_part_way_is_undone(tmp_path):
@@ -676,15 +676,15 @@ def test_a_template_takes_the_place_of_states_read_without_one(tmp_path, templat
     """A file of states and nothing else is read for a residue without a template. When the
     template arrives, its own element decides, whatever the override levels."""
     forcefield = CpHForceField(_write_ff(tmp_path, _ACID_STATES_ONLY, "states_only.xml"))
-    assert forcefield.getResidueStates("ACD")[0].reference_energy == 5.0
+    assert forcefield.getResidueStates("ACD")[0].referenceEnergy == 5.0
     template = _write_ff(tmp_path, _PLAIN_ACID.format(
         protons=_ACID_PROTONS.format(g_k="7.0") if template_has_states else ""), "template.xml")
     if template_has_states:
         with warnings.catch_warnings():
             warnings.simplefilter("error")                 # a replacement, not a duplicate
             forcefield.loadFile(template)
-        assert forcefield.getResidueStates("ACD")[0].reference_energy == 7.0
-        assert forcefield.getResidueStates("ACD")[0].atoms[0].nonbonded_params.sigma == 0.31
+        assert forcefield.getResidueStates("ACD")[0].referenceEnergy == 7.0
+        assert forcefield.getResidueStates("ACD")[0].atoms[0].nonbondedParams.sigma == 0.31
     else:
         with pytest.warns(UserWarning, match="loses its protonation states"):
             forcefield.loadFile(template)
@@ -760,7 +760,7 @@ def test_a_file_in_a_registered_data_directory_loads_by_name(tmp_path, monkeypat
     monkeypatch.chdir(tmp_path)
     forcefield = CpHForceField("amber10-constph.xml", os.path.basename(overlay))
     state = forcefield.getResidueStates("HIP")[0]
-    assert state.reference_energy == 111.0 and state.source == os.path.abspath(overlay)
+    assert state.referenceEnergy == 111.0 and state.source == os.path.abspath(overlay)
 
 
 def test_an_error_in_an_open_file_names_the_file(tmp_path):
@@ -774,7 +774,7 @@ def test_lennard_jones_parameters_another_file_redefines_reach_the_states(tmp_pa
     """The states take a type's parameters from the force field as it stands, which is what
     createSystem uses, and then they are no longer the states of their own file alone."""
     from openmm import NonbondedForce, unit
-    from protonica.titration_data import TitrationSite, foreign_state_sources
+    from protonica.titration_data import TitrationSite, foreignStateSources
 
     acid = _write_ff(tmp_path, _PLAIN_ACID.format(protons=_ACID_PROTONS.format(g_k="0.0")), "acid.xml")
     redefined = _write_ff(tmp_path, """
@@ -795,13 +795,13 @@ def test_lennard_jones_parameters_another_file_redefines_reach_the_states(tmp_pa
         _charge, sigma, epsilon = nonbonded.getParticleParameters(0)
         in_system = (sigma.value_in_unit(unit.nanometer), epsilon.value_in_unit(unit.kilojoule_per_mole))
         state = forcefield.getResidueStates("ACD")[0]
-        params = state.atoms[0].nonbonded_params
+        params = state.atoms[0].nonbondedParams
         return in_system, (params.sigma, params.epsilon), state.source
 
     def sources(forcefield):
-        site = TitrationSite(residue_index=0, residue_name="ACD", current_state=0,
-                             protonation_states=forcefield.getResidueStates("ACD"))
-        return foreign_state_sources([site])
+        site = TitrationSite(residueIndex=0, residueName="ACD", currentState=0,
+                             protonationStates=forcefield.getResidueStates("ACD"))
+        return foreignStateSources([site])
 
     # Alone, and with the other file loaded first (the type's last definition is the acid's own):
     # the file's parameters, and states that are the file's.
@@ -835,7 +835,7 @@ def test_a_derivation_that_fails_part_way_leaves_no_terms_behind(monkeypatch):
     with pytest.raises(RuntimeError):
         forcefield.getResidueStates("CYS")
     assert calls[0].torsions                               # the first state's terms had been read
-    assert all(not state.torsions and not state.bonds for state in forcefield.protonation_states["CYS"])
+    assert all(not state.torsions and not state.bonds for state in forcefield.protonationStates["CYS"])
     assert all(state.torsions for state in forcefield.getResidueStates("CYS"))     # and again, whole
 
 
@@ -919,7 +919,7 @@ def test_a_path_object_resolves_its_includes_as_the_base_method_does(tmp_path, m
     for main in (pathlib.Path("d/main.xml"), "d/main.xml"):
         forcefield = CpHForceField(main)
         assert forcefield._templates["ACD"].atoms[0].parameters["charge"] == -0.8
-        assert forcefield.getResidueStates("ACD")[0].reference_energy == 7.0
+        assert forcefield.getResidueStates("ACD")[0].referenceEnergy == 7.0
 
 
 def test_a_template_registered_for_states_read_without_one_has_to_fit_them(tmp_path):

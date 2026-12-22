@@ -35,55 +35,55 @@ from openmm import unit as u
 from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
 from protonica.calibration import (
-    CalibrationProtocol, build_solvated_model_compound, channel_charging_free_energy, channel_edges,
-    channel_microstates, macrostate_charging_free_energy, write_reference_energies,
+    CalibrationProtocol, buildSolvatedModelCompound, channelChargingFreeEnergy, channelEdges,
+    channelMicrostates, macrostateChargingFreeEnergy, writeReferenceEnergies,
 )
 
 residue = "CYS"          # ASP  CYS  GLU  HIS  LYS  TYR
 
 # 1. Build the capped ACE-X-NME compound, solvated and minimized, in one call.
 ff = CpHForceField(os.path.join(DATA_DIR, "amber10-constph.xml"))
-sim = build_solvated_model_compound(
+sim = buildSolvatedModelCompound(
     app.PDBFile(os.path.join(DATA_DIR, "pdbs", f"ACE-{residue}-NME.pdb")), ff,
-    hydrodef_xml=os.path.join(DATA_DIR, "carboxylprotons.xml"),
-    extra_forcefield_files=["tip3p.xml"],
+    hydrodefXML=os.path.join(DATA_DIR, "carboxylprotons.xml"),
+    extraForcefieldFiles=["tip3p.xml"],
     temperature=298.15 * u.kelvin, minimize=True,
     # Relax the density at 1 bar before sampling, and keep the barostat on through it. What has to
     # match between a calibration and the runs that use it is the DENSITY: the solvation step packs
     # the box a few percent short, which is worth several kJ/mol in every anionic reference energy.
-    pressure_bar=1.0, equilibration_steps=50000,
+    pressure_bar=1.0, equilibrationSteps=50000,
     # Start from a blank table: the estimator never reads it, and the shipped one belongs to the
     # shipped force field, so CpHSimulation refuses it for the states of any other.
-    reference_energies={"metadata": {"units": "kJ/mol"}, "residues": {}})
+    referenceEnergies={"metadata": {"units": "kJ/mol"}, "residues": {}})
 
 # 2. Resolve the reference channel: which protonated microstates against which deprotonated state.
 site = sim.titrationSites[0]
-protonated, deprotonated = channel_microstates(site, "default")
+protonated, deprotonated = channelMicrostates(site, "default")
 
 # 3. Run the lambda-window charging free energy. These numbers are a converged single estimate;
-#    scale production_steps up (and watch the reported overlap) for values you intend to publish.
-#    sample_interval is 1 ps at the 2 fs timestep, above the 0.2 to 0.4 ps correlation time of the
+#    scale productionSteps up (and watch the reported overlap) for values you intend to publish.
+#    sampleInterval is 1 ps at the 2 fs timestep, above the 0.2 to 0.4 ps correlation time of the
 #    window-to-window energy difference, so every sample is kept and counts as independent.
-protocol = CalibrationProtocol(n_windows=24, equilibration_steps=20000,
-                               production_steps=500000, sample_interval=500)
-result = macrostate_charging_free_energy(sim, protonated, deprotonated, protocol)
+protocol = CalibrationProtocol(numWindows=24, equilibrationSteps=20000,
+                               productionSteps=500000, sampleInterval=500)
+result = macrostateChargingFreeEnergy(sim, protonated, deprotonated, protocol)
 
-print(f"dG_ref({site.residue_name}) = {result.delta_g:.2f} +/- {result.std:.2f} kJ/mol")
-print(f"worst adjacent-window overlap: {result.overlap_min:.3f}")
+print(f"dG_ref({site.residueName}) = {result.deltaG:.2f} +/- {result.std:.2f} kJ/mol")
+print(f"worst adjacent-window overlap: {result.overlapMin:.3f}")
 
 # 4. Write it in the schema the simulation reads.
-write_reference_energies("my_reference_energies.json",
-                         {site.residue_name: {"default": result.delta_g}},
+writeReferenceEnergies("my_reference_energies.json",
+                         {site.residueName: {"default": result.deltaG}},
                          forcefield="amber10",   # the force field calibrated: label yours with its own name
-                         water_model="tip3p", model="charge_accumulation")
+                         waterModel="tip3p", model="charge_accumulation")
 ```
 
 Two features of that `"default"` channel are worth knowing, because they are what makes the calibration
 correct rather than merely plausible.
 
 A protonated carboxylic acid is not one state but four microstates, with the proton on either oxygen in
-a syn or anti orientation, and `channel_microstates` returns all of them.
-{func}`~protonica.calibration.macrostate_charging_free_energy` then estimates each separately and
+a syn or anti orientation, and `channelMicrostates` returns all of them.
+{func}`~protonica.calibration.macrostateChargingFreeEnergy` then estimates each separately and
 Boltzmann-combines them into the macrostate reference energy with propagated error, so Asp and Glu cost
 roughly four times as much as Cys. Calibrating a single representative rotamer instead is faster, but it
 is biased whenever the rotamers differ in energy.
@@ -102,8 +102,8 @@ so it requires two calibrations, and the pair is what the titration later select
 ```python
 # with sim (and its site) built from ACE-HIS-NME, i.e. residue = "HIS" in step 1 above
 for key in ("HD1", "HE2"):
-    protonated, deprotonated = channel_microstates(site, key)
-    result = macrostate_charging_free_energy(sim, protonated, deprotonated, protocol)
+    protonated, deprotonated = channelMicrostates(site, key)
+    result = macrostateChargingFreeEnergy(sim, protonated, deprotonated, protocol)
 ```
 
 ## Chain termini
@@ -113,50 +113,50 @@ for key in ("HD1", "HE2"):
 Thurlkill's alanine pentapeptides, whose alpha-amino and alpha-carboxyl pKa values (8.0 and 3.67) the
 shipped pKa map holds, with the other end capped: `H-AAAAA-NH2.pdb` and `Ac-AAAAA-OH.pdb`, or with glycine
 or proline at the titrating end (`H-GAAAA-NH2`, `H-PAAAA-NH2`, `Ac-AAAAG-OH`, `Ac-AAAAP-OH`), all in
-`protonica/data/pdbs`. Build it with the terminus as the only site, `titratable_residues=[]` and
+`protonica/data/pdbs`. Build it with the terminus as the only site, `titratableResidues=[]` and
 `termini=[(0, "N")]` (or `[(5, "C")]` for the C terminus, residue 5 after the acetyl), and file the result
-under the site's `reference_key`, which is the family's name rather than the residue template's.
+under the site's `referenceKey`, which is the family's name rather than the residue template's.
 
 A carboxyl terminus is calibrated like a carboxylate, over its four acid placements. The neutral proline
 amine is the reverse case: one protonated state against two deprotonated microstates, the two invertomers
-of the nitrogen. `channel_microstates` cannot represent that. {func}`~protonica.calibration.channel_edges`
+of the nitrogen. `channelMicrostates` cannot represent that. {func}`~protonica.calibration.channelEdges`
 returns each channel's `(protonated, deprotonated)` edges and the side that holds several microstates, and
-{func}`~protonica.calibration.channel_charging_free_energy` runs and combines them. On the deprotonated side
+{func}`~protonica.calibration.channelChargingFreeEnergy` runs and combines them. On the deprotonated side
 the combination is $-k_\mathrm{B}T \ln \frac{1}{N}\sum_j e^{-\Delta G_j/k_\mathrm{B}T}$, the same
 degeneracy-free convention seen from the other end:
 
 ```python
 # with sim built from H-PAAAA-NH2 and termini=[(0, "N")]
 site = sim.titrationSites[0]
-edges, side = channel_edges(site, "default")           # [(0, 1), (0, 2)], "deprotonated"
-result = channel_charging_free_energy(sim, edges, side, protocol)
-write_reference_energies("my_reference_energies.json",
-                         {site.reference_key: {"default": result.delta_g}},   # "NTERM_PRO"
-                         forcefield="ff19sb", water_model="opc", model="charge_accumulation")
+edges, side = channelEdges(site, "default")           # [(0, 1), (0, 2)], "deprotonated"
+result = channelChargingFreeEnergy(sim, edges, side, protocol)
+writeReferenceEnergies("my_reference_energies.json",
+                         {site.referenceKey: {"default": result.deltaG}},   # "NTERM_PRO"
+                         forcefield="ff19sb", waterModel="opc", model="charge_accumulation")
 ```
 
-For OPC, add `extra_forcefield_files=["amber19/opc.xml"]` and `water_model="tip4pew"`. `addSolvent` places
+For OPC, add `extraForcefieldFiles=["amber19/opc.xml"]` and `waterModel="tip4pew"`. `addSolvent` places
 four-site water with the TIP4P-Ew geometry, and the OPC file supplies its parameters.
 
 ## Using and checking the result
 
-Pass the file to the simulation when you build it, as `reference_energies=` of
+Pass the file to the simulation when you build it, as `referenceEnergies=` of
 {class}`~protonica.cphsimulation.CpHSimulation` or of
-{func}`~protonica.calibration.build_solvated_model_compound`:
+{func}`~protonica.calibration.buildSolvatedModelCompound`:
 
 ```python
 import json
 
 with open("my_reference_energies.json", encoding="utf-8") as fh:
-    reference_energies = json.load(fh)
-# ... CpHSimulation(..., reference_energies=reference_energies)
+    referenceEnergies = json.load(fh)
+# ... CpHSimulation(..., referenceEnergies=referenceEnergies)
 ```
 
 Without it a simulation loads the shipped table, which `CpHSimulation` refuses, before it touches
 the System, for the states of any force field but the shipped one: the file's `forcefield` label
 says which force field its numbers belong to. A file placed in
 `protonica/data/reference_energies/<forcefield>_<water>/<model>.json` with its own label can also be
-selected with the `forcefield_water=` and `reference_model=` arguments of `CpHSimulation`.
+selected with the `forcefieldWater=` and `referenceModel=` arguments of `CpHSimulation`.
 
 Then confirm it by titrating the same compound at `pH = pKa`, where a correct $\Delta G_\text{ref}$
 gives approximately 50% protonated (see {doc}`running-cphmd`, and
@@ -168,7 +168,7 @@ fraction that sits well off the half-point measures how far the calibration is i
 50/50 is $\Delta G_\text{ref} + RT \ln[f / (1 - f)]$, which is worth quoting with its confidence
 interval rather than treating as a pass or a failure.
 
-Judge the estimate itself by the reported uncertainty and by `result.overlap_min`, the worst overlap
+Judge the estimate itself by the reported uncertainty and by `result.overlapMin`, the worst overlap
 between adjacent $\lambda$ windows. A low overlap means neighboring windows barely sample the same
 configurations, so the estimate rests on a poorly determined link in the chain. Add windows or lengthen
 the sampling rather than trusting the error bar.

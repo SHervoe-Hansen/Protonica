@@ -88,7 +88,7 @@ def ff():
 @pytest.mark.parametrize("res", RESIDUES)
 def test_proton_counts_match_cpin(res, ff):
     cp, _ = _cpin_and_atom_names(res)
-    xml_pc = [s.proton_count for s in ff.getResidueStates(res)]
+    xml_pc = [s.protonCount for s in ff.getResidueStates(res)]
     assert xml_pc == cp["protcnt"], f"{res}: proton counts xml={xml_pc} cpin={cp['protcnt']}"
 
 
@@ -101,7 +101,7 @@ def test_per_state_charges_match_cpin(res, ff):
 
     for k, state in enumerate(states):
         cpin_q = {names[i]: cp["charges"][k][i] for i in range(cp["num_atoms"])}
-        xml_q = {a.name: a.nonbonded_params.charge for a in state.atoms}
+        xml_q = {a.name: a.nonbondedParams.charge for a in state.atoms}
         assert set(xml_q) == set(cpin_q), (
             f"{res} state {k}: atom-name set differs "
             f"(xml-only={set(xml_q)-set(cpin_q)}, cpin-only={set(cpin_q)-set(xml_q)})")
@@ -114,7 +114,7 @@ def test_per_state_charges_match_cpin(res, ff):
 def test_net_charge_per_state_is_integer(res, ff):
     """Each protonation state must carry an integer net charge (protonation changes it by 1)."""
     for k, state in enumerate(ff.getResidueStates(res)):
-        net = sum(a.nonbonded_params.charge for a in state.atoms)
+        net = sum(a.nonbondedParams.charge for a in state.atoms)
         assert net == pytest.approx(round(net), abs=2e-3), (
             f"{res} state {k}: non-integer net charge {net:.4f}")
 
