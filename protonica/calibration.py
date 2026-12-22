@@ -323,8 +323,8 @@ def buildSolvatedModelCompound(
     engine : NCMCEngine or HybridGBEngine, optional
         How a titration move is carried out, as one object; it takes the place of ``freeze``,
         ``ncmcDriver``, ``perturbationSteps``, ``propagationSteps`` and ``hybrid`` here, as in
-        :class:`~protonica.cphsimulation.CpHSimulation`, to which it is forwarded and which
-        refuses it together with one of them.
+        :class:`~protonica.cphsimulation.CpHSimulation`, to which it is forwarded. Passed
+        together with one of them it is refused, before anything is built.
     seed : int, optional
         The simulation's seed (see :class:`~protonica.cphsimulation.CpHSimulation`); the starting
         velocities are drawn from it too. ``None`` draws one, kept as ``simulation.seed``. It does
@@ -337,7 +337,11 @@ def buildSolvatedModelCompound(
         A minimized, solvated model-compound simulation with velocities set, ready for
         :func:`calibrateSite` and :func:`titrationFraction`.
     """
-    from .cphsimulation import CpHSimulation  # local import: no top-level cphsimulation cycle
+    from .cphsimulation import CpHSimulation, _resolveEngine  # local: no top-level cphsimulation cycle
+
+    # An engine beside a keyword it replaces, or something that is not an engine, is refused here
+    # as CpHSimulation refuses it, before the force field is loaded into and the structure built.
+    _resolveEngine(engine, freeze, _NOT_GIVEN, ncmcDriver, perturbationSteps, propagationSteps, hybrid)
 
     # Quantities or bare numbers at the door, plain numbers in the units below from here on.
     padding = inUnit(padding, "nanometer", "padding")

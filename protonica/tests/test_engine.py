@@ -325,3 +325,8 @@ def test_the_model_compound_builder_takes_an_engine():
     assert _built(old) == _built(new)
     with pytest.raises(TypeError, match="engine= takes the place of perturbationSteps:"):
         cysteine(engine=engine, perturbationSteps=4)
+    # Refused before anything is built: neither the structure nor the force field is looked at.
+    for settings, message in (({"engine": engine, "freeze": "solute"}, "engine= takes the place of freeze:"),
+                              ({"engine": "hybrid"}, "engine has to be an NCMCEngine or a HybridGBEngine")):
+        with pytest.raises(TypeError, match=message):
+            buildSolvatedModelCompound(object(), object(), **settings)
