@@ -55,7 +55,7 @@ from protonica.cphforcefield import CpHForceField                 # noqa: E402
 from protonica.cphsimulation import CpHSimulation                 # noqa: E402
 from protonica.hybrid import HybridGBOptions                      # noqa: E402
 from protonica.integrator import createCpHMDIntegrator            # noqa: E402
-from protonica.moves import Scheduler                             # noqa: E402
+from protonica.moves import MoveSet                             # noqa: E402
 from protonica.protonationbuilder import ProtonationBuilder, TITRATABLE_NAME_MAP  # noqa: E402
 from protonica.replica_exchange import PHReplicaExchange          # noqa: E402
 from protonica.reporters import FrameLogReporter                  # noqa: E402
@@ -136,7 +136,7 @@ if ENGINE == "hybrid":
     engine_options = dict(hybrid=HybridGBOptions())
 else:
     # Nonequilibrium switches with the whole system relaxing, single-site moves only.
-    engine_options = dict(freeze=None, scheduler=Scheduler(pairProbability=0.0))
+    engine_options = dict(freeze=None, moveSet=MoveSet(pairProbability=0.0))
 sim = CpHSimulation(solvated.topology, system, integrator, sites, platform=platform,
                     platformProperties=properties, **engine_options)
 sim.context.setPositions(solvated.positions)

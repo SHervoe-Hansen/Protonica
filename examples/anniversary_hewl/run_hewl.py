@@ -44,7 +44,7 @@ from protonica.cphforcefield import CpHForceField
 from protonica.protonationbuilder import ProtonationBuilder
 from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
-from protonica.moves import Scheduler
+from protonica.moves import MoveSet
 
 _DATA = DATA_DIR                                      # bundled inputs: force field, hydrogen defs
 
@@ -113,15 +113,15 @@ except Exception:
 
 # The constant-pH simulation ties topology, system, integrator and titratable sites together.
 # freeze=None lets the WHOLE system relax during each NCMC switch -- the narrowest work
-# distributions and the highest acceptance -- and is legal exactly because the scheduler
+# distributions and the highest acceptance -- and is legal exactly because the move set
 # proposes single-site moves only (pairProbability=0): a single-site proposal density reads
 # no geometry, so nothing the switch moves can break detailed balance. This is the combination
 # the Crooks fluctuation-theorem campaign certified on all six reference compounds.
 # PairTransfer moves under freeze=None are an open methods question; to trade this for paired
-# proton transfers, use freeze="solute" (or "titratable") with the default scheduler instead.
+# proton transfers, use freeze="solute" (or "titratable") with the default move set instead.
 sim = CpHSimulation(modeller.topology, system, integrator, sites,
                     platform=platform, platformProperties=properties, freeze=None,
-                    scheduler=Scheduler(pairProbability=0.0))
+                    moveSet=MoveSet(pairProbability=0.0))
 sim.context.setPositions(modeller.positions)
 
 # ---- Reference energies (dG_ref) ----------------------------------------

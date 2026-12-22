@@ -32,7 +32,7 @@ from openmm import unit as u
 
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
-from protonica.moves import Proposal, Scheduler
+from protonica.moves import Proposal, MoveSet
 from protonica.ncmc import leapfrogReversedVelocities
 from protonica.prescreen import InherentPKaPrescreen
 from protonica.titration import protonationBias
@@ -88,7 +88,7 @@ def _live_sim(site, pH, prescreen=None, referenceEnergies=None, rejectionVelocit
     hoh = top.addResidue("HOH", chain, id="2")
     top.addAtom("O", app.element.oxygen, hoh)
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], REFERENCE,
-                        scheduler=Scheduler(pairProbability=0.0), prescreen=prescreen,
+                        moveSet=MoveSet(pairProbability=0.0), prescreen=prescreen,
                         referenceEnergies=referenceEnergies, rejectionVelocities=rejectionVelocities,
                         propagationSteps=propagationSteps, perturbationSteps=perturbationSteps)
     sim.setpH(pH)

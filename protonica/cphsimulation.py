@@ -49,7 +49,7 @@ from openmm import unit as u
 from .titration_data import TitrationData
 from .protonation import ProtonationController
 from .titration import TitrationManager
-from .moves import Scheduler
+from .moves import MoveSet
 from .ncmc import NCMCDriver, PropagationKernel
 from .prescreen import InherentPKaPrescreen
 from .stateterms import attachStateDependentTerms
@@ -146,43 +146,43 @@ def _resolve_ncmc_driver(ncmcDriver, perturbationSteps, propagationSteps):
     return driver
 
 
-def _checkFreezeAgainstMoveSet(freeze, scheduler):
+def _checkFreezeAgainstMoveSet(freeze, moveSet):
     """Reject ``freeze=None`` when the move set can propose a geometry-dependent transfer.
 
     Nothing about NCMC needs atoms held fixed: the switch is a deterministic, volume-preserving,
     time-reversible map whatever the freeze selection (see
     :func:`protonica.integrator.selectFrozenAtoms`). What needs it is the *proposal*. The
-    Scheduler pairs sites for a proton transfer on the minimum distance between their titrating
+    MoveSet pairs sites for a proton transfer on the minimum distance between their titrating
     hydrogens, and that pairing probability cancels between the forward and reverse moves only if
     the neighbor graph is identical at both ends of the switch. With nothing frozen the titrating
     hydrogens move as the charges change, the graph moves with them, and the cancellation --
     PairTransferMove's ``log_q = 0`` -- no longer holds.
 
     So ``freeze=None`` is legal exactly when no transfer can be proposed. This is the fail-fast
-    half of that check, made against the scheduler handed to the constructor; the guarantee is
+    half of that check, made against the move set handed to the constructor; the guarantee is
     :meth:`~protonica.titration.TitrationManager.runNCMCStage`, which inspects the proposals
-    themselves and so also catches a ``pairProbability`` mutated afterwards or a scheduler of the
+    themselves and so also catches a ``pairProbability`` mutated afterwards or a move set of the
     caller's own.
 
     Raises
     ------
     ValueError
-        If ``freeze`` is ``None`` and the scheduler is known to pair sites.
+        If ``freeze`` is ``None`` and the move set is known to pair sites.
     """
     if freeze is not None:
         return
-    # A scheduler of the caller's own may not expose pairProbability at all; there is nothing to
+    # A move set of the caller's own may not expose pairProbability at all; there is nothing to
     # check here then, and runNCMCStage will catch it on the first sweep.
-    pairProbability = (Scheduler().pairProbability if scheduler is None
-                        else getattr(scheduler, "pairProbability", 0.0))
+    pairProbability = (MoveSet().pairProbability if moveSet is None
+                        else getattr(moveSet, "pairProbability", 0.0))
     if pairProbability:
         raise ValueError(
             f"freeze=None lets the whole system relax during the switch, which moves the "
-            f"titrating hydrogens the Scheduler pairs sites by, so a proton transfer's pairing "
+            f"titrating hydrogens the MoveSet pairs sites by, so a proton transfer's pairing "
             f"probability no longer cancels between the forward and reverse moves. This "
-            f"scheduler pairs with probability {pairProbability}"
-            f"{' (the default)' if scheduler is None else ''}. Either pass "
-            f"Scheduler(pairProbability=0.0) for a pure single-site titration, whose proposal "
+            f"move set pairs with probability {pairProbability}"
+            f"{' (the default)' if moveSet is None else ''}. Either pass "
+            f"MoveSet(pairProbability=0.0) for a pure single-site titration, whose proposal "
             f"never reads the geometry, or keep freeze='titratable', which pins only the "
             f"residues hosting a site and so leaves the neighbor graph fixed while the rest of "
             f"the system relaxes."
@@ -250,7 +250,7 @@ class CpHSimulation(Simulation):
     """
 
     def __init__(self, topology, system, compoundIntegrator, titrationSites, platform=None,
-                 platformProperties=None, scheduler=None, freeze: Optional[str] = "solute",
+                 platformProperties=None, moveSet=None, freeze: Optional[str] = "solute",
                  referenceModel: Optional[str] = None,
                  forcefieldWater: str = "amber10_tip3p",
                  rejectionVelocities: str = "reverse",
@@ -298,7 +298,7 @@ class CpHSimulation(Simulation):
             residues that host a titratable site -- the minimum that keeps a proton transfer's
             proposal valid, since the neighbor graph depends only on the titrating hydrogens
             being fixed -- letting bulk protein, ions, and water relax. ``None`` freezes
-            nothing, and is accepted only when ``scheduler`` cannot propose a transfer
+            nothing, and is accepted only when ``moveSet`` cannot propose a transfer
             (``pairProbability=0.0``), because with the hydrogens free the pairing probability
             no longer cancels forward against reverse; see
             :func:`protonica.integrator.selectFrozenAtoms`.
@@ -365,7 +365,7 @@ class CpHSimulation(Simulation):
         # Checked before anything is touched: registering the parameter offsets below mutates the
         # caller's System, so an argument combination that cannot work must be rejected while the
         # System is still pristine and the call can simply be retried.
-        _checkFreezeAgainstMoveSet(freeze, scheduler)
+        _checkFreezeAgainstMoveSet(freeze, moveSet)
         # For a compound that is rebuilt below: one seed for its integrators and an Andersen
         # thermostat, and one set of force groups for the dynamics and the switch.
         seed = compoundRandomSeed(compoundIntegrator, system)
@@ -566,10 +566,10 @@ class CpHSimulation(Simulation):
         # store titration metadata in a dedicated object
         self._titration_data = TitrationData(titrationSites)
 
-        # store titration control (scheduler builds each NCMC stage's proposal sweep;
+        # store titration control (the move set builds each NCMC stage's proposal sweep;
         # defaults to the two-move base -- single-site + 25% neighbor pair transfers;
         # referenceModel/forcefieldWater select the Delta G_ref reference-energy file)
-        self.titration = TitrationManager(self, scheduler=scheduler,
+        self.titration = TitrationManager(self, moveSet=moveSet,
                                           referenceModel=referenceModel,
                                           forcefieldWater=forcefieldWater,
                                           rejectionVelocities=rejectionVelocities,

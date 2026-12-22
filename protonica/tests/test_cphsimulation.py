@@ -12,7 +12,7 @@ from protonica.integrator import (createCpHMDIntegrator, ncmcOnDeviceSwitch,
                                   MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from protonica.ncmc import NCMCDriver, PropagationKernel
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
-from protonica.moves import Scheduler
+from protonica.moves import MoveSet
 from protonica.io import loadLog
 
 
@@ -101,7 +101,7 @@ def _solute_water_topology():
 
 
 def test_freeze_none_rejected_with_a_pairing_scheduler(dummy_system, dummy_titration_sites):
-    # freeze=None lets the titrating hydrogens move during the switch, so the Scheduler's
+    # freeze=None lets the titrating hydrogens move during the switch, so the MoveSet's
     # neighbor graph -- and with it a transfer's pairing probability -- differs between the
     # forward and reverse moves. The DEFAULT scheduler pairs (25%), so this is the easy way to
     # get it wrong and it must fail at construction, not silently sample the wrong ensemble.
@@ -111,7 +111,7 @@ def test_freeze_none_rejected_with_a_pairing_scheduler(dummy_system, dummy_titra
         CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform, freeze=None)
     with pytest.raises(ValueError, match="pair"):
         CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
-                      freeze=None, scheduler=Scheduler(pairProbability=0.25))
+                      freeze=None, moveSet=MoveSet(pairProbability=0.25))
 
 
 def test_freeze_none_allowed_for_a_pure_single_site_titration(dummy_system,
@@ -121,7 +121,7 @@ def test_freeze_none_allowed_for_a_pure_single_site_titration(dummy_system,
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
-                        freeze=None, scheduler=Scheduler(pairProbability=0.0))
+                        freeze=None, moveSet=MoveSet(pairProbability=0.0))
     assert sim.freeze is None
     assert not sim.frozenAtoms                            # nothing pinned
 
@@ -136,8 +136,8 @@ def test_freeze_none_rejects_a_transfer_proposed_at_run_time(dummy_system,
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
-                        freeze=None, scheduler=Scheduler(pairProbability=0.0))
-    sim.titration.scheduler.pairProbability = 0.25        # the hole a build-time check leaves
+                        freeze=None, moveSet=MoveSet(pairProbability=0.0))
+    sim.titration.moveSet.pairProbability = 0.25        # the hole a build-time check leaves
 
     single = Proposal(sites=[0], oldStates=[0], newStates=[0])
     sim.titration._checkProposalsAgainstFreeze([single])   # single-site reads no geometry
@@ -152,7 +152,7 @@ def test_freeze_titratable_still_allows_transfers(dummy_system, dummy_titration_
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform,
-                  freeze="titratable", scheduler=Scheduler(pairProbability=0.25))
+                  freeze="titratable", moveSet=MoveSet(pairProbability=0.25))
 
 
 def test_invalid_freeze_token_rejected_without_topology(dummy_system, dummy_titration_sites):
@@ -322,7 +322,7 @@ def _live_as4_sim(pH=7.0):
     )
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         Platform.getPlatformByName("Reference"),
-                        scheduler=Scheduler(pairProbability=0.0))
+                        moveSet=MoveSet(pairProbability=0.0))
     sim.setpH(pH)
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * unit.nanometer)
     sim.context.setVelocitiesToTemperature(300 * unit.kelvin, 7)
@@ -373,7 +373,7 @@ def test_cphsimulation_gives_a_plain_integrator_the_on_device_switch():
     system, top, site = _as4_pieces()
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         Platform.getPlatformByName("Reference"),
-                        propagationSteps=4, scheduler=Scheduler(pairProbability=0.0))
+                        propagationSteps=4, moveSet=MoveSet(pairProbability=0.0))
     switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert switch is not None
     assert switch.stepsPerSegment == 4
@@ -388,7 +388,7 @@ def test_cphsimulation_refuses_an_odd_propagation_count_under_the_symmetric_orde
     with pytest.raises(ValueError, match="odd"):
         CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                       Platform.getPlatformByName("Reference"),
-                      propagationSteps=5, scheduler=Scheduler(pairProbability=0.0))
+                      propagationSteps=5, moveSet=MoveSet(pairProbability=0.0))
 
 
 def test_cphsimulation_rebuild_preserves_the_integrator_settings():
@@ -430,7 +430,7 @@ def _seeded_as4_sim(seeds, platform="Reference", thermostat_seed=None):
         integrator.getIntegrator(index).setRandomNumberSeed(seed)
     return CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName(platform),
                          {"Threads": "1"} if platform == "CPU" else None,
-                         scheduler=Scheduler(pairProbability=0.0))
+                         moveSet=MoveSet(pairProbability=0.0))
 
 
 @pytest.mark.parametrize("index", [MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX])
@@ -882,7 +882,7 @@ def _npt_as4_sim(pH=7.0, ncmcDriver=None, barostat_frequency=25, box=2.5, n_solv
     integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
     sim = CpHSimulation(top, system, integrator, [site],
                         Platform.getPlatformByName("Reference"),
-                        scheduler=Scheduler(pairProbability=0.0),
+                        moveSet=MoveSet(pairProbability=0.0),
                         ncmcDriver=ncmcDriver)
     sim.setpH(pH)
     positions = np.empty((system.getNumParticles(), 3))

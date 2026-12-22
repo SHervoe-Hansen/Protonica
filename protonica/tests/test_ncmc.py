@@ -41,7 +41,7 @@ from protonica.offsets import ProtonationLambdas
 from protonica.titration_data import (
     Atom, NonBondedParams, ProtonationState, TitrationSite,
 )
-from protonica.moves import Proposal, Scheduler
+from protonica.moves import Proposal, MoveSet
 
 # A never-driven ProtonationLambdas, for constructor-guard tests that never run a switch.
 _LAMBDAS_STUB = ProtonationLambdas([])
@@ -1147,7 +1147,7 @@ def _live_simulation(pH):
     )
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         mm.Platform.getPlatformByName("Reference"),
-                        scheduler=Scheduler(pairProbability=0.0))
+                        moveSet=MoveSet(pairProbability=0.0))
     sim.setpH(pH)
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 7)

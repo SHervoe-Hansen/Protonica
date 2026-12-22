@@ -33,7 +33,7 @@ from protonica.calibration import carboxylateSymmetryReport
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
-from protonica.moves import Proposal, Scheduler
+from protonica.moves import Proposal, MoveSet
 from protonica.offsets import ProtonationLambdas
 from protonica.protonationbuilder import ProtonationBuilder, bindNonbondedExceptions, _dihedral_deg
 from protonica.stateterms import attachStateDependentTerms
@@ -819,7 +819,7 @@ def test_the_pka_and_the_reference_energy_are_the_familys(ff):
     topology, positions, system, sites = _two_termini(ff)
     assert [s.referenceKey for s in sites] == ["NTERM", "CTERM_GLY"]
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                        scheduler=Scheduler(pairProbability=0.0),
+                        moveSet=MoveSet(pairProbability=0.0),
                         referenceEnergies=_gref({"NTERM": 11.0, "CTERM_GLY": -7.0}))
     n_site, c_site = sim.titration.titrationData.titrationSites
     assert [s.macrostate for s in n_site.protonationStates] == [(8.0,), ()]
@@ -922,7 +922,7 @@ def test_the_sampler_reaches_the_proline_invertomers_in_their_proportions(ff):
     random.seed(7)
     topology, positions, system, sites, _ = _build(ff, "PRO", "N")
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                        scheduler=Scheduler(pairProbability=0.0), perturbationSteps=1, propagationSteps=0,
+                        moveSet=MoveSet(pairProbability=0.0), perturbationSteps=1, propagationSteps=0,
                         referenceEnergies=_gref({"NTERM_PRO": 0.0}))
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 2)
@@ -956,7 +956,7 @@ def test_bookkeeping_stays_consistent_through_the_moves(ff):
     random.seed(20261219)
     topology, positions, system, sites = _two_termini(ff)
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                        scheduler=Scheduler(pairProbability=0.0), perturbationSteps=1, propagationSteps=0,
+                        moveSet=MoveSet(pairProbability=0.0), perturbationSteps=1, propagationSteps=0,
                         referenceEnergies=_gref({"NTERM": 0.0, "CTERM_GLY": 0.0}))
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 2)
@@ -1002,7 +1002,7 @@ def test_the_pre_screen_and_the_validator_use_the_family(ff):
     assert screen.inherentBiasKT(Proposal([0], [0], [1]), sites, pka, 9.0) == pytest.approx(-np.log(10))
     assert screen.inherentBiasKT(Proposal([1], [0], [2]), sites, pka, 3.0) == pytest.approx(np.log(10) * (3.0 - 3.67))
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                        scheduler=Scheduler(pairProbability=0.0), referenceEnergies=_gref({"NTERM": 0.0, "CTERM_GLY": 0.0}))
+                        moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_gref({"NTERM": 0.0, "CTERM_GLY": 0.0}))
     sim.context.setPositions(positions)
     transform = identifyTransformations(sim.titrationSites[1], ["default"])[0]
     protocol = CalibrationProtocol(validationIterations=1, validationMDSteps=1)

@@ -1088,7 +1088,7 @@ def selectFrozenAtoms(topology: Any, freeze: Optional[str],
     distribution.
 
     What does depend on the selection is any proposal whose density reads the geometry.
-    Protonica has exactly one: :class:`~protonica.moves.Scheduler` pairs sites for a proton
+    Protonica has exactly one: :class:`~protonica.moves.MoveSet` pairs sites for a proton
     transfer by the minimum distance between their titrating hydrogens, and that pairing
     probability cancels between the forward and reverse moves only if the graph is the same at
     both ends of the switch. Freezing the titratable residues guarantees that; ``freeze=None``

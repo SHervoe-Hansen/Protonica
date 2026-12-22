@@ -1,7 +1,7 @@
 """
 Unit tests for protonica.moves -- the Monte Carlo proposal layer.
 
-Scope: proposal distribution + log_q + the Scheduler sweep and its configuration, plus
+Scope: proposal distribution + log_q + the MoveSet sweep and its configuration, plus
 transition-matrix detailed-balance checks (each move, the move selection, and their
 combination are reversible w.r.t. the degeneracy-free target for arbitrary energies). The
 physical switching work is covered by the ncmc tests; the full accept/reject cycle through
@@ -17,7 +17,7 @@ Moves:
   histidine, whose pc=1 holds the distinct HID / HIE tautomers, so a transfer touching it
   reports the ln 2 macrostate-selection asymmetry instead).
 
-The Scheduler generates each stage's proposals: it partitions the sites (single-site,
+The MoveSet generates each stage's proposals: it partitions the sites (single-site,
 plus neighbor pair-transfers at a configurable probability) and dispatches singletons to
 SingleSiteMove and pairs to PairTransferMove, covering every site exactly once.
 """
@@ -41,7 +41,7 @@ from protonica.titration_data import (
 from protonica.moves import (
     SingleSiteMove,
     PairTransferMove,
-    Scheduler,
+    MoveSet,
     Proposal,
     _macrostate_groups,
     _macrostates_by_proton_count,
@@ -100,12 +100,12 @@ def _run_single_site_chain(site, n_trials, energies=None):
 
 
 def _run_sweep_chain(sites, n_stages):
-    """Proposal-only chain over full single-site Scheduler sweeps; per-site counts."""
+    """Proposal-only chain over full single-site MoveSet sweeps; per-site counts."""
     data = TitrationData(sites)
-    scheduler = Scheduler(pairProbability=0.0)
+    moveSet = MoveSet(pairProbability=0.0)
     counts = [Counter() for _ in sites]
     for _ in range(n_stages):
-        for p in scheduler.proposeSweep(data):
+        for p in moveSet.proposeSweep(data):
             si, new = p.sites[0], p.newStates[0]
             log_accept = p.logQRev - p.logQFwd
             if log_accept >= 0.0 or math.log(random.random()) < log_accept:
@@ -321,18 +321,18 @@ def test_transfer_preserves_single_site_marginals(ff):
 
 
 # =========================================================
-# Scheduler sweep + configuration
+# MoveSet sweep + configuration
 # =========================================================
 
 def test_scheduler_single_site_base_covers_every_site_exactly_once(ff):
-    proposals = Scheduler(pairProbability=0.0).proposeSweep(TitrationData(_three_sites(ff)))
+    proposals = MoveSet(pairProbability=0.0).proposeSweep(TitrationData(_three_sites(ff)))
     covered = sorted(p.sites[0] for p in proposals)
     assert covered == [0, 1, 2]                        # every site once, no overlap
     assert all(len(p.sites) == 1 for p in proposals)   # single-site base: all singletons
 
 
 def test_scheduler_empty_system():
-    assert Scheduler(pairProbability=0.0).proposeSweep(TitrationData([])) == []
+    assert MoveSet(pairProbability=0.0).proposeSweep(TitrationData([])) == []
 
 
 @pytest.mark.stochastic
@@ -340,12 +340,12 @@ def test_scheduler_reaches_all_titration_orders_uniformly(ff):
     """For 3 sites all 3! = 6 titration orders appear, each with probability 1/6; the same sweeps
     also pin the per-position marginal (each site in each position with prob 1/N), subsuming the
     former separate larger-N marginal test -- both only exercise the scheduler's random.shuffle."""
-    scheduler = Scheduler(pairProbability=0.0)
+    moveSet = MoveSet(pairProbability=0.0)
     data = TitrationData(_three_sites(ff))
     perms = set(itertools.permutations(range(3)))
     n_sweeps = 60_000
     counts = Counter(
-        tuple(p.sites[0] for p in scheduler.proposeSweep(data)) for _ in range(n_sweeps)
+        tuple(p.sites[0] for p in moveSet.proposeSweep(data)) for _ in range(n_sweeps)
     )
     assert set(counts) == perms
     for perm in perms:
@@ -379,7 +379,7 @@ def test_sweep_gives_correct_per_site_marginals(ff):
 
 
 # =========================================================
-# Scheduler -- two-move base: distance-based neighbor pairing
+# MoveSet -- two-move base: distance-based neighbor pairing
 # =========================================================
 
 def _groups_of(proposals):
@@ -393,29 +393,29 @@ def test_scheduler_default_is_the_two_move_base():
     # documented parameters AND actually behave as a two-move base -- pairing neighbors some of
     # the time and leaving them single the rest (0 < p < 1), i.e. neither single-only nor
     # always-pair.
-    scheduler = Scheduler()
-    assert scheduler.pairProbability == 0.25          # user's 25% multisite spec
-    assert scheduler.cutoff == pytest.approx(0.2)   # 0.2 nm = 2 Angstrom
+    moveSet = MoveSet()
+    assert moveSet.pairProbability == 0.25          # user's 25% multisite spec
+    assert moveSet.cutoff == pytest.approx(0.2)   # 0.2 nm = 2 Angstrom
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
     pos = np.array([[0.0, 0.0, 0.0], [0.1, 0.0, 0.0]])  # neighbors, 1 Angstrom apart
-    grouped = [_groups_of(scheduler.proposeSweep(data, positions=pos)) for _ in range(400)]
+    grouped = [_groups_of(moveSet.proposeSweep(data, positions=pos)) for _ in range(400)]
     assert [(0, 1)] in grouped                          # sometimes pairs -> two-move base active
     assert [(0,), (1,)] in grouped                      # sometimes single -> not always-pair
 
 
 def test_scheduler_validates_params():
     with pytest.raises(ValueError):
-        Scheduler(pairProbability=1.5)
+        MoveSet(pairProbability=1.5)
     with pytest.raises(ValueError):
-        Scheduler(pairProbability=-0.1)
+        MoveSet(pairProbability=-0.1)
     with pytest.raises(ValueError):
-        Scheduler(cutoff=-0.1)
+        MoveSet(cutoff=-0.1)
 
 
 def test_scheduler_requires_positions_when_pairing():
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
     with pytest.raises(ValueError, match="positions"):
-        Scheduler(pairProbability=1.0).proposeSweep(data)   # no positions supplied
+        MoveSet(pairProbability=1.0).proposeSweep(data)   # no positions supplied
 
 
 def _proton_site(residueIndex, h_indices, name_prefix="H"):
@@ -449,20 +449,20 @@ def test_scheduler_pairs_only_close_sites():
     pos = np.array([[0.0, 0.0, 0.0],
                     [0.15, 0.0, 0.0],   # 0.15 nm from site 0 -> within 0.2 nm cutoff
                     [1.0, 0.0, 0.0]])    # far from both
-    scheduler = Scheduler(pairProbability=1.0, cutoff=0.2)
+    moveSet = MoveSet(pairProbability=1.0, cutoff=0.2)
     for _ in range(50):
-        groups = _groups_of(scheduler.proposeSweep(data, positions=pos))
+        groups = _groups_of(moveSet.proposeSweep(data, positions=pos))
         assert groups == [(0, 1), (2,)]   # only the close pair forms; far site stays single
 
 
 def test_scheduler_respects_cutoff():
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
-    scheduler = Scheduler(pairProbability=1.0, cutoff=0.2)
+    moveSet = MoveSet(pairProbability=1.0, cutoff=0.2)
     far = np.array([[0.0, 0.0, 0.0], [0.25, 0.0, 0.0]])   # 2.5 Angstrom -> beyond cutoff
-    assert all(_groups_of(scheduler.proposeSweep(data, positions=far)) == [(0,), (1,)]
+    assert all(_groups_of(moveSet.proposeSweep(data, positions=far)) == [(0,), (1,)]
                for _ in range(50))
     near = np.array([[0.0, 0.0, 0.0], [0.15, 0.0, 0.0]])  # 1.5 Angstrom -> within cutoff
-    assert all(_groups_of(scheduler.proposeSweep(data, positions=near)) == [(0, 1)]
+    assert all(_groups_of(moveSet.proposeSweep(data, positions=near)) == [(0, 1)]
                for _ in range(50))
 
 
@@ -471,13 +471,13 @@ def test_scheduler_pairing_cutoff_boundary_is_tight():
     # does not. Avoids the float knife-edge of testing distance == cutoff exactly (where
     # sqrt(0.2**2) <= 0.2 is rounding-dependent); the epsilon here is ~1e11 ULPs clear of that.
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
-    scheduler = Scheduler(pairProbability=1.0, cutoff=0.2)
+    moveSet = MoveSet(pairProbability=1.0, cutoff=0.2)
     eps = 1e-6
     inside = np.array([[0.0, 0.0, 0.0], [0.2 - eps, 0.0, 0.0]])
-    assert all(_groups_of(scheduler.proposeSweep(data, positions=inside)) == [(0, 1)]
+    assert all(_groups_of(moveSet.proposeSweep(data, positions=inside)) == [(0, 1)]
                for _ in range(30))
     outside = np.array([[0.0, 0.0, 0.0], [0.2 + eps, 0.0, 0.0]])
-    assert all(_groups_of(scheduler.proposeSweep(data, positions=outside)) == [(0,), (1,)]
+    assert all(_groups_of(moveSet.proposeSweep(data, positions=outside)) == [(0,), (1,)]
                for _ in range(30))
 
 
@@ -485,15 +485,15 @@ def test_scheduler_uses_min_hydrogen_distance():
     # Site 0 has two protons (idx 0, 1); site 1 has one (idx 2). Only site 0's second
     # proton is close to site 1's -- the MINIMUM H-H distance makes them neighbors.
     data = TitrationData([_proton_site(0, [0, 1]), _proton_site(1, 2)])
-    scheduler = Scheduler(pairProbability=1.0, cutoff=0.2)
+    moveSet = MoveSet(pairProbability=1.0, cutoff=0.2)
     near = np.array([[0.0, 0.0, 0.0],    # site 0, H0 -- far from site 1
                      [0.90, 0.0, 0.0],   # site 0, H1
                      [0.95, 0.0, 0.0]])   # site 1, H -- 0.05 nm from site 0's H1
-    assert all(_groups_of(scheduler.proposeSweep(data, positions=near)) == [(0, 1)]
+    assert all(_groups_of(moveSet.proposeSweep(data, positions=near)) == [(0, 1)]
                for _ in range(30))
     # Move site 1's proton away from BOTH of site 0's -> min distance now exceeds cutoff.
     far = np.array([[0.0, 0.0, 0.0], [0.90, 0.0, 0.0], [2.0, 0.0, 0.0]])
-    assert all(_groups_of(scheduler.proposeSweep(data, positions=far)) == [(0,), (1,)]
+    assert all(_groups_of(moveSet.proposeSweep(data, positions=far)) == [(0,), (1,)]
                for _ in range(30))
 
 
@@ -502,9 +502,9 @@ def test_scheduler_honors_pair_probability():
     """Two neighbors, pairProbability=0.25 -> they co-titrate ~1/4 of the time."""
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
     pos = np.array([[0.0, 0.0, 0.0], [0.15, 0.0, 0.0]])   # neighbors
-    scheduler = Scheduler(pairProbability=0.25, cutoff=0.2)
+    moveSet = MoveSet(pairProbability=0.25, cutoff=0.2)
     n = 40_000
-    paired = sum(_groups_of(scheduler.proposeSweep(data, positions=pos)) == [(0, 1)]
+    paired = sum(_groups_of(moveSet.proposeSweep(data, positions=pos)) == [(0, 1)]
                  for _ in range(n))
     assert paired / n == pytest.approx(0.25, abs=0.02)
 
@@ -514,11 +514,11 @@ def test_scheduler_pairing_always_covers_every_site_once():
     """Random dense geometry: the sweep is always an exact cover of singles and pairs."""
     n_sites = 6
     data = TitrationData([_proton_site(i, i) for i in range(n_sites)])
-    scheduler = Scheduler(pairProbability=0.5, cutoff=0.2)
+    moveSet = MoveSet(pairProbability=0.5, cutoff=0.2)
     rng = np.random.default_rng(0)
     for _ in range(200):
         pos = rng.uniform(0.0, 0.3, size=(n_sites, 3))   # many pairs land within cutoff
-        proposals = scheduler.proposeSweep(data, positions=pos)
+        proposals = moveSet.proposeSweep(data, positions=pos)
         assert sorted(i for p in proposals for i in p.sites) == list(range(n_sites))
         assert all(len(p.sites) in (1, 2) for p in proposals)
 
@@ -529,17 +529,17 @@ def test_scheduler_pairing_is_state_independent():
     With the same RNG seed and geometry, the sweep's grouping is identical regardless of
     each site's currentState -- so the pair-formation probability is the same forward and
     reverse and cancels in the acceptance (no graph-formation correction; PairTransfer log_q
-    stays 0). This fails the instant the Scheduler's pairing reads currentState.
+    stays 0). This fails the instant the MoveSet's pairing reads currentState.
     """
     pos = np.array([[0.0, 0.0, 0.0], [0.15, 0.0, 0.0], [0.16, 0.0, 0.0]])
-    scheduler = Scheduler(pairProbability=0.5, cutoff=0.2)
+    moveSet = MoveSet(pairProbability=0.5, cutoff=0.2)
 
     def grouping_for(states):
         sites = [_proton_site(i, i) for i in range(3)]
         for site, state in zip(sites, states):
             site.currentState = state
         random.seed(20260707)
-        return _groups_of(scheduler.proposeSweep(TitrationData(sites), positions=pos))
+        return _groups_of(moveSet.proposeSweep(TitrationData(sites), positions=pos))
 
     baseline = grouping_for((0, 0, 0))
     assert grouping_for((1, 1, 1)) == baseline
@@ -547,12 +547,12 @@ def test_scheduler_pairing_is_state_independent():
 
 
 def test_scheduler_dispatches_pair_transfers():
-    # Two neighbors + full pairing -> the Scheduler dispatches a 2-site PairTransferMove.
+    # Two neighbors + full pairing -> the MoveSet dispatches a 2-site PairTransferMove.
     sites = [_proton_site(0, 0), _proton_site(1, 1)]
     sites[0].currentState = 1   # protonated -> a proton is available to transfer
     data = TitrationData(sites)
     pos = np.array([[0.0, 0.0, 0.0], [0.15, 0.0, 0.0]])
-    proposals = Scheduler(pairProbability=1.0, cutoff=0.2).proposeSweep(data, positions=pos)
+    proposals = MoveSet(pairProbability=1.0, cutoff=0.2).proposeSweep(data, positions=pos)
     assert len(proposals) == 1
     assert len(proposals[0].sites) == 2               # a pair -> PairTransferMove
     assert sorted(proposals[0].sites) == [0, 1]       # still covers every site once
@@ -978,7 +978,7 @@ def test_combined_sweep_kernel_is_reversible_and_stationary(ff):
 
 def test_partition_mixture_kernel_is_reversible(ff):
     """
-    Move SELECTION preserves detailed balance. The Scheduler mixes move types by a
+    Move SELECTION preserves detailed balance. The MoveSet mixes move types by a
     state-independent pair probability: for two neighbors, with prob p a PairTransferMove on
     (A,B), else a SingleSiteMove on each. That state-independent convex mixture of
     individually reversible kernels is itself reversible w.r.t. the joint degeneracy-free

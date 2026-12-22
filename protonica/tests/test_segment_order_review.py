@@ -47,7 +47,7 @@ from protonica.integrator import (
     SEGMENT_ORDER_PERTURB_FIRST,
     SEGMENT_ORDER_SYMMETRIC,
 )
-from protonica.moves import Proposal, Scheduler
+from protonica.moves import Proposal, MoveSet
 from protonica.ncmc import (NCMCDriver, NCMCMove, PropagationKernel, cacheState, restoreState,
                             leapfrogKick, leapfrogReversedVelocities)
 from protonica.offsets import ProtonationLambdas
@@ -573,7 +573,7 @@ def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4):
     compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
     sim = CpHSimulation(top, system, compound, [site], _REFERENCE,
                         perturbationSteps=perturbationSteps, propagationSteps=propagationSteps,
-                        scheduler=Scheduler(pairProbability=0.0))
+                        moveSet=MoveSet(pairProbability=0.0))
     sim.context.setPositions(positions * _NM)
     sim.context.applyConstraints(_TOL)
     sim.minimizeEnergy(maxIterations=200)

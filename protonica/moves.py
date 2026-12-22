@@ -1,5 +1,5 @@
 """
-moves.py: Monte Carlo moves and the Scheduler that turns one NCMC stage into a sweep
+moves.py: Monte Carlo moves and the MoveSet that turns one NCMC stage into a sweep
 over all titratable sites, for constant-pH molecular dynamics (CpHMD) simulations.
 
 Each MOVE is a self-contained class that proposes a protonation-state change for the
@@ -18,7 +18,7 @@ sites so every site is covered exactly once -- lone sites become SingleSiteMove 
 and spatially adjacent sites are paired (with probability ``pairProbability``) into
 PairTransferMove proposals -- and returns the list the titration driver consumes::
 
-    proposals = scheduler.proposeSweep(titrationData, positions=positions)
+    proposals = moveSet.proposeSweep(titrationData, positions=positions)
     for proposal in proposals:
         run(proposal)
 
@@ -358,7 +358,7 @@ class PairTransferMove:
 
 
 # ---------------------------------------------------------------------------
-# Geometry helpers for the Scheduler's neighbor-based pairing
+# Geometry helpers for the MoveSet's neighbor-based pairing
 # ---------------------------------------------------------------------------
 
 def _titrating_hydrogen_indices(site: Any) -> List[int]:
@@ -369,7 +369,7 @@ def _titrating_hydrogen_indices(site: Any) -> List[int]:
     whose charge switches between zero (dummy) and non-zero as the residue (de)protonates.
     In the dummy-proton model every such hydrogen is present as a particle in every state,
     so its index (and thus its position) is a fixed structural property, independent of the
-    current protonation state. This is what keeps the Scheduler's distance-based pairing
+    current protonation state. This is what keeps the MoveSet's distance-based pairing
     detailed-balance safe.
 
     Parameters
@@ -420,14 +420,14 @@ def _min_titrating_hydrogen_distance(
     return float(np.sqrt((diff * diff).sum(axis=-1)).min())
 
 
-class Scheduler:
+class MoveSet:
     """
     Generate one NCMC stage's proposals: a sweep that covers every titratable site exactly
     once, in random order. Lone sites are handed to :class:`SingleSiteMove`; spatially
     adjacent sites are paired and handed to :class:`PairTransferMove`.
 
     The move base and its probability are the knobs, set here and reachable from
-    ``CpHSimulation(..., scheduler=...)`` / ``TitrationManager``:
+    ``CpHSimulation(..., moveSet=...)`` / ``TitrationManager``:
 
     * ``pairProbability = 0`` -- single-site base: every site gets a SingleSiteMove
       (no geometry needed).

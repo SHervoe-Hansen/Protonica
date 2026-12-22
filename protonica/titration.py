@@ -54,7 +54,7 @@ from .titration_data import TitrationSite, _toggling_protons
 from .ncmc import cacheState, NCMCMove, NCMCDriver
 from .prescreen import InherentPKaPrescreen
 from .hybrid import GBSoluteModel, HybridGBMove, HybridGBOptions, defaultGBPlatform
-from .moves import Scheduler, Proposal
+from .moves import MoveSet, Proposal
 
 
 def assignMacrostates(sites: List[TitrationSite], pKaMap: Dict[str, Any]) -> None:
@@ -228,7 +228,7 @@ class TitrationManager:
     Constant-pH Monte Carlo driver.
 
     Coordinates protonation-state sampling during CpHMD simulations: it asks the
-    Scheduler for one NCMC stage's worth of proposals (every site, once), runs each as
+    MoveSet for one NCMC stage's worth of proposals (every site, once), runs each as
     an NCMC move, and evaluates the thermodynamic acceptance for each.
 
     Attributes
@@ -244,7 +244,7 @@ class TitrationManager:
         The inherent-pKa pre-screen in force, if any.
     """
 
-    def __init__(self, simulation: Any, scheduler: Optional[Scheduler] = None,
+    def __init__(self, simulation: Any, moveSet: Optional[MoveSet] = None,
                  referenceModel: Optional[str] = None,
                  forcefieldWater: str = "amber10_tip3p",
                  rejectionVelocities: str = "reverse",
@@ -260,13 +260,13 @@ class TitrationManager:
         simulation : CpHSimulation
             The parent simulation object containing the OpenMM context, integrators,
             and topology necessary for NCMC propagation.
-        scheduler : Scheduler, optional
-            The move scheduler that builds each NCMC stage's sweep. Defaults to
-            ``Scheduler()`` -- the two-move base: single-site moves plus proton transfers
+        moveSet : MoveSet, optional
+            The move set that builds each NCMC stage's sweep. Defaults to
+            ``MoveSet()`` -- the two-move base: single-site moves plus proton transfers
             between neighboring sites at a 25% pair probability (``runNCMCStage`` feeds it
-            the context positions). Pass a configured ``Scheduler`` to change the move base
-            or its probability, e.g. ``Scheduler(pairProbability=0.0)`` for single-site
-            only, or ``Scheduler(pairProbability=0.4, cutoff=0.25)``.
+            the context positions). Pass a configured ``MoveSet`` to change the move base
+            or its probability, e.g. ``MoveSet(pairProbability=0.0)`` for single-site
+            only, or ``MoveSet(pairProbability=0.4, cutoff=0.25)``.
         referenceModel : str, optional
             Scheme selecting the reference-energy file
             ``protonica/data/reference_energies/{forcefieldWater}/{referenceModel}.json``.
@@ -316,7 +316,7 @@ class TitrationManager:
         """
         self.simulation = simulation
         self.prescreen = prescreen
-        self.scheduler = scheduler or Scheduler()
+        self.moveSet = moveSet or MoveSet()
 
         self.protonation = simulation.protonation
         # TitrationManager is CpHSimulation's own acceptance driver, so it reads the
@@ -548,11 +548,11 @@ class TitrationManager:
         Run one NCMC stage: sweep every titratable site once and return the resulting
         protonation-state vector (one state index per site), which the IO layer records.
 
-        The Scheduler produces a partition of the sites (singletons dispatched to
+        The MoveSet produces a partition of the sites (singletons dispatched to
         SingleSiteMove, pairs to PairTransferMove) in random order; each group's proposal
         is run as an independent NCMC move with its own accept/reject, so every site
         attempts a change exactly once per stage. Positions are taken once, here at the
-        start of the stage, and passed to the Scheduler so it can pair spatially adjacent
+        start of the stage, and passed to the MoveSet so it can pair spatially adjacent
         sites into proton transfers (when the move base includes them).
 
         Once the sweep completes, one record is appended to the simulation's protonation
@@ -596,7 +596,7 @@ class TitrationManager:
             .getPositions(asNumpy=True)
             .value_in_unit(u.nanometer)
         )
-        proposals = self.scheduler.proposeSweep(self.titrationData, positions=positions)
+        proposals = self.moveSet.proposeSweep(self.titrationData, positions=positions)
         self._checkProposalsAgainstFreeze(proposals)
         for proposal in proposals:
             self._run_proposal(proposal)
@@ -612,15 +612,15 @@ class TitrationManager:
         """Reject a multi-site proposal when nothing is frozen during the switch.
 
         A proton transfer's pairing probability cancels between the forward and reverse moves
-        only if the Scheduler's neighbor graph is the same at both ends of the switch, and that
+        only if the MoveSet's neighbor graph is the same at both ends of the switch, and that
         graph is built from the titrating hydrogens' positions. With ``freeze=None`` those
         hydrogens move as the charges change, so the cancellation fails and the sweep would no
         longer satisfy detailed balance.
 
         :class:`~protonica.cphsimulation.CpHSimulation` already refuses that combination at build
-        time, but only from the scheduler it was handed. This check reads the proposals actually
+        time, but only from the move set it was handed. This check reads the proposals actually
         produced, so it also covers a ``pairProbability`` raised after construction and a
-        scheduler of the caller's own that pairs by some other rule. Single-site proposals read no
+        move set of the caller's own that pairs by some other rule. Single-site proposals read no
         geometry at all and are always allowed.
 
         Raises
@@ -633,11 +633,11 @@ class TitrationManager:
         for proposal in proposals:
             if len(proposal.sites) > 1:
                 raise ValueError(
-                    f"The scheduler proposed a {len(proposal.sites)}-site transfer for sites "
+                    f"The move set proposed a {len(proposal.sites)}-site transfer for sites "
                     f"{list(proposal.sites)}, but this simulation was built with freeze=None, so "
                     f"the titrating hydrogens move during the switch and a transfer's pairing "
                     f"probability no longer cancels between the forward and reverse moves. Set "
-                    f"pairProbability=0.0 on the scheduler for a pure single-site titration, or "
+                    f"pairProbability=0.0 on the move set for a pure single-site titration, or "
                     f"rebuild with freeze='titratable', which pins only the residues hosting a "
                     f"site and so keeps the neighbor graph fixed."
                 )

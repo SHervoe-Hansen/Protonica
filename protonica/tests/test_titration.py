@@ -21,7 +21,7 @@ from protonica.integrator import createCpHMDIntegrator
 from protonica.tests._offset_reads import effective_charge
 from protonica.titration import assignMacrostates, protonationBias, _toggling_protons
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
-from protonica.moves import Proposal, Scheduler
+from protonica.moves import Proposal, MoveSet
 
 
 @pytest.fixture
@@ -92,7 +92,7 @@ def _stub_sim(n_sites):
         for k in range(n_sites)
     ]
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), sites,
-                        Platform.getPlatformByName("Reference"), scheduler=Scheduler(pairProbability=0.0))
+                        Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0))
     sim.context.setPositions([mm.Vec3(i, 0, 0) for i in range(2 * n_sites)] * u.nanometer)
     return sim
 
@@ -538,7 +538,7 @@ def _live_sim(pH):
                                 Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], protonCount=1),
     ])
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
-                        Platform.getPlatformByName("Reference"), scheduler=Scheduler(pairProbability=0.0))
+                        Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0))
     sim.setpH(pH)
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 3)

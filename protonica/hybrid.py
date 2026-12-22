@@ -14,7 +14,7 @@ reorganize before structural sampling resumes.
 
 The move plugs into :class:`~protonica.titration.TitrationManager` beside the NCMC move and
 shares its interface -- ``run(proposal) -> (work, cached)``, ``reject(cached)``,
-``accept(proposal, cached)`` -- so the scheduler, the acceptance criterion, the bookkeeping and
+``accept(proposal, cached)`` -- so the move set, the acceptance criterion, the bookkeeping and
 the logging are the same for both engines; only what the "work" is changes. The post-acceptance
 relaxation reuses the NCMC machinery unchanged: it is an instantaneous one-segment switch
 followed by ``relaxationSteps`` of frozen-solute propagation, whose work is discarded.

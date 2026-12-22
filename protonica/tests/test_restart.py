@@ -26,7 +26,7 @@ from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_MOBILE_VARIABLE,
                                   NCMC_STEPS_PER_SEGMENT_VARIABLE, createCpHMDIntegrator, setFrozenAtoms)
 from protonica.io import loadLog
-from protonica.moves import Scheduler
+from protonica.moves import MoveSet
 from protonica.offsets import SITES_PARAMETER
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 
@@ -82,7 +82,7 @@ def _pieces():
 
 
 def _built(topology, system, sites, positions=True, **settings):
-    settings.setdefault("scheduler", Scheduler(pairProbability=0.0))
+    settings.setdefault("moveSet", MoveSet(pairProbability=0.0))
     settings.setdefault("perturbationSteps", 2)
     settings.setdefault("propagationSteps", 2)
     settings.setdefault("referenceEnergies", _GREF)
@@ -290,7 +290,7 @@ def test_a_real_site_with_many_states_and_exceptions_round_trips(tmp_path):
     def build():
         system, topology, positions, sites = _vacuum_compound("AS4")
         simulation = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
-                                   freeze=None, scheduler=Scheduler(pairProbability=0.0),
+                                   freeze=None, moveSet=MoveSet(pairProbability=0.0),
                                    perturbationSteps=2, propagationSteps=2)
         simulation.setpH(4.0)
         simulation.context.setPositions(positions)

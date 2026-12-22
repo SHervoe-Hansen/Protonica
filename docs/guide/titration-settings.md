@@ -77,21 +77,21 @@ proton-transfer move, which relocates one proton from a donor to an acceptor and
 total charge. Both are constructed to satisfy detailed balance without a bias from the number of
 representational microstates.
 
-The mixture is controlled by a {class}`~protonica.moves.Scheduler` passed to the simulation:
+The mixture is controlled by a {class}`~protonica.moves.MoveSet` passed to the simulation:
 
 ```python
 from openmm import unit as u
-from protonica.moves import Scheduler
+from protonica.moves import MoveSet
 
 sim = CpHSimulation(topology, system, integrator, sites,
-                    scheduler=Scheduler(pairProbability=0.25, cutoff=0.2 * u.nanometer))
+                    moveSet=MoveSet(pairProbability=0.25, cutoff=0.2 * u.nanometer))
 ```
 
 `pairProbability` is the chance that a site with an eligible, still-unpaired neighbor titrates as a pair
 rather than singly, and `cutoff` sets how close two titrating hydrogens must be for their sites to
 count as neighbors. Setting `pairProbability=0.0` disables proton-transfer moves entirely and runs a
 pure single-site titration, which requires no geometry. The two move types themselves are fixed, and the
-scheduler tunes only how often pairs are attempted and how a neighbor is defined.
+move set tunes only how often pairs are attempted and how a neighbor is defined.
 
 ## What relaxes during the switch
 
@@ -110,7 +110,7 @@ way whichever setting is in force — titrate the model compound at `pH = pKa` a
 50% protonated.
 
 What freezing protects is the *proposal*, not the switch. The nonequilibrium construction is exact
-whichever atoms are pinned. What needs them pinned is the proton-transfer move: the scheduler pairs
+whichever atoms are pinned. What needs them pinned is the proton-transfer move: the move set pairs
 sites on the distance between their titrating hydrogens, and that pairing probability cancels between
 the forward and reverse moves only if the neighbour graph is the same at both ends of the switch.
 `"titratable"` is therefore the smallest freeze that keeps a transfer valid.
@@ -119,13 +119,13 @@ the forward and reverse moves only if the neighbour graph is the same at both en
 
 ```python
 sim = CpHSimulation(topology, system, integrator, sites,
-                    freeze=None, scheduler=Scheduler(pairProbability=0.0))
+                    freeze=None, moveSet=MoveSet(pairProbability=0.0))
 ```
 
 A single-site proposal never reads the geometry, so nothing is left to invalidate. Combining
-`freeze=None` with a scheduler that pairs is refused when the simulation is built, and again on every
+`freeze=None` with a move set that pairs is refused when the simulation is built, and again on every
 sweep against the proposals actually produced — which also catches a `pairProbability` raised after
-construction, or a scheduler of your own that pairs by another rule.
+construction, or a move set of your own that pairs by another rule.
 
 ## The switch and the acceptance rate
 

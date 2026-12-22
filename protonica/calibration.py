@@ -204,7 +204,7 @@ def buildSolvatedModelCompound(
     equilibrationSteps: int = 0,
     pinBoxAfterEquilibration: bool = False,
     freeze: Optional[str] = "solute",
-    scheduler=None,
+    moveSet=None,
     ncmcDriver: Optional[NCMCDriver] = None,
     perturbationSteps: Optional[int] = None,
     propagationSteps: Optional[int] = None,
@@ -291,11 +291,11 @@ def buildSolvatedModelCompound(
         ``pressure``.
     freeze : {"solute", "titratable", None}, default="solute"
         NCMC freeze selection (only affects the validation NCMC switch, not the estimator MD).
-    scheduler : Scheduler, optional
-        Proposal scheduler forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
-        Required in practice for ``freeze=None``: the default scheduler pairs sites
+    moveSet : MoveSet, optional
+        The move set forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
+        Required in practice for ``freeze=None``: the default move set pairs sites
         (``pairProbability=0.25``), which the constructor rejects with mobile hydrogens --
-        pass ``Scheduler(pairProbability=0.0)`` for the single-site-only titration that
+        pass ``MoveSet(pairProbability=0.0)`` for the single-site-only titration that
         ``freeze=None`` is legal with.
     ncmcDriver : NCMCDriver, optional
         The nonequilibrium switching protocol; ``None`` uses ``NCMCDriver()`` (400 perturbation
@@ -385,7 +385,7 @@ def buildSolvatedModelCompound(
     simulation = CpHSimulation(
         modeller.topology, system, integrator, sites,
         platform=platform, platformProperties=platformProperties, freeze=freeze,
-        scheduler=scheduler,
+        moveSet=moveSet,
         ncmcDriver=ncmcDriver,
         perturbationSteps=perturbationSteps, propagationSteps=propagationSteps,
         hybrid=hybrid, referenceEnergies=referenceEnergies,

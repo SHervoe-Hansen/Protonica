@@ -145,7 +145,7 @@ $\log q = 0$ like the single-site move, and histidine is the case that genuinely
 
 ## Sweeping the sites without breaking detailed balance
 
-A scheduler turns these two moves into one sweep per NCMC stage, covering every titratable site exactly
+A move set turns these two moves into one sweep per NCMC stage, covering every titratable site exactly
 once. It partitions the sites into singletons and neighbor pairs. A site with a titrating neighbor is
 paired with one and handed to a transfer move, with a set probability, while every other site is handed
 a single-site move. Two sites count as neighbors when the closest approach of their titrating hydrogens
@@ -171,7 +171,7 @@ all, where there is no pairing probability left to cancel.
 
 ```{seealso}
 The transfer move is {class}`~protonica.moves.PairTransferMove` and the sweep is
-{class}`~protonica.moves.Scheduler`. The move base and its two knobs, `pairProbability` and
-`cutoff`, are set on the Scheduler passed to the simulation, as described in
+{class}`~protonica.moves.MoveSet`. The move base and its two knobs, `pairProbability` and
+`cutoff`, are set on the MoveSet passed to the simulation, as described in
 {doc}`../guide/titration-settings`.
 ```

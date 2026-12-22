@@ -19,7 +19,7 @@ from protonica.calibration import buildSolvatedModelCompound, discoverModelCompo
 from protonica.cphforcefield import CpHForceField
 from protonica.hybrid import HybridGBOptions, debyeKappa
 from protonica.io import loadLog
-from protonica.moves import Scheduler
+from protonica.moves import MoveSet
 from protonica.protonationbuilder import ProtonationBuilder
 from protonica.reporters import FrameLogReporter
 
@@ -108,13 +108,13 @@ def test_reference_energies_record_their_conditions_in_kelvin_and_mol_per_litre(
 
 
 def test_the_scheduler_keeps_its_cutoff_as_a_number_in_nm():
-    assert Scheduler(cutoff=2.0 * unit.angstrom).cutoff == pytest.approx(0.2)
-    assert Scheduler(cutoff=0.25).cutoff == 0.25
-    assert Scheduler().cutoff == 0.2
+    assert MoveSet(cutoff=2.0 * unit.angstrom).cutoff == pytest.approx(0.2)
+    assert MoveSet(cutoff=0.25).cutoff == 0.25
+    assert MoveSet().cutoff == 0.2
     with pytest.raises(ValueError, match="cutoff must be non-negative"):
-        Scheduler(cutoff=-0.1 * unit.nanometer)
+        MoveSet(cutoff=-0.1 * unit.nanometer)
     with pytest.raises(TypeError, match="cutoff"):
-        Scheduler(cutoff=1.0 * unit.picosecond)
+        MoveSet(cutoff=1.0 * unit.picosecond)
 
 
 def test_the_hybrid_options_keep_plain_numbers():

@@ -36,7 +36,7 @@ from protonica.titration_data import (
 from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
 from protonica.ncmc import NCMCDriver, NCMCMove, PropagationKernel
-from protonica.moves import Proposal, Scheduler
+from protonica.moves import Proposal, MoveSet
 
 _REF = mm.Platform.getPlatformByName("Reference")
 _SIGMA, _EPS = 0.30, 0.5
@@ -527,7 +527,7 @@ def _live_sim(pH):
     )
     sim = CpHSimulation(
         top, system, createCpHMDIntegrator(), [site], _REF,
-        scheduler=Scheduler(pairProbability=0.0),
+        moveSet=MoveSet(pairProbability=0.0),
         ncmcDriver=NCMCDriver(numSegments=4,
                                propagationKernel=PropagationKernel(stepsPerSegment=0)))
     sim.setpH(pH)
