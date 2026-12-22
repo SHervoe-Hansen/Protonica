@@ -484,7 +484,10 @@ def test_runCpHMD_syncs_current_state_into_context(dummy_simulation):
     # Desync: move site 0's state-1 global on without advancing bookkeeping (current_state stays 0).
     ctx.setParameter(sim._lambdas.global_name(0, 1), 1.0)
     assert _effective_charge(nb, ctx, 0) == pytest.approx(0.3)       # context effectively in state 1
-    sim.runCpHMD(0, 0)                                               # sync only, no iterations
+    # The Context now sits on a state the simulation did not put there, which is also what a state
+    # loaded straight into it looks like: the bookkeeping still wins, and says so.
+    with pytest.warns(UserWarning, match="did not put there"):
+        sim.runCpHMD(0, 0)                                           # sync only, no iterations
     assert _effective_charge(nb, ctx, 0) == pytest.approx(-0.5)      # state 0 re-asserted into Context
 
 

@@ -811,4 +811,17 @@ class HybridGBMove:
         with the relaxed solvent.
         """
         _, cached = self.relaxation.run(proposal)
-        self.relaxation.accept(proposal, cached)
+        try:
+            self.relaxation.accept(proposal, cached)
+        except BaseException:
+            self.relaxation.abandon(cached)         # the solvent as it was before the relaxation
+            raise
+
+    def abandon(self, cached_state) -> None:
+        """
+        Nothing of this move's to put back when an error or an interrupt arrives before its
+        decision: :meth:`run` moved no coordinates. An accepted move that is interrupted while
+        :meth:`accept` carries it into the explicit system is undone there, by the relaxation switch,
+        and the caller puts the globals back on the old states.
+        """
+        self.relaxation.abandon(None)

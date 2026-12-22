@@ -146,6 +146,37 @@ useful after equilibration so that the reported rate reflects production alone. 
 context manager, so `with build_solvated_model_compound(...) as sim:` closes the log automatically on
 exit.
 
+## Saving and continuing a run
+
+A run is saved and continued with OpenMM's own calls, `saveState` and `loadState`, or `saveCheckpoint`
+and `loadCheckpoint`, or a `CheckpointReporter` among the reporters:
+
+```python
+sim.saveState("run.xml")                 # at the end of a job
+
+sim = ...                                # in the next job: build as before
+sim.setpH(7.0)
+sim.loadState("run.xml")                 # coordinates, velocities, box, step, time, protonation states
+sim.runCpHMD(2000, 1000)
+```
+
+The protonation state of every site is part of what OpenMM saves, and
+{meth}`~protonica.cphsimulation.CpHSimulation.loadState` and
+{meth}`~protonica.cphsimulation.CpHSimulation.loadCheckpoint` take it over, so the run continues from the
+states it stopped in. The solution pH is not saved; set it as for a new run. What the simulation was
+built with stays in force whatever the file was written under: its `freeze` selection, its switch
+length, its temperature.
+
+A file the run cannot be continued from is refused, and the simulation is left as it was: one written
+for other titration sites (build the simulation with the same sites, in the same order), and one in
+which a site sits between two states, as in a lambda window of a calibration. The error says how to
+load such a file as it is.
+
+Two ways of loading bypass all this, because they act on the Context alone: `sim.context.setState(...)`
+and `sim.context.loadCheckpoint(...)`. After either, call `sim.protonation.pullCurrentState()` to take
+the protonation states over; otherwise the next `runCpHMD` continues from the states the simulation had
+before, and warns that it does.
+
 ## Reading the results
 
 ### Titration curves and pKa

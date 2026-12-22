@@ -1094,11 +1094,13 @@ class NCMCMove:
         try:
             work = self.driver.run(self.context, self.compound_integrator, apply_at, arm)
 
-        except Exception:
+        except BaseException:
             # Undo the whole switch, not just the coordinates: the protocol may have failed with the
             # globals part way along the edge, which is a fractional (unphysical) protonation state
             # that no bookkeeping describes. Put them back on the old-state vertices so the Context
-            # again matches the caller's unchanged current_state.
+            # again matches the caller's unchanged current_state. An interrupt counts as a failure
+            # here (hence BaseException): a state or checkpoint saved on the way out of an
+            # interrupted run would otherwise hold a switch that was never decided.
             restore_state(self.context, cached)
             apply_at(0.0)
             self._converted = False
@@ -1106,6 +1108,27 @@ class NCMCMove:
             raise
 
         return work, cached
+
+    def abandon(self, cached_state) -> None:
+        """
+        Put the coordinates back where :meth:`run` found them, for a move that ends in neither an
+        acceptance nor a rejection: an error or an interrupt arrived between the switch and its
+        decision, and the chain stops there.
+
+        The pre-switch positions, velocities and box are restored as they were, with no velocity
+        protocol. The globals are the caller's to put back on the old states
+        (:class:`~protonica.titration.TitrationManager` does both).
+
+        Parameters
+        ----------
+        cached_state : tuple or None
+            The snapshot :meth:`run` returned, or ``None`` if :meth:`run` did not return, in which
+            case it has undone its own switch already.
+        """
+        self._converted = False
+        self._reversal = None
+        if cached_state is not None:
+            restore_state(self.context, cached_state)
 
     def accept(self, proposal, cached_state):
         """

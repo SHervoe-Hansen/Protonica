@@ -196,14 +196,12 @@ which pH, where the alternation of the pairs stood, and the acceptance counts) i
 exchange log by `resume=True`. And the output files are appended to instead of replaced.
 
 ```python
-import json
 from protonica.io import CpHMDLogWriter
 
 name = f"replica_{MPI.COMM_WORLD.rank}"
 sim = ...                                                  # build as before, without equilibrating
-sim.loadState(f"{name}.xml")                               # coordinates, velocities, box, step, time
-with open(f"{name}.json") as handle:
-    sim.protonation.setStateVector(json.load(handle))      # the protonation states
+sim.loadState(f"{name}.xml")                               # coordinates, velocities, box, step, time,
+                                                           # and the protonation states
 
 remd = PHReplicaExchange(sim, ladder, exchange_log="exchange.log", resume=True)
 sim.reporters.append(FrameLogReporter(app.XTCReporter(f"{name}.xtc", 5000, append=True),
@@ -212,11 +210,15 @@ sim.protonation_log = CpHMDLogWriter.open_existing(f"{name}.pro")
 remd.run(cycles=300_000, md_steps_per_cycle=250)
 
 sim.saveState(f"{name}.xml")                               # for the next continuation
-with open(f"{name}.json", "w") as handle:
-    json.dump([int(state) for state in sim.protonation.getStateVector()], handle)
 ```
 
-The first part of the run ends with the same last four lines. `resume=True` continues from the last
+A saved state holds the protonation state of every site next to the coordinates, and
+{meth}`~protonica.cphsimulation.CpHSimulation.loadState` (like
+{meth}`~protonica.cphsimulation.CpHSimulation.loadCheckpoint`) reads them back, so nothing else has to
+be written for them; {doc}`running-cphmd` describes what a load keeps and what it refuses. Load before
+the `PHReplicaExchange` is made, which reads the replica's step from the simulation.
+
+The first part of the run ends with the same last line. `resume=True` continues from the last
 round in the exchange log, so the state of every replica must be the one it had when that round was
 written. That is the case when the state is saved after `run` has returned and nothing ran afterwards.
 The walltime is therefore best budgeted inside the script, with `run` called for as many cycles as fit

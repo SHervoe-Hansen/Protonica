@@ -40,6 +40,8 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+import struct
+import warnings
 from typing import Any, Dict, Optional, Sequence
 from openmm.app import Simulation
 import openmm as mm
@@ -55,11 +57,56 @@ from .titration_data import (SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL, forei
                              has_state_dependent_terms)
 from .titration import reference_energy_force_field, reference_energy_path
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch, steppedSwitchNeeded,
-                         MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
+                         MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_MOBILE_VARIABLE)
 from .protonationbuilder import bindNonbondedExceptions
 from .io import SWEEP_LOG_FORMAT, CpHMDLogWriter
-from .offsets import ProtonationLambdas
+from .offsets import GLOBAL_PREFIX, ProtonationLambdas
 from .hybrid import HybridGBOptions
+
+# What a protonation global is set to before a checkpoint of unknown layout is loaded, so that one
+# the checkpoint did not carry is told from one it did (see CpHSimulation.loadCheckpoint). No state
+# and no lambda window puts a global there.
+_NOT_IN_CHECKPOINT = -1.0e30
+
+# How an OpenMM checkpoint begins (ContextImpl::createCheckpoint, unchanged from 8.2 to 8.5): these
+# bytes, the platform's name, the number of particles, then every global parameter by name.
+_CHECKPOINT_MAGIC = b"OpenMM Binary Checkpoint\n\x00"
+
+
+def _checkpointParameters(data: bytes) -> Optional[Dict[str, float]]:
+    """
+    Return the global parameters a checkpoint holds, read from its head without loading it.
+
+    ``None`` if the bytes are not laid out as OpenMM writes a checkpoint's head (a later version may
+    change it; the caller then has to load the checkpoint to see what it holds). Reading the head
+    first is what lets a checkpoint written for other titration sites be refused untouched: loading
+    one adds the parameters this Context does not have to it for good.
+    """
+    def integer(offset):
+        return struct.unpack_from("=i", data, offset)[0], offset + 4
+
+    def text(offset):
+        length, offset = integer(offset)
+        if length < 0 or offset + length > len(data):
+            raise ValueError("a string runs past the end")
+        return data[offset:offset + length].decode("utf-8"), offset + length
+
+    if not data.startswith(_CHECKPOINT_MAGIC):
+        return None
+    try:
+        _platform, offset = text(len(_CHECKPOINT_MAGIC))
+        _particles, offset = integer(offset)
+        count, offset = integer(offset)
+        if count < 0:
+            return None
+        parameters: Dict[str, float] = {}
+        for _ in range(count):
+            name, offset = text(offset)
+            parameters[name] = struct.unpack_from("=d", data, offset)[0]
+            offset += 8
+        return parameters
+    except (struct.error, ValueError, UnicodeDecodeError):
+        return None
 
 
 def _resolve_ncmc_driver(ncmc_driver, perturbation_steps, propagation_steps):
@@ -520,9 +567,229 @@ class CpHSimulation(Simulation):
         # Solution pH for the acceptance bias; None until setpH is called (getpH then raises).
         self.pH: Optional[float] = None
 
+        # What the switching propagator holds that belongs to this simulation and not to a saved
+        # state: the constants and work variables of its program, and the freeze mask. A state file
+        # and a checkpoint store them next to the coordinates, so loading one replaces them with
+        # those of the simulation that wrote it; loadState and loadCheckpoint put these back. Only a
+        # propagator this package built (recognized by its mask) is treated so: a caller's own keeps
+        # whatever a load gives it.
+        propagator = self.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+        self._propagatorIsOurs = isinstance(propagator, mm.CustomIntegrator) and any(
+            propagator.getPerDofVariableName(i) == NCMC_MOBILE_VARIABLE
+            for i in range(propagator.getNumPerDofVariables()))
+        self._propagatorGlobals: Dict[str, float] = {
+            propagator.getGlobalVariableName(i): propagator.getGlobalVariable(i)
+            for i in range(propagator.getNumGlobalVariables())} if self._propagatorIsOurs else {}
+
     @property
     def titrationSites(self):
         return self.titration.titration_data.titration_sites
+
+    # ----------------------------------------------------------------------
+    # Saved states and checkpoints
+    # ----------------------------------------------------------------------
+    def loadState(self, file) -> None:
+        """
+        Load a state saved with :meth:`~openmm.app.Simulation.saveState`, protonation states
+        included.
+
+        A saved state holds the protonation state of every site, in the global parameters the
+        switches drive, next to the coordinates, velocities, box, step count and time. This reads
+        them back into the sites' ``current_state`` as well as into the Context, so that the next
+        :meth:`runCpHMD` continues from the saved protonation states. (The base method restores the
+        Context alone, and the next ``runCpHMD`` would then put the sites back into the states the
+        simulation was built in.) What belongs to this simulation and not to the file is kept: the
+        structural integrator stays the current one, and the switching propagator keeps its freeze
+        mask and its protocol, even if the file was written under another ``freeze`` or another
+        switch length. The solution pH is not part of a saved state; set it with :meth:`setpH`.
+
+        The file is checked before anything is loaded, and a file that is refused leaves the
+        simulation as it was.
+
+        Parameters
+        ----------
+        file : str or file
+            The state file, or an open file-like object, as for the base method.
+
+        Raises
+        ------
+        ValueError
+            If the file holds the protonation states of other titration sites than this
+            simulation's, or if a site sits between two states in it (it was written inside a
+            lambda window of a calibration, or while a switch was under way).
+
+        Warns
+        -----
+        UserWarning
+            If the file holds no protonation states at all (a state of a plain simulation of the
+            same system, or one serialized without its parameters). Coordinates and the rest are
+            loaded, and the sites keep the states they have.
+
+        Notes
+        -----
+        To load a file as it is, without the checks and without touching the sites' states (a lambda
+        window to be continued, say), call the base method, ``openmm.app.Simulation.loadState(
+        simulation, file)``, and note that :meth:`runCpHMD` then starts from the sites' own states.
+        ``Context.setState`` bypasses this method in the same way; follow it with
+        :meth:`ProtonationController.pullCurrentState
+        <protonica.protonation.ProtonationController.pullCurrentState>` to take the states over.
+        """
+        if isinstance(file, str):
+            with open(file, "r") as handle:
+                xml = handle.read()
+        else:
+            xml = file.read()
+        state = mm.XmlSerializer.deserialize(xml)
+        try:
+            parameters = dict(state.getParameters())
+        except Exception:                               # serialized without its parameters
+            parameters = {}
+        carried = self._checkProtonationGlobals(
+            {name: value for name, value in parameters.items() if name.startswith(GLOBAL_PREFIX)},
+            "state file")
+        backup = self.context.createCheckpoint()
+        try:
+            # OpenMM applies the coordinates and the step count first and may still refuse what
+            # follows (a parameter this System does not have), hence the way back.
+            self.context.setState(state)
+        except BaseException:
+            self.context.loadCheckpoint(backup)
+            raise
+        self._afterLoad(carried, "state file")
+
+    def loadCheckpoint(self, file) -> None:
+        """
+        Load a checkpoint saved with :meth:`~openmm.app.Simulation.saveCheckpoint`, protonation
+        states included.
+
+        As :meth:`loadState`, for the binary checkpoint: the protonation states the checkpoint
+        holds become the sites' ``current_state``, what belongs to this simulation is kept, and a
+        checkpoint that is refused leaves the simulation as it was. The protonation states are read
+        from the checkpoint's head before anything is loaded.
+
+        Parameters
+        ----------
+        file : str or file
+            The checkpoint file, or an open binary file-like object, as for the base method.
+
+        Raises
+        ------
+        ValueError
+            If the checkpoint holds the protonation states of only some of this simulation's sites
+            (it was written for other titration sites), or if a site sits between two states in it.
+
+        Warns
+        -----
+        UserWarning
+            If the checkpoint holds no protonation states at all; the sites keep theirs.
+
+        Notes
+        -----
+        ``openmm.app.Simulation.loadCheckpoint(simulation, file)`` loads a checkpoint as it is,
+        without the checks and without touching the sites' states.
+        """
+        if isinstance(file, str):
+            with open(file, "rb") as handle:
+                data = handle.read()
+        else:
+            data = file.read()
+        held = _checkpointParameters(data)
+        backup = self.context.createCheckpoint()
+        try:
+            if held is not None:
+                carried = self._checkProtonationGlobals(
+                    {name: value for name, value in held.items() if name.startswith(GLOBAL_PREFIX)},
+                    "checkpoint")
+                self.context.loadCheckpoint(data)
+            else:
+                # A layout this version does not know: the checkpoint has to be loaded to be read.
+                # Loading leaves a parameter the checkpoint does not carry as it was, so mark this
+                # simulation's protonation globals first; one that still carries the mark afterwards
+                # was not in the file.
+                for name in self._lambdas.names():
+                    self.context.setParameter(name, _NOT_IN_CHECKPOINT)
+                self.context.loadCheckpoint(data)
+                loaded = self.context.getParameters()
+                carried = self._checkProtonationGlobals(
+                    {name: loaded[name] for name in loaded.keys()
+                     if name.startswith(GLOBAL_PREFIX) and loaded[name] != _NOT_IN_CHECKPOINT},
+                    "checkpoint")
+                if not carried:
+                    self.protonation.pushCurrentState()     # the marks go; the sites keep their states
+        except BaseException:
+            self.context.loadCheckpoint(backup)
+            raise
+        self._afterLoad(carried, "checkpoint")
+
+    def _checkProtonationGlobals(self, found: Dict[str, float], what: str) -> bool:
+        """
+        Check the protonation globals a saved state or checkpoint carries against this simulation.
+
+        ``found`` maps each protonation global the file carries to its value. Returns whether the
+        file carries this simulation's protonation states (``False``: it carries none, which the
+        caller reports); raises if it carries those of other sites, or a site between two states.
+        """
+        own = self._lambdas.names()
+        if not found or not own:
+            if found:
+                raise ValueError(
+                    f"The {what} holds protonation states ({', '.join(sorted(found))}), and this "
+                    f"simulation has no site with more than one state. It was written for other "
+                    f"titration sites; build the simulation with the sites it was saved with.")
+            return False
+        if set(found) != set(own):
+            only_file = sorted(set(found) - set(own))
+            missing = sorted(set(own) - set(found))
+            raise ValueError(
+                f"The {what} was written for other titration sites than this simulation's: "
+                + "; ".join(part for part in (
+                    f"it holds {', '.join(only_file)}, which this simulation does not have"
+                    if only_file else "",
+                    f"it lacks {', '.join(missing)}" if missing else "") if part)
+                + ". Build the simulation with the sites, in the order, it was saved with.")
+        states = self._lambdas.decode(found)
+        between = [index for index, state in enumerate(states) if state is None]
+        if between:
+            sites = self.protonation.titration_sites
+            raise ValueError(
+                f"In the {what}, "
+                + "; ".join(
+                    f"site {index} ({sites[index].residue_name}, residue {sites[index].residue_index}) "
+                    f"sits between two protonation states ("
+                    + ", ".join(f"{name} = {found[name]:g}" for name in self._lambdas.site_names(index))
+                    + ")" for index in between)
+                + ". It was written in a lambda window of a calibration or while a switch was under "
+                  "way, so it holds no protonation state to continue from. To load it as it is, "
+                  "without touching the sites' states, use the base class's method, "
+                  f"openmm.app.Simulation.{'loadState' if what == 'state file' else 'loadCheckpoint'}"
+                  "(simulation, file).")
+        return True
+
+    def _afterLoad(self, carried: bool, what: str) -> None:
+        """
+        Finish a load: keep what is this simulation's, and take the protonation states over.
+
+        A saved state and a checkpoint carry the integrator's variables. The structural integrator
+        is made the current one, and a propagator this package built gets its own program variables
+        and freeze mask back, so that the simulation runs the protocol it was built for whatever
+        simulation wrote the file. Then the sites' ``current_state`` is read from the Context, or,
+        for a file without protonation states, left alone with a warning.
+        """
+        compound = self.compoundIntegrator
+        if isinstance(compound, mm.CompoundIntegrator):
+            compound.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
+        if self._propagatorIsOurs:
+            propagator = compound.getIntegrator(NCMC_INTEGRATOR_INDEX)
+            for name, value in self._propagatorGlobals.items():
+                propagator.setGlobalVariableByName(name, value)
+            setFrozenAtoms(propagator, self.frozen_atoms or set(), self.system.getNumParticles())
+        if carried:
+            self.protonation.pullCurrentState()
+        elif self._lambdas.names():
+            warnings.warn(
+                f"The {what} holds no protonation states (it was not saved by a constant-pH "
+                f"simulation of these sites), so the coordinates were loaded and every site keeps "
+                f"the state it had: {self.protonation.getStateVector()}.", UserWarning, stacklevel=3)
 
     # ----------------------------------------------------------------------
     # pH handling
@@ -832,7 +1099,10 @@ class CpHSimulation(Simulation):
         Before the first iteration the current protonation bookkeeping is pushed into the
         Context (:meth:`ProtonationController.pushCurrentState`), so the dynamics run with the
         charges of each site's ``current_state`` even if the ``System`` was parameterized in a
-        different state. MD reporters attached to :attr:`reporters` fire during the MD portion
+        different state. A Context that holds other states because something was loaded straight
+        into it (``Context.setState``, ``Context.loadCheckpoint``) is overwritten likewise, with a
+        warning; :meth:`loadState` and :meth:`loadCheckpoint` take the saved states over instead. MD
+        reporters attached to :attr:`reporters` fire during the MD portion
         of each iteration, as for a plain :class:`~openmm.app.Simulation`. The solution pH is
         read from :meth:`getpH` and held fixed across the run.
 
@@ -882,7 +1152,19 @@ class CpHSimulation(Simulation):
 
         # Run the dynamics with each site's current_state charges: the Context may have been
         # parameterized in a different state (e.g. the force-field build state), so assert the
-        # bookkeeping into it before propagating. Idempotent once the two already agree.
+        # bookkeeping into it before propagating. Idempotent once the two already agree. If the
+        # Context holds states that something else put there, the push is about to undo them, and
+        # whoever loaded them straight into the Context is told so.
+        outside = self.protonation.getStatesSetOutside()
+        if outside is not None:
+            warnings.warn(
+                f"The Context holds the protonation states {outside}, which this simulation did "
+                f"not put there (Context.setState, Context.loadCheckpoint or Context.reinitialize "
+                f"was called on it). runCpHMD continues from the simulation's own states, "
+                f"{self.protonation.getStateVector()}. To continue from the Context's, call "
+                f"simulation.protonation.pullCurrentState() first, or load with "
+                f"simulation.loadState() or simulation.loadCheckpoint(), which do.",
+                UserWarning, stacklevel=2)
         self.protonation.pushCurrentState()
 
         for _ in range(iterations):

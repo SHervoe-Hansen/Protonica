@@ -54,7 +54,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 import openmm as mm
 
@@ -64,6 +64,11 @@ from .titration_data import NonBondedParams, TitrationSite
 # exception that does not change between the reference state and state ``s`` needs no coupling to
 # state ``s``'s global parameter. Purely an optimization; correctness does not depend on it.
 _MIN_OFFSET_SCALE = 1e-12
+
+#: What every global parameter of a :class:`ProtonationLambdas` map is named after: the prefix,
+#: then the site index and the state index. A saved state or checkpoint carries the globals under
+#: these names, which is how one written for other titration sites is told apart.
+GLOBAL_PREFIX = "protonica_lambda_"
 
 
 class ProtonationLambdas:
@@ -119,7 +124,7 @@ class ProtonationLambdas:
 
     @staticmethod
     def _global_name(site_index: int, state_index: int) -> str:
-        return f"protonica_lambda_{site_index}_{state_index}"
+        return f"{GLOBAL_PREFIX}{site_index}_{state_index}"
 
     def global_name(self, site_index: int, state_index: int) -> str:
         """
@@ -313,6 +318,31 @@ class ProtonationLambdas:
                 f"{len(self.titration_sites)} sites.")
         for site_index, state_index in enumerate(state_vector):
             self.set_state(context, site_index, int(state_index))
+
+    def decode(self, values: Mapping[str, float]) -> List[Optional[int]]:
+        """
+        Return the state of every site that a set of global-parameter values selects.
+
+        The inverse of :meth:`vertex`, site by site. ``values`` maps this map's global names to
+        their values: a Context's parameters, or those stored in a saved state. A site whose globals
+        sit on the vertex of one of its states decodes to that state's index, and a site whose
+        globals sit anywhere else (part way along an edge, as inside a switch or a lambda window)
+        decodes to ``None``. The comparison is exact: every write that selects a state stores 0.0 or
+        1.0, and a state file or a checkpoint returns them bit for bit. A site with one state owns no
+        global and decodes to that state.
+
+        Raises
+        ------
+        KeyError
+            If ``values`` lacks one of this map's globals.
+        """
+        states: List[Optional[int]] = []
+        for site_index, site in enumerate(self.titration_sites):
+            held = {name: float(values[name]) for name in self._names[site_index].values()}
+            states.append(next(
+                (state_index for state_index in range(len(site.protonation_states))
+                 if self.vertex(site_index, state_index) == held), None))
+        return states
 
     def edge(self, site_index: int, from_state: int,
              to_state: int) -> Dict[str, Tuple[float, float]]:

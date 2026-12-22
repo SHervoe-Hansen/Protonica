@@ -43,7 +43,7 @@ __author__ = "Stefan Hervø-Hansen"
 from openmm import NonbondedForce
 import numbers
 import warnings
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 
 def _validate_int(value: Any, label: str) -> None:
@@ -175,6 +175,14 @@ class ProtonationController:
                     f"current_state {site.current_state!r} out of range for "
                     f"{n_states} state(s)."
                 )
+
+        # The state vector this controller last put into the Context. A CpHSimulation builds its
+        # Context on the sites' current states and then builds this controller, so the two agree
+        # from the start. It tells a state changed here (a site's current_state edited by hand,
+        # which the next push applies) from a Context changed from outside (a state or checkpoint
+        # loaded straight into it), which the next push would silently undo: see
+        # :meth:`getStatesSetOutside`.
+        self._written: List[int] = [int(site.current_state) for site in self.titration_sites]
 
     # ------------------------------------------------------------------
     # Validation helpers
@@ -331,6 +339,7 @@ class ProtonationController:
             Index of the protonation state to apply.
         """
         self._lambdas.set_state(self.context, site_index, state_index)
+        self._written[site_index] = int(state_index)
 
     def _commitPending(self, pending):
         """
@@ -462,8 +471,88 @@ class ProtonationController:
         vertex. Useful once after building to establish a consistent starting point, and to
         re-assert control after the NCMC switching protocol left the globals mid-switch.
         """
-        self._lambdas.set_state_vector(
-            self.context, [site.current_state for site in self.titration_sites])
+        states = [int(site.current_state) for site in self.titration_sites]
+        self._lambdas.set_state_vector(self.context, states)
+        self._written = states
+
+    # ------------------------------------------------------------------
+    # Reading the Context back
+    # ------------------------------------------------------------------
+
+    def getContextStateVector(self) -> List[Optional[int]]:
+        """
+        Return the protonation state the Context holds for every site.
+
+        Read from the sites' global parameters, not from the bookkeeping: the state whose vertex a
+        site's globals sit on, or ``None`` for a site whose globals sit on none (part way through a
+        switch, or in a lambda window of a calibration). It equals :meth:`getStateVector` except
+        between a write to one side and the next synchronization: after ``current_state`` is edited
+        by hand and before it is pushed, or after something is loaded straight into the Context.
+
+        Returns
+        -------
+        list of (int or None)
+            One entry per site, in site order.
+        """
+        parameters = self.context.getParameters()
+        return self._lambdas.decode({name: parameters[name] for name in self._lambdas.names()})
+
+    def getStatesSetOutside(self) -> Optional[List[int]]:
+        """
+        Return the states the Context holds if something other than this controller put them there.
+
+        ``None`` in ordinary operation, when the Context holds what this controller last wrote, and
+        also when the Context sits on no state at all (a lambda window, which whoever set it
+        restores). Otherwise the Context's state vector: a state file or a checkpoint was loaded
+        straight into the Context, or the Context was reinitialized, and the bookkeeping does not
+        know. :meth:`pushCurrentState` would overwrite those states with the bookkeeping's and
+        :meth:`pullCurrentState` adopts them; :meth:`~protonica.cphsimulation.CpHSimulation.runCpHMD`
+        warns before it pushes.
+        """
+        held = self.getContextStateVector()
+        if any(state is None for state in held) or held == self._written:
+            return None
+        return held
+
+    def pullCurrentState(self) -> List[int]:
+        """
+        Make the bookkeeping what the Context holds: the inverse of :meth:`pushCurrentState`.
+
+        For a Context whose protonation states were set without this controller, which is what
+        loading a saved state or a checkpoint does. :meth:`CpHSimulation.loadState
+        <protonica.cphsimulation.CpHSimulation.loadState>` and :meth:`CpHSimulation.loadCheckpoint
+        <protonica.cphsimulation.CpHSimulation.loadCheckpoint>` call it; call it yourself after
+        ``Context.setState()`` or ``Context.loadCheckpoint()``, which bypass them.
+
+        Returns
+        -------
+        list of int
+            The state of every site, now also each site's ``current_state``.
+
+        Raises
+        ------
+        ValueError
+            If a site's globals sit on none of its states, as they do part way through a switch or
+            in a lambda window. Nothing is changed then.
+        """
+        held = self.getContextStateVector()
+        off = [index for index, state in enumerate(held) if state is None]
+        if off:
+            parameters = self.context.getParameters()
+            raise ValueError(
+                "The Context holds no protonation state for "
+                + "; ".join(
+                    f"site {index} ({self.titration_sites[index].residue_name}, residue "
+                    f"{self.titration_sites[index].residue_index}: "
+                    + ", ".join(f"{name} = {parameters[name]:g}"
+                                for name in self._lambdas.site_names(index)) + ")"
+                    for index in off)
+                + ". Its parameters sit between two states, as inside a switch or in a lambda window "
+                  "of a calibration, so there is nothing to read back.")
+        for site, state in zip(self.titration_sites, held):
+            site.current_state = int(state)
+        self._written = [int(state) for state in held]
+        return list(self._written)
 
     # ------------------------------------------------------------------
     # Observables

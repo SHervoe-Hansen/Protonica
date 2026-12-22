@@ -713,26 +713,38 @@ class TitrationManager:
         # Snapshot programmatic state vector to allow easy reversion
         state_vector_snapshot = self.protonation.getStateVector()
 
-        # Execute the move: the NCMC switch (which modifies the OpenMM parameters and coordinates
-        # as it goes), or the hybrid move's GB evaluation (which touches neither).
-        work, cached_context = self.move.run(proposal)
-        self.n_switches += 1
+        cached_context = None
+        try:
+            # Execute the move: the NCMC switch (which modifies the OpenMM parameters and
+            # coordinates as it goes), or the hybrid move's GB evaluation (which touches neither).
+            work, cached_context = self.move.run(proposal)
+            self.n_switches += 1
 
-        accepted = self._acceptMove(proposal, work, log_correction)
+            accepted = self._acceptMove(proposal, work, log_correction)
 
-        if accepted:
-            # Nothing for the NCMC switch to do, the Context is already there; the hybrid move
-            # switches the explicit charges and relaxes the solvent now.
-            self.move.accept(proposal, cached_context)
-            self._applyProposal(proposal)
-            self.n_accepted += 1
-            return True
+            if accepted:
+                # Nothing for the NCMC switch to do, the Context is already there; the hybrid move
+                # switches the explicit charges and relaxes the solvent now.
+                self.move.accept(proposal, cached_context)
+                self._applyProposal(proposal)
+                self.n_accepted += 1
+                return True
 
-        # Move rejected: restore the original particle parameters and coordinate states
-        self.protonation.setStateVector(state_vector_snapshot)
-        self.move.reject(cached_context)
+            # Move rejected: restore the original particle parameters and coordinate states
+            self.protonation.setStateVector(state_vector_snapshot)
+            self.move.reject(cached_context)
 
-        return False
+            return False
+
+        except BaseException:
+            # The move ended in neither an acceptance nor a rejection: an error in the criterion (a
+            # reference energy that is missing, say) or an interrupt, anywhere from the switch to
+            # the bookkeeping. Leave the simulation as the move found it, states and coordinates,
+            # so that the Context never keeps a switch nobody decided on: a state or a checkpoint
+            # saved on the way out would restore it as the protonation state.
+            self.protonation.setStateVector(state_vector_snapshot)
+            self.move.abandon(cached_context)
+            raise
 
     def _acceptMove(self, proposal: Proposal, work: Any, log_correction: float = 0.0) -> bool:
         """
