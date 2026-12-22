@@ -50,7 +50,7 @@ sim = buildSolvatedModelCompound(
     hybrid=HybridGBOptions(),                       # the hybrid engine, Amber's settings
 )
 
-sim.setpH(4.0)
+sim.pH = 4.0
 sim.runCpHMD(1000, 250, record=False)               # equilibrate: 1000 sweeps, 0.5 ps MD each
 sim.openProtonationLog("asp_hybrid.pro", systemName="ACE-ASP-NME", overwrite=True)
 sim.runCpHMD(20_000, 250)                           # production: 10 ns, one record per sweep
@@ -130,7 +130,7 @@ sim.context.setPositions(solvated.positions)
 sim.minimizeEnergy()
 sim.context.setVelocitiesToTemperature(temperature)
 sim.step(500_000)                                   # 1 ns of plain MD first
-sim.setpH(4.0)
+sim.pH = 4.0
 sim.runCpHMD(10_000, 250, record=False)             # 5 ns of constant-pH equilibration
 sim.openProtonationLog("hewl_pH4.pro", systemName="HEWL", overwrite=True)
 sim.runCpHMD(100_000, 250)                          # 50 ns of production

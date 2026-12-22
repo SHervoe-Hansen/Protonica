@@ -128,8 +128,8 @@ class FrameLogReporter:
     Notes
     -----
     The simulation must be a :class:`~protonica.cphsimulation.CpHSimulation` whose pH is set
-    (:meth:`~protonica.cphsimulation.CpHSimulation.setpH`, which
-    :class:`~protonica.replica_exchange.PHReplicaExchange` calls) before the first frame is due.
+    (:attr:`~protonica.cphsimulation.CpHSimulation.pH`, which
+    :class:`~protonica.replica_exchange.PHReplicaExchange` assigns) before the first frame is due.
     A frame whose pH is unknown could not be placed afterwards, so :meth:`report` raises instead
     of writing one. For MD that runs before the pH is set, such as an equilibration, attach the
     reporter afterwards.
@@ -199,7 +199,7 @@ class FrameLogReporter:
         record = dict(
             step=int(simulation.currentStep),
             time=float(state.getTime().value_in_unit(unit.picosecond)),
-            pH=float(simulation.getpH()),
+            pH=float(simulation.pH),
             states={str(site.residueIndex): int(site.currentState)
                     for site in simulation.titrationSites},
         )
@@ -223,11 +223,11 @@ class FrameLogReporter:
 
     def _open(self, simulation: Any) -> None:
         """Create the frame log, or reopen it in step with the trajectory it continues."""
-        for needed in ("getpH", "titrationSites", "_buildLogHeader"):
+        for needed in ("titrationSites", "_buildLogHeader"):
             if not hasattr(simulation, needed):
                 raise TypeError("FrameLogReporter records the pH and protonation states of a "
                                 f"CpHSimulation; {type(simulation).__name__} has none.")
-        simulation.getpH()                              # raises if the pH is not set yet
+        simulation.pH                                   # noqa: B018 (raises if the pH is not set yet)
 
         sweep_log = getattr(simulation, "protonationLog", None)
         defaults = sweep_log.header if sweep_log is not None else {}

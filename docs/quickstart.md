@@ -28,7 +28,7 @@ sim = buildSolvatedModelCompound(
 
 # 3. Set the solution pH and run: each iteration is `mdStepsPerIteration` steps of MD
 #    followed by one NCMC titration sweep (every site attempts to change state once).
-sim.setpH(4.0)
+sim.pH = 4.0
 sim.openProtonationLog("asp_states.pro", systemName="ACE-ASP-NME", overwrite=True)
 sim.runCpHMD(iterations=500, mdStepsPerIteration=1000)   # 500 sweeps · 2 ps MD each
 sim.closeProtonationLog()

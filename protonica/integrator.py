@@ -824,6 +824,40 @@ def rebuildWithNCMCSwitch(compoundIntegrator: Any,
     return rebuilt
 
 
+def compoundFromLangevin(integrator: LangevinMiddleIntegrator) -> CompoundIntegrator:
+    """
+    Wrap a stock ``LangevinMiddleIntegrator`` in the compound integrator constant-pH MD runs with.
+
+    This is what lets a script build its integrator as any OpenMM script does and hand it to
+    :class:`~protonica.cphsimulation.CpHSimulation`. The structural integrator of the compound
+    takes the caller's temperature, friction, step size, constraint tolerance, integration force
+    groups and random number seed; the switching propagator takes the same step size and
+    tolerance. The caller's own object is read and not used again: the integrator in use is the
+    simulation's ``integrator``.
+
+    Parameters
+    ----------
+    integrator : openmm.LangevinMiddleIntegrator
+        The integrator the structural dynamics are to run with. Not yet bound to a ``Context``.
+
+    Returns
+    -------
+    openmm.CompoundIntegrator
+        As from :func:`createCpHMDIntegrator`, configured like ``integrator``.
+    """
+    compound = createCpHMDIntegrator(
+        langevinTemperature=integrator.getTemperature(),
+        langevinFrictionCoefficient=integrator.getFriction(),
+        langevinStepSize=integrator.getStepSize(),
+        langevinConstraintTolerance=integrator.getConstraintTolerance(),
+        vvStepSize=integrator.getStepSize(),
+        vvConstraintTolerance=integrator.getConstraintTolerance())
+    structural = compound.getIntegrator(MD_INTEGRATOR_INDEX)
+    structural.setIntegrationForceGroups(integrator.getIntegrationForceGroups())
+    structural.setRandomNumberSeed(integrator.getRandomNumberSeed())
+    return compound
+
+
 def _factorySettings(compoundIntegrator: Any) -> Optional[Dict[str, Any]]:
     """
     Return the arguments :func:`createCpHMDIntegrator` gave the two integrators of a compound it

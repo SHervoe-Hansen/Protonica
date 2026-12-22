@@ -87,7 +87,7 @@ def _cys_model_compound(precision="mixed", padding=1.0, **switch_kwargs):
         platform=CUDA, platformProperties={"Precision": precision},
         **switch_kwargs,
     )
-    sim.setpH(8.5)                                          # CYS pKa
+    sim.pH = 8.5                                          # CYS pKa
     return sim
 
 

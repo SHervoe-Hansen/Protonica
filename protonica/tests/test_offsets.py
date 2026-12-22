@@ -530,7 +530,7 @@ def _live_sim(pH):
         moveSet=MoveSet(pairProbability=0.0),
         ncmcDriver=NCMCDriver(numSegments=4,
                                propagationKernel=PropagationKernel(stepsPerSegment=0)))
-    sim.setpH(pH)
+    sim.pH = pH
     sim.context.setPositions(
         [mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 7)

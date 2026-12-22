@@ -380,7 +380,7 @@ def test_hybrid_runCpHMD_follows_the_reference_energy(solvated_hybrid):
     # holds it there; SingleSiteMove may propose null stays, so sweep until it has moved.
     sim = solvated_hybrid
     site = sim.titrationSites[0]
-    sim.setpH(4.0)
+    sim.pH = 4.0
     # dG_ref enters as +nu*dG_ref, the correction that cancels the force field's own protonation
     # energy, so a large negative value favors protonation and a large positive one disfavors it.
     for dg_ref, protons in ((-1.0e4, 1), (1.0e4, 0)):
@@ -649,5 +649,5 @@ def test_hybrid_model_compound_titrates_with_the_shipped_reference_energies():
     )
     assert sim.titration.grefMap["metadata"]["model"] == "hybrid_obc1"
     assert set(sim.titration.grefMap["residues"]["HIP"]) == {"HD1", "HE2"}
-    sim.setpH(6.4)
+    sim.pH = 6.4
     sim.runCpHMD(3, 2, record=False)

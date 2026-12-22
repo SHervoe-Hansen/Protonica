@@ -244,7 +244,7 @@ class PHReplicaExchange:
         self._rng = np.random.default_rng(seed if self._round == 0 else [seed, self._round])
         self.numAttempted = np.array(attempted, dtype=int)
         self.numAccepted = np.array(accepted, dtype=int)
-        simulation.setpH(self.ladder[self.pHIndex])
+        simulation.pH = self.ladder[self.pHIndex]
 
     @property
     def pH(self) -> float:
@@ -277,7 +277,7 @@ class PHReplicaExchange:
         moved = new_index[self.comm.rank] != self.pHIndex
         self.pHIndex = new_index[self.comm.rank]
         if moved:
-            self.simulation.setpH(self.pH)
+            self.simulation.pH = self.pH
         return moved
 
     def run(self, cycles: int, mdStepsPerCycle: int, *, exchangeEvery: int = 1,

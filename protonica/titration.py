@@ -696,7 +696,7 @@ class TitrationManager:
         if self.prescreen is not None:
             inherent = self.prescreen.inherentBiasKT(
                 proposal, self.titrationData.titrationSites, self.pKaMap,
-                float(self.simulation.getpH()))
+                float(self.simulation.pH))
             log_g, log_g_rev = self.prescreen.logStage1(inherent)
             if log_g < 0.0:
                 # Run the switch with probability g: stop when u >= g, i.e. ln u >= ln g (u = 0
@@ -789,7 +789,7 @@ class TitrationManager:
         # Thermal energy RT from the simulation's internal helper (intentional collaborator access).
         # noinspection PyProtectedMember
         rtEnergy = self.simulation._RT()
-        pH = float(self.simulation.getpH())
+        pH = float(self.simulation.pH)
 
         bias = protonationBias(
             proposal,

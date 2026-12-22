@@ -1967,7 +1967,7 @@ def titrationFraction(simulation: "CpHSimulation", transform: Transformation,
     residues = simulation.titration.grefMap.setdefault("residues", {})
     residues.setdefault(site.referenceKey, {})[transform.key] = float(referenceEnergy)
 
-    simulation.setpH(pH)
+    simulation.pH = pH
     protonated_pc = site.protonationStates[transform.protonatedState].protonCount
 
     protonated = 0

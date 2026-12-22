@@ -241,14 +241,26 @@ def test_freeze_applies_mask_to_the_ncmc_integrator(dummy_system, dummy_titratio
 # pH handling + construction error branches
 # ---------------------------------------------------------------------------
 
-def test_getpH_before_setpH_raises(dummy_simulation):
+def test_reading_the_pH_before_it_is_set_raises(dummy_simulation):
     with pytest.raises(AttributeError):
-        dummy_simulation.getpH()
+        dummy_simulation.pH
 
 
-def test_setpH_getpH_roundtrip_and_RT(dummy_simulation):
-    dummy_simulation.setpH(6.5)
-    assert dummy_simulation.getpH() == 6.5
+def test_the_pH_is_a_keyword_and_a_property(dummy_system, dummy_titration_sites):
+    simulation = CpHSimulation(None, dummy_system, createCpHMDIntegrator(), dummy_titration_sites,
+                               Platform.getPlatformByName("Reference"), pH=4)
+    assert simulation.pH == 4.0 and isinstance(simulation.pH, float)
+    simulation.pH = 6.5
+    assert simulation.pH == 6.5
+    simulation.pH = None                                   # unset again: a run has nothing to fall back on
+    with pytest.raises(AttributeError, match="pH has not been set"):
+        simulation.runCpHMD(1, 0)
+    assert not hasattr(simulation, "setpH") and not hasattr(simulation, "getpH")
+
+
+def test_the_pH_roundtrip_and_RT(dummy_simulation):
+    dummy_simulation.pH = 6.5
+    assert dummy_simulation.pH == 6.5
     rt = dummy_simulation._RT()
     assert rt.value_in_unit(unit.kilojoule_per_mole) == pytest.approx(8.314462618e-3 * 298.15, rel=1e-3)
 
@@ -323,7 +335,7 @@ def _live_as4_sim(pH=7.0):
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0))
-    sim.setpH(pH)
+    sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * unit.nanometer)
     sim.context.setVelocitiesToTemperature(300 * unit.kelvin, 7)
     return sim
@@ -414,6 +426,72 @@ def test_cphsimulation_rebuild_preserves_the_integrator_settings():
     assert sim.temperature == 310.0 * unit.kelvin
 
 
+_LINE = [mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * unit.nanometer
+
+
+def test_cphsimulation_takes_a_stock_langevin_integrator():
+    # The integrator is built as in any OpenMM script; the simulation wraps it with the propagator
+    # of the switches and takes every one of its settings over.
+    system, top, site = _as4_pieces()
+    stock = mm.LangevinMiddleIntegrator(310.0 * unit.kelvin, 5.0 / unit.picosecond, 1.5 * unit.femtosecond)
+    stock.setConstraintTolerance(1e-7)
+    stock.setRandomNumberSeed(12345)
+    stock.setIntegrationForceGroups({0, 3})
+    sim = CpHSimulation(top, system, stock, [site], Platform.getPlatformByName("Reference"),
+                        moveSet=MoveSet(pairProbability=0.0), perturbationSteps=2, propagationSteps=2, pH=7.0)
+    assert isinstance(sim.integrator, mm.CompoundIntegrator) and sim.integrator is sim.compoundIntegrator
+    md, ncmc = (sim.compoundIntegrator.getIntegrator(i) for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
+    assert md.getTemperature() == 310.0 * unit.kelvin and md.getFriction() == 5.0 / unit.picosecond
+    assert md.getStepSize() == ncmc.getStepSize() == 1.5 * unit.femtosecond
+    assert md.getConstraintTolerance() == ncmc.getConstraintTolerance() == 1e-7
+    assert md.getRandomNumberSeed() == ncmc.getRandomNumberSeed() == 12345
+    assert md.getIntegrationForceGroups() == ncmc.getIntegrationForceGroups() == 0b1001
+    assert sim.temperature == 310.0 * unit.kelvin
+    assert ncmcOnDeviceSwitch(ncmc) is not None              # the switch runs on the device
+    sim.titration.grefMap["residues"]["AS4"] = {"default": 0.0}
+    sim.context.setPositions(_LINE)
+    sim.context.setVelocitiesToTemperature(310.0 * unit.kelvin, 3)
+    sim.runCpHMD(2, 2)                                       # and it runs
+    assert sim.currentStep == 4
+
+
+def test_a_stock_integrator_runs_what_the_factorys_compound_runs():
+    def trajectory(make):
+        system, top, site = _as4_pieces()
+        sim = CpHSimulation(top, system, make(), [site], Platform.getPlatformByName("Reference"),
+                            moveSet=MoveSet(pairProbability=0.0))
+        sim.context.setPositions(_LINE)
+        sim.context.setVelocitiesToTemperature(300 * unit.kelvin, 7)
+        sim.step(50)
+        return sim.context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(
+            unit.nanometer)
+
+    def stock():
+        integrator = mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtosecond)
+        integrator.setRandomNumberSeed(99)
+        return integrator
+
+    def factory():
+        compound = createCpHMDIntegrator(langevinTemperature=300 * unit.kelvin,
+                                         langevinFrictionCoefficient=1 / unit.picosecond,
+                                         langevinStepSize=2 * unit.femtosecond)
+        compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(99)
+        return compound
+
+    assert np.array_equal(trajectory(stock), trajectory(factory))
+
+
+def test_cphsimulation_refuses_another_kind_of_integrator_before_touching_the_system():
+    system, top, site = _as4_pieces()
+    untouched = mm.XmlSerializer.serialize(system)
+    # (Not LangevinIntegrator: from OpenMM 8.5 on it is a LangevinMiddleIntegrator.)
+    for other in (mm.VerletIntegrator(1 * unit.femtosecond),
+                  mm.BrownianIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond)):
+        with pytest.raises(TypeError, match="LangevinMiddleIntegrator"):
+            CpHSimulation(top, system, other, [site], Platform.getPlatformByName("Reference"))
+    assert mm.XmlSerializer.serialize(system) == untouched
+
+
 def _seeded_as4_sim(seeds, platform="Reference", thermostat_seed=None):
     """
     The AS4 pieces under a compound integrator whose integrators carry ``seeds`` ({index: seed}),
@@ -476,7 +554,7 @@ def test_a_whole_protocol_repeats_from_its_seeds():
 
     def run(seed):
         sim = _seeded_as4_sim({MD_INTEGRATOR_INDEX: seed})
-        sim.setpH(7.0)
+        sim.pH = 7.0
         sim.titration.grefMap["residues"]["AS4"] = {"default": 0.0}
         sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * unit.nanometer)
         sim.context.setVelocitiesToTemperature(300 * unit.kelvin, seed)
@@ -682,7 +760,7 @@ def test_cphsimulation_leaves_a_caller_assembled_compound_alone(dummy_system,
 
 @pytest.mark.parametrize("iterations, md_steps", [(-1, 10), (5, -1)])
 def test_runCpHMD_rejects_negative_arguments(dummy_simulation, iterations, md_steps):
-    dummy_simulation.setpH(7.0)
+    dummy_simulation.pH = 7.0
     with pytest.raises(ValueError):
         dummy_simulation.runCpHMD(iterations, md_steps)
 
@@ -697,7 +775,7 @@ def test_runCpHMD_syncs_current_state_into_context(dummy_simulation):
     # runCpHMD asserts currentState into the Context before running, so dynamics use the real
     # charges even if a prior half-finished switch left a global off its committed value.
     sim = dummy_simulation
-    sim.setpH(7.0)
+    sim.pH = 7.0
     nb, ctx = sim.nonbondedForce, sim.context
     # Desync: move site 0's state-1 global on without advancing bookkeeping (currentState stays 0).
     ctx.setParameter(sim._lambdas.globalName(0, 1), 1.0)
@@ -789,7 +867,7 @@ def test_runCpHMD_pushes_nonzero_current_state_into_context(dummy_simulation):
     # The sync also covers a non-zero starting state: bookkeeping in state 1 with the Context
     # still in state 0 must be reconciled before dynamics.
     sim = dummy_simulation
-    sim.setpH(7.0)
+    sim.pH = 7.0
     nb, ctx = sim.nonbondedForce, sim.context
     sim.titrationSites[0].currentState = 1                        # desync: bookkeeping only
     assert _effective_charge(nb, ctx, 0) == pytest.approx(-0.5)    # Context still in state 0
@@ -884,7 +962,7 @@ def _npt_as4_sim(pH=7.0, ncmcDriver=None, barostat_frequency=25, box=2.5, n_solv
                         Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0),
                         ncmcDriver=ncmcDriver)
-    sim.setpH(pH)
+    sim.pH = pH
     positions = np.empty((system.getNumParticles(), 3))
     positions[0] = [0.0, 0.0, 0.0]
     positions[1] = [0.1, 0.0, 0.0]

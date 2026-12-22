@@ -939,7 +939,7 @@ def test_the_sampler_reaches_the_proline_invertomers_in_their_proportions(ff):
     weights = np.exp(-(e + bias - (e + bias).min()) / rt) / np.array([1, 2, 2])
     expected = weights / weights.sum()
     sim.protonation.setStateVector([0])
-    sim.setpH(ph)
+    sim.pH = ph
     counts = np.zeros(3)
     for _ in range(4000):
         sim.runCpHMD(1, 0, record=False)
@@ -973,7 +973,7 @@ def test_bookkeeping_stays_consistent_through_the_moves(ff):
     gref["NTERM"]["default"] = (e[(1, 1)] - e[(0, 1)]) - np.log(10) * rt * (ph - 8.0) - rt * np.log(2)
     gref["CTERM_GLY"]["default"] = (e[(0, 0)] - e[(0, 1)]) - np.log(10) * rt * (ph - 3.67) - rt * np.log(2)
     sim.protonation.setStateVector([0, 1])
-    sim.setpH(ph)
+    sim.pH = ph
     seen = [set(), set()]
     for _ in range(60):
         sim.runCpHMD(1, 0, record=False)

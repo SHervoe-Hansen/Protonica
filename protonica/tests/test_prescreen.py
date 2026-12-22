@@ -91,7 +91,7 @@ def _live_sim(site, pH, prescreen=None, referenceEnergies=None, rejectionVelocit
                         moveSet=MoveSet(pairProbability=0.0), prescreen=prescreen,
                         referenceEnergies=referenceEnergies, rejectionVelocities=rejectionVelocities,
                         propagationSteps=propagationSteps, perturbationSteps=perturbationSteps)
-    sim.setpH(pH)
+    sim.pH = pH
     if fixed:
         sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(3.0, 0, 0), mm.Vec3(6.0, 0, 0)] * u.nanometer)
     else:
@@ -119,7 +119,7 @@ def _bias_kT(sim, proposal):
     rt = sim._RT()
     tm = sim.titration
     return float(protonationBias(proposal, tm.titrationData.titrationSites, tm.pKaMap, tm.grefMap,
-                                  float(sim.getpH()), rt) / rt)
+                                  float(sim.pH), rt) / rt)
 
 
 # ---------------------------------------------------------------------------
@@ -447,7 +447,7 @@ def test_hybrid_engine_runs_stage1_before_its_gb_move(monkeypatch):
     assert sim.titration.prescreen.leniencyKT == 0.5
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 3)
-    sim.setpH(10.0)
+    sim.pH = 10.0
     state0 = list(sim.protonation.getStateVector())
     ran = []
     monkeypatch.setattr(sim.titration.move, "run", lambda proposal: ran.append(proposal))

@@ -602,7 +602,7 @@ def test_live_cphsimulation_titrates_with_the_default_order_and_constraints():
     sim._lambdas.setState(sim.context, 0, 1)
     u1 = sim.context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(_KJ)
     sim._lambdas.setState(sim.context, 0, 0)
-    sim.setpH((-(u1 - u0) - bias_at_zero) / (np.log(10.0) * rt.value_in_unit(_KJ)))
+    sim.pH = (-(u1 - u0) - bias_at_zero) / (np.log(10.0) * rt.value_in_unit(_KJ))
     sim.runCpHMD(10, 25)
     assert manager.numAttempts >= 3                                     # switches really ran
     assert sim.context.getStepCount() == 10 * 25                       # the switch left no steps on the clock
@@ -621,7 +621,7 @@ def test_cphsimulation_move_round_trip_is_exact_with_its_own_mask_and_program():
     # The production object graph end to end: the program CpHSimulation built (symmetric, on the
     # device), the mask it set (the titrating residue pinned), rigid solvent under RATTLE.
     sim, site = _live_simulation(propagationSteps=6, perturbationSteps=4)
-    sim.setpH(4.0)
+    sim.pH = 4.0
     sim.compoundIntegrator.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
     sim.compoundIntegrator.step(100)
     # Start on the constraint manifold (see the next test for what happens otherwise).
@@ -640,7 +640,7 @@ def test_round_trip_from_langevin_velocities_projects_them_onto_the_constraint_m
     # constraints, so the round trip returns the projected reversal of v0, exactly, and not its raw
     # reversal; positions and the work round-trip exactly, and never depend on the discarded component.
     sim, site = _live_simulation(propagationSteps=6, perturbationSteps=4)
-    sim.setpH(4.0)
+    sim.pH = 4.0
     sim.compoundIntegrator.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
     sim.compoundIntegrator.step(100)
     move = sim.titration.ncmcMove

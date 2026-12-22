@@ -137,7 +137,7 @@ if os.path.exists(reference):
 else:
     print("Using Protonica's shipped dG_ref (calibrated for amber10 / TIP3P)")
 
-sim.setpH(pH)
+sim.pH = pH
 
 # ---- Minimise and equilibrate -------------------------------------------
 print("Minimizing energy")

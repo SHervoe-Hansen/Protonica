@@ -144,7 +144,7 @@ def test_replicas_swap_ph_consistently_and_log_it(tmp_path):
             sim.openProtonationLog(str(tmp_path / f"replica_{rank}.pro"), overwrite=True)
             remd.run(30, 2)
             sim.closeProtonationLog()
-            results[rank] = (remd.pHIndex, sim.getpH(), remd.numAttempted.copy(),
+            results[rank] = (remd.pHIndex, sim.pH, remd.numAttempted.copy(),
                              remd.numAccepted.copy())
         except Exception as exc:                          # surface a thread's failure in the test
             errors.append(exc)
@@ -206,9 +206,6 @@ class _Stub:
     def __init__(self, protons=1, step=0):
         self.pH, self.protons, self.currentStep = None, protons, step
         self.context = self.protonation = self
-
-    def setpH(self, pH):
-        self.pH = pH
 
     def getTotalProtons(self):
         return self.protons

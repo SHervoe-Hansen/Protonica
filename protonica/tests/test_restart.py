@@ -87,7 +87,7 @@ def _built(topology, system, sites, positions=True, **settings):
     settings.setdefault("propagationSteps", 2)
     settings.setdefault("referenceEnergies", _GREF)
     simulation = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE, **settings)
-    simulation.setpH(7.0)
+    simulation.pH = 7.0
     if positions:
         simulation.context.setPositions(_POSITIONS)
         simulation.context.setVelocitiesToTemperature(300 * unit.kelvin, 11)
@@ -292,7 +292,7 @@ def test_a_real_site_with_many_states_and_exceptions_round_trips(tmp_path):
         simulation = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
                                    freeze=None, moveSet=MoveSet(pairProbability=0.0),
                                    perturbationSteps=2, propagationSteps=2)
-        simulation.setpH(4.0)
+        simulation.pH = 4.0
         simulation.context.setPositions(positions)
         return simulation
 

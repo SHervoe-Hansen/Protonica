@@ -1200,7 +1200,7 @@ def test_bookkeeping_stays_consistent_through_the_moves(ff, kind, prescreen):
     _assert_consistent(sim)
     outcomes = set()
     for ph in (2.0, 7.0, 12.0):
-        sim.setpH(ph)
+        sim.pH = ph
         for _ in range(40):
             before = sim.protonation.getStateVector()
             attempts, accepted, switches = sim.titration.numAttempts, sim.titration.numAccepted, sim.titration.numSwitches

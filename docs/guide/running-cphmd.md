@@ -16,7 +16,7 @@ decided instead in Generalized Born and applied instantly; everything on this pa
 iterations:
 
 ```python
-sim.setpH(7.0)
+sim.pH = 7.0
 sim.openProtonationLog("states.pro", systemName="my_system", overwrite=True)
 sim.runCpHMD(iterations=1000, mdStepsPerIteration=1000)
 sim.closeProtonationLog()
@@ -73,11 +73,11 @@ the `System`, construct the integrator, and hand everything to
 {class}`~protonica.cphsimulation.CpHSimulation`.
 
 ```python
+import openmm as mm
 from openmm import app, unit as u
 from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
 from protonica.protonationbuilder import ProtonationBuilder
-from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
 
 pdb = app.PDBFile("protein.pdb")
@@ -95,10 +95,14 @@ modeller.addSolvent(forcefield, model="tip3p", padding=1.2 * u.nanometers, neutr
 system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME,
                                  nonbondedCutoff=1.0 * u.nanometers,
                                  constraints=app.HBonds, rigidWater=True)
-integrator = createCpHMDIntegrator(langevinTemperature=298.15 * u.kelvin)
-sim = CpHSimulation(modeller.topology, system, integrator, sites, freeze="solute")
+integrator = mm.LangevinMiddleIntegrator(298.15 * u.kelvin, 1.0 / u.picosecond, 2.0 * u.femtoseconds)
+sim = CpHSimulation(modeller.topology, system, integrator, sites, freeze="solute", pH=7.0)
 sim.context.setPositions(modeller.positions)
 ```
+
+The integrator is the one any OpenMM script builds. The simulation wraps it together with the
+propagator of the titration switches and takes over its temperature, friction, step size, constraint
+tolerance, force groups and seed; the integrator in use afterwards is `sim.integrator`.
 
 {meth}`~protonica.protonationbuilder.ProtonationBuilder.findTitratableResidues` returns a
 `(residueIndex, residueName)` pair for every aspartate, glutamate, histidine, lysine, cysteine, and
@@ -119,13 +123,14 @@ alternative is described in {doc}`titration-settings`.
 
 ## Setting the pH and running
 
-The solution pH is set with {meth}`~protonica.cphsimulation.CpHSimulation.setpH`, and it is read afresh
+The solution pH is given to the constructor (`pH=7.0`) or assigned
+({attr}`~protonica.cphsimulation.CpHSimulation.pH`: `sim.pH = 7.0`), and it is read afresh
 at every acceptance, so it can be changed between runs, or during one, in order to walk along a
 titration curve. A run is usually preceded by minimization and a short unlogged equilibration, and then
 recorded in production:
 
 ```python
-sim.setpH(7.0)
+sim.pH = 7.0
 sim.minimizeEnergy()
 sim.context.setVelocitiesToTemperature(298.15 * u.kelvin)
 
@@ -161,7 +166,7 @@ and `loadCheckpoint`, or a `CheckpointReporter` among the reporters:
 sim.saveState("run.xml")                 # at the end of a job
 
 sim = ...                                # in the next job: build as before
-sim.setpH(7.0)
+sim.pH = 7.0
 sim.loadState("run.xml")                 # coordinates, velocities, box, step, time, protonation states
 sim.runCpHMD(2000, 1000)
 ```

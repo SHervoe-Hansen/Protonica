@@ -49,14 +49,14 @@ def _dcd_frames(path):
 def test_every_frame_gets_a_record_of_what_it_was_sampled_at(tmp_path):
     xtc, log = str(tmp_path / "run.xtc"), str(tmp_path / "run.frames.pro")
     sim = _simulation()
-    sim.setpH(4.0)
+    sim.pH = 4.0
     initial = _states(sim)
     sim.openProtonationLog(str(tmp_path / "run.pro"), systemName="AS4 in vacuum",
                            ionicStrength=0.1, sync=False)
     reporter = FrameLogReporter(app.XTCReporter(xtc, 3), log)
     sim.reporters.append(reporter)
     sim.runCpHMD(4, 3)                       # frames at steps 3, 6, 9, 12, each before its sweep
-    sim.setpH(5.5)
+    sim.pH = 5.5
     sim.runCpHMD(2, 3)                       # and at 15, 18
     sim.closeProtonationLog()
     reporter.close()
@@ -84,7 +84,7 @@ def test_every_frame_gets_a_record_of_what_it_was_sampled_at(tmp_path):
 def test_the_header_is_taken_from_the_arguments_or_the_open_sweep_log(tmp_path):
     xtc, log = str(tmp_path / "run.xtc"), str(tmp_path / "run.frames.pro")
     sim = _simulation()
-    sim.setpH(4.0)
+    sim.pH = 4.0
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log, sync=True))
     sim.step(2)
     sim.reporters.pop().close()
@@ -107,7 +107,7 @@ def test_the_header_is_taken_from_the_arguments_or_the_open_sweep_log(tmp_path):
 def test_a_new_reporter_starts_both_files_afresh(tmp_path):
     xtc, log = str(tmp_path / "run.xtc"), str(tmp_path / "run.frames.pro")
     sim = _simulation()
-    sim.setpH(4.0)
+    sim.pH = 4.0
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log))
     sim.step(6)
     sim.reporters.pop().close()
@@ -123,7 +123,7 @@ def test_a_new_reporter_starts_both_files_afresh(tmp_path):
 def test_append_continues_the_log_and_marks_frames_it_knows_nothing_about(tmp_path):
     xtc, log = str(tmp_path / "run.xtc"), str(tmp_path / "run.frames.pro")
     sim = _simulation()
-    sim.setpH(3.0)
+    sim.pH = 3.0
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log))
     sim.step(6)
     sim.reporters.pop().close()
@@ -134,7 +134,7 @@ def test_append_continues_the_log_and_marks_frames_it_knows_nothing_about(tmp_pa
     del sim.reporters[-1]
     assert len(indexXTC(xtc)) == 4 and len(loadLog(log)["records"]) == 3
 
-    sim.setpH(6.0)
+    sim.pH = 6.0
     reporter = FrameLogReporter(app.XTCReporter(xtc, 2, append=True), log, append=True)
     sim.reporters.append(reporter)
     with pytest.warns(UserWarning, match="1 more frame"):
@@ -155,7 +155,7 @@ def test_append_continues_the_log_and_marks_frames_it_knows_nothing_about(tmp_pa
 def test_append_refuses_a_trajectory_that_does_not_fit_its_log(tmp_path):
     xtc, log = str(tmp_path / "run.xtc"), str(tmp_path / "run.frames.pro")
     sim = _simulation()
-    sim.setpH(3.0)
+    sim.pH = 3.0
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log))
     sim.step(6)
     sim.reporters.pop().close()
@@ -192,13 +192,13 @@ def test_append_refuses_a_trajectory_that_does_not_fit_its_log(tmp_path):
 def test_append_refuses_a_log_of_other_titratable_residues(tmp_path):
     xtc, log = str(tmp_path / "run.xtc"), str(tmp_path / "run.frames.pro")
     sim = _simulation("AS4")
-    sim.setpH(4.0)
+    sim.pH = 4.0
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log))
     sim.step(4)
     sim.reporters.pop().close()
 
     other = _simulation("CYS")                # the same residue index, another residue
-    other.setpH(8.0)
+    other.pH = 8.0
     other.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2, append=True), log, append=True))
     with pytest.raises(ValueError, match="other titratable residues"):
         other.step(2)
@@ -208,7 +208,7 @@ def test_append_refuses_a_log_of_other_titratable_residues(tmp_path):
 def test_a_dcd_trajectory_gets_a_frame_log_too(tmp_path):
     dcd, log = str(tmp_path / "run.dcd"), str(tmp_path / "run.frames.pro")
     sim = _simulation()
-    sim.setpH(4.0)
+    sim.pH = 4.0
     sim.reporters.append(FrameLogReporter(app.DCDReporter(dcd, 2), log))
     sim.step(6)
     sim.reporters.pop().close()
@@ -229,7 +229,7 @@ def test_a_dcd_trajectory_gets_a_frame_log_too(tmp_path):
 
 def test_no_frame_is_written_while_the_ph_is_unknown(tmp_path):
     xtc, log = str(tmp_path / "run.xtc"), str(tmp_path / "run.frames.pro")
-    sim = _simulation()                       # setpH() not called
+    sim = _simulation()                       # no pH given
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log))
     with pytest.raises(AttributeError, match="pH has not been set"):
         sim.step(2)

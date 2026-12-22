@@ -58,6 +58,7 @@ from .titration_data import (SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL, forei
 from .titration import referenceEnergyForceField, referenceEnergyPath
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch, steppedSwitchNeeded,
                          compoundRandomSeed, compoundForceGroups, seedAndersenThermostats,
+                         compoundFromLangevin,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
                          NCMC_MOBILE_VARIABLE)
 from .protonationbuilder import bindNonbondedExceptions
@@ -223,8 +224,8 @@ class CpHSimulation(Simulation):
 
     Typical use::
 
-        sim = CpHSimulation(topology, system, compoundIntegrator, titrationSites, platform)
-        sim.setpH(7.0)
+        integrator = LangevinMiddleIntegrator(300*kelvin, 1/picosecond, 2*femtoseconds)
+        sim = CpHSimulation(topology, system, integrator, titrationSites, platform, pH=7.0)
         sim.context.setPositions(positions)
         sim.minimizeEnergy()                     # optional, as for any Simulation
         sim.context.setVelocitiesToTemperature(sim.temperature)
@@ -249,7 +250,7 @@ class CpHSimulation(Simulation):
     :class:`~protonica.reporters.FrameLogReporter` to have them written beside it, frame by frame.
     """
 
-    def __init__(self, topology, system, compoundIntegrator, titrationSites, platform=None,
+    def __init__(self, topology, system, integrator, titrationSites, platform=None,
                  platformProperties=None, moveSet=None, freeze: Optional[str] = "solute",
                  referenceModel: Optional[str] = None,
                  forcefieldWater: str = "amber10_tip3p",
@@ -259,7 +260,8 @@ class CpHSimulation(Simulation):
                  propagationSteps: Optional[int] = None,
                  hybrid: Optional[HybridGBOptions] = None,
                  referenceEnergies: Optional[Dict[str, Any]] = None,
-                 prescreen: Optional[InherentPKaPrescreen] = None) -> None:
+                 prescreen: Optional[InherentPKaPrescreen] = None,
+                 pH: Optional[float] = None) -> None:
         """
         Construct a CpH simulation object.
 
@@ -269,8 +271,15 @@ class CpHSimulation(Simulation):
             System topology.
         system : openmm.System
             System containing forces, parameters, and constraints.
-        compoundIntegrator : openmm.CompoundIntegrator
-            Must contain **exactly two integrators**:
+        integrator : openmm.LangevinMiddleIntegrator or openmm.CompoundIntegrator
+            The integrator of the structural dynamics, built as in any OpenMM script: a
+            ``LangevinMiddleIntegrator``. The simulation wraps it together with the propagator of
+            the switches (:func:`~protonica.integrator.compoundFromLangevin`), taking over its
+            temperature, friction, step size, constraint tolerance, force groups and random number
+            seed; the object passed in is not used again, and the integrator in use is
+            :attr:`integrator`.
+
+            A ``CompoundIntegrator`` is taken too. It must contain **exactly two integrators**:
                 index 0 → structural sampling MD
                 index 1 → propagation integrator for NCMC segments
             One from :func:`~protonica.integrator.createCpHMDIntegrator` is rebuilt here, with its
@@ -361,7 +370,25 @@ class CpHSimulation(Simulation):
             two-step scheme of Chen and Roux (see :mod:`protonica.prescreen`). ``None`` (the
             default) runs every switch. Exact for any inherent pKa and leniency; it only changes
             how many switches are run. Forwarded to :class:`TitrationManager`.
+        pH : float, optional
+            The solution pH the titration moves are decided at (:attr:`pH`). It can be left out
+            and assigned later, before the first sweep; a pH replica exchange assigns it itself.
+
+        Raises
+        ------
+        TypeError
+            If ``integrator`` is neither a ``LangevinMiddleIntegrator`` nor a ``CompoundIntegrator``.
         """
+        # A stock Langevin integrator, as any OpenMM script builds one, is wrapped here.
+        if isinstance(integrator, mm.LangevinMiddleIntegrator):
+            compoundIntegrator = compoundFromLangevin(integrator)
+        elif isinstance(integrator, mm.CompoundIntegrator):
+            compoundIntegrator = integrator
+        else:
+            raise TypeError(
+                f"CpHSimulation takes an openmm.LangevinMiddleIntegrator for the structural dynamics "
+                f"(or a CompoundIntegrator from createCpHMDIntegrator), not a "
+                f"{type(integrator).__name__}.")
         # Checked before anything is touched: registering the parameter offsets below mutates the
         # caller's System, so an argument combination that cannot work must be rejected while the
         # System is still pristine and the call can simply be retried.
@@ -583,8 +610,9 @@ class CpHSimulation(Simulation):
         # recordProtonationState, driven from TitrationManager.runNCMCStage).
         self.protonationLog: Optional[CpHMDLogWriter] = None
 
-        # Solution pH for the acceptance bias; None until setpH is called (getpH then raises).
-        self.pH: Optional[float] = None
+        # Solution pH for the acceptance bias; unset (reading it raises) until it is given.
+        self._pH: Optional[float] = None
+        self.pH = pH
 
         # Whether the switching propagator is one this package built (recognized by its freeze
         # mask). Its program variables and its mask are this simulation's, and a saved state or a
@@ -619,7 +647,7 @@ class CpHSimulation(Simulation):
         mask and its program, even if the file was written under another ``freeze`` or another
         switch length. Everything else comes from the file, as for any OpenMM simulation, which
         includes the temperature and pressure of a barostat. The solution pH is not part of a saved
-        state; set it with :meth:`setpH`.
+        state; assign it (:attr:`pH`).
 
         The file is checked before anything is loaded, and a file that is refused leaves the
         simulation as it was.
@@ -840,22 +868,28 @@ class CpHSimulation(Simulation):
     # ----------------------------------------------------------------------
     # pH handling
     # ----------------------------------------------------------------------
-    def setpH(self, pH: float) -> None:
-        """Set the solution pH used for acceptance bias evaluation."""
-        self.pH = float(pH)
-
-    def getpH(self) -> float:
+    @property
+    def pH(self) -> float:
         """
-        Return the solution pH.
+        The solution pH the titration moves are decided at.
+
+        Given to the constructor (``pH=7.0``) or assigned (``simulation.pH = 7.0``), at any time
+        between sweeps; each sweep reads it afresh, which is how a pH replica exchange moves a
+        replica along its ladder. Assigning ``None`` unsets it.
 
         Raises
         ------
         AttributeError
-            If the pH has not been set via :meth:`setpH`.
+            On reading it before it has been set: a run has no pH to fall back on.
         """
-        if self.pH is None:
-            raise AttributeError("pH has not been set. Call setpH().")
-        return self.pH
+        if self._pH is None:
+            raise AttributeError("The pH has not been set. Pass pH= to CpHSimulation, or assign "
+                                 "simulation.pH.")
+        return self._pH
+
+    @pH.setter
+    def pH(self, value: Optional[float]) -> None:
+        self._pH = None if value is None else float(value)
 
     def _RT(self) -> u.Quantity:
         """Return the thermal energy RT of the system (an energy Quantity, kJ/mol)."""
@@ -999,7 +1033,7 @@ class CpHSimulation(Simulation):
         Raises
         ------
         AttributeError
-            If ``pH`` has not been set (via :meth:`setpH`); a protonation state is not
+            If the pH has not been set (:attr:`pH`); a protonation state is not
             meaningful in constant-pH sampling without the pH it was sampled at.
         """
         log = self.protonationLog
@@ -1022,7 +1056,7 @@ class CpHSimulation(Simulation):
         log.append(
             step=int(step),
             time=float(time),
-            pH=float(self.getpH()),
+            pH=float(self.pH),
             states=states,
         )
 
@@ -1150,7 +1184,7 @@ class CpHSimulation(Simulation):
         warning; :meth:`loadState` and :meth:`loadCheckpoint` take the saved states over instead. MD
         reporters attached to :attr:`reporters` fire during the MD portion
         of each iteration, as for a plain :class:`~openmm.app.Simulation`. The solution pH is
-        read from :meth:`getpH` and held fixed across the run.
+        read from :attr:`pH` and held fixed across the run.
 
         Parameters
         ----------
@@ -1175,7 +1209,7 @@ class CpHSimulation(Simulation):
         ValueError
             If ``iterations`` or ``mdStepsPerIteration`` is negative.
         AttributeError
-            If the solution pH has not been set (via :meth:`setpH`).
+            If the solution pH has not been set (:attr:`pH`).
 
         Notes
         -----
@@ -1194,7 +1228,7 @@ class CpHSimulation(Simulation):
             )
 
         # Fail fast if pH is unset, rather than partway through the first acceptance test.
-        self.getpH()
+        self.pH                                          # noqa: B018 (reading it is the check)
 
         # Run the dynamics with each site's currentState charges: the Context may have been
         # parameterized in a different state (e.g. the force-field build state), so assert the

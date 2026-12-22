@@ -268,8 +268,8 @@ The dynamics draw theirs inside OpenMM. Set the seed on the structural integrato
 simulation is built, as for any OpenMM run:
 
 ```python
-integrator = createCpHMDIntegrator(langevinTemperature=298.15 * u.kelvin)
-integrator.getIntegrator(0).setRandomNumberSeed(12345)
+integrator = mm.LangevinMiddleIntegrator(298.15 * u.kelvin, 1.0 / u.picosecond, 2.0 * u.femtoseconds)
+integrator.setRandomNumberSeed(12345)
 ```
 
 The simulation puts that seed on the switching propagator as well, and on an Andersen thermostat if

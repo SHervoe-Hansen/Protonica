@@ -446,7 +446,7 @@ def _accept_sim(pH):
     ])
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
                         Platform.getPlatformByName("Reference"))
-    sim.setpH(pH)
+    sim.pH = pH
     # Pin dG_ref = 0 for the site so these acceptance-mechanics tests isolate the work sign and the
     # log_q terms: the site's dG_ref is otherwise a constant bias, and the shipped calibrated default
     # (AS4 ~ -155 kJ/mol) would swamp the terms under test. (protonationBias itself is exercised
@@ -539,7 +539,7 @@ def _live_sim(pH):
     ])
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0))
-    sim.setpH(pH)
+    sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 3)
     return sim

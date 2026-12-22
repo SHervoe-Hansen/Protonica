@@ -631,7 +631,7 @@ def _live_single_site(pH=7.0):
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         mm.Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0))
-    sim.setpH(pH)
+    sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 7)
     return sim
@@ -702,7 +702,7 @@ def _topology_less_sim(pH=7.0):
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
                         mm.Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0))
-    sim.setpH(pH)
+    sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0)] * u.nanometer)
     return sim
 

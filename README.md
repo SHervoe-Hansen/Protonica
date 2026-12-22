@@ -109,7 +109,7 @@ sim = buildSolvatedModelCompound(
     padding=1.2 * u.nanometer, temperature=298.15 * u.kelvin,
     pressure=1.0 * u.bar, equilibrationSteps=50_000,   # the 1 bar the reference energies assume
 )
-sim.setpH(4.0)
+sim.pH = 4.0
 sim.openProtonationLog("asp_states.pro", systemName="ACE-ASP-NME", overwrite=True)
 sim.runCpHMD(iterations=500, mdStepsPerIteration=1000)   # 500 sweeps · 2 ps MD each
 sim.closeProtonationLog()
