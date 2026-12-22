@@ -108,7 +108,7 @@ def _cluster(dq=0.4, n_solvent=8, stepsPerSegment=None, segmentOrder=SEGMENT_ORD
     lambdas.register(nb)
     system.addForce(nb)
     system.addForce(confine)
-    kwargs = dict(vvStepsize=vv_dt_fs * u.femtosecond, langevinStepsize=1.0 * u.femtosecond,
+    kwargs = dict(vvStepSize=vv_dt_fs * u.femtosecond, langevinStepSize=1.0 * u.femtosecond,
                   vvConstraintTolerance=_TOL, langevinConstraintTolerance=_TOL,
                   langevinTemperature=300 * u.kelvin,
                   langevinFrictionCoefficient=friction / u.picosecond)
@@ -568,7 +568,7 @@ def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4):
                                 Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], protonCount=1),
     ])
     compound = createCpHMDIntegrator(langevinTemperature=300 * u.kelvin,
-                                     langevinStepsize=1.0 * u.femtosecond, vvStepsize=1.0 * u.femtosecond,
+                                     langevinStepSize=1.0 * u.femtosecond, vvStepSize=1.0 * u.femtosecond,
                                      langevinConstraintTolerance=_TOL, vvConstraintTolerance=_TOL)
     compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
     sim = CpHSimulation(top, system, compound, [site], _REFERENCE,

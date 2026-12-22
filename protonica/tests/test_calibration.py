@@ -719,18 +719,18 @@ def test_integrated_autocorr_time_grows_with_correlation():
 def test_block_resample_preserves_shape_and_draws_from_input():
     rng = np.random.default_rng(0)
     rows = np.arange(40, dtype=float).reshape(20, 2)         # 20 frames x 2 columns
-    out = _block_resample(rows, blockLen=4, rng=rng)
+    out = _block_resample(rows, blockLength=4, rng=rng)
     assert out.shape == rows.shape                           # same #frames, same width
     original = {tuple(r) for r in rows}
     assert all(tuple(r) in original for r in out)            # every resampled row is an input row
 
 
 def test_block_resample_uses_contiguous_blocks():
-    # With blockLen dividing m, output is contiguous input runs: rows within a block ascend by 1.
+    # With blockLength dividing m, output is contiguous input runs: rows within a block ascend by 1.
     rng = np.random.default_rng(3)
     rows = np.arange(24, dtype=float).reshape(24, 1)
     bl = 6
-    out = _block_resample(rows, blockLen=bl, rng=rng).ravel()
+    out = _block_resample(rows, blockLength=bl, rng=rng).ravel()
     for start in range(0, len(out), bl):
         assert np.all(np.diff(out[start:start + bl]) == 1.0)
 
@@ -738,8 +738,8 @@ def test_block_resample_uses_contiguous_blocks():
 def test_block_resample_short_and_empty_inputs():
     rng = np.random.default_rng(0)
     small = np.arange(6, dtype=float).reshape(3, 2)
-    assert _block_resample(small, blockLen=10, rng=rng).shape == (3, 2)    # blockLen>=m -> IID path
-    assert _block_resample(np.empty((0, 2)), blockLen=4, rng=rng).shape == (0, 2)   # empty -> empty
+    assert _block_resample(small, blockLength=10, rng=rng).shape == (3, 2)    # blockLength>=m -> IID path
+    assert _block_resample(np.empty((0, 2)), blockLength=4, rng=rng).shape == (0, 2)   # empty -> empty
 
 
 def test_block_resample_is_deterministic_under_seed():
@@ -761,7 +761,7 @@ def test_charging_free_energy_mbar_uncertainty_path_populates_diagnostics():
     res = chargingFreeEnergyMBAR(sim, 0, 1, protocol)
     assert math.isfinite(res.deltaG)
     assert res.framesPerWindow > 1                         # >1 retained frame per window
-    assert res.blockLen >= 1
+    assert res.blockLength >= 1
     assert res.std > 0.0 and math.isfinite(res.std)          # bootstrap produced a real spread
     assert res.nEffMin > 0.0
     assert 0.0 < res.overlapMin < 1.0                       # a genuine cosine overlap, not the 1.0 default

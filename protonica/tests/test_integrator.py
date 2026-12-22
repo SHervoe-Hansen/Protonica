@@ -288,9 +288,9 @@ def test_createCpHMDIntegrator_applies_non_default_parameters():
     integ = createCpHMDIntegrator(
         langevinTemperature=310.0 * u.kelvin,
         langevinFrictionCoefficient=2.0 * u.picosecond**-1,
-        langevinStepsize=1.5 * u.femtosecond,
+        langevinStepSize=1.5 * u.femtosecond,
         langevinConstraintTolerance=1e-6,
-        vvStepsize=0.5 * u.femtosecond,
+        vvStepSize=0.5 * u.femtosecond,
         vvConstraintTolerance=1e-7,
     )
     md = integ.getIntegrator(MD_INTEGRATOR_INDEX)
@@ -433,7 +433,7 @@ def test_ncmc_propagator_conserves_energy_with_constraints():
     for i in range(3):
         ext.addParticle(i, [])
     system.addForce(ext)
-    compound = createCpHMDIntegrator(vvStepsize=1.0 * u.femtoseconds)
+    compound = createCpHMDIntegrator(vvStepSize=1.0 * u.femtoseconds)
     ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions([mm.Vec3(0.1, 0, 0), mm.Vec3(0.1 + 0.0957, 0, 0),
                       mm.Vec3(0.1 + 0.024, 0.0927, 0)] * u.nanometer)

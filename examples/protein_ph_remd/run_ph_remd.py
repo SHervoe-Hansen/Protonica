@@ -123,7 +123,7 @@ if FRAME_EVERY_PS:
 # ---- The constant-pH simulation, one per replica ---------------------------
 integrator = createCpHMDIntegrator(langevinTemperature=temperature,
                                    langevinFrictionCoefficient=1.0 / u.picoseconds,
-                                   langevinStepsize=2.0 * u.femtoseconds)
+                                   langevinStepSize=2.0 * u.femtoseconds)
 try:
     platform = mm.Platform.getPlatformByName("CUDA")
     properties, where = {"Precision": "mixed", "DeviceIndex": device}, f"GPU {device}"

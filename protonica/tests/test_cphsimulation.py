@@ -397,9 +397,9 @@ def test_cphsimulation_rebuild_preserves_the_integrator_settings():
     system, top, site = _as4_pieces()
     integrator = createCpHMDIntegrator(langevinTemperature=310.0 * unit.kelvin,
                                        langevinFrictionCoefficient=5.0 / unit.picosecond,
-                                       langevinStepsize=1.5 * unit.femtosecond,
+                                       langevinStepSize=1.5 * unit.femtosecond,
                                        langevinConstraintTolerance=1e-7,
-                                       vvStepsize=0.5 * unit.femtosecond,
+                                       vvStepSize=0.5 * unit.femtosecond,
                                        vvConstraintTolerance=1e-8)
     sim = CpHSimulation(top, system, integrator, [site],
                         Platform.getPlatformByName("Reference"))

@@ -200,9 +200,9 @@ WATER_RESIDUE_NAMES = frozenset({
 def createCpHMDIntegrator(
         langevinTemperature: u.Quantity = 298.15 * u.kelvin,
         langevinFrictionCoefficient: u.Quantity = 1.0 / u.picoseconds,
-        langevinStepsize: u.Quantity = 2.0 * u.femtoseconds,
+        langevinStepSize: u.Quantity = 2.0 * u.femtoseconds,
         langevinConstraintTolerance: float = 1e-5,
-        vvStepsize: u.Quantity = 2.0 * u.femtoseconds,
+        vvStepSize: u.Quantity = 2.0 * u.femtoseconds,
         vvConstraintTolerance: float = 1e-5,
         titrationSites: Optional[Sequence[Any]] = None,
         stepsPerSegment: Optional[int] = None,
@@ -248,11 +248,11 @@ def createCpHMDIntegrator(
         Target temperature of the Langevin thermostat. Default is 298.15 K.
     langevinFrictionCoefficient : openmm.unit.Quantity, optional
         Friction coefficient :math:`γ` for the Langevin integrator. Default is 1/ps.
-    langevinStepsize : openmm.unit.Quantity, optional
+    langevinStepSize : openmm.unit.Quantity, optional
         Time step for the Langevin integrator. Default is 2 fs.
     langevinConstraintTolerance : float, optional
         Constraint tolerance applied to the Langevin integrator. Default is 1e-5.
-    vvStepsize : openmm.unit.Quantity, optional
+    vvStepSize : openmm.unit.Quantity, optional
         Time step for the NCMC velocity-Verlet integrator. Default is 2 fs.
     vvConstraintTolerance : float, optional
         Constraint tolerance applied to the NCMC velocity-Verlet integrator. Default is 1e-5.
@@ -345,7 +345,7 @@ def createCpHMDIntegrator(
     # ============================================================
     # Langevin dynamics with LFMiddle discretization (index 0 -- structural MD)
     # ============================================================
-    md_integrator = LangevinMiddleIntegrator(langevinTemperature, langevinFrictionCoefficient, langevinStepsize)
+    md_integrator = LangevinMiddleIntegrator(langevinTemperature, langevinFrictionCoefficient, langevinStepSize)
     md_integrator.setConstraintTolerance(langevinConstraintTolerance)
 
     # ============================================================
@@ -359,7 +359,7 @@ def createCpHMDIntegrator(
         from .offsets import ProtonationLambdas
         switching_globals = ProtonationLambdas(titrationSites).names()
 
-    ncmcIntegrator = _createNCMCPropagator(vvStepsize, vvConstraintTolerance,
+    ncmcIntegrator = _createNCMCPropagator(vvStepSize, vvConstraintTolerance,
                                             switching_globals=switching_globals,
                                             stepsPerSegment=stepsPerSegment,
                                             friction=propagatorFriction,
@@ -851,9 +851,9 @@ def _factorySettings(compoundIntegrator: Any) -> Optional[Dict[str, Any]]:
         return dict(
             langevinTemperature=md_integrator.getTemperature(),
             langevinFrictionCoefficient=md_integrator.getFriction(),
-            langevinStepsize=md_integrator.getStepSize(),
+            langevinStepSize=md_integrator.getStepSize(),
             langevinConstraintTolerance=md_integrator.getConstraintTolerance(),
-            vvStepsize=ncmcIntegrator.getStepSize(),
+            vvStepSize=ncmcIntegrator.getStepSize(),
             vvConstraintTolerance=ncmcIntegrator.getConstraintTolerance(),
         )
     except AttributeError:                       # not the pair createCpHMDIntegrator builds

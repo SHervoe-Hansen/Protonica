@@ -241,7 +241,7 @@ its exactness are set out in {doc}`../theory/ncmc-detailed-balance`.
 ## What the integrator contributes
 
 The settings above shape the switch, and the integrator carries a few of its own. Its Langevin
-parameters govern the structural MD between sweeps, and `vvStepsize` (from
+parameters govern the structural MD between sweeps, and `vvStepSize` (from
 {func}`~protonica.integrator.createCpHMDIntegrator`) is the step used inside the switch. The Langevin
 temperature also fixes the temperature that enters the acceptance criterion. Because there is no
 separate runtime temperature setter, changing the temperature requires rebuilding the integrator and

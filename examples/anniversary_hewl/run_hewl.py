@@ -102,7 +102,7 @@ system.addForce(mm.MonteCarloBarostat(1.0 * u.bar, temperature, 25))
 # NCMC propagation integrator for the titration switches.
 integrator = createCpHMDIntegrator(langevinTemperature=temperature,
                                    langevinFrictionCoefficient=1.0 / u.picoseconds,
-                                   langevinStepsize=2.0 * u.femtoseconds)
+                                   langevinStepSize=2.0 * u.femtoseconds)
 
 # Fastest available platform: CUDA on a GPU box, otherwise let OpenMM choose.
 try:

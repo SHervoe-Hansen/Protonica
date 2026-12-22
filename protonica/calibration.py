@@ -372,7 +372,7 @@ def buildSolvatedModelCompound(
     integrator = createCpHMDIntegrator(
         langevinTemperature=temperature,
         langevinFrictionCoefficient=friction,
-        langevinStepsize=timestep,
+        langevinStepSize=timestep,
     )
     simulation = CpHSimulation(
         modeller.topology, system, integrator, sites,
@@ -425,7 +425,7 @@ def _fermi(x: np.ndarray) -> np.ndarray:
 
 
 def _bar_point(workForward: np.ndarray, workReverse: np.ndarray,
-               tol: float = 1e-10, maxIter: int = 500) -> float:
+               tol: float = 1e-10, maxIterations: int = 500) -> float:
     """
     Solve the Bennett acceptance-ratio equation for the reduced free-energy difference.
 
@@ -437,7 +437,7 @@ def _bar_point(workForward: np.ndarray, workReverse: np.ndarray,
         Reduced reverse work ``beta (U_A - U_B)`` evaluated on samples from state B.
     tol : float, default=1e-10
         Convergence tolerance on the bracketed root.
-    maxIter : int, default=500
+    maxIterations : int, default=500
         Maximum bisection iterations.
 
     Returns
@@ -465,7 +465,7 @@ def _bar_point(workForward: np.ndarray, workReverse: np.ndarray,
         return float(left - right)
 
     lo, hi = -1000.0, 1000.0
-    for _ in range(maxIter):
+    for _ in range(maxIterations):
         mid = 0.5 * (lo + hi)
         gm = g(mid)
         if abs(gm) < tol or (hi - lo) < tol:
@@ -1001,7 +1001,7 @@ def _logsumexp_axis(a: np.ndarray, axis: int) -> np.ndarray:
 
 
 def mbar(u_kn: np.ndarray, N_k: Sequence[int], *, fGuess: Optional[np.ndarray] = None,
-         tol: float = 1e-7, maxIter: int = 10000) -> np.ndarray:
+         tol: float = 1e-7, maxIterations: int = 10000) -> np.ndarray:
     """
     Multistate Bennett acceptance ratio: dimensionless free energies of K states.
 
@@ -1022,7 +1022,7 @@ def mbar(u_kn: np.ndarray, N_k: Sequence[int], *, fGuess: Optional[np.ndarray] =
         full-data solution) sharply cuts the iteration count. Defaults to zeros.
     tol : float, default=1e-7
         Convergence tolerance on the maximum free-energy change between iterations.
-    maxIter : int, default=10000
+    maxIterations : int, default=10000
         Iteration cap.
 
     Returns
@@ -1039,7 +1039,7 @@ def mbar(u_kn: np.ndarray, N_k: Sequence[int], *, fGuess: Optional[np.ndarray] =
     f = np.zeros(n_states) if fGuess is None else np.array(fGuess, dtype=float)
     f = f - f[0]
     delta = float("inf")
-    for _ in range(maxIter):
+    for _ in range(maxIterations):
         log_denom = _logsumexp_axis(log_N + f[:, None] - u_kn, axis=0)      # (N,)
         f_new = -_logsumexp_axis(-u_kn - log_denom[None, :], axis=1)        # (K,)
         f_new -= f_new[0]
@@ -1048,7 +1048,7 @@ def mbar(u_kn: np.ndarray, N_k: Sequence[int], *, fGuess: Optional[np.ndarray] =
             return f_new
         f = f_new
     warnings.warn(
-        f"mbar did not converge to tol={tol:g} within {maxIter} iterations "
+        f"mbar did not converge to tol={tol:g} within {maxIterations} iterations "
         f"(last max free-energy change {delta:g}); the returned estimate and any bootstrap "
         f"resamples built on it may be unreliable.",
         RuntimeWarning,
@@ -1123,15 +1123,15 @@ def _window_delta(samples: List[np.ndarray], k: int, n_states: int) -> np.ndarra
     return samples[k][:, j] - samples[k][:, k]
 
 
-def _block_resample(rows: np.ndarray, blockLen: int, rng: np.random.Generator) -> np.ndarray:
+def _block_resample(rows: np.ndarray, blockLength: int, rng: np.random.Generator) -> np.ndarray:
     """Moving-block bootstrap of a time-ordered sample array (rows are frames)."""
     m = len(rows)
-    if m == 0 or blockLen >= m:
+    if m == 0 or blockLength >= m:
         idx = rng.integers(0, m, size=m) if m else np.empty(0, dtype=int)
         return rows[idx]
-    n_blocks = int(math.ceil(m / blockLen))
-    starts = rng.integers(0, m - blockLen + 1, size=n_blocks)
-    idx = np.concatenate([np.arange(s, s + blockLen) for s in starts])[:m]
+    n_blocks = int(math.ceil(m / blockLength))
+    starts = rng.integers(0, m - blockLength + 1, size=n_blocks)
+    idx = np.concatenate([np.arange(s, s + blockLength) for s in starts])[:m]
     return rows[idx]
 
 
@@ -1143,7 +1143,7 @@ class MbarChargingResult:
     overlapMin: float      # smallest adjacent-window weight overlap (0..1); low => hysteresis
     nEffMin: float        # smallest per-window effective sample size (Kish)
     framesPerWindow: int  # frames retained per window for the MBAR energy matrix
-    blockLen: int          # bootstrap block length (~2x integrated autocorrelation time)
+    blockLength: int          # bootstrap block length (~2x integrated autocorrelation time)
     barDeltaG: float      # sequential-BAR value on the same frames (cross-check), kJ/mol
     stride: int = 1         # samples skipped between retained frames (measured, unless overridden)
     reweightFraction: float = float("nan")   # share of run time spent cross-evaluating frames
@@ -1296,7 +1296,7 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
                 _integrated_autocorr_time(samples[k][:, -1] - samples[k][:, 0]))
             for k in range(n_states) if len(samples[k])]
     per_window = [max(1, int(math.ceil(2.0 * t))) for t in taus]
-    blockLen = max(per_window) if per_window else 1     # conservative: the worst window sets it
+    blockLength = max(per_window) if per_window else 1     # conservative: the worst window sets it
 
     if uknPath:
         # Offline re-analysis dump (see the uknPath parameter). u_kn minus its first row is the
@@ -1309,13 +1309,13 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
             lambdas=np.asarray(lambdas, dtype=np.float64),
             volumes_nm3=np.asarray(volumes, dtype=np.float32),
             rt_kJ_per_mol=np.float64(rt),
-            stride=np.int64(stride), block_len=np.int64(blockLen))    # the keywords name the file's arrays
+            stride=np.int64(stride), block_len=np.int64(blockLength))    # the keywords name the file's arrays
     std = float("nan")
     if n_boot and n_boot > 0:
         rng = np.random.default_rng(protocol.seed)
         boot = np.empty(n_boot)
         for b in range(n_boot):
-            resampled = [_block_resample(samples[k], blockLen, rng) for k in range(n_states)]
+            resampled = [_block_resample(samples[k], blockLength, rng) for k in range(n_states)]
             u_b = np.concatenate(resampled, axis=0).T
             f_b = mbar(u_b, [len(r) for r in resampled], fGuess=f)   # warm start
             boot[b] = float(f_b[-1] - f_b[0]) * rt
@@ -1324,7 +1324,7 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
     return MbarChargingResult(
         deltaG=deltaG, std=std, overlapMin=float(np.min(overlaps)) if len(overlaps) else 1.0,
         nEffMin=float(np.min(n_eff)), framesPerWindow=int(min(N_k)) if N_k else 0,
-        blockLen=blockLen, barDeltaG=barDeltaG,
+        blockLength=blockLength, barDeltaG=barDeltaG,
         stride=int(stride),
         reweightFraction=(reweight_seconds / (reweight_seconds + md_seconds)
                            if reweight_seconds + md_seconds > 0 else float("nan")),

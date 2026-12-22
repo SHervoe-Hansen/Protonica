@@ -119,7 +119,7 @@ system.addForce(mm.MonteCarloBarostat(1.0 * u.bar, temperature, 25))
 # 5. The constant-pH simulation, with the hybrid engine.
 integrator = createCpHMDIntegrator(langevinTemperature=temperature,
                                    langevinFrictionCoefficient=1.0 / u.picoseconds,
-                                   langevinStepsize=2.0 * u.femtoseconds)
+                                   langevinStepSize=2.0 * u.femtoseconds)
 sim = CpHSimulation(solvated.topology, system, integrator, sites,
                     platform=mm.Platform.getPlatformByName("CUDA"),
                     platformProperties={"Precision": "mixed"},
