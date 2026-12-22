@@ -1309,7 +1309,7 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
             lambdas=np.asarray(lambdas, dtype=np.float64),
             volumes_nm3=np.asarray(volumes, dtype=np.float32),
             rt_kJ_per_mol=np.float64(rt),
-            stride=np.int64(stride), blockLen=np.int64(blockLen))
+            stride=np.int64(stride), block_len=np.int64(blockLen))    # the keywords name the file's arrays
     std = float("nan")
     if n_boot and n_boot > 0:
         rng = np.random.default_rng(protocol.seed)

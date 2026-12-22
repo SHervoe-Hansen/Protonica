@@ -785,6 +785,20 @@ def test_charging_free_energy_mbar_progress_hook_reports_cumulative_steps():
     assert len(calls) > protocol.numWindows                  # sub-window granularity, not once/window
 
 
+def test_the_ukn_dump_keeps_the_names_of_its_arrays(tmp_path):
+    # The arrays of the dump are named by the keywords of the call that writes them, so they are the
+    # file's names and not the API's: a dump written before the API was renamed, and the offline
+    # analysis that reads it, must go on agreeing. (The rename of the API changed one of them.)
+    sim, _nb = _toy_charge_sim(q_prot=(0.3, 0.3), q_deprot=(0.0, 0.0), r=0.4)
+    protocol = CalibrationProtocol(numWindows=4, equilibrationSteps=0, productionSteps=4,
+                                   sampleInterval=1, numBootstrap=0, seed=1)
+    path = str(tmp_path / "ukn.npz")
+    chargingFreeEnergyMBAR(sim, 0, 1, protocol, uknPath=path)
+    with np.load(path) as dump:
+        assert sorted(dump.files) == ["N_k", "block_len", "lambdas", "rt_kJ_per_mol", "stride", "u_kn",
+                                      "volumes_nm3"]
+
+
 # --- macrostateChargingFreeEnergy orchestrator (fixed config -> exact) --------------------
 
 def _degenerate_microstate_sim(r=0.3):
