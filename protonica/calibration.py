@@ -329,7 +329,7 @@ def buildSolvatedModelCompound(
     padding = inUnit(padding, "nanometer", "padding")
     nonbondedCutoff = inUnit(nonbondedCutoff, "nanometer", "nonbondedCutoff")
     ionicStrength = inUnit(ionicStrength, "molar", "ionicStrength")
-    pressure = inUnit(pressure, "bar", "pressure")
+    pressure = inUnit(pressure, "bar", "pressure", optional=True)
 
     for xml in extraForcefieldFiles:
         forcefield.loadFile(xml)
@@ -842,8 +842,8 @@ def combineChannel(deltas: Sequence[float], stds: Sequence[float], temperature: 
     ----------
     deltas, stds : sequence of float
         The edges' charging free energies and their standard errors (kJ/mol).
-    temperature : float
-        Temperature in kelvin.
+    temperature : openmm.unit.Quantity or float
+        Temperature; a bare number is in K.
     side : str, default="protonated"
         The side :func:`channelEdges` reported.
 
@@ -1155,8 +1155,8 @@ class MbarChargingResult:
     barDeltaG: float      # sequential-BAR value on the same frames (cross-check), kJ/mol
     stride: int = 1         # samples skipped between retained frames (measured, unless overridden)
     reweightFraction: float = float("nan")   # share of run time spent cross-evaluating frames
-    volumeMean: float = float("nan")     # mean box volume over retained frames (NPT receipt)
-    volumeSD: float = float("nan")       # its standard deviation; ~0 under NVT or a pinned box
+    volumeMean: float = float("nan")     # mean box volume over retained frames, nm^3 (NPT receipt)
+    volumeSD: float = float("nan")       # its standard deviation, nm^3; ~0 under NVT or a pinned box
 
 
 def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
@@ -1403,8 +1403,9 @@ def boltzmannCombineReferenceEnergies(
     stds : sequence of float
         Their bootstrap standard errors (kJ/mol). ``nan`` in any entry propagates to a ``nan``
         macrostate error.
-    temperature : float
-        Temperature in kelvin (uses the same ``MOLAR_GAS_CONSTANT_R`` as the sampling ``kT``).
+    temperature : openmm.unit.Quantity or float
+        Temperature; a bare number is in K (uses the same ``MOLAR_GAS_CONSTANT_R`` as the sampling
+        ``kT``).
 
     Returns
     -------
@@ -1420,7 +1421,8 @@ def boltzmannCombineReferenceEnergies(
     stds = np.asarray(stds, dtype=float)
     if deltas.size == 0:
         raise ValueError("boltzmannCombineReferenceEnergies needs at least one microstate.")
-    kt = u.MOLAR_GAS_CONSTANT_R.value_in_unit(u.kilojoule_per_mole / u.kelvin) * float(temperature)
+    kt = (u.MOLAR_GAS_CONSTANT_R.value_in_unit(u.kilojoule_per_mole / u.kelvin)
+          * inUnit(temperature, "kelvin", "temperature"))
     x = deltas / kt
     shift = float(np.max(x))                                   # log-sum-exp stabilization
     log_z = shift + math.log(float(np.sum(np.exp(x - shift))))
@@ -1997,8 +1999,8 @@ def refineReferenceEnergy(referenceEnergy: float, fractionProtonated: float,
         Current ``Delta G_ref`` in kJ/mol.
     fractionProtonated : float
         Observed protonated fraction at ``pH = pKa`` (strictly between 0 and 1).
-    temperature : openmm.unit.Quantity
-        Simulation temperature (for ``RT``).
+    temperature : openmm.unit.Quantity or float
+        Simulation temperature (for ``RT``); a bare number is in K.
     target : float, default=0.5
         Desired protonated fraction.
 
@@ -2015,7 +2017,8 @@ def refineReferenceEnergy(referenceEnergy: float, fractionProtonated: float,
     for value, label in ((fractionProtonated, "fractionProtonated"), (target, "target")):
         if not 0.0 < value < 1.0:
             raise ValueError(f"{label} must be strictly between 0 and 1, got {value}.")
-    rt = (u.MOLAR_GAS_CONSTANT_R * temperature).value_in_unit(u.kilojoule_per_mole)
+    rt = (u.MOLAR_GAS_CONSTANT_R.value_in_unit(u.kilojoule_per_mole / u.kelvin)
+          * inUnit(temperature, "kelvin", "temperature"))
     observed = math.log(fractionProtonated / (1.0 - fractionProtonated))
     wanted = math.log(target / (1.0 - target))
     return referenceEnergy + rt * (observed - wanted)
@@ -2186,8 +2189,8 @@ def _validate_and_refine(simulation: "CpHSimulation", transform: Transformation,
         The estimator (B) charging free energy and its standard error (kJ/mol).
     pKa : float
         Experimental pKa to titrate at.
-    temperature : openmm.unit.Quantity
-        Simulation temperature (for the refine ``RT``).
+    temperature : openmm.unit.Quantity or float
+        Simulation temperature (for the refine ``RT``); a bare number is in K.
     protocol : CalibrationProtocol
         Supplies the validation sweep counts.
     siteIndex : int

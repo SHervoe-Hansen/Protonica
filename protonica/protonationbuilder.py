@@ -52,7 +52,7 @@ from openmm import (
 # noinspection PyUnresolvedReferences
 from openmm.unit import nanometer, elementary_charge, kilojoule_per_mole, Quantity
 from openmm.unit import degree as angle_degree
-from math import degrees, atan2, sqrt, pi
+from math import degrees, atan2, sqrt
 from ._quantities import inUnit
 from .cphforcefield import CpHForceField
 from .titration_data import ProtonationState, TitrationSite, ExceptionParams
@@ -184,6 +184,25 @@ _PEPTIDE_BOND_NM = 0.2
 def _norm180(angle: float) -> float:
     """Wrap an angle in degrees to the half-open interval (-180, 180]."""
     return ((angle + 180.0) % 360.0) - 180.0
+
+
+def _thresholdInDegrees(threshold: Any) -> float:
+    """
+    The dihedral threshold of the carboxyl check as a number of degrees.
+
+    A quantity is converted. A bare number is in radians, as OpenMM reads a bare angle. The
+    magnitude of a dihedral lies between 0 and 180 degrees, so a threshold outside that range
+    separates nothing and is refused; a bare number above pi is most likely degrees given without
+    their unit.
+    """
+    bare = not hasattr(threshold, "value_in_unit")
+    value = degrees(inUnit(threshold, "radian", "threshold")) if bare else inUnit(threshold, "degree", "threshold")
+    if not 0.0 <= value <= 180.0:
+        hint = (" A bare number is read in radians; for degrees pass a quantity, "
+                "threshold=90*openmm.unit.degrees." if bare else "")
+        raise ValueError(f"threshold={threshold!r} is not between 0 and 180 degrees, the range of a "
+                         f"dihedral's magnitude.{hint}")
+    return value
 
 
 def _near_trans(angle: float, threshold_deg: float = 90.0) -> bool:
@@ -669,8 +688,9 @@ class ProtonationBuilder:
             method summary, which explains why a swap cannot fix the same-basin case).
         threshold : openmm.unit.Quantity or float, default=90 degrees
             A proton is classified "trans" if ``|dihedral| > threshold``, else "cis". A bare number
-            is in radians, as OpenMM reads a bare angle; one above pi is refused, since no dihedral
-            is, and is most likely degrees given without their unit.
+            is in radians, as OpenMM reads a bare angle. A threshold outside 0 to 180 degrees is
+            refused: no dihedral's magnitude is, and a bare number above pi is most likely degrees
+            given without their unit.
         verbose : bool, optional
             If True, print a per-residue report.
 
@@ -681,15 +701,7 @@ class ProtonationBuilder:
             (required atoms absent) or ``{'name', 'angles_deg', 'orientation', 'target',
             'incorrect', 'reoriented'}`` (``reoriented`` lists the protons flipped basins).
         """
-        if hasattr(threshold, "value_in_unit"):
-            threshold_deg = inUnit(threshold, "degree", "threshold")
-        else:
-            radians = inUnit(threshold, "radian", "threshold")
-            if radians > pi:
-                raise ValueError(
-                    f"threshold={threshold!r} is a bare number, which is read in radians, and no "
-                    f"dihedral exceeds pi. For degrees pass a quantity: threshold=90*openmm.unit.degrees.")
-            threshold_deg = degrees(radians)
+        threshold_deg = _thresholdInDegrees(threshold)
         pos = self.modeller.positions
         report: Dict[int, Dict[str, Any]] = {}
 

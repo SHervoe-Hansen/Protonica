@@ -1,7 +1,7 @@
 """
 Dimensional arguments take an ``openmm.unit`` quantity or a bare number in OpenMM's unit.
 
-One rule for every public argument with a dimension, and no unit in its name: ``padding=1.2`` and
+One rule for the arguments below, and no unit in their names: ``padding=1.2`` and
 ``padding=12*angstrom`` ask for the same thing. What comes back out (an attribute, a field of a
 result, a number in a file) is a plain number in the unit its description gives.
 """
@@ -15,12 +15,14 @@ from openmm import app, unit
 
 from protonica import DATA_DIR
 from protonica._quantities import inUnit
-from protonica.calibration import buildSolvatedModelCompound, discoverModelCompounds, writeReferenceEnergies
+from protonica.calibration import (boltzmannCombineReferenceEnergies, buildSolvatedModelCompound,
+                                   combineChannel, discoverModelCompounds, refineReferenceEnergy,
+                                   writeReferenceEnergies)
 from protonica.cphforcefield import CpHForceField
 from protonica.hybrid import HybridGBOptions, debyeKappa
 from protonica.io import loadLog
 from protonica.moves import MoveSet
-from protonica.protonationbuilder import ProtonationBuilder
+from protonica.protonationbuilder import ProtonationBuilder, _thresholdInDegrees
 from protonica.reporters import FrameLogReporter
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
@@ -38,13 +40,22 @@ def test_a_quantity_is_converted_and_a_bare_number_is_taken_as_it_is():
     assert inUnit(3, "nanometer", "padding") == 3.0 and isinstance(inUnit(3, "nanometer", "padding"), float)
     assert inUnit(1.0 * unit.atmosphere, "bar", "pressure") == pytest.approx(1.01325)
     assert inUnit(150.0 * unit.millimolar, "molar", "ionicStrength") == pytest.approx(0.15)
-    assert inUnit(None, "bar", "pressure") is None                  # an argument that may be left out
+    # Whatever is one number is a number: numpy's scalars, what numpy.load returns for one, a Decimal.
+    import decimal
+    import numpy as np
+    for number in (np.float32(1.5), np.int64(2), np.array(1.5), decimal.Decimal("1.5")):
+        assert inUnit(number, "nanometer", "padding") == float(number)
+    # An argument that may be left out says so; any other has to be given.
+    assert inUnit(None, "bar", "pressure", optional=True) is None
+    with pytest.raises(TypeError, match="padding has to be given"):
+        inUnit(None, "nanometer", "padding")
 
 
 def test_the_wrong_dimension_and_what_is_no_number_are_refused_by_name():
     with pytest.raises(TypeError, match="padding must be a quantity compatible with nanometer"):
         inUnit(1.2 * unit.kelvin, "nanometer", "padding")
-    for nonsense in ("1.2", True, [1.2]):
+    import numpy as np
+    for nonsense in ("1.2", True, [1.2], np.array([1.2]), object()):
         with pytest.raises(TypeError, match="padding must be an openmm.unit quantity or a number"):
             inUnit(nonsense, "nanometer", "padding")
 
@@ -107,7 +118,7 @@ def test_reference_energies_record_their_conditions_in_kelvin_and_mol_per_litre(
         assert conditions["units"] == {"temperature": "K", "ionic_strength": "mol/L"}
 
 
-def test_the_scheduler_keeps_its_cutoff_as_a_number_in_nm():
+def test_the_move_set_keeps_its_cutoff_as_a_number_in_nm():
     assert MoveSet(cutoff=2.0 * unit.angstrom).cutoff == pytest.approx(0.2)
     assert MoveSet(cutoff=0.25).cutoff == 0.25
     assert MoveSet().cutoff == 0.2
@@ -115,6 +126,8 @@ def test_the_scheduler_keeps_its_cutoff_as_a_number_in_nm():
         MoveSet(cutoff=-0.1 * unit.nanometer)
     with pytest.raises(TypeError, match="cutoff"):
         MoveSet(cutoff=1.0 * unit.picosecond)
+    with pytest.raises(TypeError, match="cutoff has to be given"):
+        MoveSet(cutoff=None)
 
 
 def test_the_hybrid_options_keep_plain_numbers():
@@ -125,12 +138,46 @@ def test_the_hybrid_options_keep_plain_numbers():
     assert HybridGBOptions(carboxylateRadius=None).carboxylateRadius is None
     with pytest.raises(ValueError, match="carboxylateRadius"):
         HybridGBOptions(carboxylateRadius=1.3)                       # 1.3 nm: an angstrom value without its unit
+    with pytest.raises(TypeError, match="saltConcentration has to be given"):
+        HybridGBOptions(saltConcentration=None)
     kappa = debyeKappa(0.1, 78.5, 300.0 * unit.kelvin)
     assert debyeKappa(100.0 * unit.millimolar, 78.5, 300.0 * unit.kelvin) == pytest.approx(kappa)
+    assert debyeKappa(0.1, 78.5, 300.0) == kappa                     # a bare temperature is in K
     assert kappa > 0.0 and debyeKappa(0.0 * unit.molar, 78.5, 300.0 * unit.kelvin) == 0.0
 
 
-def test_the_carboxyl_check_reads_a_bare_angle_in_radians_and_refuses_degrees_without_a_unit():
+def test_a_temperature_is_a_quantity_or_a_number_in_kelvin_wherever_one_is_taken():
+    # These took one form only: a number in the two combining functions, a quantity in the refinement.
+    deltas, stds = [10.0, 12.0, 11.0], [0.2, 0.3, 0.1]
+    for combine in (boltzmannCombineReferenceEnergies, combineChannel):
+        number = combine(deltas, stds, 300.0)
+        quantity = combine(deltas, stds, 300.0 * unit.kelvin)
+        assert number[0] == quantity[0] and number[1] == quantity[1]
+        assert combine(deltas, stds, 250.0)[0] != number[0]          # and it is used
+    assert refineReferenceEnergy(-100.0, 0.6, 300.0) == refineReferenceEnergy(-100.0, 0.6, 300.0 * unit.kelvin)
+    assert refineReferenceEnergy(-100.0, 0.6, 300.0) != refineReferenceEnergy(-100.0, 0.6, 250.0)
+    with pytest.raises(TypeError, match="temperature"):
+        refineReferenceEnergy(-100.0, 0.6, 1.0 * unit.nanometer)
+
+
+def test_the_carboxyl_checks_threshold_is_an_angle_between_0_and_180_degrees():
+    # The number the check works with, in degrees: a quantity is converted, a bare number is radians.
+    assert _thresholdInDegrees(90.0 * unit.degrees) == pytest.approx(90.0)
+    assert _thresholdInDegrees(1.0 * unit.radian) == pytest.approx(math.degrees(1.0))
+    assert _thresholdInDegrees(math.pi / 2) == pytest.approx(90.0)
+    assert _thresholdInDegrees(1.0) == pytest.approx(math.degrees(1.0))
+    assert _thresholdInDegrees(0.0) == 0.0 and _thresholdInDegrees(180.0 * unit.degrees) == pytest.approx(180.0)
+    # Degrees given without their unit, and anything else no dihedral can exceed or fall below.
+    with pytest.raises(ValueError, match="read in radians"):
+        _thresholdInDegrees(90.0)
+    for outside in (200.0 * unit.degrees, 4.0 * unit.radian, -1.0, -10.0 * unit.degrees):
+        with pytest.raises(ValueError, match="between 0 and 180 degrees"):
+            _thresholdInDegrees(outside)
+    with pytest.raises(TypeError, match="threshold"):
+        _thresholdInDegrees(1.0 * unit.nanometer)
+
+
+def test_the_carboxyl_check_takes_its_threshold_as_a_quantity():
     pdbs = discoverModelCompounds(os.path.join(_DATA, "pdbs"))
     forcefield = CpHForceField(os.path.join(_DATA, "amber10-constph.xml"))
     builder = ProtonationBuilder(app.PDBFile(pdbs["ASP"]), forcefield,
@@ -141,6 +188,5 @@ def test_the_carboxyl_check_reads_a_bare_angle_in_radians_and_refuses_degrees_wi
     default = builder.checkAndFixCarboxylHydrogenOrientation(verbose=False)
     assert default                                                   # the aspartate was looked at
     assert builder.checkAndFixCarboxylHydrogenOrientation(threshold=90.0 * unit.degrees, verbose=False) == default
-    assert builder.checkAndFixCarboxylHydrogenOrientation(threshold=math.pi / 2, verbose=False) == default
     with pytest.raises(ValueError, match="read in radians"):
         builder.checkAndFixCarboxylHydrogenOrientation(threshold=90.0, verbose=False)

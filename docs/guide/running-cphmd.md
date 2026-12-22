@@ -33,11 +33,13 @@ Two routes produce a ready-to-run {class}`~protonica.cphsimulation.CpHSimulation
 single call for a capped model compound, whereas the long route spells out every step and generalizes to
 a whole protein.
 
-Wherever an argument has a dimension it takes an `openmm.unit` quantity, as OpenMM's own arguments
-do: `padding=1.2 * u.nanometer`, `pressure=1.0 * u.bar`, `ionicStrength=0.15 * u.molar`. A bare
-number is read in the unit OpenMM would read it in (nm, bar, K, mol/L, and radians for an angle).
-What comes back, the fields of a result or an attribute such as `MoveSet.cutoff`, is a plain
-number in the unit its description gives.
+The arguments with a dimension that this guide uses (`padding`, `nonbondedCutoff`, `pressure`,
+`ionicStrength`, `temperature`, the move set's `cutoff`, the hybrid engine's `saltConcentration`)
+take an `openmm.unit` quantity, as OpenMM's own arguments do: `padding=1.2 * u.nanometer`,
+`pressure=1.0 * u.bar`, `ionicStrength=0.15 * u.molar`. A bare number is read in the unit OpenMM
+would read it in (nm, bar, K, mol/L, and radians for an angle). What comes back, the fields of a
+result or an attribute such as `MoveSet.cutoff`, is a plain number in the unit its description
+gives.
 
 ### A model compound (short route)
 

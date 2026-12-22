@@ -146,7 +146,7 @@ class FrameLogReporter:
         self.path = os.fspath(file)
         self._append = bool(append)
         self._system_name = systemName
-        self._ionic_strength_M = inUnit(ionicStrength, "molar", "ionicStrength")
+        self._ionic_strength_M = inUnit(ionicStrength, "molar", "ionicStrength", optional=True)
         self._sync = bool(sync)
         if trajectory is None:
             # OpenMM's XTCReporter keeps its file name here; a reporter that does not goes unchecked.

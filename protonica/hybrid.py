@@ -153,8 +153,8 @@ def debyeKappa(saltConcentration: float, solventDielectric: float,
         Monovalent salt concentration; a bare number is in mol/L. Must be non-negative.
     solventDielectric : float
         Solvent dielectric constant.
-    temperature : openmm.unit.Quantity
-        Temperature.
+    temperature : openmm.unit.Quantity or float
+        Temperature; a bare number is in K.
 
     Returns
     -------
@@ -166,7 +166,7 @@ def debyeKappa(saltConcentration: float, solventDielectric: float,
         raise ValueError(f"saltConcentration must be >= 0, got {saltConcentration}.")
     if saltConcentration == 0.0:
         return 0.0
-    kelvin = temperature.value_in_unit(u.kelvin)
+    kelvin = inUnit(temperature, "kelvin", "temperature")
     # 50.33355 sqrt(I/(eps T)) is in 1/angstrom; x 0.73 (ion exclusion) x 10 (-> 1/nm) = x 7.3.
     return 50.33355 * math.sqrt(saltConcentration / solventDielectric / kelvin) * 7.3
 
@@ -187,6 +187,9 @@ class HybridGBOptions:
         The GB model the protonation energies are evaluated in: ``"HCT"`` (igb=1), ``"OBC1"``
         (igb=2), ``"OBC2"`` (igb=5), ``"GBn"`` (igb=7) or ``"GBn2"`` (igb=8).
     saltConcentration : openmm.unit.Quantity or float, default=0.1 mol/L
+        (Given as a quantity or a number in mol/L; the attribute holds the number, in mol/L. A
+        value assigned to the attribute afterwards is not converted: assign a number, or make a
+        new object with ``dataclasses.replace``.)
         Monovalent salt concentration of the GB Debye screening (Amber ``saltcon``), applied to
         the GB evaluation only. The default is the ionic strength of the reference pKa values
         (``protonica/data/pKa.json``) and of the shipped hybrid reference energies, which were
@@ -202,6 +205,7 @@ class HybridGBOptions:
         Which atoms stay fixed is the simulation's ``freeze`` selection (``"solute"`` by default:
         every non-water atom).
     carboxylateRadius : openmm.unit.Quantity, float or None, default=0.13 nm
+        (Given as a quantity or a number in nm; the attribute holds the number, in nm.)
         Intrinsic GB radius of the carboxylate oxygens (atoms named ``OD*``, ``OE*``, ``O1*``,
         ``O2*``) of the titratable carboxylic acids (residues named AS4, GL4, PRN), replacing the
         model's standard radius, as Amber's ``cpinutil.py`` does for explicit-solvent constant pH:
@@ -238,7 +242,8 @@ class HybridGBOptions:
         self.gbModel = resolveGBModel(self.gbModel)
         # Quantities or bare numbers at the door (mol/L, nm); the fields hold plain numbers.
         self.saltConcentration = inUnit(self.saltConcentration, "molar", "saltConcentration")
-        self.carboxylateRadius = inUnit(self.carboxylateRadius, "nanometer", "carboxylateRadius")
+        self.carboxylateRadius = inUnit(self.carboxylateRadius, "nanometer", "carboxylateRadius",
+                                        optional=True)
         if self.relaxationSteps < 0:
             raise ValueError(f"relaxationSteps must be >= 0, got {self.relaxationSteps}.")
         if self.saltConcentration < 0.0:
