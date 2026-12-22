@@ -39,6 +39,7 @@ from protonica.titration import protonationBias
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
+SIMULATION_SEED = 20261217          # of every simulation here: their Monte Carlo decisions repeat
 LN10 = math.log(10.0)
 
 
@@ -71,6 +72,8 @@ def _live_sim(site, pH, prescreen=None, referenceEnergies=None, rejectionVelocit
               propagationSteps=0, perturbationSteps=1, seed=7, fixed=False):
     """
     One site plus a water particle on the Reference platform, with an instantaneous switch by default.
+    The simulation is seeded (``SIMULATION_SEED``), so its Monte Carlo decisions repeat from run to
+    run; ``seed`` is that of the starting velocities.
     ``fixed=True`` makes the particles massless, so nothing moves and the energy jump of the switch is
     a constant: the chain is then a two-state Markov chain with an analytically known occupancy.
     """
@@ -90,7 +93,8 @@ def _live_sim(site, pH, prescreen=None, referenceEnergies=None, rejectionVelocit
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0), prescreen=prescreen,
                         referenceEnergies=referenceEnergies, rejectionVelocities=rejectionVelocities,
-                        propagationSteps=propagationSteps, perturbationSteps=perturbationSteps)
+                        propagationSteps=propagationSteps, perturbationSteps=perturbationSteps,
+                        seed=SIMULATION_SEED)
     sim.pH = pH
     if fixed:
         sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(3.0, 0, 0), mm.Vec3(6.0, 0, 0)] * u.nanometer)
@@ -255,7 +259,6 @@ def _velocities(sim):
 def test_stage1_rejection_flips_the_momenta_and_runs_no_switch(monkeypatch):
     # pH far above the pKa: a protonation is hopeless on the inherent term (g = 10^-6), so every
     # attempt from the deprotonated state is stopped at stage 1.
-    random.seed(20261217)
     sim = _live_sim(_as4_site(), pH=10.0, prescreen=InherentPKaPrescreen(), referenceEnergies=ZERO_GREF)
     ran = []
     original = sim.titration.move.run
@@ -272,7 +275,6 @@ def test_stage1_rejection_flips_the_momenta_and_runs_no_switch(monkeypatch):
 
 
 def test_stage1_rejection_reinitializes_velocities_when_asked():
-    random.seed(20261217)
     sim = _live_sim(_as4_site(), pH=10.0, prescreen=InherentPKaPrescreen(), referenceEnergies=ZERO_GREF,
                     rejectionVelocities="reinitialize")
     v0 = _velocities(sim).copy()
@@ -293,7 +295,6 @@ def test_favorable_moves_always_run_their_switch():
 def test_counters_and_plumbing():
     # One unit above the pKa with half a kT of leniency: protonation attempts pass stage 1 with
     # probability 0.17, deprotonation attempts always run, so both branches are exercised.
-    random.seed(20261217)
     sim = _live_sim(_as4_site(), pH=5.0, prescreen=InherentPKaPrescreen(leniencyKT=0.5),
                     referenceEnergies=ZERO_GREF)
     assert sim.titration.prescreen is not None and sim.titration.prescreen.leniencyKT == 0.5
@@ -339,9 +340,9 @@ def _chain_deviation_in_sigma(prescreen, sweeps=6000):
     protonation and min{g', g / R} for the deprotonation, R = exp(-(dU + b)/kT) and g, g' the two
     stage-1 probabilities (both 1 without a pre-screen); their ratio is R whatever g is, so the
     occupancy is 1/(1 + exp((dU + b)/kT)) exactly, b = kT ln10 (pH - pKa) at zero reference energy.
-    Python's random module is the only source of randomness here, so the run is reproducible.
+    The simulation's generator is the only source of randomness here, and it is seeded, so the run
+    is reproducible.
     """
-    random.seed(20261217)
     site = _as4_site(q_deprot=(-0.8, 0.0), q_prot=(-0.8, 0.1))
     sim = _live_sim(site, pH=4.65, prescreen=prescreen, referenceEnergies=ZERO_GREF, fixed=True)
     du = _energy_jump_kT(sim)
@@ -443,7 +444,7 @@ def test_hybrid_engine_runs_stage1_before_its_gb_move(monkeypatch):
     table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": 1.5}}}
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         hybrid=HybridGBOptions(), referenceEnergies=table,
-                        prescreen=InherentPKaPrescreen(leniencyKT=0.5))
+                        prescreen=InherentPKaPrescreen(leniencyKT=0.5), seed=SIMULATION_SEED)
     assert sim.titration.prescreen.leniencyKT == 0.5
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 3)

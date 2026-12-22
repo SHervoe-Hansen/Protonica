@@ -465,7 +465,7 @@ def test_acceptMove_accepts_deterministically_when_favorable():
 def test_acceptMove_work_sign_controls_acceptance():
     sim = _accept_sim(pH=3.9)                             # pH = pKa -> deprotonation bias = 0
     proposal = Proposal(sites=[0], oldStates=[1], newStates=[0])
-    random.seed(0)
+    sim.random.seed(0)
     assert sim.titration._acceptMove(proposal, +50.0 * u.kilojoule_per_mole) is False   # dissipative
     assert sim.titration._acceptMove(proposal, -50.0 * u.kilojoule_per_mole) is True    # favorable
 
@@ -478,9 +478,9 @@ def test_acceptMove_matches_independent_log_accept():
     bias = protonationBias(proposal, sim._titration_data.titrationSites,
                             sim.titration.pKaMap, sim.titration.grefMap, 5.0, rt)
     expected = float(-(work / rt) - (bias / rt))         # log_q = 0
-    random.seed(777)
-    draw = math.log(random.random())
-    random.seed(777)
+    sim.random.seed(777)                                  # the simulation's own generator decides
+    draw = math.log(sim.random.random())
+    sim.random.seed(777)
     result = sim.titration._acceptMove(proposal, work)
     assert result == (expected >= 0.0 or draw < expected)
 
@@ -488,7 +488,7 @@ def test_acceptMove_matches_independent_log_accept():
 def test_acceptMove_uses_log_q_terms():
     sim = _accept_sim(pH=3.9)                             # deprotonation bias = 0 at pH = pKa
     base = dict(sites=[0], oldStates=[1], newStates=[0])
-    random.seed(0)
+    sim.random.seed(0)
     # logQRev - logQFwd = +10 lifts a work=15 move (log_accept ~ -6 without it) to acceptance;
     # dropping the term would reject -> teeth.
     assert sim.titration._acceptMove(

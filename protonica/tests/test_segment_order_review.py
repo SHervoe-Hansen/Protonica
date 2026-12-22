@@ -516,7 +516,7 @@ def test_default_switch_is_crooks_consistent_on_the_cluster():
 # A live CpHSimulation with the default order, constraints and the freeze mask it sets itself
 # ---------------------------------------------------------------------------
 
-def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4):
+def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4, seed=None):
     """
     A titratable 'AS4' residue (two atoms, rigid) in a confined cluster of rigid three-site
     'HOH' molecules. freeze defaults to 'solute', so CpHSimulation pins the residue and the waters
@@ -573,7 +573,7 @@ def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4):
     compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
     sim = CpHSimulation(top, system, compound, [site], _REFERENCE,
                         perturbationSteps=perturbationSteps, propagationSteps=propagationSteps,
-                        moveSet=MoveSet(pairProbability=0.0))
+                        moveSet=MoveSet(pairProbability=0.0), seed=seed)
     sim.context.setPositions(positions * _NM)
     sim.context.applyConstraints(_TOL)
     sim.minimizeEnergy(maxIterations=200)
@@ -583,9 +583,7 @@ def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4):
 
 
 def test_live_cphsimulation_titrates_with_the_default_order_and_constraints():
-    import random
-    random.seed(4321)
-    sim, site = _live_simulation()
+    sim, site = _live_simulation(seed=4321)
     switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert switch.segmentOrder == SEGMENT_ORDER_SYMMETRIC and switch.stepsPerSegment == 4
     assert sim.frozenAtoms == {0, 1}                                  # freeze='solute' pins AS4 only

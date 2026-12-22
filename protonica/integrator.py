@@ -973,6 +973,33 @@ def seedAndersenThermostats(system: Any, seed: int) -> None:
             force.setRandomNumberSeed(seed)
 
 
+def seedBarostats(system: Any, seed: int) -> None:
+    """
+    Give every barostat of a System that has no random number seed of its own the integrators'.
+
+    A barostat draws its box moves on the host, from a generator it seeds when the Context is
+    created. On the Reference platform, and on the CPU platform under the compound integrator of
+    this module, the integrators seed that generator again after it, so their seed decides the box
+    moves whatever the barostat's is (see :func:`compoundRandomSeed`). Where nothing does, the
+    barostat's seed decides them, and a barostat left at 0 draws a fresh one for every Context: a
+    run that is seeded everywhere else would still not repeat. A seed the caller set on a barostat
+    is kept.
+
+    Parameters
+    ----------
+    system : openmm.System
+        The System, before its Context is created.
+    seed : int
+        The integrators' seed. With 0 (no seed set) nothing is changed.
+    """
+    if seed == 0:
+        return
+    for force in system.getForces():
+        if (not isinstance(force, AndersenThermostat) and hasattr(force, "setRandomNumberSeed")
+                and force.getRandomNumberSeed() == 0):
+            force.setRandomNumberSeed(seed)
+
+
 def compoundForceGroups(compoundIntegrator: Any) -> Optional[int]:
     """
     Return the force groups a compound integrator from :func:`createCpHMDIntegrator` integrates:

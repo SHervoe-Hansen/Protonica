@@ -603,7 +603,7 @@ def test_read_header_on_truncated_file_raises(tmp_path, content):
 # Simulation fixtures
 # ---------------------------------------------------------------------------
 
-def _live_single_site(pH=7.0):
+def _live_single_site(pH=7.0, seed=None):
     """One AS4-like site (2 states) + a water, real topology, on the Reference platform --
     the same shape proven end-to-end in test_ncmc, so runNCMCStage really switches."""
     system = mm.System()
@@ -630,7 +630,7 @@ def _live_single_site(pH=7.0):
     )
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         mm.Platform.getPlatformByName("Reference"),
-                        moveSet=MoveSet(pairProbability=0.0))
+                        moveSet=MoveSet(pairProbability=0.0), seed=seed)
     sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 7)
@@ -784,14 +784,13 @@ def test_record_step_defaults_to_md_clock(tmp_path):
 def test_ncmc_switch_does_not_advance_md_clock(tmp_path):
     # Regression: the NCMC switch snapshots and restores the context step count/time, so a
     # sweep that fires a real switch (previously +~140 steps) leaves the MD clock untouched.
-    import random
-    random.seed(7)                                           # this seed fires a real switch
-    sim = _live_single_site(pH=7.0)
+    sim = _live_single_site(pH=7.0, seed=12)                 # this seed fires a real switch
     assert sim.currentStep == 0
     path = str(tmp_path / "restored.logbin")
     sim.openProtonationLog(path, sync=False)
     sim.titration.runNCMCStage()
     sim.closeProtonationLog()
+    assert sim.titration.numSwitches == 1                    # or the rest would assert nothing
 
     assert sim.currentStep == 0                              # switch restored the clock
     assert loadLog(path)["records"][0]["step"] == 0

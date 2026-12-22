@@ -919,11 +919,11 @@ def test_the_deprotonated_side_reference_titrates_the_proline_amine_at_its_pka(f
 def test_the_sampler_reaches_the_proline_invertomers_in_their_proportions(ff):
     # instantaneous switches at a fixed geometry: the chain samples exp(-(E_k + B_k)/kT) / g_k, g_k the
     # number of microstates of state k's macrostate (1 charged, 2 neutral), the carboxylates' convention
-    random.seed(7)
+    random.seed(7)                                          # the build: Modeller places the hydrogens
     topology, positions, system, sites, _ = _build(ff, "PRO", "N")
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0), perturbationSteps=1, propagationSteps=0,
-                        referenceEnergies=_gref({"NTERM_PRO": 0.0}))
+                        referenceEnergies=_gref({"NTERM_PRO": 0.0}), seed=7)
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 2)
     rt = (u.MOLAR_GAS_CONSTANT_R * sim.temperature).value_in_unit(u.kilojoule_per_mole)
@@ -953,11 +953,11 @@ def test_bookkeeping_stays_consistent_through_the_moves(ff):
     # deprotonating the amine and the syn acid on OXT cost kT ln 2: those deprotonations are accepted half
     # the time and the reverse protonations always (the other placements sit higher), so both sites flip
     # back and forth, and the globals follow the states
-    random.seed(20261219)
+    random.seed(20261219)                                   # the build: Modeller places the hydrogens
     topology, positions, system, sites = _two_termini(ff)
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0), perturbationSteps=1, propagationSteps=0,
-                        referenceEnergies=_gref({"NTERM": 0.0, "CTERM_GLY": 0.0}))
+                        referenceEnergies=_gref({"NTERM": 0.0, "CTERM_GLY": 0.0}), seed=20261219)
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 2)
     lambdas = sim._lambdas

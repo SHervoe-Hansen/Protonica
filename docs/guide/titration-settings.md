@@ -242,11 +242,16 @@ its exactness are set out in {doc}`../theory/ncmc-detailed-balance`.
 ## What the integrator contributes
 
 The settings above shape the switch, and the integrator carries a few of its own. Its Langevin
-parameters govern the structural MD between sweeps, and `vvStepSize` (from
-{func}`~protonica.integrator.createCpHMDIntegrator`) is the step used inside the switch. The Langevin
-temperature also fixes the temperature that enters the acceptance criterion. Because there is no
-separate runtime temperature setter, changing the temperature requires rebuilding the integrator and
-the simulation.
+parameters govern the structural MD between sweeps. The step used inside the switch is the
+integrator's own when a stock `LangevinMiddleIntegrator` is passed: the dynamics and the switches
+then run at one step size and one constraint tolerance. A compound from
+{func}`~protonica.integrator.createCpHMDIntegrator` sets the two apart, `langevinStepSize` for the
+dynamics and `vvStepSize` for the switch, and each has its own default of 2 fs: with
+`langevinStepSize=4 * femtoseconds` alone the dynamics run at 4 fs and the switches still at 2 fs,
+where the stock integrator at 4 fs runs both at 4 fs. Pass `vvStepSize` as well to have the two
+routes agree at a step other than 2 fs. The Langevin temperature also fixes the temperature that
+enters the acceptance criterion. Because there is no separate runtime temperature setter, changing
+the temperature requires rebuilding the integrator and the simulation.
 
 One thing happens to the integrator on the way in. The switch itself runs inside the switching
 propagator, which advances the charges and accumulates the work in its own program rather than from
@@ -262,43 +267,73 @@ a switch at the default propagation length and up to 2.5 times for a very short 
 
 ### Random number seeds
 
-A run draws random numbers in three places, and each is seeded in its own way.
-
-The dynamics draw theirs inside OpenMM. Set the seed on the structural integrator before the
-simulation is built, as for any OpenMM run:
+A simulation draws every random number it needs from one seed:
 
 ```python
-integrator = mm.LangevinMiddleIntegrator(298.15 * u.kelvin, 1.0 / u.picosecond, 2.0 * u.femtoseconds)
+sim = CpHSimulation(topology, system, integrator, sites, pH=7.0, seed=12345)
+```
+
+Without `seed=` it draws one afresh and keeps it, so a run can be repeated afterwards whether or not
+it was seeded. `sim.seed` is the number to pass; have the script write it where the output goes:
+
+```python
+print("seed:", sim.seed)
+```
+
+The seed decides two things. The Monte Carlo side, that is which sites pair, in which order they are
+visited, which state each proposes and whether a move is accepted, is drawn from the simulation's
+own generator, {attr}`sim.random <protonica.cphsimulation.CpHSimulation.random>` (a
+`random.Random`). The dynamics take a random number seed derived from it, which the simulation puts
+on the structural integrator, on the switching propagator, on an Andersen thermostat and on a
+barostat, wherever the script set none. The velocities redrawn after a rejected move under
+`rejectionVelocities="reinitialize"` are seeded from `sim.random` as well, each redraw with a seed
+of its own.
+
+Three things are drawn outside the simulation, and `seed=` does not reach them:
+
+- The starting velocities, which the script draws. Seeded from the simulation's generator they
+  repeat with the run: `sim.context.setVelocitiesToTemperature(temperature, sim.random.randrange(1, 2**31))`.
+- The structure. OpenMM's `Modeller` places hydrogens and ions with Python's `random` module, so a
+  `random.seed(n)` before the structure is built fixes that. Once the simulation exists, Python's
+  `random` plays no part in it: `random.seed(n)` does not fix a run.
+- The exchange decisions of a replica-exchange run, which have their own seed (see
+  {doc}`replica-exchange`).
+
+A seed set on the integrator itself, as for any OpenMM run, is kept for the dynamics, and `seed=`
+then decides the Monte Carlo side alone:
+
+```python
+from openmm import LangevinMiddleIntegrator
+from openmm.unit import kelvin, picosecond, femtoseconds
+
+integrator = LangevinMiddleIntegrator(298.15 * kelvin, 1.0 / picosecond, 2.0 * femtoseconds)
 integrator.setRandomNumberSeed(12345)
 ```
 
-The simulation puts that seed on the switching propagator as well, and on an Andersen thermostat if
-the `System` has one, because OpenMM does not seed them one by one. On the Reference platform they
-draw from one generator, which the last of them to be initialized seeds, and the GPU platforms refuse
-to create a Context from two different seeds. Two different seeds among them are refused for the same
-reason. A barostat is in the same position on the Reference and CPU platforms: its box moves come
-from a generator the integrators seed after it, so the integrators' seed decides them and a seed set
-on the barostat has no effect.
+Whichever of the two it is, the simulation puts that seed on the switching propagator as well, and
+on an Andersen thermostat if the `System` has one, because OpenMM does not seed them one by one. On
+the Reference platform they draw from one generator, which the last of them to be initialized seeds,
+and the GPU platforms refuse to create a Context from two different seeds. Two different seeds among
+them are refused for the same reason. A barostat draws its box moves from a generator of its own
+kind, which it seeds itself; on the Reference and CPU platforms the integrators seed that generator
+again after it, so their seed decides the box moves and a seed set on the barostat has no effect.
+Where nothing does, the barostat's seed decides, which is why a barostat without one is given the
+integrators'. A `CompoundIntegrator` assembled by hand is left as it is, seeds included, with the
+thermostat and the barostat of its `System`: `seed=` then covers the Monte Carlo side, and the rest
+is the script's to seed.
 
-The starting velocities are drawn when the script asks for them, from a fresh seed unless it gives
-one: `sim.context.setVelocitiesToTemperature(temperature, 12345)`.
+One seed gives one sequence of random numbers, wherever it is used. Replicas built with the same
+seed are driven by the same noise and decide their moves on the same numbers, and
+{class}`~protonica.replica_exchange.PHReplicaExchange` refuses to start them; built without a seed,
+each draws its own, and the exchange log records them. A run continued from a saved state under the
+seed of the job before it repeats that job's random numbers. Give every such continuation a seed of
+its own (the seed plus the number of the job, say), or none. A checkpoint is different for the
+dynamics: it holds the state of OpenMM's random number generator, so a run continued from a
+checkpoint draws the thermostat's numbers the uninterrupted run would have drawn, whatever seed is
+set. The simulation's own generator is not in a checkpoint. To continue its sequence too, keep
+`sim.random.getstate()` beside the checkpoint and hand it to `sim.random.setstate()` in the next job.
 
-The Monte Carlo side, that is which state each site proposes, in which order, and the accept or
-reject decisions, draws from Python's `random` module, so `random.seed(n)` before the run fixes it.
-OpenMM's `Modeller` draws from the same module when it places hydrogens and ions, so a `random.seed(n)`
-before the structure is built fixes that too. The exchange decisions of a replica-exchange run have
-their own seed (see {doc}`replica-exchange`).
-
-One seed gives one sequence of random numbers, wherever it is used. Replicas that all set the same
-seed are driven by the same noise, and so is a run continued from a saved state under the seed of the
-job before it. Give every replica, and every such continuation, a seed of its own (the seed plus the
-replica's rank, say). A checkpoint is different: it holds the state of OpenMM's random number
-generator, so a run continued from a checkpoint draws the numbers the uninterrupted run would have
-drawn, whatever seed is set.
-
-One thing a seed does not reach: the velocities redrawn after a rejected move under
-`rejectionVelocities="reinitialize"`, which OpenMM draws from fresh entropy each time. And a seed
-fixes the random numbers, not the arithmetic: a trajectory repeats bit for bit on the Reference
-platform, or on the CPU platform with one thread, and only statistically elsewhere (see
+A seed fixes the random numbers, not the arithmetic: a trajectory repeats bit for bit on the
+Reference platform, or on the CPU platform with one thread, and only statistically elsewhere (see
 {doc}`../theory/finite-precision`). On the Reference platform it also has to be the only simulation
 in the process: every Context created there seeds the one generator all of them draw from.

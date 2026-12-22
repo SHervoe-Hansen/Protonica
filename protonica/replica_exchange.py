@@ -164,7 +164,9 @@ class PHReplicaExchange:
         Anything with ``rank``, ``size``, ``allgather`` and ``bcast``; ``mpi4py.MPI.COMM_WORLD`` by
         default. ``size`` must equal the ladder length.
     seed : int, optional
-        Seed of the shared exchange random stream; rank 0's (or a fresh one) is broadcast.
+        Seed of the shared exchange random stream; rank 0's (or a fresh one) is broadcast. It decides
+        the swaps only: each replica's own random numbers come from its simulation's seed
+        (``CpHSimulation(..., seed=)``), which has to differ from replica to replica.
     exchangeLog : str or path-like, optional
         Where rank 0 writes the exchange log: one line per round of swaps with the ladder position
         of every replica after it (see :func:`loadExchangeLog`). ``None`` writes none.
@@ -196,12 +198,19 @@ class PHReplicaExchange:
     FileNotFoundError
         If ``resume`` is set and ``exchangeLog`` does not exist.
     ValueError
-        If the ladder does not match the number of replicas or, on ``resume``, the log's.
+        If the ladder does not match the number of replicas or, on ``resume``, the log's, or if two
+        replicas were built with the same seed.
 
     Notes
     -----
     The exchange log is opened by rank 0. If that fails, the error is raised on every rank, so a
     run that cannot start stops instead of waiting on a rank that is gone.
+
+    Two replicas built with one seed would be driven by the same thermostat noise and decide their
+    moves on the same random numbers, which ties together what the method takes to be independent.
+    That is refused here, on every rank. A simulation built without a seed draws its own, so the
+    usual script needs nothing; one that seeds its replicas gives each its own
+    (``seed=base + comm.rank``). The seeds are written into the exchange log.
     """
 
     def __init__(self, simulation: Any, ladder: Sequence[float], comm: Optional[Any] = None,
@@ -225,6 +234,15 @@ class PHReplicaExchange:
         self.simulation = simulation
         self.exchangeLog = None if exchangeLog is None else os.fspath(exchangeLog)
         self._log: Optional[TextIO] = None
+        # Every rank sees every replica's seed, so every rank refuses the same thing.
+        self._simulationSeeds = comm.allgather(getattr(simulation, "seed", None))
+        for rank, own in enumerate(self._simulationSeeds):
+            if own is not None and own in self._simulationSeeds[:rank]:
+                raise ValueError(
+                    f"Replicas {self._simulationSeeds.index(own)} and {rank} were built with the same "
+                    f"seed ({own}), so they would draw the same random numbers: the same thermostat "
+                    f"noise, and the same Monte Carlo decisions. Give each replica its own "
+                    f"(seed=base + comm.rank, say), or none, and each draws one.")
         seed = comm.bcast(seed if seed is not None else int(np.random.SeedSequence().entropy % 2**63),
                           root=0)
 
@@ -314,6 +332,14 @@ class PHReplicaExchange:
         self._log.write(f"{self._round} {step} {time:.4f} {' '.join(str(int(k)) for k in assignment)}\n")
         self._log.flush()
 
+    def _seedsLine(self) -> str:
+        """The comment line of the exchange log that holds each replica's own seed, in the order
+        of the replicas, so that a run can be repeated; empty where no replica has one (stand-ins)."""
+        if all(own is None for own in self._simulationSeeds):
+            return ""
+        return ("# seeds of the replicas: "
+                + " ".join("-" if own is None else str(own) for own in self._simulationSeeds) + "\n")
+
     def _open_log(self, resume: bool, overwrite: bool, seed: int
                   ) -> Tuple[List[int], int, List[int], List[int]]:
         """
@@ -334,6 +360,7 @@ class PHReplicaExchange:
             self._log.write(f"{_LOG_MAGIC}, version 1\n"
                             f"# ladder: {' '.join(repr(pH) for pH in self.ladder)}\n"
                             f"# seed: {seed}\n"
+                            f"{self._seedsLine()}"
                             f"# round, MD step, time (ps), then the ladder position of each replica "
                             f"(0 to {n - 1}) after the round; round 0 is the start\n")
             self._round = 0
@@ -361,7 +388,7 @@ class PHReplicaExchange:
                 f"(an OpenMM state or checkpoint holds the step counter).", stacklevel=3)
         self._log = open(path, "a", encoding="utf-8")
         self._log.write(f"# resumed after round {int(log.rounds[-1])} at MD step {step}, time "
-                        f"{time:.4f} ps; seed: {seed}\n")
+                        f"{time:.4f} ps; seed: {seed}\n{self._seedsLine()}")
         self._log.flush()
         return (log.pHIndex[-1].tolist(), int(log.rounds[-1]), attempted.tolist(), accepted.tolist())
 

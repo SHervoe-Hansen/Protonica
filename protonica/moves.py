@@ -213,7 +213,7 @@ class SingleSiteMove:
     """
     Propose a new microstate for a single, GIVEN site.
 
-    The scheduler decides which site to act on; this move just proposes the change:
+    The move set decides which site to act on; this move just proposes the change:
     choose a macrostate UNIFORMLY over the site's macrostates (including the current
     one), then a microstate within it uniformly.
 
@@ -228,7 +228,7 @@ class SingleSiteMove:
     """
 
     @staticmethod
-    def propose(titrationData: Any, siteIndex: int) -> Proposal:
+    def propose(titrationData: Any, siteIndex: int, rng: Any = None) -> Proposal:
         """
         Propose a protonation-state change for the site at ``siteIndex``.
 
@@ -238,6 +238,10 @@ class SingleSiteMove:
             The titratable sites; only ``titrationSites[siteIndex]`` is read.
         siteIndex : int
             Index of the site to propose a change for.
+        rng : random.Random, optional
+            The generator the choice is drawn from; a simulation passes its own
+            (:attr:`CpHSimulation.random <protonica.cphsimulation.CpHSimulation.random>`).
+            ``None`` draws from Python's module-level ``random``.
 
         Returns
         -------
@@ -245,12 +249,13 @@ class SingleSiteMove:
             A single-site proposal (``sites == [siteIndex]``); a null "stay" when the
             uniform choice lands back on the current microstate.
         """
+        rng = random if rng is None else rng
         site = titrationData.titrationSites[siteIndex]
         macro_groups = _macrostate_groups(site)
 
         # Choose a macrostate UNIFORMLY (incl. current), then a microstate within it.
-        chosen_macro = random.choice(list(macro_groups))
-        new_state_idx = int(random.choice(macro_groups[chosen_macro]))
+        chosen_macro = rng.choice(list(macro_groups))
+        new_state_idx = int(rng.choice(macro_groups[chosen_macro]))
 
         return Proposal(
             sites=[siteIndex],
@@ -263,7 +268,7 @@ class PairTransferMove:
     """
     Transfer a single proton between two given sites, conserving total protons.
 
-    The scheduler hands this move a pair; the move picks a donor DIRECTION at random
+    The move set hands this move a pair; the move picks a donor DIRECTION at random
     (each site donates with probability 1/2), moves the donor to a macrostate with one
     fewer bound proton and the acceptor to one with one more, and picks a microstate
     uniformly within each target macrostate. It explores zwitterion / salt-bridge
@@ -289,7 +294,7 @@ class PairTransferMove:
     """
 
     @staticmethod
-    def propose(titrationData: Any, pair: Tuple[int, int]) -> Proposal:
+    def propose(titrationData: Any, pair: Tuple[int, int], rng: Any = None) -> Proposal:
         """
         Propose a single-proton transfer across ``pair``.
 
@@ -300,6 +305,8 @@ class PairTransferMove:
         pair : tuple of (int, int)
             The two site indices to attempt a transfer between; the donor direction is
             chosen randomly.
+        rng : random.Random, optional
+            The generator the choices are drawn from, as for :meth:`SingleSiteMove.propose`.
 
         Returns
         -------
@@ -307,10 +314,11 @@ class PairTransferMove:
             A two-site proposal conserving total protons (donor loses one, acceptor gains
             one); a null "stay" when the chosen donor direction cannot transfer.
         """
+        rng = random if rng is None else rng
         site_a, site_b = pair
 
         # Randomize the donor direction (self-reversibility); the 1/2 cancels in log_q.
-        if random.random() < 0.5:
+        if rng.random() < 0.5:
             donor_index, acceptor_index = site_a, site_b
         else:
             donor_index, acceptor_index = site_b, site_a
@@ -341,16 +349,16 @@ class PairTransferMove:
         # pc-1 tautomers) every count is 1, so log_q = 0.
         donor_targets = donor_macros[want_donor]
         acceptor_targets = acceptor_macros[want_acceptor]
-        donor_group = random.choice(donor_targets)
-        acceptor_group = random.choice(acceptor_targets)
+        donor_group = rng.choice(donor_targets)
+        acceptor_group = rng.choice(acceptor_targets)
         n_donor_src = len(donor_macros[c_donor])              # macrostates the donor returns to (reverse)
         n_acceptor_src = len(acceptor_macros[c_acceptor])     # macrostates the acceptor returns to
         return Proposal(
             sites=[donor_index, acceptor_index],
             oldStates=[donor.currentState, acceptor.currentState],
             newStates=[
-                int(random.choice(donor_group)),
-                int(random.choice(acceptor_group)),
+                int(rng.choice(donor_group)),
+                int(rng.choice(acceptor_group)),
             ],
             logQFwd=-(math.log(len(donor_targets)) + math.log(len(acceptor_targets))),
             logQRev=-(math.log(n_donor_src) + math.log(n_acceptor_src)),
@@ -480,7 +488,8 @@ class MoveSet:
         self.pairProbability = pairProbability
         self.cutoff = cutoff
 
-    def proposeSweep(self, titrationData: Any, positions: Optional[np.ndarray] = None) -> List[Proposal]:
+    def proposeSweep(self, titrationData: Any, positions: Optional[np.ndarray] = None,
+                     rng: Any = None) -> List[Proposal]:
         """
         Build one NCMC stage's proposals, covering every site exactly once in random order.
 
@@ -491,6 +500,11 @@ class MoveSet:
         positions : numpy.ndarray, optional
             ``(n_atoms, 3)`` atom positions in nanometers. Required when
             ``pairProbability > 0`` (to find neighbors); ignored for the single-site base.
+        rng : random.Random, optional
+            The generator every choice of the sweep is drawn from: the grouping, the order and
+            each group's proposal. A simulation passes its own
+            (:attr:`CpHSimulation.random <protonica.cphsimulation.CpHSimulation.random>`), which
+            is what its ``seed`` fixes. ``None`` draws from Python's module-level ``random``.
 
         Returns
         -------
@@ -498,18 +512,20 @@ class MoveSet:
             One proposal per group -- a SingleSiteMove proposal for each lone site, a
             PairTransferMove proposal for each pair -- in random order.
         """
-        partition = self._partition(titrationData, positions)
-        random.shuffle(partition)
+        rng = random if rng is None else rng
+        partition = self._partition(titrationData, positions, rng)
+        rng.shuffle(partition)
 
         proposals: List[Proposal] = []
         for group in partition:
             if len(group) == 1:
-                proposals.append(SingleSiteMove.propose(titrationData, group[0]))
+                proposals.append(SingleSiteMove.propose(titrationData, group[0], rng))
             else:
-                proposals.append(PairTransferMove.propose(titrationData, (group[0], group[1])))
+                proposals.append(PairTransferMove.propose(titrationData, (group[0], group[1]), rng))
         return proposals
 
-    def _partition(self, titrationData: Any, positions: Optional[np.ndarray]) -> List[Tuple[int, ...]]:
+    def _partition(self, titrationData: Any, positions: Optional[np.ndarray],
+                   rng: Any = None) -> List[Tuple[int, ...]]:
         """
         Group the sites for this stage: singletons, plus neighbor pairs when
         ``pairProbability > 0``. Every site appears in exactly one group.
@@ -524,6 +540,8 @@ class MoveSet:
         positions : numpy.ndarray or None
             ``(n_atoms, 3)`` atom positions in nanometers; required when
             ``pairProbability > 0`` and unused otherwise.
+        rng : random.Random, optional
+            The generator the pairing is drawn from, as for :meth:`proposeSweep`.
 
         Returns
         -------
@@ -535,6 +553,7 @@ class MoveSet:
         ValueError
             If ``pairProbability > 0`` but ``positions`` is ``None``.
         """
+        rng = random if rng is None else rng
         n_sites = len(titrationData.titrationSites)
 
         # Single-site base: no pairing, no geometry needed.
@@ -550,7 +569,7 @@ class MoveSet:
         adjacency = self._neighbor_graph(titrationData, np.asarray(positions))
 
         order = list(range(n_sites))
-        random.shuffle(order)
+        rng.shuffle(order)
         available = set(order)
         groups: List[Tuple[int, ...]] = []
         for site in order:
@@ -560,8 +579,8 @@ class MoveSet:
             candidates = [nb for nb in adjacency[site] if nb in available]
             # Draw the pairing coin only when a neighbor is actually available: "a 25%
             # chance a multisite titration occurs WITH A NEIGHBOR" presupposes one exists.
-            if candidates and random.random() < self.pairProbability:
-                partner = random.choice(candidates)
+            if candidates and rng.random() < self.pairProbability:
+                partner = rng.choice(candidates)
                 available.discard(partner)
                 groups.append((site, partner))
             else:

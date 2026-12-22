@@ -546,6 +546,36 @@ def test_scheduler_pairing_is_state_independent():
     assert grouping_for((1, 0, 1)) == baseline
 
 
+def test_a_sweep_is_drawn_from_the_generator_it_is_given_and_from_nothing_else():
+    # A simulation hands its own generator to the sweep, which is what its seed fixes: the pairing,
+    # the order and every proposal come from it, and Python's module-level generator is left alone.
+    pos = np.zeros((4, 3))
+    pos[:, 0] = [0.0, 0.1, 0.2, 0.3]                          # a chain of neighbours
+    data = TitrationData([_proton_site(i, i) for i in range(4)])
+    moveSet = MoveSet(pairProbability=0.5, cutoff=0.15)
+
+    def sweeps(rng):
+        return [[(tuple(p.sites), tuple(p.newStates)) for p in moveSet.proposeSweep(data, positions=pos, rng=rng)]
+                for _ in range(20)]
+
+    random.seed(5)
+    untouched = random.getstate()
+    first, again, other = sweeps(random.Random(3)), sweeps(random.Random(3)), sweeps(random.Random(4))
+    assert first == again and first != other
+    assert random.getstate() == untouched
+    # The moves on their own take it the same way.
+    assert (SingleSiteMove.propose(data, 0, random.Random(8)).newStates
+            == SingleSiteMove.propose(data, 0, random.Random(8)).newStates)
+    assert (PairTransferMove.propose(data, (0, 1), random.Random(8)).newStates
+            == PairTransferMove.propose(data, (0, 1), random.Random(8)).newStates)
+    assert random.getstate() == untouched
+    # Without one, the module-level generator decides, as for anyone calling the moves directly.
+    random.seed(5)
+    default = sweeps(None)
+    random.seed(5)
+    assert sweeps(None) == default and random.getstate() != untouched
+
+
 def test_scheduler_dispatches_pair_transfers():
     # Two neighbors + full pairing -> the MoveSet dispatches a 2-site PairTransferMove.
     sites = [_proton_site(0, 0), _proton_site(1, 1)]

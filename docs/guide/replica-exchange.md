@@ -61,6 +61,13 @@ The swap acceptance falls as the ladder spacing and the number of titrating site
 acceptance in `remd.acceptance` drops toward zero, the ladder is too coarse there and the replicas
 on either side no longer mix.
 
+Each replica draws its random numbers from its own simulation's seed, and the swaps from the seed
+given to `PHReplicaExchange` (`seed=`, rank 0's). A simulation built without a seed draws one, so
+the replicas differ without the script doing anything. A script that does seed its simulations gives
+each rank another one, `CpHSimulation(..., seed=base + MPI.COMM_WORLD.rank)`: two replicas with one
+seed would be driven by the same thermostat noise and decide their moves on the same numbers, and
+`PHReplicaExchange` refuses to start them. See {doc}`titration-settings` for what a seed reaches.
+
 ## A trajectory for each pH
 
 Because the coordinates stay with their replica while the pH moves, the trajectory a replica writes
@@ -144,8 +151,9 @@ replica, frame = plan.source(5)     # frame t at pH plan.ladder[5] is frame[t] o
 ## The exchange log
 
 Given `exchangeLog=`, rank 0 writes a small text file with one line per round of swaps. After a few
-comment lines that hold the ladder and the seed, each line gives the round, the MD step and time it
-took place at, and the ladder position of every replica after it:
+comment lines that hold the ladder, the seed of the swaps and the seed of every replica's simulation
+(in the order of the replicas, which is what it takes to repeat the run), each line gives the round,
+the MD step and time it took place at, and the ladder position of every replica after it:
 
 ```text
 0 0 0.0000 0 1 2

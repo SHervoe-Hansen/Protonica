@@ -141,7 +141,7 @@ sim = CpHSimulation(solvated.topology, system, integrator, sites, platform=platf
                     platformProperties=properties, **engine_options)
 sim.context.setPositions(solvated.positions)
 log(f"{system.getNumParticles()} atoms, {len(sites)} titratable sites, engine {ENGINE}, "
-    f"{where} of {MPI.Get_processor_name()}")
+    f"seed {sim.seed}, {where} of {MPI.Get_processor_name()}")
 
 # ---- Equilibrate in Amber's default states ---------------------------------
 # Carboxylates deprotonated, histidine doubly protonated, as the paper started.
@@ -151,7 +151,7 @@ for site in sites:
     default_states.append(counts.index(max(counts) if site.residueName == "HIP" else min(counts)))
 sim.protonation.setStateVector(default_states)
 sim.minimizeEnergy()
-sim.context.setVelocitiesToTemperature(temperature)
+sim.context.setVelocitiesToTemperature(temperature, sim.random.randrange(1, 2**31))
 steps_per_ns = 500_000
 sim.step(int(EQUILIBRATION_NS * steps_per_ns))
 log(f"equilibrated {EQUILIBRATION_NS:g} ns")

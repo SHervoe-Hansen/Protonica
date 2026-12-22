@@ -123,6 +123,9 @@ sim = CpHSimulation(modeller.topology, system, integrator, sites,
                     platform=platform, platformProperties=properties, freeze=None,
                     moveSet=MoveSet(pairProbability=0.0))
 sim.context.setPositions(modeller.positions)
+# The simulation drew a seed for its random numbers (none was passed); with seed= that number, a
+# simulation built on the same structure draws them again.
+print(f"Seed of this run's random numbers: {sim.seed}")
 
 # ---- Reference energies (dG_ref) ----------------------------------------
 # The dG_ref that anchor each residue's intrinsic pKa ship with Protonica, already calibrated for the
@@ -142,7 +145,7 @@ sim.pH = pH
 # ---- Minimise and equilibrate -------------------------------------------
 print("Minimizing energy")
 sim.minimizeEnergy()
-sim.context.setVelocitiesToTemperature(temperature)
+sim.context.setVelocitiesToTemperature(temperature, sim.random.randrange(1, 2**31))
 
 # Relax the density once before any titration is attempted, matching the calibration's own
 # 100 ps constant-pressure relaxation, so the box the acceptance ratios see is the equilibrated

@@ -48,7 +48,7 @@ __author__ = "Stefan Hervø-Hansen"
 import warnings
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Iterator, List, Optional, Tuple
+from typing import Any, Iterator, List, Optional, Tuple
 
 import numpy as np
 import openmm as mm
@@ -929,6 +929,10 @@ class NCMCMove:
     temperature : openmm.unit.Quantity, optional
         Target temperature for the ``"reinitialize"`` Maxwell-Boltzmann draw. Required, and
         only used, when ``rejectionVelocities == "reinitialize"``.
+    rng : random.Random, optional
+        The generator each ``"reinitialize"`` redraw takes its seed from; a simulation passes its
+        own, so that its ``seed`` fixes the redraws too. ``None`` leaves every redraw to a seed
+        OpenMM draws afresh.
 
     Raises
     ------
@@ -945,6 +949,7 @@ class NCMCMove:
         driver: Optional[NCMCDriver] = None,
         rejectionVelocities: str = "reverse",
         temperature: Optional[u.Quantity] = None,
+        rng: Any = None,
     ):
         if rejectionVelocities not in ("reverse", "reinitialize"):
             raise ValueError(
@@ -966,6 +971,7 @@ class NCMCMove:
         self.driver = driver or NCMCDriver()
         self.rejectionVelocities = rejectionVelocities
         self.temperature = temperature
+        self.rng = rng
         self._lambdas = lambdas
         #: the (cached state, reversed velocities) of the last switch, for its rejection
         self._reversal = None
@@ -1193,5 +1199,9 @@ class NCMCMove:
                 self._set_velocities(reversal[1])                   # computed at x_0 before the switch
             else:
                 self._set_velocities(self._reversed(velocities))
-        else:  # "reinitialize"
+        elif self.rng is None:  # "reinitialize"
             self.context.setVelocitiesToTemperature(self.temperature)   # fresh Maxwell-Boltzmann
+        else:
+            # A seed of its own for every redraw, taken from the simulation's generator: one seed
+            # for them all would hand out the same velocities after every rejection.
+            self.context.setVelocitiesToTemperature(self.temperature, self.rng.randrange(1, 2**31))

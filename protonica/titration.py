@@ -46,7 +46,6 @@ __author__ = "Stefan Hervø-Hansen"
 import copy
 import json
 import math
-import random
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from openmm import unit as u
@@ -439,6 +438,7 @@ class TitrationManager:
             driver=ncmcDriver,
             rejectionVelocities=rejectionVelocities,
             temperature=simulation.temperature,
+            rng=simulation.random,
         )
 
         # The move every proposal runs through: the NCMC switch itself, or the hybrid move, which
@@ -549,7 +549,9 @@ class TitrationManager:
         protonation-state vector (one state index per site), which the IO layer records.
 
         The MoveSet produces a partition of the sites (singletons dispatched to
-        SingleSiteMove, pairs to PairTransferMove) in random order; each group's proposal
+        SingleSiteMove, pairs to PairTransferMove) in random order, drawn like every decision of
+        the sweep from the simulation's generator (:attr:`CpHSimulation.random
+        <protonica.cphsimulation.CpHSimulation.random>`); each group's proposal
         is run as an independent NCMC move with its own accept/reject, so every site
         attempts a change exactly once per stage. Positions are taken once, here at the
         start of the stage, and passed to the MoveSet so it can pair spatially adjacent
@@ -596,7 +598,8 @@ class TitrationManager:
             .getPositions(asNumpy=True)
             .value_in_unit(u.nanometer)
         )
-        proposals = self.moveSet.proposeSweep(self.titrationData, positions=positions)
+        proposals = self.moveSet.proposeSweep(self.titrationData, positions=positions,
+                                              rng=self.simulation.random)
         self._checkProposalsAgainstFreeze(proposals)
         for proposal in proposals:
             self._run_proposal(proposal)
@@ -701,7 +704,7 @@ class TitrationManager:
             if log_g < 0.0:
                 # Run the switch with probability g: stop when u >= g, i.e. ln u >= ln g (u = 0
                 # passes, its logarithm being minus infinity).
-                u = random.random()
+                u = self.simulation.random.random()
                 if u > 0.0 and math.log(u) >= log_g:
                     # The NCMC move's rejected-move protocol acts on the cached velocities; the
                     # hybrid move's rejection is a no-op and needs no state read back.
@@ -811,9 +814,9 @@ class TitrationManager:
         if log_accept >= 0.0:
             return True
 
-        # Stochastic evaluation for log_accept < 0. random.random() can return exactly 0.0 (~2^-53);
+        # Stochastic evaluation for log_accept < 0. random() can return exactly 0.0 (~2^-53);
         # math.log(0.0) would raise, but u=0 is the -log(u)=+inf limit -- unconditional acceptance.
-        u = random.random()
+        u = self.simulation.random.random()
         return u == 0.0 or math.log(u) < log_accept
 
     def _applyProposal(self, proposal: Proposal) -> None:

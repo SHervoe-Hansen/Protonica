@@ -104,7 +104,12 @@ sim.context.setPositions(modeller.positions)
 
 The integrator is the one any OpenMM script builds. The simulation wraps it together with the
 propagator of the titration switches and takes over its temperature, friction, step size, constraint
-tolerance, force groups and seed; the integrator in use afterwards is `sim.integrator`.
+tolerance, force groups and seed; the switches run at the same step size and tolerance. The
+integrator in use afterwards is `sim.integrator`, a `CompoundIntegrator` that holds the Langevin
+integrator at index 0 (`sim.integrator.getIntegrator(0)`) and the propagator at index 1. The object
+the script built is read once and not used again: a change made to it later, its temperature or its
+step size, is not seen by the simulation, and a simulation at another temperature is built anew (the
+temperature also enters the acceptance of every move, see {doc}`titration-settings`).
 
 {meth}`~protonica.protonationbuilder.ProtonationBuilder.findTitratableResidues` returns a
 `(residueIndex, residueName)` pair for every aspartate, glutamate, histidine, lysine, cysteine, and

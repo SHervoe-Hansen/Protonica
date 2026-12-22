@@ -41,8 +41,12 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 import struct
+import operator
+import random
+import secrets
 import warnings
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence, Tuple
+import numpy as np
 from openmm.app import Simulation
 import openmm as mm
 from openmm import unit as u
@@ -58,6 +62,7 @@ from .titration_data import (SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL, forei
 from .titration import referenceEnergyForceField, referenceEnergyPath
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch, steppedSwitchNeeded,
                          compoundRandomSeed, compoundForceGroups, seedAndersenThermostats,
+                         seedBarostats,
                          compoundFromLangevin,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
                          NCMC_MOBILE_VARIABLE)
@@ -213,6 +218,39 @@ def _switchOnDevice(compoundIntegrator, titrationSites, driver, thermostat=False
     return compoundIntegrator if rebuilt is None else rebuilt
 
 
+def _resolveSeed(seed: Optional[int]) -> int:
+    """Return the seed a simulation runs with: the one given, checked, or one drawn afresh.
+
+    A seed drawn here has 48 bits: enough that two runs do not draw the same one, and short enough
+    to be copied from a job's output into ``seed=`` (and to pass through JSON unharmed).
+    """
+    if seed is None:
+        return secrets.randbits(48)
+    refusal = TypeError(f"seed has to be a whole number, or None for one drawn afresh, not {seed!r}.")
+    if isinstance(seed, bool):
+        raise refusal
+    try:
+        seed = operator.index(seed)
+    except TypeError:
+        raise refusal from None
+    if seed < 0:
+        raise ValueError(f"seed has to be zero or larger, not {seed}.")
+    return seed
+
+
+def _seedStreams(seed: int) -> Tuple[random.Random, int]:
+    """Derive what a simulation draws from, from its seed: the generator of its Monte Carlo
+    decisions, and the random number seed of its dynamics (never 0, which OpenMM reads as "draw one").
+
+    The two come from separate children of one ``numpy.random.SeedSequence``, so that neither
+    repeats the other's numbers and two seeds that differ in one bit give unrelated streams.
+    """
+    decisions, dynamics = np.random.SeedSequence(seed).spawn(2)
+    words = decisions.generate_state(4)                       # 128 bits, as 32-bit words
+    generator = random.Random(sum(int(word) << (32 * i) for i, word in enumerate(words)))
+    return generator, 1 + int(dynamics.generate_state(1)[0]) % (2**31 - 1)
+
+
 class CpHSimulation(Simulation):
     """
     Constant-pH molecular dynamics simulation, extending :class:`openmm.app.Simulation`.
@@ -261,7 +299,8 @@ class CpHSimulation(Simulation):
                  hybrid: Optional[HybridGBOptions] = None,
                  referenceEnergies: Optional[Dict[str, Any]] = None,
                  prescreen: Optional[InherentPKaPrescreen] = None,
-                 pH: Optional[float] = None) -> None:
+                 pH: Optional[float] = None,
+                 seed: Optional[int] = None) -> None:
         """
         Construct a CpH simulation object.
 
@@ -286,9 +325,10 @@ class CpHSimulation(Simulation):
             settings preserved, so that its propagator carries the whole switching segment and the
             switch runs on the device (see :func:`~protonica.integrator.rebuildWithNCMCSwitch`).
             A random number seed set on either of its integrators (``setRandomNumberSeed``) is put
-            on both, and on an ``AndersenThermostat`` of the System, because they cannot be seeded
-            one by one (:func:`~protonica.integrator.compoundRandomSeed`); two different seeds are
-            refused. The force groups set on its structural integrator are the propagator's too
+            on both, on an ``AndersenThermostat`` of the System, because they cannot be seeded
+            one by one (:func:`~protonica.integrator.compoundRandomSeed`), and on a barostat that
+            has none; two different seeds are refused. Where none is set, the one derived from
+            ``seed`` takes its place. The force groups set on its structural integrator are the propagator's too
             (:func:`~protonica.integrator.compoundForceGroups`).
             The rebuilt compound is the one bound to the ``Context`` and the one
             :attr:`compoundIntegrator` holds, so a reference kept to the integrator passed in is
@@ -373,12 +413,27 @@ class CpHSimulation(Simulation):
         pH : float, optional
             The solution pH the titration moves are decided at (:attr:`pH`). It can be left out
             and assigned later, before the first sweep; a pH replica exchange assigns it itself.
+        seed : int, optional
+            The seed of every random number the simulation draws (:attr:`seed`): the Monte Carlo
+            side from its own generator (:attr:`random`), and the dynamics from a random number
+            seed derived from it, which is put on the two integrators, on an Andersen thermostat
+            and on a barostat. ``None`` (the default) draws a seed afresh and keeps it in
+            :attr:`seed`, so that the run can be repeated by passing that number. Zero is a seed
+            like any other. A random number seed the caller set on the integrator
+            (``setRandomNumberSeed``) is kept for the dynamics, and so is one set on a barostat; a
+            compound integrator the caller assembled is left as it is, and ``seed`` then covers
+            the Monte Carlo side only. Python's ``random.seed`` does not reach the simulation.
 
         Raises
         ------
         TypeError
-            If ``integrator`` is neither a ``LangevinMiddleIntegrator`` nor a ``CompoundIntegrator``.
+            If ``integrator`` is neither a ``LangevinMiddleIntegrator`` nor a ``CompoundIntegrator``,
+            or ``seed`` is not a whole number.
+        ValueError
+            If ``seed`` is negative.
         """
+        seed = _resolveSeed(seed)
+        decisions, dynamicsSeed = _seedStreams(seed)
         # A stock Langevin integrator, as any OpenMM script builds one, is wrapped here.
         if isinstance(integrator, mm.LangevinMiddleIntegrator):
             compoundIntegrator = compoundFromLangevin(integrator)
@@ -395,7 +450,7 @@ class CpHSimulation(Simulation):
         _checkFreezeAgainstMoveSet(freeze, moveSet)
         # For a compound that is rebuilt below: one seed for its integrators and an Andersen
         # thermostat, and one set of force groups for the dynamics and the switch.
-        seed = compoundRandomSeed(compoundIntegrator, system)
+        integratorSeed = compoundRandomSeed(compoundIntegrator, system)
         compoundForceGroups(compoundIntegrator)
         if hybrid is not None:
             if (ncmcDriver is not None or perturbationSteps is not None
@@ -522,15 +577,35 @@ class CpHSimulation(Simulation):
             # The propagator then carries the hybrid move's post-acceptance step: one
             # instantaneous segment followed by the frozen-solute relaxation.
             ncmcDriver = hybrid.relaxationDriver()
-        compoundIntegrator = _switchOnDevice(
+        rebuilt = _switchOnDevice(
             compoundIntegrator, titrationSites, ncmcDriver or NCMCDriver(),
             thermostat=hybrid is not None and hybrid.relaxationThermostat,
             virtualSites=steppedSwitchNeeded(system, platform), system=system)
-        seedAndersenThermostats(system, seed)
+        if rebuilt is not compoundIntegrator and integratorSeed == 0:
+            # The caller seeded nothing, so the simulation's seed decides the dynamics too. Only
+            # for the compound rebuilt here: one the caller assembled is the caller's to seed.
+            integratorSeed = dynamicsSeed
+            for index in range(rebuilt.getNumIntegrators()):
+                rebuilt.getIntegrator(index).setRandomNumberSeed(integratorSeed)
+        compoundIntegrator = rebuilt
+        seedAndersenThermostats(system, integratorSeed)
+        seedBarostats(system, integratorSeed)
 
         super().__init__(topology, system, compoundIntegrator, platform, platformProperties)
         self.nonbondedForce = nonbondedForce
         self._lambdas = lambdas
+
+        self.seed = seed
+        """The seed of this simulation's random numbers: the ``seed`` it was given, or the one it
+        drew. Passing it as ``seed=`` to a simulation built the same way repeats the run's random
+        numbers (see :attr:`random` for the Monte Carlo side; the dynamics take a seed derived
+        from it unless the integrator was given one).
+        """
+        self.random = decisions
+        """The ``random.Random`` every Monte Carlo decision of the simulation is drawn from: which
+        sites pair, in which order they are visited, what each proposes, and whether a move is
+        accepted. Seeded from :attr:`seed`; Python's module-level ``random`` is not involved.
+        """
 
         # With the Context built, assert each site's current state through its global parameters
         # (registration set the defaults to encode it, so this is an idempotent follow-up).

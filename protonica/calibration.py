@@ -212,6 +212,7 @@ def buildSolvatedModelCompound(
     referenceEnergies: Optional[Dict[str, Any]] = None,
     platform=None,
     platformProperties=None,
+    seed: Optional[int] = None,
 ) -> "CpHSimulation":
     """
     Prepare a solvated model-compound simulation ready for :func:`calibrateSite`.
@@ -316,6 +317,11 @@ def buildSolvatedModelCompound(
         Compute platform (e.g. the CUDA platform) for hydrogen addition and the simulation.
     platformProperties : dict, optional
         Platform-specific properties.
+    seed : int, optional
+        The simulation's seed (see :class:`~protonica.cphsimulation.CpHSimulation`); the starting
+        velocities are drawn from it too. ``None`` draws one, kept as ``simulation.seed``. It does
+        not reach the hydrogens and ions placed while the structure is built, which OpenMM's
+        ``Modeller`` draws from Python's ``random`` module (``random.seed`` fixes those).
 
     Returns
     -------
@@ -388,12 +394,12 @@ def buildSolvatedModelCompound(
         moveSet=moveSet,
         ncmcDriver=ncmcDriver,
         perturbationSteps=perturbationSteps, propagationSteps=propagationSteps,
-        hybrid=hybrid, referenceEnergies=referenceEnergies,
+        hybrid=hybrid, referenceEnergies=referenceEnergies, seed=seed,
     )
     simulation.context.setPositions(modeller.positions)
     if minimize:
         simulation.minimizeEnergy(maxIterations=minimizeIterations)
-    simulation.context.setVelocitiesToTemperature(temperature)
+    simulation.context.setVelocitiesToTemperature(temperature, simulation.random.randrange(1, 2**31))
     # Relax the density ONCE here, so every lambda window starts from the same equilibrated box
     # rather than each one paying its own transient.
     if equilibrationSteps:

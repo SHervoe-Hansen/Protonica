@@ -71,7 +71,7 @@ sim = buildSolvatedModelCompound(
 # The reference energies (dG_ref) that set each residue's intrinsic pKa ship with Protonica, calibrated
 # for the amber10 / TIP3P combination built here and for each engine, so nothing extra is loaded.
 sim.pH = pH
-print(f"Titrating ACE-{residue}-NME at pH {pH:.2f}")
+print(f"Titrating ACE-{residue}-NME at pH {pH:.2f}  (seed of the random numbers: {sim.seed})")
 
 # A hybrid sweep costs a few GB energy evaluations; an NCMC sweep a 40 ps switch. Sample accordingly.
 sweeps, md_steps = (20_000, 250) if engine == "hybrid" else (500, 1000)

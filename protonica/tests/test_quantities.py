@@ -72,7 +72,7 @@ def _cysteine(**settings):
         app.PDBFile(pdbs["CYS"]), CpHForceField(os.path.join(_DATA, "amber10-constph.xml")),
         hydrodefXML=os.path.join(_DATA, "carboxylprotons.xml"), extraForcefieldFiles=["tip3p.xml"],
         minimize=False, platform=REFERENCE, referenceEnergies=dict(_BLANK),
-        perturbationSteps=4, propagationSteps=2, **settings)
+        perturbationSteps=4, propagationSteps=2, seed=7, **settings)    # the seed a barostat is given
 
 
 def test_the_model_compound_builder_takes_quantities_and_numbers_alike():

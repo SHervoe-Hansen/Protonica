@@ -237,6 +237,50 @@ def _stub_run(path, rounds, *, step=0, **options):
     return _run_as_ranks(len(_LADDER), body)
 
 
+def _seeded_stub_run(path, seeds, *, step=0, **options):
+    """Three stand-in replicas that carry a simulation's ``seed`` (``None``: no such attribute)."""
+    def body(comm):
+        sim = _Stub(step=step)
+        if seeds[comm.rank] is not None:
+            sim.seed = seeds[comm.rank]
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchangeLog=path, **options)
+        remd.run(2, 5)
+        remd.close()
+        return remd
+    return _run_as_ranks(len(_LADDER), body)
+
+
+def test_replicas_built_with_one_seed_are_refused_on_every_rank(tmp_path):
+    # One seed on two replicas is one stream of thermostat noise and of Monte Carlo decisions for
+    # both. Every rank refuses, so none is left waiting, and no exchange log is started.
+    path = tmp_path / "exchange.log"
+    results, errors = _seeded_stub_run(str(path), [11, 12, 11])
+    assert not results and len(errors) == 3
+    for error in errors:
+        assert isinstance(error, ValueError)
+        assert "Replicas 0 and 2 were built with the same seed (11)" in str(error)
+    assert not path.exists()
+
+
+def test_the_exchange_log_records_the_seed_of_every_replica(tmp_path):
+    path = tmp_path / "exchange.log"
+    results, errors = _seeded_stub_run(str(path), [11, 12, 13])
+    assert not errors, errors
+    assert "# seeds of the replicas: 11 12 13\n" in path.read_text()
+    # A continuation is a new set of simulations, with seeds of their own, and says so; the log
+    # still reads as before.
+    results, errors = _seeded_stub_run(str(path), [21, None, 23], step=10, resume=True)
+    assert not errors, errors
+    text = path.read_text()
+    assert text.count("# seeds of the replicas:") == 2 and "# seeds of the replicas: 21 - 23\n" in text
+    assert len(loadExchangeLog(str(path))) == 5                 # the start and four rounds
+    # Stand-ins without a seed leave the line out.
+    other = tmp_path / "other.log"
+    results, errors = _seeded_stub_run(str(other), [None, None, None])
+    assert not errors, errors
+    assert "seeds of the replicas" not in other.read_text()
+
+
 def test_exchange_log_holds_the_ladder_position_of_every_replica_after_each_round(tmp_path):
     path = str(tmp_path / "exchange.log")
     results, errors = _stub_run(path, 12)

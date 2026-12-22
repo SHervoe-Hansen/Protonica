@@ -305,7 +305,7 @@ def test_rejection_velocities_forwarded_to_ncmc_move(dummy_system, dummy_titrati
 # runCpHMD: the top-level MD <-> NCMC driver
 # ---------------------------------------------------------------------------
 
-def _live_as4_sim(pH=7.0):
+def _live_as4_sim(pH=7.0, seed=None):
     """A minimal runnable CpH sim: one AS4 site (2 states) + a water, real topology, on the
     Reference platform -- enough to actually step MD and run titration sweeps."""
     system = mm.System()
@@ -334,7 +334,7 @@ def _live_as4_sim(pH=7.0):
     )
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         Platform.getPlatformByName("Reference"),
-                        moveSet=MoveSet(pairProbability=0.0))
+                        moveSet=MoveSet(pairProbability=0.0), seed=seed)
     sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * unit.nanometer)
     sim.context.setVelocitiesToTemperature(300 * unit.kelvin, 7)
@@ -492,11 +492,12 @@ def test_cphsimulation_refuses_another_kind_of_integrator_before_touching_the_sy
     assert mm.XmlSerializer.serialize(system) == untouched
 
 
-def _seeded_as4_sim(seeds, platform="Reference", thermostat_seed=None):
+def _seeded_as4_sim(seeds, platform="Reference", thermostat_seed=None, seed=None, **kwargs):
     """
     The AS4 pieces under a compound integrator whose integrators carry ``seeds`` ({index: seed}),
-    with an Andersen thermostat in the System if ``thermostat_seed`` is given. The CPU platform runs
-    on one thread, which is what makes its arithmetic repeat.
+    with an Andersen thermostat in the System if ``thermostat_seed`` is given, built with the
+    simulation's own ``seed``. The CPU platform runs on one thread, which is what makes its
+    arithmetic repeat.
     """
     system, top, site = _as4_pieces()
     if thermostat_seed is not None:
@@ -504,11 +505,11 @@ def _seeded_as4_sim(seeds, platform="Reference", thermostat_seed=None):
         thermostat.setRandomNumberSeed(thermostat_seed)
         system.addForce(thermostat)
     integrator = createCpHMDIntegrator()
-    for index, seed in seeds.items():
-        integrator.getIntegrator(index).setRandomNumberSeed(seed)
+    for index, integrator_seed in seeds.items():
+        integrator.getIntegrator(index).setRandomNumberSeed(integrator_seed)
     return CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName(platform),
                          {"Threads": "1"} if platform == "CPU" else None,
-                         moveSet=MoveSet(pairProbability=0.0))
+                         moveSet=MoveSet(pairProbability=0.0), seed=seed, **kwargs)
 
 
 @pytest.mark.parametrize("index", [MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX])
@@ -546,31 +547,151 @@ def test_a_run_is_reproducible_from_one_seed_wherever_it_is_set(platform, seeded
     assert not np.array_equal(first, other)
 
 
-def test_a_whole_protocol_repeats_from_its_seeds():
-    # Dynamics, switches and Monte Carlo decisions together: the integrator's seed, the seed of the
-    # starting velocities and Python's random.seed fix a run of sweeps, on a platform whose
-    # arithmetic repeats.
+def _periodic(system):
+    """Give a System a box and a periodic cutoff, which a barostat needs."""
+    system.setDefaultPeriodicBoxVectors(mm.Vec3(3, 0, 0), mm.Vec3(0, 3, 0), mm.Vec3(0, 0, 3))
+    for force in system.getForces():
+        if isinstance(force, mm.NonbondedForce):
+            force.setNonbondedMethod(mm.NonbondedForce.CutoffPeriodic)
+            force.setCutoffDistance(1.0 * unit.nanometer)
+    return system
+
+
+def _protocol(seed, platform="Reference", scramble=None, **kwargs):
+    """Twelve sweeps with dynamics between them, from the simulation's ``seed`` alone: the states
+    after each sweep, the final positions and the number of switches run. ``scramble`` seeds
+    Python's module-level generator first, which must not matter."""
     import random
+    if scramble is not None:
+        random.seed(scramble)
+    sim = _seeded_as4_sim({}, platform, seed=seed, **kwargs)
+    sim.pH = 7.0
+    sim.titration.grefMap["residues"]["AS4"] = {"default": 0.0}
+    sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * unit.nanometer)
+    # The starting velocities are the script's to draw; from the simulation's generator they repeat.
+    sim.context.setVelocitiesToTemperature(300 * unit.kelvin, sim.random.randrange(1, 2**31))
+    states = []
+    for _ in range(12):
+        sim.runCpHMD(1, 5)
+        states.append(sim.protonation.getStateVector()[0])
+    positions = sim.context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(
+        unit.nanometer)
+    return states, positions.tobytes(), sim.titration.numSwitches
 
-    def run(seed):
-        sim = _seeded_as4_sim({MD_INTEGRATOR_INDEX: seed})
-        sim.pH = 7.0
-        sim.titration.grefMap["residues"]["AS4"] = {"default": 0.0}
-        sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * unit.nanometer)
-        sim.context.setVelocitiesToTemperature(300 * unit.kelvin, seed)
-        random.seed(seed)
-        states = []
-        for _ in range(12):
-            sim.runCpHMD(1, 5)
-            states.append(sim.protonation.getStateVector()[0])
-        positions = sim.context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(
-            unit.nanometer)
-        return states, positions.tobytes(), sim.titration.numSwitches
 
-    first, again, other = run(12345), run(12345), run(54321)
+@pytest.mark.parametrize("platform", ["Reference", "CPU"])
+@pytest.mark.parametrize("rejectionVelocities", ["reverse", "reinitialize"])
+def test_a_whole_protocol_repeats_from_the_simulations_seed(platform, rejectionVelocities):
+    # Dynamics, switches, Monte Carlo decisions and the velocities redrawn after a rejection,
+    # together: seed= alone fixes a run of sweeps on a platform whose arithmetic repeats, whatever
+    # Python's own generator holds.
+    first = _protocol(12345, platform, scramble=1, rejectionVelocities=rejectionVelocities)
+    again = _protocol(12345, platform, scramble=2, rejectionVelocities=rejectionVelocities)
+    other = _protocol(54321, platform, rejectionVelocities=rejectionVelocities)
     assert first == again
     assert first[2] > 0                                    # switches were run, not only dynamics
     assert first[1] != other[1]
+
+
+def test_the_seed_is_kept_and_a_fresh_one_is_drawn_when_none_is_given():
+    assert _seeded_as4_sim({}, seed=42).seed == 42
+    assert _seeded_as4_sim({}, seed=np.int64(42)).seed == 42          # any whole number
+    assert _seeded_as4_sim({}, seed=0).seed == 0                       # zero is a seed like any other
+    first, second = _seeded_as4_sim({}), _seeded_as4_sim({})
+    assert first.seed != second.seed and 0 <= first.seed < 2**48
+    assert first.random.random() != second.random.random()
+    # The seed a simulation drew is all it takes to have its random numbers again.
+    again = _seeded_as4_sim({}, seed=second.seed)
+    assert again.random.getstate() != second.random.getstate()        # second has drawn one number
+    again.random.random()
+    assert again.random.getstate() == second.random.getstate()
+    assert (again.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX).getRandomNumberSeed()
+            == second.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX).getRandomNumberSeed() != 0)
+
+
+@pytest.mark.parametrize("seed, error", [(-1, ValueError), (1.5, TypeError), ("7", TypeError),
+                                         (True, TypeError), (7.0, TypeError)])
+def test_a_seed_that_is_not_a_whole_number_is_refused_before_the_system_is_touched(seed, error):
+    system, top, site = _as4_pieces()
+    before = mm.XmlSerializer.serialize(system)
+    with pytest.raises(error, match="seed has to be"):
+        CpHSimulation(top, system, createCpHMDIntegrator(), [site], Platform.getPlatformByName("Reference"),
+                      moveSet=MoveSet(pairProbability=0.0), seed=seed)
+    assert mm.XmlSerializer.serialize(system) == before
+
+
+def test_the_simulations_seed_reaches_the_integrators_a_thermostat_and_a_barostat():
+    # Nothing was seeded by the caller: one random number seed, derived from the simulation's, goes
+    # on both integrators, on the Andersen thermostat (the GPU platforms refuse to differ) and on
+    # the barostat (whose box moves would otherwise come from a fresh seed where nothing reseeds
+    # the generator it draws from).
+    def seeds(seed):
+        system, top, site = _as4_pieces()
+        _periodic(system)
+        thermostat = mm.AndersenThermostat(300 * unit.kelvin, 50 / unit.picosecond)
+        barostat = mm.MonteCarloBarostat(1 * unit.bar, 300 * unit.kelvin)
+        system.addForce(thermostat)
+        system.addForce(barostat)
+        sim = CpHSimulation(top, system, mm.LangevinMiddleIntegrator(
+            300 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtoseconds), [site],
+            Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0), seed=seed)
+        return [sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
+                for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)] + [
+                    thermostat.getRandomNumberSeed(), barostat.getRandomNumberSeed()]
+
+    first, again, other = seeds(7), seeds(7), seeds(8)
+    assert len(set(first)) == 1 and 0 < first[0] < 2**31
+    assert first == again and first != other
+
+
+def test_a_seed_the_caller_set_is_kept_beside_the_simulations():
+    # The integrator's own seed decides the dynamics, and goes on a barostat that has none; a seed
+    # set on the barostat stays. The simulation's seed is then that of the Monte Carlo side.
+    system, top, site = _as4_pieces()
+    _periodic(system)
+    unseeded, seeded = (mm.MonteCarloBarostat(1 * unit.bar, 300 * unit.kelvin) for _ in range(2))
+    seeded.setRandomNumberSeed(99)
+    system.addForce(unseeded)
+    system.addForce(seeded)
+    integrator = mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtoseconds)
+    integrator.setRandomNumberSeed(12345)
+    sim = CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"),
+                        moveSet=MoveSet(pairProbability=0.0), seed=7)
+    assert [sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
+            for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)] == [12345, 12345]
+    assert (unseeded.getRandomNumberSeed(), seeded.getRandomNumberSeed()) == (12345, 99)
+    assert sim.seed == 7
+    assert sim.random.random() == _seeded_as4_sim({}, seed=7).random.random()
+
+
+def test_the_velocities_redrawn_after_a_rejection_differ_from_one_redraw_to_the_next():
+    # One seed for every redraw would hand out the same velocities after each rejection, and a
+    # test that two seeded runs agree would still pass.
+    from protonica.ncmc import cacheState
+
+    def redraws(seed):
+        sim = _seeded_as4_sim({}, seed=seed, rejectionVelocities="reinitialize")
+        sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * unit.nanometer)
+        drawn = []
+        for _ in range(3):
+            sim.titration.ncmcMove.reject(cacheState(sim.context))
+            drawn.append(sim.context.getState(getVelocities=True).getVelocities(asNumpy=True)
+                         .value_in_unit(unit.nanometer / unit.picosecond).copy())
+        return drawn
+
+    first, again, other = redraws(5), redraws(5), redraws(6)
+    assert not np.array_equal(first[0], first[1]) and not np.array_equal(first[1], first[2])
+    assert all(np.array_equal(a, b) for a, b in zip(first, again))
+    assert not np.array_equal(first[0], other[0])
+
+
+def test_pythons_own_generator_is_neither_read_nor_moved_by_a_run():
+    import random
+    random.seed(99)
+    expected = random.random()
+    random.seed(99)
+    _protocol(12345)
+    assert random.random() == expected
 
 
 def test_a_seed_goes_onto_an_andersen_thermostat_too():
@@ -584,11 +705,13 @@ def test_a_seed_goes_onto_an_andersen_thermostat_too():
         assert [thermostat.getRandomNumberSeed()] + [
             sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
             for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)] == [12345] * 3
-    # Without a seed anywhere nothing is written: every Context draws its own.
-    sim = _seeded_as4_sim({}, thermostat_seed=0)
-    assert all(force.getRandomNumberSeed() == 0 for force in sim.system.getForces()
-               if isinstance(force, mm.AndersenThermostat))
-    assert sim.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX).getRandomNumberSeed() == 0
+    # Without a seed set on any of them, the one derived from the simulation's goes on all three.
+    sim = _seeded_as4_sim({}, thermostat_seed=0, seed=3)
+    derived = sim.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX).getRandomNumberSeed()
+    assert derived != 0
+    assert [force.getRandomNumberSeed() for force in sim.system.getForces()
+            if isinstance(force, mm.AndersenThermostat)] == [derived]
+    assert sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX).getRandomNumberSeed() == derived
 
 
 def test_cphsimulation_puts_the_structural_force_groups_on_the_propagator():
@@ -666,11 +789,15 @@ def test_a_caller_assembled_compound_keeps_its_seeds_and_force_groups(dummy_syst
     thermostat = mm.AndersenThermostat(300 * unit.kelvin, 1 / unit.picosecond)
     thermostat.setRandomNumberSeed(6)
     dummy_system.addForce(thermostat)
+    barostat = mm.MonteCarloBarostat(1 * unit.bar, 300 * unit.kelvin)
+    _periodic(dummy_system).addForce(barostat)
     sim = CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
-                        Platform.getPlatformByName("Reference"))
+                        Platform.getPlatformByName("Reference"), seed=7)
     assert sim.compoundIntegrator is compound
     assert compound.getIntegrator(MD_INTEGRATOR_INDEX).getRandomNumberSeed() == 5
     assert thermostat.getRandomNumberSeed() == 6
+    assert barostat.getRandomNumberSeed() == 0             # the simulation's seed is not put on it
+    assert sim.seed == 7                                   # which still decides the Monte Carlo side
     assert compound.getIntegrator(MD_INTEGRATOR_INDEX).getIntegrationForceGroups() == 0b01
     assert compound.getIntegrator(NCMC_INTEGRATOR_INDEX).getIntegrationForceGroups() == 0b11
 
@@ -913,7 +1040,7 @@ class _VolumeRecordingDriver(NCMCDriver):
             self.volumes.append((before, _volume(context)))
 
 
-def _npt_as4_sim(pH=7.0, ncmcDriver=None, barostat_frequency=25, box=2.5, n_solvent=60):
+def _npt_as4_sim(pH=7.0, ncmcDriver=None, barostat_frequency=25, box=2.5, n_solvent=60, seed=None):
     """
     The live AS4 site above, made periodic and coupled to a MonteCarloBarostat.
 
@@ -961,7 +1088,7 @@ def _npt_as4_sim(pH=7.0, ncmcDriver=None, barostat_frequency=25, box=2.5, n_solv
     sim = CpHSimulation(top, system, integrator, [site],
                         Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0),
-                        ncmcDriver=ncmcDriver)
+                        ncmcDriver=ncmcDriver, seed=seed)
     sim.pH = pH
     positions = np.empty((system.getNumParticles(), 3))
     positions[0] = [0.0, 0.0, 0.0]
@@ -978,11 +1105,9 @@ def test_runCpHMD_under_a_barostat_switches_at_fixed_volume():
     #
     # The proposals are seeded because a single two-state site can propose "stay" in every sweep
     # of a short run (a null proposal runs no switch), which would leave nothing to assert on.
-    import random
-    random.seed(1234)
     driver = _VolumeRecordingDriver(numSegments=4,
                                     propagationKernel=PropagationKernel(stepsPerSegment=10))
-    sim, barostat = _npt_as4_sim(ncmcDriver=driver)
+    sim, barostat = _npt_as4_sim(ncmcDriver=driver, seed=1234)
     volume_start = _volume(sim.context)
 
     sim.runCpHMD(4, 50)
@@ -1000,9 +1125,7 @@ def test_acceptance_rate_is_nan_before_any_move():
 
 
 def test_acceptance_counts_accumulate_over_a_run_and_reset():
-    import random
-    random.seed(1234)                                     # deterministic attempt count
-    sim = _live_as4_sim(pH=7.0)
+    sim = _live_as4_sim(pH=7.0, seed=1234)                # deterministic attempt count
     sim.runCpHMD(30, 2)
 
     assert sim.titration.numAttempts > 0                   # non-null moves did occur

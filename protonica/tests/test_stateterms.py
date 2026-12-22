@@ -1192,8 +1192,8 @@ def _assert_consistent(sim):
                                              ("TYR", True)])
 def test_bookkeeping_stays_consistent_through_the_moves(ff, kind, prescreen):
     from protonica.prescreen import InherentPKaPrescreen
-    random.seed(20261218)
-    sim, sites, positions = _simulation(ff, kind, perturbationSteps=1, propagationSteps=0,
+    random.seed(20261218)                                   # the build: Modeller places the hydrogens
+    sim, sites, positions = _simulation(ff, kind, perturbationSteps=1, propagationSteps=0, seed=20261218,
                                         prescreen=InherentPKaPrescreen(leniencyKT=0.5) if prescreen else None)
     ctx = sim.context
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 2)
