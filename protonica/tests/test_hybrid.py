@@ -68,7 +68,7 @@ def _cpinutil_radii(prmtop, gb_force, radius_nm):
                     atom.index, [params[0], offset_radius, screen * offset_radius])
 
 
-def _amber_gb_context(res, implicit, salt_M, carboxylate_radius_nm=None):
+def _amber_gb_context(res, implicit, salt_M, carboxylateRadius=None):
     """OpenMM's GB energy of the AMBER prmtop, the GB force alone in force group 1, with
     cpinutil.py's carboxylate radius applied when given."""
     prmtop = app.AmberPrmtopFile(os.path.join(AMBER_DIR, f"ACE-{res}-NME.parm7"))
@@ -82,8 +82,8 @@ def _amber_gb_context(res, implicit, salt_M, carboxylate_radius_nm=None):
         force.setForceGroup(1 if is_gb else 0)      # SWIG proxies: compare by type, not identity
         if is_gb:
             gb_force = force
-    if carboxylate_radius_nm is not None:
-        _cpinutil_radii(prmtop, gb_force, carboxylate_radius_nm)
+    if carboxylateRadius is not None:
+        _cpinutil_radii(prmtop, gb_force, carboxylateRadius)
     context = mm.Context(system, mm.VerletIntegrator(1e-3), REFERENCE)
     context.setPositions(inpcrd.positions)
     return context, gb_force
@@ -114,8 +114,8 @@ def test_gb_model_names_resolve_case_insensitively():
 def test_options_defaults_are_ambers_explicit_solvent_setup():
     opts = HybridGBOptions()
     assert opts.gbModel == "OBC1"                          # igb=2
-    assert opts.salt_concentration_M == 0.1                 # saltcon=0.1
-    assert opts.carboxylate_radius_nm == 0.13               # cpinutil.py -op
+    assert opts.saltConcentration == 0.1                 # saltcon=0.1
+    assert opts.carboxylateRadius == 0.13               # cpinutil.py -op
     assert (opts.soluteDielectric, opts.solventDielectric) == (1.0, 78.5)
     assert opts.referenceModel == "hybrid_obc1"
     driver = opts.relaxationDriver()
@@ -123,7 +123,7 @@ def test_options_defaults_are_ambers_explicit_solvent_setup():
     assert driver.propagationKernel.stepsPerSegment == opts.relaxationSteps
 
 
-@pytest.mark.parametrize("kwargs", [{"relaxationSteps": -1}, {"salt_concentration_M": -0.1},
+@pytest.mark.parametrize("kwargs", [{"relaxationSteps": -1}, {"saltConcentration": -0.1},
                                     {"solventDielectric": 0.0}, {"gbModel": "PB"}])
 def test_options_reject_invalid_settings(kwargs):
     with pytest.raises(ValueError):
@@ -160,19 +160,19 @@ def test_solute_selection_strips_water_and_monatomic_ions():
 @pytest.mark.parametrize("res", RESIDUES)
 @pytest.mark.parametrize("model,implicit", [("OBC1", app.OBC1), ("OBC2", app.OBC2)])
 @pytest.mark.parametrize("salt_M", [0.0, 0.15])
-@pytest.mark.parametrize("carboxylate_radius_nm", [0.13, None])
+@pytest.mark.parametrize("carboxylateRadius", [0.13, None])
 def test_gb_energy_matches_amber_prmtop_in_every_state(res, model, implicit, salt_M,
-                                                       carboxylate_radius_nm):
+                                                       carboxylateRadius):
     # The prmtop carries tleap's mbondi2 radii (the OBC standard set) and the cpin every state's
     # charges; with cpinutil.py's carboxylate radius applied (or not, for None), Protonica's solute,
     # built from the XML alone, must give the same GB energy.
     system, topology, positions, sites = _vacuum_compound(res)
     gb = GBSoluteModel(system, topology, sites,
-                       HybridGBOptions(gbModel=model, salt_concentration_M=salt_M,
-                                       carboxylate_radius_nm=carboxylate_radius_nm),
+                       HybridGBOptions(gbModel=model, saltConcentration=salt_M,
+                                       carboxylateRadius=carboxylateRadius),
                        temperature=298.15 * u.kelvin, platform=REFERENCE)
     gb.setPositions(positions)
-    amber_context, amber_gb = _amber_gb_context(res, implicit, salt_M, carboxylate_radius_nm)
+    amber_context, amber_gb = _amber_gb_context(res, implicit, salt_M, carboxylateRadius)
 
     cpin = parse_cpin(os.path.join(AMBER_DIR, f"ACE-{res}-NME.cpin"))
     first = cpin["first_atom"] - 1
@@ -214,7 +214,7 @@ def test_solute_nonbonded_energy_matches_explicit_parameters_in_every_state(res)
                                          ("CYS", set()), ("HIP", set())])
 def test_carboxylate_radius_applies_to_titratable_carboxylate_oxygens_only(res, changed):
     system, topology, _positions, sites = _vacuum_compound(res)
-    standard = GBSoluteModel(system, topology, sites, HybridGBOptions(carboxylate_radius_nm=None),
+    standard = GBSoluteModel(system, topology, sites, HybridGBOptions(carboxylateRadius=None),
                              platform=REFERENCE).radii_nm
     amber = GBSoluteModel(system, topology, sites, HybridGBOptions(),
                           platform=REFERENCE).radii_nm
@@ -296,7 +296,7 @@ def test_solute_split_across_the_box_is_reassembled():
 def solvated_hybrid():
     sim = buildSolvatedModelCompound(
         amber_input("AS4"), CpHForceField(XML), hydrodefXML=HDEF,
-        extraForcefieldFiles=["tip3p.xml"], padding_nm=0.8, nonbonded_cutoff_nm=0.7,
+        extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
         minimizeIterations=50, hybrid=HybridGBOptions(relaxationSteps=5),
         platform=REFERENCE,
     )
@@ -542,7 +542,7 @@ def test_thermostatted_relaxation_brings_hot_solvent_to_temperature():
     # to ~298 K (velocity Verlet would keep it hot), and the solute must not move.
     sim = buildSolvatedModelCompound(
         amber_input("AS4"), CpHForceField(XML), hydrodefXML=HDEF,
-        extraForcefieldFiles=["tip3p.xml"], padding_nm=0.8, nonbonded_cutoff_nm=0.7,
+        extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
         minimizeIterations=50, friction=100.0 / u.picosecond,
         hybrid=HybridGBOptions(relaxationSteps=200), platform=REFERENCE,
     )
@@ -565,7 +565,7 @@ def test_a_velocity_verlet_relaxation_hands_back_half_step_velocities():
     from protonica.ncmc import leapfrogKick
     sim = buildSolvatedModelCompound(
         amber_input("AS4"), CpHForceField(XML), hydrodefXML=HDEF,
-        extraForcefieldFiles=["tip3p.xml"], padding_nm=0.8, nonbonded_cutoff_nm=0.7,
+        extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
         minimizeIterations=50, hybrid=HybridGBOptions(relaxationSteps=20, relaxationThermostat=False),
         platform=REFERENCE,
     )
@@ -602,8 +602,8 @@ def test_hybrid_refuses_a_reference_file_calibrated_at_another_salt(tmp_path, mo
                       hybrid=HybridGBOptions())
     system, topology, _positions, sites = _vacuum_compound("AS4")
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        hybrid=HybridGBOptions(salt_concentration_M=0.0,
-                                               carboxylate_radius_nm=None))
+                        hybrid=HybridGBOptions(saltConcentration=0.0,
+                                               carboxylateRadius=None))
     assert sim.titration.grefMap["residues"]["AS4"]["default"] == -120.0
 
 
@@ -631,7 +631,7 @@ def test_hybrid_checks_the_carboxylate_radius_only_where_it_matters(tmp_path, mo
     system, topology, _positions, sites = _vacuum_compound(res)
     build = lambda: CpHSimulation(topology, system, createCpHMDIntegrator(), sites,  # noqa: E731
                                   platform=REFERENCE,
-                                  hybrid=HybridGBOptions(carboxylate_radius_nm=wanted))
+                                  hybrid=HybridGBOptions(carboxylateRadius=wanted))
     if refused:
         with pytest.raises(ValueError, match="carboxylate-oxygen GB radius"):
             build()
@@ -644,7 +644,7 @@ def test_hybrid_model_compound_titrates_with_the_shipped_reference_energies():
     # so a hybrid model compound runs out of the box (HIS: both channels must be there).
     sim = buildSolvatedModelCompound(
         amber_input("HIP"), CpHForceField(XML), hydrodefXML=HDEF,
-        extraForcefieldFiles=["tip3p.xml"], padding_nm=0.8, nonbonded_cutoff_nm=0.7,
+        extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
         minimizeIterations=20, hybrid=HybridGBOptions(relaxationSteps=2), platform=REFERENCE,
     )
     assert sim.titration.grefMap["metadata"]["model"] == "hybrid_obc1"

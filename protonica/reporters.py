@@ -64,6 +64,7 @@ import os
 import warnings
 from typing import Any, Optional
 
+from ._quantities import inUnit
 from .io import FRAME_LOG_FORMAT, CpHMDLogWriter, isFrameLog, iterRecords
 
 __all__ = ["FrameLogReporter"]
@@ -107,9 +108,9 @@ class FrameLogReporter:
     systemName : str, optional
         Label stored in the log's header. Defaults to that of the simulation's open sweep log, or
         ``"Protonica"`` when none is open.
-    ionic_strength_M : float, optional
-        Ionic strength in molar, stored in the header as metadata. Defaults likewise, to that of
-        the open sweep log or 0.
+    ionicStrength : openmm.unit.Quantity or float, optional
+        Ionic strength (a bare number is in mol/L), stored in the header as metadata. Defaults
+        likewise, to that of the open sweep log or 0.
     sync : bool, default=False
         ``fsync`` every record, which makes it survive a crash of the machine and not only of the
         process. Slower; rarely worth it, since the trajectory is not written that way either.
@@ -135,7 +136,7 @@ class FrameLogReporter:
     """
 
     def __init__(self, reporter: Any, file: str, *, append: bool = False,
-                 systemName: Optional[str] = None, ionic_strength_M: Optional[float] = None,
+                 systemName: Optional[str] = None, ionicStrength: Optional[float] = None,
                  sync: bool = False, trajectory: Optional[str] = None) -> None:
         for method in ("describeNextReport", "report"):
             if not callable(getattr(reporter, method, None)):
@@ -145,7 +146,7 @@ class FrameLogReporter:
         self.path = os.fspath(file)
         self._append = bool(append)
         self._system_name = systemName
-        self._ionic_strength_M = ionic_strength_M
+        self._ionic_strength_M = inUnit(ionicStrength, "molar", "ionicStrength")
         self._sync = bool(sync)
         if trajectory is None:
             # OpenMM's XTCReporter keeps its file name here; a reporter that does not goes unchecked.

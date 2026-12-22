@@ -71,7 +71,7 @@ pytestmark = [
 ]
 
 
-def _cys_model_compound(precision="mixed", padding_nm=1.0, **switch_kwargs):
+def _cys_model_compound(precision="mixed", padding=1.0, **switch_kwargs):
     """A small solvated ACE-CYS-NME model compound on CUDA at the given precision.
 
     Extra keyword arguments go on to ``buildSolvatedModelCompound``, which is how a test picks
@@ -83,7 +83,7 @@ def _cys_model_compound(precision="mixed", padding_nm=1.0, **switch_kwargs):
     cphFF = CpHForceField(_XML)
     sim = buildSolvatedModelCompound(
         amber_input("CYS"), cphFF, hydrodefXML=_HDEF,
-        extraForcefieldFiles=["tip3p.xml"], padding_nm=padding_nm,
+        extraForcefieldFiles=["tip3p.xml"], padding=padding,
         platform=CUDA, platformProperties={"Precision": precision},
         **switch_kwargs,
     )

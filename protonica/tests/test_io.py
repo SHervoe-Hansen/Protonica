@@ -714,7 +714,7 @@ def _topology_less_sim(pH=7.0):
 def test_open_log_builds_header_from_sites(tmp_path):
     sim = _two_site_header_sim()
     path = str(tmp_path / "run.logbin")
-    sim.openProtonationLog(path, systemName="dipeptide", ionic_strength_M=0.1)
+    sim.openProtonationLog(path, systemName="dipeptide", ionicStrength=0.1)
     sim.closeProtonationLog()
 
     header = readHeader(path)

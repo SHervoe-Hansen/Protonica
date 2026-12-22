@@ -44,9 +44,9 @@ sim = buildSolvatedModelCompound(
     CpHForceField(str(DATA_DIR / "amber10-constph.xml")),
     hydrodefXML=str(DATA_DIR / "carboxylprotons.xml"),
     extraForcefieldFiles=["tip3p.xml"],
-    padding_nm=1.2,
+    padding=1.2 * u.nanometer,
     temperature=298.15 * u.kelvin,
-    pressure_bar=1.0, equilibrationSteps=50_000,   # relax the box at 1 bar (100 ps)
+    pressure=1.0 * u.bar, equilibrationSteps=50_000,   # relax the box at 1 bar (100 ps)
     hybrid=HybridGBOptions(),                       # the hybrid engine, Amber's settings
 )
 

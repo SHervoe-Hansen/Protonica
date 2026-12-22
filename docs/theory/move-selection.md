@@ -172,6 +172,6 @@ all, where there is no pairing probability left to cancel.
 ```{seealso}
 The transfer move is {class}`~protonica.moves.PairTransferMove` and the sweep is
 {class}`~protonica.moves.Scheduler`. The move base and its two knobs, `pairProbability` and
-`cutoff_nm`, are set on the Scheduler passed to the simulation, as described in
+`cutoff`, are set on the Scheduler passed to the simulation, as described in
 {doc}`../guide/titration-settings`.
 ```

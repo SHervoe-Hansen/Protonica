@@ -21,9 +21,9 @@ sim = buildSolvatedModelCompound(
     app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")), ff,
     hydrodefXML=str(DATA_DIR / "carboxylprotons.xml"),
     extraForcefieldFiles=["tip3p.xml"],
-    padding_nm=1.2,
+    padding=1.2 * u.nanometer,
     temperature=298.15 * u.kelvin,
-    pressure_bar=1.0, equilibrationSteps=50_000,
+    pressure=1.0 * u.bar, equilibrationSteps=50_000,
 )
 
 # 3. Set the solution pH and run: each iteration is `mdStepsPerIteration` steps of MD

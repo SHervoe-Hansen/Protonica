@@ -266,7 +266,7 @@ class TitrationManager:
             between neighboring sites at a 25% pair probability (``runNCMCStage`` feeds it
             the context positions). Pass a configured ``Scheduler`` to change the move base
             or its probability, e.g. ``Scheduler(pairProbability=0.0)`` for single-site
-            only, or ``Scheduler(pairProbability=0.4, cutoff_nm=0.25)``.
+            only, or ``Scheduler(pairProbability=0.4, cutoff=0.25)``.
         referenceModel : str, optional
             Scheme selecting the reference-energy file
             ``protonica/data/reference_energies/{forcefieldWater}/{referenceModel}.json``.
@@ -375,11 +375,11 @@ class TitrationManager:
             calibrated = (self.grefMap.get("metadata", {}).get("conditions", {})
                           .get("ionic_strength"))
             if calibrated is not None and not math.isclose(
-                    float(calibrated), hybrid.salt_concentration_M, abs_tol=1e-9):
+                    float(calibrated), hybrid.saltConcentration, abs_tol=1e-9):
                 raise ValueError(
                     f"The hybrid reference energies in {gref_path} were calibrated at a GB salt of "
-                    f"{calibrated} M, but this run screens at {hybrid.salt_concentration_M} M "
-                    f"(HybridGBOptions.salt_concentration_M). Match the calibration, or calibrate "
+                    f"{calibrated} M, but this run screens at {hybrid.saltConcentration} M "
+                    f"(HybridGBOptions.saltConcentration). Match the calibration, or calibrate "
                     f"for this salt and pass the result as referenceEnergies.")
         if hybrid is not None and referenceEnergies is None:
             # The carboxylate oxygens' GB radius is part of what an AS4/GL4 hybrid reference energy
@@ -390,7 +390,7 @@ class TitrationManager:
                                         for site in self.titrationData.titrationSites)
             calibrated = self.grefMap.get("metadata", {}).get("gb", {}).get(
                 "carboxylate_radius_nm")
-            wanted = hybrid.carboxylate_radius_nm
+            wanted = hybrid.carboxylateRadius
             same = (calibrated is None and wanted is None) or (
                 calibrated is not None and wanted is not None
                 and math.isclose(float(calibrated), wanted, abs_tol=1e-9))
@@ -400,7 +400,7 @@ class TitrationManager:
                     f"carboxylate-oxygen GB radius at "
                     f"{'the standard value' if calibrated is None else f'{calibrated} nm'}, but this "
                     f"run uses {'the standard value' if wanted is None else f'{wanted} nm'} "
-                    f"(HybridGBOptions.carboxylate_radius_nm), and it titrates AS4/GL4, whose "
+                    f"(HybridGBOptions.carboxylateRadius), and it titrates AS4/GL4, whose "
                     f"reference energies depend on it. Match the calibration, or calibrate for "
                     f"this radius and pass the result as referenceEnergies.")
         gref_units = self.grefMap.get("metadata", {}).get("units")

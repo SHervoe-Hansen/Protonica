@@ -106,8 +106,8 @@ ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
 sim = buildSolvatedModelCompound(
     app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")), ff,
     hydrodefXML=str(DATA_DIR / "carboxylprotons.xml"), extraForcefieldFiles=["tip3p.xml"],
-    padding_nm=1.2, temperature=298.15 * u.kelvin,
-    pressure_bar=1.0, equilibrationSteps=50_000,   # the 1 bar the reference energies assume
+    padding=1.2 * u.nanometer, temperature=298.15 * u.kelvin,
+    pressure=1.0 * u.bar, equilibrationSteps=50_000,   # the 1 bar the reference energies assume
 )
 sim.setpH(4.0)
 sim.openProtonationLog("asp_states.pro", systemName="ACE-ASP-NME", overwrite=True)

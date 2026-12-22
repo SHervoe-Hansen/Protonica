@@ -353,7 +353,7 @@ def test_build_solvated_model_compound_and_calibrate(tmp_path):
     sim = buildSolvatedModelCompound(
         amber_input("CYS"), cphFF, hydrodefXML=_HDEF,
         extraForcefieldFiles=["tip3p.xml"],
-        padding_nm=1.2, nonbonded_cutoff_nm=1.0, minimizeIterations=25,
+        padding=1.2, nonbondedCutoff=1.0, minimizeIterations=25,
     )
     assert sim.titrationSites[0].residueName == "CYS"
     assert sim.system.getNumParticles() > 100          # actually solvated
@@ -383,7 +383,7 @@ def test_calibrate_reference_energies_driver_end_to_end(tmp_path):
         {"CYS": pdbs["CYS"]},
         forcefieldFiles=[_XML, "tip3p.xml"],
         hydrodefXML=_HDEF, protocol=protocol,
-        solvation={"padding_nm": 1.0, "nonbonded_cutoff_nm": 1.0, "minimizeIterations": 15},
+        solvation={"padding": 1.0, "nonbondedCutoff": 1.0, "minimizeIterations": 15},
         outputPath=out, verbose=False,
     )
     assert set(result) == {"CYS"}                      # keyed by the built residue name
@@ -413,7 +413,7 @@ def test_calibrate_reference_energies_with_validation(tmp_path):
         validate=True, refineRounds=1,
         # Pin a cheap NCMC switch (the shipped default is the ~40 ps 400x50 protocol) so this
         # wiring test stays fast; it checks the fraction/refine plumbing, not acceptance.
-        solvation={"padding_nm": 1.0, "nonbonded_cutoff_nm": 1.0, "minimizeIterations": 15,
+        solvation={"padding": 1.0, "nonbondedCutoff": 1.0, "minimizeIterations": 15,
                    "perturbationSteps": 14, "propagationSteps": 10},
         verbose=False,
     )
@@ -427,7 +427,7 @@ def test_calibrate_reference_energies_with_validation(tmp_path):
 
 _TINY = dict(numWindows=3, equilibrationSteps=2, productionSteps=4, sampleInterval=2, numBootstrap=0,
              validationIterations=6, validationMDSteps=5)
-_CHEAP_SOLVATION = {"padding_nm": 1.0, "nonbonded_cutoff_nm": 1.0, "minimizeIterations": 15,
+_CHEAP_SOLVATION = {"padding": 1.0, "nonbondedCutoff": 1.0, "minimizeIterations": 15,
                     "perturbationSteps": 14, "propagationSteps": 10}
 
 

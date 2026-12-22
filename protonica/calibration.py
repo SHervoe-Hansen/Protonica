@@ -89,6 +89,7 @@ import openmm as mm
 import openmm.app as app
 from openmm import unit as u
 
+from ._quantities import inUnit
 from .cphforcefield import CpHForceField
 from .integrator import createCpHMDIntegrator
 from .ncmc import NCMCDriver
@@ -185,12 +186,12 @@ def buildSolvatedModelCompound(
     titratableResidues: Optional[Sequence[int]] = None,
     termini: Optional[Sequence[Tuple[int, str]]] = None,
     waterModel: str = "tip3p",
-    padding_nm: float = 1.2,
-    ionic_strength_M: float = 0.0,
+    padding: u.Quantity = 1.2 * u.nanometers,
+    ionicStrength: u.Quantity = 0.0 * u.molar,
     neutralize: bool = False,
     positiveIon: str = "Na+",
     negativeIon: str = "Cl-",
-    nonbonded_cutoff_nm: float = 1.0,
+    nonbondedCutoff: u.Quantity = 1.0 * u.nanometers,
     constraints=app.HBonds,
     rigidWater: bool = True,
     temperature: u.Quantity = 298.15 * u.kelvin,
@@ -198,7 +199,7 @@ def buildSolvatedModelCompound(
     timestep: u.Quantity = 2.0 * u.femtoseconds,
     minimize: bool = True,
     minimizeIterations: int = 0,
-    pressure_bar: Optional[float] = None,
+    pressure: Optional[u.Quantity] = None,
     barostatInterval: int = 25,
     equilibrationSteps: int = 0,
     pinBoxAfterEquilibration: bool = False,
@@ -243,10 +244,11 @@ def buildSolvatedModelCompound(
     waterModel : str, default="tip3p"
         Water model passed to ``Modeller.addSolvent`` (for a four-site water such as OPC, the
         four-site geometry ``"tip4pew"``, with the water's own XML among ``extraForcefieldFiles``).
-    padding_nm : float, default=1.2
-        Solvent padding (nm). Must keep the box edge above ``2 * nonbonded_cutoff_nm``.
-    ionic_strength_M : float, default=0.0
-        Added-salt ionic strength (molar).
+    padding : openmm.unit.Quantity or float, default=1.2 nm
+        Solvent padding; a bare number is in nm. Must keep the box edge above
+        ``2 * nonbondedCutoff``.
+    ionicStrength : openmm.unit.Quantity or float, default=0
+        Added-salt ionic strength; a bare number is in mol/L.
     neutralize : bool, default=False
         Whether ``addSolvent`` adds counter-ions to neutralize net charge. ``False`` suits the
         uniform-background ("charge_accumulation") scheme, where the net charge is handled by
@@ -254,8 +256,8 @@ def buildSolvatedModelCompound(
         scheme.
     positiveIon, negativeIon : str, default="Na+", "Cl-"
         Ion names for salt/neutralization.
-    nonbonded_cutoff_nm : float, default=1.0
-        PME real-space cutoff (nm).
+    nonbondedCutoff : openmm.unit.Quantity or float, default=1.0 nm
+        PME real-space cutoff; a bare number is in nm.
     constraints : object, default=openmm.app.HBonds
         Constraint specification for ``createSystem``.
     rigidWater : bool, default=True
@@ -266,27 +268,27 @@ def buildSolvatedModelCompound(
         Whether to energy-minimize after building.
     minimizeIterations : int, default=0
         ``maxIterations`` for the minimizer (``0`` = until convergence).
-    pressure_bar : float, optional
-        Pressure, in bar, for a ``MonteCarloBarostat`` added to the System before the Context
-        is built. ``None`` (the default) leaves the box at whatever density ``addSolvent``
+    pressure : openmm.unit.Quantity or float, optional
+        Pressure (a bare number is in bar) for a ``MonteCarloBarostat`` added to the System before
+        the Context is built. ``None`` (the default) leaves the box at whatever density ``addSolvent``
         packed, which is several percent under-packed and worth about 4.3 kJ/mol -- 0.75 pKa
         units -- in the reference energy. Set it (1.0) to sample the lambda windows at constant
         pressure. **A reference energy calibrated with a barostat is only comparable to a
         production run that also has one**; the errors largely cancel when both sides carry
         them, and fixing one alone is worse than fixing neither.
     barostatInterval : int, default=25
-        Steps between the barostat's volume-move attempts. Ignored without ``pressure_bar``.
+        Steps between the barostat's volume-move attempts. Ignored without ``pressure``.
     equilibrationSteps : int, default=0
         MD steps run once after minimization, before the simulation is returned, so the density
         is relaxed and every lambda window starts from the same equilibrated box. With
-        ``pressure_bar`` set this is the constant-pressure relaxation; without it, plain NVT.
+        ``pressure`` set this is the constant-pressure relaxation; without it, plain NVT.
     pinBoxAfterEquilibration : bool, default=False
         Disable the barostat once ``equilibrationSteps`` is done, so sampling runs at fixed
         volume at the relaxed density. What must match between a calibration and the production
         run that uses it is the density, not the ensemble -- at 1 bar the two free energies
         differ by ``p dV``, about 0.0015 kJ/mol against a 4.3 kJ/mol density error -- so
         relaxing at NPT and then pinning is a legitimate production protocol. Ignored without
-        ``pressure_bar``.
+        ``pressure``.
     freeze : {"solute", "titratable", None}, default="solute"
         NCMC freeze selection (only affects the validation NCMC switch, not the estimator MD).
     scheduler : Scheduler, optional
@@ -323,6 +325,12 @@ def buildSolvatedModelCompound(
     """
     from .cphsimulation import CpHSimulation  # local import: no top-level cphsimulation cycle
 
+    # Quantities or bare numbers at the door, plain numbers in the units below from here on.
+    padding = inUnit(padding, "nanometer", "padding")
+    nonbondedCutoff = inUnit(nonbondedCutoff, "nanometer", "nonbondedCutoff")
+    ionicStrength = inUnit(ionicStrength, "molar", "ionicStrength")
+    pressure = inUnit(pressure, "bar", "pressure")
+
     for xml in extraForcefieldFiles:
         forcefield.loadFile(xml)
 
@@ -339,14 +347,14 @@ def buildSolvatedModelCompound(
     #   getPositions returns a Sequence[Vec3]; Modeller's stub types positions as list.
     modeller = app.Modeller(builder.getTopology(), builder.getPositions())
     modeller.addSolvent(
-        forcefield, model=waterModel, padding=padding_nm * u.nanometers,
-        ionicStrength=ionic_strength_M * u.molar, neutralize=neutralize,
+        forcefield, model=waterModel, padding=padding * u.nanometers,
+        ionicStrength=ionicStrength * u.molar, neutralize=neutralize,
         positiveIon=positiveIon, negativeIon=negativeIon,
     )
 
     system = forcefield.createSystem(
         modeller.topology, nonbondedMethod=app.PME,
-        nonbondedCutoff=nonbonded_cutoff_nm * u.nanometers,
+        nonbondedCutoff=nonbondedCutoff * u.nanometers,
         constraints=constraints, rigidWater=rigidWater,
     )
 
@@ -365,8 +373,8 @@ def buildSolvatedModelCompound(
     # satisfy P_A(V)/P_B(V) = exp[beta dF(V)] exp[-beta dG], and the dF(V) cancel to leave
     # P_f(W)/P_r(-W) = exp[beta(W - dG)]. What comes out is the constant-pressure free energy.
     barostat = None
-    if pressure_bar is not None:
-        barostat = mm.MonteCarloBarostat(pressure_bar * u.bar, temperature, barostatInterval)
+    if pressure is not None:
+        barostat = mm.MonteCarloBarostat(pressure * u.bar, temperature, barostatInterval)
         system.addForce(barostat)
 
     integrator = createCpHMDIntegrator(
@@ -1147,8 +1155,8 @@ class MbarChargingResult:
     barDeltaG: float      # sequential-BAR value on the same frames (cross-check), kJ/mol
     stride: int = 1         # samples skipped between retained frames (measured, unless overridden)
     reweightFraction: float = float("nan")   # share of run time spent cross-evaluating frames
-    volume_mean_nm3: float = float("nan")     # mean box volume over retained frames (NPT receipt)
-    volume_sd_nm3: float = float("nan")       # its standard deviation; ~0 under NVT or a pinned box
+    volumeMean: float = float("nan")     # mean box volume over retained frames (NPT receipt)
+    volumeSD: float = float("nan")       # its standard deviation; ~0 under NVT or a pinned box
 
 
 def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
@@ -1328,8 +1336,8 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
         stride=int(stride),
         reweightFraction=(reweight_seconds / (reweight_seconds + md_seconds)
                            if reweight_seconds + md_seconds > 0 else float("nan")),
-        volume_mean_nm3=float(np.mean(volumes)) if volumes else float("nan"),
-        volume_sd_nm3=float(np.std(volumes)) if volumes else float("nan"))
+        volumeMean=float(np.mean(volumes)) if volumes else float("nan"),
+        volumeSD=float(np.std(volumes)) if volumes else float("nan"))
 
 
 # ---------------------------------------------------------------------------
@@ -2019,7 +2027,8 @@ def refineReferenceEnergy(referenceEnergy: float, fractionProtonated: float,
 
 def writeReferenceEnergies(path: str, residues: Dict[str, Dict[str, float]], *,
                              forcefield: str, waterModel: str, model: str,
-                             temperature_K: float = 298.15, ionic_strength_M: float = 0.0,
+                             temperature: u.Quantity = 298.15 * u.kelvin,
+                             ionicStrength: u.Quantity = 0.0 * u.molar,
                              modelDescription: str = "") -> None:
     """
     Write calibrated reference energies in the ``protonica/data/reference_energies`` JSON schema.
@@ -2036,13 +2045,16 @@ def writeReferenceEnergies(path: str, residues: Dict[str, Dict[str, float]], *,
         Water-model label (e.g. ``"tip3p"``).
     model : str
         Charge-neutrality scheme name (e.g. ``"charge_accumulation"``).
-    temperature_K : float, default=298.15
-        Temperature the values were calibrated at.
-    ionic_strength_M : float, default=0.0
-        Ionic strength the values were calibrated at.
+    temperature : openmm.unit.Quantity or float, default=298.15 K
+        Temperature the values were calibrated at; a bare number is in K. The file records it in K.
+    ionicStrength : openmm.unit.Quantity or float, default=0
+        Ionic strength the values were calibrated at; a bare number is in mol/L, which is also
+        what the file records.
     modelDescription : str, optional
         Free-form description of the neutralization scheme.
     """
+    temperature = inUnit(temperature, "kelvin", "temperature")
+    ionicStrength = inUnit(ionicStrength, "molar", "ionicStrength")
     payload = {
         "metadata": {
             "model": model,
@@ -2059,8 +2071,8 @@ def writeReferenceEnergies(path: str, residues: Dict[str, Dict[str, float]], *,
                                    "than A-).",
             },
             "conditions": {
-                "temperature": temperature_K,
-                "ionic_strength": ionic_strength_M,
+                "temperature": temperature,
+                "ionic_strength": ionicStrength,
                 "units": {"temperature": "K", "ionic_strength": "mol/L"},
             },
         },
@@ -2210,7 +2222,7 @@ def calibrateReferenceEnergies(
     refineRounds: int = 2,
     neutralize: bool = False,
     temperature: u.Quantity = 298.15 * u.kelvin,
-    ionic_strength_M: float = 0.0,
+    ionicStrength: u.Quantity = 0.0 * u.molar,
     platform=None,
     platformProperties=None,
     solvation: Optional[Dict] = None,
@@ -2265,16 +2277,16 @@ def calibrateReferenceEnergies(
         Passed to solvation: ``False`` = uniform-background scheme, ``True`` = explicit co-ion.
     temperature : openmm.unit.Quantity, default=298.15 K
         Simulation temperature; also recorded in the output metadata.
-    ionic_strength_M : float, default=0.0
-        Added-salt ionic strength (molar); also recorded in the metadata.
+    ionicStrength : openmm.unit.Quantity or float, default=0
+        Added-salt ionic strength (a bare number is in mol/L); also recorded in the metadata.
     platform : openmm.Platform, optional
         Compute platform (e.g. the CUDA platform).
     platformProperties : dict, optional
         Platform properties (e.g. ``{"Precision": "mixed"}`` on CUDA).
     solvation : dict, optional
-        Extra keyword arguments for :func:`buildSolvatedModelCompound` (``padding_nm``,
-        ``nonbonded_cutoff_nm``, ``positiveIon``, ``minimize``, ``freeze``, ...). Do not
-        include ``neutralize`` / ``temperature`` / ``ionic_strength_M`` (set via the dedicated
+        Extra keyword arguments for :func:`buildSolvatedModelCompound` (``padding``,
+        ``nonbondedCutoff``, ``positiveIon``, ``minimize``, ``freeze``, ...). Do not
+        include ``neutralize`` / ``temperature`` / ``ionicStrength`` (set via the dedicated
         arguments above). Passing ``hybrid=HybridGBOptions(...)`` here calibrates the hybrid
         engine's GB reference energies instead, and labels the output with its
         ``referenceModel`` unless ``model`` is given.
@@ -2332,7 +2344,7 @@ def calibrateReferenceEnergies(
             hydrodefXML=hydrodefXML,
             extraForcefieldFiles=list(forcefieldFiles[1:]),
             neutralize=neutralize, temperature=temperature,
-            ionic_strength_M=ionic_strength_M,
+            ionicStrength=ionicStrength,
             platform=platform, platformProperties=platformProperties,
             **solvation,
         )
@@ -2396,8 +2408,8 @@ def calibrateReferenceEnergies(
             {res: {k: cal.value for k, cal in channels.items()}
              for res, channels in results.items()},
             forcefield=forcefield, waterModel=waterModel, model=model,
-            temperature_K=float(temperature.value_in_unit(u.kelvin)),
-            ionic_strength_M=ionic_strength_M,
+            temperature=temperature,
+            ionicStrength=ionicStrength,
         )
         if verbose:
             print(f"[calibrate] wrote {outputPath}")

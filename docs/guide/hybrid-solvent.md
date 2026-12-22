@@ -28,12 +28,13 @@ dynamics of an NCMC switch, and a rejected attempt costs nothing more.
 Pass a {class}`~protonica.hybrid.HybridGBOptions` as `hybrid`:
 
 ```python
+from openmm import unit as u
 from protonica.hybrid import HybridGBOptions
 
 sim = CpHSimulation(topology, system, integrator, sites, platform=platform,
-                    hybrid=HybridGBOptions(gbModel="OBC1",           # Amber igb=2
-                                           salt_concentration_M=0.15,  # Amber saltcon
-                                           relaxationSteps=200))      # Amber ntrelax
+                    hybrid=HybridGBOptions(gbModel="OBC1",                   # Amber igb=2
+                                           saltConcentration=0.15 * u.molar,  # Amber saltcon
+                                           relaxationSteps=200))              # Amber ntrelax
 ```
 
 Everything else is unchanged: the same move set, logging, `runCpHMD` loop and acceptance-rate
@@ -44,8 +45,8 @@ rejected hybrid move leaves positions and velocities untouched.
 | Option | Default | Amber | Meaning |
 | --- | --- | --- | --- |
 | `gbModel` | `"OBC1"` | `igb=2` | GB model: `"HCT"` (igb=1), `"OBC1"` (igb=2), `"OBC2"` (igb=5), `"GBn"` (igb=7), `"GBn2"` (igb=8). |
-| `salt_concentration_M` | `0.1` | `saltcon` | Debye screening in the GB evaluation only. The default matches the reference pKa's and the shipped reference energies; a file calibrated at another salt is refused. |
-| `carboxylate_radius_nm` | `0.13` | `cpinutil.py -op` | GB radius of the AS4/GL4 carboxylate oxygens; `None` keeps the standard 1.5 Å. |
+| `saltConcentration` | `0.1` mol/L | `saltcon` | Debye screening in the GB evaluation only. The default matches the reference pKa's and the shipped reference energies; a file calibrated at another salt is refused. |
+| `carboxylateRadius` | `0.13` nm | `cpinutil.py -op` | GB radius of the AS4/GL4 carboxylate oxygens; `None` keeps the standard 1.5 Å. |
 | `soluteDielectric` | `1.0` | `intdiel` | Interior dielectric. |
 | `solventDielectric` | `78.5` | `extdiel` | Solvent dielectric. |
 | `relaxationSteps` | `200` | `ntrelax` | Steps of solvent relaxation after an accepted move; `0` switches without relaxing. |
@@ -60,7 +61,7 @@ exception follows Amber: for explicit-solvent constant pH, `cpinutil.py -op` rew
 the carboxylate oxygens of AS4 and GL4 at 1.3 Å instead of mbondi2's 1.5 Å
 (`change RADII :AS4,GL4,PRN@OD=,OE=,O1=,O2= 1.3`), because the two dummy protons on each oxygen would
 otherwise inflate its effective Born radius (Swails, York and Roitberg 2014). Protonica applies the same
-change by default (`carboxylate_radius_nm=0.13`); it moves the AS4/GL4 reference energies by tens of
+change by default (`carboxylateRadius=0.13`, in nm); it moves the AS4/GL4 reference energies by tens of
 kJ/mol and nothing else, and a reference-energy file calibrated with the other radius is refused for a
 system that titrates them.
 The test suite checks the GB energies against OpenMM's GB energy of the Amber `prmtop` files in
@@ -124,7 +125,7 @@ from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompou
                                    calibrateSite)
 
 sim = buildSolvatedModelCompound(pdb, forcefield, extraForcefieldFiles=["tip3p.xml"],
-                                    pressure_bar=1.0, equilibrationSteps=50_000,
+                                    pressure=1.0 * u.bar, equilibrationSteps=50_000,
                                     hybrid=HybridGBOptions(), platform=platform,
                                     # blank: the table under calibration is the one being filled
                                     referenceEnergies={"metadata": {"units": "kJ/mol"},

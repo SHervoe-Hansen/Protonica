@@ -162,7 +162,7 @@ log(f"equilibrated {EQUILIBRATION_NS:g} ns")
 # writes which replica held which pH after every round of swaps to exchange.log.
 remd = PHReplicaExchange(sim, PH_LADDER, exchangeLog="exchange.log", overwrite=True)
 sim.openProtonationLog(f"protonation_data_replica_{rank}.pro", systemName="HEWL_3LZT",
-                       ionic_strength_M=SALT_M, overwrite=True, sync=False)
+                       ionicStrength=SALT_M * u.molar, overwrite=True, sync=False)
 # The trajectory goes through a FrameLogReporter, which notes the step, pH and protonation states of
 # every frame in a frame log beside it: an XTC file has no place for them, and protonica.demux needs
 # the pH to sort the frames. It is attached here, once the replica has its pH.

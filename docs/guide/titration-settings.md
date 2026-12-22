@@ -80,14 +80,15 @@ representational microstates.
 The mixture is controlled by a {class}`~protonica.moves.Scheduler` passed to the simulation:
 
 ```python
+from openmm import unit as u
 from protonica.moves import Scheduler
 
 sim = CpHSimulation(topology, system, integrator, sites,
-                    scheduler=Scheduler(pairProbability=0.25, cutoff_nm=0.2))
+                    scheduler=Scheduler(pairProbability=0.25, cutoff=0.2 * u.nanometer))
 ```
 
 `pairProbability` is the chance that a site with an eligible, still-unpaired neighbor titrates as a pair
-rather than singly, and `cutoff_nm` sets how close two titrating hydrogens must be for their sites to
+rather than singly, and `cutoff` sets how close two titrating hydrogens must be for their sites to
 count as neighbors. Setting `pairProbability=0.0` disables proton-transfer moves entirely and runs a
 pure single-site titration, which requires no geometry. The two move types themselves are fixed, and the
 scheduler tunes only how often pairs are attempted and how a neighbor is defined.

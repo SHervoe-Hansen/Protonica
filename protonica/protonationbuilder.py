@@ -51,7 +51,9 @@ from openmm import (
 # openmm.unit defines its units dynamically, so static analysis cannot see these names
 # noinspection PyUnresolvedReferences
 from openmm.unit import nanometer, elementary_charge, kilojoule_per_mole, Quantity
-from math import degrees, atan2, sqrt
+from openmm.unit import degree as angle_degree
+from math import degrees, atan2, sqrt, pi
+from ._quantities import inUnit
 from .cphforcefield import CpHForceField
 from .titration_data import ProtonationState, TitrationSite, ExceptionParams
 
@@ -629,7 +631,7 @@ class ProtonationBuilder:
     def checkAndFixCarboxylHydrogenOrientation(
             self,
             fix: bool = False,
-            threshold_deg: float = 90.0,
+            threshold: Quantity = 90.0 * angle_degree,
             verbose: bool = True
     ) -> Dict[int, Dict[str, Any]]:
         """
@@ -665,8 +667,10 @@ class ProtonationBuilder:
             If True, rotate any proton in the wrong basin 180 deg about its C-O bond axis into the
             correct (AMBER-convention) basin. This is a rotation, not a position swap (see the
             method summary, which explains why a swap cannot fix the same-basin case).
-        threshold_deg : float, optional
-            A proton is classified "trans" if ``|dihedral| > threshold_deg``, else "cis".
+        threshold : openmm.unit.Quantity or float, default=90 degrees
+            A proton is classified "trans" if ``|dihedral| > threshold``, else "cis". A bare number
+            is in radians, as OpenMM reads a bare angle; one above pi is refused, since no dihedral
+            is, and is most likely degrees given without their unit.
         verbose : bool, optional
             If True, print a per-residue report.
 
@@ -677,6 +681,15 @@ class ProtonationBuilder:
             (required atoms absent) or ``{'name', 'angles_deg', 'orientation', 'target',
             'incorrect', 'reoriented'}`` (``reoriented`` lists the protons flipped basins).
         """
+        if hasattr(threshold, "value_in_unit"):
+            threshold_deg = inUnit(threshold, "degree", "threshold")
+        else:
+            radians = inUnit(threshold, "radian", "threshold")
+            if radians > pi:
+                raise ValueError(
+                    f"threshold={threshold!r} is a bare number, which is read in radians, and no "
+                    f"dihedral exceeds pi. For degrees pass a quantity: threshold=90*openmm.unit.degrees.")
+            threshold_deg = degrees(radians)
         pos = self.modeller.positions
         report: Dict[int, Dict[str, Any]] = {}
 

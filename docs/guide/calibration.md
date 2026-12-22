@@ -51,7 +51,7 @@ sim = buildSolvatedModelCompound(
     # Relax the density at 1 bar before sampling, and keep the barostat on through it. What has to
     # match between a calibration and the runs that use it is the DENSITY: the solvation step packs
     # the box a few percent short, which is worth several kJ/mol in every anionic reference energy.
-    pressure_bar=1.0, equilibrationSteps=50000,
+    pressure=1.0 * u.bar, equilibrationSteps=50000,
     # Start from a blank table: the estimator never reads it, and the shipped one belongs to the
     # shipped force field, so CpHSimulation refuses it for the states of any other.
     referenceEnergies={"metadata": {"units": "kJ/mol"}, "residues": {}})

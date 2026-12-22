@@ -52,7 +52,7 @@ def test_every_frame_gets_a_record_of_what_it_was_sampled_at(tmp_path):
     sim.setpH(4.0)
     initial = _states(sim)
     sim.openProtonationLog(str(tmp_path / "run.pro"), systemName="AS4 in vacuum",
-                           ionic_strength_M=0.1, sync=False)
+                           ionicStrength=0.1, sync=False)
     reporter = FrameLogReporter(app.XTCReporter(xtc, 3), log)
     sim.reporters.append(reporter)
     sim.runCpHMD(4, 3)                       # frames at steps 3, 6, 9, 12, each before its sweep
@@ -93,9 +93,9 @@ def test_the_header_is_taken_from_the_arguments_or_the_open_sweep_log(tmp_path):
     assert isFrameLog(header) and len(loadLog(log)["records"]) == 1
 
     sim.openProtonationLog(str(tmp_path / "run.pro"), systemName="AS4 in vacuum",
-                           ionic_strength_M=0.15, sync=False)
+                           ionicStrength=0.15, sync=False)
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log, systemName="frames",
-                                          ionic_strength_M=0.3))
+                                          ionicStrength=0.3))
     sim.step(2)
     sim.reporters.pop().close()
     sim.closeProtonationLog()

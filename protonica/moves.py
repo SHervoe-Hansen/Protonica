@@ -22,7 +22,7 @@ PairTransferMove proposals -- and returns the list the titration driver consumes
     for proposal in proposals:
         run(proposal)
 
-Two sites are neighbors when their titrating hydrogens come within ``cutoff_nm`` (2 A).
+Two sites are neighbors when their titrating hydrogens come within ``cutoff`` (2 A).
 That neighbor test reads only the geometry, never the protonation state, so the probability of
 forming a pair is identical forward and reverse and cancels in the acceptance, and pairing needs
 no graph-formation correction (a transfer's only ``log_q`` term is the macrostate-selection
@@ -79,6 +79,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+
+from ._quantities import inUnit
 
 
 def _proton_count_groups(site: Any) -> Dict[int, List[int]]:
@@ -436,7 +438,7 @@ class Scheduler:
     Neighbor pairing
     ----------------
     Two sites are neighbors when the minimum distance between any of their titrating
-    hydrogens is within ``cutoff_nm`` (default 0.2 nm = 2 A) -- close enough to hydrogen-
+    hydrogens is within ``cutoff`` (default 0.2 nm = 2 A) -- close enough to hydrogen-
     bond, the only regime where a transfer can be accepted. Pairing is a shuffled greedy
     walk: each still-unpaired site with an available neighbor pairs with one (chosen
     uniformly) with probability ``pairProbability``; both then leave the pool. Every site
@@ -457,18 +459,26 @@ class Scheduler:
         Probability, in ``[0, 1]``, that a site with an available titrating neighbor
         co-titrates as a pair (the move-probability knob for the two-move base). Zero gives
         the single-site base.
-    cutoff_nm : float, default=0.2
-        Neighbor cutoff, in nanometers, on the minimum titrating-hydrogen--hydrogen
-        distance (0.2 nm = 2 Angstrom).
+    cutoff : openmm.unit.Quantity or float, default=0.2 nm
+        Neighbor cutoff on the minimum titrating-hydrogen--hydrogen distance (0.2 nm =
+        2 Angstrom). A bare number is in nm.
+
+    Attributes
+    ----------
+    pairProbability : float
+        As given.
+    cutoff : float
+        The neighbor cutoff as a plain number, in nm.
     """
 
-    def __init__(self, pairProbability: float = 0.25, cutoff_nm: float = 0.2):
+    def __init__(self, pairProbability: float = 0.25, cutoff: Any = 0.2):
         if not 0.0 <= pairProbability <= 1.0:
             raise ValueError("pairProbability must be in [0, 1].")
-        if cutoff_nm < 0.0:
-            raise ValueError("cutoff_nm must be non-negative.")
+        cutoff = inUnit(cutoff, "nanometer", "cutoff")
+        if cutoff < 0.0:
+            raise ValueError("cutoff must be non-negative.")
         self.pairProbability = pairProbability
-        self.cutoff_nm = cutoff_nm
+        self.cutoff = cutoff
 
     def proposeSweep(self, titrationData: Any, positions: Optional[np.ndarray] = None) -> List[Proposal]:
         """
@@ -561,7 +571,7 @@ class Scheduler:
     def _neighbor_graph(self, titrationData: Any, positions: np.ndarray) -> Dict[int, List[int]]:
         """
         Symmetric neighbor graph: sites i and j are adjacent when the minimum distance
-        between any of their titrating hydrogens is within ``cutoff_nm``.
+        between any of their titrating hydrogens is within ``cutoff``.
 
         Parameters
         ----------
@@ -573,7 +583,7 @@ class Scheduler:
         Returns
         -------
         dict of {int: list of int}
-            Adjacency list: site index -> indices of sites within ``cutoff_nm``.
+            Adjacency list: site index -> indices of sites within ``cutoff``.
         """
         sites = titrationData.titrationSites
         h_indices = [_titrating_hydrogen_indices(s) for s in sites]
@@ -584,7 +594,7 @@ class Scheduler:
             for j in range(i + 1, len(sites)):
                 if not h_indices[j]:
                     continue
-                if _min_titrating_hydrogen_distance(h_indices[i], h_indices[j], positions) <= self.cutoff_nm:
+                if _min_titrating_hydrogen_distance(h_indices[i], h_indices[j], positions) <= self.cutoff:
                     adjacency[i].append(j)
                     adjacency[j].append(i)
         return adjacency

@@ -59,9 +59,9 @@ sim = buildSolvatedModelCompound(
     app.PDBFile(os.path.join(_DATA, "pdbs", f"ACE-{residue}-NME.pdb")), forcefield,
     hydrodefXML=os.path.join(_DATA, "carboxylprotons.xml"),
     extraForcefieldFiles=["tip3p.xml"],
-    padding_nm=1.2,
+    padding=1.2 * u.nanometer,
     temperature=298.15 * u.kelvin,
-    pressure_bar=1.0, equilibrationSteps=50_000,
+    pressure=1.0 * u.bar, equilibrationSteps=50_000,
     # The hybrid engine decides each move in Generalized Born (Amber's igb=2, saltcon 0.1 M) and
     # reads its own shipped reference energies; None keeps the default NCMC engine.
     hybrid=HybridGBOptions() if engine == "hybrid" else None,

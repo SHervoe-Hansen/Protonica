@@ -63,6 +63,7 @@ from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitc
 from .protonationbuilder import bindNonbondedExceptions
 from .io import SWEEP_LOG_FORMAT, CpHMDLogWriter
 from .offsets import GLOBAL_PREFIX, SITES_PARAMETER, ProtonationLambdas
+from ._quantities import inUnit
 from .hybrid import HybridGBOptions
 
 # What a protonation global is set to before a checkpoint of unknown layout is loaded, so that one
@@ -863,7 +864,7 @@ class CpHSimulation(Simulation):
     # ----------------------------------------------------------------------
     # Protonation-state logging
     # ----------------------------------------------------------------------
-    def _buildLogHeader(self, systemName: str, ionic_strength_M: float,
+    def _buildLogHeader(self, systemName: str, ionicStrength: float,
                         log_format: str = SWEEP_LOG_FORMAT) -> dict:
         """
         Assemble the :class:`~protonica.io.CpHMDLogWriter` header from the titratable sites.
@@ -880,8 +881,8 @@ class CpHSimulation(Simulation):
         ----------
         systemName : str
             Free-form label for the system, stored verbatim in the header.
-        ionic_strength_M : float
-            Ionic strength in molar, stored verbatim in the header (metadata only).
+        ionicStrength : openmm.unit.Quantity or float
+            Ionic strength (a bare number is in mol/L), stored in the header in mol/L (metadata only).
         log_format : str, default=:data:`~protonica.io.SWEEP_LOG_FORMAT`
             What the log's records are: one per titration sweep, or one per trajectory frame
             (:data:`~protonica.io.FRAME_LOG_FORMAT`).
@@ -919,12 +920,12 @@ class CpHSimulation(Simulation):
             "format": str(log_format),
             "system_name": str(systemName),
             "temperature_K": float(self.temperature.value_in_unit(u.kelvin)),
-            "ionic_strength_M": float(ionic_strength_M),
+            "ionic_strength_M": inUnit(ionicStrength, "molar", "ionicStrength"),
             "residues": residues,
         }
 
     def openProtonationLog(self, path: str, *, systemName: str = "Protonica",
-                           ionic_strength_M: float = 0.0, overwrite: bool = False,
+                           ionicStrength: u.Quantity = 0.0 * u.molar, overwrite: bool = False,
                            sync: bool = True) -> CpHMDLogWriter:
         """
         Open a crash-safe protonation-state log and attach it to this simulation.
@@ -942,8 +943,8 @@ class CpHSimulation(Simulation):
             Destination file path.
         systemName : str, default="Protonica"
             Free-form system label stored in the header.
-        ionic_strength_M : float, default=0.0
-            Ionic strength in molar, stored in the header as metadata.
+        ionicStrength : openmm.unit.Quantity or float, default=0
+            Ionic strength (a bare number is in mol/L), stored in the header as metadata.
         overwrite : bool, default=False
             Overwrite an existing file at ``path`` when ``True``; otherwise creation fails
             if the file exists (append to an existing run with
@@ -958,7 +959,7 @@ class CpHSimulation(Simulation):
         CpHMDLogWriter
             The attached writer (also stored as :attr:`protonationLog`).
         """
-        header = self._buildLogHeader(systemName, ionic_strength_M)
+        header = self._buildLogHeader(systemName, ionicStrength)
         writer = CpHMDLogWriter.create(
             path, header, overwrite=overwrite, sync=sync
         )

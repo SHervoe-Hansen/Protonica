@@ -395,7 +395,7 @@ def test_scheduler_default_is_the_two_move_base():
     # always-pair.
     scheduler = Scheduler()
     assert scheduler.pairProbability == 0.25          # user's 25% multisite spec
-    assert scheduler.cutoff_nm == pytest.approx(0.2)   # 0.2 nm = 2 Angstrom
+    assert scheduler.cutoff == pytest.approx(0.2)   # 0.2 nm = 2 Angstrom
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
     pos = np.array([[0.0, 0.0, 0.0], [0.1, 0.0, 0.0]])  # neighbors, 1 Angstrom apart
     grouped = [_groups_of(scheduler.proposeSweep(data, positions=pos)) for _ in range(400)]
@@ -409,7 +409,7 @@ def test_scheduler_validates_params():
     with pytest.raises(ValueError):
         Scheduler(pairProbability=-0.1)
     with pytest.raises(ValueError):
-        Scheduler(cutoff_nm=-0.1)
+        Scheduler(cutoff=-0.1)
 
 
 def test_scheduler_requires_positions_when_pairing():
@@ -449,7 +449,7 @@ def test_scheduler_pairs_only_close_sites():
     pos = np.array([[0.0, 0.0, 0.0],
                     [0.15, 0.0, 0.0],   # 0.15 nm from site 0 -> within 0.2 nm cutoff
                     [1.0, 0.0, 0.0]])    # far from both
-    scheduler = Scheduler(pairProbability=1.0, cutoff_nm=0.2)
+    scheduler = Scheduler(pairProbability=1.0, cutoff=0.2)
     for _ in range(50):
         groups = _groups_of(scheduler.proposeSweep(data, positions=pos))
         assert groups == [(0, 1), (2,)]   # only the close pair forms; far site stays single
@@ -457,7 +457,7 @@ def test_scheduler_pairs_only_close_sites():
 
 def test_scheduler_respects_cutoff():
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
-    scheduler = Scheduler(pairProbability=1.0, cutoff_nm=0.2)
+    scheduler = Scheduler(pairProbability=1.0, cutoff=0.2)
     far = np.array([[0.0, 0.0, 0.0], [0.25, 0.0, 0.0]])   # 2.5 Angstrom -> beyond cutoff
     assert all(_groups_of(scheduler.proposeSweep(data, positions=far)) == [(0,), (1,)]
                for _ in range(50))
@@ -467,11 +467,11 @@ def test_scheduler_respects_cutoff():
 
 
 def test_scheduler_pairing_cutoff_boundary_is_tight():
-    # Pin the neighbor cutoff tightly: a separation a hair INSIDE cutoff_nm pairs, a hair OUTSIDE
+    # Pin the neighbor cutoff tightly: a separation a hair INSIDE cutoff pairs, a hair OUTSIDE
     # does not. Avoids the float knife-edge of testing distance == cutoff exactly (where
     # sqrt(0.2**2) <= 0.2 is rounding-dependent); the epsilon here is ~1e11 ULPs clear of that.
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
-    scheduler = Scheduler(pairProbability=1.0, cutoff_nm=0.2)
+    scheduler = Scheduler(pairProbability=1.0, cutoff=0.2)
     eps = 1e-6
     inside = np.array([[0.0, 0.0, 0.0], [0.2 - eps, 0.0, 0.0]])
     assert all(_groups_of(scheduler.proposeSweep(data, positions=inside)) == [(0, 1)]
@@ -485,7 +485,7 @@ def test_scheduler_uses_min_hydrogen_distance():
     # Site 0 has two protons (idx 0, 1); site 1 has one (idx 2). Only site 0's second
     # proton is close to site 1's -- the MINIMUM H-H distance makes them neighbors.
     data = TitrationData([_proton_site(0, [0, 1]), _proton_site(1, 2)])
-    scheduler = Scheduler(pairProbability=1.0, cutoff_nm=0.2)
+    scheduler = Scheduler(pairProbability=1.0, cutoff=0.2)
     near = np.array([[0.0, 0.0, 0.0],    # site 0, H0 -- far from site 1
                      [0.90, 0.0, 0.0],   # site 0, H1
                      [0.95, 0.0, 0.0]])   # site 1, H -- 0.05 nm from site 0's H1
@@ -502,7 +502,7 @@ def test_scheduler_honors_pair_probability():
     """Two neighbors, pairProbability=0.25 -> they co-titrate ~1/4 of the time."""
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
     pos = np.array([[0.0, 0.0, 0.0], [0.15, 0.0, 0.0]])   # neighbors
-    scheduler = Scheduler(pairProbability=0.25, cutoff_nm=0.2)
+    scheduler = Scheduler(pairProbability=0.25, cutoff=0.2)
     n = 40_000
     paired = sum(_groups_of(scheduler.proposeSweep(data, positions=pos)) == [(0, 1)]
                  for _ in range(n))
@@ -514,7 +514,7 @@ def test_scheduler_pairing_always_covers_every_site_once():
     """Random dense geometry: the sweep is always an exact cover of singles and pairs."""
     n_sites = 6
     data = TitrationData([_proton_site(i, i) for i in range(n_sites)])
-    scheduler = Scheduler(pairProbability=0.5, cutoff_nm=0.2)
+    scheduler = Scheduler(pairProbability=0.5, cutoff=0.2)
     rng = np.random.default_rng(0)
     for _ in range(200):
         pos = rng.uniform(0.0, 0.3, size=(n_sites, 3))   # many pairs land within cutoff
@@ -532,7 +532,7 @@ def test_scheduler_pairing_is_state_independent():
     stays 0). This fails the instant the Scheduler's pairing reads currentState.
     """
     pos = np.array([[0.0, 0.0, 0.0], [0.15, 0.0, 0.0], [0.16, 0.0, 0.0]])
-    scheduler = Scheduler(pairProbability=0.5, cutoff_nm=0.2)
+    scheduler = Scheduler(pairProbability=0.5, cutoff=0.2)
 
     def grouping_for(states):
         sites = [_proton_site(i, i) for i in range(3)]
@@ -552,7 +552,7 @@ def test_scheduler_dispatches_pair_transfers():
     sites[0].currentState = 1   # protonated -> a proton is available to transfer
     data = TitrationData(sites)
     pos = np.array([[0.0, 0.0, 0.0], [0.15, 0.0, 0.0]])
-    proposals = Scheduler(pairProbability=1.0, cutoff_nm=0.2).proposeSweep(data, positions=pos)
+    proposals = Scheduler(pairProbability=1.0, cutoff=0.2).proposeSweep(data, positions=pos)
     assert len(proposals) == 1
     assert len(proposals[0].sites) == 2               # a pair -> PairTransferMove
     assert sorted(proposals[0].sites) == [0, 1]       # still covers every site once

@@ -77,6 +77,7 @@ import openmm.app as app
 from openmm import unit as u
 from openmm.app.internal import customgbforces
 
+from ._quantities import inUnit
 from .integrator import WATER_RESIDUE_NAMES
 from .ncmc import NCMCDriver, NCMCMove, PropagationKernel, SEGMENT_ORDER_PERTURB_FIRST
 from .offsets import GLOBAL_PREFIX, ProtonationLambdas
@@ -137,7 +138,7 @@ def resolveGBModel(name: str) -> str:
     raise ValueError(f"Unknown GB model {name!r}; expected one of {sorted(GB_MODELS)}.")
 
 
-def debyeKappa(salt_concentration_M: float, solventDielectric: float,
+def debyeKappa(saltConcentration: float, solventDielectric: float,
                temperature: u.Quantity) -> float:
     """
     Debye screening parameter for the GB salt term, in 1/nm, as Amber's ``saltcon`` computes it.
@@ -148,8 +149,8 @@ def debyeKappa(salt_concentration_M: float, solventDielectric: float,
 
     Parameters
     ----------
-    salt_concentration_M : float
-        Monovalent salt concentration in mol/L. Must be non-negative.
+    saltConcentration : openmm.unit.Quantity or float
+        Monovalent salt concentration; a bare number is in mol/L. Must be non-negative.
     solventDielectric : float
         Solvent dielectric constant.
     temperature : openmm.unit.Quantity
@@ -160,13 +161,14 @@ def debyeKappa(salt_concentration_M: float, solventDielectric: float,
     float
         ``kappa`` in 1/nm (``0.0`` for no salt).
     """
-    if salt_concentration_M < 0.0:
-        raise ValueError(f"salt_concentration_M must be >= 0, got {salt_concentration_M}.")
-    if salt_concentration_M == 0.0:
+    saltConcentration = inUnit(saltConcentration, "molar", "saltConcentration")
+    if saltConcentration < 0.0:
+        raise ValueError(f"saltConcentration must be >= 0, got {saltConcentration}.")
+    if saltConcentration == 0.0:
         return 0.0
     kelvin = temperature.value_in_unit(u.kelvin)
     # 50.33355 sqrt(I/(eps T)) is in 1/angstrom; x 0.73 (ion exclusion) x 10 (-> 1/nm) = x 7.3.
-    return 50.33355 * math.sqrt(salt_concentration_M / solventDielectric / kelvin) * 7.3
+    return 50.33355 * math.sqrt(saltConcentration / solventDielectric / kelvin) * 7.3
 
 
 @dataclass
@@ -184,7 +186,7 @@ class HybridGBOptions:
     gbModel : str, default="OBC1"
         The GB model the protonation energies are evaluated in: ``"HCT"`` (igb=1), ``"OBC1"``
         (igb=2), ``"OBC2"`` (igb=5), ``"GBn"`` (igb=7) or ``"GBn2"`` (igb=8).
-    salt_concentration_M : float, default=0.1
+    saltConcentration : openmm.unit.Quantity or float, default=0.1 mol/L
         Monovalent salt concentration of the GB Debye screening (Amber ``saltcon``), applied to
         the GB evaluation only. The default is the ionic strength of the reference pKa values
         (``protonica/data/pKa.json``) and of the shipped hybrid reference energies, which were
@@ -199,7 +201,7 @@ class HybridGBOptions:
         ``ntrelax``), run by the NCMC propagator. ``0`` switches the charges without relaxing.
         Which atoms stay fixed is the simulation's ``freeze`` selection (``"solute"`` by default:
         every non-water atom).
-    carboxylate_radius_nm : float or None, default=0.13
+    carboxylateRadius : openmm.unit.Quantity, float or None, default=0.13 nm
         Intrinsic GB radius of the carboxylate oxygens (atoms named ``OD*``, ``OE*``, ``O1*``,
         ``O2*``) of the titratable carboxylic acids (residues named AS4, GL4, PRN), replacing the
         model's standard radius, as Amber's ``cpinutil.py`` does for explicit-solvent constant pH:
@@ -223,26 +225,29 @@ class HybridGBOptions:
     """
 
     gbModel: str = "OBC1"
-    salt_concentration_M: float = 0.1
+    saltConcentration: float = 0.1
     soluteDielectric: float = 1.0
     solventDielectric: float = 78.5
     relaxationSteps: int = 200
-    carboxylate_radius_nm: Optional[float] = 0.13
+    carboxylateRadius: Optional[float] = 0.13
     relaxationThermostat: bool = True
     platform: Optional[mm.Platform] = None
     platformProperties: Optional[Dict[str, str]] = None
 
     def __post_init__(self):
         self.gbModel = resolveGBModel(self.gbModel)
+        # Quantities or bare numbers at the door (mol/L, nm); the fields hold plain numbers.
+        self.saltConcentration = inUnit(self.saltConcentration, "molar", "saltConcentration")
+        self.carboxylateRadius = inUnit(self.carboxylateRadius, "nanometer", "carboxylateRadius")
         if self.relaxationSteps < 0:
             raise ValueError(f"relaxationSteps must be >= 0, got {self.relaxationSteps}.")
-        if self.salt_concentration_M < 0.0:
+        if self.saltConcentration < 0.0:
             raise ValueError(
-                f"salt_concentration_M must be >= 0, got {self.salt_concentration_M}.")
-        if self.carboxylate_radius_nm is not None and not 0.05 < self.carboxylate_radius_nm < 0.3:
+                f"saltConcentration must be >= 0, got {self.saltConcentration}.")
+        if self.carboxylateRadius is not None and not 0.05 < self.carboxylateRadius < 0.3:
             raise ValueError(
-                f"carboxylate_radius_nm is in nm (Amber's 1.3 A is 0.13); got "
-                f"{self.carboxylate_radius_nm}.")
+                f"carboxylateRadius is in nm (Amber's 1.3 A is 0.13); got "
+                f"{self.carboxylateRadius}.")
         if self.soluteDielectric <= 0.0 or self.solventDielectric <= 0.0:
             raise ValueError("soluteDielectric and solventDielectric must be positive.")
 
@@ -567,7 +572,7 @@ class GBSoluteModel:
                 self._charges[atom.index] = atom.nonbondedParams.charge
 
         force_class, _igb = GB_MODELS[self.options.gbModel]
-        kappa = debyeKappa(self.options.salt_concentration_M, self.options.solventDielectric,
+        kappa = debyeKappa(self.options.saltConcentration, self.options.solventDielectric,
                            temperature)
         gb = force_class(solventDielectric=self.options.solventDielectric,
                          soluteDielectric=self.options.soluteDielectric,
@@ -575,10 +580,10 @@ class GBSoluteModel:
         standard = force_class.getStandardParameters(self.topology)
         self.radii_nm = np.array([float(p[0]) for p in standard])
         for atom in self.topology.atoms():
-            if (self.options.carboxylate_radius_nm is not None
+            if (self.options.carboxylateRadius is not None
                     and atom.residue.name in CARBOXYLATE_RESIDUES
                     and atom.name.startswith(CARBOXYLATE_OXYGEN_PREFIXES)):
-                self.radii_nm[atom.index] = self.options.carboxylate_radius_nm
+                self.radii_nm[atom.index] = self.options.carboxylateRadius
         for k, params in enumerate(standard):
             # Radius first for every Amber GB model; the rest (screening, GBn2's alpha/beta/gamma)
             # are per element and stay. addParticle derives the offset and scaled radii from it.
