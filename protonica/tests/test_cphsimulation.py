@@ -13,6 +13,7 @@ from protonica.integrator import (createCpHMDIntegrator, ncmcOnDeviceSwitch,
 from protonica.ncmc import NCMCDriver, PropagationKernel
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 from protonica.moves import MoveSet
+from protonica.prescreen import InherentPKaPrescreen
 from protonica.io import loadLog
 
 
@@ -651,8 +652,9 @@ def _protocol(seed, platform="Reference", scramble=None, **kwargs):
     import random
     if scramble is not None:
         random.seed(scramble)
+    pH = kwargs.pop("pH", 7.0)
     sim = _seeded_as4_sim({}, platform, seed=seed, **kwargs)
-    sim.pH = 7.0
+    sim.pH = pH
     sim.titration.grefMap["residues"]["AS4"] = {"default": 0.0}
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * unit.nanometer)
     # The starting velocities are the script's to draw; from the simulation's generator they repeat.
@@ -772,13 +774,18 @@ def test_the_velocities_redrawn_after_a_rejection_differ_from_one_redraw_to_the_
     assert not np.array_equal(first[0], other[0])
 
 
-def test_pythons_own_generator_is_neither_read_nor_moved_by_a_run():
+@pytest.mark.parametrize("settings", [
+    {}, {"rejectionVelocities": "reinitialize"},
+    # A pre-screen that stops some moves at its first stage, which is a draw of its own.
+    {"prescreen": InherentPKaPrescreen(leniencyKT=0.5), "pH": 5.0}])
+def test_pythons_own_generator_is_neither_read_nor_moved_by_a_run(settings):
     import random
     random.seed(99)
     expected = random.random()
     random.seed(99)
-    _protocol(12345)
+    states, _positions, switches = _protocol(12345, **settings)
     assert random.random() == expected
+    assert switches > 0
 
 
 def test_a_seed_goes_onto_an_andersen_thermostat_too():

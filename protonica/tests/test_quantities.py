@@ -72,7 +72,7 @@ def _cysteine(**settings):
         app.PDBFile(pdbs["CYS"]), CpHForceField(os.path.join(_DATA, "amber10-constph.xml")),
         hydrodefXML=os.path.join(_DATA, "carboxylprotons.xml"), extraForcefieldFiles=["tip3p.xml"],
         minimize=False, platform=REFERENCE, referenceEnergies=dict(_BLANK),
-        perturbationSteps=4, propagationSteps=2, seed=7, **settings)    # the seed a barostat is given
+        perturbationSteps=4, propagationSteps=2, **{"seed": 7, **settings})   # the seed a barostat is given
 
 
 def test_the_model_compound_builder_takes_quantities_and_numbers_alike():
@@ -91,6 +91,19 @@ def test_the_model_compound_builder_takes_quantities_and_numbers_alike():
     assert barostat.getDefaultPressure().value_in_unit(unit.bar) == pytest.approx(1.01325)
     with pytest.raises(TypeError, match="padding"):
         _cysteine(padding=300.0 * unit.kelvin)
+
+
+def test_the_model_compound_builder_repeats_from_its_seed():
+    # The structure repeats from Python's random.seed (Modeller), and everything the simulation
+    # draws afterwards, the starting velocities included, from seed=.
+    def velocities(seed):
+        simulation = _cysteine(padding=0.8, nonbondedCutoff=0.7, seed=seed)
+        assert simulation.seed == seed
+        return simulation.context.getState(getVelocities=True).getVelocities(asNumpy=True).value_in_unit(
+            unit.nanometer / unit.picosecond)
+
+    first, again, other = velocities(7), velocities(7), velocities(8)
+    assert first.any() and (first == again).all() and not (first == other).all()
 
 
 def test_a_log_header_records_the_ionic_strength_in_mol_per_litre(tmp_path):
