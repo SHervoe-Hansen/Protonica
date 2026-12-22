@@ -1048,12 +1048,12 @@ class NCMCEngine:
 
     @property
     def freeze(self) -> Optional[str]:
-        """What is held fixed while a switch runs: ``"solute"``, ``"titratable"`` or ``None``."""
+        """What is held fixed while a switch runs, ``"solute"``, ``"titratable"`` or ``None``."""
         return self._freeze
 
     @property
     def rejectionVelocities(self) -> str:
-        """What a rejected move does to the velocities: ``"reverse"`` or ``"reinitialize"``."""
+        """What a rejected move does to the velocities, ``"reverse"`` or ``"reinitialize"``."""
         return self._rejectionVelocities
 
     @property
