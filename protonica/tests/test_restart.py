@@ -540,10 +540,10 @@ def test_a_file_saved_after_an_interrupted_sweep_holds_the_last_decided_states(t
     simulation.protonation.setStateVector([0, 2])
     monkeypatch.setattr(simulation.titration, "_acceptMove",
                         lambda *args, **kwargs: (_ for _ in ()).throw(KeyboardInterrupt()))
-    try:
-        simulation.runCpHMD(1, 2)
-    except KeyboardInterrupt:
-        path = _save(simulation, kind, tmp_path)      # what a script does on its way out
+    with pytest.raises(KeyboardInterrupt):
+        for _ in range(200):                          # a sweep may propose no change at all
+            simulation.runCpHMD(1, 2)
+    path = _save(simulation, kind, tmp_path)          # what a script does on its way out
     fresh = _simulation()
     _load(fresh, kind, path)
     assert fresh.protonation.getStateVector() == [0, 2]
