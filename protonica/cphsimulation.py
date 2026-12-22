@@ -218,6 +218,16 @@ def _switchOnDevice(compoundIntegrator, titrationSites, driver, thermostat=False
     return compoundIntegrator if rebuilt is None else rebuilt
 
 
+def _checkedPH(pH: Any) -> Optional[float]:
+    """Return a pH as a float (``None`` stays ``None``, the pH not being set), or refuse it."""
+    if pH is None:
+        return None
+    try:
+        return float(pH)
+    except (TypeError, ValueError):
+        raise TypeError(f"The pH has to be a number, not {pH!r}.") from None
+
+
 def _resolveSeed(seed: Optional[int]) -> int:
     """Return the seed a simulation runs with: the one given, checked, or one drawn afresh.
 
@@ -328,7 +338,8 @@ class CpHSimulation(Simulation):
             on both, on an ``AndersenThermostat`` of the System, because they cannot be seeded
             one by one (:func:`~protonica.integrator.compoundRandomSeed`), and on a barostat that
             has none; two different seeds are refused. Where none is set, the one derived from
-            ``seed`` takes its place. The force groups set on its structural integrator are the propagator's too
+            ``seed`` takes its place. The force groups set on its structural integrator are the
+            propagator's too
             (:func:`~protonica.integrator.compoundForceGroups`).
             The rebuilt compound is the one bound to the ``Context`` and the one
             :attr:`compoundIntegrator` holds, so a reference kept to the integrator passed in is
@@ -434,6 +445,7 @@ class CpHSimulation(Simulation):
         """
         seed = _resolveSeed(seed)
         decisions, dynamicsSeed = _seedStreams(seed)
+        pH = _checkedPH(pH)
         # A stock Langevin integrator, as any OpenMM script builds one, is wrapped here.
         if isinstance(integrator, mm.LangevinMiddleIntegrator):
             compoundIntegrator = compoundFromLangevin(integrator)
@@ -955,7 +967,10 @@ class CpHSimulation(Simulation):
         Raises
         ------
         AttributeError
-            On reading it before it has been set: a run has no pH to fall back on.
+            On reading it before it has been set: a run has no pH to fall back on. Also on
+            assigning to ``ph``, ``PH`` or ``Ph``, which would otherwise pass in silence.
+        TypeError
+            On assigning something that is not a number.
         """
         if self._pH is None:
             raise AttributeError("The pH has not been set. Pass pH= to CpHSimulation, or assign "
@@ -964,7 +979,15 @@ class CpHSimulation(Simulation):
 
     @pH.setter
     def pH(self, value: Optional[float]) -> None:
-        self._pH = None if value is None else float(value)
+        self._pH = _checkedPH(value)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        # The pH is assigned, not set through a method, so a misspelt name would create an attribute
+        # nobody reads and leave the run at the pH it had: refuse the spellings that differ only in
+        # their capitals.
+        if name != "pH" and name.lower() == "ph":
+            raise AttributeError(f"The pH is assigned as simulation.pH, not as simulation.{name}.")
+        super().__setattr__(name, value)
 
     def _RT(self) -> u.Quantity:
         """Return the thermal energy RT of the system (an energy Quantity, kJ/mol)."""

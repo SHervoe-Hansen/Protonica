@@ -13,7 +13,7 @@ is two moves:
     * SingleSiteMove   -- change one site's protonation state.
     * PairTransferMove -- move a proton between two sites (conserves total protons).
 
-The SCHEDULER generates one NCMC stage's worth of proposals. It partitions the titratable
+The MOVE SET generates one NCMC stage's worth of proposals. It partitions the titratable
 sites so every site is covered exactly once -- lone sites become SingleSiteMove proposals,
 and spatially adjacent sites are paired (with probability ``pairProbability``) into
 PairTransferMove proposals -- and returns the list the titration driver consumes::

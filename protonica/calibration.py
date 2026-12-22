@@ -264,7 +264,9 @@ def buildSolvatedModelCompound(
     rigidWater : bool, default=True
         Whether water is rigid.
     temperature, friction, timestep : openmm.unit.Quantity
-        Thermostat temperature, Langevin friction, and MD time step for the integrator.
+        Thermostat temperature, Langevin friction, and MD time step for the integrator. The time
+        step is that of the dynamics; the switches run at the default ``vvStepSize`` of
+        :func:`~protonica.integrator.createCpHMDIntegrator` (2 fs) whatever it is.
     minimize : bool, default=True
         Whether to energy-minimize after building.
     minimizeIterations : int, default=0

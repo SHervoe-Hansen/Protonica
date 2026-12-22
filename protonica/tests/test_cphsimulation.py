@@ -100,10 +100,10 @@ def _solute_water_topology():
     return top
 
 
-def test_freeze_none_rejected_with_a_pairing_scheduler(dummy_system, dummy_titration_sites):
+def test_freeze_none_rejected_with_a_pairing_move_set(dummy_system, dummy_titration_sites):
     # freeze=None lets the titrating hydrogens move during the switch, so the MoveSet's
     # neighbor graph -- and with it a transfer's pairing probability -- differs between the
-    # forward and reverse moves. The DEFAULT scheduler pairs (25%), so this is the easy way to
+    # forward and reverse moves. The DEFAULT move set pairs (25%), so this is the easy way to
     # get it wrong and it must fail at construction, not silently sample the wrong ensemble.
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
@@ -128,8 +128,8 @@ def test_freeze_none_allowed_for_a_pure_single_site_titration(dummy_system,
 
 def test_freeze_none_rejects_a_transfer_proposed_at_run_time(dummy_system,
                                                              dummy_titration_sites):
-    # The build-time check reads only the scheduler it was handed, so it cannot see a
-    # pairProbability raised afterwards, or a scheduler of the caller's own that pairs by some
+    # The build-time check reads only the move set it was handed, so it cannot see a
+    # pairProbability raised afterwards, or a move set of the caller's own that pairs by some
     # other rule. The guarantee is on the proposals themselves, every sweep.
     from protonica.moves import Proposal
 
@@ -479,6 +479,93 @@ def test_a_stock_integrator_runs_what_the_factorys_compound_runs():
         return compound
 
     assert np.array_equal(trajectory(stock), trajectory(factory))
+
+
+def test_a_stock_integrator_runs_its_switches_at_its_own_step_and_the_factory_at_vvStepSize():
+    # The two routes agree at 2 fs, the factory's default for both steps, and nowhere else unless
+    # vvStepSize is passed: a stock integrator has one step, for the dynamics and the switches.
+    def steps(integrator):
+        system, top, site = _as4_pieces()
+        sim = CpHSimulation(top, system, integrator, [site], Platform.getPlatformByName("Reference"),
+                            moveSet=MoveSet(pairProbability=0.0))
+        return tuple(sim.integrator.getIntegrator(i).getStepSize().value_in_unit(unit.femtosecond)
+                     for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
+
+    four = 4 * unit.femtosecond
+    assert steps(mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, four)) == (4.0, 4.0)
+    assert steps(createCpHMDIntegrator(langevinStepSize=four)) == (4.0, 2.0)
+    assert steps(createCpHMDIntegrator(langevinStepSize=four, vvStepSize=four)) == (4.0, 4.0)
+
+
+def test_a_stock_integrator_is_taken_by_keyword_and_by_the_hybrid_engine():
+    from protonica.hybrid import HybridGBOptions
+    from protonica.tests.test_hybrid import _vacuum_compound
+    system, topology, positions, sites = _vacuum_compound("AS4")
+    table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": 0.0}}}
+    sim = CpHSimulation(topology, system, titrationSites=sites,
+                        integrator=mm.LangevinMiddleIntegrator(310 * unit.kelvin, 7.5 / unit.picosecond,
+                                                               1 * unit.femtosecond),
+                        platform=Platform.getPlatformByName("Reference"),
+                        hybrid=HybridGBOptions(relaxationSteps=2), referenceEnergies=table, pH=4.0, seed=5)
+    md, relaxation = (sim.integrator.getIntegrator(i) for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
+    assert md.getTemperature() == 310 * unit.kelvin and md.getFriction() == 7.5 / unit.picosecond
+    assert md.getStepSize() == relaxation.getStepSize() == 1 * unit.femtosecond
+    sim.context.setPositions(positions)
+    sim.context.setVelocitiesToTemperature(sim.temperature, 3)
+    sim.runCpHMD(3, 2)
+    assert sim.currentStep == 6 and sim.titration.numAttempts > 0
+
+
+def test_a_simulation_on_a_stock_integrator_saves_and_loads_like_any_other(tmp_path):
+    def build():
+        system, top, site = _as4_pieces()
+        sim = CpHSimulation(top, system, mm.LangevinMiddleIntegrator(
+            300 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtosecond), [site],
+            Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0), pH=7.0)
+        sim.context.setPositions(_LINE)
+        return sim
+
+    first = build()
+    first.protonation.setStateVector([1])
+    first.context.setVelocitiesToTemperature(300 * unit.kelvin, 3)
+    first.step(5)
+    first.saveState(str(tmp_path / "state.xml"))
+    first.saveCheckpoint(str(tmp_path / "state.chk"))
+    expected = first.context.getState(getPositions=True).getPositions(asNumpy=True)
+    for load, name in (("loadState", "state.xml"), ("loadCheckpoint", "state.chk")):
+        other = build()
+        assert other.protonation.getStateVector() == [0]
+        getattr(other, load)(str(tmp_path / name))
+        assert other.protonation.getStateVector() == [1] and other.currentStep == 5
+        assert np.array_equal(other.context.getState(getPositions=True).getPositions(asNumpy=True), expected)
+
+
+@pytest.mark.parametrize("pH", ["seven", [2, 3, 4], 7 * unit.kelvin])
+def test_a_ph_that_is_not_a_number_is_refused_before_the_system_is_touched(pH):
+    system, top, site = _as4_pieces()
+    untouched = mm.XmlSerializer.serialize(system)
+    with pytest.raises(TypeError, match="pH has to be a number"):
+        CpHSimulation(top, system, createCpHMDIntegrator(), [site], Platform.getPlatformByName("Reference"),
+                      moveSet=MoveSet(pairProbability=0.0), pH=pH)
+    assert mm.XmlSerializer.serialize(system) == untouched
+    # ... so the same pieces still build, and the same refusal meets an assignment.
+    sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], Platform.getPlatformByName("Reference"),
+                        moveSet=MoveSet(pairProbability=0.0), pH=7)
+    with pytest.raises(TypeError, match="pH has to be a number"):
+        sim.pH = pH
+    assert sim.pH == 7.0
+
+
+@pytest.mark.parametrize("name", ["ph", "PH", "Ph"])
+def test_a_ph_assigned_under_a_misspelt_name_is_refused(name):
+    # With a setter method a typo raised; with a property it would create an attribute nobody
+    # reads, and the run would go on at the pH it had.
+    sim = _live_as4_sim(pH=7.0)
+    with pytest.raises(AttributeError, match="assigned as simulation.pH"):
+        setattr(sim, name, 4.0)
+    assert sim.pH == 7.0 and not hasattr(sim, name)
+    sim.pH = 4.0
+    assert sim.pH == 4.0
 
 
 def test_cphsimulation_refuses_another_kind_of_integrator_before_touching_the_system():

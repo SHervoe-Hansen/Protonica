@@ -250,3 +250,16 @@ def test_it_wraps_reporters_of_constant_ph_simulations_only(tmp_path):
                                             str(tmp_path / "run.frames.pro")))
     with pytest.raises(TypeError, match="CpHSimulation"):
         plain.step(1)
+
+    # Something with the sites and the header of a simulation and no pH is refused the same way,
+    # and not with the bare AttributeError of the missing name.
+    class NoPH:
+        titrationSites = ()
+
+        def _buildLogHeader(self, *args, **kwargs):
+            return {}
+
+    reporter = FrameLogReporter(app.XTCReporter(str(tmp_path / "other.xtc"), 1),
+                                str(tmp_path / "other.frames.pro"))
+    with pytest.raises(TypeError, match="has no pH"):
+        reporter._open(NoPH())

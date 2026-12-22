@@ -324,22 +324,22 @@ def test_transfer_preserves_single_site_marginals(ff):
 # MoveSet sweep + configuration
 # =========================================================
 
-def test_scheduler_single_site_base_covers_every_site_exactly_once(ff):
+def test_move_set_single_site_base_covers_every_site_exactly_once(ff):
     proposals = MoveSet(pairProbability=0.0).proposeSweep(TitrationData(_three_sites(ff)))
     covered = sorted(p.sites[0] for p in proposals)
     assert covered == [0, 1, 2]                        # every site once, no overlap
     assert all(len(p.sites) == 1 for p in proposals)   # single-site base: all singletons
 
 
-def test_scheduler_empty_system():
+def test_move_set_empty_system():
     assert MoveSet(pairProbability=0.0).proposeSweep(TitrationData([])) == []
 
 
 @pytest.mark.stochastic
-def test_scheduler_reaches_all_titration_orders_uniformly(ff):
+def test_move_set_reaches_all_titration_orders_uniformly(ff):
     """For 3 sites all 3! = 6 titration orders appear, each with probability 1/6; the same sweeps
     also pin the per-position marginal (each site in each position with prob 1/N), subsuming the
-    former separate larger-N marginal test -- both only exercise the scheduler's random.shuffle."""
+    former separate larger-N marginal test -- both only exercise the move set's shuffle."""
     moveSet = MoveSet(pairProbability=0.0)
     data = TitrationData(_three_sites(ff))
     perms = set(itertools.permutations(range(3)))
@@ -388,7 +388,7 @@ def _groups_of(proposals):
 
 
 @pytest.mark.stochastic
-def test_scheduler_default_is_the_two_move_base():
+def test_move_set_default_is_the_two_move_base():
     # The no-arg default is the two-move base at the 25% multisite spec: it must keep the
     # documented parameters AND actually behave as a two-move base -- pairing neighbors some of
     # the time and leaving them single the rest (0 < p < 1), i.e. neither single-only nor
@@ -403,7 +403,7 @@ def test_scheduler_default_is_the_two_move_base():
     assert [(0,), (1,)] in grouped                      # sometimes single -> not always-pair
 
 
-def test_scheduler_validates_params():
+def test_move_set_validates_params():
     with pytest.raises(ValueError):
         MoveSet(pairProbability=1.5)
     with pytest.raises(ValueError):
@@ -412,7 +412,7 @@ def test_scheduler_validates_params():
         MoveSet(cutoff=-0.1)
 
 
-def test_scheduler_requires_positions_when_pairing():
+def test_move_set_requires_positions_when_pairing():
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
     with pytest.raises(ValueError, match="positions"):
         MoveSet(pairProbability=1.0).proposeSweep(data)   # no positions supplied
@@ -443,7 +443,7 @@ def _proton_site(residueIndex, h_indices, name_prefix="H"):
                          protonationStates=[deprot, prot], currentState=0)
 
 
-def test_scheduler_pairs_only_close_sites():
+def test_move_set_pairs_only_close_sites():
     # Sites 0 and 1 sit 1.5 Angstrom apart (neighbors); site 2 is far from both.
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1), _proton_site(2, 2)])
     pos = np.array([[0.0, 0.0, 0.0],
@@ -455,7 +455,7 @@ def test_scheduler_pairs_only_close_sites():
         assert groups == [(0, 1), (2,)]   # only the close pair forms; far site stays single
 
 
-def test_scheduler_respects_cutoff():
+def test_move_set_respects_cutoff():
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
     moveSet = MoveSet(pairProbability=1.0, cutoff=0.2)
     far = np.array([[0.0, 0.0, 0.0], [0.25, 0.0, 0.0]])   # 2.5 Angstrom -> beyond cutoff
@@ -466,7 +466,7 @@ def test_scheduler_respects_cutoff():
                for _ in range(50))
 
 
-def test_scheduler_pairing_cutoff_boundary_is_tight():
+def test_move_set_pairing_cutoff_boundary_is_tight():
     # Pin the neighbor cutoff tightly: a separation a hair INSIDE cutoff pairs, a hair OUTSIDE
     # does not. Avoids the float knife-edge of testing distance == cutoff exactly (where
     # sqrt(0.2**2) <= 0.2 is rounding-dependent); the epsilon here is ~1e11 ULPs clear of that.
@@ -481,7 +481,7 @@ def test_scheduler_pairing_cutoff_boundary_is_tight():
                for _ in range(30))
 
 
-def test_scheduler_uses_min_hydrogen_distance():
+def test_move_set_uses_min_hydrogen_distance():
     # Site 0 has two protons (idx 0, 1); site 1 has one (idx 2). Only site 0's second
     # proton is close to site 1's -- the MINIMUM H-H distance makes them neighbors.
     data = TitrationData([_proton_site(0, [0, 1]), _proton_site(1, 2)])
@@ -498,7 +498,7 @@ def test_scheduler_uses_min_hydrogen_distance():
 
 
 @pytest.mark.stochastic
-def test_scheduler_honors_pair_probability():
+def test_move_set_honors_pair_probability():
     """Two neighbors, pairProbability=0.25 -> they co-titrate ~1/4 of the time."""
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
     pos = np.array([[0.0, 0.0, 0.0], [0.15, 0.0, 0.0]])   # neighbors
@@ -510,7 +510,7 @@ def test_scheduler_honors_pair_probability():
 
 
 @pytest.mark.stochastic
-def test_scheduler_pairing_always_covers_every_site_once():
+def test_move_set_pairing_always_covers_every_site_once():
     """Random dense geometry: the sweep is always an exact cover of singles and pairs."""
     n_sites = 6
     data = TitrationData([_proton_site(i, i) for i in range(n_sites)])
@@ -523,7 +523,7 @@ def test_scheduler_pairing_always_covers_every_site_once():
         assert all(len(p.sites) in (1, 2) for p in proposals)
 
 
-def test_scheduler_pairing_is_state_independent():
+def test_move_set_pairing_is_state_independent():
     """
     DB-critical: the pairing must depend only on geometry, never on the protonation state.
     With the same RNG seed and geometry, the sweep's grouping is identical regardless of
@@ -576,7 +576,7 @@ def test_a_sweep_is_drawn_from_the_generator_it_is_given_and_from_nothing_else()
     assert sweeps(None) == default and random.getstate() != untouched
 
 
-def test_scheduler_dispatches_pair_transfers():
+def test_move_set_dispatches_pair_transfers():
     # Two neighbors + full pairing -> the MoveSet dispatches a 2-site PairTransferMove.
     sites = [_proton_site(0, 0), _proton_site(1, 1)]
     sites[0].currentState = 1   # protonated -> a proton is available to transfer

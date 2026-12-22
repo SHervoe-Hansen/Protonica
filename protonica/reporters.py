@@ -227,7 +227,13 @@ class FrameLogReporter:
             if not hasattr(simulation, needed):
                 raise TypeError("FrameLogReporter records the pH and protonation states of a "
                                 f"CpHSimulation; {type(simulation).__name__} has none.")
-        simulation.pH                                   # noqa: B018 (raises if the pH is not set yet)
+        try:
+            simulation.pH                               # noqa: B018 (raises if the pH is not set yet)
+        except AttributeError:
+            if "pH" in dir(simulation):
+                raise                                   # a CpHSimulation whose pH is not set
+            raise TypeError("FrameLogReporter records the pH and protonation states of a "
+                            f"CpHSimulation; {type(simulation).__name__} has no pH.") from None
 
         sweep_log = getattr(simulation, "protonationLog", None)
         defaults = sweep_log.header if sweep_log is not None else {}
