@@ -3,6 +3,11 @@ The verbs of a constant-pH simulation: ``step()`` is dynamics, ``titrate()`` is 
 ``run()`` alternates them, a sweep whenever the step count reaches a multiple of
 ``titrationInterval``.
 """
+import inspect
+import os
+import pathlib
+import warnings
+
 import numpy as np
 import pytest
 import openmm as mm
@@ -13,6 +18,7 @@ from protonica.integrator import createCpHMDIntegrator
 from protonica.moves import MoveSet
 from protonica.ncmc import NCMCEngine
 from protonica.tests.test_cphsimulation import _LINE, _as4_pieces
+from protonica.titration import TitrationManager
 
 REFERENCE = Platform.getPlatformByName("Reference")
 
@@ -136,7 +142,8 @@ def test_reporters_write_before_the_sweep_of_their_step():
 
 
 @pytest.mark.parametrize("steps, error", [(-1, ValueError), (2.5, TypeError), ("10", TypeError),
-                                          (True, TypeError), (None, TypeError)])
+                                          (True, TypeError), (None, TypeError), (-5.0, ValueError),
+                                          (float("inf"), TypeError), (float("nan"), TypeError)])
 def test_run_refuses_what_is_not_a_number_of_steps(steps, error):
     sim = _simulation()
     with pytest.raises(error, match="steps"):
@@ -144,6 +151,21 @@ def test_run_refuses_what_is_not_a_number_of_steps(steps, error):
     assert sim.currentStep == 0 and sim.titration.numAttempts == 0
     sim.run(np.int64(5))                                   # any whole number is taken
     assert sim.currentStep == 5
+    # The steps are refused before the pH is asked for: what is wrong with the call comes first.
+    with pytest.raises(error, match="steps"):
+        _simulation(pH=None).run(steps)
+
+
+def test_a_whole_number_written_as_a_float_is_a_number_of_steps():
+    # run(1e6) is what one writes, and OpenMM's step() takes it: so do run() and the intervals.
+    sim = _simulation(titrationInterval=5.0)
+    assert sim.titrationInterval == 5 and type(sim.titrationInterval) is int
+    sweeps = _sweepSteps(sim)
+    sim.run(1e1)
+    sim.run(np.float64(5.0))
+    assert sweeps == [5, 10, 15] and sim.currentStep == 15 and type(sim.currentStep) is int
+    sim.titrationInterval = 3e0
+    assert sim.titrationInterval == 3 and type(sim.titrationInterval) is int
 
 
 # ---------------------------------------------------------------------------
@@ -260,10 +282,10 @@ def test_run_for_clock_time_leaves_files_to_continue_from(monkeypatch, tmp_path)
     sweeps = _sweepSteps(other)
     other.run(10)
     assert sweeps == [20, 25]                              # the cadence of the run it continues
-    # ... and so does one that loads the state file (which holds no step count).
+    # ... and so does one that loads the state file, which holds the step count too.
     third = _simulation(titrationInterval=5, seed=23)
     third.loadState(str(state))
-    assert (third.protonation.getStateVector(), _positions(third)) == final[1:]
+    assert (third.currentStep, third.protonation.getStateVector(), _positions(third)) == final
 
     # With an interval they are also written on the way, after a sweep, whenever that much time
     # has passed since the last writing, and once more at the end if a block ran since.
@@ -279,6 +301,9 @@ def test_run_for_clock_time_leaves_files_to_continue_from(monkeypatch, tmp_path)
     sim.runForClockTime(1.5 * unit.second, checkpointInterval=1 * unit.second)
     sim.runForClockTime(0, checkpointFile=str(checkpoint))
     assert written == [] and sim.currentStep == 80
+    # A bare interval is in hours, as the time is.
+    sim.runForClockTime(6.5 * unit.second, checkpointFile=str(checkpoint), checkpointInterval=2 / 3600)
+    assert written == [90, 100, 110, 115] and sim.currentStep == 115
 
 
 @pytest.mark.parametrize("arguments, error", [
@@ -321,12 +346,14 @@ def test_the_interval_is_five_hundred_steps_unless_given():
 
 
 @pytest.mark.parametrize("interval, error", [(0, ValueError), (-5, ValueError), (2.5, TypeError),
-                                             (500.0, TypeError), ("500", TypeError), (True, TypeError),
-                                             (None, TypeError)])
+                                             (float("inf"), TypeError), ("500", TypeError),
+                                             (True, TypeError), (None, TypeError)])
 def test_an_interval_that_is_no_number_of_steps_is_refused_before_the_system_is_touched(interval, error):
     system, top, site = _as4_pieces()
     untouched = mm.XmlSerializer.serialize(system)
-    with pytest.raises(error, match="titrationInterval has to be"):
+    # A number below one is told what to call for sweeps with no dynamics between them.
+    with pytest.raises(error, match="titrationInterval has to be"
+                       + (r".*call titrate\(\)" if error is ValueError else "")):
         CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=REFERENCE,
                       moveSet=MoveSet(pairProbability=0.0), titrationInterval=interval)
     assert mm.XmlSerializer.serialize(system) == untouched
@@ -335,3 +362,167 @@ def test_an_interval_that_is_no_number_of_steps_is_refused_before_the_system_is_
     with pytest.raises(error, match="titrationInterval has to be"):
         sim.titrationInterval = interval
     assert sim.titrationInterval == 5
+
+
+def test_an_interval_of_one_step_is_a_sweep_after_every_step():
+    sim = _simulation(titrationInterval=1)
+    sweeps = _sweepSteps(sim)
+    sim.run(3)
+    assert sweeps == [1, 2, 3]
+
+
+@pytest.mark.parametrize("name", ["titrationinterval", "titration_interval", "TitrationInterval",
+                                  "TITRATION_INTERVAL"])
+def test_an_interval_assigned_under_a_misspelt_name_is_refused(name):
+    # Assigned under another spelling it would be an attribute nobody reads, and the run would go
+    # on at the old interval without a word.
+    sim = _simulation(titrationInterval=5)
+    with pytest.raises(AttributeError, match=f"simulation.titrationInterval, not as simulation.{name}"):
+        setattr(sim, name, 7)
+    assert sim.titrationInterval == 5 and not hasattr(sim, name)
+    sim._titrationInterval_of_my_own = 7                   # a private name is the caller's business
+
+
+# ---------------------------------------------------------------------------
+# What every verb that titrates does first: the Context is given the simulation's states
+# ---------------------------------------------------------------------------
+
+_VERBS = {"titrate": lambda sim: sim.titrate(), "run": lambda sim: sim.run(5),
+          "runForClockTime": lambda sim: sim.runForClockTime(0.5 * unit.second)}
+
+
+def _firstSight(sim):
+    """Note, from now on, the states the Context holds whenever a reporter is asked for its next
+    report (the first time is before the first step) and whenever a sweep starts."""
+    seen = []
+
+    class Asking:
+        def describeNextReport(self, simulation):
+            seen.append(("asked", simulation.currentStep, simulation.protonation.getContextStateVector()))
+            return (1000, False, False, False, False, None)
+
+        def report(self, simulation, state):
+            pass
+
+    sim.reporters.append(Asking())
+    sweep = sim.titration.runNCMCStage
+
+    def sweeping(*args, **kwargs):
+        seen.append(("sweep", sim.currentStep, sim.protonation.getContextStateVector()))
+        return sweep(*args, **kwargs)
+
+    sim.titration.runNCMCStage = sweeping
+    return seen
+
+
+@pytest.mark.parametrize("verb", ["titrate", "run", "runForClockTime"])
+def test_a_state_set_by_hand_reaches_the_context_before_anything_runs(verb, monkeypatch):
+    _tickingClock(monkeypatch)
+    sim = _simulation(titrationInterval=5)
+    sim.titrationSites[0].currentState = 1                 # the bookkeeping alone: the Context holds 0
+    assert sim.protonation.getContextStateVector() == [0]
+    seen = _firstSight(sim)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                     # the simulation's own edit: nothing to warn of
+        _VERBS[verb](sim)
+    # The first step, and for titrate() the sweep, already find the state that was set.
+    assert seen[0] == ("sweep" if verb == "titrate" else "asked", 0, [1])
+
+
+@pytest.mark.parametrize("verb", ["titrate", "run", "runForClockTime"])
+def test_states_put_into_the_context_by_another_hand_are_overwritten_with_a_warning(verb, monkeypatch):
+    _tickingClock(monkeypatch)
+    sim = _simulation(titrationInterval=5)
+    sim.protonation.setStateVector([1])
+    other = sim.context.getState(getPositions=True, getVelocities=True, getParameters=True)
+    sim.protonation.setStateVector([0])
+    sim.context.setState(other)                            # straight into the Context
+    assert sim.protonation.getStatesSetOutside() == [1] and sim.protonation.getStateVector() == [0]
+    seen = _firstSight(sim)
+    with pytest.warns(UserWarning, match="did not put there") as caught:
+        _VERBS[verb](sim)
+    told = [warning for warning in caught if "did not put there" in str(warning.message)]
+    # Once, by the verb that was called, at the line that called it.
+    assert len(told) == 1 and f" {verb} continues from the simulation's own states, [0]" in str(told[0].message)
+    assert told[0].filename == __file__ and told[0].lineno == _VERBS[verb].__code__.co_firstlineno
+    assert seen[0][1:] == (0, [0])                         # the simulation's own states, before anything ran
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _VERBS[verb](sim)                                  # the two agree again: silent
+
+
+# ---------------------------------------------------------------------------
+# runForClockTime(): the clock and the files
+# ---------------------------------------------------------------------------
+
+def test_run_for_clock_time_reads_the_clock_after_a_sweep_and_not_before_it(monkeypatch):
+    from protonica import cphsimulation
+    sim = _simulation(titrationInterval=5)
+    sweeps = _sweepSteps(sim)
+    made = []                                              # the sweeps made at every reading of the clock
+
+    def clock():
+        made.append(len(sweeps))
+        return float(len(made) - 1)
+
+    monkeypatch.setattr(cphsimulation, "_monotonic", clock)
+    sim.runForClockTime(2.5 * unit.second)
+    # Once before the first block, then once a block with its sweep made: the time a sweep takes
+    # counts for the block it ends, and a run stops after the sweep that went past the time.
+    assert made == [0, 1, 2, 3]
+
+
+def test_run_for_clock_time_takes_a_path_and_an_open_file(monkeypatch, tmp_path):
+    _tickingClock(monkeypatch)
+    sim = _simulation(titrationInterval=5)
+    checkpoint, state = tmp_path / "run.chk", tmp_path / "run.xml"
+    assert isinstance(checkpoint, pathlib.Path)            # which saveCheckpoint() itself does not take
+    sim.runForClockTime(1.5 * unit.second, checkpoint, state)
+    assert sim.currentStep == 10 and checkpoint.stat().st_size > 0 and 'stepCount="10"' in state.read_text()
+    with open(tmp_path / "open.chk", "wb") as binary, open(tmp_path / "open.xml", "w") as text:
+        sim.runForClockTime(0.5 * unit.second, binary, text)
+    assert (tmp_path / "open.chk").stat().st_size > 0 and 'stepCount="15"' in (tmp_path / "open.xml").read_text()
+
+
+@pytest.mark.parametrize("which", ["checkpointFile", "stateFile"])
+def test_run_for_clock_time_refuses_a_file_it_could_not_write_before_it_runs(monkeypatch, tmp_path, which):
+    # OpenMM meets such a file at the first writing, which here is the end of the run: the time the
+    # job was given would be spent and nothing left to continue from.
+    _tickingClock(monkeypatch)
+    sim = _simulation(titrationInterval=5)
+    with pytest.raises(FileNotFoundError, match=f"{which} is .*no_such_directory.* does not exist"):
+        sim.runForClockTime(1.5 * unit.second, **{which: tmp_path / "no_such_directory" / "run.out"})
+    with pytest.raises(TypeError, match=f"{which} has to be a file name or an open file, not 3"):
+        sim.runForClockTime(1.5 * unit.second, **{which: 3})
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    try:
+        if not os.access(locked, os.W_OK):                 # the superuser writes anywhere
+            with pytest.raises(PermissionError, match=f"{which} is .*locked.* cannot be written to"):
+                sim.runForClockTime(1.5 * unit.second, **{which: str(locked / "run.out")})
+    finally:
+        locked.chmod(0o700)
+    assert sim.currentStep == 0 and sim.titration.numAttempts == 0
+    # With no time to run for nothing is written, but what was named is looked at all the same.
+    with pytest.raises(FileNotFoundError, match=which):
+        sim.runForClockTime(0, **{which: str(tmp_path / "no_such_directory" / "run.out")})
+
+
+# ---------------------------------------------------------------------------
+# What the verbs replaced
+# ---------------------------------------------------------------------------
+
+def test_the_old_driver_and_its_log_are_gone():
+    # A clean break before the first release: no aliases. A simulation is driven by step(),
+    # titrate(), run() and runForClockTime(), and its states are written by a reporter.
+    sim = _simulation()
+    for name in ("runCpHMD", "openProtonationLog", "recordProtonationState", "closeProtonationLog",
+                 "protonationLog", "__enter__", "__exit__"):
+        assert not hasattr(sim, name) and not hasattr(CpHSimulation, name), name
+    assert list(inspect.signature(TitrationManager.runNCMCStage).parameters) == ["self"]
+    with pytest.raises(TypeError, match="unexpected keyword argument 'record'"):
+        sim.titration.runNCMCStage(record=False)
+    with pytest.raises(TypeError):
+        with sim:                                          # it was a context manager, to close that log
+            pass

@@ -33,6 +33,10 @@ def test_one_count_leaves_the_other_at_its_default():
     assert (NCMCEngine(propagationSteps=20).perturbationSteps,
             NCMCEngine(propagationSteps=20).propagationSteps) == (400, 20)
     assert NCMCEngine(perturbationSteps=np.int64(7)).perturbationSteps == 7     # any whole number
+    written = NCMCEngine(perturbationSteps=4e2, propagationSteps=50.0)          # also written as a float
+    assert (written.perturbationSteps, written.propagationSteps) == (400, 50)
+    assert type(written.perturbationSteps) is int and type(written.propagationSteps) is int
+    assert written == NCMCEngine(perturbationSteps=400, propagationSteps=50)
     assert NCMCEngine(perturbationSteps=1, propagationSteps=0).propagationSteps == 0   # instantaneous
 
 
@@ -84,7 +88,7 @@ def test_an_odd_propagation_count_needs_the_original_order():
     ({"perturbationSteps": True}, TypeError, "perturbationSteps has to be a whole number"),
     ({"perturbationSteps": "400"}, TypeError, "perturbationSteps has to be a whole number"),
     ({"propagationSteps": -2}, ValueError, "propagationSteps has to be at least 0"),
-    ({"propagationSteps": 50.0}, TypeError, "propagationSteps has to be a whole number"),
+    ({"propagationSteps": 50.5}, TypeError, "propagationSteps has to be a whole number"),
     ({"segmentOrder": "backwards"}, ValueError, "backwards"),
     ({"freeze": "protein"}, ValueError, "Unknown freeze selection 'protein'"),
     ({"freeze": np.array(["solute"])}, ValueError, "Unknown freeze selection"),
@@ -370,6 +374,8 @@ def test_the_hybrid_engine_holds_plain_values_of_its_own():
     properties["Threads"] = "8"
     assert engine.platformProperties == {"Threads": "1"}
     assert HybridGBEngine(relaxationSteps=0).relaxationSteps == 0      # a switch with no relaxation
+    assert type(HybridGBEngine(relaxationSteps=2e2).relaxationSteps) is int
+    assert HybridGBEngine(relaxationSteps=2e2) == HybridGBEngine(relaxationSteps=200)
 
 
 def test_the_model_compound_builder_takes_an_engine():

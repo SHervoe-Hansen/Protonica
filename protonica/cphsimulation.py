@@ -42,6 +42,7 @@ __author__ = "Stefan Hervø-Hansen"
 
 import struct
 import operator
+import os
 import random
 import secrets
 import warnings
@@ -202,6 +203,31 @@ def _checkedInterval(value: Any, name: str = "titrationInterval") -> int:
     """Return a number of MD steps between two events as a whole number of at least one, or refuse it."""
     return checkedCount(value, name, least=1, of=" of MD steps",
                         hint="; for sweeps with no dynamics between them, call titrate()")
+
+
+def _checkedSaveTarget(file: Any, name: str) -> Any:
+    """
+    Return what ``saveCheckpoint()`` and ``saveState()`` take for a file, a name or an object with
+    ``write()``, or refuse what they could not write to. A path object is turned into its name,
+    which they do not take as it is.
+
+    Checked before a run that writes only at its end, because the base methods would find out
+    then, with the run made and nothing to continue it from.
+    """
+    if file is None:
+        return None
+    if isinstance(file, os.PathLike):
+        file = os.fspath(file)
+    if isinstance(file, str):
+        directory = os.path.dirname(os.path.abspath(file))
+        if not os.path.isdir(directory):
+            raise FileNotFoundError(f"{name} is '{file}', and the directory '{directory}' does not exist.")
+        if not os.access(directory, os.W_OK):
+            raise PermissionError(f"{name} is '{file}', and the directory '{directory}' cannot be written to.")
+        return file
+    if not callable(getattr(file, "write", None)):
+        raise TypeError(f"{name} has to be a file name or an open file, not {file!r}.")
+    return file
 
 
 def _resolveSeed(seed: Optional[int]) -> int:
@@ -971,6 +997,11 @@ class CpHSimulation(Simulation):
         # their capitals.
         if name != "pH" and name.lower() == "ph" and not hasattr(type(self), name):
             raise AttributeError(f"The pH is assigned as simulation.pH, not as simulation.{name}.")
+        # The interval is assigned too, and its misspellings would be as silent.
+        if (name != "titrationInterval" and not name.startswith("_")
+                and name.replace("_", "").lower() == "titrationinterval" and not hasattr(type(self), name)):
+            raise AttributeError(f"The interval between two sweeps is assigned as "
+                                 f"simulation.titrationInterval, not as simulation.{name}.")
         super().__setattr__(name, value)
 
     def _RT(self) -> u.Quantity:
@@ -1224,10 +1255,10 @@ class CpHSimulation(Simulation):
         ----------
         time : openmm.unit.Quantity or float
             The clock time to run for. A bare number is in hours, as in OpenMM.
-        checkpointFile : str or file, optional
+        checkpointFile : str, path-like or file, optional
             Written with ``saveCheckpoint()`` when the run ends, and before that at every
             ``checkpointInterval`` if one is given.
-        stateFile : str or file, optional
+        stateFile : str, path-like or file, optional
             Written with ``saveState()`` at the same moments.
         checkpointInterval : openmm.unit.Quantity or float, optional
             The clock time between two writings of the files while the run goes on (a bare number
@@ -1236,9 +1267,13 @@ class CpHSimulation(Simulation):
         Raises
         ------
         TypeError
-            If ``time`` or ``checkpointInterval`` is neither a time nor a number.
+            If ``time`` or ``checkpointInterval`` is neither a time nor a number, or a file is
+            neither a name nor an object to write to.
         ValueError
             If ``time`` is negative or not a number, or ``checkpointInterval`` is not positive.
+        FileNotFoundError, PermissionError
+            If a file is named in a directory that does not exist or cannot be written to. This
+            is found before anything runs, not at the first writing, when the run would be lost.
         AttributeError
             If the solution pH has not been set (:attr:`pH`).
 
@@ -1257,6 +1292,8 @@ class CpHSimulation(Simulation):
             every *= 3600.0
             if not every > 0.0:
                 raise ValueError(f"checkpointInterval has to be a clock time above zero, not {checkpointInterval!r}.")
+        checkpointFile = _checkedSaveTarget(checkpointFile, "checkpointFile")
+        stateFile = _checkedSaveTarget(stateFile, "stateFile")
         self._prepareToTitrate("runForClockTime")
 
         def save() -> None:

@@ -143,8 +143,11 @@ def test_freeze_none_rejects_a_transfer_proposed_at_run_time(dummy_system,
     single = Proposal(sites=[0], oldStates=[0], newStates=[0])
     sim.titration._checkProposalsAgainstFreeze([single])   # single-site reads no geometry
     pair = Proposal(sites=[0, 1], oldStates=[0, 0], newStates=[0, 0])
-    with pytest.raises(ValueError, match="freeze=None"):
+    with pytest.raises(ValueError, match="freeze=None") as refused:
         sim.titration._checkProposalsAgainstFreeze([single, pair])
+    # The way out is said for whichever engine the simulation has: both take freeze='titratable'.
+    assert "an engine that has freeze='titratable'" in str(refused.value)
+    assert "NCMCEngine" not in str(refused.value)
 
 
 def test_freeze_titratable_still_allows_transfers(dummy_system, dummy_titration_sites):

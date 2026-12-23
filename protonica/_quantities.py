@@ -74,7 +74,8 @@ def checkedCount(value: Any, name: str, least: int = 0, of: str = "", hint: str 
     Return a count (of steps, of sweeps) as an ``int`` no smaller than ``least``, or refuse it.
 
     ``int()`` alone would cut 2.5 down to 2 and take ``True`` as 1, and a run of another length
-    than the one written would say nothing. Any whole number is taken, a numpy integer included.
+    than the one written would say nothing. Any whole number is taken: a numpy integer, and a
+    float with no fraction (``1e6``), which OpenMM's ``step()`` takes as well.
 
     Parameters
     ----------
@@ -92,17 +93,22 @@ def checkedCount(value: Any, name: str, least: int = 0, of: str = "", hint: str 
     Raises
     ------
     TypeError
-        If ``value`` is not a whole number (a bool and a float with no fraction included).
+        If ``value`` is not a whole number (a bool, a float with a fraction, a string).
     ValueError
         If it is smaller than ``least``.
     """
     refusal = TypeError(f"{name} has to be a whole number{of}, not {value!r}.")
     if isinstance(value, (bool, np.bool_)):
         raise refusal
-    try:
-        value = operator.index(value)
-    except TypeError:
-        raise refusal from None
+    if isinstance(value, (float, np.floating)):
+        if not float(value).is_integer():                  # a fraction, an infinity, not a number
+            raise refusal
+        value = int(value)
+    else:
+        try:
+            value = operator.index(value)
+        except TypeError:
+            raise refusal from None
     if value < least:
         raise ValueError(f"{name} has to be at least {least}, not {value}{hint}.")
     return value

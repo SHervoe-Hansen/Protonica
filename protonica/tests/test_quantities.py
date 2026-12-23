@@ -52,6 +52,24 @@ def test_a_quantity_is_converted_and_a_bare_number_is_taken_as_it_is():
         inUnit(None, "nanometer", "padding")
 
 
+def test_a_count_is_any_whole_number_and_nothing_else():
+    # int() alone would cut 2.5 down to 2 and take True for 1. A whole number written as a float
+    # (1e6 steps) is a count, as it is for OpenMM's step().
+    import decimal
+    import numpy as np
+    from protonica._quantities import checkedCount
+    for taken in (5, np.int64(5), np.uint8(5), 5.0, np.float64(5.0), np.float32(5.0), 1e6, -0.0):
+        count = checkedCount(taken, "steps")
+        assert count == int(taken) and type(count) is int
+    for refused in (2.5, np.float64(2.5), float("inf"), float("-inf"), float("nan"), np.float64("nan"),
+                    True, False, np.True_, "5", b"5", None, [5], 5 + 0j, decimal.Decimal(5)):
+        with pytest.raises(TypeError, match="steps has to be a whole number of MD steps, not"):
+            checkedCount(refused, "steps", of=" of MD steps")
+    for small in (0, 0.0, -3, -3.0):
+        with pytest.raises(ValueError, match="steps has to be at least 1, not -?[03]; call another"):
+            checkedCount(small, "steps", least=1, hint="; call another")
+
+
 def test_the_wrong_dimension_and_what_is_no_number_are_refused_by_name():
     with pytest.raises(TypeError, match="padding must be a quantity compatible with nanometer"):
         inUnit(1.2 * unit.kelvin, "nanometer", "padding")
