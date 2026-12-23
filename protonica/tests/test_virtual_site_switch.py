@@ -37,7 +37,7 @@ from protonica.integrator import (
     steppedSwitchNeeded,
 )
 from protonica.moves import Proposal
-from protonica.ncmc import NCMCDriver, NCMCMove, PropagationKernel
+from protonica.ncmc import NCMCDriver, NCMCMove, PropagationKernel, NCMCEngine
 from protonica.offsets import ProtonationLambdas
 from protonica.tests.test_segment_order import _phase_point, _reverse, _reversed_velocities, _three_state_site
 
@@ -198,7 +198,7 @@ def test_cphsimulation_writes_the_stepped_program_exactly_when_there_are_virtual
     from protonica.moves import MoveSet
     system, _positions, _nb = _system(four_site)
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [_three_state_site()], platform=_REFERENCE,
-                        freeze=None, moveSet=MoveSet(pairProbability=0.0))
+                        engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0))
     switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert switch.stepped is four_site
 

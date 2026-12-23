@@ -29,6 +29,7 @@ from protonica.io import loadLog
 from protonica.moves import MoveSet
 from protonica.offsets import SITES_PARAMETER
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
+from protonica.ncmc import NCMCEngine
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
 KINDS = ("state", "checkpoint")
@@ -81,10 +82,12 @@ def _pieces():
     return system, topology
 
 
-def _built(topology, system, sites, positions=True, **settings):
+def _built(topology, system, sites, positions=True, freeze="solute", propagationSteps=2, **settings):
+    """The simulation of these tests: single-site moves and a short switch, two perturbation steps
+    with ``propagationSteps`` of dynamics each, with the ``freeze`` selection held fixed."""
     settings.setdefault("moveSet", MoveSet(pairProbability=0.0))
-    settings.setdefault("perturbationSteps", 2)
-    settings.setdefault("propagationSteps", 2)
+    settings.setdefault("engine", NCMCEngine(perturbationSteps=2, propagationSteps=propagationSteps,
+                                             freeze=freeze))
     settings.setdefault("referenceEnergies", _GREF)
     simulation = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE, **settings)
     simulation.pH = 7.0
@@ -290,8 +293,8 @@ def test_a_real_site_with_many_states_and_exceptions_round_trips(tmp_path):
     def build():
         system, topology, positions, sites = _vacuum_compound("AS4")
         simulation = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                                   freeze=None, moveSet=MoveSet(pairProbability=0.0),
-                                   perturbationSteps=2, propagationSteps=2)
+                                   engine=NCMCEngine(perturbationSteps=2, propagationSteps=2, freeze=None),
+                                   moveSet=MoveSet(pairProbability=0.0))
         simulation.pH = 4.0
         simulation.context.setPositions(positions)
         return simulation

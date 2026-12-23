@@ -21,6 +21,7 @@ from openmm import Platform, unit as u
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
+from protonica.ncmc import NCMCEngine
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 from protonica.calibration import (
     CalibrationProtocol,
@@ -414,7 +415,7 @@ def test_calibrate_reference_energies_with_validation(tmp_path):
         # Pin a cheap NCMC switch (the shipped default is the ~40 ps 400x50 protocol) so this
         # wiring test stays fast; it checks the fraction/refine plumbing, not acceptance.
         solvation={"padding": 1.0, "nonbondedCutoff": 1.0, "minimizeIterations": 15,
-                   "perturbationSteps": 14, "propagationSteps": 10},
+                   "engine": NCMCEngine(perturbationSteps=14, propagationSteps=10)},
         verbose=False,
     )
     cal = result["CYS"]["default"]
@@ -428,7 +429,7 @@ def test_calibrate_reference_energies_with_validation(tmp_path):
 _TINY = dict(numWindows=3, equilibrationSteps=2, productionSteps=4, sampleInterval=2, numBootstrap=0,
              validationIterations=6, validationMDSteps=5)
 _CHEAP_SOLVATION = {"padding": 1.0, "nonbondedCutoff": 1.0, "minimizeIterations": 15,
-                    "perturbationSteps": 14, "propagationSteps": 10}
+                    "engine": NCMCEngine(perturbationSteps=14, propagationSteps=10)}
 
 
 @pytest.mark.slow

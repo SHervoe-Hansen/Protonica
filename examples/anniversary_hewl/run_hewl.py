@@ -45,6 +45,7 @@ from protonica.protonationbuilder import ProtonationBuilder
 from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
 from protonica.moves import MoveSet
+from protonica.ncmc import NCMCEngine
 
 _DATA = DATA_DIR                                      # bundled inputs: force field, hydrogen defs
 
@@ -120,7 +121,7 @@ except Exception:
 # PairTransfer moves under freeze=None are an open methods question; to trade this for paired
 # proton transfers, use freeze="solute" (or "titratable") with the default move set instead.
 sim = CpHSimulation(modeller.topology, system, integrator, sites,
-                    platform=platform, platformProperties=properties, freeze=None,
+                    platform=platform, platformProperties=properties, engine=NCMCEngine(freeze=None),
                     moveSet=MoveSet(pairProbability=0.0))
 sim.context.setPositions(modeller.positions)
 # The simulation drew a seed for its random numbers (none was passed); with seed= that number, a

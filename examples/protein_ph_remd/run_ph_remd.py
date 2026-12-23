@@ -56,6 +56,7 @@ from protonica.cphsimulation import CpHSimulation                 # noqa: E402
 from protonica.hybrid import HybridGBEngine                      # noqa: E402
 from protonica.integrator import createCpHMDIntegrator            # noqa: E402
 from protonica.moves import MoveSet                             # noqa: E402
+from protonica.ncmc import NCMCEngine                             # noqa: E402
 from protonica.protonationbuilder import ProtonationBuilder, TITRATABLE_NAME_MAP  # noqa: E402
 from protonica.replica_exchange import PHReplicaExchange          # noqa: E402
 from protonica.reporters import FrameLogReporter                  # noqa: E402
@@ -133,10 +134,10 @@ except Exception:                                   # no GPU: correct, but far t
 if ENGINE == "hybrid":
     # Each move decided in Generalized Born (Amber's igb=2, saltcon 0.1 M), applied instantly, then
     # 200 steps of solvent relaxation around the fixed protein.
-    engine_options = dict(hybrid=HybridGBEngine())
+    engine_options = dict(engine=HybridGBEngine())
 else:
     # Nonequilibrium switches with the whole system relaxing, single-site moves only.
-    engine_options = dict(freeze=None, moveSet=MoveSet(pairProbability=0.0))
+    engine_options = dict(engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0))
 sim = CpHSimulation(solvated.topology, system, integrator, sites, platform=platform,
                     platformProperties=properties, **engine_options)
 sim.context.setPositions(solvated.positions)

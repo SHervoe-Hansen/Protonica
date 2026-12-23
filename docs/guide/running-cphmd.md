@@ -98,7 +98,7 @@ system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME,
                                  nonbondedCutoff=1.0 * u.nanometers,
                                  constraints=app.HBonds, rigidWater=True)
 integrator = mm.LangevinMiddleIntegrator(298.15 * u.kelvin, 1.0 / u.picosecond, 2.0 * u.femtoseconds)
-sim = CpHSimulation(modeller.topology, system, integrator, sites, freeze="solute", pH=7.0)
+sim = CpHSimulation(modeller.topology, system, integrator, sites, pH=7.0)
 sim.context.setPositions(modeller.positions)
 ```
 
@@ -124,9 +124,10 @@ own, after the side chains. Passing the full list to
 whereas passing a subset of the indices titrates only those. The builder accepts either standard residue
 names (`ASP`, `GLU`, `HIS`, and so on) or the AMBER constant-pH names (`AS4`, `GL4`, `HIP`) and
 reconciles them internally, adding the missing titratable protons through `addHydrogen=True` and
-rotating the carboxyl dummy protons into the AMBER convention through `autoFixH=True`. The default
-`freeze="solute"` then holds the protein fixed during each switch so that only the water responds. The
-alternative is described in {doc}`titration-settings`.
+rotating the carboxyl dummy protons into the AMBER convention through `autoFixH=True`. The simulation
+is built with the default engine, `NCMCEngine()`, which holds the protein fixed during each switch so
+that only the water responds (`freeze="solute"`). The engine's other settings, and how to pass one,
+are described in {doc}`titration-settings`.
 
 ## Setting the pH and running
 
@@ -182,8 +183,8 @@ The protonation state of every site is part of what OpenMM saves, and
 {meth}`~protonica.cphsimulation.CpHSimulation.loadState` and
 {meth}`~protonica.cphsimulation.CpHSimulation.loadCheckpoint` take it over, so the run continues from the
 states it stopped in. The solution pH is not saved; set it as for a new run. The switch the simulation
-runs stays the one it ran before the load, whatever the file was written under: its `freeze` selection,
-its switch length, the temperature of its integrators. The temperature and pressure of a barostat, and
+runs stays the one it ran before the load, whatever the file was written under: its engine's `freeze`
+selection and switch length, the temperature of its integrators. The temperature and pressure of a barostat, and
 the temperature of an Andersen thermostat, are parameters of the Context and come from the file, as
 they do in any OpenMM simulation.
 

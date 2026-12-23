@@ -472,7 +472,7 @@ def _as4_replica():
     table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": -141.0}}}
     system, topology, positions, sites = _vacuum_compound("AS4")
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        hybrid=HybridGBEngine(relaxationSteps=2), referenceEnergies=table)
+                        engine=HybridGBEngine(relaxationSteps=2), referenceEnergies=table)
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(sim.temperature)
     return sim

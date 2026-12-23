@@ -95,11 +95,20 @@ move set tunes only how often pairs are attempted and how a neighbor is defined.
 
 ## What relaxes during the switch
 
+How a titration move is carried out is described by one object, the *engine*, which the simulation
+takes as `engine=`. {class}`~protonica.ncmc.NCMCEngine` holds the three things this section and the
+next are about: what is held fixed during a switch, how long the switch is, and what a rejection does
+to the velocities. Left out, the simulation runs `NCMCEngine()`, the defaults described here. An
+engine is a description and nothing more. It checks its arguments when it is built, it cannot be
+changed afterwards, the same one can be given to several simulations, and the one a simulation was
+built with is read back as `sim.engine`. (The other engine, the legacy explicit/implicit hybrid, is
+the subject of {doc}`hybrid-solvent`.)
+
 During each nonequilibrium switch, part of the system is held fixed while the rest relaxes around the
-changing charges, and the `freeze` argument chooses which part. The default, `"solute"`, holds every
-non-water atom fixed so that only the solvent responds. Setting it to `"titratable"` freezes only the
-residues that host a titrating site and lets the bulk protein, the ions, and the water all relax. The
-choice affects the switch alone, since ordinary structural MD always moves every atom.
+changing charges, and the engine's `freeze` argument chooses which part. The default, `"solute"`, holds
+every non-water atom fixed so that only the solvent responds. Setting it to `"titratable"` freezes only
+the residues that host a titrating site and lets the bulk protein, the ions, and the water all relax.
+The choice affects the switch alone, since ordinary structural MD always moves every atom.
 
 It does not affect what is sampled. $\Delta G_\text{ref}$ is a thermodynamic quantity, obtained from
 alchemical $\lambda$-window BAR calculations on a model compound rather than from any switch (see
@@ -118,8 +127,10 @@ the forward and reverse moves only if the neighbour graph is the same at both en
 `freeze=None` pins nothing at all, and is accepted only for a move set that cannot propose a transfer:
 
 ```python
+from protonica.ncmc import NCMCEngine
+
 sim = CpHSimulation(topology, system, integrator, sites,
-                    freeze=None, moveSet=MoveSet(pairProbability=0.0))
+                    engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0))
 ```
 
 A single-site proposal never reads the geometry, so nothing is left to invalidate. Combining
@@ -131,11 +142,11 @@ construction, or a move set of your own that pairs by another rule.
 
 The nonequilibrium switch carries a site between protonation states along a linear charge path, divided
 into a number of perturbation steps, each embedded in a stretch of MD propagation so that the
-surroundings relax as the charges change. The two counts are set on the simulation:
+surroundings relax as the charges change. The two counts are the engine's:
 
 ```python
 sim = CpHSimulation(topology, system, integrator, sites,
-                    perturbationSteps=400, propagationSteps=50)
+                    engine=NCMCEngine(perturbationSteps=400, propagationSteps=50))
 ```
 
 `perturbationSteps` is the number of perturbation steps along the charge path, 400 by default, and
@@ -143,17 +154,19 @@ sim = CpHSimulation(topology, system, integrator, sites,
 them are taken before the perturbation and half after it, which makes the switch exactly time-symmetric
 (its reverse move retraces it; see {doc}`../theory/ncmc-detailed-balance`), so the count must be even.
 The original order, the perturbation followed by the whole propagation, remains available as
-`PropagationKernel(stepsPerSegment=..., segmentOrder="perturb-first")` and takes any count. For full
-control, or to change the perturbation itself, a configured {class}`~protonica.ncmc.NCMCDriver` can be
-passed instead of the two shortcuts, and the two forms are mutually exclusive:
+`NCMCEngine(..., segmentOrder="perturb-first")` and takes any count. To change the perturbation
+itself, a driver of your own (a {class}`~protonica.ncmc.NCMCDriver` or a subclass of it) is passed as
+`driver=`, in place of the two counts and the order, which it carries itself:
 
 ```python
-from protonica.ncmc import NCMCDriver, PropagationKernel
+from protonica.ncmc import NCMCDriver, NCMCEngine, PropagationKernel
 
-sim = CpHSimulation(topology, system, integrator, sites,
-                    ncmcDriver=NCMCDriver(numSegments=400,
-                                           propagationKernel=PropagationKernel(stepsPerSegment=50)))
+driver = NCMCDriver(numSegments=400, propagationKernel=PropagationKernel(stepsPerSegment=50))
+sim = CpHSimulation(topology, system, integrator, sites, engine=NCMCEngine(driver=driver))
 ```
+
+Without one, every simulation gets a driver of its own from the counts, and it is that driver,
+`sim.titration.ncmcMove.driver`, which a move runs.
 
 A longer switch dissipates less work and so accepts more often, at a proportional increase in cost, and
 `propagationSteps=0` gives an instantaneous switch with no relaxation. The two counts are not, however,
@@ -190,8 +203,9 @@ is the first diagnostic to consult. A low rate usually means the switch dissipat
 compute spent, and lengthening the switch is the lever to raise it. A rate that remains low even for a
 generous switch is more often a sign that the reference energy is incorrect for the force field in use,
 which is a calibration question (see {doc}`calibration`). When a rejected move restores the previous
-state, `rejectionVelocities` decides what happens to the velocities. The default, `"reverse"`, flips
-the momenta, whereas `"reinitialize"` redraws them from the Maxwell-Boltzmann distribution.
+state, the engine's `rejectionVelocities` decides what happens to the velocities. The default,
+`"reverse"`, flips the momenta, whereas `"reinitialize"` redraws them from the Maxwell-Boltzmann
+distribution.
 
 ## Pre-screening on the inherent pKa
 

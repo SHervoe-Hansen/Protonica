@@ -135,7 +135,7 @@ def test_replicas_swap_ph_consistently_and_log_it(tmp_path):
         try:
             system, topology, positions, sites = _vacuum_compound("AS4")
             sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites,
-                                platform=REFERENCE, hybrid=HybridGBEngine(relaxationSteps=2),
+                                platform=REFERENCE, engine=HybridGBEngine(relaxationSteps=2),
                                 referenceEnergies=table)
             sim.context.setPositions(positions)
             sim.context.setVelocitiesToTemperature(sim.temperature)
@@ -541,7 +541,7 @@ def test_exchange_log_agrees_with_what_the_replicas_logged(tmp_path):
     def body(comm):
         system, topology, positions, sites = _vacuum_compound("AS4")
         sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites,
-                            platform=REFERENCE, hybrid=HybridGBEngine(relaxationSteps=2),
+                            platform=REFERENCE, engine=HybridGBEngine(relaxationSteps=2),
                             referenceEnergies=table)
         sim.context.setPositions(positions)
         sim.context.setVelocitiesToTemperature(sim.temperature)

@@ -35,7 +35,7 @@ from protonica.titration_data import (
 )
 from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
-from protonica.ncmc import NCMCDriver, NCMCMove, PropagationKernel
+from protonica.ncmc import NCMCDriver, NCMCMove, PropagationKernel, NCMCEngine
 from protonica.moves import Proposal, MoveSet
 
 _REF = mm.Platform.getPlatformByName("Reference")
@@ -480,7 +480,7 @@ def _chain_sim(currentState=0, **kwargs):
     """An offsets-only CpHSimulation on the chain, positioned at _CHAIN_POS."""
     system, _ = _chain_system_for_sim()
     sim = CpHSimulation(_chain_topology(), system, createCpHMDIntegrator(),
-                        [_chain_site_2state(currentState)], platform=_REF, freeze="solute", **kwargs)
+                        [_chain_site_2state(currentState)], platform=_REF, **kwargs)
     sim.context.setPositions(_CHAIN_POS)
     return sim
 
@@ -528,8 +528,7 @@ def _live_sim(pH):
     sim = CpHSimulation(
         top, system, createCpHMDIntegrator(), [site], platform=_REF,
         moveSet=MoveSet(pairProbability=0.0),
-        ncmcDriver=NCMCDriver(numSegments=4,
-                               propagationKernel=PropagationKernel(stepsPerSegment=0)))
+        engine=NCMCEngine(perturbationSteps=4, propagationSteps=0))
     sim.pH = pH
     sim.context.setPositions(
         [mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
@@ -600,10 +599,7 @@ def test_ncmc_switch_work_telescopes_to_delta_U():
     # With no propagation the accumulated NCMC work telescopes to U(final) - U(initial) at fixed
     # coordinates -- the identity the acceptance criterion consumes -- here on the offset path. The
     # two state energies are read from the same sim by selecting each vertex.
-    sim = _chain_sim(
-        currentState=0,
-        ncmcDriver=NCMCDriver(numSegments=8,
-                               propagationKernel=PropagationKernel(stepsPerSegment=0)))
+    sim = _chain_sim(currentState=0, engine=NCMCEngine(perturbationSteps=8, propagationSteps=0))
     sim._lambdas.setStateVector(sim.context, [0])
     e0 = _energy_of(sim)
     sim._lambdas.setStateVector(sim.context, [1])

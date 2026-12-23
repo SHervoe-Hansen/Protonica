@@ -25,21 +25,21 @@ dynamics of an NCMC switch, and a rejected attempt costs nothing more.
 
 ## Selecting it
 
-Pass a {class}`~protonica.hybrid.HybridGBEngine` as `hybrid`:
+Pass a {class}`~protonica.hybrid.HybridGBEngine` as the simulation's `engine`:
 
 ```python
 from openmm import unit as u
 from protonica.hybrid import HybridGBEngine
 
 sim = CpHSimulation(topology, system, integrator, sites, platform=platform,
-                    hybrid=HybridGBEngine(gbModel="OBC1",                   # Amber igb=2
-                                           saltConcentration=0.15 * u.molar,  # Amber saltcon
-                                           relaxationSteps=200))              # Amber ntrelax
+                    engine=HybridGBEngine(gbModel="OBC1",                   # Amber igb=2
+                                          saltConcentration=0.15 * u.molar,  # Amber saltcon
+                                          relaxationSteps=200))              # Amber ntrelax
 ```
 
 Everything else is unchanged: the same move set, logging, `runCpHMD` loop and acceptance-rate
-diagnostics. The switching-protocol arguments (`ncmcDriver`, `perturbationSteps`,
-`propagationSteps`) do not apply and are refused, and `rejectionVelocities` is unused, since a
+diagnostics. The hybrid engine takes the place of the NCMC engine, so the settings of a switch (its
+two step counts, its driver) have no counterpart here, and neither has `rejectionVelocities`, since a
 rejected hybrid move leaves positions and velocities untouched.
 
 | Option | Default | Amber | Meaning |
@@ -51,6 +51,7 @@ rejected hybrid move leaves positions and velocities untouched.
 | `solventDielectric` | `78.5` | `extdiel` | Solvent dielectric. |
 | `relaxationSteps` | `200` | `ntrelax` | Steps of solvent relaxation after an accepted move; `0` switches without relaxing. |
 | `relaxationThermostat` | `True` | | Relax under the MD integrator's Langevin thermostat; `False` for velocity Verlet. |
+| `freeze` | `"solute"` | | What stays fixed while the solvent relaxes: `"solute"`, `"titratable"` or `None`. |
 | `platform` | the simulation's | | Platform of the GB Context (see below). |
 
 The GB model has no cutoff and no surface-area term (it depends on the radii alone, so it cancels from
@@ -67,8 +68,9 @@ system that titrates them.
 The test suite checks the GB energies against OpenMM's GB energy of the Amber `prmtop` files in
 `protonica/tests/amber`, for every protonation state of all six residues.
 
-During the relaxation, the `freeze` selection is what stays fixed (`"solute"` by default: every
-non-water atom). As in Amber, the solvent relaxes under the thermostat: the NCMC propagator is rebuilt
+During the relaxation, the engine's `freeze` selection is what stays fixed (`"solute"` by default:
+every non-water atom; `HybridGBEngine(freeze="titratable")` holds the titratable residues alone). As
+in Amber, the solvent relaxes under the thermostat: the NCMC propagator is rebuilt
 as a Langevin integrator (the LFMiddle discretization of the structural MD, at its temperature and
 friction) acting on the mobile atoms only, so the energy released by the new charges is carried off
 rather than left in the water. `relaxationThermostat=False` relaxes by constant-energy velocity Verlet
@@ -106,7 +108,7 @@ constructing a hybrid simulation with it raises `NotImplementedError`; calibrate
 `referenceEnergies`:
 
 ```python
-sim = CpHSimulation(..., hybrid=HybridGBEngine(),
+sim = CpHSimulation(..., engine=HybridGBEngine(),
                     referenceEnergies={"metadata": {"units": "kJ/mol"},
                                         "residues": {"AS4": {"default": -120.0}}})
 ```
@@ -126,7 +128,7 @@ from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompou
 
 sim = buildSolvatedModelCompound(pdb, forcefield, extraForcefieldFiles=["tip3p.xml"],
                                     pressure=1.0 * u.bar, equilibrationSteps=50_000,
-                                    hybrid=HybridGBEngine(), platform=platform,
+                                    engine=HybridGBEngine(), platform=platform,
                                     # blank: the table under calibration is the one being filled
                                     referenceEnergies={"metadata": {"units": "kJ/mol"},
                                                         "residues": {}})
@@ -135,10 +137,10 @@ estimates = calibrateSite(sim, CalibrationProtocol(equilibrationSteps=25_000,
                                                     sampleInterval=500, numBootstrap=200))
 ```
 
-`buildSolvatedModelCompound(..., hybrid=...)` loads the shipped hybrid reference table unless
-`referenceEnergies=` is given; to calibrate, pass an empty one, as the top-level
+`buildSolvatedModelCompound(..., engine=HybridGBEngine())` loads the shipped hybrid reference table
+unless `referenceEnergies=` is given; to calibrate, pass an empty one, as the top-level
 {func}`~protonica.calibration.calibrateReferenceEnergies` does. It takes
-`solvation={"hybrid": HybridGBEngine()}` and writes the file under the hybrid name.
+`solvation={"engine": HybridGBEngine()}` and writes the file under the hybrid name.
 
 ## What it is and is not
 

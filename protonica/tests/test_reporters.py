@@ -30,7 +30,7 @@ def _simulation(res="AS4"):
     system, topology, positions, sites = _vacuum_compound(res)
     table = {"metadata": {"units": "kJ/mol"}, "residues": {res: {"default": -141.0}}}
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        hybrid=HybridGBEngine(relaxationSteps=2), referenceEnergies=table)
+                        engine=HybridGBEngine(relaxationSteps=2), referenceEnergies=table)
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(sim.temperature)
     return sim

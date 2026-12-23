@@ -39,7 +39,7 @@ from openmm import unit as u
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
-from protonica.ncmc import LinearPerturbation, NCMCDriver, PropagationKernel
+from protonica.ncmc import LinearPerturbation, NCMCDriver, PropagationKernel, NCMCEngine
 from protonica.protonationbuilder import ProtonationBuilder
 from protonica.moves import Proposal
 from protonica.calibration import (
@@ -285,7 +285,7 @@ def test_cuda_offset_switch_work_telescopes_to_delta_U():
     # The protocol is chosen at construction, not by reassigning the driver afterwards: the
     # propagator's switching program is built to match the driver and unrolled for its
     # stepsPerSegment, so the two cannot be made to disagree on a live Context.
-    sim = _cys_model_compound(precision="mixed", perturbationSteps=50, propagationSteps=0)
+    sim = _cys_model_compound(precision="mixed", engine=NCMCEngine(perturbationSteps=50, propagationSteps=0))
 
     old, new = 0, 1
     sim.protonation.setStateVector([old])
@@ -354,9 +354,8 @@ def test_cuda_offset_switch_on_solvated_hewl_telescopes(on_device, tol):
     sim = CpHSimulation(
         modeller.topology, system,
         createCpHMDIntegrator(langevinTemperature=298.15 * u.kelvin, **switch_kwargs),
-        sites, platform=CUDA, platformProperties={"Precision": "mixed"}, freeze="solute",
-        ncmcDriver=NCMCDriver(numSegments=50,
-                               propagationKernel=PropagationKernel(stepsPerSegment=0)))
+        sites, platform=CUDA, platformProperties={"Precision": "mixed"},
+        engine=NCMCEngine(perturbationSteps=50, propagationSteps=0, freeze="solute"))
     sim.context.setPositions(modeller.positions)
 
     assert len(sim.titrationSites) > 1, "expected HEWL to carry several titratable sites"

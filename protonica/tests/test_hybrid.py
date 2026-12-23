@@ -297,7 +297,7 @@ def solvated_hybrid():
     sim = buildSolvatedModelCompound(
         amber_input("AS4"), CpHForceField(XML), hydrodefXML=HDEF,
         extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
-        minimizeIterations=50, hybrid=HybridGBEngine(relaxationSteps=5),
+        minimizeIterations=50, engine=HybridGBEngine(relaxationSteps=5),
         platform=REFERENCE,
     )
     return sim
@@ -471,7 +471,7 @@ def test_hybrid_rejects_switching_protocol_arguments():
 def test_hybrid_defaults_load_the_shipped_obc1_calibration():
     system, topology, _positions, sites = _vacuum_compound("CYS")       # no carboxylate radius
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        hybrid=HybridGBEngine())
+                        engine=HybridGBEngine())
     metadata = sim.titration.grefMap["metadata"]
     assert metadata["model"] == "hybrid_obc1"
     assert metadata["conditions"]["ionic_strength"] == pytest.approx(0.1)   # saltcon of the default
@@ -479,14 +479,14 @@ def test_hybrid_defaults_load_the_shipped_obc1_calibration():
     assert metadata["gb"]["carboxylate_radius_nm"] == pytest.approx(0.13)  # matches the default
     system, topology, _positions, sites = _vacuum_compound("AS4")      # so Asp titrates by default
     CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                  hybrid=HybridGBEngine())
+                  engine=HybridGBEngine())
 
 
 def test_hybrid_without_calibrated_reference_energies_is_refused():
     system, topology, _positions, sites = _vacuum_compound("AS4")
     with pytest.raises(NotImplementedError, match="hybrid"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                      hybrid=HybridGBEngine(gbModel="OBC2"))         # no hybrid_obc2.json
+                      engine=HybridGBEngine(gbModel="OBC2"))         # no hybrid_obc2.json
 
 
 def test_in_memory_reference_energies_replace_the_file():
@@ -520,7 +520,7 @@ def test_relaxation_propagator_is_langevin_only_when_asked(thermostat):
     system, topology, _positions, sites = _vacuum_compound("AS4")
     table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": -120.0}}}
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        hybrid=HybridGBEngine(relaxationThermostat=thermostat),
+                        engine=HybridGBEngine(relaxationThermostat=thermostat),
                         referenceEnergies=table)
     propagator = sim.compoundIntegrator.getIntegrator(1)
     names = {propagator.getGlobalVariableName(i) for i in range(propagator.getNumGlobalVariables())}
@@ -544,7 +544,7 @@ def test_thermostatted_relaxation_brings_hot_solvent_to_temperature():
         amber_input("AS4"), CpHForceField(XML), hydrodefXML=HDEF,
         extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
         minimizeIterations=50, friction=100.0 / u.picosecond,
-        hybrid=HybridGBEngine(relaxationSteps=200), platform=REFERENCE,
+        engine=HybridGBEngine(relaxationSteps=200), platform=REFERENCE,
     )
     sim.context.setVelocitiesToTemperature(1000.0 * u.kelvin)
     assert _mobile_temperature(sim) > 700.0
@@ -566,7 +566,7 @@ def test_a_velocity_verlet_relaxation_hands_back_half_step_velocities():
     sim = buildSolvatedModelCompound(
         amber_input("AS4"), CpHForceField(XML), hydrodefXML=HDEF,
         extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
-        minimizeIterations=50, hybrid=HybridGBEngine(relaxationSteps=20, relaxationThermostat=False),
+        minimizeIterations=50, engine=HybridGBEngine(relaxationSteps=20, relaxationThermostat=False),
         platform=REFERENCE,
     )
     sim.context.setVelocitiesToTemperature(300.0 * u.kelvin, 3)
@@ -599,10 +599,10 @@ def test_hybrid_refuses_a_reference_file_calibrated_at_another_salt(tmp_path, mo
     system, topology, _positions, sites = _vacuum_compound("AS4")
     with pytest.raises(ValueError, match="calibrated at a GB salt of 0.0 M"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                      hybrid=HybridGBEngine())
+                      engine=HybridGBEngine())
     system, topology, _positions, sites = _vacuum_compound("AS4")
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        hybrid=HybridGBEngine(saltConcentration=0.0,
+                        engine=HybridGBEngine(saltConcentration=0.0,
                                                carboxylateRadius=None))
     assert sim.titration.grefMap["residues"]["AS4"]["default"] == -120.0
 
@@ -631,7 +631,7 @@ def test_hybrid_checks_the_carboxylate_radius_only_where_it_matters(tmp_path, mo
     system, topology, _positions, sites = _vacuum_compound(res)
     build = lambda: CpHSimulation(topology, system, createCpHMDIntegrator(), sites,  # noqa: E731
                                   platform=REFERENCE,
-                                  hybrid=HybridGBEngine(carboxylateRadius=wanted))
+                                  engine=HybridGBEngine(carboxylateRadius=wanted))
     if refused:
         with pytest.raises(ValueError, match="carboxylate-oxygen GB radius"):
             build()
@@ -645,7 +645,7 @@ def test_hybrid_model_compound_titrates_with_the_shipped_reference_energies():
     sim = buildSolvatedModelCompound(
         amber_input("HIP"), CpHForceField(XML), hydrodefXML=HDEF,
         extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
-        minimizeIterations=20, hybrid=HybridGBEngine(relaxationSteps=2), platform=REFERENCE,
+        minimizeIterations=20, engine=HybridGBEngine(relaxationSteps=2), platform=REFERENCE,
     )
     assert sim.titration.grefMap["metadata"]["model"] == "hybrid_obc1"
     assert set(sim.titration.grefMap["residues"]["HIP"]) == {"HD1", "HE2"}

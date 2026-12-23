@@ -38,6 +38,7 @@ from protonica.offsets import ProtonationLambdas
 from protonica.protonationbuilder import ProtonationBuilder, bindNonbondedExceptions, _dihedral_deg
 from protonica.stateterms import attachStateDependentTerms
 from protonica.titration import protonationBias
+from protonica.ncmc import NCMCEngine
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
 FF19SB = "amber19/protein.ff19SB.xml"
@@ -922,7 +923,8 @@ def test_the_sampler_reaches_the_proline_invertomers_in_their_proportions(ff):
     random.seed(7)                                          # the build: Modeller places the hydrogens
     topology, positions, system, sites, _ = _build(ff, "PRO", "N")
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        moveSet=MoveSet(pairProbability=0.0), perturbationSteps=1, propagationSteps=0,
+                        moveSet=MoveSet(pairProbability=0.0),
+                        engine=NCMCEngine(perturbationSteps=1, propagationSteps=0),
                         referenceEnergies=_gref({"NTERM_PRO": 0.0}), seed=7)
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 2)
@@ -956,7 +958,8 @@ def test_bookkeeping_stays_consistent_through_the_moves(ff):
     random.seed(20261219)                                   # the build: Modeller places the hydrogens
     topology, positions, system, sites = _two_termini(ff)
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        moveSet=MoveSet(pairProbability=0.0), perturbationSteps=1, propagationSteps=0,
+                        moveSet=MoveSet(pairProbability=0.0),
+                        engine=NCMCEngine(perturbationSteps=1, propagationSteps=0),
                         referenceEnergies=_gref({"NTERM": 0.0, "CTERM_GLY": 0.0}), seed=20261219)
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 2)

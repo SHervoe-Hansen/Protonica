@@ -22,6 +22,7 @@ from protonica.tests._offset_reads import effective_charge
 from protonica.titration import assignMacrostates, protonationBias, _toggling_protons
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 from protonica.moves import Proposal, MoveSet
+from protonica.ncmc import NCMCEngine
 
 
 @pytest.fixture
@@ -623,15 +624,16 @@ def test_ncmc_driver_threads_through_to_the_move():
 
     # A configured driver threads CpHSimulation -> TitrationManager -> NCMCMove unchanged.
     driver = NCMCDriver(numSegments=7, propagationKernel=PropagationKernel(stepsPerSegment=4))
-    assert _sim(ncmcDriver=driver).titration.ncmcMove.driver is driver
+    assert _sim(engine=NCMCEngine(driver=driver)).titration.ncmcMove.driver is driver
 
     # The scalar shortcuts build the driver: perturbationSteps -> numSegments and
     # propagationSteps -> stepsPerSegment, each overriding only its own field.
-    scaled = _sim(perturbationSteps=7, propagationSteps=4).titration.ncmcMove.driver
+    scaled = _sim(engine=NCMCEngine(perturbationSteps=7, propagationSteps=4)).titration.ncmcMove.driver
     assert (scaled.numSegments, scaled.propagationKernel.stepsPerSegment) == (7, 4)
-    assert _sim(perturbationSteps=7).titration.ncmcMove.driver.propagationKernel.stepsPerSegment == 50
-    assert _sim(propagationSteps=4).titration.ncmcMove.driver.numSegments == 400
+    one_count = _sim(engine=NCMCEngine(perturbationSteps=7)).titration.ncmcMove.driver
+    assert one_count.propagationKernel.stepsPerSegment == 50
+    assert _sim(engine=NCMCEngine(propagationSteps=4)).titration.ncmcMove.driver.numSegments == 400
 
     # A full driver and the scalar shortcuts are mutually exclusive.
     with pytest.raises(ValueError):
-        _sim(ncmcDriver=driver, perturbationSteps=7)
+        _sim(engine=NCMCEngine(driver=driver, perturbationSteps=7))

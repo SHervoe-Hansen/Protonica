@@ -162,7 +162,7 @@ rests on the titrating residues being held fixed during the NCMC switch. That is
 *proposal*, and it is the only place in the method where freezing is load-bearing: the
 {doc}`detailed-balance derivation <ncmc-detailed-balance>` itself needs the switch to be a
 deterministic, volume-preserving, time-reversible map, which it is whichever atoms are pinned. The
-default `freeze="solute"` pins the whole solute and lets only the solvent relax, while
+engine's default `freeze="solute"` pins the whole solute and lets only the solvent relax, while
 `freeze="titratable"` pins no more than the residues hosting a site, which is the least that leaves the
 pairing geometry the same at both ends of the move. Letting a titrating hydrogen move mid-switch, or
 letting the pairing depend on the protonation state, would break the symmetry and demand an explicit

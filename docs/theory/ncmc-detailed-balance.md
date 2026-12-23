@@ -237,5 +237,5 @@ directions, keeping the proposal ratio symmetric as assumed in the {doc}`accepta
 The deterministic switch integrator and its momentum handling are in {mod}`protonica.integrator`. The
 protocol and the work accumulator are in {mod}`protonica.ncmc`, and the parameter path they drive is
 delivered by {mod}`protonica.offsets` (see {doc}`parameter offsets <parameter-offsets>`). The velocity
-treatment on rejection is the `rejectionVelocities` option (see {doc}`../guide/titration-settings`).
+treatment on rejection is the engine's `rejectionVelocities` (see {doc}`../guide/titration-settings`).
 ```

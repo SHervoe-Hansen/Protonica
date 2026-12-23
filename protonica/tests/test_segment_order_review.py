@@ -49,7 +49,7 @@ from protonica.integrator import (
 )
 from protonica.moves import Proposal, MoveSet
 from protonica.ncmc import (NCMCDriver, NCMCMove, PropagationKernel, cacheState, restoreState,
-                            leapfrogKick, leapfrogReversedVelocities)
+                            leapfrogKick, leapfrogReversedVelocities, NCMCEngine)
 from protonica.offsets import ProtonationLambdas
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 
@@ -572,7 +572,8 @@ def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4, seed=N
                                      langevinConstraintTolerance=_TOL, vvConstraintTolerance=_TOL)
     compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
     sim = CpHSimulation(top, system, compound, [site], platform=_REFERENCE,
-                        perturbationSteps=perturbationSteps, propagationSteps=propagationSteps,
+                        engine=NCMCEngine(perturbationSteps=perturbationSteps,
+                                          propagationSteps=propagationSteps),
                         moveSet=MoveSet(pairProbability=0.0), seed=seed)
     sim.context.setPositions(positions * _NM)
     sim.context.applyConstraints(_TOL)

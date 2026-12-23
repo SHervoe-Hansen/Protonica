@@ -10,7 +10,7 @@ from openmm import Platform, unit
 from protonica.cphsimulation import CpHSimulation, _resolve_ncmc_driver
 from protonica.integrator import (createCpHMDIntegrator, ncmcOnDeviceSwitch,
                                   MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
-from protonica.ncmc import NCMCDriver, PropagationKernel
+from protonica.ncmc import NCMCDriver, PropagationKernel, NCMCEngine
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 from protonica.moves import MoveSet
 from protonica.prescreen import InherentPKaPrescreen
@@ -109,10 +109,11 @@ def test_freeze_none_rejected_with_a_pairing_move_set(dummy_system, dummy_titrat
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     with pytest.raises(ValueError, match="pair"):
-        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform, freeze=None)
+        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
+                      engine=NCMCEngine(freeze=None))
     with pytest.raises(ValueError, match="pair"):
         CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
-                      freeze=None, moveSet=MoveSet(pairProbability=0.25))
+                      engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.25))
 
 
 def test_freeze_none_allowed_for_a_pure_single_site_titration(dummy_system,
@@ -122,8 +123,8 @@ def test_freeze_none_allowed_for_a_pure_single_site_titration(dummy_system,
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
-                        freeze=None, moveSet=MoveSet(pairProbability=0.0))
-    assert sim.freeze is None
+                        engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0))
+    assert sim.engine.freeze is None
     assert not sim.frozenAtoms                            # nothing pinned
 
 
@@ -137,7 +138,7 @@ def test_freeze_none_rejects_a_transfer_proposed_at_run_time(dummy_system,
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
-                        freeze=None, moveSet=MoveSet(pairProbability=0.0))
+                        engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0))
     sim.titration.moveSet.pairProbability = 0.25        # the hole a build-time check leaves
 
     single = Proposal(sites=[0], oldStates=[0], newStates=[0])
@@ -153,7 +154,7 @@ def test_freeze_titratable_still_allows_transfers(dummy_system, dummy_titration_
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
-                  freeze="titratable", moveSet=MoveSet(pairProbability=0.25))
+                  engine=NCMCEngine(freeze="titratable"), moveSet=MoveSet(pairProbability=0.25))
 
 
 def test_invalid_freeze_token_rejected_without_topology(dummy_system, dummy_titration_sites):
@@ -162,7 +163,8 @@ def test_invalid_freeze_token_rejected_without_topology(dummy_system, dummy_titr
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     with pytest.raises(ValueError):
-        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform, freeze="protein")
+        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
+                      engine=NCMCEngine(freeze="protein"))
 
 
 def test_resolve_ncmc_driver_rejects_driver_and_scalars_together():
@@ -202,7 +204,7 @@ def test_freeze_solute_masks_non_water(dummy_system, dummy_titration_sites):
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
-                        dummy_titration_sites, platform=platform, freeze="solute")
+                        dummy_titration_sites, platform=platform, engine=NCMCEngine(freeze="solute"))
     assert sim.frozenAtoms == {0, 1, 2}       # ASP + ALA frozen; water (3) relaxes
 
 
@@ -210,7 +212,7 @@ def test_freeze_titratable_masks_only_titratable_residue(dummy_system, dummy_tit
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
-                        dummy_titration_sites, platform=platform, freeze="titratable")
+                        dummy_titration_sites, platform=platform, engine=NCMCEngine(freeze="titratable"))
     assert sim.frozenAtoms == {0, 1}          # only ASP; ALA (2) and water (3) relax
 
 
@@ -219,7 +221,7 @@ def test_freeze_defaults_to_solute(dummy_system, dummy_titration_sites):
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
                         dummy_titration_sites, platform=platform)
-    assert sim.freeze == "solute"
+    assert sim.engine.freeze == "solute"
     assert sim.frozenAtoms == {0, 1, 2}
 
 
@@ -230,7 +232,7 @@ def test_freeze_applies_mask_to_the_ncmc_integrator(dummy_system, dummy_titratio
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
-                        dummy_titration_sites, platform=platform, freeze="solute")
+                        dummy_titration_sites, platform=platform, engine=NCMCEngine(freeze="solute"))
     mask = sim.compoundIntegrator.getIntegrator(
         NCMC_INTEGRATOR_INDEX).getPerDofVariableByName("mobile")
     for i in range(dummy_system.getNumParticles()):
@@ -297,7 +299,8 @@ def test_propagation_temperature_mismatch_raises(dummy_system, dummy_titration_s
 
 def test_rejection_velocities_forwarded_to_ncmc_move(dummy_system, dummy_titration_sites):
     sim = CpHSimulation(None, dummy_system, createCpHMDIntegrator(), dummy_titration_sites,
-                        platform=Platform.getPlatformByName("Reference"), rejectionVelocities="reinitialize")
+                        platform=Platform.getPlatformByName("Reference"),
+                        engine=NCMCEngine(rejectionVelocities="reinitialize"))
     assert sim.titration.ncmcMove.rejectionVelocities == "reinitialize"
     assert sim.titration.ncmcMove.temperature is not None      # temperature threaded for the MB draw
 
@@ -386,7 +389,7 @@ def test_cphsimulation_gives_a_plain_integrator_the_on_device_switch():
     system, top, site = _as4_pieces()
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         platform=Platform.getPlatformByName("Reference"),
-                        propagationSteps=4, moveSet=MoveSet(pairProbability=0.0))
+                        engine=NCMCEngine(propagationSteps=4), moveSet=MoveSet(pairProbability=0.0))
     switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert switch is not None
     assert switch.stepsPerSegment == 4
@@ -401,7 +404,7 @@ def test_cphsimulation_refuses_an_odd_propagation_count_under_the_symmetric_orde
     with pytest.raises(ValueError, match="odd"):
         CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                       platform=Platform.getPlatformByName("Reference"),
-                      propagationSteps=5, moveSet=MoveSet(pairProbability=0.0))
+                      engine=NCMCEngine(propagationSteps=5), moveSet=MoveSet(pairProbability=0.0))
 
 
 def test_cphsimulation_rebuild_preserves_the_integrator_settings():
@@ -439,7 +442,8 @@ def test_cphsimulation_takes_a_stock_langevin_integrator():
     stock.setRandomNumberSeed(12345)
     stock.setIntegrationForceGroups({0, 3})
     sim = CpHSimulation(top, system, stock, [site], platform=Platform.getPlatformByName("Reference"),
-                        moveSet=MoveSet(pairProbability=0.0), perturbationSteps=2, propagationSteps=2, pH=7.0)
+                        moveSet=MoveSet(pairProbability=0.0),
+                        engine=NCMCEngine(perturbationSteps=2, propagationSteps=2), pH=7.0)
     assert isinstance(sim.integrator, mm.CompoundIntegrator) and sim.integrator is sim.compoundIntegrator
     md, ncmc = (sim.compoundIntegrator.getIntegrator(i) for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
     assert md.getTemperature() == 310.0 * unit.kelvin and md.getFriction() == 5.0 / unit.picosecond
@@ -507,7 +511,7 @@ def test_a_stock_integrator_is_taken_by_keyword_and_by_the_hybrid_engine():
                         integrator=mm.LangevinMiddleIntegrator(310 * unit.kelvin, 7.5 / unit.picosecond,
                                                                1 * unit.femtosecond),
                         platform=Platform.getPlatformByName("Reference"),
-                        hybrid=HybridGBEngine(relaxationSteps=2), referenceEnergies=table, pH=4.0, seed=5)
+                        engine=HybridGBEngine(relaxationSteps=2), referenceEnergies=table, pH=4.0, seed=5)
     md, relaxation = (sim.integrator.getIntegrator(i) for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
     assert md.getTemperature() == 310 * unit.kelvin and md.getFriction() == 7.5 / unit.picosecond
     assert md.getStepSize() == relaxation.getStepSize() == 1 * unit.femtosecond
@@ -567,7 +571,7 @@ def test_the_seed_and_the_generator_cannot_be_assigned():
     # acceptance while the old one went on seeding the velocity redraws. And a seed assigned
     # afterwards would seed nothing.
     import random
-    sim = _seeded_as4_sim({}, seed=4, rejectionVelocities="reinitialize")
+    sim = _seeded_as4_sim({}, seed=4, engine=NCMCEngine(rejectionVelocities="reinitialize"))
     generator = sim.random
     for name, value in (("random", random.Random(1)), ("seed", 5)):
         with pytest.raises(AttributeError):
@@ -734,9 +738,9 @@ def test_a_whole_protocol_repeats_from_the_simulations_seed(platform, rejectionV
     # Dynamics, switches, Monte Carlo decisions and the velocities redrawn after a rejection,
     # together: seed= alone fixes a run of sweeps on a platform whose arithmetic repeats, whatever
     # Python's own generator holds.
-    first = _protocol(12345, platform, scramble=1, rejectionVelocities=rejectionVelocities)
-    again = _protocol(12345, platform, scramble=2, rejectionVelocities=rejectionVelocities)
-    other = _protocol(54321, platform, rejectionVelocities=rejectionVelocities)
+    first = _protocol(12345, platform, scramble=1, engine=NCMCEngine(rejectionVelocities=rejectionVelocities))
+    again = _protocol(12345, platform, scramble=2, engine=NCMCEngine(rejectionVelocities=rejectionVelocities))
+    other = _protocol(54321, platform, engine=NCMCEngine(rejectionVelocities=rejectionVelocities))
     assert first == again
     assert first[2] > 0                                    # switches were run, not only dynamics
     assert first[1] != other[1]
@@ -819,7 +823,7 @@ def test_the_velocities_redrawn_after_a_rejection_differ_from_one_redraw_to_the_
     from protonica.ncmc import cacheState
 
     def redraws(seed):
-        sim = _seeded_as4_sim({}, seed=seed, rejectionVelocities="reinitialize")
+        sim = _seeded_as4_sim({}, seed=seed, engine=NCMCEngine(rejectionVelocities="reinitialize"))
         sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * unit.nanometer)
         drawn = []
         for _ in range(3):
@@ -835,7 +839,7 @@ def test_the_velocities_redrawn_after_a_rejection_differ_from_one_redraw_to_the_
 
 
 @pytest.mark.parametrize("settings", [
-    {}, {"rejectionVelocities": "reinitialize"},
+    {}, {"engine": NCMCEngine(rejectionVelocities="reinitialize")},
     # A pre-screen that stops some moves at its first stage, which is a draw of its own.
     {"prescreen": InherentPKaPrescreen(leniencyKT=0.5), "pH": 5.0}])
 def test_pythons_own_generator_is_neither_read_nor_moved_by_a_run(settings):
@@ -999,7 +1003,7 @@ def test_cphsimulation_rebuilds_a_propagator_built_for_another_protocol():
     sim = CpHSimulation(top, system,
                         createCpHMDIntegrator(titrationSites=[site], stepsPerSegment=4),
                         [site], platform=Platform.getPlatformByName("Reference"),
-                        propagationSteps=8)
+                        engine=NCMCEngine(propagationSteps=8))
     assert ncmcOnDeviceSwitch(
         sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)).stepsPerSegment == 8
 
@@ -1242,7 +1246,7 @@ def _npt_as4_sim(pH=7.0, ncmcDriver=None, barostat_frequency=25, box=2.5, n_solv
     sim = CpHSimulation(top, system, integrator, [site],
                         platform=Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0),
-                        ncmcDriver=ncmcDriver, seed=seed)
+                        engine=NCMCEngine(driver=ncmcDriver), seed=seed)
     sim.pH = pH
     positions = np.empty((system.getNumParticles(), 3))
     positions[0] = [0.0, 0.0, 0.0]

@@ -120,8 +120,8 @@ point = TitrationCurves.fromLogs("asp_states.pro").sites[0].points[0]
 print(f"protonated at pH 4.0: {point.fraction:.2f}")     # ~0.5: pH 4.0 is aspartate's pKa
 ```
 
-Pass `hybrid=HybridGBEngine()` (from `protonica.hybrid`) to `buildSolvatedModelCompound`, or to
-`CpHSimulation`, to titrate with the hybrid engine instead.
+Pass `engine=HybridGBEngine()` (from `protonica.hybrid`) to `buildSolvatedModelCompound`, or to
+`CpHSimulation`, to titrate with the legacy hybrid engine instead.
 
 The reference free energies $\Delta G_\mathrm{ref}$ that enter the acceptance criterion are distributed with the
 package, calibrated for the AMBER10/TIP3P combination used above, so the example titrates

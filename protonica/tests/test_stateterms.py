@@ -57,7 +57,7 @@ from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
 from protonica.moves import Proposal, MoveSet
-from protonica.ncmc import leapfrogReversedVelocities
+from protonica.ncmc import leapfrogReversedVelocities, NCMCEngine
 from protonica.offsets import ProtonationLambdas
 from protonica.protonationbuilder import ProtonationBuilder, bindNonbondedExceptions
 from protonica.stateterms import attachStateDependentTerms
@@ -1126,7 +1126,7 @@ def test_solvated_pme_vertices_match_the_templates(plain, kind):
 
 @pytest.mark.parametrize("kind", ["HIP", "TYR", "AS4"])
 def test_instantaneous_switch_work_is_the_energy_jump(ff, kind):
-    sim, sites, positions = _simulation(ff, kind, perturbationSteps=1, propagationSteps=0)
+    sim, sites, positions = _simulation(ff, kind, engine=NCMCEngine(perturbationSteps=1, propagationSteps=0))
     ctx = sim.context
     n_states = len(sites[0].protonationStates)
     energies = []
@@ -1143,7 +1143,7 @@ def test_instantaneous_switch_work_is_the_energy_jump(ff, kind):
 
 @pytest.mark.parametrize("kind, target", [("CYS", 1), ("AS4", 3)])
 def test_symmetric_switch_is_an_involution_with_a_cmap_change(ff, kind, target):
-    sim, sites, positions = _simulation(ff, kind, perturbationSteps=4, propagationSteps=4)
+    sim, sites, positions = _simulation(ff, kind, engine=NCMCEngine(perturbationSteps=4, propagationSteps=4))
     ctx = sim.context
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 5)
     md = sim.compoundIntegrator.getIntegrator(0)
@@ -1193,7 +1193,8 @@ def _assert_consistent(sim):
 def test_bookkeeping_stays_consistent_through_the_moves(ff, kind, prescreen):
     from protonica.prescreen import InherentPKaPrescreen
     random.seed(20261218)                                   # the build: Modeller places the hydrogens
-    sim, sites, positions = _simulation(ff, kind, perturbationSteps=1, propagationSteps=0, seed=20261218,
+    sim, sites, positions = _simulation(ff, kind, seed=20261218,
+                                        engine=NCMCEngine(perturbationSteps=1, propagationSteps=0),
                                         prescreen=InherentPKaPrescreen(leniencyKT=0.5) if prescreen else None)
     ctx = sim.context
     ctx.setVelocitiesToTemperature(300 * u.kelvin, 2)
@@ -1226,8 +1227,8 @@ def test_the_hybrid_engine_refuses_these_states_before_touching_the_system(ff):
     nb = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
     n_forces = system.getNumForces()
     with pytest.raises(NotImplementedError, match="hybrid engine"):
-        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE, hybrid=HybridGBEngine(),
-                      referenceEnergies=_gref("HIP"))
+        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+                      engine=HybridGBEngine(), referenceEnergies=_gref("HIP"))
     assert nb.getNumGlobalParameters() == 0 and system.getNumForces() == n_forces
     CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                   moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_gref("HIP"))

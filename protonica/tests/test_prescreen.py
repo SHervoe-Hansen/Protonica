@@ -32,7 +32,7 @@ from openmm import unit as u
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
 from protonica.moves import Proposal, MoveSet
-from protonica.ncmc import leapfrogReversedVelocities
+from protonica.ncmc import leapfrogReversedVelocities, NCMCEngine
 from protonica.prescreen import InherentPKaPrescreen
 from protonica.titration import protonationBias
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
@@ -91,8 +91,9 @@ def _live_sim(site, pH, prescreen=None, referenceEnergies=None, rejectionVelocit
     top.addAtom("O", app.element.oxygen, hoh)
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0), prescreen=prescreen,
-                        referenceEnergies=referenceEnergies, rejectionVelocities=rejectionVelocities,
-                        propagationSteps=propagationSteps, perturbationSteps=perturbationSteps,
+                        referenceEnergies=referenceEnergies,
+                        engine=NCMCEngine(perturbationSteps=perturbationSteps, propagationSteps=propagationSteps,
+                                          rejectionVelocities=rejectionVelocities),
                         seed=SIMULATION_SEED)
     sim.pH = pH
     if fixed:
@@ -441,7 +442,7 @@ def test_hybrid_engine_runs_stage1_before_its_gb_move(monkeypatch):
     system, topology, positions, sites = _vacuum_compound("AS4")
     table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": 1.5}}}
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        hybrid=HybridGBEngine(), referenceEnergies=table,
+                        engine=HybridGBEngine(), referenceEnergies=table,
                         prescreen=InherentPKaPrescreen(leniencyKT=0.5), seed=SIMULATION_SEED)
     assert sim.titration.prescreen.leniencyKT == 0.5
     sim.context.setPositions(positions)

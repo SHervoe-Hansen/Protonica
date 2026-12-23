@@ -24,6 +24,7 @@ from protonica.io import loadLog
 from protonica.moves import MoveSet
 from protonica.protonationbuilder import ProtonationBuilder, _thresholdInDegrees
 from protonica.reporters import FrameLogReporter
+from protonica.ncmc import NCMCEngine
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
 _DATA = str(DATA_DIR)
@@ -72,7 +73,8 @@ def _cysteine(**settings):
         app.PDBFile(pdbs["CYS"]), CpHForceField(os.path.join(_DATA, "amber10-constph.xml")),
         hydrodefXML=os.path.join(_DATA, "carboxylprotons.xml"), extraForcefieldFiles=["tip3p.xml"],
         minimize=False, platform=REFERENCE, referenceEnergies=dict(_BLANK),
-        perturbationSteps=4, propagationSteps=2, **{"seed": 7, **settings})   # the seed a barostat is given
+        engine=NCMCEngine(perturbationSteps=4, propagationSteps=2),
+        **{"seed": 7, **settings})                                        # the seed a barostat is given
 
 
 def test_the_model_compound_builder_takes_quantities_and_numbers_alike():
