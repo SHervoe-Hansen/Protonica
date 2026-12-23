@@ -37,8 +37,8 @@ sim = CpHSimulation(topology, system, integrator, sites, platform=platform,
                                           relaxationSteps=200))             # Amber ntrelax
 ```
 
-Everything else is unchanged: the same move set, logging, `runCpHMD` loop and acceptance-rate
-diagnostics. The hybrid engine takes the place of the NCMC engine, so the settings of a switch (its
+Everything else is unchanged: the same move set, the same reporter for the protonation states, the
+same `step()`, `titrate()` and `run()`, and the same acceptance-rate diagnostics. The hybrid engine takes the place of the NCMC engine, so the settings of a switch (its
 two step counts, its driver) have no counterpart here, and neither has `rejectionVelocities`, since a
 rejected hybrid move leaves positions and velocities untouched.
 

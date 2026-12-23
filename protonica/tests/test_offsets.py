@@ -19,7 +19,7 @@ parameters baked in (Reference platform = double precision = exact). Coverage:
 - and, end to end, a CpHSimulation drives switches entirely through the offsets: the controller
   writes states via global parameters (never updateParametersInContext), each discrete state's
   energy matches a freshly built context, an NCMC switch's work telescopes to Delta U, and
-  runCpHMD runs.
+  the titration sweeps run.
 """
 import math
 
@@ -536,12 +536,14 @@ def _live_sim(pH):
     return sim
 
 
-def test_runcphmd_runs_end_to_end():
-    # The full constant-pH loop (switch + acceptance + apply/reject) runs end to end on the
+def test_titration_sweeps_run_end_to_end():
+    # The full constant-pH move (switch + acceptance + apply/reject) runs end to end on the
     # parameter-offset path.
     sim = _live_sim(pH=7.0)
-    vec = sim.runCpHMD(iterations=3, mdStepsPerIteration=0)
-    assert vec == sim.protonation.getStateVector()       # bookkeeping and Context agree
+    for _ in range(3):
+        sim.titrate()
+    vec = sim.protonation.getStateVector()
+    assert vec == sim.protonation.getContextStateVector()       # bookkeeping and Context agree
     assert vec[0] in (0, 1)
 
 

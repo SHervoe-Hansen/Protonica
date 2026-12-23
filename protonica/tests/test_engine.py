@@ -185,7 +185,8 @@ def _run(sim):
     sim.context.setVelocitiesToTemperature(300 * unit.kelvin, sim.random.randrange(1, 2**31))
     states = []
     for _ in range(8):
-        sim.runCpHMD(1, 4)
+        sim.step(4)
+        sim.titrate()
         states.append(sim.protonation.getStateVector()[0])
     return states, sim.context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(
         unit.nanometer).tobytes(), sim.titration.numSwitches
@@ -296,7 +297,9 @@ def test_the_hybrid_engine_holds_fixed_what_its_own_freeze_says():
         return sim
 
     def ran(sim):
-        sim.runCpHMD(4, 2)
+        for _ in range(4):
+            sim.step(2)
+            sim.titrate()
         return (sim.protonation.getStateVector(), sim.titration.numAttempts, sim.titration.numAccepted,
                 sim.context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(
                     unit.nanometer).tobytes())

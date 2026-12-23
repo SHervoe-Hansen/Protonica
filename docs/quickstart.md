@@ -9,6 +9,7 @@ from openmm import app, unit as u
 from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
 from protonica.calibration import buildSolvatedModelCompound
+from protonica.reporters import ProtonationReporter
 
 # 1. A constant-pH force field: amber10 plus the carboxyl dummy-proton definitions.
 ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
@@ -26,12 +27,13 @@ sim = buildSolvatedModelCompound(
     pressure=1.0 * u.bar, equilibrationSteps=50_000,
 )
 
-# 3. Set the solution pH and run: each iteration is `mdStepsPerIteration` steps of MD
-#    followed by one NCMC titration sweep (every site attempts to change state once).
+# 3. Set the solution pH and run. run(n) is n steps of MD with one titration sweep (every
+#    site attempts to change state once) each time the step count reaches a multiple of
+#    titrationInterval. The protonation states are recorded by a reporter, as a trajectory is.
 sim.pH = 4.0
-sim.openProtonationLog("asp_states.pro", systemName="ACE-ASP-NME", overwrite=True)
-sim.runCpHMD(iterations=500, mdStepsPerIteration=1000)   # 500 sweeps · 2 ps MD each
-sim.closeProtonationLog()
+sim.titrationInterval = 1000                             # a sweep every 2 ps of MD
+sim.reporters.append(ProtonationReporter("asp_states.pro", 1000, systemName="ACE-ASP-NME"))
+sim.run(500_000)                                         # 1 ns of MD, 500 sweeps
 
 print(f"acceptance rate: {sim.acceptanceRate:.2f}")
 for site in sim.titrationSites:

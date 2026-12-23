@@ -375,7 +375,7 @@ def test_hybrid_work_is_the_gb_energy_change(solvated_hybrid):
 
 
 @pytest.mark.stochastic
-def test_hybrid_runCpHMD_follows_the_reference_energy(solvated_hybrid):
+def test_hybrid_sweeps_follow_the_reference_energy(solvated_hybrid):
     # A reference energy far larger than the GB energy change drives the site to one side and
     # holds it there; SingleSiteMove may propose null stays, so sweep until it has moved.
     sim = solvated_hybrid
@@ -387,12 +387,15 @@ def test_hybrid_runCpHMD_follows_the_reference_energy(solvated_hybrid):
         sim.titration.grefMap["residues"]["AS4"] = {"default": dg_ref}
         sim.resetAcceptanceCounts()
         for _ in range(60):
-            sim.runCpHMD(1, 1, record=False)
+            sim.step(1)
+            sim.titrate()
             if site.protonationStates[site.currentState].protonCount == protons:
                 break
         assert site.protonationStates[site.currentState].protonCount == protons
         assert sim.titration.numAccepted >= 1
-        sim.runCpHMD(10, 1, record=False)                 # and it stays there
+        for _ in range(10):                               # and it stays there
+            sim.step(1)
+            sim.titrate()
         assert site.protonationStates[site.currentState].protonCount == protons
     sim.protonation.setStateVector([0])
 
@@ -651,4 +654,6 @@ def test_hybrid_model_compound_titrates_with_the_shipped_reference_energies():
     assert sim.titration.grefMap["metadata"]["model"] == "hybrid_obc1"
     assert set(sim.titration.grefMap["residues"]["HIP"]) == {"HD1", "HE2"}
     sim.pH = 6.4
-    sim.runCpHMD(3, 2, record=False)
+    for _ in range(3):
+        sim.step(2)
+        sim.titrate()

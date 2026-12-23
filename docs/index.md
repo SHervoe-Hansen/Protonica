@@ -52,9 +52,10 @@ Two kinds of move are available: a single-site protonation change, and a proton-
 relocates a proton between two sites. Both are constructed to obey detailed balance without
 introducing a bias from the number of representational microstates. Electrostatics are treated with
 particle-mesh Ewald in explicit solvent, and the atoms allowed to relax during a switch may be
-restricted to the solvent alone or extended to the entire non-titrating system. The sampled
-protonation states are recorded in a crash-safe log, and a top-level `runCpHMD` driver interleaves the
-molecular dynamics with the titration attempts.
+restricted to the solvent alone or extended to the entire non-titrating system. A simulation is
+driven as in OpenMM: `step()` runs the molecular dynamics, `titrate()` makes one sweep of titration
+attempts, and `run()` interleaves the two; the sampled protonation states are recorded in a
+crash-safe log by a reporter.
 
 ## Quick links
 

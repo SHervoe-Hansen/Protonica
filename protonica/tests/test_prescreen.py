@@ -70,7 +70,8 @@ def _hip_site(index=1):
 def _live_sim(site, pH, prescreen=None, referenceEnergies=None, rejectionVelocities="reverse",
               propagationSteps=0, perturbationSteps=1, seed=7, fixed=False):
     """
-    One site plus a water particle on the Reference platform, with an instantaneous switch by default.
+    One site plus a water particle on the Reference platform, with an instantaneous switch by default
+    and a titration sweep after every step of ``run()``.
     The simulation is seeded (``SIMULATION_SEED``), so its Monte Carlo decisions repeat from run to
     run; ``seed`` is that of the starting velocities.
     ``fixed=True`` makes the particles massless, so nothing moves and the energy jump of the switch is
@@ -94,7 +95,7 @@ def _live_sim(site, pH, prescreen=None, referenceEnergies=None, rejectionVelocit
                         referenceEnergies=referenceEnergies,
                         engine=NCMCEngine(perturbationSteps=perturbationSteps, propagationSteps=propagationSteps,
                                           rejectionVelocities=rejectionVelocities),
-                        seed=SIMULATION_SEED)
+                        titrationInterval=1, seed=SIMULATION_SEED)
     sim.pH = pH
     if fixed:
         sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(3.0, 0, 0), mm.Vec3(6.0, 0, 0)] * u.nanometer)
@@ -299,7 +300,7 @@ def test_counters_and_plumbing():
                     referenceEnergies=ZERO_GREF)
     assert sim.titration.prescreen is not None and sim.titration.prescreen.leniencyKT == 0.5
     assert math.isnan(sim.titration.prescreenRate) and math.isnan(sim.titration.switchAcceptanceRate)
-    sim.runCpHMD(60, 1, record=False)
+    sim.run(60)                                         # sixty steps, a sweep after each
     tm = sim.titration
     assert 1 <= tm.numSwitches < tm.numAttempts and tm.numAccepted <= tm.numSwitches
     assert 0.0 < tm.prescreenRate < 1.0
@@ -312,7 +313,7 @@ def test_counters_and_plumbing():
     assert tm.numSwitches == 0 and math.isnan(tm.prescreenRate) and math.isnan(tm.switchAcceptanceRate)
     assert math.isnan(sim.prescreenRate) and math.isnan(sim.switchAcceptanceRate)
     plain = _live_sim(_as4_site(), pH=4.0, referenceEnergies=ZERO_GREF)
-    plain.runCpHMD(10, 1, record=False)
+    plain.run(10)
     assert plain.titration.prescreen is None and plain.titration.prescreenRate == 0.0
     assert plain.titration.switchAcceptanceRate == plain.titration.acceptanceRate
 
@@ -324,7 +325,7 @@ def test_counters_and_plumbing():
 def _protonated_fraction(sim, sweeps, burn=200):
     occ = []
     for k in range(sweeps):
-        sim.runCpHMD(1, 1, record=False)
+        sim.run(1)                                      # one step of dynamics and a sweep
         if k >= burn:
             occ.append(sim.protonation.getStateVector()[0])
     return float(np.mean(occ)), len(occ)
@@ -408,7 +409,7 @@ def test_the_energy_jump_is_constant_on_the_fixed_system():
     site = _as4_site(q_deprot=(-0.8, 0.0), q_prot=(-0.8, 0.1))
     sim = _live_sim(site, pH=4.65, referenceEnergies=ZERO_GREF, fixed=True)
     du = _energy_jump_kT(sim)
-    sim.runCpHMD(5, 1, record=False)
+    sim.run(5)
     sim.protonation.setStateVector([0])
     sim._lambdas.setState(sim.context, 0, 0)
     work, cached = sim.titration.move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))

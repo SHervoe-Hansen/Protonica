@@ -53,15 +53,14 @@ protons = sim.protonation.getTotalProtons()
 charges = sim.protonation.getCharges(siteIndex)     # current state, in the site's atom order
 ```
 
-{meth}`~protonica.cphsimulation.CpHSimulation.runCpHMD` returns the same state vector for the final
-sweep, and the protonation log records it at every recorded sweep (see {doc}`running-cphmd`).
+A {class}`~protonica.reporters.ProtonationReporter` writes the same state vector to the protonation
+log at every report (see {doc}`running-cphmd`).
 
 ## Setting the initial state
 
 The starting protonation of each site can be chosen rather than left at the default. Setting
-`currentState` on the site objects before the simulation is constructed is honored when the run begins,
-because {meth}`~protonica.cphsimulation.CpHSimulation.runCpHMD` writes the current states into the
-context before its first step:
+`currentState` on the site objects before the simulation is constructed is honored, since the
+simulation is built in the states its sites hold:
 
 ```python
 sites[0].currentState = 1        # index into this site's own state list (see the table above)
@@ -76,4 +75,7 @@ sim.protonation.setStateVector([0, 1, 0, 0])         # one index per site, in si
 ```
 
 Each index is validated against the number of states for that residue, so an out-of-range value is
-rejected rather than quietly ignored.
+rejected rather than quietly ignored. A `currentState` assigned on a site object once the simulation
+exists is bookkeeping alone: `run()` and `titrate()` write the sites' states into the context before
+they start, but `step()`, which is OpenMM's own, does not, and its dynamics would still run in the
+state the context holds. Use the controller.

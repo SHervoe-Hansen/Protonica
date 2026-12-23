@@ -6,7 +6,7 @@ next to the coordinates. ``CpHSimulation.loadState`` and ``loadCheckpoint`` read
 into the sites' bookkeeping, keep what belongs to the simulation and not to the file (the freeze
 mask, the switching program, the structural integrator as the current one), and refuse a file they
 cannot continue from without changing anything. The base methods restore the Context alone, after
-which the next ``runCpHMD`` puts every site back into the state the simulation was built in.
+which the next ``run`` or ``titrate`` puts every site back into the state the simulation was built in.
 
 Because a load makes the Context's states the simulation's, a switch must never leave an undecided
 move in the Context: the last tests interrupt one and check that it is rolled back.
@@ -28,6 +28,7 @@ from protonica.integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NC
 from protonica.io import loadLog
 from protonica.moves import MoveSet
 from protonica.offsets import SITES_PARAMETER
+from protonica.reporters import ProtonationReporter
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 from protonica.ncmc import NCMCEngine
 
@@ -233,10 +234,10 @@ def test_a_load_restores_the_protonation_states_into_a_fresh_simulation(tmp_path
     assert fresh.currentStep == 3
     assert _energy(fresh) == pytest.approx(energy, abs=1e-9)
 
-    # runCpHMD pushes the bookkeeping into the Context: that must no longer undo the load.
+    # run() pushes the bookkeeping into the Context: that must no longer undo the load.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        fresh.runCpHMD(0, 0)
+        fresh.run(0)
     assert fresh.protonation.getContextStateVector() == list(vector)
     assert _energy(fresh) == pytest.approx(energy, abs=1e-9)
 
@@ -252,7 +253,7 @@ def test_a_load_restores_the_protonation_states_into_the_simulation_that_moved_o
     simulation.protonation.setStateVector([0, 1])
     simulation.step(2)
     _load(simulation, kind, path)
-    simulation.runCpHMD(0, 0)
+    simulation.run(0)
     assert simulation.protonation.getStateVector() == [1, 2]
     assert simulation.protonation.getContextStateVector() == [1, 2]
     assert _energy(simulation) == pytest.approx(energy, abs=1e-9)
@@ -268,9 +269,12 @@ def test_the_first_sweep_after_a_load_starts_from_the_loaded_states(tmp_path, ki
     _load(fresh, kind, path)
     monkeypatch.setattr(fresh.titration, "_acceptMove", lambda *args, **kwargs: False)
     log = str(tmp_path / "states.pro")
-    fresh.openProtonationLog(log, overwrite=True)
-    assert fresh.runCpHMD(1, 2) == [1, 2]             # every move rejected: the loaded states stand
-    fresh.closeProtonationLog()
+    states = ProtonationReporter(log, 2, sync=False)
+    fresh.reporters.append(states)
+    fresh.step(2)                                     # the record of the loaded states
+    fresh.titrate()
+    states.close()
+    assert fresh.protonation.getStateVector() == [1, 2]   # every move rejected: the loaded states stand
     assert loadLog(log)["records"][0]["states"] == {"0": 1, "1": 2}
     assert fresh.protonation.getTotalProtons() == 2   # what replica exchange reads
 
@@ -305,7 +309,7 @@ def test_a_real_site_with_many_states_and_exceptions_round_trips(tmp_path):
             saved.protonation.setStateVector([state])
             energy = _energy(saved)
             _load(fresh, kind, _save(saved, kind, tmp_path))
-            fresh.runCpHMD(0, 0)
+            fresh.run(0)
             assert fresh.protonation.getStateVector() == [state]
             assert _energy(fresh) == pytest.approx(energy, abs=1e-8)
 
@@ -571,7 +575,8 @@ def test_a_load_keeps_the_freeze_mask_the_switch_program_and_the_structural_inte
     assert propagator.getGlobalVariableByName(NCMC_STEPS_PER_SEGMENT_VARIABLE) == 2.0
     assert reader.compoundIntegrator.getCurrentIntegrator() == MD_INTEGRATOR_INDEX
     assert reader.protonation.getStateVector() == [1, 0]
-    reader.runCpHMD(1, 2)                                            # and a sweep still runs
+    reader.step(2)
+    reader.titrate()                                                 # and a sweep still runs
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -595,7 +600,8 @@ def test_a_load_keeps_a_freeze_mask_and_a_program_variable_set_after_constructio
         assert {propagator.getGlobalVariableName(i): propagator.getGlobalVariable(i)
                 for i in range(propagator.getNumGlobalVariables())} == variables
     assert simulation.protonation.getStateVector() == [1, 0]
-    simulation.runCpHMD(1, 2)                                        # and a sweep still runs
+    simulation.step(2)
+    simulation.titrate()                                             # and a sweep still runs
 
 
 # ---------------------------------------------------------------------------
@@ -611,7 +617,7 @@ def test_states_set_by_hand_and_states_loaded_last_writer_wins(tmp_path):
     edited_first.titrationSites[0].currentState = 1
     edited_first.titrationSites[1].currentState = 1
     edited_first.loadState(path)
-    edited_first.runCpHMD(0, 0)
+    edited_first.run(0)
     assert edited_first.protonation.getContextStateVector() == [1, 2]
 
     loaded_first = _simulation()
@@ -619,7 +625,7 @@ def test_states_set_by_hand_and_states_loaded_last_writer_wins(tmp_path):
     loaded_first.titrationSites[0].currentState = 0
     with warnings.catch_warnings():
         warnings.simplefilter("error")                # an edit by hand is not a foreign Context
-        loaded_first.runCpHMD(0, 0)
+        loaded_first.run(0)
     assert loaded_first.protonation.getContextStateVector() == [0, 2]
 
 
@@ -635,7 +641,7 @@ def test_a_state_loaded_straight_into_the_context_is_reported_and_can_be_taken_o
     assert direct.protonation.getContextStateVector() == [1, 2]
     assert direct.protonation.getStatesSetOutside() == [1, 2]
     with pytest.warns(UserWarning, match="did not put there"):
-        direct.runCpHMD(0, 0)                         # the simulation's own states win, loudly
+        direct.run(0)                         # the simulation's own states win, loudly
     assert direct.protonation.getContextStateVector() == [0, 0]
 
     # pullCurrentState takes the Context's states over.
@@ -645,7 +651,7 @@ def test_a_state_loaded_straight_into_the_context_is_reported_and_can_be_taken_o
     assert pulled.protonation.getStatesSetOutside() is None
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        pulled.runCpHMD(0, 0)
+        pulled.run(0)
     assert pulled.protonation.getStateVector() == pulled.protonation.getContextStateVector() == [1, 2]
 
 
@@ -660,7 +666,7 @@ def test_pulling_refuses_the_states_of_other_sites():
         swapped.protonation.pullCurrentState()
     assert swapped.protonation.getStateVector() == [0, 0]
     with pytest.warns(UserWarning, match="did not put there"):
-        swapped.runCpHMD(0, 0)                        # the simulation's own states win, loudly
+        swapped.run(0)                        # the simulation's own states win, loudly
     assert swapped.protonation.getContextStateVector() == [0, 0]
     # ... and the Context says again whose states it holds, so that what is saved now loads back.
     assert swapped.context.getParameter(SITES_PARAMETER) == swapped._lambdas.identity()
@@ -707,14 +713,14 @@ def test_pulling_refuses_a_context_between_two_states():
 
 def test_a_reinitialized_context_is_put_back_on_the_simulations_states():
     """Context.reinitialize() resets the globals to the states of construction; the bookkeeping,
-    which is right, must win (a rule that let the Context win at runCpHMD would fail here)."""
+    which is right, must win (a rule that let the Context win at the next run would fail here)."""
     simulation = _simulation()
     simulation.protonation.setStateVector([1, 2])
     simulation.context.reinitialize()
     simulation.context.setPositions(_POSITIONS)
     assert simulation.protonation.getContextStateVector() == [0, 0]
     with pytest.warns(UserWarning, match="did not put there"):
-        simulation.runCpHMD(0, 0)
+        simulation.run(0)
     assert simulation.protonation.getContextStateVector() == [1, 2]
 
 
@@ -741,7 +747,8 @@ def test_a_checkpoint_reporter_writes_files_a_run_continues_from(tmp_path, write
     witness = Witness()
     running.reporters.append(witness)
     running.reporters.append(app.CheckpointReporter(path, 4, writeState=write_state))
-    running.runCpHMD(3, 4)
+    running.titrationInterval = 4
+    running.run(12)                                   # the reporters at 4, 8 and 12, each before its sweep
 
     # Inside a run, a file is only ever written with the Context on the sites' states.
     assert sorted(witness.seen) == [4, 8, 12]
@@ -772,7 +779,7 @@ def _one_move(simulation):
 @pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
 def test_an_error_between_the_switch_and_its_decision_rolls_the_move_back(error, monkeypatch):
     simulation = _simulation(freeze=None)
-    simulation.runCpHMD(0, 0)
+    simulation.run(0)
     before = _positions(simulation)
 
     def decide(*args, **kwargs):
@@ -791,7 +798,7 @@ def test_an_error_between_the_switch_and_its_decision_rolls_the_move_back(error,
 
 def test_an_interrupt_inside_the_switch_rolls_the_move_back(monkeypatch):
     simulation = _simulation(freeze=None)
-    simulation.runCpHMD(0, 0)
+    simulation.run(0)
     before = _positions(simulation)
     driver = simulation.titration.ncmcMove.driver
     run = driver.run
@@ -812,7 +819,7 @@ def test_an_interrupt_while_the_switch_takes_over_the_velocities_puts_them_back(
     """The first thing a switch changes is the velocities (a leapfrog integrator's are converted to
     synchronous ones); an interrupt right there is undone like one later in the switch."""
     simulation = _simulation(freeze=None)
-    simulation.runCpHMD(0, 0)
+    simulation.run(0)
     move = simulation.titration.ncmcMove
     assert move._converts()                           # or the test would have nothing to interrupt
 
@@ -839,7 +846,7 @@ def test_an_interrupt_after_an_acceptance_was_carried_out_keeps_the_move(monkeyp
     """Once the accepted move is in the Context it is decided: an interrupt in the bookkeeping that
     follows finishes the bookkeeping, it does not take the move back."""
     simulation = _simulation(freeze=None)
-    simulation.runCpHMD(0, 0)
+    simulation.run(0)
     before = _positions(simulation)
     monkeypatch.setattr(simulation.titration, "_acceptMove", lambda *args, **kwargs: True)
     apply, calls = simulation.titration._applyProposal, []
@@ -866,7 +873,8 @@ def test_a_file_saved_after_an_interrupted_sweep_holds_the_last_decided_states(t
                         lambda *args, **kwargs: (_ for _ in ()).throw(KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
         for _ in range(200):                          # a sweep may propose no change at all
-            simulation.runCpHMD(1, 2)
+            simulation.step(2)
+            simulation.titrate()
     path = _save(simulation, kind, tmp_path)          # what a script does on its way out
     fresh = _simulation()
     _load(fresh, kind, path)

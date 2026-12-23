@@ -37,6 +37,7 @@ from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
 from protonica.calibration import buildSolvatedModelCompound
 from protonica.hybrid import HybridGBEngine
+from protonica.reporters import ProtonationReporter
 from protonica.analysis import TitrationCurves
 
 sim = buildSolvatedModelCompound(
@@ -51,10 +52,10 @@ sim = buildSolvatedModelCompound(
 )
 
 sim.pH = 4.0
-sim.runCpHMD(1000, 250, record=False)               # equilibrate: 1000 sweeps, 0.5 ps MD each
-sim.openProtonationLog("asp_hybrid.pro", systemName="ACE-ASP-NME", overwrite=True)
-sim.runCpHMD(20_000, 250)                           # production: 10 ns, one record per sweep
-sim.closeProtonationLog()
+sim.titrationInterval = 250                         # a titration sweep every 0.5 ps of MD
+sim.run(250_000)                                    # equilibrate: 0.5 ns, 1000 sweeps
+sim.reporters.append(ProtonationReporter("asp_hybrid.pro", 250, systemName="ACE-ASP-NME"))
+sim.run(5_000_000)                                  # production: 10 ns, a record every 0.5 ps
 
 point = TitrationCurves.fromLogs("asp_hybrid.pro").sites[0].points[0]
 print(f"acceptance {sim.acceptanceRate:.2f}")
@@ -62,8 +63,9 @@ print(f"protonated fraction {point.fraction:.2f} +/- {point.sem:.2f}  ({point.ve
 ```
 
 `buildSolvatedModelCompound` does the whole build in one call: it adds the titratable protons,
-solvates the compound in TIP3P, minimizes, and relaxes the density. Each call to `runCpHMD(n, steps)`
-alternates `steps` MD steps with one titration sweep, `n` times; the log records every sweep. On a GPU
+solvates the compound in TIP3P, minimizes, and relaxes the density. `run(n)` is `n` steps of MD with
+one titration sweep whenever the step count reaches a multiple of `titrationInterval`; the reporter,
+once it is among `sim.reporters`, records the protonation states every 250 steps. On a GPU
 this takes about twenty minutes, and the protonated fraction should come out within a few percent of
 0.5, with roughly a third to a half of the attempts accepted. If it comes out near 0 or 1, something
 is set up differently from the calibration (see [What must match the
@@ -84,6 +86,7 @@ from protonica.cphsimulation import CpHSimulation
 from protonica.hybrid import HybridGBEngine
 from protonica.integrator import createCpHMDIntegrator
 from protonica.protonationbuilder import ProtonationBuilder, TITRATABLE_NAME_MAP
+from protonica.reporters import ProtonationReporter
 
 temperature = 298.15 * u.kelvin
 
@@ -121,6 +124,7 @@ integrator = createCpHMDIntegrator(langevinTemperature=temperature,
                                    langevinFrictionCoefficient=1.0 / u.picoseconds,
                                    langevinStepSize=2.0 * u.femtoseconds)
 sim = CpHSimulation(solvated.topology, system, integrator, sites,
+                    pH=4.0, titrationInterval=250,  # a titration sweep every 0.5 ps of MD
                     platform=mm.Platform.getPlatformByName("CUDA"),
                     platformProperties={"Precision": "mixed"},
                     engine=HybridGBEngine())
@@ -129,12 +133,10 @@ sim.context.setPositions(solvated.positions)
 # 6. Minimize, equilibrate, run.
 sim.minimizeEnergy()
 sim.context.setVelocitiesToTemperature(temperature)
-sim.step(500_000)                                   # 1 ns of plain MD first
-sim.pH = 4.0
-sim.runCpHMD(10_000, 250, record=False)             # 5 ns of constant-pH equilibration
-sim.openProtonationLog("hewl_pH4.pro", systemName="HEWL", overwrite=True)
-sim.runCpHMD(100_000, 250)                          # 50 ns of production
-sim.closeProtonationLog()
+sim.step(500_000)                                   # 1 ns of plain MD first: step() never titrates
+sim.run(2_500_000)                                  # 5 ns of constant-pH equilibration
+sim.reporters.append(ProtonationReporter("hewl_pH4.pro", 250, systemName="HEWL"))
+sim.run(25_000_000)                                 # 50 ns of production
 print(f"acceptance {sim.acceptanceRate:.3f}")
 ```
 

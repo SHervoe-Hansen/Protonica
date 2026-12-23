@@ -301,7 +301,7 @@ def test_charging_free_energy_restores_context_charges():
 def test_charging_windows_correct_from_a_non_reference_state(estimator):
     # The windows drive the charging path through the site's globals, every one of which is
     # written per call, so a simulation sitting in any state other than the reference -- what
-    # runCpHMD or a preset state vector leaves behind -- must give the same free energy and be
+    # a run or a preset state vector leaves behind -- must give the same free energy and be
     # handed back as it arrived.
     reference, _ = _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3)
     expected = _result_delta_g(estimator(reference, 0, 1, _fixed_config_protocol()))

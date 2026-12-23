@@ -8,7 +8,7 @@ CI machines. Run them on the GPU box before merging::
 
 What they check, and why it matters
 -----------------------------------
-* End-to-end runnability on CUDA (build -> solvate -> minimize -> runCpHMD -> short
+* End-to-end runnability on CUDA (build -> solvate -> minimize -> run -> short
   calibration) at ``Precision="mixed"``, asserting finite energies, a valid protonation
   trajectory, a sane acceptance rate, and a finite charging free energy.
 
@@ -103,7 +103,10 @@ def test_cuda_build_and_run_is_finite_and_sane():
 
     site = sim.titrationSites[0]
     sim.resetAcceptanceCounts()
-    final = sim.runCpHMD(30, 50)                            # 30 sweeps, 50 MD steps each
+    for _ in range(30):                                     # 30 sweeps, 50 MD steps before each
+        sim.step(50)
+        sim.titrate()
+    final = sim.protonation.getStateVector()
 
     # A valid protonation trajectory and a sane acceptance rate (moves were attempted, and the
     # rate is a real fraction -- not nan, which is what noisy/NaN work would produce).

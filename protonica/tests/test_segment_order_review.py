@@ -602,7 +602,8 @@ def test_live_cphsimulation_titrates_with_the_default_order_and_constraints():
     u1 = sim.context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(_KJ)
     sim._lambdas.setState(sim.context, 0, 0)
     sim.pH = (-(u1 - u0) - bias_at_zero) / (np.log(10.0) * rt.value_in_unit(_KJ))
-    sim.runCpHMD(10, 25)
+    sim.titrationInterval = 25
+    sim.run(10 * 25)                                                    # ten sweeps, 25 steps apart
     assert manager.numAttempts >= 3                                     # switches really ran
     assert sim.context.getStepCount() == 10 * 25                       # the switch left no steps on the clock
     # The Context sits exactly on the vertex of the state the bookkeeping says it is in.

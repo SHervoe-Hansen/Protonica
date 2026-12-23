@@ -944,7 +944,7 @@ def test_the_sampler_reaches_the_proline_invertomers_in_their_proportions(ff):
     sim.pH = ph
     counts = np.zeros(3)
     for _ in range(4000):
-        sim.runCpHMD(1, 0, record=False)
+        sim.titrate()
         counts[sim.protonation.getStateVector()[0]] += 1
     assert counts / counts.sum() == pytest.approx(expected, abs=0.035), (counts / counts.sum(), expected)
     assert min(counts) > 0
@@ -979,7 +979,7 @@ def test_bookkeeping_stays_consistent_through_the_moves(ff):
     sim.pH = ph
     seen = [set(), set()]
     for _ in range(60):
-        sim.runCpHMD(1, 0, record=False)
+        sim.titrate()
         vector = sim.protonation.getStateVector()
         assert vector == [s.currentState for s in sim.titration.titrationData.titrationSites]
         for siteIndex, state in enumerate(vector):

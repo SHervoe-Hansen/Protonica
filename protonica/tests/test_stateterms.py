@@ -1205,7 +1205,8 @@ def test_bookkeeping_stays_consistent_through_the_moves(ff, kind, prescreen):
         for _ in range(40):
             before = sim.protonation.getStateVector()
             attempts, accepted, switches = sim.titration.numAttempts, sim.titration.numAccepted, sim.titration.numSwitches
-            sim.runCpHMD(1, 2, record=False)
+            sim.step(2)
+            sim.titrate()
             after = sim.protonation.getStateVector()
             _assert_consistent(sim)
             if sim.titration.numAttempts > attempts:

@@ -6,26 +6,42 @@ Protonica is under active development. None of the API calls are final.
 
 ## The loop
 
-A constant-pH run interleaves two samplers. Structural MD first propagates ordinary dynamics at fixed
+A constant-pH run interleaves two samplers. Structural MD propagates ordinary dynamics at fixed
 protonation, using integrator 0 with all atoms mobile. An NCMC titration sweep then lets every titratable
 site attempt one change of protonation state, each through a short nonequilibrium switch during which,
 by default, only the solvent relaxes. (With the {doc}`hybrid engine <hybrid-solvent>` each attempt is
 decided instead in Generalized Born and applied instantly; everything on this page holds for both.)
-{meth}`~protonica.cphsimulation.CpHSimulation.runCpHMD` drives both, alternating
-`mdStepsPerIteration` steps of dynamics with one titration sweep for the requested number of
-iterations:
+
+Each sampler has a verb of its own, and a third alternates them:
+
+| Call | What it does |
+|---|---|
+| `sim.step(n)` | `n` steps of dynamics, as in any OpenMM simulation. It never titrates. |
+| {meth}`sim.titrate() <protonica.cphsimulation.CpHSimulation.titrate>` | One titration sweep. The step count and the time do not move. |
+| {meth}`sim.run(n) <protonica.cphsimulation.CpHSimulation.run>` | `n` steps of dynamics, with a sweep whenever the step count reaches a multiple of `titrationInterval`. |
 
 ```python
-sim.pH = 7.0
-sim.openProtonationLog("states.pro", systemName="my_system", overwrite=True)
-sim.runCpHMD(iterations=1000, mdStepsPerIteration=1000)
-sim.closeProtonationLog()
+from protonica.reporters import ProtonationReporter
+
+sim = CpHSimulation(topology, system, integrator, sites, pH=7.0, titrationInterval=1000)
+sim.reporters.append(ProtonationReporter("states.pro", 1000, systemName="my_system"))
+sim.run(1_000_000)                 # 2 ns at a 2 fs step, with a sweep every 2 ps
 ```
+
+{attr}`~protonica.cphsimulation.CpHSimulation.titrationInterval` is the number of MD steps between two
+sweeps. It is given to the constructor (500 steps where it is left out) and can be assigned afterwards
+(`sim.titrationInterval = 1000`). The sweeps fall on the multiples of it in the simulation's own step
+count, not on the calls: at an interval of 500, `run(1500)` from step 0 makes its sweeps at steps 500,
+1000 and 1500, and a second `run(1500)` at 2000, 2500 and 3000. No sweep is made at the start of a call,
+so a run split over several calls, and one continued from a checkpoint, keep a single cadence. For any
+other schedule the two pieces are there to be combined: `sim.step(250)` followed by `sim.titrate()`,
+in a loop, is a sweep every 250 steps counted from wherever the loop starts.
 
 A sweep visits every site exactly once. A site with no titrating neighbor changes state on its own,
 whereas a neighboring pair may instead exchange a proton (see {doc}`titration-settings`). Each attempt is
-accepted or rejected by the semi-grand {doc}`acceptance criterion <../theory/acceptance-criterion>`, and
-the outcome is written to the protonation log.
+accepted or rejected by the semi-grand {doc}`acceptance criterion <../theory/acceptance-criterion>`. The
+protonation states are written to the protonation log by a reporter, described
+[below](#setting-the-ph-and-running).
 
 ## Building a system
 
@@ -142,28 +158,47 @@ sim.pH = 7.0
 sim.minimizeEnergy()
 sim.context.setVelocitiesToTemperature(298.15 * u.kelvin)
 
-sim.runCpHMD(20, 1000, record=False)                 # equilibration: 20 sweeps, unlogged
+sim.titrationInterval = 1000
+sim.run(20_000)                                      # equilibration: 20 sweeps, nothing recorded
 
 sim.resetAcceptanceCounts()
-sim.openProtonationLog("states.pro", systemName="protein", overwrite=True)
-sim.runCpHMD(2000, 1000, record=True)                # production: 2000 logged sweeps
-sim.closeProtonationLog()
+sim.reporters.append(ProtonationReporter("states.pro", 1000, systemName="protein"))
+sim.run(2_000_000)                                   # production: 2000 sweeps, 2000 records
 print(f"acceptance rate: {sim.acceptanceRate:.2f}")
 ```
 
-The argument `iterations` sets how many MD-then-titration cycles run, and `mdStepsPerIteration` sets
-how much dynamics separates one sweep from the next. With the default 2 fs step, 1000 steps corresponds
-to 2 ps. A barostat added to the `System` in the usual way (`system.addForce(MonteCarloBarostat(...))`)
-needs no further attention, and neither does an `AndersenThermostat`: both act during the MD portion
-of each cycle and are held inactive for the duration of every switch, which runs at constant volume
-and with momenta of its own. The keyword `record` decides whether each sweep is written to the open
-log, and is set to `False` during equilibration. The acceptance rate over the run is available from
-{attr}`~protonica.cphsimulation.CpHSimulation.acceptanceRate` and is the first quantity to check, since
-a low value points to a poorly tuned switch rather than to the physics (see {doc}`titration-settings`).
+The argument of `run` is a number of MD steps, and `titrationInterval` sets how much dynamics separates
+one sweep from the next. With a 2 fs step, 1000 steps corresponds to 2 ps. A barostat added to the
+`System` in the usual way (`system.addForce(MonteCarloBarostat(...))`) needs no further attention, and
+neither does an `AndersenThermostat`: both act during the dynamics and are held inactive for the
+duration of every switch, which runs at constant volume and with momenta of its own. The acceptance
+rate over the run is available from {attr}`~protonica.cphsimulation.CpHSimulation.acceptanceRate` and
+is the first quantity to check, since a low value points to a poorly tuned switch rather than to the
+physics (see {doc}`titration-settings`).
 {meth}`~protonica.cphsimulation.CpHSimulation.resetAcceptanceCounts` zeroes the counters, which is
-useful after equilibration so that the reported rate reflects production alone. The simulation is also a
-context manager, so `with buildSolvatedModelCompound(...) as sim:` closes the log automatically on
-exit.
+useful after equilibration so that the reported rate reflects production alone.
+
+The protonation log is written by a {class}`~protonica.reporters.ProtonationReporter` among
+`sim.reporters`, like a trajectory. Every `reportInterval` steps (its second argument) it appends one
+record: the step, the time, the pH, and the state of every site. What runs before the reporter is
+appended is not recorded, which is how the equilibration above stays out of the log. As with OpenMM's
+reporters, an existing file is replaced unless `append=True` is passed, which continues it. Reporters
+write during the dynamics, so at a step where a record and a sweep fall together the record comes
+first: it holds the states the dynamics up to that step ran in, the same instant a trajectory frame
+written at that step shows. The log therefore starts with the states the run started from; the states
+the last sweep ended in are in the simulation (and in a state or checkpoint saved from it), not in the
+log. The report interval need not be the titration interval. With a larger one only every so many
+sweeps are recorded, and with a smaller one the records between two sweeps repeat.
+
+{meth}`~protonica.cphsimulation.CpHSimulation.runForClockTime` is `run` for a wall-clock budget, with
+the arguments of OpenMM's method of that name: it alternates dynamics and sweeps in the same cadence
+until the time is up, and writes a checkpoint or a state file at the end and, with
+`checkpointInterval`, on the way. The clock is read after each sweep, so the budget is overrun by at
+most one block of dynamics and one sweep.
+
+```python
+sim.runForClockTime(23.5 * u.hour, checkpointFile="run.chk", checkpointInterval=1 * u.hour)
+```
 
 ## Saving and continuing a run
 
@@ -173,16 +208,19 @@ and `loadCheckpoint`, or a `CheckpointReporter` among the reporters:
 ```python
 sim.saveState("run.xml")                 # at the end of a job
 
-sim = ...                                # in the next job: build as before
-sim.pH = 7.0
+sim = ...                                # in the next job: build as before, with the same
+sim.pH = 7.0                             # pH and titrationInterval
 sim.loadState("run.xml")                 # coordinates, velocities, box, step, time, protonation states
-sim.runCpHMD(2000, 1000)
+sim.reporters.append(ProtonationReporter("states.pro", 1000, append=True))
+sim.run(2_000_000)
 ```
 
 The protonation state of every site is part of what OpenMM saves, and
 {meth}`~protonica.cphsimulation.CpHSimulation.loadState` and
 {meth}`~protonica.cphsimulation.CpHSimulation.loadCheckpoint` take it over, so the run continues from the
-states it stopped in. The solution pH is not saved; set it as for a new run. The switch the simulation
+states it stopped in. The step count is saved too, so the sweeps go on at the same multiples of the
+titration interval. The solution pH and the interval are not saved; set them as for a new run. Neither
+are the acceptance counters, which start from zero. The switch the simulation
 runs stays the one it ran before the load, whatever the file was written under: its engine's `freeze`
 selection and switch length, the temperature of its integrators. The temperature and pressure of a barostat, and
 the temperature of an Andersen thermostat, are parameters of the Context and come from the file, as
@@ -196,8 +234,8 @@ load such a file as it is.
 
 Two ways of loading bypass all this, because they act on the Context alone: `sim.context.setState(...)`
 and `sim.context.loadCheckpoint(...)`. After either, `sim.protonation.pullCurrentState()` takes the
-protonation states over; otherwise the next `runCpHMD` continues from the states the simulation had
-before, and warns that it does. The states are all it takes over: the freeze selection and the switch
+protonation states over; otherwise the next `run` or `titrate` continues from the states the simulation
+had before, and warns that it does. The states are all it takes over: the freeze selection and the switch
 length are then the file's, so load through the simulation whenever the file may have been written
 under another protocol. `sim.context.reinitialize()` resets both as well, to the states the simulation
 was built in and to every atom mobile, unless it is called with `preserveState=True`.
@@ -224,7 +262,7 @@ for site in curves.sites:
     print(site.label, site.pKa, [(p.pH, p.fraction) for p in site.points])
 ```
 
-For each site and pH the protonated fraction is the share of sweeps spent in the site's most
+For each site and pH the protonated fraction is the share of records spent in the site's most
 protonated macrostate, after a burn-in (`burnin=0.4` of each pH's series by default), with a
 block-averaged standard error and a convergence verdict. The curves are fitted to the Hill equation
 $f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$. The same analysis runs from the command line:
@@ -244,7 +282,7 @@ from protonica.io import loadLog
 
 data = loadLog("states.pro")
 residues = data["residues"]         # {residueId: {"name", "chain", "resSeq", "possible_states"}}
-records = data["records"]           # one entry per recorded sweep
+records = data["records"]           # one entry per report
 
 for res_id, meta in residues.items():
     series = [rec["states"][res_id] for rec in records]
@@ -252,16 +290,17 @@ for res_id, meta in residues.items():
 ```
 
 Each record carries the MD step, the simulation time, the pH, and the protonation-state index of every
-site at that sweep. The indices are small integers whose meaning is specific to each residue. That
+site at that step. The indices are small integers whose meaning is specific to each residue. That
 mapping, and how to read or preset it, is the subject of {doc}`protonation-states`. The header
 additionally records the system name, the temperature, the ionic strength, and, for each site, the
 residue name, chain, sequence number, and the list of possible state indices.
 
 ### The protonation states of saved frames
 
-The log above has one record per titration sweep, which is not one per trajectory frame, and a
-trajectory file has no field for protonation states. To know the states a frame was sampled in, write
-the trajectory through a {class}`~protonica.reporters.FrameLogReporter`:
+A trajectory file has no field for protonation states. A protonation log written at the trajectory's
+own interval lines up with its frames only as long as the two reporters were attached, and continued,
+together. To tie the states to the frames themselves, write the trajectory through a
+{class}`~protonica.reporters.FrameLogReporter`:
 
 ```python
 from openmm import app

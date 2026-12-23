@@ -39,6 +39,7 @@ from protonica.cphforcefield import CpHForceField                 # noqa: E402
 from protonica.hybrid import HybridGBEngine                      # noqa: E402
 from protonica.ncmc import NCMCEngine                             # noqa: E402
 from protonica.protonationbuilder import TITRATABLE_NAME_MAP      # noqa: E402
+from protonica.reporters import ProtonationReporter               # noqa: E402
 
 _DATA = str(DATA_DIR)                                             # bundled force field, model PDBs, pKa
 
@@ -76,12 +77,13 @@ print(f"Titrating ACE-{residue}-NME at pH {pH:.2f}  (seed of the random numbers:
 
 # A hybrid sweep costs a few GB energy evaluations; an NCMC sweep a 40 ps switch. Sample accordingly.
 sweeps, md_steps = (20_000, 250) if engineName == "hybrid" else (500, 1000)
-sim.runCpHMD(sweeps // 25, md_steps, record=False)     # equilibrate (unlogged)
+sim.titrationInterval = md_steps                       # run() makes a titration sweep every md_steps
+sim.run(sweeps // 25 * md_steps)                       # equilibrate (nothing is recorded yet)
 
+# From here on the protonation states are recorded, every md_steps, like a trajectory's frames.
 output = f"protonation_data_ACE-{residue}-NME.pro"     # written to the current directory
-sim.openProtonationLog(output, systemName=f"ACE-{residue}-NME", overwrite=True)
-sim.runCpHMD(sweeps, md_steps, record=True)            # production (logged)
-sim.closeProtonationLog()
+sim.reporters.append(ProtonationReporter(output, md_steps, systemName=f"ACE-{residue}-NME"))
+sim.run(sweeps * md_steps)                             # production
 print(f"Done. Acceptance rate {sim.acceptanceRate:.2f}  ->  {output}")
 
 # ---- Read the log back ---------------------------------------------------

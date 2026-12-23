@@ -23,7 +23,7 @@ from protonica.hybrid import HybridGBEngine, debyeKappa
 from protonica.io import loadLog
 from protonica.moves import MoveSet
 from protonica.protonationbuilder import ProtonationBuilder, _thresholdInDegrees
-from protonica.reporters import FrameLogReporter
+from protonica.reporters import FrameLogReporter, ProtonationReporter
 from protonica.ncmc import NCMCEngine
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
@@ -111,8 +111,10 @@ def test_the_model_compound_builder_repeats_from_its_seed():
 def test_a_log_header_records_the_ionic_strength_in_mol_per_litre(tmp_path):
     simulation = _cysteine(padding=0.8, nonbondedCutoff=0.7)
     path = str(tmp_path / "states.pro")
-    simulation.openProtonationLog(path, ionicStrength=150.0 * unit.millimolar, sync=False)
-    simulation.closeProtonationLog()
+    simulation.pH = 8.5
+    states = ProtonationReporter(path, 1, ionicStrength=150.0 * unit.millimolar, sync=False)
+    states.describeNextReport(simulation)       # opens the log, as the simulation's first step would
+    states.close()
     assert loadLog(path)["ionic_strength_M"] == pytest.approx(0.15)   # the key is the file's own
     reporter = FrameLogReporter(app.StateDataReporter(os.devnull, 1, step=True), str(tmp_path / "frames.pro"),
                                 ionicStrength=0.2 * unit.molar)

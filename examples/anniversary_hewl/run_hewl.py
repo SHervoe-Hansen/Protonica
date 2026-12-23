@@ -46,6 +46,7 @@ from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
 from protonica.moves import MoveSet
 from protonica.ncmc import NCMCEngine
+from protonica.reporters import ProtonationReporter
 
 _DATA = DATA_DIR                                      # bundled inputs: force field, hydrogen defs
 
@@ -120,7 +121,9 @@ except Exception:
 # the Crooks fluctuation-theorem campaign certified on all six reference compounds.
 # PairTransfer moves under freeze=None are an open methods question; to trade this for paired
 # proton transfers, use freeze="solute" (or "titratable") with the default move set instead.
+# titrationInterval is the number of MD steps between two titration sweeps in sim.run().
 sim = CpHSimulation(modeller.topology, system, integrator, sites,
+                    titrationInterval=md_steps_per_sweep,
                     platform=platform, platformProperties=properties, engine=NCMCEngine(freeze=None),
                     moveSet=MoveSet(pairProbability=0.0))
 sim.context.setPositions(modeller.positions)
@@ -154,16 +157,19 @@ sim.context.setVelocitiesToTemperature(temperature, sim.random.randrange(1, 2**3
 print("Relaxing the box at 1 bar (50000 steps, 100 ps)")
 sim.step(50000)
 
+# run(n) is n steps of dynamics with a titration sweep at every multiple of titrationInterval.
 print(f"Equilibrating ({equilibration_sweeps} unlogged sweeps at pH {pH:g})")
-sim.runCpHMD(equilibration_sweeps, md_steps_per_sweep, record=False)
+sim.run(equilibration_sweeps * md_steps_per_sweep)
 
 # ---- Production: run constant-pH MD and record the protonation states ---
+# The log is a reporter, like a trajectory's: every md_steps_per_sweep it records the state of
+# every titratable residue (before the sweep of that step, so a record describes the same instant
+# as a trajectory frame written at that step).
 output = f"protonation_data_pH_{pH:g}.pro"           # written to the current directory
 print(f"Running constant-pH MD at pH {pH:g}  ({production_sweeps} logged sweeps -> {output})")
 sim.resetAcceptanceCounts()
-sim.openProtonationLog(output, systemName="HEWL_4LYT", overwrite=True)
-sim.runCpHMD(production_sweeps, md_steps_per_sweep, record=True)
-sim.closeProtonationLog()
+sim.reporters.append(ProtonationReporter(output, md_steps_per_sweep, systemName="HEWL_4LYT"))
+sim.run(production_sweeps * md_steps_per_sweep)
 print(f"Done. Acceptance rate {sim.acceptanceRate:.2f} over {sim.titration.numAttempts} attempts.")
 
 # Particle-mesh-Ewald parameters actually used (as in a standard OpenMM script).

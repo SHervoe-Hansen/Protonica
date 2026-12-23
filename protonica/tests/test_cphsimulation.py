@@ -242,7 +242,7 @@ def test_the_pH_is_a_keyword_and_a_property(dummy_system, dummy_titration_sites)
     assert simulation.pH == 6.5
     simulation.pH = None                                   # unset again: a run has nothing to fall back on
     with pytest.raises(AttributeError, match="pH has not been set"):
-        simulation.runCpHMD(1, 0)
+        simulation.titrate()
     assert not hasattr(simulation, "setpH") and not hasattr(simulation, "getpH")
 
 
@@ -291,7 +291,7 @@ def test_rejection_velocities_forwarded_to_ncmc_move(dummy_system, dummy_titrati
 
 
 # ---------------------------------------------------------------------------
-# runCpHMD: the top-level MD <-> NCMC driver
+# A live simulation: dynamics and titration sweeps (the verbs have their own file, test_verbs.py)
 # ---------------------------------------------------------------------------
 
 def _live_as4_sim(pH=7.0, seed=None):
@@ -441,7 +441,8 @@ def test_cphsimulation_takes_a_stock_langevin_integrator():
     sim.titration.grefMap["residues"]["AS4"] = {"default": 0.0}
     sim.context.setPositions(_LINE)
     sim.context.setVelocitiesToTemperature(310.0 * unit.kelvin, 3)
-    sim.runCpHMD(2, 2)                                       # and it runs
+    sim.titrationInterval = 2
+    sim.run(4)                                               # and it runs
     assert sim.currentStep == 4
 
 
@@ -502,7 +503,8 @@ def test_a_stock_integrator_is_taken_by_keyword_and_by_the_hybrid_engine():
     assert md.getStepSize() == relaxation.getStepSize() == 1 * unit.femtosecond
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(sim.temperature, 3)
-    sim.runCpHMD(3, 2)
+    sim.titrationInterval = 2
+    sim.run(6)
     assert sim.currentStep == 6 and sim.titration.numAttempts > 0
 
 
@@ -718,7 +720,8 @@ def _protocol(seed, platform="Reference", scramble=None, **kwargs):
     sim.context.setVelocitiesToTemperature(300 * unit.kelvin, sim.random.randrange(1, 2**31))
     states = []
     for _ in range(12):
-        sim.runCpHMD(1, 5)
+        sim.step(5)
+        sim.titrate()
         states.append(sim.protonation.getStateVector()[0])
     positions = sim.context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(
         unit.nanometer)
@@ -1049,8 +1052,8 @@ def test_runCpHMD_without_pH_raises(dummy_simulation):
         dummy_simulation.runCpHMD(1, 0)
 
 
-def test_runCpHMD_syncs_current_state_into_context(dummy_simulation):
-    # runCpHMD asserts currentState into the Context before running, so dynamics use the real
+def test_run_syncs_current_state_into_context(dummy_simulation):
+    # run() asserts currentState into the Context before running, so dynamics use the real
     # charges even if a prior half-finished switch left a global off its committed value.
     sim = dummy_simulation
     sim.pH = 7.0
@@ -1061,7 +1064,7 @@ def test_runCpHMD_syncs_current_state_into_context(dummy_simulation):
     # The Context now sits on a state the simulation did not put there, which is also what a state
     # loaded straight into it looks like: the bookkeeping still wins, and says so.
     with pytest.warns(UserWarning, match="did not put there"):
-        sim.runCpHMD(0, 0)                                           # sync only, no iterations
+        sim.run(0)                                                   # sync only: no step, no sweep
     assert _effective_charge(nb, ctx, 0) == pytest.approx(-0.5)      # state 0 re-asserted into Context
 
 
@@ -1090,11 +1093,12 @@ def test_runCpHMD_record_false_suppresses_logging_but_still_runs_md(tmp_path):
     assert loadLog(path)["records"] == []                # but nothing was recorded
 
 
-def test_runCpHMD_actually_propagates_dynamics():
+def test_run_actually_propagates_dynamics():
     sim = _live_as4_sim(pH=7.0)
     before = (sim.context.getState(getPositions=True)
               .getPositions(asNumpy=True).value_in_unit(unit.nanometer))
-    sim.runCpHMD(3, 20)
+    sim.titrationInterval = 20
+    sim.run(60)
     after = (sim.context.getState(getPositions=True)
              .getPositions(asNumpy=True).value_in_unit(unit.nanometer))
     assert not np.allclose(before, after)                 # the MD blocks moved the atoms
@@ -1141,7 +1145,7 @@ def test_runCpHMD_successive_calls_append_to_one_log(tmp_path):
     assert steps == [10, 20, 30, 40]
 
 
-def test_runCpHMD_pushes_nonzero_current_state_into_context(dummy_simulation):
+def test_run_pushes_nonzero_current_state_into_context(dummy_simulation):
     # The sync also covers a non-zero starting state: bookkeeping in state 1 with the Context
     # still in state 0 must be reconciled before dynamics.
     sim = dummy_simulation
@@ -1149,18 +1153,19 @@ def test_runCpHMD_pushes_nonzero_current_state_into_context(dummy_simulation):
     nb, ctx = sim.nonbondedForce, sim.context
     sim.titrationSites[0].currentState = 1                        # desync: bookkeeping only
     assert _effective_charge(nb, ctx, 0) == pytest.approx(-0.5)    # Context still in state 0
-    sim.runCpHMD(0, 0)
+    sim.run(0)
     assert _effective_charge(nb, ctx, 0) == pytest.approx(0.3)     # state 1 pushed into Context
 
 
-def test_runCpHMD_fires_md_reporters_on_the_clean_clock():
-    # A standard OpenMM reporter attached to self.reporters fires during the MD portion of
-    # each iteration, at the clean (NCMC-restored) step count -- proving the documented
+def test_run_fires_md_reporters_on_the_clean_clock():
+    # A standard OpenMM reporter attached to self.reporters fires during the dynamics between
+    # the sweeps, at the clean (NCMC-restored) step count -- proving the documented
     # integration and that NCMC does not perturb what reporters see.
     sim = _live_as4_sim(pH=7.0)
     buf = StringIO()
     sim.reporters.append(app.StateDataReporter(buf, 10, step=True))
-    sim.runCpHMD(4, 10)
+    sim.titrationInterval = 10
+    sim.run(40)
 
     reported = [int(line) for line in buf.getvalue().splitlines()
                 if line and not line.startswith("#")]
@@ -1168,7 +1173,7 @@ def test_runCpHMD_fires_md_reporters_on_the_clean_clock():
 
 
 # ---------------------------------------------------------------------------
-# runCpHMD under a barostat: NPT structural sampling, fixed-volume switches
+# A run under a barostat: NPT structural sampling, fixed-volume switches
 # ---------------------------------------------------------------------------
 
 def _volume(context):
@@ -1250,7 +1255,7 @@ def _npt_as4_sim(pH=7.0, ncmcDriver=None, barostat_frequency=25, box=2.5, n_solv
     return sim, barostat
 
 
-def test_runCpHMD_under_a_barostat_switches_at_fixed_volume():
+def test_a_run_under_a_barostat_switches_at_fixed_volume():
     # End to end in NPT: the barostat samples the box during the structural MD, but every NCMC
     # switch runs at the volume it started from, and the barostat is handed back untouched.
     #
@@ -1261,7 +1266,8 @@ def test_runCpHMD_under_a_barostat_switches_at_fixed_volume():
     sim, barostat = _npt_as4_sim(ncmcDriver=driver, seed=1234)
     volume_start = _volume(sim.context)
 
-    sim.runCpHMD(4, 50)
+    sim.titrationInterval = 50
+    sim.run(200)
 
     assert driver.volumes                                              # switches really ran
     for before, after in driver.volumes:
@@ -1277,7 +1283,8 @@ def test_acceptance_rate_is_nan_before_any_move():
 
 def test_acceptance_counts_accumulate_over_a_run_and_reset():
     sim = _live_as4_sim(pH=7.0, seed=1234)                # deterministic attempt count
-    sim.runCpHMD(30, 2)
+    sim.titrationInterval = 2
+    sim.run(60)
 
     assert sim.titration.numAttempts > 0                   # non-null moves did occur
     assert sim.titration.numAccepted <= sim.titration.numAttempts

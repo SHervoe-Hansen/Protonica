@@ -63,9 +63,10 @@ Both engines come with reference energies calibrated for amber10/TIP3P (none are
 single-site protonation change, and a proton-transfer move that relocates a proton between two sites. Both are constructed to obey detailed balance without
 introducing a bias from the number of representational microstates. Electrostatics are treated with
 particle-mesh Ewald in explicit solvent, and the atoms allowed to relax during a switch may be
-restricted to the solvent alone or extended to the entire non-titrating system. The sampled
-protonation states are recorded in a crash-safe log, and a top-level `runCpHMD` driver interleaves
-the molecular dynamics with the titration attempts. pH replica exchange runs one simulation per pH
+restricted to the solvent alone or extended to the entire non-titrating system. A simulation is
+driven as in OpenMM: `step()` runs the molecular dynamics, `titrate()` makes one sweep of titration
+attempts, and `run()` interleaves the two; the sampled protonation states are recorded in a
+crash-safe log by a reporter. pH replica exchange runs one simulation per pH
 (one MPI rank each) and lets neighbouring pH values swap, so that a protein samples its conformations
 across the whole titration; `protonica.analysis` turns the logs of either kind of run into titration
 curves and fitted p*K*ₐ, and `protonica.demux` sorts the trajectories of a replica-exchange run into one
@@ -101,6 +102,7 @@ from openmm import app, unit as u
 from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
 from protonica.calibration import buildSolvatedModelCompound
+from protonica.reporters import ProtonationReporter
 
 ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
 sim = buildSolvatedModelCompound(
@@ -110,9 +112,9 @@ sim = buildSolvatedModelCompound(
     pressure=1.0 * u.bar, equilibrationSteps=50_000,   # the 1 bar the reference energies assume
 )
 sim.pH = 4.0
-sim.openProtonationLog("asp_states.pro", systemName="ACE-ASP-NME", overwrite=True)
-sim.runCpHMD(iterations=500, mdStepsPerIteration=1000)   # 500 sweeps · 2 ps MD each
-sim.closeProtonationLog()
+sim.titrationInterval = 1000                             # a titration sweep every 2 ps of MD
+sim.reporters.append(ProtonationReporter("asp_states.pro", 1000, systemName="ACE-ASP-NME"))
+sim.run(500_000)                                         # 1 ns of MD, 500 sweeps
 print(f"acceptance: {sim.acceptanceRate:.2f}")
 
 from protonica.analysis import TitrationCurves

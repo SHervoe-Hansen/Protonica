@@ -19,20 +19,24 @@ from protonica.demux import indexXTC
 from protonica.hybrid import HybridGBEngine
 from protonica.integrator import createCpHMDIntegrator
 from protonica.io import FRAME_LOG_FORMAT, isFrameLog, isVoidRecord, loadLog, readHeader
-from protonica.reporters import FrameLogReporter
+from protonica.reporters import FrameLogReporter, ProtonationReporter
 from protonica.tests.test_hybrid import _vacuum_compound
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
 
 
-def _simulation(res="AS4"):
-    """ACE-<res>-NME in vacuum with the hybrid engine; AS4 titrates within a few sweeps around pH 4."""
+def _simulation(res="AS4", seed=None):
+    """ACE-<res>-NME in vacuum with the hybrid engine; AS4 titrates within a few sweeps around pH 4.
+    With a ``seed`` the run repeats: the simulation's own random numbers and its starting velocities."""
     system, topology, positions, sites = _vacuum_compound(res)
     table = {"metadata": {"units": "kJ/mol"}, "residues": {res: {"default": -141.0}}}
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        engine=HybridGBEngine(relaxationSteps=2), referenceEnergies=table)
+                        engine=HybridGBEngine(relaxationSteps=2), referenceEnergies=table, seed=seed)
     sim.context.setPositions(positions)
-    sim.context.setVelocitiesToTemperature(sim.temperature)
+    if seed is None:
+        sim.context.setVelocitiesToTemperature(sim.temperature)
+    else:
+        sim.context.setVelocitiesToTemperature(sim.temperature, seed + 1)
     return sim
 
 
@@ -48,37 +52,49 @@ def _dcd_frames(path):
 
 def test_every_frame_gets_a_record_of_what_it_was_sampled_at(tmp_path):
     xtc, log = str(tmp_path / "run.xtc"), str(tmp_path / "run.frames.pro")
-    sim = _simulation()
+    sim = _simulation(seed=77)               # a seed with which the site changes state in these sweeps
     sim.pH = 4.0
+    sim.titrationInterval = 3
     initial = _states(sim)
-    sim.openProtonationLog(str(tmp_path / "run.pro"), systemName="AS4 in vacuum",
-                           ionicStrength=0.1, sync=False)
-    reporter = FrameLogReporter(app.XTCReporter(xtc, 3), log)
-    sim.reporters.append(reporter)
-    sim.runCpHMD(4, 3)                       # frames at steps 3, 6, 9, 12, each before its sweep
+    label = dict(systemName="AS4 in vacuum", ionicStrength=0.1)
+    states = ProtonationReporter(str(tmp_path / "run.pro"), 3, sync=False, **label)
+    reporter = FrameLogReporter(app.XTCReporter(xtc, 3), log, **label)
+    sim.reporters += [states, reporter]
+    after = []                               # the states every sweep ended in
+    sweep = sim.titration.runNCMCStage
+
+    def noting(*args, **kwargs):
+        done = sweep(*args, **kwargs)
+        after.append(_states(sim))
+        return done
+
+    sim.titration.runNCMCStage = noting
+    sim.run(12)                              # frames at steps 3, 6, 9, 12, each before its sweep
     sim.pH = 5.5
-    sim.runCpHMD(2, 3)                       # and at 15, 18
-    sim.closeProtonationLog()
+    sim.run(6)                               # and at 15, 18
+    states.close()
     reporter.close()
 
     frames = loadLog(log)
-    sweeps = loadLog(str(tmp_path / "run.pro"))
+    protonation = loadLog(str(tmp_path / "run.pro"))
     records = frames["records"]
     assert len(indexXTC(xtc)) == len(records) == 6
     assert [r["step"] for r in records] == [3, 6, 9, 12, 15, 18]
     assert [r["time"] for r in records] == pytest.approx([0.002 * r["step"] for r in records])
     assert [r["pH"] for r in records] == [4.0] * 4 + [5.5] * 2
-    # A frame is saved at the end of a cycle's MD, before the sweep that follows it: it holds the
-    # states the MD ran in, which are those the sweep before left behind.
-    assert records[0]["states"] == initial
-    for frame, sweep in zip(records[1:], sweeps["records"]):
-        assert frame["states"] == sweep["states"]
+    # A frame is saved at the end of a block of dynamics, before the sweep that follows it: it
+    # holds the states the dynamics ran in, which are those the sweep before left behind.
+    assert len(after) == 6 and len({tuple(s.items()) for s in after}) > 1      # the site titrated
+    assert [r["states"] for r in records] == [initial] + after[:-1]
+    # The protonation log, written at the same steps, holds the same records.
+    assert [(r["step"], r["pH"], r["states"]) for r in protonation["records"]] == \
+        [(r["step"], r["pH"], r["states"]) for r in records]
 
-    # The header says what kind of log this is and otherwise matches the simulation's own log.
+    # The header says what kind of log this is and otherwise matches the protonation log's.
     assert frames["format"] == FRAME_LOG_FORMAT and isFrameLog(readHeader(log))
     assert not isFrameLog(readHeader(str(tmp_path / "run.pro")))
     for key in ("residues", "temperature_K", "system_name", "ionic_strength_M"):
-        assert frames[key] == sweeps[key]
+        assert frames[key] == protonation[key]
 
 
 def test_the_header_is_taken_from_the_arguments_or_the_open_sweep_log(tmp_path):
@@ -180,11 +196,12 @@ def test_append_refuses_a_trajectory_that_does_not_fit_its_log(tmp_path):
         sim.step(2)
     del sim.reporters[-1]
 
-    # And a sweep log is not a frame log.
-    sim.openProtonationLog(str(tmp_path / "sweeps.pro"), sync=False)
-    sim.closeProtonationLog()
+    # And a protonation log is not a frame log.
+    states = ProtonationReporter(str(tmp_path / "states.pro"), 2, sync=False)
+    states.describeNextReport(sim)           # opens the log, as the simulation's first step would
+    states.close()
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2, append=True),
-                                          str(tmp_path / "sweeps.pro"), append=True))
+                                          str(tmp_path / "states.pro"), append=True))
     with pytest.raises(ValueError, match="not a frame log"):
         sim.step(2)
 
