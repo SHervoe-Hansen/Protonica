@@ -24,14 +24,14 @@ from protonica.demux import (demuxLogs, demuxXTC, frameLogPath, indexXTC, main, 
                              planDemux)
 from protonica.hybrid import HybridGBEngine
 from protonica.integrator import createCpHMDIntegrator
-from protonica.io import FRAME_LOG_FORMAT, SWEEP_LOG_FORMAT, CpHMDLogWriter, loadLog
+from protonica.io import FRAME_LOG_FORMAT, PROTONATION_LOG_FORMAT, CpHMDLogWriter, loadLog
 from protonica.replica_exchange import PHReplicaExchange, loadExchangeLog
 from protonica.reporters import FrameLogReporter, ProtonationReporter
 from protonica.tests.test_hybrid import _vacuum_compound
 from protonica.tests.test_replica_exchange import REFERENCE, _run_as_ranks
 
 _HEADER = {
-    "format": SWEEP_LOG_FORMAT, "system_name": "synthetic", "temperature_K": 298.15,
+    "format": PROTONATION_LOG_FORMAT, "system_name": "synthetic", "temperature_K": 298.15,
     "ionic_strength_M": 0.0,
     "residues": {"3": {"name": "AS4", "chain": "A", "resSeq": 4, "possible_states": [0, 1, 2, 3, 4]}},
 }
@@ -260,7 +260,7 @@ def test_ph_values_are_spelled_exactly_in_file_names():
     assert frameLogPath("replica.3.xtc", ".log") == "replica.3.log"
 
 
-def test_sweep_logs_are_sorted_into_one_log_per_ph(tmp_path):
+def test_protonation_logs_are_sorted_into_one_log_per_ph(tmp_path):
     logs = _replica_logs(tmp_path, system_name="HEWL")
     prefix = str(tmp_path / "sorted" / "pH_")
     os.mkdir(tmp_path / "sorted")
@@ -272,7 +272,7 @@ def test_sweep_logs_are_sorted_into_one_log_per_ph(tmp_path):
         assert [r["step"] for r in log["records"]] == _STEPS
         assert [r["states"]["3"] for r in log["records"]] == _REPLICA_AT[:, k].tolist()
         assert [r["time"] for r in log["records"]] == pytest.approx([0.002 * s for s in _STEPS])
-        assert log["format"] == SWEEP_LOG_FORMAT and log["system_name"] == "HEWL"
+        assert log["format"] == PROTONATION_LOG_FORMAT and log["system_name"] == "HEWL"
         assert log["residues"] == _HEADER["residues"]
 
     with pytest.raises(FileExistsError, match="already exist"):
@@ -362,7 +362,7 @@ def test_a_trajectory_is_only_sorted_by_a_frame_log_of_its_own(tmp_path):
     os.rename(tmp_path / "replica_1.frames.pro", tmp_path / "kept.pro")
     with pytest.raises(FileNotFoundError, match="replica_1.xtc has no frame log"):
         demuxXTC(trajectories, prefix)
-    # A sweep log is no substitute: nothing ties its records to the frames.
+    # A protonation log is no substitute: nothing ties its records to the frames.
     _log(tmp_path / "replica_1.frames.pro", _records(1), 1)
     with pytest.raises(ValueError, match="is not a frame log"):
         demuxXTC(trajectories, prefix)
@@ -396,12 +396,12 @@ def test_command_line_sorts_trajectories_and_logs_in_one_call(tmp_path, capsys):
     assert main(files + ["--out-prefix", prefix]) == 0
     printed = capsys.readouterr()
     assert "3 replicas · pH 2.0, 3.0, 4.5 · 6 frames per pH" in printed.out
-    assert "3 replicas · pH 2.0, 3.0, 4.5 · 6 sweep records per pH" in printed.out
+    assert "3 replicas · pH 2.0, 3.0, 4.5 · 6 records per pH" in printed.out
     assert "each with its .frames.pro" in printed.out and printed.err == ""
     written = sorted(name for name in os.listdir(tmp_path) if name.startswith("pH_"))
     assert written == sorted(f"pH_{label}{end}" for label in ("2.0", "3.0", "4.5")
                              for end in (".xtc", ".frames.pro", ".pro"))
-    assert loadLog(prefix + "3.0.pro")["format"] == SWEEP_LOG_FORMAT
+    assert loadLog(prefix + "3.0.pro")["format"] == PROTONATION_LOG_FORMAT
     assert loadLog(prefix + "3.0.frames.pro")["format"] == FRAME_LOG_FORMAT
 
     assert main(files + ["--out-prefix", prefix]) == 1           # nothing is replaced unasked
@@ -428,7 +428,7 @@ def test_command_line_says_what_it_cannot_sort(tmp_path, capsys):
     fails_with([str(tmp_path / "nothing_*.xtc")], "No file matches")
     dcd = tmp_path / "replica_0.dcd"
     dcd.write_bytes(b"")
-    fails_with([str(dcd)], "only XTC trajectories (.xtc) and protonation logs (.pro)")
+    fails_with([str(dcd)], "only XTC trajectories (.xtc) and protonation or frame logs (.pro)")
     # Two trajectories with the frame log of the third: neither a set of pairs nor of logs.
     fails_with(trajectories[:2] + [str(tmp_path / "replica_2.frames.pro")],
                "frame logs without their trajectory")

@@ -514,8 +514,9 @@ class TitrationManager:
 
         Call between phases whose acceptance you want to measure separately -- e.g. after
         equilibration, before production -- since the counters otherwise accumulate across
-        every :meth:`runNCMCStage` (and every
-        :meth:`~protonica.cphsimulation.CpHSimulation.runCpHMD`).
+        every :meth:`runNCMCStage` (every sweep of
+        :meth:`~protonica.cphsimulation.CpHSimulation.titrate` and
+        :meth:`~protonica.cphsimulation.CpHSimulation.run`).
         """
         self.numAttempts = 0
         self.numAccepted = 0
@@ -525,10 +526,12 @@ class TitrationManager:
     # NCMC stage: sweep every site once
     # ------------------------------------------------------------------
 
-    def runNCMCStage(self, record: bool = True) -> List[int]:
+    def runNCMCStage(self) -> List[int]:
         """
         Run one NCMC stage: sweep every titratable site once and return the resulting
-        protonation-state vector (one state index per site), which the IO layer records.
+        protonation-state vector (one state index per site). It is the sweep
+        :meth:`CpHSimulation.titrate <protonica.cphsimulation.CpHSimulation.titrate>` makes,
+        after its checks of the pH and of the Context.
 
         The MoveSet produces a partition of the sites (singletons dispatched to
         SingleSiteMove, pairs to PairTransferMove) in random order, drawn like every decision of
@@ -539,28 +542,19 @@ class TitrationManager:
         start of the stage, and passed to the MoveSet so it can pair spatially adjacent
         sites into proton transfers (when the move base includes them).
 
-        Once the sweep completes, one record is appended to the simulation's protonation
-        log (via :meth:`CpHSimulation.recordProtonationState`) -- a no-op unless a log was
-        opened with :meth:`CpHSimulation.openProtonationLog`. Recording here, after the
-        full sweep, guarantees every logged line reflects a state in which every site just
-        attempted to titrate. Pass ``record=False`` to skip that append for this stage
-        (e.g. equilibration sweeps taken with a log already open).
-
-        Parameters
-        ----------
-        record : bool, default=True
-            Whether to append the resulting state vector to the attached protonation log.
+        Nothing is written here: a record of the protonation states is a reporter's to write,
+        during the dynamics (:class:`~protonica.reporters.ProtonationReporter`).
 
         Notes
         -----
         During each NCMC switch the chosen selection (by default the non-water solute) is held
         FROZEN by the NCMC integrator's per-DOF mask, so only the complement relaxes; the
-        selection is configured by ``CpHSimulation``'s ``freeze`` argument. The whole sweep is
-        proposed up front, from one reading of the positions, which is sound because neither
-        proposal changes underneath itself: SingleSiteMove's ``log_q`` is position-independent,
-        and the neighbor pairing reads only geometry (never the protonation state), so with the
-        titratable residues frozen the neighbor graph -- and thus each pair's formation
-        probability -- is identical forward and reverse and cancels in the acceptance
+        selection is the engine's ``freeze`` (:class:`~protonica.ncmc.NCMCEngine`). The whole
+        sweep is proposed up front, from one reading of the positions, which is sound because
+        neither proposal changes underneath itself: SingleSiteMove's ``log_q`` is
+        position-independent, and the neighbor pairing reads only geometry (never the protonation
+        state), so with the titratable residues frozen the neighbor graph -- and thus each pair's
+        formation probability -- is identical forward and reverse and cancels in the acceptance
         (PairTransferMove keeps ``log_q = 0``).
 
         With ``freeze=None`` nothing is pinned and that last argument lapses, so a transfer may
@@ -586,12 +580,7 @@ class TitrationManager:
         for proposal in proposals:
             self._run_proposal(proposal)
 
-        stateVector = self.protonation.getStateVector()
-        if record:
-            # Log one line per completed sweep (no-op unless a log is attached). Reading the
-            # live currentState here keeps the record aligned with the returned vector.
-            self.simulation.recordProtonationState()
-        return stateVector
+        return self.protonation.getStateVector()
 
     def _checkProposalsAgainstFreeze(self, proposals) -> None:
         """Reject a multi-site proposal when nothing is frozen during the switch.

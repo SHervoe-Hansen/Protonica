@@ -1015,9 +1015,9 @@ def test_the_pre_screen_and_the_validator_use_the_family(ff):
 
 
 def test_titration_curves_read_the_termini_with_their_force_field(tmp_path):
-    from protonica.io import CpHMDLogWriter, SWEEP_LOG_FORMAT
+    from protonica.io import CpHMDLogWriter, PROTONATION_LOG_FORMAT
     from protonica.analysis import TitrationCurves
-    header = {"format": SWEEP_LOG_FORMAT, "system_name": "x", "temperature_K": 300.0, "ionic_strength_M": 0.0,
+    header = {"format": PROTONATION_LOG_FORMAT, "system_name": "x", "temperature_K": 300.0, "ionic_strength_M": 0.0,
               "residues": {"0": {"name": "NALA", "chain": "A", "resSeq": 1, "possible_states": [0, 1]},
                            "5": {"name": "CALA4", "chain": "A", "resSeq": 6, "possible_states": list(range(5))}}}
     path = str(tmp_path / "a.pro")

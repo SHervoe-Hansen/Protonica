@@ -7,10 +7,10 @@ Two layers:
 * io.py directly -- header/record round-trip through both the dict and dense-list state
   forms, streaming vs. eager reads, and the crash-recovery guarantee (a torn trailing
   record is truncated on reopen, and appending resumes cleanly).
-* the simulation wiring -- ``openProtonationLog`` builds the header from the titratable
-  sites (name / chain / resSeq / possible_states, with a topology-less fallback), and one
-  record is appended per completed ``runNCMCStage`` sweep (suppressible, and a no-op when
-  no log is attached), with step / time / pH read from the running context.
+* the simulation wiring -- a reporter's log gets its header from the simulation's titratable
+  sites (name / chain / resSeq / possible_states, with a topology-less fallback), and a
+  record's step is the MD clock, which a titration sweep leaves where it was. What the
+  reporters write, and when, is tested in test_reporters.py.
 """
 import math
 import os
@@ -29,7 +29,7 @@ from protonica.io import (
     isFrameLog,
     isVoidRecord,
     FRAME_LOG_FORMAT,
-    SWEEP_LOG_FORMAT,
+    PROTONATION_LOG_FORMAT,
     REC_MAGIC,
     RECORD_FIXED,
     U64,
@@ -38,6 +38,7 @@ from protonica.io import (
 )
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
+from protonica.reporters import ProtonationReporter
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 from protonica.moves import MoveSet
 
@@ -539,9 +540,9 @@ def test_flush_makes_records_readable_while_the_log_is_open(tmp_path):
     assert len(loadLog(path)["records"]) == 2
 
 
-def test_frame_logs_are_told_from_sweep_logs_by_their_format(tmp_path):
+def test_frame_logs_are_told_from_protonation_logs_by_their_format(tmp_path):
     # The strings are written into every log: changing one orphans the logs that hold the other.
-    assert SWEEP_LOG_FORMAT == "CpHMD_protonation_states_v1"
+    assert PROTONATION_LOG_FORMAT == "CpHMD_protonation_states_v1"
     assert FRAME_LOG_FORMAT == "CpHMD_trajectory_frames_v1"
     sweeps, frames = str(tmp_path / "run.pro"), str(tmp_path / "run.frames.pro")
     CpHMDLogWriter.create(sweeps, _header(), sync=False).close()
@@ -711,11 +712,19 @@ def _topology_less_sim(pH=7.0):
 # Simulation wiring: header construction
 # ---------------------------------------------------------------------------
 
-def test_open_log_builds_header_from_sites(tmp_path):
+def _opened_and_closed(sim, path, **label):
+    """A new log of ``sim``, opened as a reporter opens it (when the simulation first asks when a
+    record is due) and closed again without a record."""
+    reporter = ProtonationReporter(path, 1, sync=False, **label)
+    reporter.describeNextReport(sim)
+    reporter.close()
+
+
+def test_a_reporters_log_gets_its_header_from_the_sites(tmp_path):
     sim = _two_site_header_sim()
+    sim.pH = 7.0
     path = str(tmp_path / "run.logbin")
-    sim.openProtonationLog(path, systemName="dipeptide", ionicStrength=0.1)
-    sim.closeProtonationLog()
+    _opened_and_closed(sim, path, systemName="dipeptide", ionicStrength=0.1)
 
     header = readHeader(path)
     assert header["system_name"] == "dipeptide"
@@ -731,8 +740,7 @@ def test_open_log_builds_header_from_sites(tmp_path):
 def test_topology_less_header_falls_back_to_residue_index(tmp_path):
     sim = _topology_less_sim()
     path = str(tmp_path / "topo_less.logbin")
-    sim.openProtonationLog(path)
-    sim.closeProtonationLog()
+    _opened_and_closed(sim, path)
 
     res = readHeader(path)["residues"]["5"]                  # residueIndex 5 -> key "5"
     assert res["chain"] == ""                                 # no topology -> empty chain
@@ -741,122 +749,28 @@ def test_topology_less_header_falls_back_to_residue_index(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Simulation wiring: one record per completed sweep
+# Simulation wiring: a record's step is the MD clock
 # ---------------------------------------------------------------------------
-
-def test_run_ncmc_stage_appends_one_record_per_sweep(tmp_path):
-    sim = _live_single_site(pH=7.0)
-    path = str(tmp_path / "sweeps.logbin")
-    sim.openProtonationLog(path, sync=False)
-
-    n_sweeps = 6
-    last_vec = None
-    for _ in range(n_sweeps):
-        last_vec = sim.titration.runNCMCStage()
-    sim.closeProtonationLog()
-
-    records = loadLog(path, statesAsDict=True)["records"]
-    assert len(records) == n_sweeps                           # exactly one line per sweep
-    # Every record carries the pH it was sampled at and a valid AS4 state index.
-    assert all(r["pH"] == pytest.approx(7.0) for r in records)
-    assert all(r["states"]["0"] in (0, 1) for r in records)
-    # The final logged state matches the sweep's returned vector (and the live bookkeeping).
-    assert records[-1]["states"]["0"] == last_vec[0]
-    assert records[-1]["states"]["0"] == sim.protonation.getStateVector()[0]
-
-
-def test_record_step_defaults_to_md_clock(tmp_path):
-    # step defaults to currentStep, which tracks structural MD only. With 10 MD steps
-    # between outputs, the logged step advances by exactly 10 each time -- NCMC switching
-    # in the sweep does not perturb it.
-    sim = _live_single_site(pH=7.0)
-    path = str(tmp_path / "mdclock.logbin")
-    sim.openProtonationLog(path, sync=False)
-    for _ in range(3):
-        sim.step(10)                                         # structural MD between outputs
-        sim.titration.runNCMCStage()
-    sim.closeProtonationLog()
-
-    steps = [r["step"] for r in loadLog(path)["records"]]
-    assert steps == [10, 20, 30]                             # advances only with MD, by 10
-
 
 def test_ncmc_switch_does_not_advance_md_clock(tmp_path):
     # Regression: the NCMC switch snapshots and restores the context step count/time, so a
-    # sweep that fires a real switch (previously +~140 steps) leaves the MD clock untouched.
+    # sweep that fires a real switch (previously +~140 steps) leaves the MD clock untouched,
+    # and the records that follow it are at the steps the dynamics reached.
     sim = _live_single_site(pH=7.0, seed=12)                 # this seed fires a real switch
     assert sim.currentStep == 0
     path = str(tmp_path / "restored.logbin")
-    sim.openProtonationLog(path, sync=False)
-    sim.titration.runNCMCStage()
-    sim.closeProtonationLog()
+    reporter = ProtonationReporter(path, 10, sync=False)
+    sim.reporters.append(reporter)
+    sim.titrate()
     assert sim.titration.numSwitches == 1                    # or the rest would assert nothing
-
     assert sim.currentStep == 0                              # switch restored the clock
-    assert loadLog(path)["records"][0]["step"] == 0
+    assert sim.context.getState().getTime().value_in_unit(u.picosecond) == 0.0
 
+    for _ in range(3):
+        sim.step(10)                                         # structural MD between sweeps
+        sim.titrate()
+    reporter.close()
+    records = loadLog(path)["records"]
+    assert [r["step"] for r in records] == [10, 20, 30]      # advances only with MD, by 10
+    assert [r["time"] for r in records] == pytest.approx([0.02, 0.04, 0.06])
 
-def test_record_step_and_time_overridable(tmp_path):
-    # A driver that wants a different step/time convention can pass them explicitly.
-    sim = _live_single_site(pH=7.0)
-    path = str(tmp_path / "explicit.logbin")
-    sim.openProtonationLog(path, sync=False)
-    sim.recordProtonationState(step=1000, time=12.5)
-    sim.closeProtonationLog()
-
-    rec = loadLog(path)["records"][0]
-    assert rec["step"] == 1000
-    assert rec["time"] == pytest.approx(12.5)
-
-
-def test_record_false_suppresses_append(tmp_path):
-    sim = _live_single_site(pH=7.0)
-    path = str(tmp_path / "suppressed.logbin")
-    sim.openProtonationLog(path, sync=False)
-
-    sim.titration.runNCMCStage(record=False)               # sweep runs, but nothing logged
-    sim.closeProtonationLog()
-
-    assert loadLog(path)["records"] == []
-
-
-def test_record_is_noop_without_open_log(tmp_path):
-    sim = _live_single_site(pH=7.0)
-    # No log attached: neither the explicit call nor a sweep should raise or write anything.
-    assert sim.protonationLog is None
-    sim.recordProtonationState()
-    vec = sim.titration.runNCMCStage()
-    assert len(vec) == 1
-    assert not any(p.suffix == ".logbin" for p in tmp_path.iterdir())
-
-
-def test_recorded_states_match_statevector_dict_keys(tmp_path):
-    sim = _live_single_site(pH=7.0)
-    path = str(tmp_path / "keys.logbin")
-    sim.openProtonationLog(path, sync=False)
-    sim.recordProtonationState()                             # record without a sweep
-    sim.closeProtonationLog()
-
-    rec = loadLog(path, statesAsDict=True)["records"][0]
-    # Keyed by str(residueIndex); value is the site's live currentState.
-    assert rec["states"] == {"0": sim.titrationSites[0].currentState}
-
-
-def test_record_without_pH_raises(tmp_path):
-    sim = _topology_less_sim()
-    # Clear the pH the fixture set, to hit the "no pH" guard on recording.
-    sim.pH = None
-    sim.openProtonationLog(str(tmp_path / "nopH.logbin"), sync=False)
-    with pytest.raises(AttributeError):
-        sim.recordProtonationState()
-    sim.closeProtonationLog()
-
-
-def test_close_log_is_idempotent(tmp_path):
-    sim = _live_single_site(pH=7.0)
-    sim.openProtonationLog(str(tmp_path / "close.logbin"), sync=False)
-    assert sim.protonationLog is not None
-    sim.closeProtonationLog()
-    assert sim.protonationLog is None
-    sim.closeProtonationLog()                                # second close is a safe no-op
-    assert sim.protonationLog is None

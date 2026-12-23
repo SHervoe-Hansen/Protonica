@@ -1,9 +1,10 @@
 """
 analysis.py: Titration curves and pKa values from Protonica protonation logs.
 
-Every constant-pH run writes a protonation log (see :mod:`protonica.io`) with one record per titration
-sweep: the protonation state of every site and the pH the sweep ran at. This module turns any set of
-such logs into titration curves and fitted pKa values::
+A constant-pH run writes a protonation log (a :class:`~protonica.reporters.ProtonationReporter`, in
+the format of :mod:`protonica.io`), every record of which holds the protonation state of every site
+and the pH at one step of the run. This module turns any set of such logs into titration curves and
+fitted pKa values::
 
     from protonica.analysis import TitrationCurves
 
@@ -20,9 +21,9 @@ or, from the command line::
 Records are grouped by the pH stored in each record, across all logs, and ordered by MD step within
 a pH. For independent runs (one log per pH) that is simply each file; for pH replica exchange, whose
 replicas each visit many pH values, it reassembles one continuous time series per pH from whichever
-replica held that pH at each sweep.
+replica held that pH at each record's step.
 
-The curves are computed from sweep logs. A frame log (written beside a trajectory by
+The curves are computed from protonation logs. A frame log (written beside a trajectory by
 :class:`~protonica.reporters.FrameLogReporter`) holds the states at the moments frames were saved,
 which would count those moments twice, so frame logs among the files are left out, and said to be.
 Given frame logs alone, the curves are those of the saved frames.
@@ -104,7 +105,7 @@ def blockAverage(sequence: Sequence[int], *, burnin: float = 0.4, blocks: int = 
     Parameters
     ----------
     sequence : sequence of int
-        One 0/1 flag per sweep (1 = protonated).
+        One 0/1 flag per record (1 = protonated).
     burnin : float, default=0.4
         Fraction of the series discarded from the start.
     blocks : int, default=10
@@ -156,7 +157,7 @@ def _expand(paths: Union[PathOrPattern, Iterable[PathOrPattern]]) -> List[str]:
     return sorted(files)
 
 
-def _sweep_logs(files: List[str]) -> Tuple[List[str], str]:
+def _protonation_logs(files: List[str]) -> Tuple[List[str], str]:
     """
     Leave the frame logs out of a list of logs, unless it holds nothing else.
 
@@ -167,7 +168,7 @@ def _sweep_logs(files: List[str]) -> Tuple[List[str], str]:
         return files, ""
     note = (f"{len(frame_logs)} frame log{'' if len(frame_logs) == 1 else 's'} left out "
             f"({os.path.basename(frame_logs[0])}{', ...' if len(frame_logs) > 1 else ''}): the curves "
-            f"are computed from the sweep logs.")
+            f"are computed from the protonation logs.")
     return [path for path in files if path not in frame_logs], note
 
 
@@ -180,7 +181,7 @@ def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
     ----------
     paths : str or path-like, glob pattern, or iterable of them
         The logs: one per pH for independent runs, one per replica for pH replica exchange. Frame
-        logs among sweep logs are left out, with a warning.
+        logs among protonation logs are left out, with a warning.
 
     Returns
     -------
@@ -200,7 +201,7 @@ def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
     files = _expand(paths)
     if not files:
         raise FileNotFoundError(f"No protonation logs match {paths!r}.")
-    files, left_out = _sweep_logs(files)
+    files, left_out = _protonation_logs(files)
     if left_out:
         warnings.warn(left_out, stacklevel=2)
     residues: Optional[Dict[str, Any]] = None
@@ -407,7 +408,7 @@ class TitrationCurves:
             residue it has no states for (an ff19SB terminus, NALA or CALA4, read with the shipped
             amber10 file) is left out, with a warning.
         """
-        files, left_out = _sweep_logs(_expand(paths))
+        files, left_out = _protonation_logs(_expand(paths))
         if left_out:
             warnings.warn(left_out, stacklevel=2)
         residues, series = seriesByPH(files)
@@ -596,7 +597,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         with open(args.reference, encoding="utf-8") as handle:
             reference = {int(k): v for k, v in json.load(handle).items()}
     # A pattern such as "replica_*.pro" also matches the frame logs beside the trajectories.
-    logs, left_out = _sweep_logs(_expand(args.logs))
+    logs, left_out = _protonation_logs(_expand(args.logs))
     if left_out:
         print(left_out)
     curves = TitrationCurves.fromLogs(logs or args.logs, burnin=args.burnin)

@@ -1,10 +1,11 @@
 """
-Tests for protonica.reporters: the frame log written beside a trajectory.
+Tests for protonica.reporters: the frame log written beside a trajectory, and the protonation log.
 
 A real constant-pH simulation of a model compound writes an XTC trajectory through a
 FrameLogReporter. The log must then hold one record per frame with the step, pH and protonation
 states the frame was sampled at, stay paired with the trajectory when a run is continued, and
-never leave a frame behind whose pH is unknown without saying so.
+never leave a frame behind whose pH is unknown without saying so. A ProtonationReporter writes
+the same kind of record at an interval of steps: at a step with a sweep, what stood before it.
 """
 import os
 import struct
@@ -12,15 +13,17 @@ import warnings
 
 import pytest
 import openmm as mm
-from openmm import app
+from openmm import app, unit
 
 from protonica.cphsimulation import CpHSimulation
 from protonica.demux import indexXTC
 from protonica.hybrid import HybridGBEngine
 from protonica.integrator import createCpHMDIntegrator
-from protonica.io import FRAME_LOG_FORMAT, isFrameLog, isVoidRecord, loadLog, readHeader
+from protonica.io import (FRAME_LOG_FORMAT, PROTONATION_LOG_FORMAT, isFrameLog, isVoidRecord, loadLog,
+                          readHeader)
 from protonica.reporters import FrameLogReporter, ProtonationReporter
 from protonica.tests.test_hybrid import _vacuum_compound
+from protonica.tests.test_verbs import _simulation as _verbs_simulation
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
 
@@ -97,27 +100,38 @@ def test_every_frame_gets_a_record_of_what_it_was_sampled_at(tmp_path):
         assert frames[key] == protonation[key]
 
 
-def test_the_header_is_taken_from_the_arguments_or_the_open_sweep_log(tmp_path):
+def test_the_header_is_taken_from_the_arguments_alone(tmp_path):
     xtc, log = str(tmp_path / "run.xtc"), str(tmp_path / "run.frames.pro")
     sim = _simulation()
     sim.pH = 4.0
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log, sync=True))
     sim.step(2)
     sim.reporters.pop().close()
-    header = readHeader(log)                 # no sweep log open: the defaults
+    header = readHeader(log)                 # nothing given: the defaults
     assert header["system_name"] == "Protonica" and header["ionic_strength_M"] == 0.0
     assert isFrameLog(header) and len(loadLog(log)["records"]) == 1
 
-    sim.openProtonationLog(str(tmp_path / "run.pro"), systemName="AS4 in vacuum",
-                           ionicStrength=0.15, sync=False)
+    # A protonation log written beside it lends the frame log nothing: each has its own arguments.
+    states = ProtonationReporter(str(tmp_path / "run.pro"), 2, systemName="AS4 in vacuum",
+                                 ionicStrength=0.15, sync=False)
+    sim.reporters.append(states)
+    sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log))
+    sim.step(2)
+    sim.reporters.pop().close()
+    header = readHeader(log)
+    assert header["system_name"] == "Protonica" and header["ionic_strength_M"] == 0.0
+
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log, systemName="frames",
                                           ionicStrength=0.3))
     sim.step(2)
     sim.reporters.pop().close()
-    sim.closeProtonationLog()
-    header = readHeader(log)                 # the arguments win over the open sweep log
+    sim.reporters.remove(states)
+    states.close()
+    header = readHeader(log)                 # what was given
     assert header["system_name"] == "frames" and header["ionic_strength_M"] == 0.3
-    assert header["residues"] == readHeader(str(tmp_path / "run.pro"))["residues"]
+    protonation = readHeader(str(tmp_path / "run.pro"))
+    assert protonation["system_name"] == "AS4 in vacuum" and protonation["ionic_strength_M"] == 0.15
+    assert header["residues"] == protonation["residues"]
 
 
 def test_a_new_reporter_starts_both_files_afresh(tmp_path):
@@ -286,13 +300,6 @@ def test_it_wraps_reporters_of_constant_ph_simulations_only(tmp_path):
 # ProtonationReporter: the protonation log as a reporter
 # ---------------------------------------------------------------------------
 
-from openmm import unit                                                   # noqa: E402
-
-from protonica.io import SWEEP_LOG_FORMAT                                 # noqa: E402
-from protonica.reporters import ProtonationReporter                       # noqa: E402
-from protonica.tests.test_verbs import _simulation as _verbs_simulation   # noqa: E402
-
-
 def _recorded(path):
     return [(r["step"], r["pH"], list(r["states"].values())) for r in loadLog(str(path))["records"]]
 
@@ -316,7 +323,7 @@ def test_the_protonation_reporter_writes_what_stood_before_each_sweep(tmp_path):
     assert first["time"] == pytest.approx(5 * 0.002) and list(first["states"]) == ["0"]
     # The file is the container the logs have always been, read by the same code.
     header = readHeader(str(path))
-    assert header["format"] == SWEEP_LOG_FORMAT
+    assert header["format"] == PROTONATION_LOG_FORMAT
     assert (header["system_name"], header["ionic_strength_M"]) == ("AS4 and a water", pytest.approx(0.15))
     assert header["temperature_K"] == pytest.approx(298.15) or header["temperature_K"] > 0
 
@@ -339,6 +346,11 @@ def test_the_protonation_reporter_records_dynamics_alone_and_any_interval(tmp_pa
     sim.reporters[:] = [ProtonationReporter(unsynced, 4, sync=False)]
     sim.step(8)
     assert [step for step, _, _ in _recorded(unsynced)] == [40, 44]      # read while it is still open
+    # A reporter is called at steps: sweeps with no dynamics between them leave no record.
+    sim.run(0)
+    for _ in range(3):
+        sim.titrate()
+    assert [step for step, _, _ in _recorded(unsynced)] == [40, 44]
 
 
 def test_a_new_log_replaces_the_file_and_a_continued_one_goes_on(tmp_path):

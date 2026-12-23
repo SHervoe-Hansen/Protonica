@@ -120,7 +120,7 @@ For every pH of the ladder it writes three files, named after the pH as in `pH_4
 |---|---|
 | `pH_<value>.xtc` | The frames sampled at that pH, in order of time. |
 | `pH_<value>.frames.pro` | Its frame log: the step, time and protonation states of each frame. |
-| `pH_<value>.pro` | The sweep records at that pH. |
+| `pH_<value>.pro` | The records of the protonation logs at that pH. |
 
 The option `--out-prefix` replaces the `pH_` and may hold a directory, `--overwrite` replaces files
 that exist, and `--frame-log-suffix` names the frame logs when they were not given the usual
@@ -133,12 +133,12 @@ coordinates a second time, and needs no trajectory library. Only the step and ti
 header are replaced, by those of the simulation. A run that was killed leaves the replicas with files
 of unequal length; the steps every replica has are kept, and the command says what it left out.
 
-The sorted sweep logs hold the same records as the replicas' logs in another order, so
+The sorted protonation logs hold the same records as the replicas' logs in another order, so
 {mod}`protonica.analysis` gives the same curves from either set and should be given one of them. A
 pattern such as `"replica_*.pro"` also matches the frame logs; the analysis leaves those out and says
-so, since their records repeat moments the sweep logs already hold.
+so, since their records repeat moments the protonation logs already hold.
 
-The frame log is a protonation log like any other (see {doc}`running-cphmd`), so the protonation
+The frame log has the format of a protonation log (see {doc}`running-cphmd`), so the protonation
 states that go with a frame are read with {func}`~protonica.io.loadLog`:
 
 ```python

@@ -8,18 +8,23 @@ replica-exchange run, where a replica's file is a patchwork of all the pH values
 step a frame carries is no way back to them either, since OpenMM's XTC and DCD writers number
 frames by their count times the report interval, not by the simulation step.
 
-:class:`FrameLogReporter` therefore wraps the reporter that writes the trajectory and, in the same
-call that writes a frame, appends one record to a *frame log* beside it: the simulation step and
-time, the pH, and the state of every titratable residue, as they were when the frame was written.
-Record ``i`` describes frame ``i``, so the pair stays in step whatever the report interval and
-however the trajectory was written. The frame log is a protonation log in the format of
-:mod:`protonica.io`, marked as a frame log in its header (:data:`~protonica.io.FRAME_LOG_FORMAT`);
-:mod:`protonica.demux` reads it to sort the frames of a replica-exchange run by pH.
+Two reporters write them down, each to a log in the container of :mod:`protonica.io`.
 
-The sweep log of :meth:`~protonica.cphsimulation.CpHSimulation.openProtonationLog` is not a
-substitute. It has one record per titration sweep, at intervals of its own, and a frame written on
-the last MD step of a cycle precedes that cycle's sweep, whose record carries the same step but the
-states the sweep ended in.
+:class:`ProtonationReporter` writes a *protonation log*: every ``reportInterval`` steps one record
+with the simulation's step and time, the pH, and the state of every titratable residue. The
+titration curves are computed from it (:mod:`protonica.analysis`).
+
+:class:`FrameLogReporter` wraps the reporter that writes the trajectory and, in the same call that
+writes a frame, appends one record to a *frame log* beside it: the simulation step and time, the
+pH, and the state of every titratable residue, as they were when the frame was written. Record
+``i`` describes frame ``i``, so the pair stays in step whatever the report interval and however the
+trajectory was written. The frame log has the format of a protonation log and is marked as a frame
+log in its header (:data:`~protonica.io.FRAME_LOG_FORMAT`); :mod:`protonica.demux` reads it to sort
+the frames of a replica-exchange run by pH.
+
+A protonation log written at the trajectory's interval is not a substitute. Its records are tied
+to steps, which the frames of a trajectory file do not carry, so the two line up only as long as
+both reporters were attached, and continued, together.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -145,7 +150,7 @@ class ProtonationReporter:
         given). Only read for a new log.
     sync : bool, default=True
         ``fsync`` every record, which makes it survive a crash of the machine and not only of the
-        process. At one record per sweep the cost is not felt.
+        process. At one record per titration sweep the cost is not felt.
 
     Attributes
     ----------
@@ -308,7 +313,7 @@ class FrameLogReporter:
     The wrapped reporter decides when a frame is due and writes it as it always does. Each time it
     does, one record goes to the frame log: the simulation's step and time, its pH, and the current
     state of every titratable residue. The states are those the frame's coordinates were sampled in,
-    which for a frame on the last MD step of a cycle are the ones *before* that cycle's sweep. The
+    which for a frame at a step with a titration sweep are the ones *before* that sweep. The
     record is handed to the operating system before :meth:`report` returns, so a run that is killed
     leaves a trajectory and a log of equal length (see ``append`` for the one exception).
 
@@ -329,11 +334,10 @@ class FrameLogReporter:
         those frames as unknown (:func:`~protonica.io.isVoidRecord`), and a warning says so.
         If it has fewer, or ends in a half-written frame, a ``ValueError`` says what to do.
     systemName : str, optional
-        Label stored in the log's header. Defaults to that of the simulation's open sweep log, or
-        ``"Protonica"`` when none is open.
+        A label stored in the log's header (``"Protonica"`` if not given). Only read for a new log.
     ionicStrength : openmm.unit.Quantity or float, optional
-        Ionic strength (a bare number is in mol/L), stored in the header as metadata. Defaults
-        likewise, to that of the open sweep log or 0.
+        The ionic strength (a bare number is in mol/L), stored in the header as metadata (0 if not
+        given). Only read for a new log.
     sync : bool, default=False
         ``fsync`` every record, which makes it survive a crash of the machine and not only of the
         process. Slower; rarely worth it, since the trajectory is not written that way either.
@@ -412,20 +416,12 @@ class FrameLogReporter:
             On the first frame of a continued log (``append=True``) that does not fit its
             trajectory or this simulation; see ``append``.
         """
-        from openmm import unit
-
         # Everything the record needs is read before the frame is written, so that a simulation
         # that cannot say its pH leaves no frame without a record behind.
         if self.writer is None:
             self._open(simulation)
             self._append = True                         # reopened after close(), it continues
-        record = dict(
-            step=int(simulation.currentStep),
-            time=float(state.getTime().value_in_unit(unit.picosecond)),
-            pH=float(simulation.pH),
-            states={str(site.residueIndex): int(site.currentState)
-                    for site in simulation.titrationSites},
-        )
+        record = _recordOf(simulation, state)
         self._reporter.report(simulation, state)
         self.writer.append(**record)
         self.writer.flush()
@@ -446,25 +442,10 @@ class FrameLogReporter:
 
     def _open(self, simulation: Any) -> None:
         """Create the frame log, or reopen it in step with the trajectory it continues."""
-        for needed in ("titrationSites", "_buildLogHeader"):
-            if not hasattr(simulation, needed):
-                raise TypeError("FrameLogReporter records the pH and protonation states of a "
-                                f"CpHSimulation; {type(simulation).__name__} has none.")
-        try:
-            simulation.pH                               # noqa: B018 (raises if the pH is not set yet)
-        except AttributeError:
-            if "pH" in dir(simulation):
-                raise                                   # a CpHSimulation whose pH is not set
-            raise TypeError("FrameLogReporter records the pH and protonation states of a "
-                            f"CpHSimulation; {type(simulation).__name__} has no pH.") from None
-
-        sweep_log = getattr(simulation, "protonationLog", None)
-        defaults = sweep_log.header if sweep_log is not None else {}
+        _requireCpHSimulation(simulation, "FrameLogReporter")
         header = simulation._buildLogHeader(
-            self._system_name if self._system_name is not None
-            else defaults.get("system_name", "Protonica"),
-            self._ionic_strength_M if self._ionic_strength_M is not None
-            else defaults.get("ionic_strength_M", 0.0),
+            self._system_name if self._system_name is not None else "Protonica",
+            self._ionic_strength_M if self._ionic_strength_M is not None else 0.0,
             FRAME_LOG_FORMAT)
 
         if not self._append:
@@ -475,8 +456,8 @@ class FrameLogReporter:
         try:
             if not isFrameLog(writer.header):
                 raise ValueError(f"'{self.path}' is not a frame log (its format is "
-                                 f"{writer.header.get('format')!r}); a sweep log cannot be continued "
-                                 f"as one.")
+                                 f"{writer.header.get('format')!r}); a protonation log cannot be "
+                                 f"continued as one.")
             if writer.header["residues"] != header["residues"]:
                 raise ValueError(f"The frame log '{self.path}' was written for other titratable "
                                  f"residues than this simulation has.")

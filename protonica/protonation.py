@@ -527,8 +527,8 @@ class ProtonationController:
         restores). Otherwise the Context's state vector: a state file or a checkpoint was loaded
         straight into the Context, or the Context was reinitialized, and the bookkeeping does not
         know. :meth:`pushCurrentState` would overwrite those states with the bookkeeping's and
-        :meth:`pullCurrentState` adopts them; :meth:`~protonica.cphsimulation.CpHSimulation.runCpHMD`
-        warns before it pushes.
+        :meth:`pullCurrentState` adopts them; :meth:`~protonica.cphsimulation.CpHSimulation.run`
+        and :meth:`~protonica.cphsimulation.CpHSimulation.titrate` warn before they push.
         """
         held = self.getContextStateVector()
         if any(state is None for state in held) or held == self._written:

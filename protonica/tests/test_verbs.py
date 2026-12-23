@@ -80,30 +80,32 @@ def test_the_cadence_is_the_step_counts_and_not_the_calls():
     assert sweeps == [5, 10, 15, 20, 21, 24] and sim.currentStep == 25
 
 
-def test_run_is_the_dynamics_and_the_sweeps_of_the_loop_it_replaces():
-    # runCpHMD(a, b) is run(a * b) at an interval of b: the same dynamics, the same sweeps, in the
-    # same order. One simulation is built and run before the next is built (on the Reference
-    # platform every Context seeds, when it is created, the one generator all of them draw from).
-    old = _simulation(titrationInterval=5)
-    states_old = []
+def test_run_is_the_loop_of_step_and_titrate_written_out():
+    # run(a * b) at an interval of b is step(b) and titrate(), a times: the same dynamics, the same
+    # sweeps, in the same order. One simulation is built and run before the next is built (on the
+    # Reference platform every Context seeds, when it is created, the one generator all of them
+    # draw from).
+    loop = _simulation(titrationInterval=5)
+    states_loop = []
     for _ in range(6):
-        old.runCpHMD(1, 5)
-        states_old.append(old.protonation.getStateVector()[0])
-    result_old = (_positions(old), old.currentStep, old.titration.numAttempts, old.titration.numSwitches)
+        loop.step(5)
+        loop.titrate()
+        states_loop.append(loop.protonation.getStateVector()[0])
+    result_loop = (_positions(loop), loop.currentStep, loop.titration.numAttempts, loop.titration.numSwitches)
 
     new = _simulation(titrationInterval=5)
     states_new = []
     for _ in range(6):
         new.run(5)
         states_new.append(new.protonation.getStateVector()[0])
-    assert states_new == states_old
-    assert (_positions(new), new.currentStep, new.titration.numAttempts, new.titration.numSwitches) == result_old
-    assert result_old[3] > 0                               # switches were run
+    assert states_new == states_loop
+    assert (_positions(new), new.currentStep, new.titration.numAttempts, new.titration.numSwitches) == result_loop
+    assert result_loop[3] > 0                              # switches were run
 
     # ... and in one call as in six.
     once = _simulation(titrationInterval=5)
     once.run(30)
-    assert (_positions(once), once.currentStep, once.titration.numAttempts, once.titration.numSwitches) == result_old
+    assert (_positions(once), once.currentStep, once.titration.numAttempts, once.titration.numSwitches) == result_loop
 
 
 def test_reporters_write_before_the_sweep_of_their_step():
@@ -158,7 +160,7 @@ def test_titrate_is_one_sweep_and_leaves_the_clock_where_it_was():
     # Sweeps with no dynamics between them: a single two-state site attempts at most once in each.
     for _ in range(40):
         sim.titrate()
-    assert len(sweeps) == 41 and sim.currentStep == 7
+    assert len(sweeps) == 41 and sim.currentStep == 7 and sim.context.getState().getTime() == time
     assert 0 < sim.titration.numAttempts <= 41 and sim.titration.numSwitches == sim.titration.numAttempts
 
 

@@ -13,11 +13,13 @@ fsync'd, so the log survives a hard crash. :func:`loadLog` reads a whole log eag
 :func:`iterRecords` streams it without holding every record in memory.
 
 Two kinds of log share this container, told apart by the ``format`` string of the header
-(:func:`isFrameLog`). A *sweep log* (:data:`SWEEP_LOG_FORMAT`) holds one record per titration
-sweep and is what the titration curves are computed from. A *frame log*
-(:data:`FRAME_LOG_FORMAT`) holds one record per frame of a trajectory file, written with that
-frame, and is what tells a frame's pH and protonation states afterwards (see
-:mod:`protonica.reporters` and :mod:`protonica.demux`).
+(:func:`isFrameLog`). A *protonation log* (:data:`PROTONATION_LOG_FORMAT`) is written at an
+interval of MD steps, like a trajectory, by a :class:`~protonica.reporters.ProtonationReporter`,
+and is what the titration curves are computed from. A *frame log* (:data:`FRAME_LOG_FORMAT`) holds
+one record per frame of a trajectory file, written with that frame, and is what tells a frame's pH
+and protonation states afterwards (see :mod:`protonica.reporters` and :mod:`protonica.demux`). In
+both, a record holds the states the dynamics up to its step ran in: at a step at which a titration
+sweep is made as well, the record is written first.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -73,9 +75,11 @@ from typing import Any, BinaryIO, Dict, Iterable, Iterator, List, Optional, Tupl
 FILE_MAGIC = b"CPHMDLG1"      # 8 bytes
 VERSION = 1
 
-#: The header's ``format`` string of a sweep log, which has one record per titration sweep, holding
-#: the states that sweep ended in, at the MD step it followed.
-SWEEP_LOG_FORMAT = "CpHMD_protonation_states_v1"
+#: The header's ``format`` string of a protonation log: records written at an interval of MD steps
+#: by a :class:`~protonica.reporters.ProtonationReporter`, each holding the states the dynamics up to
+#: its step ran in. (A log written before that reporter existed carries the same string and holds one
+#: record per titration sweep, the states the sweep ended in; the two are read and analysed alike.)
+PROTONATION_LOG_FORMAT = "CpHMD_protonation_states_v1"
 #: The header's ``format`` string of a frame log, which has one record per frame of the trajectory
 #: file it accompanies, holding the step, time, pH and protonation states of the system as that frame
 #: was written, record i describing frame i.
@@ -1308,7 +1312,7 @@ def readHeader(path: str) -> Dict[str, Any]:
 
 def isFrameLog(header: Dict[str, Any]) -> bool:
     """
-    Whether a log holds one record per trajectory frame rather than one per titration sweep.
+    Whether a log holds one record per trajectory frame, and is not a protonation log.
 
     Parameters
     ----------

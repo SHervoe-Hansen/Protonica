@@ -106,10 +106,10 @@ def test_replica_logs_are_regrouped_by_the_ph_of_each_record(tmp_path):
     assert series[3.0] == expected
 
 
-def test_frame_logs_among_sweep_logs_are_left_out(tmp_path, capsys):
+def test_frame_logs_among_protonation_logs_are_left_out(tmp_path, capsys):
     # "replica_*.pro" also matches the frame logs written beside the trajectories. Their records
-    # are one per saved frame, a subset in time of what the sweep logs hold; counting them too
-    # would weight those sweeps twice.
+    # are one per saved frame, a subset in time of what the protonation logs hold; counting them
+    # too would weight those moments twice.
     sweeps = [(100 * (k + 1), 4.0, {"3": k % 2, "7": 0}) for k in range(20)]
     _write(tmp_path / "replica_0.pro", sweeps)
     _write(tmp_path / "replica_0.frames.pro", sweeps[4::5], format=FRAME_LOG_FORMAT)
@@ -169,9 +169,9 @@ def test_command_line_writes_the_tables(tmp_path, capsys):
 def test_from_logs_checks_the_logged_states_against_the_force_field(tmp_path):
     # A log whose states outrun the force field's state list (another force field, or a corrupt
     # header) is refused with a message, not an IndexError deep in the averaging.
-    from protonica.io import CpHMDLogWriter, SWEEP_LOG_FORMAT
+    from protonica.io import CpHMDLogWriter, PROTONATION_LOG_FORMAT
     from protonica.analysis import TitrationCurves
-    header = {"format": SWEEP_LOG_FORMAT, "system_name": "x", "temperature_K": 300.0, "ionic_strength_M": 0.0,
+    header = {"format": PROTONATION_LOG_FORMAT, "system_name": "x", "temperature_K": 300.0, "ionic_strength_M": 0.0,
               "residues": {"1": {"name": "AS4", "chain": "A", "resSeq": 1, "possible_states": list(range(6))}}}
     path = str(tmp_path / "a.pro")
     with CpHMDLogWriter.create(path, header, sync=False) as writer:
