@@ -45,6 +45,7 @@ import operator
 import random
 import secrets
 import warnings
+from time import monotonic as _monotonic
 from typing import Any, Dict, Optional, Sequence, Tuple
 import numpy as np
 from openmm.app import Simulation
@@ -1341,6 +1342,84 @@ class CpHSimulation(Simulation):
             self.step(min(boundary, end) - self.currentStep)
             if self.currentStep % interval == 0:
                 self.titration.runNCMCStage(record=False)
+
+    def runForClockTime(self, time, checkpointFile=None, stateFile=None, checkpointInterval=None) -> None:
+        """
+        Run constant-pH dynamics until an amount of clock time has passed.
+
+        OpenMM's method of this name, with its arguments, for a simulation that titrates: it runs
+        as :meth:`run` does, dynamics to the next multiple of :attr:`titrationInterval` and the
+        sweep of that step, block after block until ``time`` has gone by. It is what a job with a
+        limit on its wall time calls, to go as far as the limit allows and leave a checkpoint to
+        continue from.
+
+        The clock is read between two blocks and not inside one, so that the run always ends at a
+        multiple of the interval with the sweep of that step made: a checkpoint written at the end
+        continues in the same cadence. The price is that the run goes past ``time`` by what is
+        left of the block it is in, at most one block of dynamics and one sweep. Leave that much
+        of the job's limit over, and more for writing the files.
+
+        Parameters
+        ----------
+        time : openmm.unit.Quantity or float
+            The clock time to run for. A bare number is in hours, as in OpenMM.
+        checkpointFile : str or file, optional
+            Written with ``saveCheckpoint()`` when the run ends, and before that at every
+            ``checkpointInterval`` if one is given.
+        stateFile : str or file, optional
+            Written with ``saveState()`` at the same moments.
+        checkpointInterval : openmm.unit.Quantity or float, optional
+            The clock time between two writings of the files while the run goes on (a bare number
+            is in hours). They are written after a sweep, so at least one block lies between two.
+
+        Raises
+        ------
+        TypeError
+            If ``time`` or ``checkpointInterval`` is neither a time nor a number.
+        ValueError
+            If ``time`` is negative or not a number, or ``checkpointInterval`` is not positive.
+        AttributeError
+            If the solution pH has not been set (:attr:`pH`).
+
+        Notes
+        -----
+        With no time to run for, nothing runs and no file is written, as in OpenMM. A checkpoint
+        holds the positions, the velocities, the step count and the protonation states; it holds
+        neither the pH nor ``titrationInterval``, which the script that continues gives again
+        (see :meth:`loadCheckpoint`).
+        """
+        seconds = 3600.0 * inUnit(time, "hour", "time")
+        every = inUnit(checkpointInterval, "hour", "checkpointInterval", optional=True)
+        if not seconds >= 0.0:                                 # a negative time, and one that is no number
+            raise ValueError(f"time has to be a clock time of zero or more, not {time!r}.")
+        if every is not None:
+            every *= 3600.0
+            if not every > 0.0:
+                raise ValueError(f"checkpointInterval has to be a clock time above zero, not {checkpointInterval!r}.")
+        self._prepareToTitrate("runForClockTime")
+
+        def save() -> None:
+            if checkpointFile is not None:
+                self.saveCheckpoint(checkpointFile)
+            if stateFile is not None:
+                self.saveState(stateFile)
+
+        interval = self.titrationInterval
+        now = _monotonic()
+        end = now + seconds
+        nextSave = None if every is None else now + every
+        unsaved = False
+        while now < end:
+            self.step((self.currentStep // interval + 1) * interval - self.currentStep)
+            self.titration.runNCMCStage(record=False)
+            unsaved = True
+            now = _monotonic()                                 # once a block: after its sweep
+            if nextSave is not None and now >= nextSave:
+                save()
+                unsaved, nextSave = False, now + every
+        # The end, unless it has just been written.
+        if unsaved:
+            save()
 
     # ----------------------------------------------------------------------
     # The driver the verbs replace (deleted once its callers have moved)
