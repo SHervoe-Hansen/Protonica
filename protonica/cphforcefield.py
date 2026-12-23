@@ -245,7 +245,7 @@ class CpHForceField(ForceField):
 
     Parameters
     ----------
-    *xmlFiles : str, path or file
+    *xmlFiles : str, path-like or file
         OpenMM XML force-field files, in any form :class:`openmm.app.ForceField` takes them; the
         bundled ones are found by name (``CpHForceField("ff19SB-constph.xml", "amber19/opc.xml")``),
         given as a ``str`` or a path object, though not where another file names one in an
@@ -314,7 +314,7 @@ class CpHForceField(ForceField):
 
         Parameters
         ----------
-        files : str, path, file or tuple
+        files : str, path-like, file or tuple
             As for the base method. A name (a ``str`` or a path object) that is neither a path nor
             found in OpenMM's data directories is looked for in Protonica's, so the bundled force
             fields load by name. A file named in an ``<Include>`` is found as OpenMM finds it, next
