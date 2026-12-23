@@ -613,8 +613,8 @@ def test_everything_after_the_titration_sites_is_passed_by_keyword():
     assert parameters[4:] and all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in parameters[4:])
     # In the order agreed for them: what a run is about first, the machine it runs on last.
     assert [p.name for p in parameters[4:]] == [
-        "pH", "engine", "moveSet", "prescreen", "referenceEnergies", "referenceModel", "forcefieldWater",
-        "seed", "platform", "platformProperties"]
+        "pH", "titrationInterval", "engine", "moveSet", "prescreen", "referenceEnergies", "referenceModel",
+        "forcefieldWater", "seed", "platform", "platformProperties"]
     # And each is described, in the order it is taken.
     import re
     section = inspect.getdoc(CpHSimulation.__init__).split("Parameters\n")[1].split("Raises\n")[0]

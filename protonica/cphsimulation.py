@@ -197,6 +197,21 @@ def _switchOnDevice(compoundIntegrator, titrationSites, driver, thermostat=False
     return compoundIntegrator if rebuilt is None else rebuilt
 
 
+def _checkedInterval(value: Any, name: str = "titrationInterval") -> int:
+    """Return a number of MD steps between two events as a whole number of at least one, or refuse it."""
+    refusal = TypeError(f"{name} has to be a whole number of MD steps, not {value!r}.")
+    if isinstance(value, bool):
+        raise refusal
+    try:
+        value = operator.index(value)
+    except TypeError:
+        raise refusal from None
+    if value < 1:
+        raise ValueError(f"{name} has to be at least 1, not {value}; for sweeps with no dynamics "
+                         f"between them, call titrate().")
+    return value
+
+
 def _resolveSeed(seed: Optional[int]) -> int:
     """Return the seed a simulation runs with: the one given, checked, or one drawn afresh.
 
@@ -269,6 +284,7 @@ class CpHSimulation(Simulation):
 
     def __init__(self, topology, system, integrator, titrationSites, *,
                  pH: Optional[float] = None,
+                 titrationInterval: int = 500,
                  engine: Any = None,
                  moveSet: Optional[MoveSet] = None,
                  prescreen: Optional[InherentPKaPrescreen] = None,
@@ -317,6 +333,10 @@ class CpHSimulation(Simulation):
         pH : float, optional
             The solution pH the titration moves are decided at (:attr:`pH`). It can be left out
             and assigned later, before the first sweep; a pH replica exchange assigns it itself.
+        titrationInterval : int, default=500
+            The number of MD steps between two titration sweeps of :meth:`run`
+            (:attr:`titrationInterval`): a sweep is made whenever the simulation's step count
+            reaches a multiple of it. With a 2 fs step the default is a sweep every picosecond.
         engine : NCMCEngine or HybridGBEngine, optional
             How a titration move is carried out, as one object. An
             :class:`~protonica.ncmc.NCMCEngine` holds the length of the nonequilibrium switch, what
@@ -372,13 +392,14 @@ class CpHSimulation(Simulation):
         ------
         TypeError
             If ``integrator`` is neither a ``LangevinMiddleIntegrator`` nor a ``CompoundIntegrator``,
-            ``seed`` is not a whole number, or ``engine`` is not an engine.
+            ``seed`` or ``titrationInterval`` is not a whole number, or ``engine`` is not an engine.
         ValueError
-            If ``seed`` is negative.
+            If ``seed`` is negative or ``titrationInterval`` is less than one.
         """
         seed = _resolveSeed(seed)
         decisions, dynamicsSeed = _seedStreams(seed)
         pH = _checkedPH(pH)
+        titrationInterval = _checkedInterval(titrationInterval)
         engine = _checkedEngine(engine)
         # What the body reads of it: the selection held fixed, and the hybrid engine's settings if
         # it is that engine (the NCMC engine otherwise).
@@ -620,6 +641,7 @@ class CpHSimulation(Simulation):
         # Solution pH for the acceptance bias; unset (reading it raises) until it is given.
         self._pH: Optional[float] = None
         self.pH = pH
+        self._titrationInterval = titrationInterval
 
         # Whether the switching propagator is one this package built (recognized by its freeze
         # mask). Its program variables and its mask are this simulation's, and a saved state or a
@@ -924,6 +946,28 @@ class CpHSimulation(Simulation):
     def pH(self, value: Optional[float]) -> None:
         self._pH = _checkedPH(value)
 
+    @property
+    def titrationInterval(self) -> int:
+        """
+        The number of MD steps between two titration sweeps of :meth:`run`.
+
+        A sweep is made whenever the simulation's step count reaches a multiple of it, so that
+        calls of :meth:`run` in a row, and a run continued from a checkpoint, keep one cadence.
+        Given to the constructor (500 by default) and assignable between runs.
+
+        Raises
+        ------
+        TypeError
+            On assigning something that is not a whole number.
+        ValueError
+            On assigning a number below one.
+        """
+        return self._titrationInterval
+
+    @titrationInterval.setter
+    def titrationInterval(self, value: int) -> None:
+        self._titrationInterval = _checkedInterval(value)
+
     def __setattr__(self, name: str, value: Any) -> None:
         # The pH is assigned, not set through a method, so a misspelt name would create an attribute
         # nobody reads and leave the run at the pH it had: refuse the spellings that differ only in
@@ -1201,7 +1245,115 @@ class CpHSimulation(Simulation):
         self.titration.resetCounts()
 
     # ----------------------------------------------------------------------
-    # Top-level CpHMD driver
+    # The verbs: dynamics is step(), a sweep is titrate(), run() alternates them
+    # ----------------------------------------------------------------------
+    def _prepareToTitrate(self, caller: str) -> None:
+        """
+        What every verb that titrates checks first: that the pH is set, and that the Context holds
+        this simulation's own protonation states.
+
+        The dynamics have to run with the charges of each site's ``currentState`` even if the
+        ``System`` was parameterized in a different state, so the bookkeeping is pushed into the
+        Context (:meth:`ProtonationController.pushCurrentState`; nothing happens once the two
+        agree). A Context that holds other states because something was loaded straight into it
+        (``Context.setState``, ``Context.loadCheckpoint``) is overwritten likewise, with a warning;
+        :meth:`loadState` and :meth:`loadCheckpoint` take the saved states over instead.
+        """
+        # Fail fast if pH is unset, rather than partway through the first acceptance test.
+        self.pH                                          # noqa: B018 (reading it is the check)
+
+        # Run the dynamics with each site's currentState charges: the Context may have been
+        # parameterized in a different state (e.g. the force-field build state), so assert the
+        # bookkeeping into it before propagating. Idempotent once the two already agree. If the
+        # Context holds states that something else put there, the push is about to undo them, and
+        # whoever loaded them straight into the Context is told so.
+        outside = self.protonation.getStatesSetOutside()
+        if outside is not None:
+            warnings.warn(
+                f"The Context holds the protonation states {outside}, which this simulation did "
+                f"not put there (Context.setState, Context.loadCheckpoint or Context.reinitialize "
+                f"was called on it). {caller} continues from the simulation's own states, "
+                f"{self.protonation.getStateVector()}. To continue from the Context's, call "
+                f"simulation.protonation.pullCurrentState() first, or load with "
+                f"simulation.loadState() or simulation.loadCheckpoint(), which do. The same call "
+                f"may have replaced the freeze mask and the variables of the switching propagator "
+                f"(a Context reinitialized without preserveState=True has every atom mobile "
+                f"again); check them, or put the mask back with protonica.integrator.setFrozenAtoms.",
+                UserWarning, stacklevel=3)
+        self.protonation.pushCurrentState()
+
+    def titrate(self) -> None:
+        """
+        Make one titration sweep: every titratable site attempts a change of state once.
+
+        The moves are proposed by the simulation's move set and carried out by its engine, at the
+        solution pH (:attr:`pH`). The step count and the time of the simulation do not move: a
+        nonequilibrium switch runs its own dynamics and hands the clock back as it found it.
+        Dynamics is :meth:`~openmm.app.Simulation.step`, and :meth:`run` alternates the two.
+
+        Nothing is written: a record of the protonation states is a reporter's to write, at the
+        step it is due at (:class:`~protonica.reporters.ProtonationReporter`).
+
+        Raises
+        ------
+        AttributeError
+            If the solution pH has not been set (:attr:`pH`).
+        """
+        self._prepareToTitrate("titrate")
+        self.titration.runNCMCStage(record=False)
+
+    def run(self, steps: int) -> None:
+        """
+        Run constant-pH dynamics: ``steps`` MD steps, with a titration sweep whenever the step
+        count reaches a multiple of :attr:`titrationInterval`.
+
+        It is a loop over the two public pieces: :meth:`~openmm.app.Simulation.step` to the next
+        multiple of the interval (or to the end of the ``steps``), and, where a multiple was
+        reached, a sweep as :meth:`titrate` makes one. No sweep is made at the start of a call, so
+        ``run(1500)`` at an interval of 500 from step 0 sweeps at steps 500, 1000 and 1500, a
+        following ``run(1500)`` at 2000, 2500 and 3000, and a run continued from a checkpoint
+        falls into the same cadence.
+
+        Reporters attached to :attr:`reporters` write inside ``step()``, as for any OpenMM
+        simulation, so at a multiple of the interval they write first and the sweep follows: a
+        trajectory frame and a protonation record written at one step describe one instant, the
+        protonation states as they stood before that step's sweep.
+
+        Parameters
+        ----------
+        steps : int
+            The number of MD steps to run. Zero only brings the Context in step with the
+            simulation's protonation states.
+
+        Raises
+        ------
+        TypeError
+            If ``steps`` is not a whole number.
+        ValueError
+            If it is negative.
+        AttributeError
+            If the solution pH has not been set (:attr:`pH`).
+        """
+        refusal = TypeError(f"steps has to be a whole number of MD steps, not {steps!r}.")
+        if isinstance(steps, bool):
+            raise refusal
+        try:
+            steps = operator.index(steps)
+        except TypeError:
+            raise refusal from None
+        if steps < 0:
+            raise ValueError(f"steps must be non-negative, got {steps}.")
+        self._prepareToTitrate("run")
+        interval = self.titrationInterval
+        end = self.currentStep + steps
+        while self.currentStep < end:
+            boundary = (self.currentStep // interval + 1) * interval
+            self.step(min(boundary, end) - self.currentStep)
+            if self.currentStep % interval == 0:
+                self.titration.runNCMCStage(record=False)
+
+    # ----------------------------------------------------------------------
+    # The driver the verbs replace (deleted once its callers have moved)
     # ----------------------------------------------------------------------
     def runCpHMD(self, iterations: int, mdStepsPerIteration: int, *,
                  record: bool = True) -> list:
@@ -1268,28 +1420,7 @@ class CpHSimulation(Simulation):
                 f"mdStepsPerIteration must be non-negative, got {mdStepsPerIteration}."
             )
 
-        # Fail fast if pH is unset, rather than partway through the first acceptance test.
-        self.pH                                          # noqa: B018 (reading it is the check)
-
-        # Run the dynamics with each site's currentState charges: the Context may have been
-        # parameterized in a different state (e.g. the force-field build state), so assert the
-        # bookkeeping into it before propagating. Idempotent once the two already agree. If the
-        # Context holds states that something else put there, the push is about to undo them, and
-        # whoever loaded them straight into the Context is told so.
-        outside = self.protonation.getStatesSetOutside()
-        if outside is not None:
-            warnings.warn(
-                f"The Context holds the protonation states {outside}, which this simulation did "
-                f"not put there (Context.setState, Context.loadCheckpoint or Context.reinitialize "
-                f"was called on it). runCpHMD continues from the simulation's own states, "
-                f"{self.protonation.getStateVector()}. To continue from the Context's, call "
-                f"simulation.protonation.pullCurrentState() first, or load with "
-                f"simulation.loadState() or simulation.loadCheckpoint(), which do. The same call "
-                f"may have replaced the freeze mask and the variables of the switching propagator "
-                f"(a Context reinitialized without preserveState=True has every atom mobile "
-                f"again); check them, or put the mask back with protonica.integrator.setFrozenAtoms.",
-                UserWarning, stacklevel=2)
-        self.protonation.pushCurrentState()
+        self._prepareToTitrate("runCpHMD")
 
         for _ in range(iterations):
             if mdStepsPerIteration:
