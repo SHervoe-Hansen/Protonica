@@ -60,14 +60,247 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 import math
+import operator
 import os
 import warnings
+import weakref
 from typing import Any, Optional
 
 from ._quantities import inUnit
 from .io import FRAME_LOG_FORMAT, CpHMDLogWriter, isFrameLog, iterRecords
 
-__all__ = ["FrameLogReporter"]
+__all__ = ["ProtonationReporter", "FrameLogReporter"]
+
+
+def _recordOf(simulation: Any, state: Any) -> dict:
+    """What a record says of a simulation at the instant a reporter is called: its step, its time,
+    its pH and the state of every titratable site. Reading the pH raises if it is not set."""
+    from openmm import unit
+
+    return dict(
+        step=int(simulation.currentStep),
+        time=float(state.getTime().value_in_unit(unit.picosecond)),
+        pH=float(simulation.pH),
+        states={str(site.residueIndex): int(site.currentState) for site in simulation.titrationSites},
+    )
+
+
+def _requireCpHSimulation(simulation: Any, reporter: str) -> None:
+    """Refuse what is not a constant-pH simulation (``TypeError``), and one whose pH is not set
+    (the ``AttributeError`` of reading it)."""
+    for needed in ("titrationSites", "_buildLogHeader"):
+        if not hasattr(simulation, needed):
+            raise TypeError(f"{reporter} records the pH and protonation states of a "
+                            f"CpHSimulation; {type(simulation).__name__} has none.")
+    try:
+        simulation.pH                                   # noqa: B018 (raises if the pH is not set yet)
+    except AttributeError:
+        if "pH" in dir(simulation):
+            raise                                       # a CpHSimulation whose pH is not set
+        raise TypeError(f"{reporter} records the pH and protonation states of a "
+                        f"CpHSimulation; {type(simulation).__name__} has no pH.") from None
+
+
+class ProtonationReporter:
+    """
+    Write the protonation states of a constant-pH simulation to a log, every ``reportInterval``
+    steps.
+
+    It is a reporter like OpenMM's own, and is used like one::
+
+        from protonica.reporters import ProtonationReporter
+
+        simulation.reporters.append(ProtonationReporter("states.pro", 500))
+        simulation.run(1_000_000)
+
+    Each report appends one record to the log: the simulation's step and time, its solution pH and
+    the state of every titratable site, as they stand at that step. In
+    :meth:`~protonica.cphsimulation.CpHSimulation.run` a reporter writes before the sweep of its
+    step, so a record holds the states the dynamics up to that step ran in, and it describes the
+    same instant as a trajectory frame written at that step. The log starts with the states the
+    run started from; the states the last sweep left are the simulation's, and a checkpoint's.
+    With ``reportInterval`` equal to the simulation's ``titrationInterval`` there is one record
+    for every sweep, which is what the titration curves are computed from
+    (:class:`~protonica.analysis.TitrationCurves`). What runs before the reporter is appended, an
+    equilibration, say, is not recorded.
+
+    The log is the crash-safe container of :mod:`protonica.io`: every record is complete on disk
+    before :meth:`report` returns, and a run that is killed leaves a log that reads up to its last
+    whole record.
+
+    Parameters
+    ----------
+    file : str or path-like
+        The log to write.
+    reportInterval : int
+        The number of steps between two records.
+    append : bool, default=False
+        Continue an existing log, of this simulation's titratable sites. With ``False``, a file at
+        ``file`` is replaced when the reporter is made, as OpenMM's reporters replace theirs. A log
+        that already holds the step the simulation continues from (a run restarted from an older
+        checkpoint) is continued all the same, with a warning: those steps are then in it twice.
+    systemName : str, optional
+        A label stored in the log's header (``"Protonica"`` if not given). Only read for a new log.
+    ionicStrength : openmm.unit.Quantity or float, optional
+        The ionic strength (a bare number is in mol/L), stored in the header as metadata (0 if not
+        given). Only read for a new log.
+    sync : bool, default=True
+        ``fsync`` every record, which makes it survive a crash of the machine and not only of the
+        process. At one record per sweep the cost is not felt.
+
+    Attributes
+    ----------
+    path : str
+        The log's path.
+    reportInterval : int
+        The number of steps between two records.
+    writer : CpHMDLogWriter or None
+        The open log; ``None`` before the first report and after :meth:`close`.
+
+    Raises
+    ------
+    TypeError
+        If ``reportInterval`` is not a whole number.
+    ValueError
+        If it is less than one.
+    FileNotFoundError
+        If ``append`` is set and ``file`` does not exist.
+
+    Notes
+    -----
+    The simulation must be a :class:`~protonica.cphsimulation.CpHSimulation` whose pH is set. The
+    log is opened when the simulation first asks when a record is due, which is before it takes a
+    step, so a run that could not be recorded stops there and not ``reportInterval`` steps later.
+    One reporter serves one simulation.
+
+    ``reportInterval`` need not be a multiple of the simulation's ``titrationInterval``. The states
+    change only in a sweep, so records written between two sweeps repeat each other; nothing is
+    wrong with them, and nothing is gained. After a pH assigned by hand, the first record still
+    holds states that were sampled at the old pH, under the new one; leave it out of an analysis
+    (the burn-in of :class:`~protonica.analysis.TitrationCurves` does). Sweeps made with no
+    dynamics between them (:meth:`~protonica.cphsimulation.CpHSimulation.titrate` in a loop) are
+    not recorded, a reporter being called at steps; :meth:`report` can be called by hand.
+    """
+
+    def __init__(self, file: Any, reportInterval: int, append: bool = False, *,
+                 systemName: Optional[str] = None, ionicStrength: Any = None,
+                 sync: bool = True) -> None:
+        refusal = TypeError(f"reportInterval has to be a whole number of steps, not {reportInterval!r}.")
+        if isinstance(reportInterval, bool):
+            raise refusal
+        try:
+            reportInterval = operator.index(reportInterval)
+        except TypeError:
+            raise refusal from None
+        if reportInterval < 1:
+            raise ValueError(f"reportInterval has to be at least 1, not {reportInterval}.")
+        self.path = os.fspath(file)
+        self.reportInterval = reportInterval
+        self._append = bool(append)
+        self._system_name = systemName
+        self._ionic_strength_M = inUnit(ionicStrength, "molar", "ionicStrength", optional=True)
+        self._sync = bool(sync)
+        self._simulation: Any = None                    # a weak reference to the one it serves
+        self.writer: Optional[CpHMDLogWriter] = None
+        if self._append:
+            if not os.path.isfile(self.path):
+                raise FileNotFoundError(f"The protonation log '{self.path}' does not exist; "
+                                        f"append=True continues an existing one.")
+        elif os.path.exists(self.path):
+            os.remove(self.path)                        # started anew, as OpenMM's reporters start theirs
+
+    # ------------------------------------------------------------------ the reporter protocol
+
+    def describeNextReport(self, simulation: Any) -> Any:
+        """
+        The steps until the next record is due; nothing but the time is needed of the State.
+
+        The log is opened here, the first time the simulation asks: a simulation that cannot be
+        recorded (it is not a constant-pH one, or its pH is not set) is refused before it takes a
+        step.
+        """
+        if self.writer is None or self._simulation is None or self._simulation() is not simulation:
+            self._open(simulation)
+        steps = self.reportInterval - simulation.currentStep % self.reportInterval
+        return (steps, False, False, False, False, None)
+
+    def report(self, simulation: Any, state: Any) -> None:
+        """
+        Append the record of this step to the log.
+
+        Parameters
+        ----------
+        simulation : CpHSimulation
+            The simulation being reported on.
+        state : openmm.State
+            Its current state, as OpenMM hands it to reporters.
+
+        Raises
+        ------
+        AttributeError
+            If the simulation's pH has not been set. Nothing is written then.
+        TypeError
+            If ``simulation`` is not a :class:`~protonica.cphsimulation.CpHSimulation`.
+        ValueError
+            On the first record of a continued log (``append=True``) that was not written for this
+            simulation's titratable sites, or that is a frame log.
+        """
+        if self.writer is None or self._simulation is None or self._simulation() is not simulation:
+            self._open(simulation)
+        self.writer.append(**_recordOf(simulation, state))
+        self.writer.flush()
+
+    def close(self) -> None:
+        """Close the log. Idempotent; a later report reopens it and continues."""
+        if self.writer is not None:
+            self.writer.close()
+            self.writer = None
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:                               # interpreter shutdown: nothing left to do
+            pass
+
+    # ------------------------------------------------------------------ opening the log
+
+    def _open(self, simulation: Any) -> None:
+        """Create the log, or reopen the one to be continued, for the one simulation it serves."""
+        if self._simulation is not None and self._simulation() is not simulation:
+            raise ValueError(
+                f"This ProtonationReporter writes '{self.path}' for another simulation; a log holds "
+                f"the records of one. Give each simulation a reporter and a file of its own.")
+        _requireCpHSimulation(simulation, "ProtonationReporter")
+        header = simulation._buildLogHeader(
+            self._system_name if self._system_name is not None else "Protonica",
+            self._ionic_strength_M if self._ionic_strength_M is not None else 0.0)
+        if not self._append:
+            writer = CpHMDLogWriter.create(self.path, header, overwrite=True, sync=self._sync)
+        else:
+            writer = CpHMDLogWriter.openExisting(self.path, sync=self._sync)
+            try:
+                if isFrameLog(writer.header):
+                    raise ValueError(f"'{self.path}' is a frame log, which belongs to a trajectory "
+                                     f"(FrameLogReporter); it cannot be continued as a protonation log.")
+                if writer.header["residues"] != header["residues"]:
+                    raise ValueError(f"The protonation log '{self.path}' was written for other "
+                                     f"titratable residues than this simulation has.")
+                last = None
+                for last in iterRecords(self.path, statesAsDict=False):
+                    pass
+                if last is not None and int(last["step"]) > int(simulation.currentStep):
+                    warnings.warn(
+                        f"'{self.path}' ends with a record at step {int(last['step'])}, and this "
+                        f"simulation continues from step {int(simulation.currentStep)}, before it (it "
+                        f"was restarted from an earlier point than the log reaches). The steps from "
+                        f"there on are recorded a second time: the log will hold them twice, and a "
+                        f"step no longer identifies a record.", stacklevel=4)
+            except BaseException:
+                writer.close()
+                raise
+        self.writer = writer
+        self._simulation = weakref.ref(simulation)
+        self._append = True                             # reopened after close(), it continues
 
 
 class FrameLogReporter:

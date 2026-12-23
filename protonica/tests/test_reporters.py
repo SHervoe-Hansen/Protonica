@@ -263,3 +263,167 @@ def test_it_wraps_reporters_of_constant_ph_simulations_only(tmp_path):
                                 str(tmp_path / "other.frames.pro"))
     with pytest.raises(TypeError, match="has no pH"):
         reporter._open(NoPH())
+
+
+# ---------------------------------------------------------------------------
+# ProtonationReporter: the protonation log as a reporter
+# ---------------------------------------------------------------------------
+
+from openmm import unit                                                   # noqa: E402
+
+from protonica.io import SWEEP_LOG_FORMAT                                 # noqa: E402
+from protonica.reporters import ProtonationReporter                       # noqa: E402
+from protonica.tests.test_verbs import _simulation as _verbs_simulation   # noqa: E402
+
+
+def _recorded(path):
+    return [(r["step"], r["pH"], list(r["states"].values())) for r in loadLog(str(path))["records"]]
+
+
+def test_the_protonation_reporter_writes_what_stood_before_each_sweep(tmp_path):
+    path = tmp_path / "states.pro"
+    sim = _verbs_simulation(titrationInterval=5)
+    sim.reporters.append(ProtonationReporter(path, 5, systemName="AS4 and a water",
+                                             ionicStrength=150 * unit.millimolar))
+    after = []
+    for _ in range(12):
+        sim.run(5)
+        after.append(sim.protonation.getStateVector())
+    # One record for every sweep, at the step of the sweep, holding the states the dynamics up to
+    # that step ran in: the states the run started from, then what each sweep but the last left.
+    records = _recorded(path)
+    assert [step for step, _, _ in records] == list(range(5, 65, 5))
+    assert [states for _, _, states in records] == [[0]] + after[:-1]
+    assert {pH for _, pH, _ in records} == {7.0} and len({tuple(s) for s in after}) == 2
+    first = loadLog(str(path))["records"][0]
+    assert first["time"] == pytest.approx(5 * 0.002) and list(first["states"]) == ["0"]
+    # The file is the container the logs have always been, read by the same code.
+    header = readHeader(str(path))
+    assert header["format"] == SWEEP_LOG_FORMAT
+    assert (header["system_name"], header["ionic_strength_M"]) == ("AS4 and a water", pytest.approx(0.15))
+    assert header["temperature_K"] == pytest.approx(298.15) or header["temperature_K"] > 0
+
+
+def test_the_protonation_reporter_records_dynamics_alone_and_any_interval(tmp_path):
+    # It is called at steps, like any reporter: under step() the states do not change, and at an
+    # interval that is no multiple of the simulation's the records repeat between two sweeps.
+    plain, uneven = tmp_path / "plain.pro", tmp_path / "uneven.pro"
+    sim = _verbs_simulation(titrationInterval=6)
+    sim.reporters.append(ProtonationReporter(plain, 4))
+    sim.step(12)
+    assert _recorded(plain) == [(4, 7.0, [0]), (8, 7.0, [0]), (12, 7.0, [0])]
+    sim.reporters[:] = [ProtonationReporter(uneven, 4)]
+    sim.run(24)                                            # sweeps at 18, 24, 30, 36; records every 4
+    assert [step for step, _, _ in _recorded(uneven)] == [16, 20, 24, 28, 32, 36]
+    assert sim.currentStep == 36
+
+
+def test_a_new_log_replaces_the_file_and_a_continued_one_goes_on(tmp_path):
+    path = tmp_path / "states.pro"
+    path.write_text("left by an earlier run")
+    reporter = ProtonationReporter(path, 5)
+    assert not path.exists()                               # replaced when the reporter is made
+    sim = _verbs_simulation(titrationInterval=5)
+    sim.reporters.append(reporter)
+    sim.run(10)
+    assert [step for step, _, _ in _recorded(path)] == [5, 10]
+    # Closed and called again, it goes on in the same file.
+    reporter.close()
+    reporter.close()
+    assert reporter.writer is None
+    sim.run(5)
+    assert [step for step, _, _ in _recorded(path)] == [5, 10, 15]
+    header = readHeader(str(path))
+
+    # Another reporter, in another job: the log is continued, its header left as it was.
+    sim.reporters[:] = [ProtonationReporter(path, 5, append=True, systemName="another name")]
+    sim.run(10)
+    assert [step for step, _, _ in _recorded(path)] == [5, 10, 15, 20, 25]
+    assert readHeader(str(path)) == header
+    with pytest.raises(FileNotFoundError, match="append=True continues an existing one"):
+        ProtonationReporter(tmp_path / "missing.pro", 5, append=True)
+
+
+def test_a_log_continued_from_an_earlier_point_says_that_steps_are_in_it_twice(tmp_path):
+    path = tmp_path / "states.pro"
+    sim = _verbs_simulation(titrationInterval=5)
+    sim.reporters.append(ProtonationReporter(path, 5))
+    sim.run(10)
+    sim.saveCheckpoint(str(tmp_path / "at10.chk"))
+    sim.run(10)                                            # the log reaches step 20
+    sim.reporters[:] = [ProtonationReporter(path, 5, append=True)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                     # from where the log ends: no warning
+        sim.run(5)
+    sim.loadCheckpoint(str(tmp_path / "at10.chk"))         # a restart from an older checkpoint
+    sim.reporters[:] = [ProtonationReporter(path, 5, append=True)]
+    with pytest.warns(UserWarning, match="ends with a record at step 25.*continues from step 10"):
+        sim.run(5)
+    assert [step for step, _, _ in _recorded(path)] == [5, 10, 15, 20, 25, 15]
+
+
+def test_the_protonation_reporter_refuses_what_it_cannot_record_before_a_step_is_taken(tmp_path):
+    # A plain simulation, and a constant-pH one that has no pH yet: the run stops where it starts,
+    # not a reporting interval later, and no log is left behind.
+    path = tmp_path / "states.pro"
+    topology = app.Topology()
+    topology.addAtom("Ar", app.Element.getBySymbol("Ar"), topology.addResidue("AR", topology.addChain()))
+    system = mm.System()
+    system.addParticle(39.9)
+    plain = app.Simulation(topology, system, mm.VerletIntegrator(0.001), REFERENCE)
+    plain.context.setPositions([mm.Vec3(0, 0, 0)])
+    plain.reporters.append(ProtonationReporter(path, 5))
+    with pytest.raises(TypeError, match="CpHSimulation"):
+        plain.step(10)
+    assert plain.currentStep == 0 and not path.exists()
+
+    unset = _verbs_simulation(pH=None)
+    unset.reporters.append(ProtonationReporter(path, 5))
+    with pytest.raises(AttributeError, match="pH has not been set"):
+        unset.step(10)
+    assert unset.currentStep == 0 and not path.exists()
+    unset.pH = 4.0
+    unset.step(10)
+    assert [(step, pH) for step, pH, _ in _recorded(path)] == [(5, 4.0), (10, 4.0)]
+
+
+def test_a_continued_log_has_to_be_this_simulations_protonation_log(tmp_path):
+    frames = tmp_path / "run.frames.pro"
+    sim = _verbs_simulation(titrationInterval=5)
+    sim.reporters.append(FrameLogReporter(app.XTCReporter(str(tmp_path / "run.xtc"), 5), str(frames)))
+    sim.run(5)
+    sim.reporters[:] = [ProtonationReporter(frames, 5, append=True)]
+    with pytest.raises(ValueError, match="is a frame log"):
+        sim.run(5)
+
+    # A log of other sites. (Built and run after the first: the Reference platform's one generator.)
+    other = tmp_path / "other.pro"
+    compound = _simulation()                               # this file's simulation, of another residue
+    compound.pH = 4.0
+    compound.reporters.append(ProtonationReporter(other, 2))
+    compound.step(2)
+    sim.reporters[:] = [ProtonationReporter(other, 5, append=True)]
+    with pytest.raises(ValueError, match="other titratable residues"):
+        sim.run(5)
+
+
+def test_one_protonation_reporter_serves_one_simulation(tmp_path):
+    reporter = ProtonationReporter(tmp_path / "states.pro", 5)
+    first = _verbs_simulation(titrationInterval=5)
+    first.reporters.append(reporter)
+    first.run(5)
+    second = _verbs_simulation(titrationInterval=5)
+    second.reporters.append(reporter)
+    with pytest.raises(ValueError, match="for another simulation"):
+        second.run(5)
+    assert second.currentStep == 0
+
+
+@pytest.mark.parametrize("interval, error", [(0, ValueError), (-5, ValueError), (2.5, TypeError),
+                                             ("500", TypeError), (True, TypeError), (None, TypeError)])
+def test_a_report_interval_that_is_no_number_of_steps_is_refused(tmp_path, interval, error):
+    path = tmp_path / "states.pro"
+    path.write_text("kept")
+    with pytest.raises(error, match="reportInterval has to be"):
+        ProtonationReporter(path, interval)
+    assert path.read_text() == "kept"                      # refused before the file is touched
