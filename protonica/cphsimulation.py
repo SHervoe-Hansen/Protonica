@@ -267,15 +267,17 @@ class CpHSimulation(Simulation):
     :class:`~protonica.reporters.FrameLogReporter` to have them written beside it, frame by frame.
     """
 
-    def __init__(self, topology, system, integrator, titrationSites, *, platform=None,
-                 platformProperties=None, moveSet=None,
+    def __init__(self, topology, system, integrator, titrationSites, *,
+                 pH: Optional[float] = None,
+                 engine: Any = None,
+                 moveSet: Optional[MoveSet] = None,
+                 prescreen: Optional[InherentPKaPrescreen] = None,
+                 referenceEnergies: Optional[Dict[str, Any]] = None,
                  referenceModel: Optional[str] = None,
                  forcefieldWater: str = "amber10_tip3p",
-                 referenceEnergies: Optional[Dict[str, Any]] = None,
-                 prescreen: Optional[InherentPKaPrescreen] = None,
-                 pH: Optional[float] = None,
                  seed: Optional[int] = None,
-                 engine: Any = None) -> None:
+                 platform=None,
+                 platformProperties=None) -> None:
         """
         Construct a CpH simulation object.
 
@@ -312,27 +314,6 @@ class CpHSimulation(Simulation):
             and force groups included, and its switches are driven segment by segment from Python.
         titrationSites : list of TitrationSite
             Metadata for each titratable residue. Everything after it is passed by keyword.
-        platform : openmm.Platform, optional
-            Compute platform (CUDA, OpenCL, CPU).
-        platformProperties : dict, optional
-            Platform-specific configuration.
-        referenceModel : str, optional
-            Scheme selecting the reference-energy (Delta G_ref) file:
-            ``"charge_accumulation"`` (Ewald background) is the calibrated default of the NCMC
-            engine; ``"charge_neutralization_K+"`` (explicit K+ co-ion) is under construction and
-            raises :class:`NotImplementedError`. The hybrid engine defaults to its own GB scheme,
-            its ``referenceModel`` (e.g. ``"hybrid_obc1"``). Forwarded to :class:`TitrationManager`.
-        forcefieldWater : str, default="amber10_tip3p"
-            Force-field + water-model combination naming the reference-energy folder.
-        referenceEnergies : dict, optional
-            An in-memory reference-energy map, in the schema of the shipped files, used instead
-            of the file ``forcefieldWater`` / ``referenceModel`` name. Forwarded to
-            :class:`TitrationManager`.
-        prescreen : InherentPKaPrescreen, optional
-            Pre-screen every titration move on its inherent pKa before the switch is run, the
-            two-step scheme of Chen and Roux (see :mod:`protonica.prescreen`). ``None`` (the
-            default) runs every switch. Exact for any inherent pKa and leniency; it only changes
-            how many switches are run. Forwarded to :class:`TitrationManager`.
         pH : float, optional
             The solution pH the titration moves are decided at (:attr:`pH`). It can be left out
             and assigned later, before the first sweep; a pH replica exchange assigns it itself.
@@ -349,6 +330,29 @@ class CpHSimulation(Simulation):
             each move is decided on the Generalized Born energy change of the solute stripped of
             its solvent, and only an accepted move touches the explicit system. It needs
             ``topology``. The engine in force is :attr:`engine`.
+        moveSet : MoveSet, optional
+            The moves a titration sweep is made of (:class:`~protonica.moves.MoveSet`). ``None``
+            (the default) is ``MoveSet()``: every site attempts a single-site move, and neighbouring
+            sites a proton transfer between them with a probability of 25 %.
+            ``MoveSet(pairProbability=0.0)`` is the titration by single-site moves alone, the only
+            one an engine that holds nothing fixed accepts. Forwarded to :class:`TitrationManager`.
+        prescreen : InherentPKaPrescreen, optional
+            Pre-screen every titration move on its inherent pKa before the switch is run, the
+            two-step scheme of Chen and Roux (see :mod:`protonica.prescreen`). ``None`` (the
+            default) runs every switch. Exact for any inherent pKa and leniency; it only changes
+            how many switches are run. Forwarded to :class:`TitrationManager`.
+        referenceEnergies : dict, optional
+            An in-memory reference-energy map, in the schema of the shipped files, used instead
+            of the file ``forcefieldWater`` / ``referenceModel`` name. Forwarded to
+            :class:`TitrationManager`.
+        referenceModel : str, optional
+            Scheme selecting the reference-energy (Delta G_ref) file:
+            ``"charge_accumulation"`` (Ewald background) is the calibrated default of the NCMC
+            engine; ``"charge_neutralization_K+"`` (explicit K+ co-ion) is under construction and
+            raises :class:`NotImplementedError`. The hybrid engine defaults to its own GB scheme,
+            its ``referenceModel`` (e.g. ``"hybrid_obc1"``). Forwarded to :class:`TitrationManager`.
+        forcefieldWater : str, default="amber10_tip3p"
+            Force-field + water-model combination naming the reference-energy folder.
         seed : int, optional
             The seed of every random number the simulation draws (:attr:`seed`): the Monte Carlo
             side from its own generator (:attr:`random`), and the dynamics from a random number
@@ -359,6 +363,10 @@ class CpHSimulation(Simulation):
             (``setRandomNumberSeed``) is kept for the dynamics, and so is one set on a barostat; a
             compound integrator the caller assembled is left as it is, and ``seed`` then covers
             the Monte Carlo side only. Python's ``random.seed`` does not reach the simulation.
+        platform : openmm.Platform, optional
+            Compute platform (CUDA, OpenCL, CPU).
+        platformProperties : dict, optional
+            Platform-specific configuration.
 
         Raises
         ------
