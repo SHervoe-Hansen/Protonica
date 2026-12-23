@@ -185,7 +185,8 @@ class PHReplicaExchange:
         coordinates, velocities and protonation states must be restored on ``simulation`` by the
         caller, from where that replica stopped. A simulation that is at an earlier MD step than
         the log's last round (restored from an older point of the run, or without its step
-        counter) is continued all the same, with a warning.
+        counter) is continued all the same, with a warning, as long as every replica stands at
+        that step: :meth:`run` refuses replicas whose step counts differ.
     overwrite : bool, default=False
         Replace an existing ``exchangeLog`` instead of refusing to start.
 
@@ -393,8 +394,16 @@ class PHReplicaExchange:
         ValueError
             On every replica alike: if ``steps``, the simulations' step counts, their
             ``titrationInterval`` or the ``exchangeInterval`` differ between the replicas, if one
-            of them is no such number, or if ``exchangeInterval`` is no multiple of
-            ``titrationInterval``. Nothing has run then.
+            of them is no such number, if ``exchangeInterval`` is no multiple of
+            ``titrationInterval``, or if a reporter of one replica cannot open its file (the
+            message names the replica and its error). Nothing has run then.
+
+        Notes
+        -----
+        What is found before the run is refused on every replica. An error that one replica
+        meets later, in its dynamics, is raised on that replica alone, and under MPI the others
+        then wait for it until the job is stopped. Launching the script through ``mpi4py``
+        (``mpirun -n N python -m mpi4py script.py``) ends all of them instead.
         """
         simulation = self.simulation
         mine: Tuple[Any, ...]
@@ -403,9 +412,17 @@ class PHReplicaExchange:
             titration = checkedCount(simulation.titrationInterval, "titrationInterval", least=1)
             exchange = checkedCount(self.exchangeInterval, "exchangeInterval", least=1)
             self._checkIntervals(exchange, titration)
+            # A reporter opens its log when it is first asked for its next report, and one that
+            # cannot (a directory that is not there, a log of another system to continue) raises.
+            # Asked here, its refusal reaches every replica. In the run it would stop this one
+            # alone, and the others would wait for it at the next round.
+            for reporter in getattr(simulation, "reporters", ()):
+                reporter.describeNextReport(simulation)
             mine = (None, int(simulation.currentStep), titration, exchange, count)
         except (TypeError, ValueError) as error:
             mine = (str(error), None, None, None, None)
+        except Exception as error:              # a file that cannot be opened, a pH not set
+            mine = (f"{type(error).__name__}: {error}", None, None, None, None)
         standing = self.comm.allgather(mine)
         refused = [(rank, said[0]) for rank, said in enumerate(standing) if said[0] is not None]
         if refused:

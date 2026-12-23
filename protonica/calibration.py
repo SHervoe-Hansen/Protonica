@@ -1970,6 +1970,9 @@ def titrationFraction(simulation: "CpHSimulation", transform: Transformation,
     protonated_pc = site.protonationStates[transform.protonatedState].protonCount
 
     protonated = 0
+    # States set by hand since the last sweep reach the Context here, as at the start of any
+    # run; step() below would run the first dynamics without them.
+    simulation.run(0)
     for _ in range(protocol.validationIterations):
         # Its own cadence, whatever the simulation's titrationInterval is: dynamics, then a sweep.
         simulation.step(protocol.validationMDSteps)

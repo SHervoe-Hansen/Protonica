@@ -685,3 +685,92 @@ def test_exchange_log_agrees_with_what_the_replicas_logged(tmp_path):
         assert [rec["pH"] for rec in records] == list(log.pH[:30, r])
         assert [rec["pH"] for rec in records] == list(log.ladder[log.indexAt(
             [rec["step"] for rec in records])[:, r]])
+
+
+# ---------------------------------------------------------------------------
+# The run as a whole: what a replica does between two rounds, and what stops all of them
+# ---------------------------------------------------------------------------
+
+def _replica():
+    """One aspartate in vacuum on the hybrid engine, with a sweep every two steps, ready to run."""
+    table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": -141.0}}}
+    system, topology, positions, sites = _vacuum_compound("AS4")
+    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+                        engine=HybridGBEngine(relaxationSteps=2), referenceEnergies=table,
+                        titrationInterval=2)
+    sim.context.setPositions(positions)
+    sim.context.setVelocitiesToTemperature(sim.temperature)
+    return sim
+
+
+def test_a_replica_sweeps_at_its_own_cadence_and_before_the_round_of_its_step(tmp_path):
+    # Between two rounds a replica runs as its simulation does, with a sweep at every multiple of
+    # titrationInterval, and where a round falls on such a step the sweep is made at the pH the
+    # replica held before the round.
+    ladder = [2.0, 3.0, 4.0]
+
+    def body(comm):
+        sim = _replica()
+        remd = PHReplicaExchange(sim, ladder, comm=comm, seed=99, exchangeInterval=4,
+                                 exchangeLog=str(tmp_path / "exchange.log"))
+        swept, sweep = [], sim.titration.runNCMCStage
+
+        def recorded(*args, **kwargs):
+            swept.append((int(sim.currentStep), sim.pH))
+            return sweep(*args, **kwargs)
+
+        sim.titration.runNCMCStage = recorded
+        remd.run(80)
+        remd.close()
+        return swept
+
+    results, errors = _run_as_ranks(len(ladder), body)
+    assert not errors, errors
+    exchanges = loadExchangeLog(str(tmp_path / "exchange.log"))
+    assert exchanges.attempts()[1].sum() > 0                   # or the order would not show
+    steps = list(range(2, 81, 2))
+    held = exchanges.indexAt(steps)                            # from before the round at a step
+    for rank in range(3):
+        assert [step for step, _ in results[rank]] == steps    # a sweep every titrationInterval
+        assert [pH for _, pH in results[rank]] == [ladder[k] for k in held[:, rank]]
+
+
+@pytest.mark.parametrize("kind", ["protonation", "frames"])
+def test_a_reporter_that_cannot_open_its_log_stops_every_replica_before_the_run(tmp_path, kind):
+    # A reporter opens its log when it is first asked for its next report. Left to the run, a
+    # replica whose reporter cannot would raise alone, and the others would wait for it at the
+    # next round for as long as the job lasts.
+    from openmm import app
+    from protonica.reporters import FrameLogReporter
+    (tmp_path / "there").mkdir()
+    sims = {}
+
+    def reporter(rank, folder):
+        if kind == "protonation":
+            return ProtonationReporter(tmp_path / folder / f"replica_{rank}.pro", 2, sync=False)
+        return FrameLogReporter(app.XTCReporter(str(tmp_path / f"replica_{rank}.xtc"), 2),
+                                tmp_path / folder / f"replica_{rank}.frames.pro")
+
+    def body(comm):
+        sim = sims[comm.rank] = _replica()
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=99)
+        sim.reporters.append(reporter(comm.rank, "not_there" if comm.rank == 1 else "there"))
+        try:
+            remd.run(4)
+        except ValueError as error:
+            refused = (str(error), sim.currentStep)
+        # With a log that can be written, the replicas run: the refusal left nothing behind.
+        if comm.rank == 1:
+            sim.reporters[:] = [reporter(comm.rank, "there")]
+        remd.run(4)
+        return refused
+
+    results, errors = _run_as_ranks(len(_LADDER), body)
+    assert not errors, errors
+    for rank in range(3):
+        said, step = results[rank]
+        assert said.startswith("The replicas cannot run: replica 1: FileNotFoundError: ") and "not_there" in said
+        assert step == 0 and sims[rank].currentStep == 4
+    name = "replica_{}.pro" if kind == "protonation" else "replica_{}.frames.pro"
+    for rank in range(3):
+        assert [r["step"] for r in loadLog(str(tmp_path / "there" / name.format(rank)))["records"]] == [2, 4]

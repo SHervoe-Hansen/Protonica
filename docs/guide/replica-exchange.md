@@ -50,7 +50,9 @@ interval of their own, a multiple of the simulation's:
 `PHReplicaExchange(sim, ladder, exchangeInterval=1000)`. One round alone is `remd.exchange()`.
 Every rank calls `run` with the same number of steps; the replicas compare their step counts and
 intervals first, and all of them refuse a run on which they do not agree, since replicas that came to
-different numbers of rounds would wait for each other for ever.
+different numbers of rounds would wait for each other for ever. The reporters are asked in the same
+check: if one replica's cannot open its file (a directory that is not there, a log of another system
+to continue), every rank refuses the run and names that replica and its error.
 
 Launch it with one rank per GPU, e.g. `mpirun -n 12 python run.py`; `mpi4py` must be built against
 the MPI that launches it, and on nodes with several GPUs each rank must pick its own (the
@@ -62,6 +64,11 @@ series per pH before fitting the titration curves:
 ```bash
 python -m protonica.analysis "replica_*.pro" --out-prefix my_protein
 ```
+
+An error that one replica meets later, in the middle of the run (its dynamics blow up, its disk is
+full), ends that process alone, and the others then wait for it at the next round until the queue
+ends the job. Launched through `mpi4py`'s own runner, `mpirun -n 12 python -m mpi4py run.py`, an error
+on any rank ends all of them. (The job scripts of the machine pages were tested with the plain form.)
 
 The example `examples/protein_ph_remd/` runs lysozyme this way, after Swails, York and Roitberg
 (*J. Chem. Theory Comput.* 2014, **10**, 1341), and reaches an RMSE of about 1.1 pKa against

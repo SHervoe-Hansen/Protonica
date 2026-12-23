@@ -452,6 +452,34 @@ def test_the_validation_run_is_dynamics_and_then_a_sweep_for_every_sample():
     assert sim.titration.grefMap["residues"]["AS4"]["default"] == 1.5
 
 
+def test_the_validation_run_gives_the_context_a_state_set_by_hand_before_anything_runs():
+    # Its loop is step() and titrate(), and step() alone would run the first dynamics in the state
+    # the Context was left in. What every run does first is done here too, and before every sweep.
+    from protonica.calibration import titrationFraction
+    from protonica.tests.test_verbs import _simulation
+    sim = _simulation(titrationInterval=7, pH=None)
+    site = sim.titrationSites[0]
+    transform = identifyTransformations(site, ["default"])[0]
+    site.currentState = 1                                  # by hand: the Context is not told
+    assert sim.protonation.getContextStateVector() == [0]
+    seen, step, sweep = [], sim.step, sim.titration.runNCMCStage
+
+    def stepping(steps):
+        seen.append(("step", sim.protonation.getContextStateVector(), sim.protonation.getStateVector()))
+        return step(steps)
+
+    def sweeping(*args, **kwargs):
+        seen.append(("sweep", sim.protonation.getContextStateVector(), sim.protonation.getStateVector()))
+        return sweep(*args, **kwargs)
+
+    sim.step, sim.titration.runNCMCStage = stepping, sweeping
+    titrationFraction(sim, transform, 1.5, pH=4.0,
+                      protocol=CalibrationProtocol(validationIterations=3, validationMDSteps=2))
+    assert [what for what, _, _ in seen] == ["step", "sweep"] * 3
+    assert seen[0] == ("step", [1], [1])                   # the first dynamics, in the state that was set
+    assert all(context == book for _, context, book in seen), seen
+
+
 _TINY = dict(numWindows=3, equilibrationSteps=2, productionSteps=4, sampleInterval=2, numBootstrap=0,
              validationIterations=6, validationMDSteps=5)
 _CHEAP_SOLVATION = {"padding": 1.0, "nonbondedCutoff": 1.0, "minimizeIterations": 15,
