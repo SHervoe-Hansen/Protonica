@@ -3,7 +3,7 @@
 # then:         conda activate protonica
 #
 # OpenMM: developed and CI-tested on 8.5.x, and written to also run on 8.2+. The titratable
-# 1-4 exceptions are floored to a tiny epsilon (protonationbuilder._EXCEPTION_EPSILON_FLOOR)
+# 1-4 exceptions are floored to a tiny epsilon (nonbondedexceptions._EXCEPTION_EPSILON_FLOOR)
 # so their excluded/non-excluded partition never changes as a residue (de)protonates -- older
 # 8.2.x rejects updateParametersInContext moving an exception across that partition, while
 # 8.5.x is lenient; the floor makes both behave identically. If you pin an OpenMM below 8.2,

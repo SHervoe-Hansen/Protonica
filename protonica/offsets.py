@@ -96,7 +96,7 @@ class ProtonationLambdas:
         The titratable residues, with their protonation states already bound to topology atom
         indices (``Atom.index`` set) and, if the system defines scaled 1-4 exceptions, their
         per-state :class:`~protonica.titration_data.ExceptionParams` populated (by
-        :func:`~protonica.protonationbuilder.bindNonbondedExceptions`).
+        :func:`~protonica.nonbondedexceptions.bindNonbondedExceptions`).
     referenceStateIndex : int, default=0
         Index of the state used as the affine base for every site. The choice is arbitrary for
         correctness (every state is reproduced exactly regardless); state 0 is the natural

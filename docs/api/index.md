@@ -21,6 +21,7 @@ replica_exchange
 reporters
 demux
 offsets
+nonbondedexceptions
 stateterms
 integrator
 io

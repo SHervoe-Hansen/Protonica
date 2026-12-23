@@ -161,7 +161,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
     may type the atoms differently from every state.
 
     Must run before the ``Context`` is created, before
-    :func:`~protonica.protonationbuilder.bindNonbondedExceptions` and before
+    :func:`~protonica.nonbondedexceptions.bindNonbondedExceptions` and before
     :meth:`~protonica.offsets.ProtonationLambdas.register`; the reference state is state 0 of
     every site, as there, and the custom forces' globals default to each site's current state,
     which :class:`~protonica.cphsimulation.CpHSimulation` keeps aligned with the offsets'.

@@ -196,7 +196,7 @@ class ProtonationState:
         The scaled 1-4 non-bonded exceptions involving this residue's titratable atoms,
         with the ``chargeProd``/``sigma``/``epsilon`` they take in this state. Empty until
         the site is bound to a concrete ``NonbondedForce`` by
-        :func:`protonica.protonationbuilder.bindNonbondedExceptions`; empty also for systems
+        :func:`protonica.nonbondedexceptions.bindNonbondedExceptions`; empty also for systems
         that define no such exceptions. Kept in the same order across every state of a site,
         so the writers can zip the from/to lists during an NCMC switch.
     referenceEnergy : float

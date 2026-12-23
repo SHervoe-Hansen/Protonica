@@ -29,7 +29,8 @@ from openmm import unit
 from protonica.titration_data import (
     Atom, NonBondedParams, ProtonationState, TitrationSite, ExceptionParams,
 )
-from protonica.protonationbuilder import ProtonationBuilder, bindNonbondedExceptions
+from protonica.protonationbuilder import ProtonationBuilder
+from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.cphforcefield import CpHForceField
 from protonica.ncmc import LinearPerturbation
 from protonica.integrator import createCpHMDIntegrator

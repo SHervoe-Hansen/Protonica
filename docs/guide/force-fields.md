@@ -190,7 +190,7 @@ on the neighbours.
 When a residue is titrated, Protonica puts each of its atoms on its state's charge: the atoms that
 change through the parameter offsets, and the atoms every state shares, whose charges here are not
 the template's, by rebasing their particle parameters and 1-4 exceptions once, when the sites are
-bound ({func}`~protonica.protonationbuilder.bindNonbondedExceptions`).
+bound ({func}`~protonica.nonbondedexceptions.bindNonbondedExceptions`).
 
 ff19SB has no deprotonated tyrosine, so the file defines one: the deprotonated state keeps every
 ff19SB tyrosine type, and with them its bonded terms, Lennard-Jones parameters and CMAP map, and

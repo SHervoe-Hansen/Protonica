@@ -25,7 +25,8 @@ from protonica.hybrid import (GB_GROUP, NONBONDED_GROUP, GBSoluteModel, HybridGB
                               HybridGBEngine, debyeKappa, resolveGBModel, selectGBSoluteAtoms)
 from protonica.integrator import createCpHMDIntegrator
 from protonica.moves import Proposal, MoveSet
-from protonica.protonationbuilder import ProtonationBuilder, bindNonbondedExceptions
+from protonica.protonationbuilder import ProtonationBuilder
+from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.tests._amber_inputs import AMBER_DIR, amber_input
 from protonica.tests.test_charge_states import parse_cpin
 

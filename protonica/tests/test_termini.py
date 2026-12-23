@@ -35,7 +35,8 @@ from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
 from protonica.moves import Proposal, MoveSet
 from protonica.offsets import ProtonationLambdas
-from protonica.protonationbuilder import ProtonationBuilder, bindNonbondedExceptions, _dihedral_deg
+from protonica.protonationbuilder import ProtonationBuilder, _dihedral_deg
+from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.stateterms import attachStateDependentTerms
 from protonica.titration import protonationBias
 from protonica.ncmc import NCMCEngine

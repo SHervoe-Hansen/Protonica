@@ -59,7 +59,8 @@ from protonica.integrator import createCpHMDIntegrator
 from protonica.moves import Proposal, MoveSet
 from protonica.ncmc import leapfrogReversedVelocities, NCMCEngine
 from protonica.offsets import ProtonationLambdas
-from protonica.protonationbuilder import ProtonationBuilder, bindNonbondedExceptions
+from protonica.protonationbuilder import ProtonationBuilder
+from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.stateterms import attachStateDependentTerms
 from protonica.titration_data import TitrationSite, hasStateDependentTerms, stateDependentTerms
 

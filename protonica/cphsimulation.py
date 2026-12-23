@@ -67,7 +67,7 @@ from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitc
                          compoundFromLangevin,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
                          NCMC_MOBILE_VARIABLE)
-from .protonationbuilder import bindNonbondedExceptions
+from .nonbondedexceptions import bindNonbondedExceptions
 from .io import PROTONATION_LOG_FORMAT
 from .offsets import GLOBAL_PREFIX, SITES_PARAMETER, ProtonationLambdas
 from ._quantities import checkedCount, checkedPH as _checkedPH, inUnit
