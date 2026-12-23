@@ -491,6 +491,73 @@ def test_append_after_close_raises(tmp_path):
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
 
 
+@pytest.mark.parametrize("sync", [False, True])
+def test_a_writer_refuses_a_log_that_another_writer_has_changed(tmp_path, sync):
+    # Every writer has a place of its own in the file, so two of them write over each other's
+    # records. The one that finds the file longer or shorter than it left it stops.
+    path = str(tmp_path / "shared.logbin")
+    first = CpHMDLogWriter.create(path, _header(), sync=sync)
+    first.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+    first.flush()
+    second = CpHMDLogWriter.openExisting(path, sync=sync)    # stands after the record of step 1
+    second.append(step=2, time=2.0, pH=7.0, states=[1, 1])
+    second.flush()
+    with pytest.raises(RuntimeError, match="shared.logbin' is .* bytes long, and this writer left it at"):
+        first.append(step=3, time=3.0, pH=7.0, states=[0, 2])
+    with pytest.raises(RuntimeError, match="This writer writes nothing more"):
+        first.append(step=3, time=3.0, pH=7.0, states=[0, 2])   # and not when it is asked again
+    first.close()
+    second.append(step=4, time=4.0, pH=7.0, states=[1, 0])   # alone again, the other goes on
+    second.close()
+    assert [r["step"] for r in loadLog(path)["records"]] == [1, 2, 4]
+
+    # A file cut under its writer (emptied from a shell, say) is refused the same way.
+    log = CpHMDLogWriter.create(path, _header(), overwrite=True, sync=sync)
+    log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+    log.flush()
+    with open(path, "r+b") as handle:
+        handle.truncate(os.path.getsize(path) - 3)
+    with pytest.raises(RuntimeError, match="something else has written to it or cut it"):
+        log.append(step=2, time=2.0, pH=7.0, states=[0, 0])
+    log.close()
+
+
+def test_a_refused_writer_does_not_write_what_it_had_buffered_either(tmp_path):
+    # Without a flush a record waits in its writer's buffer, and closing the writer would put it
+    # where the writer stands: over the record the other one wrote there in the meantime.
+    path = str(tmp_path / "shared.logbin")
+    first = CpHMDLogWriter.create(path, _header(), sync=False)
+    first.append(step=1, time=1.0, pH=7.0, states=[0, 0])    # waits in the first writer's buffer
+    second = CpHMDLogWriter.openExisting(path, sync=False)
+    second.append(step=2, time=2.0, pH=7.0, states=[1, 1])
+    second.flush()                                           # on disk, where step 1 would go
+    with pytest.raises(RuntimeError, match="Two writers on one log"):
+        first.append(step=3, time=3.0, pH=7.0, states=[0, 2])
+    first.flush()
+    first.close()
+    second.append(step=4, time=4.0, pH=7.0, states=[1, 0])
+    second.close()
+    assert [(r["step"], r["states"]) for r in loadLog(path)["records"]] == [(2, {"0": 1, "1": 1}),
+                                                                             (4, {"0": 1, "1": 0})]
+
+
+def test_a_writer_that_is_alone_is_never_refused(tmp_path):
+    # Whatever lies in its buffer and whenever that is handed over: many records, flushed at odd
+    # moments or not at all, written through a link, and read by others on the way.
+    target = tmp_path / "long.logbin"
+    link = tmp_path / "link.logbin"
+    link.symlink_to(target)
+    with CpHMDLogWriter.create(str(link), _header(), overwrite=True, sync=False) as log:
+        for step in range(3000):                              # several buffers full
+            log.append(step=step, time=0.0, pH=7.0, states=[step % 2, step % 3])
+            if step % 700 == 0:
+                log.flush()
+                assert loadLog(str(target))["records"][-1]["step"] == step
+    with CpHMDLogWriter.openExisting(str(target), sync=True) as log:
+        log.append(step=3000, time=0.0, pH=7.0, states=[0, 0])
+    assert [r["step"] for r in loadLog(str(link))["records"]] == list(range(3001))
+
+
 def test_int_keyed_states_dict_roundtrips(tmp_path):
     # Residue ids are numeric strings in the header; a caller keying its states dict by int
     # must still resolve (the int-key fallback in _get_state_value).

@@ -874,7 +874,8 @@ class CpHMDLogWriter:
     trailing record left by a crash), then append frames with :meth:`append`. Each append
     writes the record and, when ``sync`` is set, fsyncs it, so a record is durable once
     :meth:`append` returns. The writer is a context manager; :meth:`close` flushes and
-    releases the file.
+    releases the file. A log has one writer: one that finds its file changed by another
+    refuses to append (:meth:`append`).
 
     Parameters
     ----------
@@ -912,6 +913,7 @@ class CpHMDLogWriter:
         self.residueIds = residueIds
         self.sync = sync
         self.closed = False
+        self._refusal: Optional[str] = None        # why this writer writes no more, once it does not
 
     @classmethod
     def create(
@@ -1053,11 +1055,17 @@ class CpHMDLogWriter:
         ------
         ValueError
             If the writer is closed, or ``states`` fails validation.
+        RuntimeError
+            If the file no longer ends where this writer left it: something else has written to
+            it or cut it. Nothing is written then, nor by this writer afterwards. Two writers on
+            one log overwrite each other's records, which is what two reporters given the same
+            file would do, or the processes of a parallel run given one name.
         """
         if self.closed:
             raise ValueError("Cannot append to a closed log writer")
 
         _validate_states(states, self.residueIds)
+        self._refuseAChangedFile()
 
         residue_count = len(self.residueIds)
 
@@ -1092,6 +1100,51 @@ class CpHMDLogWriter:
         if self.sync:
             _sync_file(f)
 
+    def _refuseAChangedFile(self) -> None:
+        """
+        Raise if the file does not end where this writer stands.
+
+        A writer keeps its own place in the file. If another one writes the same file, each goes
+        on from where it left, over what the other wrote, and the log is garbled without a word.
+        The length of the file tells: it is this writer's place for as long as nobody else writes.
+        Two reporters of one process are found out at the first record that would do harm. Between
+        processes this is a check and not a lock: two that write in the same instant are found out
+        only when one of them is ahead.
+
+        A writer that has refused once refuses from then on, and is cut off from the file: records
+        still waiting in its buffer would otherwise be written over the other writer's when it is
+        closed.
+        """
+        if self._refusal is None:
+            try:
+                descriptor = self._file.fileno()
+                size = os.fstat(descriptor).st_size
+                place = os.lseek(descriptor, 0, os.SEEK_CUR)    # where what was handed over so far ends
+            except (AttributeError, OSError, ValueError):       # not a file of the operating system's
+                return
+            if size == place:
+                return
+            self._refusal = (
+                f"The log '{self.path}' is {size} bytes long, and this writer left it at {place}: "
+                f"something else has written to it or cut it. Two writers on one log overwrite "
+                f"each other's records (two reporters given the same file, or the processes of a "
+                f"parallel run given one name); give each a file of its own. This writer writes "
+                f"nothing more.")
+            self._cutOff()
+        raise RuntimeError(self._refusal)
+
+    def _cutOff(self) -> None:
+        """Point this writer's file descriptor away from the log, so that nothing it still holds or
+        is handed reaches the file. The file object stays open and is closed as usual."""
+        try:
+            nowhere = os.open(os.devnull, os.O_RDWR)
+            try:
+                os.dup2(nowhere, self._file.fileno())
+            finally:
+                os.close(nowhere)
+        except (AttributeError, OSError, ValueError):
+            pass
+
     def flush(self) -> None:
         """
         Hand the records appended so far to the operating system, without an fsync.
@@ -1110,7 +1163,7 @@ class CpHMDLogWriter:
         Idempotent: a no-op once already closed.
         """
         if not self.closed:
-            if self.sync:
+            if self.sync and self._refusal is None:
                 _sync_file(self._file)
 
             self._file.close()

@@ -182,7 +182,9 @@ The protonation log is written by a {class}`~protonica.reporters.ProtonationRepo
 `sim.reporters`, like a trajectory. Every `reportInterval` steps (its second argument) it appends one
 record: the step, the time, the pH, and the state of every site. What runs before the reporter is
 appended is not recorded, which is how the equilibration above stays out of the log. As with OpenMM's
-reporters, an existing file is replaced unless `append=True` is passed, which continues it. Reporters
+reporters, an existing file is replaced unless `append=True` is passed, which continues it. A log has
+one writer: two reporters given the same file would overwrite each other's records, and the second
+to write is stopped with an error. Reporters
 write during the dynamics, so at a step where a record and a sweep fall together the record comes
 first: it holds the states the dynamics up to that step ran in, the same instant a trajectory frame
 written at that step shows. The log therefore starts with the states the run started from; the states
@@ -194,7 +196,10 @@ sweeps are recorded, and with a smaller one the records between two sweeps repea
 the arguments of OpenMM's method of that name: it alternates dynamics and sweeps in the same cadence
 until the time is up, and writes a checkpoint or a state file at the end and, with
 `checkpointInterval`, on the way. The clock is read after each sweep, so the budget is overrun by at
-most one block of dynamics and one sweep.
+most one block of dynamics and one sweep. It refuses what OpenMM's method lets pass or meets too
+late: a negative time, a `checkpointInterval` of zero, and a file it could not write (in a directory
+that does not exist, say), which is looked at before the run and not at the first writing, when the
+budget would be spent with nothing to continue from.
 
 ```python
 sim.runForClockTime(23.5 * u.hour, checkpointFile="run.chk", checkpointInterval=1 * u.hour)
@@ -312,5 +317,7 @@ sim.reporters.append(FrameLogReporter(app.XTCReporter("traj.xtc", 5000), "traj.f
 The wrapped reporter writes the trajectory as it always does, and each time it writes a frame, one
 record goes to the frame log `traj.frames.pro`. The file has the format of the protonation log and is
 read the same way, so `loadLog("traj.frames.pro")["records"][i]` holds the step, time, pH and states
-of frame `i`. Attach the reporter after the pH is set. In a pH replica-exchange run the same file is
-what sorts the frames by pH, as described in {doc}`replica-exchange`.
+of frame `i`. Attach the reporter after the pH is set: like the protonation log, the frame log is
+opened when the simulation first takes a step with the reporter attached, and a simulation without a
+pH is refused there. In a pH replica-exchange run the same file is what sorts the frames by pH, as
+described in {doc}`replica-exchange`.

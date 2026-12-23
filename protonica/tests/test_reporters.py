@@ -209,6 +209,7 @@ def test_append_refuses_a_trajectory_that_does_not_fit_its_log(tmp_path):
     with pytest.raises(ValueError, match="2 frames"):
         sim.step(2)
     del sim.reporters[-1]
+    assert sim.currentStep == 6               # each of them refused before a step was taken
 
     # And a protonation log is not a frame log.
     states = ProtonationReporter(str(tmp_path / "states.pro"), 2, sync=False)
@@ -234,6 +235,7 @@ def test_append_refuses_a_log_of_other_titratable_residues(tmp_path):
     with pytest.raises(ValueError, match="other titratable residues"):
         other.step(2)
     assert len(loadLog(log)["records"]) == 2 # and the log is left as it was
+    assert other.currentStep == 0
 
 
 def test_a_dcd_trajectory_gets_a_frame_log_too(tmp_path):
@@ -264,6 +266,11 @@ def test_no_frame_is_written_while_the_ph_is_unknown(tmp_path):
     sim.reporters.append(FrameLogReporter(app.XTCReporter(xtc, 2), log))
     with pytest.raises(AttributeError, match="pH has not been set"):
         sim.step(2)
+    assert len(indexXTC(xtc)) == 0 and not os.path.exists(log)
+    assert sim.currentStep == 0               # refused when the simulation first asked, not at the frame
+    # Called by hand, as nothing but the frame itself would call it, report() refuses as well.
+    with pytest.raises(AttributeError, match="pH has not been set"):
+        sim.reporters[0].report(sim, sim.context.getState(getPositions=True, enforcePeriodicBox=False))
     assert len(indexXTC(xtc)) == 0 and not os.path.exists(log)
 
 
@@ -392,8 +399,10 @@ def test_a_log_continued_from_an_earlier_point_says_that_steps_are_in_it_twice(t
         sim.run(5)
     sim.loadCheckpoint(str(tmp_path / "at10.chk"))         # a restart from an older checkpoint
     sim.reporters[:] = [ProtonationReporter(path, 5, append=True)]
-    with pytest.warns(UserWarning, match="ends with a record at step 25.*continues from step 10"):
+    with pytest.warns(UserWarning, match="ends with a record at step 25.*continues from step 10") as caught:
         sim.run(5)
+    # Said when the log is opened, and not a second time when the record of step 15 is written.
+    assert len([warning for warning in caught if "a second time" in str(warning.message)]) == 1
     assert [step for step, _, _ in _recorded(path)] == [5, 10, 15, 20, 25, 15]
 
 
@@ -462,3 +471,311 @@ def test_a_report_interval_that_is_no_number_of_steps_is_refused(tmp_path, inter
     with pytest.raises(error, match="reportInterval has to be"):
         ProtonationReporter(path, interval)
     assert path.read_text() == "kept"                      # refused before the file is touched
+
+
+# ---------------------------------------------------------------------------
+# Both reporters: what they ask for, what stands at their path, and who else writes there
+# ---------------------------------------------------------------------------
+
+def _frames(path, **options):
+    """A FrameLogReporter around an XTC reporter that writes next to ``path``, every two steps."""
+    return FrameLogReporter(app.XTCReporter(str(path) + ".xtc", 2), path, **options)
+
+
+def _torn(path):
+    """Cut the last record of a log short, as a run that was killed while writing it leaves it."""
+    size = os.path.getsize(path)
+    with open(path, "r+b") as handle:
+        handle.truncate(size - 5)
+    return size - 5
+
+
+def test_the_protonation_reporter_asks_nothing_of_the_state_and_passes_sync_on(tmp_path):
+    sim = _verbs_simulation(titrationInterval=5)
+    reporter = ProtonationReporter(tmp_path / "a.pro", 5)
+    # Neither positions nor energies nor forces, which on a GPU would be fetched for every record.
+    assert reporter.describeNextReport(sim) == (5, False, False, False, False, None)
+    assert reporter.writer.sync is True                    # the default reaches the log
+    header = readHeader(str(tmp_path / "a.pro"))
+    assert (header["system_name"], header["ionic_strength_M"]) == ("Protonica", 0.0)
+    reporter.close()
+    unsynced = ProtonationReporter(tmp_path / "b.pro", 5, sync=False)
+    unsynced.describeNextReport(sim)
+    assert unsynced.writer.sync is False
+    unsynced.close()
+
+
+def test_report_can_be_called_by_hand(tmp_path):
+    sim = _verbs_simulation(titrationInterval=5)
+    reporter = ProtonationReporter(tmp_path / "hand.pro", 5, sync=False)
+    reporter.report(sim, sim.context.getState())           # never asked when its report is due
+    assert _recorded(tmp_path / "hand.pro") == [(0, 7.0, [0])]
+    other = _verbs_simulation(titrationInterval=5)
+    with pytest.raises(ValueError, match="for another simulation"):
+        reporter.report(other, other.context.getState())
+    # After every sweep of a loop of titrate(), say: the records then share a step, on purpose.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for _ in range(2):
+            sim.titrate()
+            reporter.report(sim, sim.context.getState())
+    assert [step for step, _, _ in _recorded(tmp_path / "hand.pro")] == [0, 0, 0]
+
+
+def test_a_frame_log_is_flushed_takes_sync_and_goes_on_after_close(tmp_path):
+    xtc, log = str(tmp_path / "run.xtc"), str(tmp_path / "run.frames.pro")
+    sim = _simulation()
+    sim.pH = 4.0
+    reporter = FrameLogReporter(app.XTCReporter(xtc, 2), log)
+    sim.reporters.append(reporter)
+    assert reporter.writer is None
+    sim.step(2)
+    assert reporter.writer.sync is False
+    assert len(loadLog(log)["records"]) == 1               # read while it is still open
+    reporter.close()
+    sim.step(2)                                            # made with append=False, closed, used again
+    reporter.close()
+    assert [r["step"] for r in loadLog(log)["records"]] == [2, 4]
+    synced = FrameLogReporter(app.XTCReporter(str(tmp_path / "s.xtc"), 2), str(tmp_path / "s.frames.pro"),
+                              sync=True)
+    sim.reporters[:] = [synced]
+    sim.step(2)
+    assert synced.writer.sync is True
+    synced.close()
+
+
+def test_a_frame_log_is_opened_when_the_simulation_first_asks(tmp_path):
+    # Before a step is taken, as the protonation log is: a run that could not be recorded stops
+    # where it starts, and a replica-exchange run can ask every replica before any of them runs.
+    log = tmp_path / "run.frames.pro"
+    sim = _simulation()
+    sim.pH = 4.0
+    reporter = _frames(log)
+    assert reporter.writer is None and not log.exists()
+    asked = reporter.describeNextReport(sim)
+    assert reporter.writer is not None and isFrameLog(readHeader(str(log)))
+    assert asked == app.XTCReporter(str(tmp_path / "other.xtc"), 2).describeNextReport(sim)
+    assert loadLog(str(log))["records"] == [] and sim.currentStep == 0
+
+
+@pytest.mark.parametrize("make", [lambda path, **options: ProtonationReporter(path, 5, **options), _frames],
+                         ids=["protonation", "frames"])
+def test_a_new_log_is_written_through_a_symbolic_link(tmp_path, make):
+    # OpenMM's reporters empty the file a link points to and write into it. So do these: the link
+    # stays a link, and what it points to is the new log, not the old one beside a new file.
+    target, link = tmp_path / "elsewhere" / "run.pro", tmp_path / "run.pro"
+    target.parent.mkdir()
+    target.write_text("left by an earlier run")
+    link.symlink_to(target)
+    sim = _verbs_simulation(titrationInterval=5)
+    reporter = make(link)
+    assert link.is_symlink() and not target.exists()       # replaced when the reporter is made
+    sim.reporters.append(reporter)
+    sim.run(10)
+    reporter.close()
+    assert link.is_symlink() and len(loadLog(str(target))["records"]) > 0
+    assert loadLog(str(link))["records"] == loadLog(str(target))["records"]
+    # A link to a file that is not there yet is written through as well.
+    dangling = tmp_path / "later.pro"
+    dangling.symlink_to(tmp_path / "elsewhere" / "later.pro")
+    sim.reporters[:] = [make(dangling)]
+    sim.run(10)
+    sim.reporters.pop().close()
+    assert dangling.is_symlink() and len(loadLog(str(tmp_path / "elsewhere" / "later.pro"))["records"]) > 0
+
+
+@pytest.mark.parametrize("make", [lambda path, **options: ProtonationReporter(path, 5, **options), _frames],
+                         ids=["protonation", "frames"])
+def test_what_is_no_file_is_not_replaced_by_a_log(tmp_path, make):
+    # A log is read back while it is written, and what stood at its path is removed first: neither
+    # is for a directory, a pipe or a device.
+    directory, pipe = tmp_path / "logs", tmp_path / "pipe"
+    directory.mkdir()
+    (directory / "kept.txt").write_text("kept")
+    os.mkfifo(pipe)
+    for append in (False, True):
+        with pytest.raises(IsADirectoryError, match="log '.*logs' is a directory"):
+            make(directory, append=append)
+        with pytest.raises(ValueError, match="log '.*pipe' is no regular file"):
+            make(pipe, append=append)
+    assert (directory / "kept.txt").read_text() == "kept" and pipe.is_fifo()
+
+
+def test_a_device_is_not_replaced_by_a_log(tmp_path):
+    # Least of all the one a log nobody wants is sent to: with the rights to do it, removing what
+    # stands at the path would remove the device.
+    with pytest.raises(ValueError, match="protonation log '/dev/null' is no regular file"):
+        ProtonationReporter("/dev/null", 5)
+    with pytest.raises(ValueError, match="frame log '/dev/null' is no regular file"):
+        FrameLogReporter(app.XTCReporter(str(tmp_path / "run.xtc"), 2), "/dev/null")
+    assert os.path.exists("/dev/null")
+
+
+def test_what_append_refuses_is_named_and_left_as_it_was(tmp_path):
+    sim = _verbs_simulation(titrationInterval=5)
+
+    def refused(reporter, message):
+        sim.reporters[:] = [reporter]
+        with pytest.raises(ValueError, match=message):
+            sim.run(5)
+        assert sim.currentStep == 0 and reporter.writer is None
+        sim.reporters[:] = []
+
+    # What is no log at all: the error says which file, and what is wrong with it.
+    empty, text = tmp_path / "empty.pro", tmp_path / "notes.pro"
+    empty.write_bytes(b"")
+    text.write_text("pH 7, all protonated\n" * 20)
+    for make, kind in ((lambda path: ProtonationReporter(path, 5, append=True), "protonation log"),
+                       (lambda path: _frames(path, append=True), "frame log")):
+        refused(make(empty), f"empty.pro' is empty, and no {kind} to continue")
+        refused(make(text), f"notes.pro' cannot be continued as a {kind}: it is not a log written by Protonica")
+    assert empty.read_bytes() == b"" and text.read_text().startswith("pH 7")
+
+    # A log of another kind, with its last record cut short by a kill: refused, and not cut down to
+    # its last whole record on the way, which opening it for writing does.
+    frames = tmp_path / "run.frames.pro"
+    other = _simulation()
+    other.pH = 4.0
+    other.reporters.append(_frames(frames))
+    other.step(4)
+    other.reporters.pop().close()
+    size = _torn(frames)
+    refused(ProtonationReporter(frames, 5, append=True), "is a frame log")
+    assert os.path.getsize(frames) == size
+
+    # A protonation log of other residues, torn likewise.
+    states = tmp_path / "other.pro"
+    other.reporters.append(ProtonationReporter(states, 2))
+    other.step(4)
+    other.reporters.pop().close()
+    size = _torn(states)
+    refused(ProtonationReporter(states, 5, append=True), "other titratable residues")
+    refused(_frames(states, append=True), "is not a frame log")
+    assert os.path.getsize(states) == size
+
+    # A container with a format this version does not write is not taken for a protonation log.
+    from protonica.io import CpHMDLogWriter
+    strange = tmp_path / "strange.pro"
+    CpHMDLogWriter.create(str(strange), {**readHeader(str(states)), "format": "CpHMD_something_else_v7"}).close()
+    refused(ProtonationReporter(strange, 5, append=True), "has the format 'CpHMD_something_else_v7'")
+
+
+def test_a_log_that_is_continued_loses_only_a_record_that_was_cut_short(tmp_path):
+    path = tmp_path / "states.pro"
+    sim = _verbs_simulation(titrationInterval=5)
+    sim.reporters.append(ProtonationReporter(path, 5))
+    sim.run(15)
+    sim.reporters.pop().close()
+    _torn(path)                                            # the record of step 15, half written
+    assert [step for step, _, _ in _recorded(path)] == [5, 10]
+    sim.reporters.append(ProtonationReporter(path, 5, append=True))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                     # the simulation is past the log's end
+        sim.run(5)
+    assert [step for step, _, _ in _recorded(path)] == [5, 10, 20]
+
+
+def test_two_reporters_on_one_log_are_stopped_before_they_overwrite_each_other(tmp_path):
+    # Each writer has its own place in the file, so a second one would write over the first one's
+    # records. The first record that would do so is refused, and the log on disk stays whole.
+    path = tmp_path / "states.pro"
+    sim = _verbs_simulation(titrationInterval=5)
+    sim.reporters += [ProtonationReporter(path, 5), ProtonationReporter(path, 10)]
+    with pytest.raises(RuntimeError, match="states.pro' is .* bytes long, and this writer left it at"):
+        sim.run(40)
+    assert sim.currentStep == 10
+    assert [step for step, _, _ in _recorded(path)] == [5, 10]
+
+    # One that is appended to a log while another still writes it.
+    live = tmp_path / "live.pro"
+    sim = _verbs_simulation(titrationInterval=5)
+    sim.reporters.append(ProtonationReporter(live, 5))
+    sim.run(10)
+    sim.reporters.append(ProtonationReporter(live, 5, append=True))
+    with pytest.raises(RuntimeError, match="Two writers on one log"):
+        sim.run(10)
+    assert [step for step, _, _ in _recorded(live)] == [5, 10, 15]
+
+    # A reporter that is kept but no longer writes is in nobody's way: the one after it continues
+    # the log, and a third starts it anew while both are still open.
+    idle = tmp_path / "idle.pro"
+    sim = _verbs_simulation(titrationInterval=5)
+    first = ProtonationReporter(idle, 5)
+    sim.reporters.append(first)
+    sim.run(10)
+    second = ProtonationReporter(idle, 5, append=True)
+    sim.reporters[:] = [second]
+    sim.run(10)
+    assert first.writer is not None and [step for step, _, _ in _recorded(idle)] == [5, 10, 15, 20]
+    sim.reporters[:] = [ProtonationReporter(idle, 5)]
+    sim.run(10)
+    assert second.writer is not None and [step for step, _, _ in _recorded(idle)] == [25, 30]
+
+
+def test_a_simulation_set_back_with_the_log_open_is_told_that_steps_are_in_it_twice(tmp_path):
+    path = tmp_path / "states.pro"
+    sim = _verbs_simulation(titrationInterval=5)
+    reporter = ProtonationReporter(path, 5)
+    sim.reporters.append(reporter)
+    sim.run(10)
+    sim.saveCheckpoint(str(tmp_path / "at10.chk"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                     # in order: nothing to say
+        sim.run(10)
+    sim.loadCheckpoint(str(tmp_path / "at10.chk"))         # back to step 10, the reporter still open
+    with pytest.warns(UserWarning, match="holds a record at step 20.*writes one at step 15") as caught:
+        sim.run(10)
+    told = [warning for warning in caught if "holds a record" in str(warning.message)]
+    assert len(told) == 1                                  # once, at the first of them
+    assert [step for step, _, _ in _recorded(path)] == [5, 10, 15, 20, 15, 20]
+    sim.loadCheckpoint(str(tmp_path / "at10.chk"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                     # said once for a log: it is no series any more
+        sim.run(5)
+
+    # Set back by less than an interval, the next record falls on the step of the last one.
+    between = tmp_path / "between.pro"
+    sim = _verbs_simulation(titrationInterval=5)
+    sim.reporters.append(ProtonationReporter(between, 5))
+    sim.run(8)
+    sim.saveCheckpoint(str(tmp_path / "at8.chk"))
+    sim.run(4)                                             # the record of step 10 is written
+    sim.loadCheckpoint(str(tmp_path / "at8.chk"))
+    with pytest.warns(UserWarning, match="holds a record at step 10.*writes one at step 10"):
+        sim.run(2)
+    assert [step for step, _, _ in _recorded(between)] == [5, 10, 10]
+
+    # A log continued from an earlier point is told so when it is opened, and not a second time
+    # at its first record.
+    sim.reporters[:] = [ProtonationReporter(path, 5, append=True)]
+    sim.loadCheckpoint(str(tmp_path / "at10.chk"))
+    with pytest.warns(UserWarning) as caught:
+        sim.run(5)
+    assert [str(warning.message)[:40] for warning in caught
+            if "a second time" in str(warning.message)] == [f"'{path}' ends with a record at step 15"[:40]]
+
+
+def test_the_warnings_of_a_reporter_point_at_the_line_that_ran_the_simulation(tmp_path):
+    # Not at a line of OpenMM's, through which a reporter is called, nor at one of this package's
+    # (which this file is part of: the lines that run the simulation are given another file's name).
+    script = str(tmp_path / "script.py")
+    path = tmp_path / "states.pro"
+    sim = _verbs_simulation(titrationInterval=5)
+    sim.reporters.append(ProtonationReporter(path, 5))
+    sim.run(10)
+    sim.saveCheckpoint(str(tmp_path / "at10.chk"))
+    sim.run(10)
+
+    def told(line):
+        """Run ``sim.run(5)`` as line ``line`` of the script, and return where its warnings point."""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            exec(compile("\n" * (line - 1) + "sim.run(5)\n", script, "exec"), {"sim": sim})
+        return [(warning.filename, warning.lineno) for warning in caught
+                if "a second time" in str(warning.message)]
+
+    sim.loadCheckpoint(str(tmp_path / "at10.chk"))         # set back with the log open
+    assert told(7) == [(script, 7)]
+    sim.reporters[:] = [ProtonationReporter(path, 5, append=True)]
+    sim.loadCheckpoint(str(tmp_path / "at10.chk"))         # and a log continued from an earlier point
+    assert told(12) == [(script, 12)]

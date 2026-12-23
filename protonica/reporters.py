@@ -71,7 +71,8 @@ import weakref
 from typing import Any, Optional
 
 from ._quantities import checkedCount, inUnit
-from .io import FRAME_LOG_FORMAT, CpHMDLogWriter, isFrameLog, iterRecords
+from .io import (FRAME_LOG_FORMAT, PROTONATION_LOG_FORMAT, CpHMDLogWriter, isFrameLog, iterRecords,
+                 readHeader)
 
 __all__ = ["ProtonationReporter", "FrameLogReporter"]
 
@@ -105,6 +106,56 @@ def _requireCpHSimulation(simulation: Any, reporter: str) -> None:
                         f"CpHSimulation; {type(simulation).__name__} has no pH.") from None
 
 
+def _prepareLogFile(path: str, kind: str, append: bool) -> None:
+    """
+    Look at what stands at a log's path when its reporter is made: the file ``append=True``
+    continues has to be there, and the one a new log replaces is removed, as OpenMM's reporters
+    start theirs anew.
+
+    A path that is a symbolic link stays one. The file it points to is removed and the new log is
+    written through the link, into the file an OpenMM reporter would have emptied. What is no file
+    is refused: a log is read back while it is written, which a device or a pipe does not allow,
+    and removing one would do harm.
+    """
+    if os.path.isdir(path):
+        raise IsADirectoryError(f"The {kind} '{path}' is a directory.")
+    if os.path.exists(path) and not os.path.isfile(path):
+        raise ValueError(f"The {kind} '{path}' is no regular file. A log is read back while it is "
+                         f"written, which a device or a pipe does not allow.")
+    if append:
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"The {kind} '{path}' does not exist; "
+                                    f"append=True continues an existing one.")
+    elif os.path.isfile(path):
+        os.remove(os.path.realpath(path))
+
+
+def _headerToContinue(path: str, kind: str) -> dict:
+    """
+    The header of the log ``append=True`` continues, read before the log is opened for writing.
+
+    Opening cuts off a record that a killed run left half written, which a file that is then
+    refused should be spared. What is no log at all is refused here, by its name.
+    """
+    if os.path.getsize(path) == 0:
+        raise ValueError(f"'{path}' is empty, and no {kind} to continue. (An empty file is what "
+                         f"is left of a log whose header was never written; start a new one.)")
+    try:
+        return readHeader(path)
+    except (EOFError, ValueError) as error:
+        raise ValueError(f"'{path}' cannot be continued as a {kind}: it is not a log written by "
+                         f"Protonica, or its header is damaged ({error}).") from None
+
+
+def _skippedInWarnings() -> tuple:
+    """The directories whose lines a warning is not attributed to: this package's and OpenMM's,
+    through which a reporter is called. What is left is the line that ran the simulation."""
+    import openmm
+
+    return tuple(os.path.join(os.path.dirname(os.path.abspath(file)), "")
+                 for file in (__file__, openmm.__file__))
+
+
 class ProtonationReporter:
     """
     Write the protonation states of a constant-pH simulation to a log, every ``reportInterval``
@@ -128,9 +179,9 @@ class ProtonationReporter:
     (:class:`~protonica.analysis.TitrationCurves`). What runs before the reporter is appended, an
     equilibration, say, is not recorded.
 
-    The log is the crash-safe container of :mod:`protonica.io`: every record is complete on disk
-    before :meth:`report` returns, and a run that is killed leaves a log that reads up to its last
-    whole record.
+    The log is the crash-safe container of :mod:`protonica.io`: every record has left the process
+    before :meth:`report` returns, so a run that is killed leaves a log that reads up to its last
+    whole record, and with ``sync`` (the default) the record is on disk by then as well.
 
     Parameters
     ----------
@@ -140,9 +191,10 @@ class ProtonationReporter:
         The number of steps between two records.
     append : bool, default=False
         Continue an existing log, of this simulation's titratable sites. With ``False``, a file at
-        ``file`` is replaced when the reporter is made, as OpenMM's reporters replace theirs. A log
-        that already holds the step the simulation continues from (a run restarted from an older
-        checkpoint) is continued all the same, with a warning: those steps are then in it twice.
+        ``file`` is replaced when the reporter is made, as OpenMM's reporters replace theirs (if
+        ``file`` is a symbolic link, the file it points to). A log that already holds the step
+        the simulation continues from (a run restarted from an older checkpoint) is continued all
+        the same, with a warning: those steps are then in it twice.
     systemName : str, optional
         A label stored in the log's header (``"Protonica"`` if not given). Only read for a new log.
     ionicStrength : openmm.unit.Quantity or float, optional
@@ -169,21 +221,32 @@ class ProtonationReporter:
         If it is less than one.
     FileNotFoundError
         If ``append`` is set and ``file`` does not exist.
+    IsADirectoryError, ValueError
+        If ``file`` is a directory, or something else that is no regular file (a device, a pipe).
 
     Notes
     -----
     The simulation must be a :class:`~protonica.cphsimulation.CpHSimulation` whose pH is set. The
     log is opened when the simulation first asks when a record is due, which is before it takes a
     step, so a run that could not be recorded stops there and not ``reportInterval`` steps later.
-    One reporter serves one simulation.
+    One reporter serves one simulation, and one log takes the records of one reporter. Two that
+    are given the same file would overwrite each other's records; a writer that finds its file
+    changed under it raises at its next record
+    (:meth:`CpHMDLogWriter.append <protonica.io.CpHMDLogWriter.append>`).
 
     ``reportInterval`` need not be a multiple of the simulation's ``titrationInterval``. The states
     change only in a sweep, so records written between two sweeps repeat each other; nothing is
     wrong with them, and nothing is gained. After a pH assigned by hand, the first record still
     holds states that were sampled at the old pH, under the new one; leave it out of an analysis
-    (the burn-in of :class:`~protonica.analysis.TitrationCurves` does). Sweeps made with no
-    dynamics between them (:meth:`~protonica.cphsimulation.CpHSimulation.titrate` in a loop) are
-    not recorded, a reporter being called at steps; :meth:`report` can be called by hand.
+    (the burn-in of :class:`~protonica.analysis.TitrationCurves` does, for a pH that is assigned
+    once: it leaves out the first records at each pH, not the first after each assignment).
+
+    A simulation set back with the log open (``loadCheckpoint()``, ``loadState()``) records the
+    steps from there on a second time, and a warning says so at the first of them.
+
+    Sweeps made with no dynamics between them
+    (:meth:`~protonica.cphsimulation.CpHSimulation.titrate` in a loop) are not recorded, a
+    reporter being called at steps; :meth:`report` can be called by hand after each of them.
     """
 
     def __init__(self, file: Any, reportInterval: int, append: bool = False, *,
@@ -196,13 +259,12 @@ class ProtonationReporter:
         self._ionic_strength_M = inUnit(ionicStrength, "molar", "ionicStrength", optional=True)
         self._sync = bool(sync)
         self._simulation: Any = None                    # a weak reference to the one it serves
+        self._last_step: Optional[int] = None           # the step of the last record in the log
+        self._seen_step: Optional[int] = None           # the step the simulation stood at when last seen
+        self._set_back = False                          # whether it has gone back since the last record
+        self._said_twice = False                        # whether the warning of steps in it twice was given
         self.writer: Optional[CpHMDLogWriter] = None
-        if self._append:
-            if not os.path.isfile(self.path):
-                raise FileNotFoundError(f"The protonation log '{self.path}' does not exist; "
-                                        f"append=True continues an existing one.")
-        elif os.path.exists(self.path):
-            os.remove(self.path)                        # started anew, as OpenMM's reporters start theirs
+        _prepareLogFile(self.path, "protonation log", self._append)
 
     # ------------------------------------------------------------------ the reporter protocol
 
@@ -216,8 +278,16 @@ class ProtonationReporter:
         """
         if self.writer is None or self._simulation is None or self._simulation() is not simulation:
             self._open(simulation)
+        self._see(int(simulation.currentStep))
         steps = self.reportInterval - simulation.currentStep % self.reportInterval
         return (steps, False, False, False, False, None)
+
+    def _see(self, step: int) -> None:
+        """Note the step the simulation stands at, and whether it has gone back since it was last
+        seen: a checkpoint or a state was loaded, or the step count assigned."""
+        if self._seen_step is not None and step < self._seen_step:
+            self._set_back = True
+        self._seen_step = step
 
     def report(self, simulation: Any, state: Any) -> None:
         """
@@ -242,8 +312,25 @@ class ProtonationReporter:
         """
         if self.writer is None or self._simulation is None or self._simulation() is not simulation:
             self._open(simulation)
-        self.writer.append(**_recordOf(simulation, state))
+        record = _recordOf(simulation, state)
+        step = record["step"]
+        self._see(step)
+        # A simulation set back while the log was open writes steps the log already holds. (What
+        # _open() says of a log continued from an earlier point, it could not say of this.) A
+        # second record at the step of the last one is no sign of it by itself: report() called
+        # by hand after every sweep of a loop of titrate() writes such records on purpose.
+        if (self._last_step is not None and not self._said_twice
+                and (step < self._last_step or (step == self._last_step and self._set_back))):
+            self._said_twice = True
+            warnings.warn(
+                f"'{self.path}' holds a record at step {self._last_step}, and this simulation now "
+                f"writes one at step {step}: it was set back with the log open (loadCheckpoint(), "
+                f"loadState(), or its step count assigned). Steps are recorded a second time from "
+                f"here on: the log will hold them twice, and a step no longer identifies a record.",
+                skip_file_prefixes=_skippedInWarnings())
+        self.writer.append(**record)
         self.writer.flush()
+        self._last_step, self._set_back = step, False
 
     def close(self) -> None:
         """Close the log. Idempotent; a later report reopens it and continues."""
@@ -269,31 +356,41 @@ class ProtonationReporter:
         header = simulation._buildLogHeader(
             self._system_name if self._system_name is not None else "Protonica",
             self._ionic_strength_M if self._ionic_strength_M is not None else 0.0)
+        last_step = None
         if not self._append:
             writer = CpHMDLogWriter.create(self.path, header, overwrite=True, sync=self._sync)
         else:
+            # Everything that refuses the log is asked of its header before it is opened for
+            # writing, which cuts off a record left half written.
+            existing = _headerToContinue(self.path, "protonation log")
+            if isFrameLog(existing):
+                raise ValueError(f"'{self.path}' is a frame log, which belongs to a trajectory "
+                                 f"(FrameLogReporter); it cannot be continued as a protonation log.")
+            if existing["format"] != PROTONATION_LOG_FORMAT:
+                raise ValueError(f"'{self.path}' has the format {existing['format']!r}, which is "
+                                 f"not that of a protonation log ({PROTONATION_LOG_FORMAT!r}); it "
+                                 f"cannot be continued as one.")
+            if existing["residues"] != header["residues"]:
+                raise ValueError(f"The protonation log '{self.path}' was written for other "
+                                 f"titratable residues than this simulation has.")
             writer = CpHMDLogWriter.openExisting(self.path, sync=self._sync)
             try:
-                if isFrameLog(writer.header):
-                    raise ValueError(f"'{self.path}' is a frame log, which belongs to a trajectory "
-                                     f"(FrameLogReporter); it cannot be continued as a protonation log.")
-                if writer.header["residues"] != header["residues"]:
-                    raise ValueError(f"The protonation log '{self.path}' was written for other "
-                                     f"titratable residues than this simulation has.")
-                last = None
-                for last in iterRecords(self.path, statesAsDict=False):
-                    pass
-                if last is not None and int(last["step"]) > int(simulation.currentStep):
+                for record in iterRecords(self.path, statesAsDict=False):
+                    last_step = int(record["step"])
+                if last_step is not None and last_step > int(simulation.currentStep):
+                    self._said_twice = True
                     warnings.warn(
-                        f"'{self.path}' ends with a record at step {int(last['step'])}, and this "
+                        f"'{self.path}' ends with a record at step {last_step}, and this "
                         f"simulation continues from step {int(simulation.currentStep)}, before it (it "
                         f"was restarted from an earlier point than the log reaches). The steps from "
                         f"there on are recorded a second time: the log will hold them twice, and a "
-                        f"step no longer identifies a record.", stacklevel=4)
+                        f"step no longer identifies a record.",
+                        skip_file_prefixes=_skippedInWarnings())
             except BaseException:
                 writer.close()
                 raise
         self.writer = writer
+        self._last_step = last_step
         self._simulation = weakref.ref(simulation)
         self._append = True                             # reopened after close(), it continues
 
@@ -328,7 +425,8 @@ class FrameLogReporter:
     append : bool, default=False
         Continue an existing frame log, as ``append=True`` continues the trajectory in the wrapped
         reporter; give both the same value. With ``False``, any file at ``file`` is replaced, as
-        the wrapped reporter replaces its trajectory. When continuing an XTC file, its frames are
+        the wrapped reporter replaces its trajectory (if ``file`` is a symbolic link, the file it
+        points to; what is no regular file is refused). When continuing an XTC file, its frames are
         counted first. If a run that was killed between writing a frame and its record left it
         with more frames than the log has records, the log is filled up with records that mark
         those frames as unknown (:func:`~protonica.io.isVoidRecord`), and a warning says so.
@@ -350,16 +448,18 @@ class FrameLogReporter:
     path : str
         The frame log's path.
     writer : CpHMDLogWriter or None
-        The open log; ``None`` before the first frame and after :meth:`close`.
+        The open log; ``None`` until the simulation first asks for the next frame, and after
+        :meth:`close`.
 
     Notes
     -----
     The simulation must be a :class:`~protonica.cphsimulation.CpHSimulation` whose pH is set
     (:attr:`~protonica.cphsimulation.CpHSimulation.pH`, which
-    :class:`~protonica.replica_exchange.PHReplicaExchange` assigns) before the first frame is due.
-    A frame whose pH is unknown could not be placed afterwards, so :meth:`report` raises instead
-    of writing one. For MD that runs before the pH is set, such as an equilibration, attach the
-    reporter afterwards.
+    :class:`~protonica.replica_exchange.PHReplicaExchange` assigns) before it takes a step with
+    the reporter attached. A frame whose pH is unknown could not be placed afterwards, so the
+    run is refused before its first step, and :meth:`report` raises instead of writing such a
+    frame. For MD that runs before the pH is set, such as an equilibration, attach the reporter
+    afterwards.
     """
 
     def __init__(self, reporter: Any, file: str, *, append: bool = False,
@@ -380,19 +480,22 @@ class FrameLogReporter:
             trajectory = getattr(reporter, "_fileName", None)
         self._trajectory = os.fspath(trajectory) if isinstance(trajectory, (str, os.PathLike)) else None
         self.writer: Optional[CpHMDLogWriter] = None
-        if self._append:
-            if not os.path.isfile(self.path):
-                raise FileNotFoundError(f"The frame log '{self.path}' does not exist; "
-                                        f"append=True continues an existing one.")
-        elif os.path.exists(self.path):
-            # The wrapped reporter starts its trajectory afresh, so a log left by an earlier run
-            # would describe frames that no longer exist.
-            os.remove(self.path)
+        # The wrapped reporter starts its trajectory afresh, so a log left by an earlier run
+        # would describe frames that no longer exist: it is removed here, not at the first frame.
+        _prepareLogFile(self.path, "frame log", self._append)
 
     # ------------------------------------------------------------------ the reporter protocol
 
     def describeNextReport(self, simulation: Any) -> Any:
-        """When the next frame is due and what it needs: whatever the wrapped reporter answers."""
+        """
+        When the next frame is due and what it needs: whatever the wrapped reporter answers.
+
+        The frame log is opened here, the first time the simulation asks, which is before it
+        takes a step: a log that cannot be written or continued, and a simulation that could not
+        be recorded, stop the run there and not at its first frame.
+        """
+        if self.writer is None:
+            self._open(simulation)
         return self._reporter.describeNextReport(simulation)
 
     def report(self, simulation: Any, state: Any) -> None:
@@ -420,7 +523,6 @@ class FrameLogReporter:
         # that cannot say its pH leaves no frame without a record behind.
         if self.writer is None:
             self._open(simulation)
-            self._append = True                         # reopened after close(), it continues
         record = _recordOf(simulation, state)
         self._reporter.report(simulation, state)
         self.writer.append(**record)
@@ -450,17 +552,20 @@ class FrameLogReporter:
 
         if not self._append:
             self.writer = CpHMDLogWriter.create(self.path, header, overwrite=True, sync=self._sync)
+            self._append = True                         # reopened after close(), it continues
             return
 
+        # As in ProtonationReporter: asked of the header before the log is opened for writing.
+        existing = _headerToContinue(self.path, "frame log")
+        if not isFrameLog(existing):
+            raise ValueError(f"'{self.path}' is not a frame log (its format is "
+                             f"{existing['format']!r}); a protonation log cannot be "
+                             f"continued as one.")
+        if existing["residues"] != header["residues"]:
+            raise ValueError(f"The frame log '{self.path}' was written for other titratable "
+                             f"residues than this simulation has.")
         writer = CpHMDLogWriter.openExisting(self.path, sync=self._sync)
         try:
-            if not isFrameLog(writer.header):
-                raise ValueError(f"'{self.path}' is not a frame log (its format is "
-                                 f"{writer.header.get('format')!r}); a protonation log cannot be "
-                                 f"continued as one.")
-            if writer.header["residues"] != header["residues"]:
-                raise ValueError(f"The frame log '{self.path}' was written for other titratable "
-                                 f"residues than this simulation has.")
             self._fill_up(writer, simulation)
         except BaseException:
             writer.close()
