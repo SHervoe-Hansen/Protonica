@@ -426,6 +426,32 @@ def test_calibrate_reference_energies_with_validation(tmp_path):
     assert cal.value == cal.deltaGRefined                             # refined is the answer
 
 
+def test_the_validation_run_is_dynamics_and_then_a_sweep_for_every_sample():
+    # At a cadence of its own, whatever titrationInterval the simulation was built with: each
+    # sample is validationMDSteps of dynamics and one sweep, and counts where the sweep left the
+    # site.
+    from protonica.calibration import titrationFraction
+    from protonica.tests.test_verbs import _simulation
+    sim = _simulation(titrationInterval=7, pH=None)
+    site = sim.titrationSites[0]
+    transform = identifyTransformations(site, ["default"])[0]
+    sweeps, held, sweep = [], [], sim.titration.runNCMCStage
+
+    def recording(*args, **kwargs):
+        sweeps.append(sim.currentStep)
+        done = sweep(*args, **kwargs)
+        held.append(site.currentState == transform.protonatedState)
+        return done
+
+    sim.titration.runNCMCStage = recording
+    protocol = CalibrationProtocol(validationIterations=8, validationMDSteps=3)
+    fraction = titrationFraction(sim, transform, 1.5, pH=4.0, protocol=protocol)
+    assert sweeps == [3, 6, 9, 12, 15, 18, 21, 24] and sim.currentStep == 24
+    assert fraction == sum(held) / 8
+    assert sim.pH == 4.0 and sim.titrationInterval == 7
+    assert sim.titration.grefMap["residues"]["AS4"]["default"] == 1.5
+
+
 _TINY = dict(numWindows=3, equilibrationSteps=2, productionSteps=4, sampleInterval=2, numBootstrap=0,
              validationIterations=6, validationMDSteps=5)
 _CHEAP_SOLVATION = {"padding": 1.0, "nonbondedCutoff": 1.0, "minimizeIterations": 15,

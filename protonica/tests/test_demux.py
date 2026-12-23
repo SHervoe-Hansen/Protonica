@@ -26,7 +26,7 @@ from protonica.hybrid import HybridGBEngine
 from protonica.integrator import createCpHMDIntegrator
 from protonica.io import FRAME_LOG_FORMAT, SWEEP_LOG_FORMAT, CpHMDLogWriter, loadLog
 from protonica.replica_exchange import PHReplicaExchange, loadExchangeLog
-from protonica.reporters import FrameLogReporter
+from protonica.reporters import FrameLogReporter, ProtonationReporter
 from protonica.tests.test_hybrid import _vacuum_compound
 from protonica.tests.test_replica_exchange import REFERENCE, _run_as_ranks
 
@@ -472,7 +472,8 @@ def _as4_replica():
     table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": -141.0}}}
     system, topology, positions, sites = _vacuum_compound("AS4")
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        engine=HybridGBEngine(relaxationSteps=2), referenceEnergies=table)
+                        engine=HybridGBEngine(relaxationSteps=2), referenceEnergies=table,
+                        titrationInterval=2)
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(sim.temperature)
     return sim
@@ -487,10 +488,10 @@ def test_a_replica_exchange_run_is_sorted_by_ph(tmp_path, capsys):
                                  exchangeLog=str(tmp_path / "exchange.log"))
         reporter = FrameLogReporter(app.XTCReporter(str(tmp_path / f"replica_{comm.rank}.xtc"), 2),
                                     str(tmp_path / f"replica_{comm.rank}.frames.pro"))
-        sim.reporters.append(reporter)
-        sim.openProtonationLog(str(tmp_path / f"replica_{comm.rank}.pro"), sync=False)
-        remd.run(20, 2)                                  # a frame, a sweep and a swap every 2 steps
-        sim.closeProtonationLog()
+        states = ProtonationReporter(tmp_path / f"replica_{comm.rank}.pro", 2, sync=False)
+        sim.reporters.extend([reporter, states])
+        remd.run(40)                                     # a frame, a record, a sweep and a swap every 2 steps
+        states.close()
         reporter.close()
         remd.close()
 
@@ -537,13 +538,10 @@ def test_a_run_continued_from_its_exchange_log_is_sorted_as_one(tmp_path):
                                      exchangeLog=str(tmp_path / "exchange.log"))
             reporter = FrameLogReporter(app.XTCReporter(name + ".xtc", 2, append=resume),
                                         name + ".frames.pro", append=resume)
-            sim.reporters.append(reporter)
-            if resume:
-                sim.protonationLog = CpHMDLogWriter.openExisting(name + ".pro", sync=False)
-            else:
-                sim.openProtonationLog(name + ".pro", sync=False)
-            remd.run(10, 2)
-            sim.closeProtonationLog()
+            states = ProtonationReporter(name + ".pro", 2, append=resume, sync=False)
+            sim.reporters.extend([reporter, states])
+            remd.run(20)
+            states.close()
             reporter.close()
             remd.close()
             with xml:
@@ -564,9 +562,11 @@ def test_a_run_continued_from_its_exchange_log_is_sorted_as_one(tmp_path):
     frames = [loadLog(str(tmp_path / f"replica_{r}.frames.pro"))["records"] for r in range(3)]
     sweeps = [loadLog(str(tmp_path / f"replica_{r}.pro"))["records"] for r in range(3)]
     for r in range(3):
-        # A frame precedes the sweep of its step, so it shows the states the sweep before ended in:
-        # across the restart too, where the saved state brought them back.
-        assert [f["states"] for f in frames[r][1:]] == [s["states"] for s in sweeps[r][:-1]]
+        # A frame and a record of one step are written at one instant, before the sweep of that
+        # step, so they show the same states: across the restart too, where the saved state
+        # brought them back.
+        assert [f["states"] for f in frames[r]] == [s["states"] for s in sweeps[r]]
+        assert [f["step"] for f in frames[r]] == [s["step"] for s in sweeps[r]] == steps
     held_by = np.argsort(exchanges.indexAt(steps), axis=1)
     for k, label in enumerate(("2.0", "3.0", "4.0")):
         assert _read(tmp_path / f"pH_{label}.xtc")[1].tolist() == steps

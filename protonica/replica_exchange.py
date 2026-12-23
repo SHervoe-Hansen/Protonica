@@ -18,9 +18,10 @@ The replicas communicate through a communicator with ``rank``, ``size``, ``allga
 (an ``mpi4py`` ``COMM_WORLD`` by default, imported only when needed). Every rank gathers every
 replica's (pH index, proton count), and all ranks draw the same random numbers from a seed rank 0
 broadcasts, so each one reaches the same decisions without further messages. Each replica's
-protonation log records the pH of every sweep, so :mod:`protonica.analysis` reassembles the per-pH
-time series from the replica logs afterwards, and :mod:`protonica.demux` sorts the trajectories the
-replicas wrote (through a :class:`~protonica.reporters.FrameLogReporter`) into one per pH.
+protonation log (a :class:`~protonica.reporters.ProtonationReporter`) holds the pH with every record,
+so :mod:`protonica.analysis` reassembles the per-pH time series from the replica logs afterwards, and
+:mod:`protonica.demux` sorts the trajectories the replicas wrote (through a
+:class:`~protonica.reporters.FrameLogReporter`) into one per pH.
 
 Given ``exchangeLog=``, rank 0 also writes the *exchange log*: a small text file with one line per
 round of swaps, holding the round, the MD step and time it took place at, and the ladder position of
@@ -80,7 +81,7 @@ from typing import Any, List, Optional, Sequence, TextIO, Tuple, Union
 
 import numpy as np
 
-from ._quantities import checkedPH
+from ._quantities import checkedCount, checkedPH
 
 LN10 = math.log(10.0)
 
@@ -169,6 +170,10 @@ class PHReplicaExchange:
         Seed of the shared exchange random stream; rank 0's (or a fresh one) is broadcast. It decides
         the swaps only: each replica's own random numbers come from its simulation's seed
         (``CpHSimulation(..., seed=)``), which has to differ from replica to replica.
+    exchangeInterval : int, optional
+        The number of MD steps between two rounds of swaps in :meth:`run`
+        (:attr:`exchangeInterval`): a multiple of the simulation's ``titrationInterval``. Left
+        out, it is that interval itself, a round of swaps after every sweep.
     exchangeLog : str or path-like, optional
         Where rank 0 writes the exchange log: one line per round of swaps with the ladder position
         of every replica after it (see :func:`loadExchangeLog`). ``None`` writes none.
@@ -199,9 +204,12 @@ class PHReplicaExchange:
         If ``exchangeLog`` exists and neither ``resume`` nor ``overwrite`` is set.
     FileNotFoundError
         If ``resume`` is set and ``exchangeLog`` does not exist.
+    TypeError
+        If a value of the ladder is no number, or ``exchangeInterval`` no whole number.
     ValueError
-        If the ladder does not match the number of replicas or, on ``resume``, the log's, or if two
-        replicas were built with the same seed or run their dynamics from the same one.
+        If the ladder does not match the number of replicas or, on ``resume``, the log's, if
+        ``exchangeInterval`` is below one, or if two replicas were built with the same seed or run
+        their dynamics from the same one.
 
     Notes
     -----
@@ -218,6 +226,7 @@ class PHReplicaExchange:
 
     def __init__(self, simulation: Any, ladder: Sequence[float], comm: Optional[Any] = None,
                  seed: Optional[int] = None, *,
+                 exchangeInterval: Optional[int] = None,
                  exchangeLog: Optional[Union[str, "os.PathLike[str]"]] = None,
                  resume: bool = False, overwrite: bool = False) -> None:
         if comm is None:
@@ -240,6 +249,10 @@ class PHReplicaExchange:
             raise ValueError("resume=True appends to the exchange log and overwrite=True replaces "
                              "it; set one of them.")
         self.simulation = simulation
+        # Like the ladder, checked where every rank sees the same thing and refuses it together.
+        # (Whether it is a multiple of the simulations' titrationInterval is for run() to ask of
+        # all the replicas at once.)
+        self.exchangeInterval = exchangeInterval
         self.exchangeLog = None if exchangeLog is None else os.fspath(exchangeLog)
         self._log: Optional[TextIO] = None
         # Every rank sees every replica's seeds, so every rank refuses the same thing.
@@ -289,6 +302,41 @@ class PHReplicaExchange:
         return self.ladder[self.pHIndex]
 
     @property
+    def exchangeInterval(self) -> int:
+        """
+        The number of MD steps between two rounds of swaps in :meth:`run`.
+
+        A round is attempted whenever the step count reaches a multiple of it, after the sweep of
+        that step, so it has to be a multiple of the simulation's ``titrationInterval``. Given to
+        the constructor and assignable between runs, on every replica alike. ``None`` (the default)
+        stands for the simulation's ``titrationInterval`` itself, a round of swaps after every
+        sweep, and is what reading it returns then.
+
+        Raises
+        ------
+        TypeError
+            On assigning something that is neither a whole number nor ``None``.
+        ValueError
+            On assigning a number below one.
+        """
+        if self._exchangeInterval is None:
+            return self.simulation.titrationInterval
+        return self._exchangeInterval
+
+    @exchangeInterval.setter
+    def exchangeInterval(self, value: Optional[int]) -> None:
+        self._exchangeInterval = None if value is None else checkedCount(
+            value, "exchangeInterval", least=1, of=" of MD steps")
+
+    @staticmethod
+    def _checkIntervals(exchangeInterval: int, titrationInterval: int) -> None:
+        """Refuse a round of swaps that would fall between two sweeps."""
+        if exchangeInterval % titrationInterval:
+            raise ValueError(
+                f"exchangeInterval ({exchangeInterval}) has to be a multiple of the simulation's "
+                f"titrationInterval ({titrationInterval}): a round of swaps follows a sweep.")
+
+    @property
     def acceptance(self) -> np.ndarray:
         """Swap acceptance per neighbour pair (``nan`` where none was attempted)."""
         with np.errstate(invalid="ignore", divide="ignore"):
@@ -317,18 +365,68 @@ class PHReplicaExchange:
             self.simulation.pH = self.pH
         return moved
 
-    def run(self, cycles: int, mdStepsPerCycle: int, *, exchangeEvery: int = 1,
-            record: bool = True) -> None:
+    def run(self, steps: int) -> None:
         """
-        Constant-pH MD with pH swaps: each cycle is ``mdStepsPerCycle`` of MD and a titration
-        sweep (:meth:`~protonica.cphsimulation.CpHSimulation.runCpHMD`), recorded at the pH it ran
-        at, followed every ``exchangeEvery`` cycles by a round of swaps. Collective.
+        Run constant-pH dynamics with pH swaps: ``steps`` MD steps, with a round of swaps whenever
+        the step count reaches a multiple of :attr:`exchangeInterval`.
+
+        Between two rounds the replica runs as its simulation does
+        (:meth:`~protonica.cphsimulation.CpHSimulation.run`): dynamics, with a titration sweep at
+        every multiple of the simulation's ``titrationInterval``. At a step where all three fall
+        together the reporters write first, the sweep follows, and the swaps come last, so a
+        record holds the pH its dynamics ran at. No round is attempted at the start of a call:
+        calls in a row, and a run continued from a checkpoint, keep one cadence.
+
+        Collective: every replica calls it at the same point, with the same ``steps``. Because a
+        round falls on a multiple of a replica's own step count, replicas that stood at different
+        steps, or ran with different intervals, would come to different numbers of rounds, and the
+        ones with more would wait for ever. So the replicas compare first, and every one of them
+        refuses the run unless they agree.
+
+        Parameters
+        ----------
+        steps : int
+            The number of MD steps to run.
+
+        Raises
+        ------
+        ValueError
+            On every replica alike: if ``steps``, the simulations' step counts, their
+            ``titrationInterval`` or the ``exchangeInterval`` differ between the replicas, if one
+            of them is no such number, or if ``exchangeInterval`` is no multiple of
+            ``titrationInterval``. Nothing has run then.
         """
-        if exchangeEvery < 1:
-            raise ValueError(f"exchangeEvery must be >= 1, got {exchangeEvery}.")
-        for cycle in range(int(cycles)):
-            self.simulation.runCpHMD(1, mdStepsPerCycle, record=record)
-            if (cycle + 1) % exchangeEvery == 0:
+        simulation = self.simulation
+        mine: Tuple[Any, ...]
+        try:                                    # said to every replica, not raised on this one alone
+            count = checkedCount(steps, "steps", of=" of MD steps")
+            titration = checkedCount(simulation.titrationInterval, "titrationInterval", least=1)
+            exchange = checkedCount(self.exchangeInterval, "exchangeInterval", least=1)
+            self._checkIntervals(exchange, titration)
+            mine = (None, int(simulation.currentStep), titration, exchange, count)
+        except (TypeError, ValueError) as error:
+            mine = (str(error), None, None, None, None)
+        standing = self.comm.allgather(mine)
+        refused = [(rank, said[0]) for rank, said in enumerate(standing) if said[0] is not None]
+        if refused:
+            raise ValueError("The replicas cannot run: "
+                             + "; ".join(f"replica {rank}: {reason}" for rank, reason in refused))
+        if len(set(standing)) != 1:
+            names = ("step counts", "titrationInterval", "exchangeInterval", "steps to run")
+            differing = [f"{name} {[said[index + 1] for said in standing]}"
+                         for index, name in enumerate(names)
+                         if len({said[index + 1] for said in standing}) != 1]
+            raise ValueError(
+                f"The replicas do not agree on the run (by replica: {'; '.join(differing)}). The "
+                f"rounds of swaps fall on multiples of exchangeInterval in each replica's own step "
+                f"count, so replicas that differ would come to different numbers of rounds. Restore "
+                f"every replica from the same point of the run, and give all of them the same "
+                f"intervals and steps.")
+        end = simulation.currentStep + count
+        while simulation.currentStep < end:
+            boundary = (simulation.currentStep // exchange + 1) * exchange
+            simulation.run(min(boundary, end) - simulation.currentStep)
+            if simulation.currentStep % exchange == 0:
                 self.exchange()
 
     def close(self) -> None:
@@ -527,9 +625,9 @@ class ExchangeLog:
         """
         The ladder position of every replica while the run reached a given MD step.
 
-        The pH changes after the MD of a cycle, so the configuration at the very step a round took
-        place at was still sampled at the pH from before it: the answer is that of the last round
-        at an earlier step.
+        A round of swaps follows the dynamics that reached its step, so the configuration at the
+        very step a round took place at was still sampled at the pH from before it: the answer is
+        that of the last round at an earlier step.
 
         Parameters
         ----------

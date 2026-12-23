@@ -21,6 +21,7 @@ from protonica.cphsimulation import CpHSimulation
 from protonica.hybrid import HybridGBEngine
 from protonica.integrator import createCpHMDIntegrator
 from protonica.io import loadLog
+from protonica.reporters import ProtonationReporter
 from protonica.replica_exchange import (LN10, ExchangeLog, PHReplicaExchange, attemptExchanges,
                                         exchangeLogProbability, loadExchangeLog, main)
 from protonica.tests.test_hybrid import _vacuum_compound
@@ -136,14 +137,15 @@ def test_replicas_swap_ph_consistently_and_log_it(tmp_path):
             system, topology, positions, sites = _vacuum_compound("AS4")
             sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites,
                                 platform=REFERENCE, engine=HybridGBEngine(relaxationSteps=2),
-                                referenceEnergies=table)
+                                referenceEnergies=table, titrationInterval=2)
             sim.context.setPositions(positions)
             sim.context.setVelocitiesToTemperature(sim.temperature)
             remd = PHReplicaExchange(sim, ladder, comm=_ThreadComm(shared, rank), seed=99)
-            assert remd.pH == ladder[rank]
-            sim.openProtonationLog(str(tmp_path / f"replica_{rank}.pro"), overwrite=True)
-            remd.run(30, 2)
-            sim.closeProtonationLog()
+            assert remd.pH == ladder[rank] and remd.exchangeInterval == 2
+            reporter = ProtonationReporter(tmp_path / f"replica_{rank}.pro", 2)
+            sim.reporters.append(reporter)
+            remd.run(60)                                  # a record, a sweep and a round every 2 steps
+            reporter.close()
             results[rank] = (remd.pHIndex, sim.pH, remd.numAttempted.copy(),
                              remd.numAccepted.copy())
         except Exception as exc:                          # surface a thread's failure in the test
@@ -165,7 +167,8 @@ def test_replicas_swap_ph_consistently_and_log_it(tmp_path):
         assert np.array_equal(attempted, results[0][2]) and np.array_equal(accepted, results[0][3])
     assert results[0][2].sum() == 30                       # one pair per round on a 3-rung ladder
 
-    # Every sweep is logged at the pH it ran at, and at each sweep every pH is held by one replica.
+    # Every record holds the pH its dynamics ran at, and at each of them every pH is held by one
+    # replica.
     logs = [loadLog(str(tmp_path / f"replica_{r}.pro"))["records"] for r in range(len(ladder))]
     assert all(len(records) == 30 for records in logs)
     for t in range(30):
@@ -203,8 +206,9 @@ def _run_as_ranks(size, body):
 class _Stub:
     """What PHReplicaExchange asks of a simulation, with a proton count that never changes."""
 
-    def __init__(self, protons=1, step=0):
+    def __init__(self, protons=1, step=0, titrationInterval=5):
         self.pH, self.protons, self.currentStep = None, protons, step
+        self.titrationInterval = titrationInterval
         self.context = self.protonation = self
 
     def getTotalProtons(self):
@@ -216,8 +220,8 @@ class _Stub:
     def getTime(self):
         return 0.002 * self.currentStep * unit.picosecond
 
-    def runCpHMD(self, cycles, md_steps, record=True):
-        self.currentStep += cycles * md_steps
+    def run(self, steps):
+        self.currentStep += steps
 
 
 # Replicas with equal proton counts accept every swap. On three rungs the ladder positions of the
@@ -231,7 +235,7 @@ def _stub_run(path, rounds, *, step=0, **options):
         sim = _Stub(step=step)
         remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchangeLog=path, **options)
         start = (remd.pHIndex, sim.pH, remd._round, remd.numAttempted.copy())
-        remd.run(rounds, 5)
+        remd.run(5 * rounds)                             # a round every five steps
         remd.close()
         return start, remd
     return _run_as_ranks(len(_LADDER), body)
@@ -253,7 +257,7 @@ def _seeded_stub_run(path, seeds, *, step=0, dynamics=(None, None, None), **opti
                     SimpleNamespace(getRandomNumberSeed=lambda: 999))
             sim.compoundIntegrator = SimpleNamespace(getIntegrator=lambda index: both[index])
         remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchangeLog=path, **options)
-        remd.run(2, 5)
+        remd.run(10)
         remd.close()
         return remd
     return _run_as_ranks(len(_LADDER), body)
@@ -383,7 +387,7 @@ def test_rejected_swaps_are_counted_and_leave_the_replicas_in_place(tmp_path):
         # Ten protons at pH 0 and none at pH 10: the swap would be accepted with 10^-100.
         sim = _Stub(protons=[10, 0][comm.rank])
         remd = PHReplicaExchange(sim, [0.0, 10.0], comm=comm, seed=1, exchangeLog=path)
-        remd.run(4, 5)
+        remd.run(20)
         remd.close()
 
     assert not _run_as_ranks(2, body)[1]
@@ -407,15 +411,13 @@ def test_the_ladder_must_fit_the_replicas_and_the_options_each_other():
                           overwrite=True)
 
 
-def test_swaps_every_so_many_cycles_are_logged_when_they_take_place(tmp_path):
+def test_swaps_every_so_many_steps_are_logged_when_they_take_place(tmp_path):
     path = str(tmp_path / "exchange.log")
 
     def body(comm):
         sim = _Stub()
-        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchangeLog=path)
-        with pytest.raises(ValueError, match="exchangeEvery"):
-            remd.run(1, 5, exchangeEvery=0)
-        remd.run(6, 5, exchangeEvery=2)                 # six cycles of five steps, three rounds
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchangeLog=path, exchangeInterval=10)
+        remd.run(30)                                    # six sweeps of five steps, three rounds
         remd.close()
         return remd
 
@@ -425,6 +427,106 @@ def test_swaps_every_so_many_cycles_are_logged_when_they_take_place(tmp_path):
     assert list(log.rounds) == [0, 1, 2, 3] and list(log.steps) == [0, 10, 20, 30]
     assert log.pHIndex.tolist() == _PATTERN[:4]
     assert results[0].acceptance.tolist() == log.acceptance.tolist() == [1.0, 1.0]
+
+
+def test_the_rounds_fall_on_multiples_of_the_interval_and_not_on_the_calls(tmp_path):
+    path = str(tmp_path / "exchange.log")
+
+    def body(comm):
+        sim = _Stub(titrationInterval=5)
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchangeLog=path)
+        assert remd.exchangeInterval == 5               # none given: a round after every sweep
+        remd.run(12)                                    # rounds at 5 and 10; stops between two
+        remd.run(4)                                     # reaches 15 on the way to 16
+        remd.run(0)
+        remd.run(4)                                     # ends on a multiple: the round of step 20
+        remd.exchangeInterval = 10                      # from where the count stands
+        remd.run(25)                                    # rounds at 30 and 40, none at 45
+        assert remd.exchangeInterval == 10 and sim.currentStep == 45
+        remd.exchangeInterval = None                    # the simulation's interval again, as it is now
+        sim.titrationInterval = 3
+        assert remd.exchangeInterval == 3
+        remd.run(4)                                     # a round at 48
+        remd.close()
+
+    results, errors = _run_as_ranks(len(_LADDER), body)
+    assert not errors, errors
+    assert list(loadExchangeLog(path).steps) == [0, 5, 10, 15, 20, 30, 40, 48]
+
+
+@pytest.mark.parametrize("interval, error", [(0, ValueError), (-10, ValueError), (2.5, TypeError),
+                                             ("10", TypeError), (True, TypeError)])
+def test_an_exchange_interval_that_is_no_number_of_steps_is_refused(tmp_path, interval, error):
+    # Refused before the first collective call, on every rank, and before a log is written.
+    path = tmp_path / "exchange.log"
+    results, errors = _run_as_ranks(3, lambda comm: PHReplicaExchange(
+        _Stub(), _LADDER, comm=comm, seed=3, exchangeLog=str(path), exchangeInterval=interval))
+    assert not results and len(errors) == 3
+    assert all(isinstance(e, error) and "exchangeInterval has to be" in str(e) for e in errors), errors
+    assert not path.exists()
+
+    def assigned(comm):
+        remd = PHReplicaExchange(_Stub(), _LADDER, comm=comm, seed=3, exchangeInterval=10)
+        with pytest.raises(error, match="exchangeInterval has to be"):
+            remd.exchangeInterval = interval
+        return remd.exchangeInterval
+
+    results, errors = _run_as_ranks(3, assigned)
+    assert not errors and set(results.values()) == {10}
+
+
+@pytest.mark.parametrize("differing, said", [
+    (dict(step=[0, 5, 0]), r"step counts \[0, 5, 0\]"),
+    (dict(steps=[20, 20, 25]), r"steps to run \[20, 20, 25\]"),
+    (dict(titrationInterval=[5, 5, 10]), r"titrationInterval \[5, 5, 10\]"),
+    (dict(exchangeInterval=[10, 20, 10]), r"exchangeInterval \[10, 20, 10\]"),
+    (dict(exchangeInterval=[None, 5, None], titrationInterval=[5, 1, 5]), r"titrationInterval \[5, 1, 5\]"),
+    (dict(steps=[20, 2.5, 20]), "replica 1: steps has to be a whole number"),
+    (dict(steps=[20, 20, -5]), "replica 2: steps has to be at least 0"),
+    (dict(exchangeInterval=[12, 12, 12]), "replica 0: exchangeInterval .12. has to be a multiple of the "
+                                          "simulation's titrationInterval .5."),
+    (dict(titrationInterval=[5, 5, 0]), "replica 2: titrationInterval has to be at least 1"),
+])
+def test_replicas_that_do_not_agree_on_the_run_all_refuse_it(tmp_path, differing, said):
+    # A round falls on a multiple of a replica's own step count, so replicas that differ in where
+    # they stand, in an interval or in the steps to run would come to different numbers of rounds
+    # and the ones with more would wait for the others for ever. Every replica is told, and none
+    # runs; a replica raising alone would leave the others waiting just the same.
+    path = str(tmp_path / "exchange.log")
+
+    def of(name, rank, default):
+        return differing.get(name, [default] * 3)[rank]
+
+    def body(comm):
+        sim = _Stub(step=of("step", comm.rank, 0), titrationInterval=of("titrationInterval", comm.rank, 5))
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchangeLog=path, overwrite=True,
+                                 exchangeInterval=of("exchangeInterval", comm.rank, None))
+        with pytest.raises(ValueError, match=said):
+            remd.run(of("steps", comm.rank, 20))
+        ran = sim.currentStep - of("step", comm.rank, 0)
+        remd.close()
+        return ran, remd._round
+
+    results, errors = _run_as_ranks(3, body)
+    assert not errors, errors
+    assert set(results.values()) == {(0, 0)}                     # nothing ran, no round was made
+    assert len(loadExchangeLog(path)) == 1                       # the start alone
+
+
+def test_replicas_that_agree_run_whatever_step_they_stand_at(tmp_path):
+    # Restored from one point of a run, every replica stands at the same step, a multiple or not.
+    path = str(tmp_path / "exchange.log")
+
+    def body(comm):
+        sim = _Stub(step=37)
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchangeLog=path, exchangeInterval=10)
+        remd.run(np.int64(25))                                   # any whole number
+        remd.close()
+        return sim.currentStep
+
+    results, errors = _run_as_ranks(3, body)
+    assert not errors and set(results.values()) == {62}
+    assert list(loadExchangeLog(path).steps) == [37, 40, 50, 60]
 
 
 def test_resume_takes_the_ph_assignment_parity_and_counts_from_the_log(tmp_path):
@@ -557,13 +659,14 @@ def test_exchange_log_agrees_with_what_the_replicas_logged(tmp_path):
         system, topology, positions, sites = _vacuum_compound("AS4")
         sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites,
                             platform=REFERENCE, engine=HybridGBEngine(relaxationSteps=2),
-                            referenceEnergies=table)
+                            referenceEnergies=table, titrationInterval=2)
         sim.context.setPositions(positions)
         sim.context.setVelocitiesToTemperature(sim.temperature)
         remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=99, exchangeLog=path)
-        sim.openProtonationLog(str(tmp_path / f"replica_{comm.rank}.pro"), sync=False)
-        remd.run(30, 2)
-        sim.closeProtonationLog()
+        reporter = ProtonationReporter(tmp_path / f"replica_{comm.rank}.pro", 2, sync=False)
+        sim.reporters.append(reporter)
+        remd.run(60)
+        reporter.close()
         remd.close()
         return remd
 
@@ -575,7 +678,8 @@ def test_exchange_log_agrees_with_what_the_replicas_logged(tmp_path):
     attempted, accepted = log.attempts()
     assert np.array_equal(attempted, results[0].numAttempted)
     assert np.array_equal(accepted, results[0].numAccepted)
-    # The sweep of cycle c is recorded at step 2c, at the pH the replica held since round c - 1.
+    # The record of step 2c is written before the sweep and the round of that step: at the pH the
+    # replica held since round c - 1.
     for r in range(len(_LADDER)):
         records = loadLog(str(tmp_path / f"replica_{r}.pro"))["records"]
         assert [rec["pH"] for rec in records] == list(log.pH[:30, r])

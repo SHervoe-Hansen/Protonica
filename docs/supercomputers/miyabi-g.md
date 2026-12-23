@@ -248,8 +248,9 @@ replica) take about 20 hours. A larger system shows where the time goes: a 94,00
 layer with 22 titrating sites runs at 306 ns/day as plain MD and at 93 ns/day (12 replicas) or 87
 ns/day (24 replicas) in pH-REMD. Of each 0.5 ps cycle, 141 ms is MD, about 130 ms the titration
 sweep, and the rest waiting at the swap for the replica that accepted the most moves that cycle; the
-wait grows slowly with the number of replicas (6 % from 12 to 24), and `exchangeEvery` in
-{class}`~protonica.replica_exchange.PHReplicaExchange` is the knob that reduces it.
+wait grows slowly with the number of replicas (6 % from 12 to 24), and `exchangeInterval` in
+{class}`~protonica.replica_exchange.PHReplicaExchange`, which makes the rounds of swaps rarer than
+the sweeps, is the knob that reduces it.
 
 ### When something is off
 

@@ -33,21 +33,31 @@ decisions without a coordinator.
 ```python
 from mpi4py import MPI
 from protonica.replica_exchange import PHReplicaExchange
+from protonica.reporters import ProtonationReporter
 
 ladder = [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8]          # one pH per rank
-sim = ...                                                  # build and equilibrate as usual
-sim.openProtonationLog(f"replica_{MPI.COMM_WORLD.rank}.pro")
+sim = ...                           # built with titrationInterval=250, and equilibrated as usual
 remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log")   # rank r starts at ladder[r]
-remd.run(cycles=300_000, mdStepsPerCycle=250)           # a sweep, then a swap round, per cycle
-print(remd.acceptance)                                     # swap acceptance per neighbour pair
+sim.reporters.append(ProtonationReporter(f"replica_{MPI.COMM_WORLD.rank}.pro", 250))
+remd.run(75_000_000)                # 150 ns: every 250 steps a sweep, then a round of swaps
+print(remd.acceptance)              # swap acceptance per neighbour pair
 ```
+
+`remd.run(n)` is the simulation's own `run(n)` with the swaps added: `n` steps of dynamics, a
+titration sweep whenever the step count reaches a multiple of the simulation's `titrationInterval`,
+and after the sweep a round of swaps. To swap less often than the sites titrate, give the rounds an
+interval of their own, a multiple of the simulation's:
+`PHReplicaExchange(sim, ladder, exchangeInterval=1000)`. One round alone is `remd.exchange()`.
+Every rank calls `run` with the same number of steps; the replicas compare their step counts and
+intervals first, and all of them refuse a run on which they do not agree, since replicas that came to
+different numbers of rounds would wait for each other for ever.
 
 Launch it with one rank per GPU, e.g. `mpirun -n 12 python run.py`; `mpi4py` must be built against
 the MPI that launches it, and on nodes with several GPUs each rank must pick its own (the
 {doc}`../supercomputers/index` pages have the launch lines and job scripts tested on each machine).
-Each replica's log records the pH of every sweep, and
-{mod}`protonica.analysis` regroups the records by pH, ordered by MD step, into one time series per pH
-before fitting the titration curves:
+Each replica's log records, every 250 steps here, the pH the replica ran at and its protonation
+states, and {mod}`protonica.analysis` regroups the records by pH, ordered by MD step, into one time
+series per pH before fitting the titration curves:
 
 ```bash
 python -m protonica.analysis "replica_*.pro" --out-prefix my_protein
@@ -84,17 +94,17 @@ log describes frame $i$ of the trajectory.
 
 ```python
 from openmm import app
-from protonica.reporters import FrameLogReporter
+from protonica.reporters import FrameLogReporter, ProtonationReporter
 
 rank = MPI.COMM_WORLD.rank
 remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log")
 sim.reporters.append(FrameLogReporter(app.XTCReporter(f"replica_{rank}.xtc", 5000),
                                       f"replica_{rank}.frames.pro"))
-sim.openProtonationLog(f"replica_{rank}.pro")
-remd.run(cycles=300_000, mdStepsPerCycle=250)
+sim.reporters.append(ProtonationReporter(f"replica_{rank}.pro", 250))
+remd.run(75_000_000)
 ```
 
-Attach the reporter once `PHReplicaExchange` has been constructed, because that is what places each
+Attach the reporters once `PHReplicaExchange` has been constructed, because that is what places each
 replica on the ladder. Frames written before it, during an equilibration at one common pH for
 instance, belong to no pH of the ladder and cannot be sorted. The report interval is free, as long as
 every replica uses the same one. After the run, one command sorts the files of the replicas by pH:
@@ -206,8 +216,6 @@ which pH, where the alternation of the pairs stood, and the acceptance counts) i
 exchange log by `resume=True`. And the output files are appended to instead of replaced.
 
 ```python
-from protonica.io import CpHMDLogWriter
-
 name = f"replica_{MPI.COMM_WORLD.rank}"
 sim = ...                                                  # build as before, without equilibrating
 sim.loadState(f"{name}.xml")                               # coordinates, velocities, box, step, time,
@@ -216,8 +224,8 @@ sim.loadState(f"{name}.xml")                               # coordinates, veloci
 remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log", resume=True)
 sim.reporters.append(FrameLogReporter(app.XTCReporter(f"{name}.xtc", 5000, append=True),
                                       f"{name}.frames.pro", append=True))
-sim.protonationLog = CpHMDLogWriter.openExisting(f"{name}.pro")
-remd.run(cycles=300_000, mdStepsPerCycle=250)
+sim.reporters.append(ProtonationReporter(f"{name}.pro", 250, append=True))
+remd.run(75_000_000)
 
 sim.saveState(f"{name}.xml")                               # for the next continuation
 ```
@@ -231,8 +239,9 @@ the `PHReplicaExchange` is made, which reads the replica's step from the simulat
 The first part of the run ends with the same last line. `resume=True` continues from the last
 round in the exchange log, so the state of every replica must be the one it had when that round was
 written. That is the case when the state is saved after `run` has returned and nothing ran afterwards.
-The walltime is therefore best budgeted inside the script, with `run` called for as many cycles as fit
-and the state saved before the queue ends the job.
+The walltime is therefore best budgeted inside the script, with `run` called for as many steps as fit
+and the state saved before the queue ends the job. Every replica then stands at the same step, which
+`run` asks for: it refuses, on all ranks, to continue replicas whose step counts differ.
 
 A job that is killed in the middle of `run` leaves the exchange log and the output files ahead of the
 last saved state. Continuing from that state is possible, and a warning says that the simulation is at

@@ -1971,7 +1971,9 @@ def titrationFraction(simulation: "CpHSimulation", transform: Transformation,
 
     protonated = 0
     for _ in range(protocol.validationIterations):
-        simulation.runCpHMD(1, protocol.validationMDSteps, record=False)
+        # Its own cadence, whatever the simulation's titrationInterval is: dynamics, then a sweep.
+        simulation.step(protocol.validationMDSteps)
+        simulation.titrate()
         if site.protonationStates[site.currentState].protonCount == protonated_pc:
             protonated += 1
     return protonated / protocol.validationIterations
