@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from openmm import unit as u
 from .titration_data import TitrationSite, _toggling_protons
-from .ncmc import cacheState, NCMCMove, NCMCDriver
+from .ncmc import cacheState, NCMCMove
 from .prescreen import InherentPKaPrescreen
 from .hybrid import GBSoluteModel, HybridGBMove, HybridGBEngine, defaultGBPlatform
 from .moves import MoveSet, Proposal
@@ -246,9 +246,6 @@ class TitrationManager:
     def __init__(self, simulation: Any, moveSet: Optional[MoveSet] = None,
                  referenceModel: Optional[str] = None,
                  forcefieldWater: str = "amber10_tip3p",
-                 rejectionVelocities: str = "reverse",
-                 ncmcDriver: Optional[NCMCDriver] = None,
-                 hybrid: Optional[HybridGBEngine] = None,
                  referenceEnergies: Optional[Dict[str, Any]] = None,
                  prescreen: Optional[InherentPKaPrescreen] = None) -> None:
         """
@@ -258,7 +255,11 @@ class TitrationManager:
         ----------
         simulation : CpHSimulation
             The parent simulation object containing the OpenMM context, integrators,
-            and topology necessary for NCMC propagation.
+            and topology necessary for NCMC propagation. How its moves are carried out is read
+            from it: its engine (:attr:`CpHSimulation.engine
+            <protonica.cphsimulation.CpHSimulation.engine>`, the NCMC engine with its velocity
+            protocol for a rejection, or the hybrid engine, which needs the simulation's topology)
+            and the driver the simulation made from it for its own moves.
         moveSet : MoveSet, optional
             The move set that builds each NCMC stage's sweep. Defaults to
             ``MoveSet()`` -- the two-move base: single-site moves plus proton transfers
@@ -271,33 +272,13 @@ class TitrationManager:
             ``protonica/data/reference_energies/{forcefieldWater}/{referenceModel}.json``.
             Defaults to ``"charge_accumulation"`` for the NCMC engine, which uses the uniform
             Ewald neutralizing background (the calibrated default), and to
-            ``hybrid.referenceModel`` (e.g. ``"hybrid_obc1"``) for the hybrid engine, whose
+            the hybrid engine's own ``referenceModel`` (e.g. ``"hybrid_obc1"``) for that engine, whose
             reference energies are GB charging free energies. ``"charge_neutralization_K+"``
             (explicit K+ co-ion) is under construction: it is not yet calibrated (no
             reference-energy file is shipped) and currently raises :class:`NotImplementedError`
             at construction, as does a hybrid scheme with no calibrated file.
         forcefieldWater : str, default="amber10_tip3p"
             Force-field + water-model combination naming the reference-energy folder.
-        rejectionVelocities : {"reverse", "reinitialize"}, default="reverse"
-            Velocity protocol applied to a REJECTED NCMC move (see :meth:`NCMCMove.reject`):
-            ``"reverse"`` flips the momenta (the standard NCMC momentum flip), while
-            ``"reinitialize"`` redraws them from the Maxwell-Boltzmann distribution at the
-            simulation temperature. Both preserve the equilibrium distribution; the flip is
-            required if velocities are otherwise carried across moves.
-        ncmcDriver : NCMCDriver, optional
-            The nonequilibrium switching protocol. Defaults to ``NCMCDriver()`` -- a linear
-            charge path of ``numSegments`` perturbation steps (default 400), each embedded in
-            ``stepsPerSegment`` MD propagation steps (default 50, half before and half after the
-            perturbation; see ``PropagationKernel.segmentOrder``). Pass a configured
-            ``NCMCDriver`` to change the switch length, e.g.
-            ``NCMCDriver(numSegments=28, propagationKernel=PropagationKernel(stepsPerSegment=20))``.
-            Under the hybrid engine this is the post-acceptance relaxation instead, and defaults
-            to ``hybrid.relaxationDriver()``.
-        hybrid : HybridGBEngine, optional
-            Select the hybrid explicit/implicit-solvent engine (see :mod:`protonica.hybrid`):
-            each move is decided on the GB energy change of the stripped solute and applied
-            instantaneously, with a frozen-solute solvent relaxation after an acceptance.
-            ``None`` (the default) keeps the NCMC engine. Requires the simulation's topology.
         referenceEnergies : dict, optional
             An in-memory reference-energy map in the file schema (``{"metadata": {"units":
             "kJ/mol", ...}, "residues": {...}}``), used instead of the file named by
@@ -307,7 +288,8 @@ class TitrationManager:
             Pre-screen every non-null proposal on its inherent pKa before the switch is run (the
             two-step scheme of Chen and Roux, see :mod:`protonica.prescreen`): the switch runs with
             probability ``min{1, exp(c - b_i/kT)}`` from the chemical term ``b_i`` of the change,
-            a move stopped there is rejected with the ``rejectionVelocities`` protocol, and the
+            a move stopped there is rejected as the engine rejects any move (the NCMC engine's
+            ``rejectionVelocities``; under the hybrid engine a rejection changes nothing), and the
             acceptance of a switch that was run carries the stage-1 probability of the reverse move.
             Exact for any inherent pKa and leniency; it changes how many switches are run, which
             :attr:`numSwitches` and :attr:`prescreenRate` report, and nothing about the ensemble.
@@ -315,6 +297,8 @@ class TitrationManager:
         """
         self.simulation = simulation
         self.prescreen = prescreen
+        engine = simulation.engine
+        hybrid = engine if isinstance(engine, HybridGBEngine) else None
         self.moveSet = moveSet or MoveSet()
 
         self.protonation = simulation.protonation
@@ -428,15 +412,13 @@ class TitrationManager:
         # applies the rejected-move velocity protocol (momentum flip or MB reinitialization).
         # Under the hybrid engine the same machinery carries an ACCEPTED move into the explicit
         # system instead: one instantaneous segment plus the frozen-solute solvent relaxation.
-        self.hybrid = hybrid
-        if hybrid is not None and ncmcDriver is None:
-            ncmcDriver = hybrid.relaxationDriver()
+        # The driver is the simulation's, the one its propagator's program was written for.
         self.ncmcMove = NCMCMove(
             context=simulation.context,
             compoundIntegrator=simulation.compoundIntegrator,
             lambdas=simulation._lambdas,
-            driver=ncmcDriver,
-            rejectionVelocities=rejectionVelocities,
+            driver=simulation._driver,
+            rejectionVelocities="reverse" if hybrid is not None else engine.rejectionVelocities,
             temperature=simulation.temperature,
             rng=simulation.random,
         )
@@ -631,17 +613,17 @@ class TitrationManager:
         ValueError
             If any proposal names more than one site while ``freeze`` is ``None``.
         """
-        if getattr(self.simulation, "freeze", "solute") is not None:
+        if self.simulation.engine.freeze is not None:
             return
         for proposal in proposals:
             if len(proposal.sites) > 1:
                 raise ValueError(
                     f"The move set proposed a {len(proposal.sites)}-site transfer for sites "
-                    f"{list(proposal.sites)}, but this simulation was built with freeze=None, so "
+                    f"{list(proposal.sites)}, but this simulation's engine holds nothing fixed (freeze=None), so "
                     f"the titrating hydrogens move during the switch and a transfer's pairing "
                     f"probability no longer cancels between the forward and reverse moves. Set "
                     f"pairProbability=0.0 on the move set for a pure single-site titration, or "
-                    f"rebuild with freeze='titratable', which pins only the residues hosting a "
+                    f"rebuild with NCMCEngine(freeze='titratable'), which pins only the residues hosting a "
                     f"site and so keeps the neighbor graph fixed."
                 )
 

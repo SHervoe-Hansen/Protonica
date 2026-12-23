@@ -906,25 +906,6 @@ class NCMCDriver:
 _REJECTION_VELOCITIES = ("reverse", "reinitialize")
 
 
-class _KeywordNotGiven:
-    """
-    The default of a keyword whose own default has to be told from a value that was passed.
-
-    ``freeze`` and ``rejectionVelocities`` have defaults that are values (``"solute"``,
-    ``"reverse"``), and while ``engine=`` and the keywords it replaces both exist, a simulation has
-    to know whether one of them was passed beside an engine. Goes with those keywords.
-    """
-
-    def __repr__(self) -> str:
-        return "<not given>"
-
-    def __reduce__(self) -> str:
-        return "_NOT_GIVEN"                              # one object, also after a copy or a pickle
-
-
-_NOT_GIVEN = _KeywordNotGiven()
-
-
 class NCMCEngine:
     """
     How a titration move is carried out by nonequilibrium candidate Monte Carlo: the length of the
@@ -944,10 +925,21 @@ class NCMCEngine:
         Default 50, which with 400 perturbation steps is the 40 ps switch at 2 fs. Even, under the
         symmetric order; zero switches without relaxing anything.
     freeze : {"solute", "titratable", None}, default="solute"
-        What is held fixed while a switch runs: every atom that is not water, the titratable
-        residues alone, or nothing (see :func:`~protonica.integrator.selectFrozenAtoms`). With
-        nothing held fixed only moves that read no geometry may be proposed, which
-        :class:`~protonica.cphsimulation.CpHSimulation` checks against its move set.
+        What is held fixed while a switch runs, so that only the rest relaxes around the changing
+        charges (see :func:`~protonica.integrator.selectFrozenAtoms`). ``"solute"`` holds every
+        atom that is not water. ``"titratable"`` holds only the residues that host a titratable
+        site, the least that keeps a proton transfer's proposal valid (the move set pairs sites
+        on the positions of their titrating hydrogens), and lets the rest of the protein, the
+        ions and the water relax. ``None`` holds nothing, and is accepted by
+        :class:`~protonica.cphsimulation.CpHSimulation` only with a move set that cannot propose
+        a transfer (``pairProbability=0.0``).
+
+        The choice does not affect what is sampled and never calls for a recalibration: the
+        reference energies come from alchemical free energy calculations on a model compound, not
+        from a switch. It changes how far from reversible the switch runs, and so the work it
+        dissipates and how often it is accepted. The dynamics between the moves always move every
+        atom. Without a topology a simulation has nothing to resolve the selection against, and
+        nothing is held fixed.
     rejectionVelocities : {"reverse", "reinitialize"}, default="reverse"
         What a rejected move does to the velocities: reverse them (the momentum flip of NCMC), or
         draw them afresh from the Maxwell-Boltzmann distribution (see :meth:`NCMCMove.reject`).

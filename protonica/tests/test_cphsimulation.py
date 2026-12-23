@@ -7,7 +7,7 @@ import openmm as mm
 import openmm.app as app
 from openmm import Platform, unit
 
-from protonica.cphsimulation import CpHSimulation, _resolve_ncmc_driver
+from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import (createCpHMDIntegrator, ncmcOnDeviceSwitch,
                                   MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from protonica.ncmc import NCMCDriver, PropagationKernel, NCMCEngine
@@ -165,21 +165,6 @@ def test_invalid_freeze_token_rejected_without_topology(dummy_system, dummy_titr
     with pytest.raises(ValueError):
         CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
                       engine=NCMCEngine(freeze="protein"))
-
-
-def test_resolve_ncmc_driver_rejects_driver_and_scalars_together():
-    with pytest.raises(ValueError, match="not both"):
-        _resolve_ncmc_driver(NCMCDriver(), perturbationSteps=10, propagationSteps=None)
-
-
-def test_resolve_ncmc_driver_rejects_nonpositive_perturbation_steps():
-    with pytest.raises(ValueError, match="perturbationSteps must be >= 1"):
-        _resolve_ncmc_driver(None, perturbationSteps=0, propagationSteps=None)
-
-
-def test_resolve_ncmc_driver_rejects_negative_propagation_steps():
-    with pytest.raises(ValueError, match="propagationSteps must be >= 0"):
-        _resolve_ncmc_driver(None, perturbationSteps=None, propagationSteps=-1)
 
 
 def test_buildLogHeader_metadata_topology_less(dummy_simulation):

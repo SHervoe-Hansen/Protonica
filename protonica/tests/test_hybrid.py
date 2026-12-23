@@ -461,11 +461,12 @@ def test_an_interrupt_after_an_accepted_move_was_carried_out_keeps_it(solvated_h
 # Construction guards
 # ---------------------------------------------------------------------------
 
-def test_hybrid_rejects_switching_protocol_arguments():
-    system, topology, _positions, sites = _vacuum_compound("AS4")
-    with pytest.raises(ValueError, match="no switching protocol"):
-        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                      hybrid=HybridGBEngine(), perturbationSteps=10)
+def test_the_hybrid_engine_has_no_switching_protocol_to_set():
+    # A switch belongs to the NCMC engine. The hybrid engine takes the place of that engine, so a
+    # count or a driver has nowhere to be passed beside it, and it takes none itself.
+    for argument in ("perturbationSteps", "propagationSteps", "driver", "rejectionVelocities"):
+        with pytest.raises(TypeError, match=argument):
+            HybridGBEngine(**{argument: 10})
 
 
 def test_hybrid_defaults_load_the_shipped_obc1_calibration():

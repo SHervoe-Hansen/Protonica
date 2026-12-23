@@ -171,10 +171,17 @@ def debyeKappa(saltConcentration: float, solventDielectric: float,
     return 50.33355 * math.sqrt(saltConcentration / solventDielectric / kelvin) * 7.3
 
 
-@dataclass
+@dataclass(frozen=True)
 class HybridGBEngine:
     """
-    Settings of the hybrid explicit/implicit-solvent titration move.
+    The hybrid explicit/implicit-solvent engine: how a titration move is decided in Generalized
+    Born and carried into the explicit system, as :class:`~protonica.cphsimulation.CpHSimulation`
+    takes it for ``engine=``. A legacy engine, kept working beside the NCMC engine
+    (:class:`~protonica.ncmc.NCMCEngine`).
+
+    Like that one it is a description: it holds no ``Context``, it can be given to several
+    simulations, and it cannot be changed once it is built (``dataclasses.replace`` makes another
+    from it).
 
     The defaults reproduce Amber's explicit-solvent constant-pH setup: ``igb=2`` (OBC1 with
     mbondi2 radii, the titratable carboxylate oxygens at 1.3 A as ``cpinutil.py -op`` writes them),
@@ -187,9 +194,7 @@ class HybridGBEngine:
         The GB model the protonation energies are evaluated in: ``"HCT"`` (igb=1), ``"OBC1"``
         (igb=2), ``"OBC2"`` (igb=5), ``"GBn"`` (igb=7) or ``"GBn2"`` (igb=8).
     saltConcentration : openmm.unit.Quantity or float, default=0.1 mol/L
-        (Given as a quantity or a number in mol/L; the attribute holds the number, in mol/L. A
-        value assigned to the attribute afterwards is not converted: assign a number, or make a
-        new object with ``dataclasses.replace``.)
+        (Given as a quantity or a number in mol/L; the attribute holds the number, in mol/L.)
         Monovalent salt concentration of the GB Debye screening (Amber ``saltcon``), applied to
         the GB evaluation only. The default is the ionic strength of the reference pKa values
         (``protonica/data/pKa.json``) and of the shipped hybrid reference energies, which were
@@ -202,8 +207,7 @@ class HybridGBEngine:
     relaxationSteps : int, default=200
         Steps of solvent relaxation after an ACCEPTED move, with the solute frozen (Amber
         ``ntrelax``), run by the NCMC propagator. ``0`` switches the charges without relaxing.
-        Which atoms stay fixed is the simulation's ``freeze`` selection (``"solute"`` by default:
-        every non-water atom).
+        Which atoms stay fixed is ``freeze``.
     carboxylateRadius : openmm.unit.Quantity, float or None, default=0.13 nm
         (Given as a quantity or a number in nm; the attribute holds the number, in nm.)
         Intrinsic GB radius of the carboxylate oxygens (atoms named ``OD*``, ``OE*``, ``O1*``,
@@ -229,9 +233,8 @@ class HybridGBEngine:
     freeze : {"solute", "titratable", None}, default="solute"
         What is held fixed while the solvent relaxes after an accepted move (see
         :func:`~protonica.integrator.selectFrozenAtoms`), under the name the NCMC engine has for
-        what it holds fixed during a switch. It is read when the settings are passed to
-        :class:`~protonica.cphsimulation.CpHSimulation` as ``engine=``; passed as ``hybrid=``, the
-        simulation's own ``freeze`` keyword decides where it is given.
+        what it holds fixed during a switch: every atom that is not water (Amber's choice), the
+        titratable residues alone, or nothing.
     """
 
     gbModel: str = "OBC1"
@@ -249,11 +252,14 @@ class HybridGBEngine:
         if not (self.freeze is None or isinstance(self.freeze, str)) or self.freeze not in FREEZE_SELECTIONS:
             raise ValueError(
                 f"Unknown freeze selection {self.freeze!r}; expected 'solute', 'titratable', or None.")
-        self.gbModel = resolveGBModel(self.gbModel)
+        # The engine is frozen, so what is checked here cannot be made invalid afterwards; the
+        # values are put in place once, as they were given.
+        put = object.__setattr__
+        put(self, "gbModel", resolveGBModel(self.gbModel))
         # Quantities or bare numbers at the door (mol/L, nm); the fields hold plain numbers.
-        self.saltConcentration = inUnit(self.saltConcentration, "molar", "saltConcentration")
-        self.carboxylateRadius = inUnit(self.carboxylateRadius, "nanometer", "carboxylateRadius",
-                                        optional=True)
+        put(self, "saltConcentration", inUnit(self.saltConcentration, "molar", "saltConcentration"))
+        put(self, "carboxylateRadius", inUnit(self.carboxylateRadius, "nanometer", "carboxylateRadius",
+                                              optional=True))
         if self.relaxationSteps < 0:
             raise ValueError(f"relaxationSteps must be >= 0, got {self.relaxationSteps}.")
         if self.saltConcentration < 0.0:

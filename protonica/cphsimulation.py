@@ -40,7 +40,6 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-import dataclasses
 import struct
 import operator
 import random
@@ -55,7 +54,7 @@ from .titration_data import TitrationData
 from .protonation import ProtonationController
 from .titration import TitrationManager
 from .moves import MoveSet
-from .ncmc import NCMCDriver, NCMCEngine, PropagationKernel, _NOT_GIVEN
+from .ncmc import NCMCEngine
 from .prescreen import InherentPKaPrescreen
 from .stateterms import attachStateDependentTerms
 from .titration_data import (SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL, foreignStateSources,
@@ -119,84 +118,17 @@ def _checkpointParameters(data: bytes) -> Optional[Dict[str, float]]:
         return None
 
 
-def _resolve_ncmc_driver(ncmcDriver, perturbationSteps, propagationSteps):
-    """Resolve the NCMC switching protocol from a full driver or the scalar step-count shortcuts.
+def _checkedEngine(engine: Any) -> Any:
+    """Return the engine a simulation is built with: the one given, or ``NCMCEngine()`` for ``None``.
 
-    Returns an :class:`~protonica.ncmc.NCMCDriver`, or ``None`` to accept the default. ``ncmcDriver``
-    and the ``perturbationSteps`` / ``propagationSteps`` conveniences are mutually exclusive.
+    Anything else is refused, before the System is touched: a script may well hold the *name* of
+    an engine, ``"hybrid"``, in a variable called ``engine``.
     """
-    scalars_given = perturbationSteps is not None or propagationSteps is not None
-    if ncmcDriver is not None:
-        if scalars_given:
-            raise ValueError(
-                "Pass either ncmcDriver or perturbationSteps/propagationSteps, not both.")
-        return ncmcDriver
-    if not scalars_given:
-        return None
-    driver = NCMCDriver()
-    if perturbationSteps is not None:
-        if perturbationSteps < 1:
-            raise ValueError(f"perturbationSteps must be >= 1, got {perturbationSteps}.")
-        driver.numSegments = int(perturbationSteps)
-    if propagationSteps is not None:
-        if propagationSteps < 0:
-            raise ValueError(f"propagationSteps must be >= 0, got {propagationSteps}.")
-        if int(propagationSteps) % 2:
-            raise ValueError(
-                f"propagationSteps={propagationSteps} is odd, and the default time-symmetric NCMC "
-                f"segment propagates the same number of steps before and after each perturbation. "
-                f"Use an even number, or keep an odd count under the original perturb-first order by "
-                f"passing ncmcDriver=NCMCDriver(numSegments=..., propagationKernel=PropagationKernel("
-                f"stepsPerSegment={int(propagationSteps)}, segmentOrder='perturb-first')) instead "
-                f"of the shortcuts.")
-        driver.propagationKernel = PropagationKernel(stepsPerSegment=int(propagationSteps))
-    return driver
-
-
-def _resolveEngine(engine, freeze, rejectionVelocities, ncmcDriver, perturbationSteps,
-                   propagationSteps, hybrid):
-    """
-    Settle how the moves of a simulation are carried out, from ``engine=`` or from the keywords it
-    replaces, before anything is touched.
-
-    While both exist they exclude each other: an engine says everything the six keywords say, and
-    a keyword passed beside it would be one of two answers to the same question. With an engine,
-    this returns the engine and what the body of the constructor reads: the ``freeze`` selection,
-    the velocity protocol of a rejection, a driver of this simulation's own
-    (:meth:`~protonica.ncmc.NCMCEngine.createDriver`) and the hybrid settings, if it is that
-    engine. Without one it returns ``None`` for the engine and the keywords with their defaults
-    filled in, for the constructor to go on as it always has.
-
-    Returns
-    -------
-    tuple
-        ``(engine, freeze, rejectionVelocities, ncmcDriver, hybrid)``.
-
-    Raises
-    ------
-    TypeError
-        If ``engine`` is neither an :class:`~protonica.ncmc.NCMCEngine` nor a
-        :class:`~protonica.hybrid.HybridGBEngine`, or is passed together with a keyword it replaces.
-    """
-    replaced = [name for name, value in (("freeze", freeze), ("rejectionVelocities", rejectionVelocities))
-                if value is not _NOT_GIVEN]
-    replaced += [name for name, value in (("ncmcDriver", ncmcDriver), ("perturbationSteps", perturbationSteps),
-                                          ("propagationSteps", propagationSteps), ("hybrid", hybrid))
-                 if value is not None]
     if engine is None:
-        if freeze is _NOT_GIVEN:
-            freeze = hybrid.freeze if isinstance(hybrid, HybridGBEngine) else "solute"
-        return (None, freeze, "reverse" if rejectionVelocities is _NOT_GIVEN else rejectionVelocities,
-                ncmcDriver, hybrid)
+        return NCMCEngine()
     if not isinstance(engine, (NCMCEngine, HybridGBEngine)):
         raise TypeError(f"engine has to be an NCMCEngine or a HybridGBEngine, not {engine!r}.")
-    if replaced:
-        raise TypeError(
-            f"engine= takes the place of {', '.join(replaced)}: pass the engine alone, with what "
-            f"{'they say' if len(replaced) > 1 else 'it says'} among its own arguments.")
-    if isinstance(engine, HybridGBEngine):
-        return engine, engine.freeze, "reverse", None, engine
-    return engine, engine.freeze, engine.rejectionVelocities, engine.createDriver(), None
+    return engine
 
 
 def _checkFreezeAgainstMoveSet(freeze, moveSet):
@@ -230,13 +162,13 @@ def _checkFreezeAgainstMoveSet(freeze, moveSet):
                         else getattr(moveSet, "pairProbability", 0.0))
     if pairProbability:
         raise ValueError(
-            f"freeze=None lets the whole system relax during the switch, which moves the "
+            f"An engine with freeze=None lets the whole system relax during the switch, which moves the "
             f"titrating hydrogens the MoveSet pairs sites by, so a proton transfer's pairing "
             f"probability no longer cancels between the forward and reverse moves. This "
             f"move set pairs with probability {pairProbability}"
             f"{' (the default)' if moveSet is None else ''}. Either pass "
             f"MoveSet(pairProbability=0.0) for a pure single-site titration, whose proposal "
-            f"never reads the geometry, or keep freeze='titratable', which pins only the "
+            f"never reads the geometry, or use NCMCEngine(freeze='titratable'), which pins only the "
             f"residues hosting a site and so leaves the neighbor graph fixed while the rest of "
             f"the system relaxes."
         )
@@ -336,14 +268,9 @@ class CpHSimulation(Simulation):
     """
 
     def __init__(self, topology, system, integrator, titrationSites, *, platform=None,
-                 platformProperties=None, moveSet=None, freeze: Optional[str] = _NOT_GIVEN,
+                 platformProperties=None, moveSet=None,
                  referenceModel: Optional[str] = None,
                  forcefieldWater: str = "amber10_tip3p",
-                 rejectionVelocities: str = _NOT_GIVEN,
-                 ncmcDriver: Optional[NCMCDriver] = None,
-                 perturbationSteps: Optional[int] = None,
-                 propagationSteps: Optional[int] = None,
-                 hybrid: Optional[HybridGBEngine] = None,
                  referenceEnergies: Optional[Dict[str, Any]] = None,
                  prescreen: Optional[InherentPKaPrescreen] = None,
                  pH: Optional[float] = None,
@@ -389,67 +316,14 @@ class CpHSimulation(Simulation):
             Compute platform (CUDA, OpenCL, CPU).
         platformProperties : dict, optional
             Platform-specific configuration.
-        freeze : {"solute", "titratable", None}, default="solute"
-            Which atoms are held fixed during each NCMC switch (only the complement relaxes).
-            ``"solute"`` freezes every non-water atom so only the solvent water responds to
-            the charge change ("only water relaxes"). ``"titratable"`` freezes only the
-            residues that host a titratable site -- the minimum that keeps a proton transfer's
-            proposal valid, since the neighbor graph depends only on the titrating hydrogens
-            being fixed -- letting bulk protein, ions, and water relax. ``None`` freezes
-            nothing, and is accepted only when ``moveSet`` cannot propose a transfer
-            (``pairProbability=0.0``), because with the hydrogens free the pairing probability
-            no longer cancels forward against reverse; see
-            :func:`protonica.integrator.selectFrozenAtoms`.
-
-            The choice does not affect what is sampled, and never calls for a recalibration:
-            ``Delta G_ref`` comes from alchemical lambda-window BAR on a model compound, not
-            from a switch. It changes how far from reversible the switch runs, and so the work
-            it dissipates and how often it is accepted. The mask is applied to the NCMC
-            integrator (index 1) only, so regular MD moves everything. A named selection
-            requires ``topology``; a topology-less context leaves nothing frozen.
-
-            Under the hybrid engine (``hybrid``) there is no switch, and this is the selection
-            held fixed during the solvent relaxation that follows an accepted move. The default
-            ``"solute"`` is Amber's choice.
         referenceModel : str, optional
             Scheme selecting the reference-energy (Delta G_ref) file:
             ``"charge_accumulation"`` (Ewald background) is the calibrated default of the NCMC
             engine; ``"charge_neutralization_K+"`` (explicit K+ co-ion) is under construction and
             raises :class:`NotImplementedError`. The hybrid engine defaults to its own GB scheme,
-            ``hybrid.referenceModel`` (e.g. ``"hybrid_obc1"``). Forwarded to
-            :class:`TitrationManager`.
+            its ``referenceModel`` (e.g. ``"hybrid_obc1"``). Forwarded to :class:`TitrationManager`.
         forcefieldWater : str, default="amber10_tip3p"
             Force-field + water-model combination naming the reference-energy folder.
-        rejectionVelocities : {"reverse", "reinitialize"}, default="reverse"
-            Velocity protocol for a REJECTED NCMC move: ``"reverse"`` flips the momenta (the
-            standard NCMC momentum flip) and ``"reinitialize"`` redraws them from the
-            Maxwell-Boltzmann distribution. Forwarded to :class:`TitrationManager`.
-        ncmcDriver : NCMCDriver, optional
-            The nonequilibrium switching protocol (the charge path and its length). Defaults to
-            ``NCMCDriver()``: ``numSegments`` perturbation steps (default 400), each embedded in
-            ``stepsPerSegment`` MD propagation steps (default 50, half before and half after the
-            perturbation, the time-symmetric segment of
-            :data:`~protonica.integrator.SEGMENT_ORDER_SYMMETRIC`). Pass a configured
-            ``NCMCDriver`` to change the switch length or the segment order, or use the
-            ``perturbationSteps`` / ``propagationSteps`` shortcuts below. Forwarded to
-            :class:`TitrationManager`.
-        perturbationSteps : int, optional
-            Convenience for the number of perturbation steps along the charge path
-            (``NCMCDriver.numSegments``). Mutually exclusive with ``ncmcDriver``.
-        propagationSteps : int, optional
-            Convenience for the number of MD propagation steps per perturbation step
-            (``PropagationKernel.stepsPerSegment``), an even number under the default
-            time-symmetric segment order. Mutually exclusive with ``ncmcDriver``.
-        hybrid : HybridGBEngine, optional
-            Titrate by the hybrid explicit/implicit-solvent scheme of Amber (see
-            :mod:`protonica.hybrid`) instead of NCMC: each move is decided on the Generalized Born
-            energy change of the solute stripped of its solvent, instantaneously, and only an
-            accepted move touches the explicit system -- its charges switch and the solvent
-            relaxes for ``hybrid.relaxationSteps`` with the ``freeze`` selection held fixed.
-            The switching-protocol arguments (``ncmcDriver``, ``perturbationSteps``,
-            ``propagationSteps``) do not apply and must be left unset, and
-            ``rejectionVelocities`` is unused (a rejected hybrid move changes nothing). Needs
-            ``topology``.
         referenceEnergies : dict, optional
             An in-memory reference-energy map, in the schema of the shipped files, used instead
             of the file ``forcefieldWater`` / ``referenceModel`` name. Forwarded to
@@ -463,13 +337,18 @@ class CpHSimulation(Simulation):
             The solution pH the titration moves are decided at (:attr:`pH`). It can be left out
             and assigned later, before the first sweep; a pH replica exchange assigns it itself.
         engine : NCMCEngine or HybridGBEngine, optional
-            How a titration move is carried out, as one object
-            (:class:`~protonica.ncmc.NCMCEngine`, or the legacy
-            :class:`~protonica.hybrid.HybridGBEngine`): it takes the place of ``freeze``,
-            ``rejectionVelocities``, ``ncmcDriver``, ``perturbationSteps``, ``propagationSteps`` and
-            ``hybrid``, which are still accepted for now and go before the release. Passed
-            together with one of them it is refused. ``None`` (the default) with none of those
-            keywords is ``NCMCEngine()``. The engine in force is :attr:`engine` either way.
+            How a titration move is carried out, as one object. An
+            :class:`~protonica.ncmc.NCMCEngine` holds the length of the nonequilibrium switch, what
+            is held fixed while it runs and what a rejection does to the velocities; ``None`` (the
+            default) is ``NCMCEngine()``, 400 perturbation steps of 50 MD steps each with the
+            solute held fixed. An engine that holds nothing fixed (``freeze=None``) is accepted
+            only when ``moveSet`` cannot propose a transfer (``pairProbability=0.0``), because
+            with the titrating hydrogens free the pairing probability no longer cancels forward
+            against reverse. The legacy :class:`~protonica.hybrid.HybridGBEngine` titrates by
+            Amber's hybrid explicit/implicit-solvent scheme instead (see :mod:`protonica.hybrid`):
+            each move is decided on the Generalized Born energy change of the solute stripped of
+            its solvent, and only an accepted move touches the explicit system. It needs
+            ``topology``. The engine in force is :attr:`engine`.
         seed : int, optional
             The seed of every random number the simulation draws (:attr:`seed`): the Monte Carlo
             side from its own generator (:attr:`random`), and the dynamics from a random number
@@ -485,17 +364,18 @@ class CpHSimulation(Simulation):
         ------
         TypeError
             If ``integrator`` is neither a ``LangevinMiddleIntegrator`` nor a ``CompoundIntegrator``,
-            ``seed`` is not a whole number, or ``engine`` is not an engine or comes with a keyword
-            it replaces.
+            ``seed`` is not a whole number, or ``engine`` is not an engine.
         ValueError
             If ``seed`` is negative.
         """
         seed = _resolveSeed(seed)
         decisions, dynamicsSeed = _seedStreams(seed)
         pH = _checkedPH(pH)
-        keywords = (ncmcDriver,)                                           # as the caller gave it
-        engine, freeze, rejectionVelocities, ncmcDriver, hybrid = _resolveEngine(
-            engine, freeze, rejectionVelocities, ncmcDriver, perturbationSteps, propagationSteps, hybrid)
+        engine = _checkedEngine(engine)
+        # What the body reads of it: the selection held fixed, and the hybrid engine's settings if
+        # it is that engine (the NCMC engine otherwise).
+        freeze = engine.freeze
+        hybrid = engine if isinstance(engine, HybridGBEngine) else None
         # A stock Langevin integrator, as any OpenMM script builds one, is wrapped here.
         if isinstance(integrator, mm.LangevinMiddleIntegrator):
             compoundIntegrator = compoundFromLangevin(integrator)
@@ -515,12 +395,6 @@ class CpHSimulation(Simulation):
         integratorSeed = compoundRandomSeed(compoundIntegrator, system)
         compoundForceGroups(compoundIntegrator)
         if hybrid is not None:
-            if (ncmcDriver is not None or perturbationSteps is not None
-                    or propagationSteps is not None):
-                raise ValueError(
-                    "The hybrid engine has no switching protocol, so ncmcDriver, "
-                    "perturbationSteps and propagationSteps do not apply to it; set the "
-                    "post-acceptance solvent relaxation with HybridGBEngine.relaxationSteps.")
             if topology is None:
                 raise ValueError(
                     "The hybrid engine needs a topology, to strip the solvent and assign the GB "
@@ -634,13 +508,12 @@ class CpHSimulation(Simulation):
         # is written for one stepsPerSegment and one set of switching globals, and neither can be
         # changed on a live Context. The integrator handed in carries the plain propagator; the one
         # that runs carries the whole segment (see _switchOnDevice).
-        ncmcDriver = _resolve_ncmc_driver(ncmcDriver, perturbationSteps, propagationSteps)
-        if hybrid is not None:
-            # The propagator then carries the hybrid move's post-acceptance step: one
-            # instantaneous segment followed by the frozen-solute relaxation.
-            ncmcDriver = hybrid.relaxationDriver()
+        # The driver is this simulation's own, made by the engine (a driver passed to the engine
+        # is used as it is). Under the hybrid engine the propagator carries the hybrid move's
+        # post-acceptance step instead: one instantaneous segment followed by the relaxation.
+        driver = hybrid.relaxationDriver() if hybrid is not None else engine.createDriver()
         rebuilt = _switchOnDevice(
-            compoundIntegrator, titrationSites, ncmcDriver or NCMCDriver(),
+            compoundIntegrator, titrationSites, driver,
             thermostat=hybrid is not None and hybrid.relaxationThermostat,
             virtualSites=steppedSwitchNeeded(system, platform), system=system)
         if rebuilt is not compoundIntegrator and integratorSeed == 0:
@@ -698,18 +571,10 @@ class CpHSimulation(Simulation):
         # only for a move set that never reads the geometry -- checked just below. A topology-less
         # context can't resolve a named selection, so nothing is frozen there (only meaningful for
         # synthetic test systems).
-        self.freeze = freeze
         self.frozenAtoms = None
-        if topology is None:
-            # No topology to resolve the selection against, so nothing is frozen -- but still
-            # reject an unknown token here (ValueError), so an invalid freeze fails the same way
-            # with or without a topology. selectFrozenAtoms rejects unknown tokens before it
-            # dereferences the (absent) topology; the valid 'solute'/'titratable' tokens need a
-            # topology to resolve, so they are simply left unfrozen.
-            if freeze not in ("solute", "titratable"):
-                # noinspection PyTypeChecker
-                selectFrozenAtoms(topology, freeze)   # validate only
-        else:
+        if topology is not None:
+            # (Without a topology there is nothing to resolve the selection against, and nothing is
+            # frozen; the engine has checked the selection itself when it was built.)
             self.frozenAtoms = selectFrozenAtoms(topology, freeze, titrationSites=titrationSites)
             setFrozenAtoms(
                 self.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX),
@@ -726,12 +591,16 @@ class CpHSimulation(Simulation):
         # store titration control (the move set builds each NCMC stage's proposal sweep;
         # defaults to the two-move base -- single-site + 25% neighbor pair transfers;
         # referenceModel/forcefieldWater select the Delta G_ref reference-energy file)
+        self.engine = engine
+        """The engine this simulation was built with, an :class:`~protonica.ncmc.NCMCEngine` or a
+        :class:`~protonica.hybrid.HybridGBEngine`. It describes the simulation as it was built and
+        cannot be changed. The driver a move runs, which is this simulation's own, is
+        ``titration.ncmcMove.driver``.
+        """
+        self._driver = driver
         self.titration = TitrationManager(self, moveSet=moveSet,
                                           referenceModel=referenceModel,
                                           forcefieldWater=forcefieldWater,
-                                          rejectionVelocities=rejectionVelocities,
-                                          ncmcDriver=ncmcDriver,
-                                          hybrid=hybrid,
                                           referenceEnergies=referenceEnergies,
                                           prescreen=prescreen)
 
@@ -743,28 +612,6 @@ class CpHSimulation(Simulation):
         # Solution pH for the acceptance bias; unset (reading it raises) until it is given.
         self._pH: Optional[float] = None
         self.pH = pH
-
-        if engine is None:
-            # Built from the keywords an engine replaces: the engine that says the same. Read from
-            # what the keywords were resolved into, so that nothing they accept is refused here.
-            if hybrid is not None:
-                # (A stand-in for the settings, which a test may pass, is kept as it is.)
-                engine = (dataclasses.replace(hybrid, freeze=freeze)
-                          if isinstance(hybrid, HybridGBEngine) and hybrid.freeze != freeze else hybrid)
-            elif isinstance(keywords[0], NCMCDriver):
-                engine = NCMCEngine(driver=keywords[0], freeze=freeze, rejectionVelocities=rejectionVelocities)
-            else:
-                kernel = self.titration.ncmcMove.driver.propagationKernel
-                engine = NCMCEngine(perturbationSteps=int(self.titration.ncmcMove.driver.numSegments),
-                                    propagationSteps=int(kernel.stepsPerSegment),
-                                    segmentOrder=kernel.segmentOrder,
-                                    freeze=freeze, rejectionVelocities=rejectionVelocities)
-        self.engine = engine
-        """The engine this simulation was built with, an :class:`~protonica.ncmc.NCMCEngine` or a
-        :class:`~protonica.hybrid.HybridGBEngine`. It is the one passed as ``engine=``, or the one
-        that says what the keywords it replaces said, and it describes the simulation as it was
-        built. The driver a move runs is ``titration.ncmcMove.driver``.
-        """
 
         # Whether the switching propagator is one this package built (recognized by its freeze
         # mask). Its program variables and its mask are this simulation's, and a saved state or a

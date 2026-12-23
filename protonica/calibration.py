@@ -92,13 +92,11 @@ from openmm import unit as u
 from ._quantities import inUnit
 from .cphforcefield import CpHForceField
 from .integrator import createCpHMDIntegrator
-from .ncmc import NCMCDriver, _NOT_GIVEN
 from .protonationbuilder import ProtonationBuilder
 from .titration_data import ProtonationState, TitrationSite
 
 if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
     from .cphsimulation import CpHSimulation
-    from .hybrid import HybridGBEngine
 
 
 # ---------------------------------------------------------------------------
@@ -203,12 +201,7 @@ def buildSolvatedModelCompound(
     barostatInterval: int = 25,
     equilibrationSteps: int = 0,
     pinBoxAfterEquilibration: bool = False,
-    freeze: Optional[str] = _NOT_GIVEN,
     moveSet=None,
-    ncmcDriver: Optional[NCMCDriver] = None,
-    perturbationSteps: Optional[int] = None,
-    propagationSteps: Optional[int] = None,
-    hybrid: Optional["HybridGBEngine"] = None,
     referenceEnergies: Optional[Dict[str, Any]] = None,
     platform=None,
     platformProperties=None,
@@ -293,25 +286,12 @@ def buildSolvatedModelCompound(
         differ by ``p dV``, about 0.0015 kJ/mol against a 4.3 kJ/mol density error -- so
         relaxing at NPT and then pinning is a legitimate production protocol. Ignored without
         ``pressure``.
-    freeze : {"solute", "titratable", None}, default="solute"
-        NCMC freeze selection (only affects the validation NCMC switch, not the estimator MD).
     moveSet : MoveSet, optional
         The move set forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
-        Required in practice for ``freeze=None``: the default move set pairs sites
-        (``pairProbability=0.25``), which the constructor rejects with mobile hydrogens --
-        pass ``MoveSet(pairProbability=0.0)`` for the single-site-only titration that
+        Required in practice for an engine that holds nothing fixed (``freeze=None``): the default
+        move set pairs sites (``pairProbability=0.25``), which the constructor rejects with mobile
+        hydrogens -- pass ``MoveSet(pairProbability=0.0)`` for the single-site-only titration that
         ``freeze=None`` is legal with.
-    ncmcDriver : NCMCDriver, optional
-        The nonequilibrium switching protocol; ``None`` uses ``NCMCDriver()`` (400 perturbation
-        steps of 50 propagation steps each). Forwarded to
-        :class:`~protonica.cphsimulation.CpHSimulation`.
-    perturbationSteps, propagationSteps : int, optional
-        Scalar shortcuts for the perturbation-step and propagation-step counts, mutually exclusive
-        with ``ncmcDriver``. Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
-    hybrid : HybridGBEngine, optional
-        Build the simulation with the hybrid explicit/implicit-solvent engine (see
-        :mod:`protonica.hybrid`); :func:`calibrateSite` then estimates the hybrid (GB) reference
-        energies. Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
     referenceEnergies : dict, optional
         An in-memory reference-energy map to use instead of the shipped file (for a calibration, an
         empty map, as :func:`calibrateReferenceEnergies` passes; the shipped file belongs to the
@@ -321,10 +301,12 @@ def buildSolvatedModelCompound(
     platformProperties : dict, optional
         Platform-specific properties.
     engine : NCMCEngine or HybridGBEngine, optional
-        How a titration move is carried out, as one object; it takes the place of ``freeze``,
-        ``ncmcDriver``, ``perturbationSteps``, ``propagationSteps`` and ``hybrid`` here, as in
-        :class:`~protonica.cphsimulation.CpHSimulation`, to which it is forwarded. Passed
-        together with one of them it is refused, before anything is built.
+        How a titration move is carried out (see :class:`~protonica.cphsimulation.CpHSimulation`,
+        to which it is forwarded): an :class:`~protonica.ncmc.NCMCEngine` with the length of the
+        switch and what is held fixed during it, which only affect the validation switch and not
+        the estimator's dynamics, or a :class:`~protonica.hybrid.HybridGBEngine`, with which
+        :func:`calibrateSite` estimates the hybrid (GB) reference energies. ``None`` is
+        ``NCMCEngine()``. Anything that is not an engine is refused before anything is built.
     seed : int, optional
         The simulation's seed (see :class:`~protonica.cphsimulation.CpHSimulation`); the starting
         velocities are drawn from it too. ``None`` draws one, kept as ``simulation.seed``. It does
@@ -337,11 +319,11 @@ def buildSolvatedModelCompound(
         A minimized, solvated model-compound simulation with velocities set, ready for
         :func:`calibrateSite` and :func:`titrationFraction`.
     """
-    from .cphsimulation import CpHSimulation, _resolveEngine  # local: no top-level cphsimulation cycle
+    from .cphsimulation import CpHSimulation, _checkedEngine  # local: no top-level cphsimulation cycle
 
-    # An engine beside a keyword it replaces, or something that is not an engine, is refused here
-    # as CpHSimulation refuses it, before the force field is loaded into and the structure built.
-    _resolveEngine(engine, freeze, _NOT_GIVEN, ncmcDriver, perturbationSteps, propagationSteps, hybrid)
+    # Something that is not an engine is refused here as CpHSimulation refuses it, before the force
+    # field is loaded into and the structure built.
+    engine = _checkedEngine(engine)
 
     # Quantities or bare numbers at the door, plain numbers in the units below from here on.
     padding = inUnit(padding, "nanometer", "padding")
@@ -402,11 +384,8 @@ def buildSolvatedModelCompound(
     )
     simulation = CpHSimulation(
         modeller.topology, system, integrator, sites,
-        platform=platform, platformProperties=platformProperties, freeze=freeze,
-        moveSet=moveSet,
-        ncmcDriver=ncmcDriver,
-        perturbationSteps=perturbationSteps, propagationSteps=propagationSteps,
-        hybrid=hybrid, referenceEnergies=referenceEnergies, seed=seed, engine=engine,
+        platform=platform, platformProperties=platformProperties, moveSet=moveSet,
+        referenceEnergies=referenceEnergies, seed=seed, engine=engine,
     )
     simulation.context.setPositions(modeller.positions)
     if minimize:
@@ -1769,7 +1748,7 @@ def hybridChargingFreeEnergy(simulation: "CpHSimulation", protonatedState: int,
     if not _isHybrid(simulation):
         raise ValueError(
             "hybridChargingFreeEnergy needs a simulation built with the hybrid engine "
-            "(CpHSimulation(..., hybrid=HybridGBEngine())); for the NCMC engine use "
+            "(CpHSimulation(..., engine=HybridGBEngine())); for the NCMC engine use "
             "chargingFreeEnergyMBAR.")
     numSamples = protocol.productionSteps // protocol.sampleInterval
     if numSamples < 1:
@@ -1898,7 +1877,7 @@ def calibrateSite(simulation: "CpHSimulation", protocol: CalibrationProtocol, *,
     channel (histidine ``"HD1"`` / ``"HE2"``, CYS, LYS, TYR) reduces to one
     :func:`chargingFreeEnergyMBAR` call.
 
-    A simulation built with the hybrid engine (``hybrid=HybridGBEngine(...)``) is calibrated for
+    A simulation built with the hybrid engine (``engine=HybridGBEngine(...)``) is calibrated for
     that engine instead: each microstate's value comes from :func:`hybridChargingFreeEnergy`
     and the combination is :func:`hybridMacrostateFreeEnergy`, so the result is a GB
     reference energy for the file the hybrid engine reads.
@@ -2306,9 +2285,9 @@ def calibrateReferenceEnergies(
         Platform properties (e.g. ``{"Precision": "mixed"}`` on CUDA).
     solvation : dict, optional
         Extra keyword arguments for :func:`buildSolvatedModelCompound` (``padding``,
-        ``nonbondedCutoff``, ``positiveIon``, ``minimize``, ``freeze``, ...). Do not
+        ``nonbondedCutoff``, ``positiveIon``, ``minimize``, ``engine``, ...). Do not
         include ``neutralize`` / ``temperature`` / ``ionicStrength`` (set via the dedicated
-        arguments above). Passing ``hybrid=HybridGBEngine(...)`` here calibrates the hybrid
+        arguments above). Passing ``"engine": HybridGBEngine(...)`` here calibrates the hybrid
         engine's GB reference energies instead, and labels the output with its
         ``referenceModel`` unless ``model`` is given.
     outputPath : str, optional
@@ -2345,11 +2324,9 @@ def calibrateReferenceEnergies(
                 f"reference energies written to {outputPath} with forcefield= (the label tells "
                 f"CpHSimulation which force field's states they belong to).")
     solvation = dict(solvation or {})
-    hybridEngine = solvation.get("hybrid")
-    if hybridEngine is None and hasattr(solvation.get("engine"), "referenceModel"):
-        hybridEngine = solvation["engine"]              # the hybrid engine, passed as engine=
-    if hybridEngine is not None and model == "charge_accumulation":
-        model = hybridEngine.referenceModel             # label the file the hybrid engine reads
+    hybridModel = getattr(solvation.get("engine"), "referenceModel", None)   # only the hybrid engine has one
+    if hybridModel is not None and model == "charge_accumulation":
+        model = hybridModel                              # label the file the hybrid engine reads
     # Calibrate from a blank table, with either engine: the settings being calibrated may have no
     # file yet, or one the run's guards would refuse (the hybrid engine's salt and radius, or a
     # force field other than the shipped one, whose states the shipped table does not belong to).

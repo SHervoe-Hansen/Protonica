@@ -1,10 +1,10 @@
 """
-The NCMC engine: the description of how a titration move is switched.
+The engines: the description of how a titration move is carried out.
 
-``NCMCEngine`` is the object the six loose keywords of ``CpHSimulation`` (``ncmcDriver``,
-``perturbationSteps``, ``propagationSteps``, ``freeze``, ``rejectionVelocities``, and ``hybrid`` for
-the other engine) are to become. These tests hold the class on its own; that a simulation built
-with it runs what the keywords run is tested where the simulation takes it.
+``NCMCEngine`` and the legacy ``HybridGBEngine`` took the place of six loose keywords of
+``CpHSimulation`` (``ncmcDriver``, ``perturbationSteps``, ``propagationSteps``, ``freeze``,
+``rejectionVelocities`` and ``hybrid``). The first half holds the NCMC engine on its own; the second
+builds simulations with an engine and checks that they are what the engine says.
 """
 import numpy as np
 import pytest
@@ -133,9 +133,6 @@ def test_an_engine_can_be_copied_and_sent_to_another_process():
     deep = copy.deepcopy(with_driver)
     assert deep.driver is not driver and deep.driver == driver
     assert (deep.freeze, deep.rejectionVelocities) == ("titratable", "reinitialize")
-    # The marker of a keyword that was not passed stays one object through both.
-    from protonica.ncmc import _NOT_GIVEN
-    assert copy.deepcopy(_NOT_GIVEN) is _NOT_GIVEN and pickle.loads(pickle.dumps(_NOT_GIVEN)) is _NOT_GIVEN
 
 
 def test_engines_compare_by_what_they_describe_and_show_it():
@@ -153,18 +150,18 @@ def test_engines_compare_by_what_they_describe_and_show_it():
 
 
 # ---------------------------------------------------------------------------
-# CpHSimulation(engine=)
-#
-# The engine and the six keywords it replaces both exist for now, and they have to say the same
-# thing: these tests build one simulation each way and compare what was built and what it runs.
+# A simulation built with an engine
 # ---------------------------------------------------------------------------
+
+import dataclasses
+import inspect
 
 import openmm as mm
 from openmm import Platform, unit
 
 from protonica.cphsimulation import CpHSimulation
 from protonica.hybrid import HybridGBEngine
-from protonica.integrator import MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, createCpHMDIntegrator, ncmcOnDeviceSwitch
+from protonica.integrator import NCMC_INTEGRATOR_INDEX, createCpHMDIntegrator, ncmcOnDeviceSwitch
 from protonica.moves import MoveSet
 from protonica.tests.test_cphsimulation import _LINE, _as4_pieces
 
@@ -172,7 +169,8 @@ _REFERENCE = Platform.getPlatformByName("Reference")
 
 
 def _as4(**settings):
-    """The three-particle AS4 simulation of test_cphsimulation, single-site moves, seeded."""
+    """The three-particle AS4 simulation of test_cphsimulation (the site's two atoms and a water),
+    single-site moves, seeded."""
     system, top, site = _as4_pieces()
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=_REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0), pH=7.0, seed=11, **settings)
@@ -180,16 +178,9 @@ def _as4(**settings):
     return sim
 
 
-def _built(sim):
-    """What a simulation was built into: its System, its frozen atoms, its switch and its driver."""
-    driver = sim.titration.ncmcMove.driver
-    switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
-    return (mm.XmlSerializer.serialize(sim.system), sim.frozenAtoms, switch, driver.numSegments,
-            driver.propagationKernel, sim.titration.ncmcMove.rejectionVelocities)
-
-
 def _run(sim):
-    """Eight sweeps with dynamics between them: the states visited and the final positions."""
+    """Eight sweeps with dynamics between them: the states visited, the final positions and the
+    number of switches run."""
     sim.context.setPositions(_LINE)
     sim.context.setVelocitiesToTemperature(300 * unit.kelvin, sim.random.randrange(1, 2**31))
     states = []
@@ -200,22 +191,41 @@ def _run(sim):
         unit.nanometer).tobytes(), sim.titration.numSwitches
 
 
-@pytest.mark.parametrize("keywords", [
-    {},
-    {"perturbationSteps": 4, "propagationSteps": 2},
-    {"perturbationSteps": 3, "freeze": None, "rejectionVelocities": "reinitialize"},
-    {"propagationSteps": 6, "freeze": "titratable"},
+@pytest.mark.parametrize("arguments, frozen", [
+    ({}, {0, 1}),                                                   # the solute: the site's two atoms
+    ({"perturbationSteps": 4, "propagationSteps": 2}, {0, 1}),
+    ({"perturbationSteps": 3, "freeze": None, "rejectionVelocities": "reinitialize"}, set()),
+    ({"propagationSteps": 6, "freeze": "titratable"}, {0, 1}),
+    ({"perturbationSteps": 2, "propagationSteps": 3, "segmentOrder": SEGMENT_ORDER_PERTURB_FIRST}, {0, 1}),
 ])
-def test_an_engine_builds_and_runs_what_the_keywords_it_replaces_do(keywords):
-    # One after the other: on the Reference platform a Context seeds, when it is created, the one
-    # generator all Contexts draw from, so a simulation is built and run before the next is built.
-    old = _as4(**keywords)
-    built_old, engine_old, ran_old = _built(old), old.engine, _run(old)
-    new = _as4(engine=NCMCEngine(**keywords))
-    assert _built(new) == built_old
-    assert new.engine == NCMCEngine(**keywords) == engine_old      # the same engine either way
-    ran_new = _run(new)
-    assert ran_old == ran_new and ran_new[2] > 0                   # switches were run
+def test_a_simulation_is_built_and_runs_as_its_engine_says(arguments, frozen):
+    engine = NCMCEngine(**arguments)
+    sim = _as4(engine=engine)
+    assert sim.engine is engine
+    # The driver of its moves, and the program written into its propagator, carry the engine's
+    # counts and order; the selection is resolved into the atoms held fixed; a rejection does to
+    # the velocities what the engine says.
+    driver = sim.titration.ncmcMove.driver
+    assert (driver.numSegments, driver.propagationKernel.stepsPerSegment,
+            driver.propagationKernel.segmentOrder) == (
+        engine.perturbationSteps, engine.propagationSteps, engine.segmentOrder)
+    switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
+    assert (switch.stepsPerSegment, switch.segmentOrder) == (engine.propagationSteps, engine.segmentOrder)
+    assert set(sim.frozenAtoms or ()) == frozen
+    assert sim.titration.ncmcMove.rejectionVelocities == engine.rejectionVelocities
+    # And it runs, the same way from the same seed. One simulation after the other: on the
+    # Reference platform a Context seeds, when it is created, the one generator all Contexts draw
+    # from, so a simulation is built and run before the next is built.
+    ran = _run(sim)
+    again = _run(_as4(engine=engine))
+    assert ran == again and ran[2] > 0                             # switches were run
+
+
+def test_no_engine_is_the_default_engine():
+    sim = _as4()
+    assert sim.engine == NCMCEngine() and type(sim.engine) is NCMCEngine
+    driver = sim.titration.ncmcMove.driver
+    assert (driver.numSegments, driver.propagationKernel.stepsPerSegment) == (400, 50)
 
 
 def test_the_engine_passed_is_the_simulations_and_each_simulation_has_its_own_driver():
@@ -223,59 +233,30 @@ def test_the_engine_passed_is_the_simulations_and_each_simulation_has_its_own_dr
     first, second = _as4(engine=engine), _as4(engine=engine)
     assert first.engine is engine and second.engine is engine
     assert first.titration.ncmcMove.driver is not second.titration.ncmcMove.driver
-    # A driver of the caller's own is used as it is, and the old keyword for it says the same.
+    # A driver of the caller's own is used as it is.
     driver = NCMCDriver(numSegments=5, propagationKernel=PropagationKernel(stepsPerSegment=2))
     assert _as4(engine=NCMCEngine(driver=driver)).titration.ncmcMove.driver is driver
-    by_keyword = _as4(ncmcDriver=driver)
-    assert by_keyword.titration.ncmcMove.driver is driver and by_keyword.engine == NCMCEngine(driver=driver)
+    # The engine says what a simulation was built with; a driver changed afterwards (which is what
+    # the protocol scans do with the number of segments) is that simulation's alone.
+    first.titration.ncmcMove.driver.numSegments = 9
+    assert engine.perturbationSteps == 4 and second.titration.ncmcMove.driver.numSegments == 4
 
 
-def test_the_keywords_keep_taking_what_they_took():
-    # The engine that says what the keywords said is read from what they were resolved into: a
-    # count given as a float, which the keywords take and an engine does not, still builds.
-    sim = _as4(perturbationSteps=4.0, propagationSteps=2.0)
-    assert sim.engine == NCMCEngine(perturbationSteps=4, propagationSteps=2)
-    assert (sim.titration.ncmcMove.driver.numSegments, sim.titration.ncmcMove.driver.propagationKernel.stepsPerSegment) == (4, 2)
-    # An odd count comes with a driver of the original order, as before.
-    driver = NCMCDriver(numSegments=2, propagationKernel=PropagationKernel(
-        stepsPerSegment=3, segmentOrder=SEGMENT_ORDER_PERTURB_FIRST))
-    odd = _as4(ncmcDriver=driver)
-    assert odd.engine.driver is driver and odd.engine.segmentOrder == SEGMENT_ORDER_PERTURB_FIRST
-    assert _as4().engine == NCMCEngine() and _as4().engine.driver is None
-    # What goes with a driver passed by keyword is the engine's too.
-    assert _as4(ncmcDriver=driver, freeze=None, rejectionVelocities="reinitialize").engine == NCMCEngine(
-        driver=driver, freeze=None, rejectionVelocities="reinitialize")
-
-    # A stand-in for a driver, which the keyword takes, runs as it is; the engine then says what
-    # it was resolved into.
-    class Proxy:
-        def __init__(self, target):
-            self._target = target
-
-        def __getattr__(self, name):
-            return getattr(self._target, name)
-
-    proxy = Proxy(NCMCDriver(numSegments=5, propagationKernel=PropagationKernel(stepsPerSegment=2)))
-    stood_in = _as4(ncmcDriver=proxy, freeze="titratable")
-    assert stood_in.titration.ncmcMove.driver is proxy
-    assert stood_in.engine == NCMCEngine(perturbationSteps=5, propagationSteps=2, freeze="titratable")
-
-
-@pytest.mark.parametrize("keywords, named", [
-    ({"freeze": "solute"}, "freeze"),                               # even at its default
-    ({"rejectionVelocities": "reverse"}, "rejectionVelocities"),
-    ({"perturbationSteps": 3}, "perturbationSteps"),
-    ({"propagationSteps": 2, "freeze": None}, "freeze, propagationSteps"),
-    ({"ncmcDriver": NCMCDriver()}, "ncmcDriver"),
-    ({"hybrid": HybridGBEngine()}, "hybrid"),
-])
-def test_an_engine_and_a_keyword_it_replaces_are_refused_before_the_system_is_touched(keywords, named):
+def test_the_keywords_an_engine_replaced_are_gone():
+    # A clean break before the first release: no aliases. What they said is an engine's to say.
+    from protonica.calibration import buildSolvatedModelCompound
+    from protonica.titration import TitrationManager
+    old = {"freeze", "rejectionVelocities", "ncmcDriver", "perturbationSteps", "propagationSteps", "hybrid"}
+    for function in (CpHSimulation.__init__, buildSolvatedModelCompound, TitrationManager.__init__):
+        assert not old & set(inspect.signature(function).parameters), function.__qualname__
     system, top, site = _as4_pieces()
     untouched = mm.XmlSerializer.serialize(system)
-    with pytest.raises(TypeError, match=f"engine= takes the place of {named}:"):
-        CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=_REFERENCE,
-                      moveSet=MoveSet(pairProbability=0.0), engine=NCMCEngine(), **keywords)
+    for keyword in sorted(old):
+        with pytest.raises(TypeError, match=f"unexpected keyword argument '{keyword}'"):
+            CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=_REFERENCE, **{keyword: None})
     assert mm.XmlSerializer.serialize(system) == untouched
+    sim = _as4()
+    assert not hasattr(sim, "freeze") and not hasattr(sim.titration, "hybrid")
 
 
 @pytest.mark.parametrize("engine", ["hybrid", "ncmc", NCMCDriver(), PropagationKernel(), 400, NCMCEngine])
@@ -288,14 +269,15 @@ def test_what_is_not_an_engine_is_refused_before_the_system_is_touched(engine):
     assert mm.XmlSerializer.serialize(system) == untouched
 
 
-def test_the_hybrid_engine_is_taken_as_an_engine_with_its_own_freeze():
+def test_the_hybrid_engine_holds_fixed_what_its_own_freeze_says():
     from protonica.tests.test_hybrid import _vacuum_compound
     table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": 0.0}}}
 
-    def hybrid(**settings):
+    def hybrid(engine):
         system, topology, positions, sites = _vacuum_compound("AS4")
         sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=_REFERENCE,
-                            referenceEnergies=table, pH=4.0, seed=5, **settings)
+                            moveSet=MoveSet(pairProbability=0.0), referenceEnergies=table, pH=4.0,
+                            seed=5, engine=engine)
         sim.context.setPositions(positions)
         sim.context.setVelocitiesToTemperature(sim.temperature, 3)
         return sim
@@ -306,24 +288,32 @@ def test_the_hybrid_engine_is_taken_as_an_engine_with_its_own_freeze():
                 sim.context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(
                     unit.nanometer).tobytes())
 
-    for freeze in ("solute", "titratable"):
+    frozen = {}
+    for freeze in ("solute", "titratable", None):
         engine = HybridGBEngine(relaxationSteps=2, freeze=freeze)
-        old = hybrid(hybrid=HybridGBEngine(relaxationSteps=2), freeze=freeze)   # built and run, then the next
-        assert old.engine == engine and old.engine.freeze == freeze
-        frozen, system, ran_old = old.frozenAtoms, mm.XmlSerializer.serialize(old.system), ran(old)
-        new = hybrid(engine=engine)
-        assert new.engine is engine
-        assert new.frozenAtoms == frozen and len(frozen) > 0
-        assert mm.XmlSerializer.serialize(new.system) == system
-        assert ran(new) == ran_old
-    # Passed the old way without the keyword, the engine's own selection is the one in force.
-    assert hybrid(hybrid=HybridGBEngine(relaxationSteps=2, freeze="titratable")).engine.freeze == "titratable"
+        sim = hybrid(engine)                                       # built and run, then the next
+        assert sim.engine is engine and not hasattr(sim, "freeze")
+        frozen[freeze] = set(sim.frozenAtoms or ())
+        first = ran(sim)
+        assert ran(hybrid(engine)) == first and first[1] > 0
+    # In vacuum the solute is every atom; the titratable residue is the capped aspartate's own.
+    everything = set(range(hybrid(HybridGBEngine()).system.getNumParticles()))
+    assert frozen["solute"] == everything and set() < frozen["titratable"] < everything
+    assert frozen[None] == set()
+
+    # Like the NCMC engine it checks its selection when it is built, and cannot be changed.
     with pytest.raises(ValueError, match="Unknown freeze selection 'protein'"):
         HybridGBEngine(freeze="protein")
     with pytest.raises(ValueError, match="Unknown freeze selection"):
         HybridGBEngine(freeze=np.array(["solute"]))
-    with pytest.raises(TypeError, match="engine= takes the place of freeze:"):
-        hybrid(engine=HybridGBEngine(relaxationSteps=2), freeze="solute")
+    engine = HybridGBEngine(relaxationSteps=2)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        engine.freeze = None
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        engine.saltConcentration = 0.3
+    other = dataclasses.replace(engine, freeze="titratable", saltConcentration=0.15 * unit.molar)
+    assert (other.freeze, other.saltConcentration, other.relaxationSteps) == ("titratable", 0.15, 2)
+    assert (engine.freeze, engine.saltConcentration) == ("solute", 0.1)
 
 
 def test_the_model_compound_builder_takes_an_engine():
@@ -344,15 +334,17 @@ def test_the_model_compound_builder_takes_an_engine():
             padding=0.8, nonbondedCutoff=0.7, minimize=False, platform=_REFERENCE, seed=7,
             referenceEnergies={"metadata": {"units": "kJ/mol"}, "residues": {}}, **settings)
 
-    old = cysteine(perturbationSteps=4, propagationSteps=2, freeze=None, moveSet=MoveSet(pairProbability=0.0))
     engine = NCMCEngine(perturbationSteps=4, propagationSteps=2, freeze=None)
-    new = cysteine(engine=engine, moveSet=MoveSet(pairProbability=0.0))
-    assert new.engine is engine and old.engine == engine
-    assert _built(old) == _built(new)
-    with pytest.raises(TypeError, match="engine= takes the place of perturbationSteps:"):
-        cysteine(engine=engine, perturbationSteps=4)
-    # Refused before anything is built: neither the structure nor the force field is looked at.
-    for settings, message in (({"engine": engine, "freeze": "solute"}, "engine= takes the place of freeze:"),
-                              ({"engine": "hybrid"}, "engine has to be an NCMCEngine or a HybridGBEngine")):
-        with pytest.raises(TypeError, match=message):
-            buildSolvatedModelCompound(object(), object(), **settings)
+    sim = cysteine(engine=engine, moveSet=MoveSet(pairProbability=0.0))
+    driver = sim.titration.ncmcMove.driver
+    assert sim.engine is engine and not sim.frozenAtoms
+    assert (driver.numSegments, driver.propagationKernel.stepsPerSegment) == (4, 2)
+    # Without one it is the default engine, with the solute (the capped cysteine) held fixed.
+    default = cysteine()
+    assert default.engine == NCMCEngine()
+    solute = {atom.index for atom in default.topology.atoms() if atom.residue.name != "HOH"}
+    assert default.frozenAtoms == solute and 0 < len(solute) < default.system.getNumParticles()
+    # What is not an engine is refused before anything is built: neither the structure nor the
+    # force field is looked at.
+    with pytest.raises(TypeError, match="engine has to be an NCMCEngine or a HybridGBEngine"):
+        buildSolvatedModelCompound(object(), object(), engine="hybrid")
