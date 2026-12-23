@@ -77,7 +77,7 @@ import openmm.app as app
 from openmm import unit as u
 from openmm.app.internal import customgbforces
 
-from ._quantities import inUnit
+from ._quantities import checkedCount, inUnit
 from .integrator import FREEZE_SELECTIONS, WATER_RESIDUE_NAMES
 from .ncmc import NCMCDriver, NCMCMove, PropagationKernel, SEGMENT_ORDER_PERTURB_FIRST
 from .offsets import GLOBAL_PREFIX, ProtonationLambdas
@@ -260,8 +260,14 @@ class HybridGBEngine:
         put(self, "saltConcentration", inUnit(self.saltConcentration, "molar", "saltConcentration"))
         put(self, "carboxylateRadius", inUnit(self.carboxylateRadius, "nanometer", "carboxylateRadius",
                                               optional=True))
-        if self.relaxationSteps < 0:
-            raise ValueError(f"relaxationSteps must be >= 0, got {self.relaxationSteps}.")
+        put(self, "relaxationSteps", checkedCount(self.relaxationSteps, "relaxationSteps"))
+        # A truthy "no" would relax under the thermostat it was meant to switch off.
+        if not isinstance(self.relaxationThermostat, (bool, np.bool_)):
+            raise TypeError(f"relaxationThermostat is True or False, not {self.relaxationThermostat!r}.")
+        put(self, "relaxationThermostat", bool(self.relaxationThermostat))
+        # A copy: the caller's dictionary changing afterwards does not change the engine.
+        if self.platformProperties is not None:
+            put(self, "platformProperties", dict(self.platformProperties))
         if self.saltConcentration < 0.0:
             raise ValueError(
                 f"saltConcentration must be >= 0, got {self.saltConcentration}.")

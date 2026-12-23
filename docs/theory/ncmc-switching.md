@@ -100,7 +100,8 @@ The switch is driven by {mod}`protonica.ncmc` (the driver that runs the segments
 accumulator) and propagated by the second integrator built in {mod}`protonica.integrator`. The parameter
 path itself is delivered through {mod}`protonica.offsets`, as described under {doc}`parameter offsets
 <parameter-offsets>`. The number of segments and the steps per segment, which set the switch length, are
-configured through the driver (see {doc}`../guide/titration-settings`).
+the two counts of the simulation's engine, {class}`~protonica.ncmc.NCMCEngine` (see
+{doc}`../guide/titration-settings`).
 ```
 
 ```{toctree}

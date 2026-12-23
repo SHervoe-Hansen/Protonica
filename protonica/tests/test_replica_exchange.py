@@ -302,6 +302,21 @@ def test_a_ladder_value_that_is_no_ph_is_refused_on_every_rank(tmp_path, ladder,
     results, errors = _run_as_ranks(3, body)
     assert not results and len(errors) == 3 and all(isinstance(e, error) for e in errors)
     assert not path.exists()
+    # Each says what is wrong with the ladder, and not what sorting made of it.
+    said = "holds None" if None in ladder else "The pH has to be"
+    assert all(said in str(e) for e in errors), errors
+
+
+@pytest.mark.parametrize("ladder", [lambda: (p for p in (4.0, 2.0, 3.0)), lambda: map(float, ["4", "2", "3"]),
+                                    lambda: np.array([4.0, 2.0, 3.0]), lambda: (4.0, 2.0, 3.0)])
+def test_a_ladder_is_anything_that_can_be_read_once(tmp_path, ladder):
+    # A generator, or map(float, sys.argv[1:]): the ladder is read once and kept as a sorted list.
+    def body(comm):
+        return PHReplicaExchange(_Stub(), ladder(), comm=comm, seed=3).ladder
+
+    results, errors = _run_as_ranks(3, body)
+    assert not errors, errors
+    assert all(results[rank] == [2.0, 3.0, 4.0] for rank in range(3))
 
 
 def test_the_exchange_log_records_the_seed_of_every_replica(tmp_path):

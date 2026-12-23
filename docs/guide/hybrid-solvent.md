@@ -33,8 +33,8 @@ from protonica.hybrid import HybridGBEngine
 
 sim = CpHSimulation(topology, system, integrator, sites, platform=platform,
                     engine=HybridGBEngine(gbModel="OBC1",                   # Amber igb=2
-                                          saltConcentration=0.15 * u.molar,  # Amber saltcon
-                                          relaxationSteps=200))              # Amber ntrelax
+                                          saltConcentration=0.1 * u.molar,  # Amber saltcon
+                                          relaxationSteps=200))             # Amber ntrelax
 ```
 
 Everything else is unchanged: the same move set, logging, `runCpHMD` loop and acceptance-rate
@@ -51,7 +51,7 @@ rejected hybrid move leaves positions and velocities untouched.
 | `solventDielectric` | `78.5` | `extdiel` | Solvent dielectric. |
 | `relaxationSteps` | `200` | `ntrelax` | Steps of solvent relaxation after an accepted move; `0` switches without relaxing. |
 | `relaxationThermostat` | `True` | | Relax under the MD integrator's Langevin thermostat; `False` for velocity Verlet. |
-| `freeze` | `"solute"` | | What stays fixed while the solvent relaxes: `"solute"`, `"titratable"` or `None`. |
+| `freeze` | `"solute"` | | What stays fixed while the solvent relaxes: `"solute"`, `"titratable"` or `None`. `None` needs a move set that pairs no sites (`MoveSet(pairProbability=0.0)`), as with the NCMC engine. |
 | `platform` | the simulation's | | Platform of the GB Context (see below). |
 
 The GB model has no cutoff and no surface-area term (it depends on the radii alone, so it cancels from

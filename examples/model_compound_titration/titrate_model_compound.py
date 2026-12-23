@@ -15,7 +15,7 @@ For a whole protein over a range of pH, see examples/protein_ph_remd/.
 
 # ============================ EDIT ME ============================
 residue = "ASP"          # a titratable model compound:  ASP  CYS  GLU  HIS  LYS  TYR
-engine = "ncmc"          # "ncmc" (nonequilibrium switches) or "hybrid" (Amber's explicit/GB scheme)
+engineName = "ncmc"      # "ncmc" (nonequilibrium switches) or "hybrid" (Amber's explicit/GB scheme)
 # =================================================================
 
 # Imports
@@ -54,7 +54,7 @@ pH = -math.log10(sum(10.0 ** -pka for pka in channels.values()))
 # The shipped reference energies were calibrated at 1 bar, so the box is relaxed to that density
 # (100 ps at constant pressure) and the barostat stays on: a density mismatch with the calibration
 # would shift the titration by a sizeable fraction of a pKa unit.
-print(f"Building solvated ACE-{residue}-NME  (engine: {engine})")
+print(f"Building solvated ACE-{residue}-NME  (engine: {engineName})")
 forcefield = CpHForceField(os.path.join(_DATA, "amber10-constph.xml"))
 sim = buildSolvatedModelCompound(
     app.PDBFile(os.path.join(_DATA, "pdbs", f"ACE-{residue}-NME.pdb")), forcefield,
@@ -65,7 +65,7 @@ sim = buildSolvatedModelCompound(
     pressure=1.0 * u.bar, equilibrationSteps=50_000,
     # The hybrid engine decides each move in Generalized Born (Amber's igb=2, saltcon 0.1 M) and
     # reads its own shipped reference energies; the NCMC engine switches the charges over 40 ps.
-    engine=HybridGBEngine() if engine == "hybrid" else NCMCEngine(),
+    engine=HybridGBEngine() if engineName == "hybrid" else NCMCEngine(),
 )
 
 # ---- Titrate at the half point and record -------------------------------
@@ -75,7 +75,7 @@ sim.pH = pH
 print(f"Titrating ACE-{residue}-NME at pH {pH:.2f}  (seed of the random numbers: {sim.seed})")
 
 # A hybrid sweep costs a few GB energy evaluations; an NCMC sweep a 40 ps switch. Sample accordingly.
-sweeps, md_steps = (20_000, 250) if engine == "hybrid" else (500, 1000)
+sweeps, md_steps = (20_000, 250) if engineName == "hybrid" else (500, 1000)
 sim.runCpHMD(sweeps // 25, md_steps, record=False)     # equilibrate (unlogged)
 
 output = f"protonation_data_ACE-{residue}-NME.pro"     # written to the current directory

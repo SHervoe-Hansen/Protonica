@@ -316,6 +316,12 @@ def test_the_protonation_reporter_records_dynamics_alone_and_any_interval(tmp_pa
     sim.run(24)                                            # sweeps at 18, 24, 30, 36; records every 4
     assert [step for step, _, _ in _recorded(uneven)] == [16, 20, 24, 28, 32, 36]
     assert sim.currentStep == 36
+    # A record has left the process when report() returns, also without an fsync of every record:
+    # a run that is killed leaves a log that reads up to its last whole record.
+    unsynced = tmp_path / "unsynced.pro"
+    sim.reporters[:] = [ProtonationReporter(unsynced, 4, sync=False)]
+    sim.step(8)
+    assert [step for step, _, _ in _recorded(unsynced)] == [40, 44]      # read while it is still open
 
 
 def test_a_new_log_replaces_the_file_and_a_continued_one_goes_on(tmp_path):

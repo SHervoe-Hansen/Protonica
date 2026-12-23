@@ -78,12 +78,12 @@ def test_an_odd_propagation_count_needs_the_original_order():
 
 
 @pytest.mark.parametrize("arguments, error, message", [
-    ({"perturbationSteps": 0}, ValueError, "perturbationSteps must be >= 1"),
-    ({"perturbationSteps": -3}, ValueError, "perturbationSteps must be >= 1"),
+    ({"perturbationSteps": 0}, ValueError, "perturbationSteps has to be at least 1"),
+    ({"perturbationSteps": -3}, ValueError, "perturbationSteps has to be at least 1"),
     ({"perturbationSteps": 2.5}, TypeError, "perturbationSteps has to be a whole number"),
     ({"perturbationSteps": True}, TypeError, "perturbationSteps has to be a whole number"),
     ({"perturbationSteps": "400"}, TypeError, "perturbationSteps has to be a whole number"),
-    ({"propagationSteps": -2}, ValueError, "propagationSteps must be >= 0"),
+    ({"propagationSteps": -2}, ValueError, "propagationSteps has to be at least 0"),
     ({"propagationSteps": 50.0}, TypeError, "propagationSteps has to be a whole number"),
     ({"segmentOrder": "backwards"}, ValueError, "backwards"),
     ({"freeze": "protein"}, ValueError, "Unknown freeze selection 'protein'"),
@@ -242,6 +242,19 @@ def test_the_engine_passed_is_the_simulations_and_each_simulation_has_its_own_dr
     assert engine.perturbationSteps == 4 and second.titration.ncmcMove.driver.numSegments == 4
 
 
+def test_a_simulations_engine_is_read_and_not_assigned():
+    # The engine says how the simulation was built, its integrator and its freeze mask among them.
+    # Another one assigned afterwards would say what the simulation is not: the check of every
+    # sweep reads the engine's freeze, and would read "solute" over a mask that holds nothing.
+    engine = NCMCEngine(perturbationSteps=4, propagationSteps=2, freeze=None)
+    sim = _as4(engine=engine)
+    with pytest.raises(AttributeError):
+        sim.engine = NCMCEngine()
+    with pytest.raises(AttributeError):
+        del sim.engine
+    assert sim.engine is engine and sim.engine.freeze is None and not sim.frozenAtoms
+
+
 def test_the_keywords_an_engine_replaced_are_gone():
     # A clean break before the first release: no aliases. What they said is an engine's to say.
     from protonica.calibration import buildSolvatedModelCompound
@@ -314,6 +327,46 @@ def test_the_hybrid_engine_holds_fixed_what_its_own_freeze_says():
     other = dataclasses.replace(engine, freeze="titratable", saltConcentration=0.15 * unit.molar)
     assert (other.freeze, other.saltConcentration, other.relaxationSteps) == ("titratable", 0.15, 2)
     assert (engine.freeze, engine.saltConcentration) == ("solute", 0.1)
+
+
+def test_the_hybrid_engine_with_nothing_fixed_refuses_a_move_set_that_pairs():
+    # The check of freeze=None against the move set is the simulation's, whichever engine it is,
+    # and what it advises has to keep the engine: it names a freeze, not the NCMC engine.
+    from protonica.tests.test_hybrid import _vacuum_compound
+    system, topology, _positions, sites = _vacuum_compound("AS4")
+    untouched = mm.XmlSerializer.serialize(system)
+    for moveSet in (None, MoveSet(pairProbability=0.25)):
+        with pytest.raises(ValueError, match="give the engine freeze='titratable'") as refused:
+            CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=_REFERENCE,
+                          moveSet=moveSet, engine=HybridGBEngine(relaxationSteps=2, freeze=None))
+        assert "NCMCEngine" not in str(refused.value)
+    assert mm.XmlSerializer.serialize(system) == untouched
+
+
+@pytest.mark.parametrize("arguments, error, message", [
+    ({"relaxationSteps": 2.5}, TypeError, "relaxationSteps has to be a whole number"),
+    ({"relaxationSteps": True}, TypeError, "relaxationSteps has to be a whole number"),
+    ({"relaxationSteps": "200"}, TypeError, "relaxationSteps has to be a whole number"),
+    ({"relaxationSteps": -1}, ValueError, "relaxationSteps has to be at least 0"),
+    ({"relaxationThermostat": "no"}, TypeError, "relaxationThermostat is True or False"),
+    ({"relaxationThermostat": 0}, TypeError, "relaxationThermostat is True or False"),
+    ({"relaxationThermostat": None}, TypeError, "relaxationThermostat is True or False"),
+])
+def test_the_hybrid_engine_refuses_what_it_cannot_run_when_it_is_built(arguments, error, message):
+    with pytest.raises(error, match=message):
+        HybridGBEngine(**arguments)
+
+
+def test_the_hybrid_engine_holds_plain_values_of_its_own():
+    properties = {"Threads": "1"}
+    engine = HybridGBEngine(relaxationSteps=np.int64(3), relaxationThermostat=np.False_,
+                            platformProperties=properties)
+    assert type(engine.relaxationSteps) is int and engine.relaxationSteps == 3
+    assert engine.relaxationThermostat is False
+    # The caller's dictionary changing afterwards does not change the engine.
+    properties["Threads"] = "8"
+    assert engine.platformProperties == {"Threads": "1"}
+    assert HybridGBEngine(relaxationSteps=0).relaxationSteps == 0      # a switch with no relaxation
 
 
 def test_the_model_compound_builder_takes_an_engine():

@@ -45,7 +45,6 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-import operator
 import warnings
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -55,6 +54,7 @@ import numpy as np
 import openmm as mm
 from openmm import unit as u
 
+from ._quantities import checkedCount
 from .integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_FRICTION_VARIABLE, NCMC_MOBILE_VARIABLE,
                          FREEZE_SELECTIONS, LATE_VIRTUAL_SITE_PLATFORMS, hasVirtualSites,
                          SEGMENT_ORDER_PERTURB_FIRST, SEGMENT_ORDER_SYMMETRIC,
@@ -1000,18 +1000,7 @@ class NCMCEngine:
     @staticmethod
     def _count(value: Any, name: str, default: int, least: int) -> int:
         """A step count as a whole number no smaller than ``least`` (``None``: the default)."""
-        if value is None:
-            return default
-        refusal = TypeError(f"{name} has to be a whole number, not {value!r}.")
-        if isinstance(value, bool):
-            raise refusal
-        try:
-            value = operator.index(value)
-        except TypeError:
-            raise refusal from None
-        if value < least:
-            raise ValueError(f"{name} must be >= {least}, got {value}.")
-        return value
+        return default if value is None else checkedCount(value, name, least)
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError("An engine cannot be changed once it is built; build another one.")

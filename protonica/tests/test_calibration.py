@@ -486,6 +486,36 @@ def test_the_shipped_label_is_refused_for_states_another_file_brings(tmp_path, m
     assert not out.exists()
 
 
+def test_a_calibration_of_the_hybrid_engine_is_labelled_with_its_reference_model(monkeypatch):
+    # The hybrid engine reads its reference energies from a file named after its GB model, so that
+    # is the label a calibration of it carries unless the caller names one. Only the hybrid engine
+    # has such a name: with the NCMC engine, or none, the label is the explicit calibration's.
+    from protonica import calibration
+    from protonica.hybrid import HybridGBEngine
+
+    class Built(Exception):
+        """Raised in place of building the box, once the label is in the keywords."""
+
+    def build(*_arguments, **settings):
+        raise Built(settings["referenceEnergies"]["metadata"]["model"])
+
+    monkeypatch.setattr(calibration, "buildSolvatedModelCompound", build)
+    pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
+
+    def label(engine=None, **settings):
+        solvation = {} if engine is None else {"engine": engine}
+        with pytest.raises(Built) as stopped:
+            calibrateReferenceEnergies({"CYS": pdbs["CYS"]}, forcefieldFiles=[_XML, "tip3p.xml"],
+                                       hydrodefXML=_HDEF, solvation=solvation, verbose=False, **settings)
+        return str(stopped.value)
+
+    assert label() == "charge_accumulation"
+    assert label(NCMCEngine(perturbationSteps=4)) == "charge_accumulation"
+    assert label(HybridGBEngine()) == "hybrid_obc1"
+    assert label(HybridGBEngine(gbModel="GBn2")) == "hybrid_gbn2"
+    assert label(HybridGBEngine(), model="mine") == "mine"          # a label the caller gives is kept
+
+
 @pytest.mark.slow
 def test_calibrate_reference_energies_of_a_structure_with_two_sites(tmp_path):
     # A validation run proposes moves on every site of the structure, so every site needs a value

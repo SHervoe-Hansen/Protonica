@@ -623,8 +623,8 @@ class TitrationManager:
                     f"the titrating hydrogens move during the switch and a transfer's pairing "
                     f"probability no longer cancels between the forward and reverse moves. Set "
                     f"pairProbability=0.0 on the move set for a pure single-site titration, or "
-                    f"rebuild with NCMCEngine(freeze='titratable'), which pins only the residues hosting a "
-                    f"site and so keeps the neighbor graph fixed."
+                    f"rebuild with an engine that has freeze='titratable', which pins only the residues "
+                    f"hosting a site and so keeps the neighbor graph fixed."
                 )
 
     def _run_proposal(self, proposal: Proposal) -> bool:

@@ -60,13 +60,12 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 import math
-import operator
 import os
 import warnings
 import weakref
 from typing import Any, Optional
 
-from ._quantities import inUnit
+from ._quantities import checkedCount, inUnit
 from .io import FRAME_LOG_FORMAT, CpHMDLogWriter, isFrameLog, iterRecords
 
 __all__ = ["ProtonationReporter", "FrameLogReporter"]
@@ -185,17 +184,8 @@ class ProtonationReporter:
     def __init__(self, file: Any, reportInterval: int, append: bool = False, *,
                  systemName: Optional[str] = None, ionicStrength: Any = None,
                  sync: bool = True) -> None:
-        refusal = TypeError(f"reportInterval has to be a whole number of steps, not {reportInterval!r}.")
-        if isinstance(reportInterval, bool):
-            raise refusal
-        try:
-            reportInterval = operator.index(reportInterval)
-        except TypeError:
-            raise refusal from None
-        if reportInterval < 1:
-            raise ValueError(f"reportInterval has to be at least 1, not {reportInterval}.")
         self.path = os.fspath(file)
-        self.reportInterval = reportInterval
+        self.reportInterval = checkedCount(reportInterval, "reportInterval", least=1, of=" of steps")
         self._append = bool(append)
         self._system_name = systemName
         self._ionic_strength_M = inUnit(ionicStrength, "molar", "ionicStrength", optional=True)

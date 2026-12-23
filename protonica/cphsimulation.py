@@ -69,7 +69,7 @@ from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitc
 from .protonationbuilder import bindNonbondedExceptions
 from .io import SWEEP_LOG_FORMAT, CpHMDLogWriter
 from .offsets import GLOBAL_PREFIX, SITES_PARAMETER, ProtonationLambdas
-from ._quantities import checkedPH as _checkedPH, inUnit
+from ._quantities import checkedCount, checkedPH as _checkedPH, inUnit
 from .hybrid import HybridGBEngine
 
 # What a protonation global is set to before a checkpoint of unknown layout is loaded, so that one
@@ -168,7 +168,7 @@ def _checkFreezeAgainstMoveSet(freeze, moveSet):
             f"move set pairs with probability {pairProbability}"
             f"{' (the default)' if moveSet is None else ''}. Either pass "
             f"MoveSet(pairProbability=0.0) for a pure single-site titration, whose proposal "
-            f"never reads the geometry, or use NCMCEngine(freeze='titratable'), which pins only the "
+            f"never reads the geometry, or give the engine freeze='titratable', which pins only the "
             f"residues hosting a site and so leaves the neighbor graph fixed while the rest of "
             f"the system relaxes."
         )
@@ -199,17 +199,8 @@ def _switchOnDevice(compoundIntegrator, titrationSites, driver, thermostat=False
 
 def _checkedInterval(value: Any, name: str = "titrationInterval") -> int:
     """Return a number of MD steps between two events as a whole number of at least one, or refuse it."""
-    refusal = TypeError(f"{name} has to be a whole number of MD steps, not {value!r}.")
-    if isinstance(value, bool):
-        raise refusal
-    try:
-        value = operator.index(value)
-    except TypeError:
-        raise refusal from None
-    if value < 1:
-        raise ValueError(f"{name} has to be at least 1, not {value}; for sweeps with no dynamics "
-                         f"between them, call titrate().")
-    return value
+    return checkedCount(value, name, least=1, of=" of MD steps",
+                        hint="; for sweeps with no dynamics between them, call titrate()")
 
 
 def _resolveSeed(seed: Optional[int]) -> int:
@@ -620,12 +611,7 @@ class CpHSimulation(Simulation):
         # store titration control (the move set builds each NCMC stage's proposal sweep;
         # defaults to the two-move base -- single-site + 25% neighbor pair transfers;
         # referenceModel/forcefieldWater select the Delta G_ref reference-energy file)
-        self.engine = engine
-        """The engine this simulation was built with, an :class:`~protonica.ncmc.NCMCEngine` or a
-        :class:`~protonica.hybrid.HybridGBEngine`. It describes the simulation as it was built and
-        cannot be changed. The driver a move runs, which is this simulation's own, is
-        ``titration.ncmcMove.driver``.
-        """
+        self._engine = engine
         self._driver = driver
         self.titration = TitrationManager(self, moveSet=moveSet,
                                           referenceModel=referenceModel,
@@ -945,6 +931,18 @@ class CpHSimulation(Simulation):
     @pH.setter
     def pH(self, value: Optional[float]) -> None:
         self._pH = _checkedPH(value)
+
+    @property
+    def engine(self) -> Any:
+        """
+        The engine this simulation was built with, an :class:`~protonica.ncmc.NCMCEngine` or a
+        :class:`~protonica.hybrid.HybridGBEngine`.
+
+        It describes the simulation as it was built, its integrator and its freeze mask among
+        them, so it is read and not assigned: another engine is another simulation. The driver a
+        move runs, which is this simulation's own, is ``titration.ncmcMove.driver``.
+        """
+        return self._engine
 
     @property
     def titrationInterval(self) -> int:
@@ -1334,15 +1332,7 @@ class CpHSimulation(Simulation):
         AttributeError
             If the solution pH has not been set (:attr:`pH`).
         """
-        refusal = TypeError(f"steps has to be a whole number of MD steps, not {steps!r}.")
-        if isinstance(steps, bool):
-            raise refusal
-        try:
-            steps = operator.index(steps)
-        except TypeError:
-            raise refusal from None
-        if steps < 0:
-            raise ValueError(f"steps must be non-negative, got {steps}.")
+        steps = checkedCount(steps, "steps", of=" of MD steps")
         self._prepareToTitrate("run")
         interval = self.titrationInterval
         end = self.currentStep + steps

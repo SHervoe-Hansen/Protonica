@@ -11,6 +11,7 @@ The module itself does not import OpenMM, so that the modules which have to stay
 it can use it; OpenMM is looked at only when a quantity is actually passed.
 """
 import math
+import operator
 from typing import Any, Optional
 
 import numpy as np
@@ -66,6 +67,45 @@ def inUnit(value: Any, unit: str, name: str, optional: bool = False) -> Optional
         return float(value)
     except (TypeError, ValueError):
         raise refusal from None
+
+
+def checkedCount(value: Any, name: str, least: int = 0, of: str = "", hint: str = "") -> int:
+    """
+    Return a count (of steps, of sweeps) as an ``int`` no smaller than ``least``, or refuse it.
+
+    ``int()`` alone would cut 2.5 down to 2 and take ``True`` as 1, and a run of another length
+    than the one written would say nothing. Any whole number is taken, a numpy integer included.
+
+    Parameters
+    ----------
+    value
+        What was given.
+    name : str
+        The name it was given under, for the message.
+    least : int, default=0
+        The smallest value allowed.
+    of : str, optional
+        What is counted, appended to the refusal (``" of MD steps"``).
+    hint : str, optional
+        What to do instead, appended to the refusal of a number that is too small.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not a whole number (a bool and a float with no fraction included).
+    ValueError
+        If it is smaller than ``least``.
+    """
+    refusal = TypeError(f"{name} has to be a whole number{of}, not {value!r}.")
+    if isinstance(value, (bool, np.bool_)):
+        raise refusal
+    try:
+        value = operator.index(value)
+    except TypeError:
+        raise refusal from None
+    if value < least:
+        raise ValueError(f"{name} has to be at least {least}, not {value}{hint}.")
+    return value
 
 
 def checkedPH(pH: Any) -> Optional[float]:

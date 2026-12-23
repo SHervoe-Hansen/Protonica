@@ -226,6 +226,7 @@ class PHReplicaExchange:
         self.comm = comm
         # Checked here as a simulation checks its pH, and before the first collective call: a value
         # that is no number would otherwise stop the one rank it is assigned on and leave the rest.
+        ladder = list(ladder)               # read once: a generator or a map() is a ladder too
         if any(p is None for p in ladder):
             raise TypeError("The pH ladder holds None; give a number for every replica.")
         self.ladder = sorted(checkedPH(p) for p in ladder)
