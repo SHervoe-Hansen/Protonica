@@ -680,7 +680,8 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool) -> None
         The header fields to encode.
     overwrite : bool
         Overwrite an existing file when ``True`` (mode ``"wb"``); otherwise create
-        exclusively (mode ``"xb"``), failing if ``path`` already exists.
+        exclusively (mode ``"xb"``), failing if ``path`` already exists. Either way a symbolic
+        link is written through, to the file it points to.
 
     Raises
     ------
@@ -689,6 +690,10 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool) -> None
     """
     payload = _encode_header_payload(data)
     crc = zlib.crc32(payload) & 0xFFFFFFFF
+
+    # The file a symbolic link points to: an exclusive open of the link itself is refused whether
+    # or not that file exists.
+    path = os.path.realpath(path)
 
     # A literal open mode ("wb"/"xb") keeps the buffered-binary stream type flowing through
     # to _sync_file (a variable mode would widen it to IO[Any]); "xb" fails if path exists.
@@ -749,6 +754,19 @@ def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]
         raise ValueError(f"Unsupported version: {version}")
 
     payload_len = U64.unpack(_read_exact(f, 8))[0]
+
+    # A damaged length is not asked of the file: reading 2**40 bytes ends in a MemoryError, and
+    # 2**64 - 1 of them in an OverflowError, neither of which says that the header is damaged.
+    try:
+        here = f.tell()
+        left = f.seek(0, os.SEEK_END) - here
+        f.seek(here)
+    except (OSError, ValueError):                       # a stream that cannot say its length
+        left = None
+    if left is not None and payload_len > left:
+        raise ValueError(f"The header gives its length as {payload_len} bytes, and the file holds "
+                         f"{left} after that")
+
     payload = _read_exact(f, payload_len)
 
     stored_crc = U32.unpack(_read_exact(f, 4))[0]
@@ -914,6 +932,13 @@ class CpHMDLogWriter:
         self.sync = sync
         self.closed = False
         self._refusal: Optional[str] = None        # why this writer writes no more, once it does not
+        self._waiting = False                      # whether appended records wait in the write buffer
+        try:
+            # Whether the file has a name now, by which its removal is known later. A filesystem
+            # that counts no links says 0 from the start, and is not asked again.
+            self._named = os.fstat(fileObj.fileno()).st_nlink > 0
+        except (AttributeError, OSError, ValueError):   # not a file of the operating system's
+            self._named = False
 
     @classmethod
     def create(
@@ -937,7 +962,9 @@ class CpHMDLogWriter:
             ``{"name", "chain", "resSeq", "possible_states"}``). Any ``records`` present are
             ignored.
         overwrite : bool, default=False
-            Overwrite an existing file when ``True``; otherwise fail if ``path`` exists.
+            Overwrite an existing file when ``True``; otherwise fail if ``path`` exists. A
+            symbolic link is written through either way: with ``False`` the file it points to
+            must not exist.
         sync : bool, default=True
             Whether every appended record is fsync'd.
 
@@ -1056,10 +1083,12 @@ class CpHMDLogWriter:
         ValueError
             If the writer is closed, or ``states`` fails validation.
         RuntimeError
-            If the file no longer ends where this writer left it: something else has written to
-            it or cut it. Nothing is written then, nor by this writer afterwards. Two writers on
+            If the file no longer ends where this writer left it (something else has written to
+            it or cut it), or has been removed or replaced by another file since this writer
+            opened it. Nothing is written then, nor by this writer afterwards. Two writers on
             one log overwrite each other's records, which is what two reporters given the same
-            file would do, or the processes of a parallel run given one name.
+            file would do, or the processes of a parallel run given one name; and what is
+            written to a file that was removed is in no file.
         """
         if self.closed:
             raise ValueError("Cannot append to a closed log writer")
@@ -1097,12 +1126,14 @@ class CpHMDLogWriter:
         f.write(U32.pack(crc))
         f.write(REC_COMMIT)
 
+        self._waiting = True
         if self.sync:
             _sync_file(f)
+            self._waiting = False
 
     def _refuseAChangedFile(self) -> None:
         """
-        Raise if the file does not end where this writer stands.
+        Raise if the file does not end where this writer stands, or is no longer in its place.
 
         A writer keeps its own place in the file. If another one writes the same file, each goes
         on from where it left, over what the other wrote, and the log is garbled without a word.
@@ -1111,6 +1142,13 @@ class CpHMDLogWriter:
         processes this is a check and not a lock: two that write in the same instant are found out
         only when one of them is ahead.
 
+        A file that was removed, or that another file was put in the place of, keeps its length and
+        takes what is written to it, into nothing: it has no name left, which is what tells. (A
+        reporter made for a log that another one still writes does this to it.) A file that was
+        only renamed is written on, under its new name.
+
+        The file that is asked is the one this writer has open, not the one of its path.
+
         A writer that has refused once refuses from then on, and is cut off from the file: records
         still waiting in its buffer would otherwise be written over the other writer's when it is
         closed.
@@ -1118,31 +1156,38 @@ class CpHMDLogWriter:
         if self._refusal is None:
             try:
                 descriptor = self._file.fileno()
-                size = os.fstat(descriptor).st_size
+                status = os.fstat(descriptor)
                 place = os.lseek(descriptor, 0, os.SEEK_CUR)    # where what was handed over so far ends
             except (AttributeError, OSError, ValueError):       # not a file of the operating system's
                 return
-            if size == place:
+            removed = self._named and status.st_nlink == 0
+            if status.st_size == place and not removed:
                 return
-            self._refusal = (
-                f"The log '{self.path}' is {size} bytes long, and this writer left it at {place}: "
-                f"something else has written to it or cut it. Two writers on one log overwrite "
-                f"each other's records (two reporters given the same file, or the processes of a "
-                f"parallel run given one name); give each a file of its own. This writer writes "
-                f"nothing more.")
+            if removed:
+                self._refusal = (
+                    f"The log '{self.path}' has been removed since this writer opened it, or another "
+                    f"file was put in its place, as a second reporter made for the same file does: "
+                    f"what this writer writes would be in no file. Give each reporter a file of its "
+                    f"own, and leave the log of a running simulation where it is. This writer "
+                    f"writes nothing more.")
+            else:
+                self._refusal = (
+                    f"The log '{self.path}' is {status.st_size} bytes long, and this writer left it "
+                    f"at {place}: something else has written to it or cut it. Two writers on one "
+                    f"log overwrite each other's records (two reporters given the same file, or "
+                    f"the processes of a parallel run given one name); give each a file of its "
+                    f"own. This writer writes nothing more.")
             self._cutOff()
         raise RuntimeError(self._refusal)
 
     def _cutOff(self) -> None:
-        """Point this writer's file descriptor away from the log, so that nothing it still holds or
-        is handed reaches the file. The file object stays open and is closed as usual."""
+        """Close the file under this writer's buffer, so that nothing it still holds reaches the
+        log: a buffer whose file is closed is dropped, where one that is open is written out when
+        its file object is closed. No descriptor is needed for it, and none is left behind."""
+        self._waiting = False
         try:
-            nowhere = os.open(os.devnull, os.O_RDWR)
-            try:
-                os.dup2(nowhere, self._file.fileno())
-            finally:
-                os.close(nowhere)
-        except (AttributeError, OSError, ValueError):
+            self._file.raw.close()
+        except (AttributeError, OSError, ValueError):   # no buffer over it: nothing is held back
             pass
 
     def flush(self) -> None:
@@ -1151,23 +1196,47 @@ class CpHMDLogWriter:
 
         With ``sync=False`` appended records wait in the process's write buffer, and a process
         that is killed loses them. After a flush they survive the death of the process (though
-        not that of the machine, which only ``sync=True`` covers). A no-op once closed.
+        not that of the machine, which only ``sync=True`` covers). A no-op once closed, and for a
+        writer that has refused its file.
+
+        Raises
+        ------
+        RuntimeError
+            If records are waiting and the file is no longer as this writer left it (see
+            :meth:`append`). They are not written then.
         """
-        if not self.closed:
-            self._file.flush()
+        if self.closed or self._refusal is not None:
+            return
+        if self._waiting:
+            self._refuseAChangedFile()
+        self._file.flush()
+        self._waiting = False
 
     def close(self) -> None:
         """
         Flush (and fsync, when ``sync`` is set) and close the log file.
 
         Idempotent: a no-op once already closed.
-        """
-        if not self.closed:
-            if self.sync and self._refusal is None:
-                _sync_file(self._file)
 
-            self._file.close()
-            self.closed = True
+        Raises
+        ------
+        RuntimeError
+            If records are waiting and the file is no longer as this writer left it (see
+            :meth:`append`). They are not written, and the writer is closed all the same.
+        """
+        if self.closed:
+            return
+        try:
+            if self._refusal is None:
+                if self._waiting:
+                    self._refuseAChangedFile()
+                if self.sync:
+                    _sync_file(self._file)
+        finally:
+            try:
+                self._file.close()
+            finally:
+                self.closed = True
 
     def __enter__(self) -> "CpHMDLogWriter":
         """

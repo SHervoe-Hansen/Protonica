@@ -183,8 +183,11 @@ The protonation log is written by a {class}`~protonica.reporters.ProtonationRepo
 record: the step, the time, the pH, and the state of every site. What runs before the reporter is
 appended is not recorded, which is how the equilibration above stays out of the log. As with OpenMM's
 reporters, an existing file is replaced unless `append=True` is passed, which continues it. A log has
-one writer: two reporters given the same file would overwrite each other's records, and the second
-to write is stopped with an error. Reporters
+one writer, since two reporters given the same file would overwrite each other's records. Of two new
+reporters the second is refused before the run takes a step. A reporter whose log is written to by
+another one, or is removed or replaced while it runs (a reporter made without `append=True` replaces
+the file, also one that another reporter still writes), is stopped with an error at its next record.
+Reporters
 write during the dynamics, so at a step where a record and a sweep fall together the record comes
 first: it holds the states the dynamics up to that step ran in, the same instant a trajectory frame
 written at that step shows. The log therefore starts with the states the run started from; the states

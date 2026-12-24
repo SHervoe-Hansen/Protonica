@@ -654,6 +654,161 @@ def test_multichunk_state_vector_and_possible_states_roundtrip(tmp_path, monkeyp
     assert decoded["records"][0]["states"] == states
 
 
+def test_a_writer_whose_log_was_removed_or_replaced_is_refused(tmp_path):
+    # A removed file keeps its length and takes what is written to it, into nothing: what tells
+    # is that it has no name left.
+    path = str(tmp_path / "gone.logbin")
+    log = CpHMDLogWriter.create(path, _header(), sync=False)
+    log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+    log.flush()
+    os.remove(path)
+    with pytest.raises(RuntimeError, match="gone.logbin' has been removed since this writer opened it"):
+        log.append(step=2, time=2.0, pH=7.0, states=[0, 0])
+    with pytest.raises(RuntimeError, match="This writer writes nothing more"):
+        log.append(step=2, time=2.0, pH=7.0, states=[0, 0])
+    log.close()
+    assert not os.path.exists(path)
+
+    # Another log made in its place, as long as the first writer's own: the length says nothing.
+    first = CpHMDLogWriter.create(path, _header(), sync=False)
+    first.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+    first.flush()
+    os.remove(path)
+    second = CpHMDLogWriter.create(path, _header(), sync=False)
+    second.append(step=10, time=1.0, pH=7.0, states=[1, 1])
+    second.flush()
+    assert os.path.getsize(path) == os.lseek(first._file.fileno(), 0, os.SEEK_CUR)
+    with pytest.raises(RuntimeError, match="another file was put in its place"):
+        first.append(step=2, time=2.0, pH=7.0, states=[0, 0])
+    first.close()
+    second.append(step=11, time=2.0, pH=7.0, states=[1, 0])
+    second.close()
+    assert [r["step"] for r in loadLog(path)["records"]] == [10, 11]
+
+    # A file that had no name when its writer got it (a temporary file) is written as it is.
+    import tempfile
+    with tempfile.TemporaryFile(dir=tmp_path) as handle:
+        handle.write(open(path, "rb").read())
+        nameless = CpHMDLogWriter(path, handle, readHeader(path), ["0", "1"], sync=False)
+        nameless.append(step=12, time=3.0, pH=7.0, states=[0, 0])
+        nameless.flush()
+        assert handle.tell() > os.path.getsize(path)
+
+
+def test_a_writer_follows_its_file_and_not_its_name(tmp_path):
+    # A log that is renamed while it is written is written on, under its new name. What is then
+    # put where it was is another file, and its length says nothing of this one.
+    path, kept = str(tmp_path / "run.logbin"), str(tmp_path / "kept.logbin")
+    log = CpHMDLogWriter.create(path, _header(), sync=False)
+    log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+    log.flush()
+    os.rename(path, kept)
+    log.append(step=2, time=2.0, pH=7.0, states=[0, 0])    # nothing stands where it was
+    log.flush()
+    with open(path, "wb") as other:
+        other.write(b"something else")
+    log.append(step=3, time=3.0, pH=7.0, states=[0, 0])    # another file stands there
+    log.close()
+    assert [r["step"] for r in loadLog(kept)["records"]] == [1, 2, 3]
+    assert open(path, "rb").read() == b"something else"
+
+
+def test_records_that_wait_are_not_written_over_another_writers(tmp_path):
+    # With sync=False a record waits in its writer's buffer until a flush or the close, and two
+    # writers whose records all wait have seen nothing of each other when they append. The one
+    # that hands its records over second would put them over the first one's.
+    path = str(tmp_path / "shared.logbin")
+    first = CpHMDLogWriter.create(path, _header(), sync=False)
+    second = CpHMDLogWriter.openExisting(path, sync=False)
+    for step in (1, 2, 3):
+        first.append(step=step, time=0.0, pH=7.0, states=[0, 0])
+    for step in (101, 102):
+        second.append(step=step, time=0.0, pH=7.0, states=[1, 1])
+    first.close()
+    with pytest.raises(RuntimeError, match="Two writers on one log"):
+        second.close()
+    assert second.closed
+    second.close()                                           # closed all the same, and quiet now
+    assert [r["step"] for r in loadLog(path)["records"]] == [1, 2, 3]
+
+    # The same at a flush, after which the writer does nothing more.
+    first = CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False)
+    second = CpHMDLogWriter.openExisting(path, sync=False)
+    first.append(step=1, time=0.0, pH=7.0, states=[0, 0])
+    second.append(step=101, time=0.0, pH=7.0, states=[1, 1])
+    first.flush()
+    with pytest.raises(RuntimeError, match="Two writers on one log"):
+        second.flush()
+    second.flush()
+    second.close()
+    first.append(step=2, time=0.0, pH=7.0, states=[0, 0])
+    first.close()
+    assert [r["step"] for r in loadLog(path)["records"]] == [1, 2]
+
+    # A writer that holds nothing back is closed without a word, whatever became of its file:
+    # it does no harm, and the reporter that is kept while another continues its log is such a one.
+    idle = CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False)
+    idle.append(step=1, time=0.0, pH=7.0, states=[0, 0])
+    idle.flush()
+    with CpHMDLogWriter.openExisting(path, sync=False) as other:
+        other.append(step=2, time=0.0, pH=7.0, states=[0, 0])
+    idle.flush()
+    idle.close()
+    assert [r["step"] for r in loadLog(path)["records"]] == [1, 2]
+
+
+def test_a_refused_writer_needs_no_descriptor_to_drop_what_it_holds(tmp_path, monkeypatch):
+    # What waits in the buffer of a writer that is refused must not reach the file when the writer
+    # is closed. The file under the buffer is closed for that, which takes no descriptor (a process
+    # that has used up its own could not open another) and leaves none behind.
+    path = str(tmp_path / "shared.logbin")
+    first = CpHMDLogWriter.create(path, _header(), sync=False)
+    first.append(step=1, time=1.0, pH=7.0, states=[0, 0])    # waits
+    second = CpHMDLogWriter.openExisting(path, sync=False)
+    second.append(step=2, time=2.0, pH=7.0, states=[1, 1])
+    second.flush()
+
+    def none_left(*args, **kwargs):
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(os, "open", none_left)
+    with pytest.raises(RuntimeError, match="Two writers on one log"):
+        first.append(step=3, time=3.0, pH=7.0, states=[0, 2])
+    monkeypatch.undo()
+    assert first._file.closed                                # at once, not when the writer is closed
+    first.close()
+    second.close()
+    assert [r["step"] for r in loadLog(path)["records"]] == [2]
+
+
+def test_a_new_log_is_not_made_over_a_file_that_is_there(tmp_path):
+    # Without overwrite a log is created only where there is none, also through a symbolic link:
+    # the link is written through if the file it points to does not exist, and refused if it does.
+    target, link = tmp_path / "target.logbin", tmp_path / "link.logbin"
+    link.symlink_to(target)
+    CpHMDLogWriter.create(str(link), _header(), sync=False).close()
+    assert link.is_symlink() and loadLog(str(target))["records"] == []
+    for path in (link, target):
+        with pytest.raises(FileExistsError):
+            CpHMDLogWriter.create(str(path), _header(), sync=False)
+
+
+@pytest.mark.parametrize("length", [2**64 - 1, 2**40, 10**6])
+def test_a_header_length_the_file_does_not_hold_is_refused_as_damage(tmp_path, length):
+    # Not asked of the file: 2**40 bytes would end in a MemoryError and 2**64 - 1 in an
+    # OverflowError, neither of which says that the header is damaged.
+    path = tmp_path / "length.logbin"
+    CpHMDLogWriter.create(str(path), _header(), sync=False).close()
+    content = bytearray(path.read_bytes())
+    content[12:20] = U64.pack(length)                        # after the magic and the version
+    path.write_bytes(bytes(content))
+    with pytest.raises(ValueError, match=f"gives its length as {length} bytes, and the file holds"):
+        readHeader(str(path))
+    with pytest.raises(ValueError, match="gives its length as"):
+        CpHMDLogWriter.openExisting(str(path))
+    assert path.read_bytes() == bytes(content)
+
+
 @pytest.mark.parametrize("content", [
     b"",                    # empty file
     b"CPHMDLG1",            # magic only, no version
