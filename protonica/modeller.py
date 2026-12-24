@@ -961,7 +961,8 @@ def _nameTermini(topology: app.Topology, positions: Sequence[Vec3], forcefield: 
 
 def _relaxHydrogens(topology: app.Topology, positions: List[Vec3], forcefield: CpHForceField,
                     mobile: Sequence[int], platform: Optional[Platform] = None,
-                    tolerance: float = 0.1, max_iterations: int = 200) -> None:
+                    tolerance: float = 0.1, max_iterations: int = 200,
+                    residueTemplates: Optional[Dict[app.Residue, str]] = None) -> None:
     """
     Energy-minimize the atoms ``mobile`` with every other atom fixed, and write their new positions
     into ``positions`` (plain ``Vec3`` in nm). No other entry of ``positions`` is touched.
@@ -973,8 +974,9 @@ def _relaxHydrogens(topology: app.Topology, positions: List[Vec3], forcefield: C
     to the force field's geometry.
 
     The whole structure has to be parameterizable by the force field (``createSystem`` must
-    succeed), and the minimization runs on ``platform``, by default the Reference platform, which
-    keeps a loop over many structures off the GPU.
+    succeed, with ``residueTemplates`` for the residues that more than one template matches), and
+    the minimization runs on ``platform``, by default the Reference platform, which keeps a loop
+    over many structures off the GPU.
 
     Water is built flexible, as ``Modeller.addHydrogens`` builds it: a rigid water is held by
     constraints, and a constraint cannot hold an atom that is fixed. With rigid water in the System
@@ -982,7 +984,7 @@ def _relaxHydrogens(topology: app.Topology, positions: List[Vec3], forcefield: C
     beside water that was complete the minimizer moved nothing at all.
     """
     chosen = set(mobile)
-    system = forcefield.createSystem(topology, rigidWater=False)
+    system = forcefield.createSystem(topology, rigidWater=False, residueTemplates=residueTemplates or {})
     for index in range(system.getNumParticles()):
         if index not in chosen:
             system.setParticleMass(index, 0.0)  # fix everything else
@@ -997,21 +999,67 @@ def _relaxHydrogens(topology: app.Topology, positions: List[Vec3], forcefield: C
     del context, integrator
 
 
+#: the names a residue titrates under that it cannot keep at a chain end, with the name it takes there
+_PLAIN_AT_CHAIN_ENDS: Dict[str, str] = {"AS4": "ASP", "GL4": "GLU", HISTIDINE_CPH_NAME: "HIS"}
+
+
+def _plainChainEnds(topology: app.Topology, positions: List[Vec3]
+                    ) -> Tuple[app.Topology, List[Vec3], Dict[int, str]]:
+    """
+    A structure whose residues at chain ends that are named AS4, GL4 or HIP have their plain names
+    (ASP, GLU, HIS), the first two without the hydrogens on their side-chain carboxyl oxygens; and
+    ``{residue index: the residue as a message names it, under the name it had}`` of those residues.
+
+    The side chain of a chain-terminal residue does not titrate, and the residue cannot be prepared
+    under the name it would titrate by: no terminal residue template has a side chain's dummy
+    protons, and OpenMM has no hydrogen definitions under the name HIP, so that the hydrogens of
+    the terminus would not be added. (A histidine keeps the ring protons it has.) The residues keep
+    their places: an index into the structure given is one into the structure returned. The
+    topology given is changed (the names), and is not the one returned when atoms were taken off.
+    """
+    graph = _bondGraph(topology)
+    ends = _chainEnds(topology, positions, graph)
+    found = [r for r in topology.residues() if r.index in ends and r.name in _PLAIN_AT_CHAIN_ENDS]
+    renamed = {r.index: _label(r) for r in found}
+    removals: List[app.Atom] = []
+    for residue in found:
+        geometry = CARBOXYL_GEOMETRY.get(residue.name)
+        if geometry is not None:
+            oxygens = {a.index for a in residue.atoms() if a.name in [o for o, _ in geometry["oxygens"]]}
+            removals += [a for a in residue.atoms() if _isHydrogen(a)
+                         and any(p.index in oxygens for p in graph[0].get(a.index, ()))]
+        residue.name = _PLAIN_AT_CHAIN_ENDS[residue.name]
+    if removals:
+        count = topology.getNumResidues()
+        scratch = app.Modeller(topology, positions * nanometer)
+        scratch.delete(removals)
+        topology, positions = scratch.topology, _inNanometers(scratch.positions)
+        if topology.getNumResidues() != count:          # a residue of protons only
+            raise ValueError("Taking the carboxyl protons off a residue at a chain end left it without atoms.")
+    return topology, positions, renamed
+
+
 class _Prepared(NamedTuple):
-    """A residue that was made titratable, as it is found again in a later topology."""
-    #: the residue's ``(chain.id, residue.id, residue.insertionCode)``, which every method of
-    #: ``Modeller`` copies into the topology it builds
-    key: Tuple[Any, Any, Any]
-    #: which of the residues with that key it is, counted in topology order (the keys are not unique)
-    ordinal: int
+    """A residue that was made titratable."""
+    #: the residue, in the modeller's topology as it is now
+    residue: app.Residue
     #: the residue's name as it was left
     name: str
     #: the residue template its site takes its states from, if not the residue's name (a terminus)
     template: Optional[str]
+    #: the names of the atoms it was left with
+    atoms: frozenset
 
 
 def _key(residue: app.Residue) -> Tuple[Any, Any, Any]:
+    """What every method of ``Modeller`` copies of a residue into the topology it builds."""
     return residue.chain.id, residue.id, residue.insertionCode
+
+
+def _inPlace(residues: Sequence[app.Residue], residue: app.Residue) -> bool:
+    """Whether ``residue`` is the one that ``residues``, the residues of a topology in their order,
+    hold at its index: a residue of that topology, whose index is its place."""
+    return 0 <= residue.index < len(residues) and residues[residue.index] is residue
 
 
 def _checkedSelection(topology: app.Topology, positions: Sequence[Vec3], forcefield: CpHForceField,
@@ -1143,7 +1191,9 @@ def _checkedAtoms(topology: app.Topology, forcefield: CpHForceField, indices: Se
 def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForceField,
               indices: Sequence[int], termini: Sequence[Tuple[int, str]], *,
               platform: Optional[Platform] = None, addHydrogens: bool = True, fixOrientation: bool = True,
-              relax: bool = True) -> Tuple[app.Topology, List[Vec3], List[_Prepared]]:
+              relax: bool = True, variants: Optional[Sequence[Optional[str]]] = None,
+              residueTemplates: Optional[Dict[int, str]] = None
+              ) -> Tuple[app.Topology, List[Vec3], List[_Prepared]]:
     """
     A structure with the selected residues and termini made titratable.
 
@@ -1152,6 +1202,11 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
     per selected residue, in the order of the residues. The stages are those of
     :meth:`CpHModeller.addTitratableHydrogens`, whose description they follow. Nothing here keeps a
     reference to the caller's structure, so a failure leaves that as it was.
+
+    ``variants`` holds one entry for each residue, as ``Modeller.addHydrogens`` takes it: the
+    variant of a residue that is not selected as a side chain, or ``None``. ``residueTemplates`` is
+    ``{residue index: template name}`` for residues that are not selected. Both are taken as
+    checked (:meth:`CpHModeller._given`).
     """
     indices, termini = _checkedSelection(topology, positions, forcefield, indices, termini)
     _checkedAtoms(topology, forcefield, indices, termini)
@@ -1196,7 +1251,7 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
     #    its variant is forced to "HIP", and it is renamed to "HIP" only once its ring protons are
     #    in place. This recovers the second ring proton for a neutral or hydrogen-free input (e.g.
     #    straight from x-ray).
-    variants: List[Optional[str]] = [None] * count
+    variants: List[Optional[str]] = list(variants) if variants is not None else [None] * count
     histidines: List[int] = []
     for i in indices:
         name = TITRATABLE_NAME_MAP[residues[i].name]
@@ -1211,9 +1266,11 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
     #    are followed into it, and get back the positions they had: it holds them fixed, but a
     #    platform that works in single precision hands them back rounded.
     was = [True] * len(positions)
+    given = residueTemplates or {}
     if addHydrogens:
         before = topology
-        scratch.addHydrogens(forcefield, variants=variants, platform=platform)
+        named = {"residueTemplates": {residues[i]: name for i, name in given.items()}} if given else {}
+        scratch.addHydrogens(forcefield, variants=variants, platform=platform, **named)
         topology = scratch.topology
         origins = _origins(before, topology)
         placed = _inNanometers(scratch.positions)
@@ -1252,21 +1309,17 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
         added = [k for k, there in enumerate(was) if not there]
         if added:
             try:
-                _relaxHydrogens(topology, positions, forcefield, added, platform=platform)
+                _relaxHydrogens(topology, positions, forcefield, added, platform=platform,
+                                residueTemplates={residues[i]: name for i, name in given.items()})
             except Exception as exc:  # pragma: no cover - depends on force-field coverage
                 _warn(f"Hydrogen relaxation was skipped ({type(exc).__name__}: {exc}); "
                       f"using Modeller's placement unchanged.")
 
-    # 10) What was prepared, as it will be found again, in the order of the residues.
+    # 10) What was prepared, in the order of the residues.
     selected = {i: None for i in indices}
     selected.update(templates)
-    seen: Counter = Counter()
-    entries: List[_Prepared] = []
-    for residue in residues:
-        key = _key(residue)
-        if residue.index in selected:
-            entries.append(_Prepared(key, seen[key], residue.name, selected[residue.index]))
-        seen[key] += 1
+    entries = [_Prepared(residue, residue.name, selected[residue.index], frozenset(a.name for a in residue.atoms()))
+               for residue in residues if residue.index in selected]
     return topology, positions, entries
 
 
@@ -1295,9 +1348,15 @@ class CpHModeller(app.Modeller):
     and adding solvent, hydrogens or a membrane, or deleting atoms, moves them. The modeller follows
     the residues it prepared through its own methods (``add``, ``delete``, ``deleteWater``,
     ``convertWater``, ``addSolvent``, ``addHydrogens``, ``addExtraParticles``, ``addMembrane``) and
-    builds the sites anew at each call. A topology that is assigned to ``modeller.topology`` from
-    outside cannot be followed: the modeller then forgets what it prepared, and
-    :meth:`getTitrationSites` says so.
+    builds the sites anew at each call. It knows a prepared residue as the residue it is, not by
+    its number: a residue's id or insertion code, or its chain's id, may be changed in place
+    afterwards. A topology that is assigned to ``modeller.topology`` from outside cannot be
+    followed: the modeller then forgets what it prepared, and :meth:`getTitrationSites` says so.
+
+    A site describes its residue as it was prepared. A prepared residue that is given atoms
+    afterwards is another residue for a System, and :meth:`getTitrationSites` refuses it: a residue
+    that came to a chain end because the one beside it was deleted, and then got the hydrogens of
+    a chain end; a histidine whose terminus titrates, given its second ring proton.
 
     Parameters
     ----------
@@ -1318,6 +1377,7 @@ class CpHModeller(app.Modeller):
 
     def __init__(self, topology: app.Topology, positions) -> None:
         self._inside = 0                                 # how many of the modeller's own methods are running
+        self._kept: Optional[List[app.Residue]] = None   # inside delete(): the residues it keeps, in order
         self._entries: Optional[List[_Prepared]] = None  # what was prepared, once it has been
         self._forgotten: Optional[str] = None            # why what was prepared is no longer known
         self._called = False                             # whether addTitratableHydrogens() has succeeded
@@ -1342,9 +1402,61 @@ class CpHModeller(app.Modeller):
     def topology(self, topology: app.Topology) -> None:
         if topology is getattr(self, "_topology", None):
             return
-        if self._inside == 0 and self._entries is not None:
-            self._forget("a topology was assigned to modeller.topology after addTitratableHydrogens()")
+        if self._entries is not None:
+            if self._inside == 0:
+                self._forget("a topology was assigned to modeller.topology after addTitratableHydrogens()")
+            else:                                        # one of the modeller's own methods assigns it
+                self._follow(topology)
         self._topology = topology
+
+    def _follow(self, new: app.Topology) -> None:
+        """
+        Find the prepared residues in the topology that one of the modeller's own methods has built
+        and is assigning, or forget them.
+
+        :meth:`delete` says which residues it keeps (``_kept``): they are the residues of the new
+        topology, one for one. Every other method keeps the residues that were there at their
+        places and adds after them: a prepared residue is the residue at its place in the new
+        topology, which has to have its chain id, residue id and insertion code, to be as many-th
+        among the residues with those as it was, and to have its name.
+        """
+        if not self._entries:
+            return
+        after = list(new.residues())
+        found: Dict[app.Residue, app.Residue] = {}
+        if self._kept is not None:
+            if len(after) != len(self._kept):
+                return self._forget("Modeller.delete() kept other residues than this modeller expected")
+            pairs = dict(zip(self._kept, after))
+            for entry in self._entries:
+                residue = pairs.get(entry.residue)
+                if residue is None:                      # deleted: it has no site any more
+                    continue
+                if _key(residue) != _key(entry.residue) or residue.name != entry.residue.name:
+                    return self._forget("Modeller.delete() kept other residues than this modeller expected")
+                found[entry.residue] = residue
+            self._entries = [entry._replace(residue=found[entry.residue])
+                             for entry in self._entries if entry.residue in found]
+            return
+        wanted = {entry.residue for entry in self._entries}
+        marks: Dict[int, Tuple[app.Residue, Any, int]] = {}
+        seen: Counter = Counter()
+        for place, residue in enumerate(self._topology.residues()):
+            key = _key(residue)
+            if residue in wanted:
+                marks[place] = (residue, key, seen[key])
+            seen[key] += 1
+        seen = Counter()
+        for place, residue in enumerate(after):
+            key = _key(residue)
+            mark = marks.get(place)
+            if mark is not None and mark[1:] == (key, seen[key]) and residue.name == mark[0].name:
+                found[mark[0]] = residue
+            seen[key] += 1
+        if len(found) != len(self._entries):
+            return self._forget("a residue that was made titratable was not found again at its place in the "
+                                "topology that one of the modeller's methods built")
+        self._entries = [entry._replace(residue=found[entry.residue]) for entry in self._entries]
 
     def _forget(self, reason: str) -> None:
         self._entries = None
@@ -1363,7 +1475,7 @@ class CpHModeller(app.Modeller):
 
     # ------------------------------------------------------------------ making it titratable
     def addTitratableHydrogens(self, forcefield: CpHForceField, residues=None, termini=False,
-                               platform: Optional[Platform] = None) -> None:
+                               platform: Optional[Platform] = None, variants=None, residueTemplates=None) -> None:
         """
         Make residues and chain termini titratable, and add the hydrogens of the whole structure.
 
@@ -1418,19 +1530,38 @@ class CpHModeller(app.Modeller):
             solvated, or give a platform for one that is large. (The Reference platform gives the
             same positions at every run; the CPU platform, with its threads, does not to the last
             digit.)
+        variants : list, optional
+            The forms of the residues that do not titrate, as ``Modeller.addHydrogens`` takes them:
+            one entry for each residue of ``modeller.topology``, the name of a variant (``"HID"``,
+            ``"HIE"``, ``"HIP"``, ``"ASH"``, ``"GLH"``, ``"LYN"``, ``"CYX"``) or ``None`` where the
+            rules of pH 7 are to choose. A residue whose side chain is selected is given all its
+            protons: its entry has to be ``None``, or the variant that says the same (``"HIP"``,
+            ``"LYS"``, ``"CYS"``). The entry of a residue whose terminus is selected chooses the
+            form of its side chain and with it the residue template of the site: an N-terminal
+            histidine titrates as ``"NHID"``, ``"NHIE"`` or ``"NHIP"``.
+        residueTemplates : dict, optional
+            ``{residue: name of a residue template}`` for the residues that more than one template
+            of the force field matches, as ``Modeller.addHydrogens`` and ``ForceField.createSystem``
+            take it, with ``Residue`` objects of ``modeller.topology``. A residue that is made
+            titratable is given none: the modeller chooses its template. The residues are those of
+            the topology before the call, which makes a new one: for ``addSolvent`` or
+            ``createSystem`` afterwards, take them from ``modeller.topology`` again.
 
         Raises
         ------
         TypeError
-            If ``forcefield`` is no :class:`~protonica.cphforcefield.CpHForceField`, or ``residues``
-            or ``termini`` is not of the forms above (a single name or residue is not a list; a
-            residue index is not a residue).
+            If ``forcefield`` is no :class:`~protonica.cphforcefield.CpHForceField`, or ``residues``,
+            ``termini``, ``variants`` or ``residueTemplates`` is not of the forms above (a single
+            name or residue is not a list; a residue index is not a residue).
         ValueError
             If a name is none that titrates, or the force field has no states for it; if a residue
             is not of this modeller's topology, does not titrate, is at a chain end or in a
             disulfide bond; if a terminus is none that the force field titrates; if a selected
             residue lacks a heavy atom of its states, holds a hydrogen they do not name, holds an
-            atom name twice or has no bonds.
+            atom name twice or has no bonds; if ``variants`` has not one entry for each residue, or
+            another form for a residue whose side chain is selected than the one with all its
+            protons; if ``residueTemplates`` names a residue that is made titratable, or a template
+            that the force field does not have.
         RuntimeError
             If it has been called on this modeller before.
 
@@ -1460,11 +1591,18 @@ class CpHModeller(app.Modeller):
         came with in the wrong basin, which is turned (5). A structure that has all its hydrogens
         therefore passes through unchanged.
 
-        A residue that is not selected keeps the hydrogens it has and gets those of pH 7 that it
-        lacks. A histidine that does not titrate can therefore be given its form beforehand, with
-        the inherited ``addHydrogens(forcefield, variants=...)``: HID and HIE are kept, and so is
-        a protonated aspartate or glutamate. A form that lacks a proton of pH 7 is not kept: a
-        neutral lysine gets its third proton, a thiolate its HG.
+        A residue that is not selected takes the form of its entry in ``variants``. Without one it
+        keeps the hydrogens it has and gets those of pH 7 that it lacks: a histidine that arrives
+        as HID or HIE is kept, and so is a protonated aspartate or glutamate, but a form that lacks
+        a proton of pH 7 is not (a neutral lysine gets its third proton, a thiolate its HG: give
+        ``"LYN"`` or ``"CYX"`` for it).
+
+        A residue at a chain end that is named AS4, GL4 or HIP (a structure that was prepared
+        before, and then cut) cannot keep that name: the side chain of a chain-terminal residue
+        does not titrate, no residue template of a chain end has a side chain's dummy protons, and
+        OpenMM adds no hydrogens to a residue named HIP. It is prepared as ASP, GLU or HIS, an
+        aspartate or glutamate without its dummies, and a warning names it; a histidine keeps the
+        ring protons it has.
 
         Two residues that are bonded, the C of one to the N of the other, over more than a bond
         spans are warned of: residues are missing between them (``PDBFile`` bonds each residue of
@@ -1478,17 +1616,21 @@ class CpHModeller(app.Modeller):
                 f"forcefield has to be a protonica CpHForceField, which holds the protonation states; "
                 f"got {type(forcefield).__name__}.")
         self._refuseIfCalled()
-        topology, positions = self._workingCopy()
-        indices, ends = self._selection(topology, positions, forcefield, residues, termini)
+        topology, positions, plain = self._workingCopy()
+        indices, ends, notes = self._selection(topology, positions, forcefield, residues, termini, plain)
+        variants, templates = self._given(topology, forcefield, indices, ends, variants, residueTemplates)
         gaps = _gaps(topology, positions)
         if gaps:
-            _warn(
+            notes.append(
                 "These residues are bonded, C to N, over a distance that no bond spans: "
                 + "; ".join(f"{_label(first)} and {_label(second)}, {distance:.2f} nm" for first, second, distance in gaps)
                 + ". Residues are missing from the structure between them (PDBFile bonds each residue of a "
                   "chain to the one that follows it in the file). They are prepared as residues inside a "
                   "chain; complete the structure before it is simulated.")
-        self._commit(*_prepared(topology, positions, forcefield, indices, ends, platform=platform), forcefield)
+        for note in notes:                               # a call that is refused above has warned of nothing
+            _warn(note)
+        self._commit(*_prepared(topology, positions, forcefield, indices, ends, platform=platform,
+                                variants=variants, residueTemplates=templates), forcefield)
 
     def _addTitratableHydrogens(self, forcefield: CpHForceField, indices: Sequence[int],
                                 termini: Sequence[Tuple[int, str]] = (), *,
@@ -1518,12 +1660,19 @@ class CpHModeller(app.Modeller):
             Whether the atoms that were added are energy-minimized.
         """
         self._refuseIfCalled()
-        topology, positions = self._workingCopy()
+        topology, positions, plain = self._workingCopy()
+        if plain:
+            _warn(self._plainNote(topology, plain))
         self._commit(*_prepared(topology, positions, forcefield, indices, termini, platform=platform,
                                 addHydrogens=addHydrogens, fixOrientation=fixOrientation, relax=relax), forcefield)
 
-    def _workingCopy(self) -> Tuple[app.Topology, List[Vec3]]:
-        """A copy of the modeller's structure, with its bonds restored, for a call to work on."""
+    def _workingCopy(self) -> Tuple[app.Topology, List[Vec3], Dict[int, str]]:
+        """
+        A copy of the modeller's structure for a call to work on: with its bonds restored, and with
+        the residues at chain ends that are named for constant pH under their plain names
+        (:func:`_plainChainEnds`, whose account of those residues is returned with it). Its residues
+        are those of the modeller's topology, in their order.
+        """
         positions = _inNanometers(self.positions)
         if len(positions) != self.topology.getNumAtoms():
             raise ValueError(
@@ -1531,15 +1680,94 @@ class CpHModeller(app.Modeller):
                 f"{self.topology.getNumAtoms()} atoms.")
         topology, positions, _ = _rebuilt(self.topology, positions)
         _restoreBonds(topology, positions)
-        return topology, positions
+        return _plainChainEnds(topology, positions)
+
+    @staticmethod
+    def _plainNote(topology: app.Topology, plain: Dict[int, str]) -> str:
+        """The warning of the residues at chain ends that were given their plain names."""
+        residues = list(topology.residues())
+        names = sorted({residues[i].name for i in plain})
+        return (
+            f"The residues {list(plain.values())} are at chain ends, and the side chain of a chain-terminal "
+            f"residue does not titrate (Protonica has no protonation states for it): they are prepared as "
+            f"{' and '.join(names)}"
+            + (", without the dummy protons of their carboxyl groups." if set(names) & {"ASP", "GLU"} else "."))
+
+    def _given(self, topology: app.Topology, forcefield: CpHForceField, indices: Sequence[int],
+               termini: Sequence[Tuple[int, str]], variants, residueTemplates
+               ) -> Tuple[Optional[List[Optional[str]]], Dict[int, str]]:
+        """
+        ``variants=`` and ``residueTemplates=`` of :meth:`addTitratableHydrogens`, checked against
+        the selection: the variants as a list (or ``None``), the templates by residue index.
+        ``topology`` is the working copy.
+        """
+        own = list(self.topology.residues())
+        copies = list(topology.residues())
+        side_chains = set(indices)
+        selected = side_chains | {i for i, _ in termini}
+        if variants is not None:
+            if isinstance(variants, (str, bytes, dict)) or not hasattr(variants, "__len__") \
+                    or not hasattr(variants, "__getitem__"):
+                raise TypeError(
+                    f"variants= takes a list with one entry for each residue of modeller.topology, the name "
+                    f"of a variant or None; got {type(variants).__name__}.")
+            if len(variants) != len(own):
+                raise ValueError(
+                    f"variants= holds {len(variants)} entries for a topology of {len(own)} residues: it takes "
+                    f"one for each residue, None where Modeller.addHydrogens is to choose.")
+            variants = list(variants)
+            for i, variant in enumerate(variants):
+                if variant is None:
+                    continue
+                if not isinstance(variant, str):
+                    raise TypeError(
+                        f"variants= takes the name of a variant or None for each residue; got {variant!r} for "
+                        f"the residue {_label(own[i])}.")
+                if i in side_chains:
+                    forced = _FORCED_VARIANTS.get(TITRATABLE_NAME_MAP[copies[i].name])
+                    if variant != forced:
+                        raise ValueError(
+                            f"variants= gives the variant {variant!r} for the residue {_label(own[i])}, whose "
+                            f"side chain is made titratable: such a residue is given all the protons that its "
+                            f"protonation states name" + (f" (the variant {forced!r})" if forced else "")
+                            + ". Give None for it.")
+        templates: Dict[int, str] = {}
+        if residueTemplates is not None:
+            if not isinstance(residueTemplates, dict):
+                raise TypeError(
+                    f"residueTemplates= takes a dictionary of residues of modeller.topology and the names of "
+                    f"their residue templates; got {type(residueTemplates).__name__}.")
+            known = getattr(forcefield, "_templates", None)
+            for residue, name in residueTemplates.items():
+                if not isinstance(residue, app.Residue) or not isinstance(name, str):
+                    raise TypeError(
+                        f"residueTemplates= takes residues of modeller.topology and the names of their "
+                        f"residue templates; got {residue!r}: {name!r}"
+                        + (" (to pick a residue by its index, pass list(modeller.topology.residues())[index])."
+                           if _isIndex(residue) else "."))
+                if not _inPlace(own, residue):
+                    raise ValueError(
+                        f"residueTemplates= names the residue {_label(residue)}, which is not a residue of this "
+                        f"modeller's topology. Take it from modeller.topology (a method that changes the "
+                        f"structure makes a new topology, with new residues).")
+                if known is not None and name not in known:
+                    raise ValueError(
+                        f"residueTemplates= gives the residue {_label(residue)} the residue template {name!r}, "
+                        f"which the force field does not have.")
+                if residue.index in selected:
+                    raise ValueError(
+                        f"residueTemplates= gives the residue template {name!r} for the residue "
+                        f"{_label(residue)}, which is made titratable: the modeller chooses the template of "
+                        f"such a residue.")
+                templates[residue.index] = name
+        return variants, templates
 
     def _commit(self, topology: app.Topology, positions: List[Vec3], entries: List[_Prepared],
                 forcefield: CpHForceField) -> None:
         """Take over a prepared structure. The sites are built once here, so a call that returns has
         them; nothing of the modeller is changed before they are."""
-        found = self._located(topology, entries)
-        for entry, residue in found:
-            _buildTitrationSite(forcefield, residue, entry.template)
+        for entry in entries:
+            _buildTitrationSite(forcefield, entry.residue, entry.template)
         self._inside += 1
         try:
             self.topology = topology
@@ -1551,19 +1779,22 @@ class CpHModeller(app.Modeller):
         self._called = True
 
     def _selection(self, topology: app.Topology, positions: Sequence[Vec3], forcefield: CpHForceField,
-                   residues, termini) -> Tuple[List[int], List[Tuple[int, str]]]:
+                   residues, termini, plain: Optional[Dict[int, str]] = None
+                   ) -> Tuple[List[int], List[Tuple[int, str]], List[str]]:
         """
         ``residues=`` and ``termini=`` of :meth:`addTitratableHydrogens` as residue indices and
-        ``(residue index, terminus)`` pairs. ``topology`` is the working copy, whose residues are
-        those of the modeller's topology in the same order; the residues that are left out of a
-        selection by name are warned of here.
+        ``(residue index, terminus)`` pairs, with the warnings of what was left out, which the
+        caller gives once nothing more can refuse the call. ``topology`` is the working copy, whose
+        residues are those of the modeller's topology in the same order, and ``plain`` what
+        :meth:`_workingCopy` says of the chain ends it renamed.
         """
         own = list(self.topology.residues())
         copies = list(topology.residues())
+        plain = plain or {}
         hint = "to pick a residue by its index, pass list(modeller.topology.residues())[index]"
 
         def indexOf(residue: app.Residue) -> int:
-            if not (0 <= residue.index < len(own) and own[residue.index] is residue):
+            if not _inPlace(own, residue):
                 raise ValueError(
                     f"The residue {_label(residue)} is not a residue of this modeller's topology. Take it "
                     f"from modeller.topology (a method that changes the structure makes a new topology, "
@@ -1681,24 +1912,29 @@ class CpHModeller(app.Modeller):
                     f"The residue {_label(copies[crowded[0]])} would carry two titration sites, both its "
                     f"termini; a residue carries at most one site.")
 
-        # -- what was left out, said once everything is read (a call that is refused has warned of nothing)
+        # -- what was left out, for the caller to say once everything is read (a call that is refused
+        #    has warned of nothing). A chain end that was given its plain name is named once, by that.
+        notes: List[str] = []
+        if plain:
+            notes.append(self._plainNote(topology, plain))
+        at_ends = [i for i in at_ends if i not in plain]
         if at_ends:
             selected = set(ends)
             free = [i for i in at_ends if any(j == i and (j, t) not in selected for j, t in available)]
-            _warn(
+            notes.append(
                 f"The side chains of {[_label(copies[i]) for i in at_ends]} are left out: they are at "
                 f"chain ends, and Protonica has no protonation states for the side chain of a "
                 f"chain-terminal residue." + (" Their termini may titrate (termini=)." if free else ""))
         if locked:
-            _warn(
+            notes.append(
                 f"The cysteines {[_label(copies[i]) for i in locked]} are left out: they are in "
                 f"disulfide (SG-SG) bonds and cannot titrate.")
         if both:
-            _warn(
+            notes.append(
                 f"The termini of {[_label(copies[i]) for i in both]} are left out: they are "
                 f"one-residue chains, whose two termini cannot both titrate (a residue carries at "
                 f"most one site).")
-        return indices, ends
+        return indices, ends, notes
 
     # ------------------------------------------------------------------ the sites
     def getTitrationSites(self) -> List[TitrationSite]:
@@ -1719,9 +1955,12 @@ class CpHModeller(app.Modeller):
         ------
         RuntimeError
             If :meth:`addTitratableHydrogens` has not been called; if a topology was assigned to
-            the modeller after it; or if a prepared residue is no longer found under its name.
+            the modeller after it; or if a prepared residue is no longer at its place in the
+            topology, or no longer has its name (the topology was changed in place).
         ValueError
-            If a prepared residue no longer holds an atom of its states (it was deleted).
+            If a prepared residue no longer holds an atom of its states (it was deleted), or holds
+            atoms that it did not have when it was prepared (hydrogens were added to it): a System
+            then takes another residue template for it than the one the site's states are from.
 
         Notes
         -----
@@ -1730,6 +1969,13 @@ class CpHModeller(app.Modeller):
         modeller.getTitrationSites(), ...)``. Sites taken before ``addSolvent()`` are still right
         afterwards, because the solute stays first; sites taken before a ``delete()`` or an
         ``addHydrogens()`` that changes an earlier residue are not.
+
+        A prepared side chain keeps its site when the residue beside it in the chain is deleted,
+        and OpenMM builds no System of that structure ("No template found": the chain end lacks
+        its hydrogens). Once the inherited ``addHydrogens()`` has given it those, the residue is a
+        chain-terminal one, whose side chain does not titrate, and its site is refused here. The
+        structure is then prepared again, in a new modeller: ``CpHModeller(modeller.topology,
+        modeller.positions)``.
         """
         if self._entries is None:
             if self._forgotten is not None:
@@ -1740,44 +1986,30 @@ class CpHModeller(app.Modeller):
                     f"hydrogens is then not changed).")
             raise RuntimeError(
                 "There are no titration sites yet: call addTitratableHydrogens(forcefield, ...) first.")
-        sites = [_buildTitrationSite(self._forcefield, residue, entry.template)
-                 for entry, residue in self._located(self.topology, self._entries)]
-        return sorted(sites, key=lambda site: site.residueIndex)
-
-    @staticmethod
-    def _found(topology: app.Topology, entries: Sequence[_Prepared]) -> Dict[_Prepared, app.Residue]:
-        """The residue of ``topology`` that each prepared residue is now: the one with its chain id,
-        residue id and insertion code that is as many-th among those as it was. A prepared residue
-        for which there is none is left out."""
-        wanted = {(entry.key, entry.ordinal): entry for entry in entries}
-        seen: Counter = Counter()
-        found: Dict[_Prepared, app.Residue] = {}
-        if wanted:
-            for residue in topology.residues():
-                key = _key(residue)
-                entry = wanted.get((key, seen[key]))
-                seen[key] += 1
-                if entry is not None:
-                    found[entry] = residue
-        return found
-
-    @classmethod
-    def _located(cls, topology: app.Topology, entries: Sequence[_Prepared]) -> List[Tuple[_Prepared, app.Residue]]:
-        """Each prepared residue with the residue of ``topology`` that it is now, which has to be
-        there under the name it was left with."""
-        found = cls._found(topology, entries)
-        for entry in entries:
-            residue = found.get(entry)
-            if residue is None or residue.name != entry.name:
-                chain, number, code = entry.key
+        own = list(self.topology.residues())
+        for entry in self._entries:
+            residue = entry.residue
+            there = _inPlace(own, residue)
+            if not there or residue.name != entry.name:
+                chain, number, code = _key(residue)
                 raise RuntimeError(
                     f"The residue {entry.name} {number}{str(code).strip()}"
                     + (f" of chain {str(chain).strip()}" if str(chain).strip() else "")
                     + " that was made titratable is "
-                    + ("no longer in the topology" if residue is None else f"now {_label(residue)}")
+                    + (f"now {_label(residue)}" if there else "no longer in the topology at its place")
                     + ": the topology was changed in a way the modeller did not follow. Prepare the "
                       "structure again, in a new CpHModeller.")
-        return [(entry, found[entry]) for entry in entries]
+            gained = sorted(a.name for a in residue.atoms() if a.name not in entry.atoms)
+            if gained:
+                raise ValueError(
+                    f"The residue {_label(residue)} holds atoms that it did not have when it was made "
+                    f"titratable: {gained}. With them a System takes another residue template for it than "
+                    f"'{entry.template or entry.name}', whose protonation states its site has (a residue that "
+                    f"has come to a chain end and was given the hydrogens of one; a histidine that was given "
+                    f"its second ring proton). Prepare the structure again, in a new one: "
+                    f"CpHModeller(modeller.topology, modeller.positions).")
+        sites = [_buildTitrationSite(self._forcefield, entry.residue, entry.template) for entry in self._entries]
+        return sorted(sites, key=lambda site: site.residueIndex)
 
     # ------------------------------------------------------------------ Modeller's methods
     def delete(self, toDelete) -> None:
@@ -1787,42 +2019,26 @@ class CpHModeller(app.Modeller):
         A residue that was made titratable and is deleted has no site any more; the others keep
         theirs. (A residue is deleted when it, its chain or every atom of it is.) A prepared residue
         that loses only some of its atoms keeps its site, which :meth:`getTitrationSites` then
-        cannot build if the atom is one its states name.
+        cannot build if the atom is one its states name. Deleting the residue beside a prepared
+        one in its chain makes that one a chain end: see the notes of :meth:`getTitrationSites`.
         """
         toDelete = list(toDelete)                        # deleteWater() passes a generator: read it once
-        tracked = None
         if self._entries:
-            found = self._found(self.topology, self._entries)
-            if len(found) == len(self._entries):
-                tracked = [(entry, found[entry]) for entry in self._entries]
-            else:
-                self._forget("a residue that was made titratable was no longer in the topology when "
-                             "delete() was called")
-        if tracked is not None:
+            own = list(self.topology.residues())
+            if not all(_inPlace(own, entry.residue) for entry in self._entries):
+                self._forget("a residue that was made titratable was no longer in the topology at its place "
+                             "when delete() was called")
+        if self._entries:
             doomed = set(toDelete)
-            survivors = [residue for chain in self.topology.chains() if chain not in doomed
-                         for residue in chain.residues()
-                         if residue not in doomed and any(atom not in doomed for atom in residue.atoms())]
+            self._kept = [residue for chain in self.topology.chains() if chain not in doomed
+                          for residue in chain.residues()
+                          if residue not in doomed and any(atom not in doomed for atom in residue.atoms())]
         self._inside += 1
         try:
-            super().delete(toDelete)
+            super().delete(toDelete)                     # assigns the new topology: _follow() takes it from there
         finally:
             self._inside -= 1
-        if tracked is None:
-            return
-        residues = list(self.topology.residues())
-        if len(residues) != len(survivors):
-            self._forget("Modeller.delete() kept other residues than this modeller expected")
-            return
-        place = {old.index: new for old, new in zip(survivors, residues)}
-        seen: Counter = Counter()
-        ordinal: Dict[int, int] = {}
-        for residue in residues:
-            key = _key(residue)
-            ordinal[residue.index] = seen[key]
-            seen[key] += 1
-        self._entries = [_Prepared(_key(place[old.index]), ordinal[place[old.index].index], entry.name, entry.template)
-                         for entry, old in tracked if old.index in place]
+            self._kept = None
 
     @functools.wraps(app.Modeller.addSolvent)
     def addSolvent(self, forcefield, model="tip3p", *args, **kwargs):
