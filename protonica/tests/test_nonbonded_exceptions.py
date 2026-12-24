@@ -77,10 +77,12 @@ def _chain_force(qA=_CHARGES[0], epsA=_EPS[0]):
 
 
 def _chain_topology():
+    # The site's residue holds the atom that its states name, A, and the chain goes on in the next
+    # residue: the states of a site name every atom of its residue.
     top = app.Topology()
     chain = top.addChain()
-    res = top.addResidue("LIG", chain)
-    atoms = [top.addAtom(name, app.element.carbon, res) for name in ("A", "B", "C", "D")]
+    site, rest = top.addResidue("LIG", chain), top.addResidue("REST", chain)
+    atoms = [top.addAtom(name, app.element.carbon, site if name == "A" else rest) for name in ("A", "B", "C", "D")]
     for i in range(3):
         top.addBond(atoms[i], atoms[i + 1])
     return top

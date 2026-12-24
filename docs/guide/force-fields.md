@@ -77,8 +77,10 @@ parameters rather than a change of atoms, followed by one `<State>` per protonat
 </Residue>
 ```
 
-Every state lists every atom of the template with its charge, and may give an atom a `type` and
-explicit `sigma` and `epsilon`; without them, the Lennard-Jones parameters are the type's.
+Every state lists every atom of the template with its charge, also the atoms whose charge is the
+same in each (a state that leaves one out is refused when the file is loaded), and may give an
+atom a `type` and explicit `sigma` and `epsilon`; without them, the Lennard-Jones parameters are
+the type's.
 `proton_count` is the stoichiometry that enters the pH bias, `g_k` a placeholder
 for the reference free energy, which Protonica takes from its calibrated tables instead. The
 template's own types need not be those of any one state: they only have to give every atom,

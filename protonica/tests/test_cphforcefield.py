@@ -937,3 +937,50 @@ def test_a_template_registered_for_states_read_without_one_has_to_fit_them(tmp_p
     with pytest.warns(UserWarning, match="names atoms its protonation states do not describe"):
         does_not_fit.registerResidueTemplate(other)
     assert does_not_fit.listTitratableResidues() == []
+    # ... each of them every atom of the template: one atom more, and one less, is another residue
+    longer = copy.deepcopy(template)
+    longer.addAtom(copy.deepcopy(template.atoms[1]))
+    longer.atoms[2].name = "H2"
+    shorter = CpHForceField(_write_ff(tmp_path, _PLAIN_ACID.format(protons="").replace(
+        '<Atom name="H1" type="acid-H" charge="0.0"/>', "").replace('<Bond atomName1="O1" atomName2="H1"/>', ""),
+        "shorter.xml"))._templates["ACD"]
+    for k, (registered, reason) in enumerate(((longer, "names atoms its protonation states do not describe"),
+                                             (shorter, "lacks atoms that its protonation states name"))):
+        forcefield = CpHForceField(_write_ff(tmp_path, _ACID_STATES_ONLY, f"states_only_{k}.xml"))
+        with pytest.warns(UserWarning, match=rf"Residue 'ACD' loses its protonation states: a template registered "
+                                             rf"directly \(override level 0\) {reason}\."):
+            forcefield.registerResidueTemplate(registered)
+        assert forcefield.listTitratableResidues() == []
+
+
+def test_a_state_names_every_atom_of_its_template_and_no_other(tmp_path):
+    # Each state gives every atom of the residue the charge it has in that state. An atom that a
+    # state left out would keep the template's charge in it, whatever the other states say of the
+    # atom, and the simulation could not tell a site of such states from one that does not fit its
+    # residue.
+    whole = _ACID_PROTONS.format(g_k="0.0")
+    part = whole.replace('<Atom name="O1" charge="-0.5"/><Atom name="H1" charge="0.4"/>',
+                         '<Atom name="O1" charge="-0.5"/>')
+    more = whole.replace('<Atom name="H1" charge="0.0"/>',
+                         '<Atom name="H1" charge="0.0"/><Atom name="H2" charge="0.0" sigma="0.1" epsilon="0.0"/>')
+    assert whole not in (part, more)
+    for k, (protons, message) in enumerate((
+            (part, r"Residue 'ACD' state 1 does not name the atoms \['H1'\] of the residue's template \(override "
+                   r"level 0\)\. Every state names every atom of its residue, with the charge the atom has in "
+                   r"that state, also where the charge is the same in each\.$"),
+            (more, r"Residue 'ACD' state 0 names atoms \['H2'\] that the residue's template \(override level 0\) "
+                   r"does not have\.$"))):
+        with pytest.raises(ValueError, match=message):
+            CpHForceField(_write_ff(tmp_path, _PLAIN_ACID.format(protons=protons), f"refused_{k}.xml"))
+        # ... and a force field that is asked to load such a file afterwards is left as it was
+        forcefield = CpHForceField(_write_ff(tmp_path, _PLAIN_ACID.format(protons=whole), f"whole_{k}.xml"))
+        with pytest.raises(ValueError, match=message.replace("level 0", "level 1")):
+            forcefield.loadFile(_write_ff(tmp_path, _PLAIN_ACID.format(protons=protons).replace(
+                '<Residue name="ACD">', '<Residue name="ACD" override="1">'), f"over_{k}.xml"))
+        assert [a.name for a in forcefield.getResidueStates("ACD")[1].atoms] == ["O1", "H1"]
+    # the shipped force fields hold to it
+    for name in ("ff19SB-constph.xml", "amber10-constph.xml"):
+        shipped = CpHForceField(name)
+        for residue in shipped.listTitratableResidues():
+            atoms = {atom.name for atom in shipped._templates[residue].atoms}
+            assert all({atom.name for atom in state.atoms} == atoms for state in shipped.getResidueStates(residue))

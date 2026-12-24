@@ -213,21 +213,27 @@ class CpHForceField(ForceField):
     custom XML blocks of the form::
 
         <Residue name="AS4">
+            ...
             <Protons number_of_states="2">
                 <State index="0" g_k="0.0" proton_count="0">
+                    ...
                     <Atom name="OD1" type="OH" charge="-0.8"/>
                     <Atom name="OD2" type="OH" charge="-0.8"/>
+                    ...
                 </State>
                 <State index="1" g_k="4.0" proton_count="1">
+                    ...
                     <Atom name="OD1" type="OH" charge="-0.2"/>
                     <Atom name="OD2" type="OH" charge="-0.5"/>
+                    ...
                 </State>
             </Protons>
         </Residue>
 
-    These blocks declare *all protonation microstates* for a titratable residue.
-    The parsed data are stored in :attr:`protonationStates` and can be queried by
-    other parts of the CpHMD machinery (builders, titration sites, NCMC kernels).
+    These blocks declare *all protonation microstates* for a titratable residue, and each state
+    names every atom of the residue's template with the charge it has in that state (the example
+    leaves atoms out). The parsed data are stored in :attr:`protonationStates` and can be queried
+    by other parts of the CpHMD machinery (the modeller, titration sites, NCMC kernels).
 
     All standard ``ForceField`` behavior (``createSystem`` etc.) is inherited
     unchanged; the ``<Protons>`` blocks are additional metadata that OpenMM's own
@@ -327,7 +333,8 @@ class CpHForceField(ForceField):
         ------
         ValueError
             If a ``<Protons>`` block cannot be read (see the class description for the format), if
-            a state names an atom its residue's template does not have, or if a ``<Residue>``
+            a state names an atom its residue's template does not have, or does not name one that
+            it has (each state names every atom of its residue), or if a ``<Residue>``
             element outside ``<Residues>``, where OpenMM reads no template, carries the states of a
             residue the force field has a template for.
 
@@ -450,8 +457,9 @@ class CpHForceField(ForceField):
         A template registered directly (not read from a file by :meth:`loadFile`) that takes the
         place of a titratable residue's template takes the residue's protonation states away, with
         a warning: they described the template it replaces. So does one registered for a residue
-        whose states were read without a template, if the states name atoms it does not have. Give
-        a new template its states by loading it from a file with a ``<Protons>`` block instead.
+        whose states were read without a template, unless each state names every atom of it and no
+        other. Give a new template its states by loading it from a file with a ``<Protons>`` block
+        instead.
         """
         replaced = self._templates.get(template.name)
         super().registerResidueTemplate(template)
@@ -461,10 +469,11 @@ class CpHForceField(ForceField):
             return
         if replaced is None:
             atoms = {atom.name for atom in template.atoms}
-            if all({atom.name for atom in state.atoms} <= atoms
-                   for state in self.protonationStates[name]):
+            named = [{atom.name for atom in state.atoms} for state in self.protonationStates[name]]
+            if all(state == atoms for state in named):
                 return                               # the states were waiting for this template
-            reason = "names atoms its protonation states do not describe"
+            reason = ("names atoms its protonation states do not describe" if any(atoms - state for state in named)
+                      else "lacks atoms that its protonation states name")
         else:
             reason = "replaces the one they described"
         warnings.warn(
@@ -663,7 +672,7 @@ class CpHForceField(ForceField):
         ValueError
             If an atom has neither explicit ``sigma``/``epsilon`` nor a default for its type, gives
             one without the other, if the states are not indexed in document order, or if a state
-            names an atom the residue's template does not have.
+            names an atom the residue's template does not have, or does not name one that it has.
         """
         table = self._typeLennardJonesDefaults()
         protonationStates: Dict[str, List[ProtonationState]] = {}
@@ -737,16 +746,25 @@ class CpHForceField(ForceField):
                     p_state.source = (f"{source} (Lennard-Jones parameters of "
                                       f"{', '.join(sorted(redefined))} from another file)")
 
-            # The states have to describe the template that is in force for the residue.
+            # The states have to describe the template that is in force for the residue: each of
+            # them every atom of it, and no other.
             template = self._templates.get(resName)
             if template is not None:
                 template_atoms = {atom.name for atom in template.atoms}
                 for stateIndex, p_state in enumerate(residue_states):
-                    unknown = sorted({atom.name for atom in p_state.atoms} - template_atoms)
+                    named = {atom.name for atom in p_state.atoms}
+                    unknown = sorted(named - template_atoms)
                     if unknown:
                         raise ValueError(
                             f"Residue '{resName}' state {stateIndex} names atoms {unknown} that the "
                             f"residue's template (override level {template.overrideLevel}) does not have.")
+                    unnamed = sorted(template_atoms - named)
+                    if unnamed:
+                        raise ValueError(
+                            f"Residue '{resName}' state {stateIndex} does not name the atoms {unnamed} of the "
+                            f"residue's template (override level {template.overrideLevel}). Every state "
+                            f"names every atom of its residue, with the charge the atom has in that state, "
+                            f"also where the charge is the same in each.")
 
             protonationStates[resName] = residue_states
             family = protons.get('family')

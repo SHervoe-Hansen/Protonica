@@ -434,10 +434,12 @@ def test_exception_offset_promotes_and_reproduces_state():
 # ---------------------------------------------------------------------------
 
 def _chain_topology():
+    # The site's residue holds the atom that its states name, A, and the chain goes on in the next
+    # residue: the states of a site name every atom of its residue.
     top = app.Topology()
     chain = top.addChain()
-    residue = top.addResidue("LIG", chain)
-    atoms = [top.addAtom(name, app.element.carbon, residue) for name in ("A", "B", "C", "D")]
+    site, rest = top.addResidue("LIG", chain), top.addResidue("REST", chain)
+    atoms = [top.addAtom(name, app.element.carbon, site if name == "A" else rest) for name in ("A", "B", "C", "D")]
     for i in range(3):
         top.addBond(atoms[i], atoms[i + 1])
     return top

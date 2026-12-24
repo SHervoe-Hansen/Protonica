@@ -182,15 +182,19 @@ def _checkSitesAgainstTopology(topology, titrationSites) -> None:
 
     A site holds the index of its residue and, for each atom of its states, the atom's name and
     the index the atom had in the structure the site was built for. Every one of them has to be
-    the atom of that name in the residue with that index. Sites that were taken before the
-    structure was changed (solvent, hydrogens or a membrane added before them, atoms deleted) are
-    not, and a simulation built on them would switch the charges of other atoms without a word.
+    the atom of that name in the residue with that index, and the residue may hold no atom that
+    the states do not name: they name every atom of their residue. Sites that were taken before
+    the structure was changed (solvent, hydrogens or a membrane added before them, atoms deleted)
+    do not fit it, nor do those of a residue that only looks like theirs (the same residue at a
+    chain end, with the atoms of one), and a simulation built on them would switch the charges of
+    other atoms, or leave an atom the charge of another residue template, without a word.
 
     Raises
     ------
     ValueError
-        If a site's residue index is no residue of the topology, or an atom of one of its states is
-        not the atom of that name in that residue.
+        If a site's residue index is no residue of the topology; if an atom of one of its states is
+        not the atom of that name in that residue; or if the residue holds an atom that no state of
+        the site names, or one name for two atoms.
     """
     residues = list(topology.residues())
     advice = ("A site holds the indices that its atoms had when it was built: take the sites after the "
@@ -198,24 +202,42 @@ def _checkSitesAgainstTopology(topology, titrationSites) -> None:
               "topology of the same moment (modeller.topology).")
     for site in titrationSites:
         index = site.residueIndex
-        if not isinstance(index, (int, np.integer)) or not 0 <= index < len(residues):
+        if not _isWholeNumber(index) or not 0 <= index < len(residues):
             raise ValueError(
                 f"The titration site {site.residueName} is of the residue with index {index!r}, and the "
                 f"topology has {len(residues)} residues. {advice}")
         residue = residues[index]
+        fits = (f"The titration site {site.residueName} of the residue with index {index} does not fit the "
+                f"topology")
         held: Dict[str, int] = {}
         for atom in residue.atoms():
-            held.setdefault(atom.name, atom.index)
+            if atom.name in held:
+                raise ValueError(
+                    f"{fits}: that residue of the topology ({residue.name} {residue.id}) holds two atoms "
+                    f"named {atom.name!r}, and a site finds its atoms by their names.")
+            held[atom.name] = atom.index
+        named = set()
         for state in site.protonationStates:
             for atom in state.atoms:
-                if atom.index is None or held.get(atom.name) != atom.index:
-                    has = "has no index" if atom.index is None else f"has the index {atom.index}"
+                named.add(atom.name)
+                if not _isWholeNumber(atom.index) or held.get(atom.name) != atom.index:
+                    has = "has no index" if atom.index is None else f"has the index {atom.index!r}"
                     there = (f"holds that atom at index {held[atom.name]}" if atom.name in held
                              else "holds no atom of that name")
                     raise ValueError(
-                        f"The titration site {site.residueName} of the residue with index {index} does not "
-                        f"fit the topology: its atom {atom.name!r} {has}, and that residue of the topology "
+                        f"{fits}: its atom {atom.name!r} {has}, and that residue of the topology "
                         f"({residue.name} {residue.id}) {there}. {advice}")
+        unnamed = [name for name in held if name not in named]
+        if unnamed:
+            raise ValueError(
+                f"{fits}: that residue of the topology ({residue.name} {residue.id}) holds the atoms "
+                f"{unnamed}, which the states of the site do not name, and the states of a site name every "
+                f"atom of its residue, also those that are the same in each. {advice}")
+
+
+def _isWholeNumber(value: Any) -> bool:
+    """Whether ``value`` is an index as a topology counts them: an integer, and no truth value."""
+    return isinstance(value, (int, np.integer)) and not isinstance(value, bool)
 
 
 def _switchOnDevice(compoundIntegrator, titrationSites, driver, thermostat=False, virtualSites=False,
@@ -478,8 +500,9 @@ class CpHSimulation(Simulation):
             The titration sites, as :meth:`~protonica.modeller.CpHModeller.getTitrationSites` hands
             them out. They have to be those of ``topology``: a site holds the indices of its atoms,
             so the sites are taken after the last change to the structure, and the topology at the
-            same moment (a simulation built with ``topology=None`` is not checked). Everything
-            after it is passed by keyword.
+            same moment (a simulation built with ``topology=None`` is not checked). The states of
+            a site name every atom of its residue, also the atoms that are the same in each: a
+            site that is made by hand does so too. Everything after it is passed by keyword.
         pH : float, optional
             The solution pH the titration moves are decided at (:attr:`pH`). It can be left out
             and assigned later, before the first sweep; a pH replica exchange assigns it itself.
@@ -545,9 +568,10 @@ class CpHSimulation(Simulation):
             ``seed`` or ``titrationInterval`` is not a whole number, or ``engine`` is not an engine.
         ValueError
             If ``seed`` is negative or ``titrationInterval`` is less than one; if a titration site
-            does not fit ``topology``: its residue index is no residue of the topology, or an atom
-            of one of its states is not the atom of that name in that residue (the sites were taken
-            before the structure was last changed).
+            does not fit ``topology``: its residue index is no residue of the topology, an atom of
+            one of its states is not the atom of that name in that residue (the sites were taken
+            before the structure was last changed), or the residue holds an atom that the states
+            do not name, or one name for two atoms.
         """
         seed = _resolveSeed(seed)
         decisions, dynamicsSeed = _seedStreams(seed)

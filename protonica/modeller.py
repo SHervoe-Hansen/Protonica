@@ -486,10 +486,15 @@ def _gaps(topology: app.Topology, positions: Sequence[Vec3]) -> List[Tuple[app.R
     ``PDBFile`` bonds every residue of a chain to the one that follows it in the file, also where
     the residues between the two are missing from the structure. With a periodic box the distance
     is that to the nearest image, so a chain that is written across the edge of its box has no gap.
+    A box with a side of less than two such distances is none of the structure's (the unit cube
+    ``CRYST1 1.000 1.000 1.000`` of a file without a cell, which ``PDBFile`` reads as a box of
+    0.1 nm): in it every atom has an image within a bond of every other, and no image is taken.
     """
     box = topology.getPeriodicBoxVectors()
     if box is not None:
         box = [_as_array(v) for v in box]
+        if min(box[0][0], box[1][1], box[2][2]) < 2 * _PEPTIDE_BOND_NM:
+            box = None
     found = []
     for first, second in topology.bonds():
         if first.residue is second.residue or {first.name, second.name} != {"C", "N"}:
@@ -909,6 +914,50 @@ def _orientCarboxylProtons(topology: app.Topology, positions: List[Vec3], fix: b
     return report
 
 
+def _templateNames(residue: app.Residue, template, matches: Sequence[int],
+                   bonded: Sequence[Sequence[int]]) -> List[str]:
+    """
+    The names that the atoms of a residue take from the residue template that matches it.
+
+    ``matches`` (the template's atom for each atom of the residue) is one way to lay the residue
+    on the template, and where atoms are equivalent (HB2 and HB3, O and OXT) there are others. To
+    name the atoms by it would exchange the names of such atoms where the residue has them in
+    another order than the template, as it does when a hydrogen was added in front of one that
+    was there. So an atom that has a name of the template's keeps it, and the others take the
+    names that are left (an N-terminal proton read as H becomes H1), if that is a way to lay the
+    residue on the template as well: the same elements, the same bonds between the names and to
+    other residues. If it is not (the template's names, on other atoms than the template has
+    them), the atoms are named by ``matches``.
+
+    ``bonded`` holds, for each atom of the topology, the indices of the atoms bonded to it.
+    """
+    atoms = list(residue.atoms())
+    by_match = [template.atoms[k].name for k in matches]
+    own = Counter(a.name for a in atoms)
+    names: List[Optional[str]] = [a.name if a.name in by_match and own[a.name] == 1 else None for a in atoms]
+    left = [name for name in by_match if name not in names]          # in the order of the residue's atoms
+    for k, name in enumerate(by_match):                               # first what the match gives, if it is free
+        if names[k] is None and name in left:
+            names[k] = name
+            left.remove(name)
+    for k in range(len(atoms)):
+        if names[k] is None:
+            names[k] = left.pop(0)
+    if names == by_match:
+        return by_match
+
+    of = {a.name: a for a in template.atoms}
+    inside = {a.index: name for a, name in zip(atoms, names)}
+    bonds = {frozenset((name, inside[other])) for a, name in zip(atoms, names)
+             for other in bonded[a.index] if other in inside}
+    outside = Counter({name: sum(1 for other in bonded[a.index] if other not in inside)
+                       for a, name in zip(atoms, names)})
+    fits = (all(of[name].element == a.element for a, name in zip(atoms, names))
+            and bonds == {frozenset((template.atoms[i].name, template.atoms[j].name)) for i, j in template.bonds}
+            and +outside == Counter(template.atoms[i].name for i in template.externalBonds))
+    return names if fits else by_match
+
+
 def _nameTermini(topology: app.Topology, positions: Sequence[Vec3], forcefield: CpHForceField,
                  termini: Sequence[Tuple[int, str]], hydrogensAdded: bool
                  ) -> Tuple[Dict[int, str], Dict[int, List[Tuple[str, str, np.ndarray]]]]:
@@ -941,8 +990,8 @@ def _nameTermini(topology: app.Topology, positions: Sequence[Vec3], forcefield: 
             raise ValueError(
                 f"Residue {_label(residue)} matches the residue template {template.name}, which has no "
                 f"titratable {terminus} terminus (expected one of {candidates}).")
-        for atom, k in zip(residue.atoms(), matches):
-            atom.name = template.atoms[k].name
+        for atom, name in zip(residue.atoms(), _templateNames(residue, template, matches, bonded)):
+            atom.name = name
         templates[index] = site_template
         if site_template != template.name:
             atoms = {a.name: a.index for a in residue.atoms()}
@@ -1270,7 +1319,20 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
     if addHydrogens:
         before = topology
         named = {"residueTemplates": {residues[i]: name for i, name in given.items()}} if given else {}
-        scratch.addHydrogens(forcefield, variants=variants, platform=platform, **named)
+        used = scratch.addHydrogens(forcefield, variants=variants, platform=platform, **named)
+        # Modeller.addHydrogens passes over a residue that it has no hydrogen definitions for, and
+        # with it over the residue's variant, without a word: it reports no variant for it.
+        unused = [i for i, variant in enumerate(variants) if variant is not None and used[i] is None]
+        if unused:
+            raise ValueError(
+                "variants= gives a variant for "
+                + "; ".join(f"the residue {_label(residues[i])} ({variants[i]!r})" for i in unused)
+                + ", and Modeller.addHydrogens has no hydrogen definitions under "
+                + ("that name" if len({residues[i].name for i in unused}) == 1 else "those names")
+                + ": it neither adds a hydrogen to such a residue nor takes one off, so the residue would "
+                  "stay as it is. A variant belongs to the residue it is a form of (\"HID\", \"HIE\" and "
+                  "\"HIP\" to one named HIS, \"ASH\" to ASP, \"GLH\" to GLU, \"LYN\" to LYS, \"CYX\" to CYS): "
+                  "give the residue that name first, or give None for it and it is kept as it is.")
         topology = scratch.topology
         origins = _origins(before, topology)
         placed = _inNanometers(scratch.positions)
@@ -1558,10 +1620,11 @@ class CpHModeller(app.Modeller):
             is not of this modeller's topology, does not titrate, is at a chain end or in a
             disulfide bond; if a terminus is none that the force field titrates; if a selected
             residue lacks a heavy atom of its states, holds a hydrogen they do not name, holds an
-            atom name twice or has no bonds; if ``variants`` has not one entry for each residue, or
+            atom name twice or has no bonds; if ``variants`` has not one entry for each residue,
             another form for a residue whose side chain is selected than the one with all its
-            protons; if ``residueTemplates`` names a residue that is made titratable, or a template
-            that the force field does not have.
+            protons, or a form for a residue under a name that ``Modeller.addHydrogens`` has no
+            hydrogen definitions for; if ``residueTemplates`` names a residue that is made
+            titratable, or a template that the force field does not have.
         RuntimeError
             If it has been called on this modeller before.
 
@@ -1597,6 +1660,16 @@ class CpHModeller(app.Modeller):
         a proton of pH 7 is not (a neutral lysine gets its third proton, a thiolate its HG: give
         ``"LYN"`` or ``"CYX"`` for it).
 
+        A variant is a form of the residue it is given for, under that residue's plain name:
+        ``"HID"``, ``"HIE"`` and ``"HIP"`` of a residue named HIS. A residue that is itself named
+        for a form (HID, HIE, HIP, ASH, GLH, LYN, CYM, CYX: a file of tleap's, or a structure that
+        was prepared before) is one that ``Modeller.addHydrogens`` has no hydrogen definitions
+        for: it is kept as it is, no hydrogen is added to it or taken off, and an entry in
+        ``variants`` for it is refused. If such a residue lacks hydrogens, a System cannot be
+        built of the structure until the residue has its plain name and is given its hydrogens.
+        Likewise a C terminus that is not selected and arrives protonated (with HXT) is left as
+        it is, and no residue template of the force field matches it.
+
         A residue at a chain end that is named AS4, GL4 or HIP (a structure that was prepared
         before, and then cut) cannot keep that name: the side chain of a chain-terminal residue
         does not titrate, no residue template of a chain end has a side chain's dummy protons, and
@@ -1607,6 +1680,13 @@ class CpHModeller(app.Modeller):
         Two residues that are bonded, the C of one to the N of the other, over more than a bond
         spans are warned of: residues are missing between them (``PDBFile`` bonds each residue of
         a chain to the one that follows it in the file).
+
+        Water that the structure came with (crystal water) needs the particles of the force
+        field's water model, as ``Modeller.addHydrogens`` needs them of every residue but the
+        hydrogens: under a model with a virtual site (OPC, TIP4P-Ew) it stops at a water without
+        one ("missing 1 extra site"). Give such waters their hydrogens and their sites before the
+        call, ``modeller.addHydrogens()`` and ``modeller.addExtraParticles(forcefield)``, or take
+        them out (``modeller.deleteWater()``).
 
         ``Modeller.addSolvent(neutralize=True)`` counts the charges of the force field's residue
         templates, which for a titratable residue are those of its first protonation state.
@@ -1959,8 +2039,9 @@ class CpHModeller(app.Modeller):
             topology, or no longer has its name (the topology was changed in place).
         ValueError
             If a prepared residue no longer holds an atom of its states (it was deleted), or holds
-            atoms that it did not have when it was prepared (hydrogens were added to it): a System
-            then takes another residue template for it than the one the site's states are from.
+            atoms that it did not have when it was prepared (hydrogens were added to it, or an atom
+            under a name it holds already): the site's states do not name them, and a System may
+            take another residue template for the residue than the one the states are from, or none.
 
         Notes
         -----
@@ -1999,15 +2080,17 @@ class CpHModeller(app.Modeller):
                     + (f"now {_label(residue)}" if there else "no longer in the topology at its place")
                     + ": the topology was changed in a way the modeller did not follow. Prepare the "
                       "structure again, in a new CpHModeller.")
-            gained = sorted(a.name for a in residue.atoms() if a.name not in entry.atoms)
+            held = Counter(a.name for a in residue.atoms())
+            gained = sorted(name for name, count in held.items() if name not in entry.atoms or count > 1)
             if gained:
                 raise ValueError(
                     f"The residue {_label(residue)} holds atoms that it did not have when it was made "
-                    f"titratable: {gained}. With them a System takes another residue template for it than "
-                    f"'{entry.template or entry.name}', whose protonation states its site has (a residue that "
-                    f"has come to a chain end and was given the hydrogens of one; a histidine that was given "
-                    f"its second ring proton). Prepare the structure again, in a new one: "
-                    f"CpHModeller(modeller.topology, modeller.positions).")
+                    f"titratable: {gained}. The protonation states of its site, those of the residue template "
+                    f"'{entry.template or entry.name}', do not name them, and a System may take another "
+                    f"template for the residue, or none (a residue that has come to a chain end and was "
+                    f"given the hydrogens of one; a histidine that was given its second ring proton; a "
+                    f"proton that was taken off and added again under another name). Prepare the structure "
+                    f"again, in a new one: CpHModeller(modeller.topology, modeller.positions).")
         sites = [_buildTitrationSite(self._forcefield, entry.residue, entry.template) for entry in self._entries]
         return sorted(sites, key=lambda site: site.residueIndex)
 

@@ -646,7 +646,9 @@ def test_cphsimulation_refuses_another_kind_of_integrator_before_touching_the_sy
 #
 # A site holds the indices that its atoms had in the structure it was built for. Sites taken before
 # the structure was last changed name other atoms than their own, and the simulation would switch
-# the charges of those without a word.
+# the charges of those without a word. The states of a site name every atom of its residue, so a
+# residue that holds more is not the site's either: the same residue at a chain end, say, whose
+# further atom would keep the charge of another residue template.
 # ---------------------------------------------------------------------------
 
 def _built(system, top, sites):
@@ -656,6 +658,20 @@ def _built(system, top, sites):
 
 def _atoms_of(site):
     return [atom for state in site.protonationStates for atom in state.atoms]
+
+
+def _with_another_atom(top, name):
+    """``top`` with one more oxygen at the end of its first residue, the atoms before it where they were."""
+    longer = app.Topology()
+    for chain in top.chains():
+        copy = longer.addChain(chain.id)
+        for residue in chain.residues():
+            into = longer.addResidue(residue.name, copy, residue.id)
+            for atom in residue.atoms():
+                longer.addAtom(atom.name, atom.element, into)
+            if residue.index == 0:
+                longer.addAtom(name, app.element.oxygen, into)
+    return longer
 
 
 @pytest.mark.parametrize("change, message", [
@@ -674,6 +690,8 @@ def _atoms_of(site):
      r"is of the residue with index -1, and the topology has 2 residues"),
     (lambda top, site: setattr(site, "residueIndex", 0.0), r"is of the residue with index 0\.0"),
     (lambda top, site: setattr(site, "residueIndex", None), r"is of the residue with index None"),
+    (lambda top, site: setattr(site, "residueIndex", True),           # not the residue with index 1
+     r"is of the residue with index True, and the topology has 2 residues"),
     # one atom of one state is enough, and it need not be of the first state
     (lambda top, site: setattr(site.protonationStates[1].atoms[1], "index", 2),
      r"its atom 'HD11' has the index 2, and that residue of the topology \(AS4 1\) holds that atom at index 1"),
@@ -682,12 +700,33 @@ def _atoms_of(site):
     # the atom at the index has another name in the topology
     (lambda top, site: setattr(list(top.atoms())[1], "name", "HD2"),
      r"its atom 'HD11' has the index 1, and that residue of the topology \(AS4 1\) holds no atom of that name"),
+    # ... also where the site's atom has no index either: nothing is not the same as nothing
+    (lambda top, site: [setattr(list(top.atoms())[1], "name", "HD2"),
+                        setattr(site.protonationStates[0].atoms[1], "index", None)],
+     r"its atom 'HD11' has no index, and that residue of the topology \(AS4 1\) holds no atom of that name\. "),
+    # an index is a whole number: 1.0 and True are equal to 1 and are not it
+    (lambda top, site: setattr(site.protonationStates[1].atoms[1], "index", 1.0),
+     r"its atom 'HD11' has the index 1\.0, and that residue of the topology \(AS4 1\) holds that atom at index 1"),
+    (lambda top, site: setattr(site.protonationStates[0].atoms[1], "index", True),
+     r"its atom 'HD11' has the index True, and that residue of the topology \(AS4 1\) holds that atom at index 1"),
+    # the residue holds an atom that no state names: it is another residue than the site's, which
+    # fits it atom for atom (the same residue at the end of its chain, with the second oxygen)
+    (lambda top, site: _with_another_atom(top, "OXT"),
+     r"The titration site AS4 of the residue with index 0 does not fit the topology: that residue of the "
+     r"topology \(AS4 1\) holds the atoms \['OXT'\], which the states of the site do not name, and the states "
+     r"of a site name every atom of its residue, also those that are the same in each\. "),
+    # a name that the residue holds twice says nothing of which atom is the site's
+    (lambda top, site: _with_another_atom(top, "OD1"),
+     r"The titration site AS4 of the residue with index 0 does not fit the topology: that residue of the "
+     r"topology \(AS4 1\) holds two atoms named 'OD1', and a site finds its atoms by their names\.$"),
 ], ids=["atoms moved", "another residue", "no such residue", "a negative index", "no whole number", "no index",
-        "a later state", "an atom without an index", "another name"])
+        "a truth value", "a later state", "an atom without an index", "another name", "another name and no index",
+        "an index that is no whole number", "an index that is a truth value", "an atom no state names",
+        "a name twice"])
 def test_sites_that_are_not_those_of_the_topology_are_refused_before_the_system_is_touched(change, message):
     def build(system, top, site):
-        change(top, site)
-        return _built(system, top, [site])
+        changed = change(top, site)
+        return _built(system, changed if isinstance(changed, app.Topology) else top, [site])
     _refused(build, message + r"(.*\. )?A site holds the indices that its atoms had when it was built: take the sites "
                               r"after the last change to the structure \(modeller\.getTitrationSites\(\)\) and give the "
                               r"simulation the topology of the same moment \(modeller\.topology\)\.$"
@@ -710,12 +749,6 @@ def test_the_sites_are_compared_with_a_topology_only_and_a_whole_number_of_numpy
         atom.index = np.int64(atom.index)
     _checkSitesAgainstTopology(top, [site])
     _checkSitesAgainstTopology(top, [])
-    # a name that the residue holds twice is that of the first of the two atoms
-    twice = app.Topology()
-    residue = twice.addResidue("AS4", twice.addChain("A"), "1")
-    for name, element in (("OD1", app.element.oxygen), ("HD11", app.element.hydrogen), ("OD1", app.element.oxygen)):
-        twice.addAtom(name, element, residue)
-    _checkSitesAgainstTopology(twice, [site])
     # the second site is compared as the first is
     system, top, site = _as4_pieces()
     other = _as4_pieces()[2]
