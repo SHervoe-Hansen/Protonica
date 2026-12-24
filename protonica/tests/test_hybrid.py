@@ -296,7 +296,7 @@ def test_solute_split_across_the_box_is_reassembled():
 @pytest.fixture(scope="module")
 def solvated_hybrid():
     sim = buildSolvatedModelCompound(
-        amber_input("AS4"), CpHForceField(XML), hydrodefXML=HDEF,
+        amber_input("AS4"), CpHForceField(XML),
         extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
         minimizeIterations=50, engine=HybridGBEngine(relaxationSteps=5),
         platform=REFERENCE,
@@ -546,7 +546,7 @@ def test_thermostatted_relaxation_brings_hot_solvent_to_temperature():
     # Strong friction so a short relaxation thermalizes: water started at 1000 K must come down
     # to ~298 K (velocity Verlet would keep it hot), and the solute must not move.
     sim = buildSolvatedModelCompound(
-        amber_input("AS4"), CpHForceField(XML), hydrodefXML=HDEF,
+        amber_input("AS4"), CpHForceField(XML),
         extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
         minimizeIterations=50, friction=100.0 / u.picosecond,
         engine=HybridGBEngine(relaxationSteps=200), platform=REFERENCE,
@@ -569,7 +569,7 @@ def test_a_velocity_verlet_relaxation_hands_back_half_step_velocities():
     # relaxation, so it comes back as u0 + dt (F0 - F1)/2m, with the forces before and after.
     from protonica.ncmc import leapfrogKick
     sim = buildSolvatedModelCompound(
-        amber_input("AS4"), CpHForceField(XML), hydrodefXML=HDEF,
+        amber_input("AS4"), CpHForceField(XML),
         extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
         minimizeIterations=50, engine=HybridGBEngine(relaxationSteps=20, relaxationThermostat=False),
         platform=REFERENCE,
@@ -648,7 +648,7 @@ def test_hybrid_model_compound_titrates_with_the_shipped_reference_energies():
     # buildSolvatedModelCompound(hybrid=...) loads the shipped hybrid file like any simulation,
     # so a hybrid model compound runs out of the box (HIS: both channels must be there).
     sim = buildSolvatedModelCompound(
-        amber_input("HIP"), CpHForceField(XML), hydrodefXML=HDEF,
+        amber_input("HIP"), CpHForceField(XML),
         extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
         minimizeIterations=20, engine=HybridGBEngine(relaxationSteps=2), platform=REFERENCE,
     )

@@ -107,7 +107,7 @@ from protonica.reporters import ProtonationReporter
 ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
 sim = buildSolvatedModelCompound(
     app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")), ff,
-    hydrodefXML=str(DATA_DIR / "carboxylprotons.xml"), extraForcefieldFiles=["tip3p.xml"],
+    extraForcefieldFiles=["tip3p.xml"],
     padding=1.2 * u.nanometer, temperature=298.15 * u.kelvin,
     pressure=1.0 * u.bar, equilibrationSteps=50_000,   # the 1 bar the reference energies assume
 )

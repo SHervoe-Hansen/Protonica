@@ -82,7 +82,7 @@ def _cys_model_compound(precision="mixed", padding=1.0, **switch_kwargs):
     """
     cphFF = CpHForceField(_XML)
     sim = buildSolvatedModelCompound(
-        amber_input("CYS"), cphFF, hydrodefXML=_HDEF,
+        amber_input("CYS"), cphFF,
         extraForcefieldFiles=["tip3p.xml"], padding=padding,
         platform=CUDA, platformProperties={"Precision": precision},
         **switch_kwargs,

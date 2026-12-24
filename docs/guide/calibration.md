@@ -45,7 +45,6 @@ residue = "CYS"          # ASP  CYS  GLU  HIS  LYS  TYR
 ff = CpHForceField(os.path.join(DATA_DIR, "amber10-constph.xml"))
 sim = buildSolvatedModelCompound(
     app.PDBFile(os.path.join(DATA_DIR, "pdbs", f"ACE-{residue}-NME.pdb")), ff,
-    hydrodefXML=os.path.join(DATA_DIR, "carboxylprotons.xml"),
     extraForcefieldFiles=["tip3p.xml"],
     temperature=298.15 * u.kelvin, minimize=True,
     # Relax the density at 1 bar before sampling, and keep the barostat on through it. What has to
@@ -113,8 +112,8 @@ for key in ("HD1", "HE2"):
 Thurlkill's alanine pentapeptides, whose alpha-amino and alpha-carboxyl pKa values (8.0 and 3.67) the
 shipped pKa map holds, with the other end capped: `H-AAAAA-NH2.pdb` and `Ac-AAAAA-OH.pdb`, or with glycine
 or proline at the titrating end (`H-GAAAA-NH2`, `H-PAAAA-NH2`, `Ac-AAAAG-OH`, `Ac-AAAAP-OH`), all in
-`protonica/data/pdbs`. Build it with the terminus as the only site, `titratableResidues=[]` and
-`termini=[(0, "N")]` (or `[(5, "C")]` for the C terminus, residue 5 after the acetyl), and file the result
+`protonica/data/pdbs`. Build it with the terminus as the only site, `residues=[]` and `termini=True`
+(the capped end is no terminus that titrates, so `True` selects the one that is left), and file the result
 under the site's `referenceKey`, which is the family's name rather than the residue template's.
 
 A carboxyl terminus is calibrated like a carboxylate, over its four acid placements. The neutral proline
@@ -126,7 +125,7 @@ the combination is $-k_\mathrm{B}T \ln \frac{1}{N}\sum_j e^{-\Delta G_j/k_\mathr
 degeneracy-free convention seen from the other end:
 
 ```python
-# with sim built from H-PAAAA-NH2 and termini=[(0, "N")]
+# with sim built from H-PAAAA-NH2, residues=[] and termini=True
 site = sim.titrationSites[0]
 edges, side = channelEdges(site, "default")           # [(0, 1), (0, 2)], "deprotonated"
 result = channelChargingFreeEnergy(sim, edges, side, protocol)

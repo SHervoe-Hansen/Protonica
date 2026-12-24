@@ -12,6 +12,7 @@ MD and are not computed here.
 import json
 import math
 import os
+import warnings
 
 import numpy as np
 import pytest
@@ -58,7 +59,6 @@ from ._amber_inputs import amber_input
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _XML = os.path.join(_ROOT, "protonica", "data", "amber10-constph.xml")
-_HDEF = os.path.join(_ROOT, "protonica", "data", "carboxylprotons.xml")
 
 
 # ---------------------------------------------------------------------------
@@ -352,7 +352,7 @@ def test_build_solvated_model_compound_and_calibrate(tmp_path):
     # unconverged protocol): build ACE-CYS-NME -> solvate (PME) -> minimize -> charging FE.
     cphFF = CpHForceField(_XML)
     sim = buildSolvatedModelCompound(
-        amber_input("CYS"), cphFF, hydrodefXML=_HDEF,
+        amber_input("CYS"), cphFF,
         extraForcefieldFiles=["tip3p.xml"],
         padding=1.2, nonbondedCutoff=1.0, minimizeIterations=25,
     )
@@ -383,7 +383,7 @@ def test_calibrate_reference_energies_driver_end_to_end(tmp_path):
     result = calibrateReferenceEnergies(
         {"CYS": pdbs["CYS"]},
         forcefieldFiles=[_XML, "tip3p.xml"],
-        hydrodefXML=_HDEF, protocol=protocol,
+        protocol=protocol,
         solvation={"padding": 1.0, "nonbondedCutoff": 1.0, "minimizeIterations": 15},
         outputPath=out, verbose=False,
     )
@@ -410,7 +410,7 @@ def test_calibrate_reference_energies_with_validation(tmp_path):
     result = calibrateReferenceEnergies(
         {"CYS": pdbs["CYS"]},
         forcefieldFiles=[_XML, "tip3p.xml"],
-        hydrodefXML=_HDEF, protocol=protocol,
+        protocol=protocol,
         validate=True, refineRounds=1,
         # Pin a cheap NCMC switch (the shipped default is the ~40 ps 400x50 protocol) so this
         # wiring test stays fast; it checks the fraction/refine plumbing, not acceptance.
@@ -497,7 +497,7 @@ def test_calibrate_reference_energies_of_another_force_field(tmp_path, monkeypat
     other = tmp_path / "other-constph.xml"
     text = open(_XML).read()
     other.write_text(text.replace("</ForceField>", "<!-- not the shipped file -->\n</ForceField>"))
-    common = dict(forcefieldFiles=[str(other), "tip3p.xml"], hydrodefXML=_HDEF,
+    common = dict(forcefieldFiles=[str(other), "tip3p.xml"],
                   protocol=CalibrationProtocol(**_TINY), validate=True, refineRounds=1,
                   solvation=dict(_CHEAP_SOLVATION), verbose=False)
     import protonica.calibration as calibration
@@ -534,7 +534,7 @@ def test_the_shipped_label_is_refused_for_states_another_file_brings(tmp_path, m
     out = tmp_path / "gref.json"
     with pytest.raises(ValueError, match=r"my_cys\.xml.*forcefield="):
         calibrateReferenceEnergies(
-            {"CYS": pdbs["CYS"]}, forcefieldFiles=[_XML, "tip3p.xml", str(mine)], hydrodefXML=_HDEF,
+            {"CYS": pdbs["CYS"]}, forcefieldFiles=[_XML, "tip3p.xml", str(mine)],
             protocol=CalibrationProtocol(**_TINY), solvation=dict(_CHEAP_SOLVATION),
             outputPath=str(out), verbose=False)
     assert not out.exists()
@@ -560,7 +560,7 @@ def test_a_calibration_of_the_hybrid_engine_is_labelled_with_its_reference_model
         solvation = {} if engine is None else {"engine": engine}
         with pytest.raises(Built) as stopped:
             calibrateReferenceEnergies({"CYS": pdbs["CYS"]}, forcefieldFiles=[_XML, "tip3p.xml"],
-                                       hydrodefXML=_HDEF, solvation=solvation, verbose=False, **settings)
+                                       solvation=solvation, verbose=False, **settings)
         return str(stopped.value)
 
     assert label() == "charge_accumulation"
@@ -585,13 +585,88 @@ def test_calibrate_reference_energies_of_a_structure_with_two_sites(tmp_path):
     with open(path, "w") as handle:
         app.PDBFile.writeFile(modeller.topology, modeller.positions, handle)
     result = calibrateReferenceEnergies(
-        {"CYS_LYS": str(path)}, forcefieldFiles=[_XML, "tip3p.xml"], hydrodefXML=_HDEF,
+        {"CYS_LYS": str(path)}, forcefieldFiles=[_XML, "tip3p.xml"],
         protocol=CalibrationProtocol(**_TINY), validate=True, refineRounds=1,
         solvation=dict(_CHEAP_SOLVATION), verbose=False)
     assert set(result) == {"CYS", "LYS"}
     for residue in ("CYS", "LYS"):
         cal = result[residue]["default"]
         assert math.isfinite(cal.deltaG) and cal.deltaGRefined is not None
+
+
+# --- which sites a model compound gets ------------------------------------------------------
+
+def _sites_of(source, forcefield=_XML, **selection):
+    """The sites of the simulation that ``buildSolvatedModelCompound`` makes of a structure."""
+    simulation = buildSolvatedModelCompound(
+        source, CpHForceField(forcefield), extraForcefieldFiles=["tip3p.xml"], padding=0.8,
+        nonbondedCutoff=0.7, minimize=False, platform=Platform.getPlatformByName("Reference"),
+        referenceEnergies={"metadata": {"units": "kJ/mol"}, "residues": {}}, **selection)
+    return [(site.residueIndex, site.residueName, site.referenceKey) for site in simulation.titrationSites]
+
+
+def _two_compounds():
+    """ACE-CYS-NME and ACE-LYS-NME in one structure, 2.5 nm apart."""
+    from openmm import app
+    pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
+    cys, lys = app.PDBFile(pdbs["CYS"]), app.PDBFile(pdbs["LYS"])
+    modeller = app.Modeller(cys.topology, cys.positions)
+    modeller.add(lys.topology, [p + mm.Vec3(2.5, 0.0, 0.0) * u.nanometer for p in lys.positions])
+    return modeller
+
+
+def test_a_model_compound_titrates_the_side_chains_it_is_asked_for():
+    """
+    ``residues=`` is that of ``CpHModeller.addTitratableHydrogens``: every residue that titrates
+    when nothing is said, a residue name, or residues of the structure's own topology. The sites
+    come in the order of the residues, whatever the order they are asked for in.
+    """
+    assert _sites_of(_two_compounds()) == [(1, "CYS", "CYS"), (4, "LYS", "LYS")]
+    assert _sites_of(_two_compounds(), residues=["LYS"]) == [(4, "LYS", "LYS")]
+    source = _two_compounds()
+    residues = list(source.topology.residues())
+    assert _sites_of(source, residues=[residues[4], residues[1]]) == [(1, "CYS", "CYS"), (4, "LYS", "LYS")]
+    assert _sites_of(_two_compounds(), residues=(residues[1].name,)) == [(1, "CYS", "CYS")]
+
+
+@pytest.mark.parametrize("structure, site", [("H-AAAAA-NH2.pdb", (0, "NALA", "NTERM")),
+                                             ("Ac-AAAAA-OH.pdb", (5, "CALA4", "CTERM"))])
+def test_a_model_compound_titrates_the_terminus_it_is_asked_for(structure, site):
+    """
+    ``termini=`` is that of the modeller as well: ``True`` for every terminus that titrates, which
+    in a pentapeptide with one end capped is the other end, or the residue with ``"N"`` or ``"C"``.
+    """
+    from openmm import app
+    path = os.path.join(_ROOT, "protonica", "data", "pdbs", structure)
+    ff19sb = os.path.join(_ROOT, "protonica", "data", "ff19SB-constph.xml")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                   # nothing is left out, so nothing is warned of
+        assert _sites_of(app.PDBFile(path), ff19sb, residues=[], termini=True) == [site]
+    source = app.PDBFile(path)
+    residue = list(source.topology.residues())[site[0]]
+    assert _sites_of(source, ff19sb, residues=[], termini=[(residue, site[1][0])]) == [site]
+    assert _sites_of(app.PDBFile(path), ff19sb) == []    # no side chain titrates, and no terminus unasked
+
+
+@pytest.mark.parametrize("selection, message", [
+    ({"residues": [1]}, "residues= takes residue names and Residue objects; got 1"),
+    ({"termini": [(0, "N")]}, r"termini= takes a list of \(residue, 'N' or 'C'\) pairs; got \(0, 'N'\)"),
+    ({"termini": None}, "termini= takes False"),
+])
+def test_a_model_compound_is_not_selected_by_residue_index(selection, message):
+    """The selection by index went with the builder: it is refused as the modeller refuses it,
+    before anything is solvated."""
+    with pytest.raises(TypeError, match=message):
+        _sites_of(_two_compounds(), **selection)
+
+
+def test_the_keywords_of_the_builder_are_gone_from_the_calibration():
+    with pytest.raises(TypeError, match="hydrodefXML"):
+        buildSolvatedModelCompound(_two_compounds(), CpHForceField(_XML), hydrodefXML="definitions.xml")
+    with pytest.raises(TypeError, match="titratableResidues"):
+        buildSolvatedModelCompound(_two_compounds(), CpHForceField(_XML), titratableResidues=[1])
+    with pytest.raises(TypeError, match="hydrodefXML"):
+        calibrateReferenceEnergies({}, forcefieldFiles=[_XML, "tip3p.xml"], hydrodefXML="definitions.xml")
 
 
 # --- MBAR estimator + macrostate (Boltzmann) combination of degenerate microstates ----------

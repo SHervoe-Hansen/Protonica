@@ -92,7 +92,7 @@ from openmm import unit as u
 from ._quantities import inUnit
 from .cphforcefield import CpHForceField
 from .integrator import createCpHMDIntegrator
-from .protonationbuilder import ProtonationBuilder
+from .modeller import CpHModeller
 from .titration_data import ProtonationState, TitrationSite
 
 if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
@@ -179,10 +179,9 @@ class CalibrationProtocol:
 
 def buildSolvatedModelCompound(
     source, forcefield: CpHForceField, *,
-    hydrodefXML: Optional[str] = None,
     extraForcefieldFiles: Sequence[str] = (),
-    titratableResidues: Optional[Sequence[int]] = None,
-    termini: Optional[Sequence[Tuple[int, str]]] = None,
+    residues=None,
+    termini=False,
     waterModel: str = "tip3p",
     padding: u.Quantity = 1.2 * u.nanometers,
     ionicStrength: u.Quantity = 0.0 * u.molar,
@@ -211,10 +210,10 @@ def buildSolvatedModelCompound(
     """
     Prepare a solvated model-compound simulation ready for :func:`calibrateSite`.
 
-    Builds the titratable site(s) on ``source`` (e.g. a capped ACE-X-NME structure), solvates
-    it in an explicit-water PME box, minimizes, and wraps everything as a
-    :class:`~protonica.cphsimulation.CpHSimulation` on the chosen platform. Waters are appended
-    after the solute, so the titration sites' atom indices are preserved by solvation.
+    Makes the titratable site(s) of ``source`` (e.g. a capped ACE-X-NME structure) with a
+    :class:`~protonica.modeller.CpHModeller`, solvates it in an explicit-water PME box, minimizes,
+    and wraps everything as a :class:`~protonica.cphsimulation.CpHSimulation` on the chosen
+    platform. The sites are in the order of their residues.
 
     Parameters
     ----------
@@ -225,20 +224,21 @@ def buildSolvatedModelCompound(
         The constant-pH force field. It must be able to parameterize the water model -- pass
         the water/ion XML(s) via ``extraForcefieldFiles`` (e.g. ``["tip3p.xml"]``) if the
         force field does not already include them (they are loaded in place).
-    hydrodefXML : str, optional
-        Hydrogen-definition XML for the builder; defaults to the bundled carboxyl definitions.
     extraForcefieldFiles : sequence of str, optional
         Additional force-field XML files (water, ions) to load into ``forcefield`` before
         solvation.
-    titratableResidues : sequence of int, optional
-        Residue indices to activate; defaults to every titratable residue the builder finds.
-    termini : sequence of (int, str), optional
-        Chain termini to activate, ``(residueIndex, "N" or "C")`` (see
-        :meth:`~protonica.protonationbuilder.ProtonationBuilder.initializeTitrationSites`); their
-        sites follow the side-chain sites.
+    residues : list, optional
+        The side chains to titrate, as
+        :meth:`~protonica.modeller.CpHModeller.addTitratableHydrogens` takes them: ``None`` (the
+        default) for every residue that titrates, or a list of residue names (``"ASP"``) and
+        ``Residue`` objects of ``source.topology``; an empty list for none.
+    termini : bool or list, default=False
+        The chain termini to titrate, as the same method takes them: ``False`` for none, ``True``
+        for every terminus the force field titrates, or a list of ``(residue, "N" or "C")`` with
+        ``Residue`` objects of ``source.topology``.
     waterModel : str, default="tip3p"
-        Water model passed to ``Modeller.addSolvent`` (for a four-site water such as OPC, the
-        four-site geometry ``"tip4pew"``, with the water's own XML among ``extraForcefieldFiles``).
+        Water model passed to :meth:`~protonica.modeller.CpHModeller.addSolvent` (``"opc"`` for
+        OPC, with the water's own XML among ``extraForcefieldFiles``).
     padding : openmm.unit.Quantity or float, default=1.2 nm
         Solvent padding; a bare number is in nm. Must keep the box edge above
         ``2 * nonbondedCutoff``.
@@ -334,18 +334,8 @@ def buildSolvatedModelCompound(
     for xml in extraForcefieldFiles:
         forcefield.loadFile(xml)
 
-    builder = (ProtonationBuilder(source, forcefield, hydrodefXML=hydrodefXML)
-               if hydrodefXML is not None else ProtonationBuilder(source, forcefield))
-    if titratableResidues is None:
-        titratableResidues = [idx for idx, _name in builder.findTitratableResidues()]
-    sites = builder.initializeTitrationSites(
-        list(titratableResidues), addHydrogen=True, autoFixH=True,
-        verbose=False, platform=platform, termini=termini,
-    )
-
-    # noinspection PyTypeChecker
-    #   getPositions returns a Sequence[Vec3]; Modeller's stub types positions as list.
-    modeller = app.Modeller(builder.getTopology(), builder.getPositions())
+    modeller = CpHModeller(source.topology, source.positions)
+    modeller.addTitratableHydrogens(forcefield, residues=residues, termini=termini, platform=platform)
     modeller.addSolvent(
         forcefield, model=waterModel, padding=padding * u.nanometers,
         ionicStrength=ionicStrength * u.molar, neutralize=neutralize,
@@ -383,7 +373,7 @@ def buildSolvatedModelCompound(
         langevinStepSize=timestep,
     )
     simulation = CpHSimulation(
-        modeller.topology, system, integrator, sites,
+        modeller.topology, system, integrator, modeller.getTitrationSites(),
         platform=platform, platformProperties=platformProperties, moveSet=moveSet,
         referenceEnergies=referenceEnergies, seed=seed, engine=engine,
     )
@@ -1630,12 +1620,12 @@ def carboxylateSymmetryReport(
     **Rotamer naming.** ``syn``/``anti`` here are the chemists' labels, read off the
     ``H-O-C=O`` dihedral: syn (Z) is the proton eclipsing the carbonyl (~0 deg), anti (E)
     points away (~180 deg). Measured on the AMBER/tleap reference structures and reproduced by
-    the builder (see ``protonationbuilder.CARBOXYL_GEOMETRY`` and
+    the modeller (see ``modeller.CARBOXYL_GEOMETRY`` and
     ``tests/test_hydrogen_placement.py``), the FIRST-numbered proton on each oxygen
     (HD11/HD21, HE11/HE21) is the syn one -- the rotamer ~2 kcal/mol more stable that carries
-    ~95% of the macrostate weight -- and the second-numbered is anti. Beware the builder's own
+    ~95% of the macrostate weight -- and the second-numbered is anti. Beware the modeller's own
     ``cis``/``trans`` vocabulary: it classifies by the ``C-C-O-H`` dihedral, which for a planar
-    carboxyl differs from ``H-O-C=O`` by exactly 180 deg, so the builder's "trans" IS syn.
+    carboxyl differs from ``H-O-C=O`` by exactly 180 deg, so the modeller's "trans" IS syn.
     Mixing the two conventions is how these labels were once swapped here.
 
     Parameters
@@ -2099,8 +2089,8 @@ def discoverModelCompounds(directory: Optional[str] = None,
     Find capped model-compound structures in a directory, keyed by residue name.
 
     Matches ``ACE-<NAME>-NME.pdb`` files and returns ``{NAME: path}`` (e.g. ``ACE-ASP-NME.pdb``
-    -> ``"ASP"``). These carry standard residue names; the builder maps them to the
-    constant-pH names (ASP -> AS4, HIS -> HIP, ...) when it builds the site.
+    -> ``"ASP"``). These carry standard residue names; the modeller maps them to the
+    constant-pH names (ASP -> AS4, HIS -> HIP, ...) when it makes the site.
 
     Parameters
     ----------
@@ -2221,7 +2211,6 @@ def calibrateReferenceEnergies(
     structures: Dict[str, str],
     forcefieldFiles: Sequence[str],
     *,
-    hydrodefXML: Optional[str] = None,
     protocol: Optional[CalibrationProtocol] = None,
     validate: bool = False,
     refineRounds: int = 2,
@@ -2253,7 +2242,7 @@ def calibrateReferenceEnergies(
 
     The interface is deliberately a plain ``{name: structure}`` mapping and a per-site loop, so
     it generalizes beyond amino acids: a small molecule / ligand with one or more titratable
-    groups slots in as another entry once the builder can construct its site(s). The free-energy
+    groups slots in as another entry once the modeller can make its site(s). The free-energy
     machinery is already species-agnostic; only the model-compound build is residue-specific
     today.
 
@@ -2266,8 +2255,6 @@ def calibrateReferenceEnergies(
     forcefieldFiles : sequence of str
         Force-field XML files. The first must be the constant-pH XML (with ``<Protons>``
         blocks); the rest (water, ions) are loaded into a fresh force field per structure.
-    hydrodefXML : str, optional
-        Hydrogen-definition XML for the builder (defaults to the bundled carboxyl definitions).
     protocol : CalibrationProtocol, optional
         Sampling schedule (defaults to :class:`CalibrationProtocol`).
     validate : bool, default=False
@@ -2347,7 +2334,6 @@ def calibrateReferenceEnergies(
         forcefield_obj = CpHForceField(forcefieldFiles[0])
         simulation = buildSolvatedModelCompound(
             PDBFile(path), forcefield_obj,
-            hydrodefXML=hydrodefXML,
             extraForcefieldFiles=list(forcefieldFiles[1:]),
             neutralize=neutralize, temperature=temperature,
             ionicStrength=ionicStrength,

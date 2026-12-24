@@ -77,8 +77,10 @@ sim = buildSolvatedModelCompound(
 )
 ```
 
-By default every titratable residue in the structure is activated. Passing `titratableResidues=[...]`,
-a list of residue indices, restricts the set. The call also exposes the box padding, the water model,
+By default every titratable residue in the structure is activated. Passing `residues=[...]`, a list
+of residue names (`["ASP", "GLU"]`) or of `Residue` objects of the structure's topology, restricts the
+set, and `termini=True` adds the chain termini where the force field titrates them (both as
+{meth}`~protonica.modeller.CpHModeller.addTitratableHydrogens` takes them). The call also exposes the box padding, the water model,
 the nonbonded cutoff, the constraints, and whether to neutralize the box with an explicit co-ion at
 build time. The reference-energy scheme itself is chosen separately through `referenceModel`, and only
 the uniform-background scheme is calibrated at present (see {doc}`titration-settings`).

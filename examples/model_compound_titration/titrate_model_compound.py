@@ -59,7 +59,6 @@ print(f"Building solvated ACE-{residue}-NME  (engine: {engineName})")
 forcefield = CpHForceField(os.path.join(_DATA, "amber10-constph.xml"))
 sim = buildSolvatedModelCompound(
     app.PDBFile(os.path.join(_DATA, "pdbs", f"ACE-{residue}-NME.pdb")), forcefield,
-    hydrodefXML=os.path.join(_DATA, "carboxylprotons.xml"),
     extraForcefieldFiles=["tip3p.xml"],
     padding=1.2 * u.nanometer,
     temperature=298.15 * u.kelvin,

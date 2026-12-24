@@ -43,7 +43,6 @@ from protonica.analysis import TitrationCurves
 sim = buildSolvatedModelCompound(
     app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")),
     CpHForceField(str(DATA_DIR / "amber10-constph.xml")),
-    hydrodefXML=str(DATA_DIR / "carboxylprotons.xml"),
     extraForcefieldFiles=["tip3p.xml"],
     padding=1.2 * u.nanometer,
     temperature=298.15 * u.kelvin,

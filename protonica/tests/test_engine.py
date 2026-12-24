@@ -392,7 +392,7 @@ def test_the_model_compound_builder_takes_an_engine():
         return buildSolvatedModelCompound(
             app.PDBFile(discoverModelCompounds(os.path.join(data, "pdbs"))["CYS"]),
             CpHForceField(os.path.join(data, "amber10-constph.xml")),
-            hydrodefXML=os.path.join(data, "carboxylprotons.xml"), extraForcefieldFiles=["tip3p.xml"],
+            extraForcefieldFiles=["tip3p.xml"],
             padding=0.8, nonbondedCutoff=0.7, minimize=False, platform=_REFERENCE, seed=7,
             referenceEnergies={"metadata": {"units": "kJ/mol"}, "residues": {}}, **settings)
 

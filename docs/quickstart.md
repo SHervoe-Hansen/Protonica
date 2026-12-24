@@ -20,7 +20,6 @@ ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
 #    calibrated at 1 bar), and returns a ready-to-run CpHSimulation.
 sim = buildSolvatedModelCompound(
     app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")), ff,
-    hydrodefXML=str(DATA_DIR / "carboxylprotons.xml"),
     extraForcefieldFiles=["tip3p.xml"],
     padding=1.2 * u.nanometer,
     temperature=298.15 * u.kelvin,

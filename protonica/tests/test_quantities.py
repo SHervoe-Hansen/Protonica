@@ -102,7 +102,7 @@ def _cysteine(**settings):
     random.seed(7)                                                    # Modeller places hydrogens and ions
     return buildSolvatedModelCompound(
         app.PDBFile(pdbs["CYS"]), CpHForceField(os.path.join(_DATA, "amber10-constph.xml")),
-        hydrodefXML=os.path.join(_DATA, "carboxylprotons.xml"), extraForcefieldFiles=["tip3p.xml"],
+        extraForcefieldFiles=["tip3p.xml"],
         minimize=False, platform=REFERENCE, referenceEnergies=dict(_BLANK),
         engine=NCMCEngine(perturbationSteps=4, propagationSteps=2),
         **{"seed": 7, **settings})                                        # the seed a barostat is given
