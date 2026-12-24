@@ -615,6 +615,17 @@ def test_what_is_no_file_is_not_replaced_by_a_log(tmp_path, make):
         with pytest.raises(ValueError, match="log '.*pipe' is no regular file"):
             make(pipe, append=append)
     assert (directory / "kept.txt").read_text() == "kept" and pipe.is_fifo()
+    # Nor is a path that names no file: the log would be made under another name than the one
+    # that was given, the one before the separator, where a file may stand that nobody removed.
+    (tmp_path / "is.pro").write_text("kept")
+    for nameless in (str(tmp_path / "is.pro") + os.sep, str(tmp_path / "new.pro") + os.sep, ""):
+        for append in (False, True):
+            with pytest.raises(ValueError, match="log '.*' names no file"):
+                if make is _frames:                        # its trajectory has a name of its own here
+                    FrameLogReporter(app.XTCReporter(str(tmp_path / "run.xtc"), 2), nameless, append=append)
+                else:
+                    make(nameless, append=append)
+    assert (tmp_path / "is.pro").read_text() == "kept" and not (tmp_path / "new.pro").exists()
 
 
 def test_a_device_is_not_replaced_by_a_log(tmp_path):
@@ -712,9 +723,9 @@ def test_two_reporters_on_one_log_are_stopped_before_they_overwrite_each_other(t
     sim.reporters += [ProtonationReporter(path, 5), ProtonationReporter(path, 10)]
     # Two new ones: the second finds the log the first has just started, and does not empty it.
     with pytest.raises(FileExistsError, match=r"A file stands at '.*states.pro', where this reporter is to start "
-                                              r"its protonation log, though the reporter removed what stood "
-                                              r"there when it was made: another reporter given the same file"
-                       ) as refused:
+                                              r"its protonation log, and it has come there since the reporter "
+                                              r"was made \(which removed what stood there then\): another "
+                                              r"reporter given the same file") as refused:
         sim.run(40)
     assert "changed its directory" not in str(refused.value)         # the path is absolute
     assert sim.currentStep == 0 and _recorded(path) == []
@@ -909,6 +920,16 @@ def test_a_reporter_whose_log_could_not_be_started_may_be_asked_again(tmp_path, 
         with monkeypatch.context() as patched:
             patched.setattr(cph_io, "_sync_file", full)
             with pytest.raises(OSError, match="No space left"):
+                sim.run(4)
+        assert sim.currentStep == 0 and not path.exists()
+        # The header is written, and the log cannot be opened to write its records (no descriptor
+        # is left): a log with a header and no writer is not left behind either.
+        def none_left(cls, path, **options):
+            raise OSError(24, "Too many open files")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(cph_io.CpHMDLogWriter, "openExisting", classmethod(none_left))
+            with pytest.raises(OSError, match="Too many open files"):
                 sim.run(4)
         assert sim.currentStep == 0 and not path.exists()
         sim.run(4)

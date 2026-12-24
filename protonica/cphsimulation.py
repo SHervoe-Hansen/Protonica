@@ -268,7 +268,10 @@ def _checkedSaveTarget(file: Any, name: str, nothing: Any) -> Any:
             raise IsADirectoryError(f"{name} is '{file}', which is a directory.")
         # The directory as the operating system reads it: '..' behind a symbolic link is the
         # directory above what the link points to, not the one the link is in.
-        directory = os.path.realpath(os.path.dirname(file) or os.curdir)
+        try:
+            directory = os.path.realpath(os.path.dirname(file) or os.curdir)
+        except ValueError as error:                        # a name that no directory can have
+            raise ValueError(f"{name} is {file!r}, which names no file ({error}).") from None
         if not os.path.isdir(directory):
             raise FileNotFoundError(f"{name} is '{file}', and the directory '{directory}' does not exist.")
         if not os.access(directory, os.W_OK | os.X_OK):    # to make a file in it takes both
@@ -276,20 +279,35 @@ def _checkedSaveTarget(file: Any, name: str, nothing: Any) -> Any:
         # The rest is asked of the file system, in the way the file will be written: under a
         # temporary name beside it, '<file>.<number>.tmp', that is then renamed (OpenMM's
         # safesave). A name too long for that, or one the file system does not take, is found here.
+        # ``probe`` is the temporary file while this call has one to remove: it is named before it
+        # is made, so that an interrupt which comes when it has just been made does not leave it.
+        probe = None
         try:
             for number in itertools.count():
-                try:
-                    with open(f"{file}.{number}.tmp", "x"):
-                        pass
-                except FileExistsError:
+                candidate = f"{file}.{number}.tmp"
+                if os.path.lexists(candidate):             # another's, or left from another time
                     continue
-                os.remove(f"{file}.{number}.tmp")
+                try:
+                    probe = candidate
+                    with open(candidate, "x"):
+                        pass
+                except FileExistsError:                    # another made it first: it stays
+                    probe = None
+                    continue
+                os.remove(candidate)
+                probe = None
                 break
         except ValueError as error:                        # a name that no file can have
             raise ValueError(f"{name} is {file!r}, which names no file ({error}).") from None
         except OSError as error:
             raise OSError(error.errno, f"{name} is '{file}', which cannot be written beside "
                                        f"('{file}.{number}.tmp': {error.strerror})") from None
+        finally:
+            if probe is not None:                          # stopped with the file made, or not made
+                try:
+                    os.remove(probe)
+                except (OSError, ValueError):              # not there, or a name no file can have
+                    pass
         return file
     if not callable(getattr(file, "write", None)):
         raise TypeError(f"{name} has to be a file name or an open file, not {file!r}.")

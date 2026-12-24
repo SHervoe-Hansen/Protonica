@@ -115,10 +115,14 @@ def _prepareLogFile(path: str, kind: str, append: bool) -> None:
     A path that is a symbolic link stays one. The file it points to is removed and the new log is
     written through the link, into the file an OpenMM reporter would have emptied. What is no file
     is refused: a log is read back while it is written, which a device or a pipe does not allow,
-    and removing one would do harm.
+    and removing one would do harm. So is a path that names no file, one that is empty or ends in
+    a separator: the log would be made under another name than the one that was given.
     """
     if os.path.isdir(path):
         raise IsADirectoryError(f"The {kind} '{path}' is a directory.")
+    if not os.path.basename(path):
+        raise ValueError(f"The {kind} {path!r} names no file: a path that ends in a separator, "
+                         f"or is empty, is a directory's.")
     if os.path.exists(path) and not os.path.isfile(path):
         raise ValueError(f"The {kind} '{path}' is no regular file. A log is read back while it is "
                          f"written, which a device or a pipe does not allow.")
@@ -137,8 +141,8 @@ def _newLog(path: str, header: dict, kind: str, sync: bool) -> CpHMDLogWriter:
     What stood at its path was removed when the reporter was made. A file that stands there now
     was put there since, which another reporter given the same file does when it is first asked:
     that log is not written over, and this reporter is refused, before a step is taken. (A log
-    that this reporter could not finish creating, on a full disk, say, is not left there: the
-    reporter may be asked again.)
+    that this reporter could not finish creating, on a full disk or when it was interrupted, is
+    not left there: the reporter may be asked again.)
     """
     try:
         return CpHMDLogWriter.create(path, header, overwrite=False, sync=sync)
@@ -150,10 +154,11 @@ def _newLog(path: str, header: dict, kind: str, sync: bool) -> CpHMDLogWriter:
             f" Or the process has changed its directory since the reporter was made: '{path}' is "
             f"a relative path, and the file is that of the directory the process is in now.")
         raise FileExistsError(
-            f"A file stands at '{path}', where this reporter is to start its {kind}, though the "
-            f"reporter removed what stood there when it was made: another reporter given the same "
-            f"file has started its log there, most likely. A log has one writer, and two would "
-            f"overwrite each other's records; give each reporter a file of its own.{moved}") from None
+            f"A file stands at '{path}', where this reporter is to start its {kind}, and it has "
+            f"come there since the reporter was made (which removed what stood there then): "
+            f"another reporter given the same file has started its log there, most likely. A log "
+            f"has one writer, and two would overwrite each other's records; give each reporter a "
+            f"file of its own.{moved}") from None
 
 
 def _headerToContinue(path: str, kind: str) -> dict:

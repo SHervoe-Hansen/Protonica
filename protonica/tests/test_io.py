@@ -18,6 +18,9 @@ import math
 import os
 import stat
 import struct
+import subprocess
+import sys
+import textwrap
 
 import pytest
 import openmm as mm
@@ -795,6 +798,10 @@ def test_a_new_log_is_not_made_over_a_file_that_is_there(tmp_path):
     for path in (link, target):
         with pytest.raises(FileExistsError):
             CpHMDLogWriter.create(str(path), _header(), sync=False)
+    # What is no regular file is a file that is there, too: a device is written into only when
+    # the caller says so.
+    with pytest.raises(FileExistsError):
+        CpHMDLogWriter.create(os.devnull, _header(), sync=False)
 
 
 @pytest.mark.parametrize("length", [2**64 - 1, 2**40, 10**6])
@@ -872,7 +879,191 @@ def test_a_log_that_could_not_be_started_is_not_left_in_the_way(tmp_path, monkey
         with pytest.raises(OSError, match="symbolic links") as refused:
             CpHMDLogWriter.create(str(loop), _header(), overwrite=overwrite, sync=False)
         assert refused.value.errno == errno.ELOOP and not isinstance(refused.value, FileExistsError)
+        assert refused.value.filename == os.path.join(os.path.realpath(tmp_path), "loop.logbin")
         assert loop.is_symlink()
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit, GeneratorExit, OSError])
+@pytest.mark.parametrize("through", ["create()", "the function that makes the file"])
+def test_a_log_that_is_stopped_when_its_file_has_just_been_made_is_not_left(tmp_path, monkeypatch, stop, overwrite,
+                                                                           through):
+    # An interrupt does not wait for a statement to end: it may come when the file exists and
+    # nothing has been said of it yet. Whatever stops the call there, the file goes again, also
+    # where a log that was there has been removed to make room. The function that makes the file
+    # removes it, and so does create(), which calls it: each is asked, the function by itself.
+    path = tmp_path / "new.logbin"
+    if overwrite:
+        CpHMDLogWriter.create(str(path), _header(system_name="before"), sync=False).close()
+    made = []
+
+    def made_and_stopped(name, mode="r", *args, **kwargs):
+        handle = open(name, mode, *args, **kwargs)
+        if "x" in mode:
+            made.append(name)
+            handle.close()
+            raise stop()
+        return handle
+
+    monkeypatch.setattr(cph_io, "open", made_and_stopped, raising=False)
+    with pytest.raises(stop):
+        if through == "create()":
+            CpHMDLogWriter.create(str(path), _header(), overwrite=overwrite, sync=False)
+        else:
+            cph_io._write_new_file(str(path), _header(), overwrite=overwrite)
+    assert made == [os.path.realpath(path)] and list(tmp_path.iterdir()) == []
+    monkeypatch.undo()
+    CpHMDLogWriter.create(str(path), _header(), sync=False).close()
+    assert loadLog(str(path))["records"] == []
+
+
+def test_a_second_interrupt_that_stops_the_removal_leaves_no_log_either(tmp_path, monkeypatch):
+    # Whoever presses Ctrl-C twice may stop the removal of the unfinished file as well. The
+    # function that made the file has put its name where create() finds it, and takes it out only
+    # when the file is gone: create() removes what the function was kept from removing.
+    path = tmp_path / "new.logbin"
+    unlink, stopped = os.unlink, []
+
+    def interrupted(handle):
+        raise KeyboardInterrupt
+
+    def interrupted_once(name, **options):
+        if not stopped:
+            stopped.append(name)
+            raise KeyboardInterrupt
+        return unlink(name, **options)
+
+    monkeypatch.setattr(cph_io, "_sync_file", interrupted)
+    monkeypatch.setattr(os, "unlink", interrupted_once)
+    with pytest.raises(KeyboardInterrupt):
+        CpHMDLogWriter.create(str(path), _header(), sync=False)
+    assert stopped == [os.path.realpath(path)] and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("stop", [OSError(errno.EMFILE, "Too many open files"), KeyboardInterrupt()],
+                         ids=["no descriptor", "interrupt"])
+def test_a_log_that_gets_no_writer_is_not_left(tmp_path, monkeypatch, stop):
+    # The header is written, and the log cannot be opened to append to. A log with a header and
+    # nobody to write it would be in the way of the next attempt, as a file of somebody else's.
+    path = tmp_path / "new.logbin"
+
+    def fails(cls, path, **options):
+        raise stop
+
+    monkeypatch.setattr(CpHMDLogWriter, "openExisting", classmethod(fails))
+    for overwrite in (False, True, True):                  # the third time over nothing
+        with pytest.raises(type(stop)):
+            CpHMDLogWriter.create(str(path), _header(), overwrite=overwrite, sync=False)
+        assert list(tmp_path.iterdir()) == []
+    # What the call did not make, it does not remove: a pipe that the header was written into.
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)    # so that opening it for writing returns
+    monkeypatch.setattr(cph_io, "_sync_file", lambda handle: None)     # a pipe cannot be synced
+    try:
+        with pytest.raises(type(stop)):
+            CpHMDLogWriter.create(str(pipe), _header(), overwrite=True, sync=False)
+        assert stat.S_ISFIFO(os.stat(pipe).st_mode)
+    finally:
+        os.close(reader)
+    monkeypatch.undo()
+    CpHMDLogWriter.create(str(path), _header(), sync=False).close()
+    assert loadLog(str(path))["records"] == []
+
+
+def test_an_interrupt_between_the_header_and_the_opening_leaves_no_log(tmp_path):
+    # create() writes the header and then opens the log to append to. No instant between the two
+    # is uncovered: an interrupt that is raised when the first has just returned finds the file
+    # named where the method removes it from. (A trace function raises it there, at the first
+    # line of create() that runs after the header is written.)
+    path = tmp_path / "new.logbin"
+    create, write = CpHMDLogWriter.create.__func__.__code__, cph_io._write_new_file.__code__
+    written = []
+
+    def in_write(frame, event, argument):
+        if event == "return":
+            written.append(True)
+        return in_write
+
+    def in_create(frame, event, argument):
+        if event == "line" and written:
+            raise KeyboardInterrupt
+        return in_create
+
+    def tracer(frame, event, argument):
+        return in_create if frame.f_code is create else in_write if frame.f_code is write else None
+
+    before = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            CpHMDLogWriter.create(str(path), _header(), sync=False)
+    finally:
+        sys.settrace(before)
+    assert written and list(tmp_path.iterdir()) == []
+
+
+def test_a_file_that_another_made_in_the_same_instant_is_not_removed(tmp_path, monkeypatch):
+    # The path was free when it was looked at and is taken when the file is to be made: the
+    # exclusive open refuses, and what stands there is another's log, which stays.
+    path = tmp_path / "taken.logbin"
+    with CpHMDLogWriter.create(str(path), _header(system_name="another's"), sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+    monkeypatch.setattr(os.path, "lexists", lambda name: False)      # it was not there a moment ago
+    with pytest.raises(FileExistsError):
+        CpHMDLogWriter.create(str(path), _header(), sync=False)
+    monkeypatch.undo()
+    taken = loadLog(str(path))
+    assert taken["system_name"] == "another's" and [r["step"] for r in taken["records"]] == [1]
+
+
+def test_what_stopped_a_log_is_not_hidden_by_a_removal_that_fails(tmp_path, monkeypatch):
+    # The file that could not be finished cannot be removed either: the caller is told why the
+    # log was not written, which is what there is to act on.
+    path = tmp_path / "new.logbin"
+
+    def full(handle):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def refusing(name, **options):
+        raise PermissionError(errno.EACCES, "Permission denied", name)
+
+    monkeypatch.setattr(cph_io, "_sync_file", full)
+    monkeypatch.setattr(os, "unlink", refusing)
+    with pytest.raises(OSError, match="No space left") as stopped:
+        CpHMDLogWriter.create(str(path), _header(), sync=False)
+    assert stopped.value.errno == errno.ENOSPC
+    monkeypatch.undo()
+    path.unlink()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="the superuser is refused nothing")
+def test_a_log_is_replaced_only_where_its_file_and_its_directory_allow(tmp_path):
+    # create(overwrite=True) removes the log and makes a new file, which the directory decides.
+    # A log that was write-protected is kept all the same, as it was when logs were emptied in
+    # place; and one in a directory that cannot be written to stays, whatever it allows itself.
+    folder = tmp_path / "logs"
+    folder.mkdir()
+    path, link = folder / "kept.logbin", tmp_path / "link.logbin"
+    with CpHMDLogWriter.create(str(path), _header(system_name="kept"), sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+    link.symlink_to(path)
+    path.chmod(0o400)
+    for name in (path, link):
+        with pytest.raises(PermissionError) as refused:
+            CpHMDLogWriter.create(str(name), _header(), overwrite=True, sync=False)
+        assert refused.value.errno == errno.EACCES and refused.value.filename == os.path.realpath(path)
+    path.chmod(0o600)
+    folder.chmod(0o500)
+    try:
+        with pytest.raises(PermissionError):
+            CpHMDLogWriter.create(str(path), _header(), overwrite=True, sync=False)
+    finally:
+        folder.chmod(0o700)
+    kept = loadLog(str(path))
+    assert kept["system_name"] == "kept" and [r["step"] for r in kept["records"]] == [1]
+    CpHMDLogWriter.create(str(link), _header(system_name="new"), overwrite=True, sync=False).close()
+    assert link.is_symlink() and loadLog(str(path))["system_name"] == "new"
 
 
 def test_a_log_that_is_replaced_is_a_new_file_and_its_old_writer_is_told(tmp_path):
@@ -965,6 +1156,72 @@ def test_a_writer_that_is_dropped_unclosed_asks_its_file_like_one_that_is_closed
     del alone
     gc.collect()
     assert [r["step"] for r in loadLog(path)["records"]] == [1]
+
+
+def test_a_writer_that_is_collected_says_nothing_and_writes_what_waits(tmp_path, monkeypatch):
+    said = []
+    monkeypatch.setattr(sys, "unraisablehook", lambda unraisable: said.append(unraisable.exc_value))
+    # One that was never finished, as openExisting() leaves it when its file cannot be opened: it
+    # has nothing to close, and says so to nobody.
+    unfinished = CpHMDLogWriter.__new__(CpHMDLogWriter)
+    del unfinished
+    gc.collect()
+    assert said == []
+    # One whose file fails as it is closed.
+    path = str(tmp_path / "cycle.logbin")
+    failing = CpHMDLogWriter.create(path, _header(), sync=False)
+    handle, failing._file = failing._file, None            # close() meets an AttributeError
+    del failing
+    gc.collect()
+    handle.close()
+    assert said == []
+    # One in a reference cycle, which only the collector finds. It finalizes the objects of a
+    # cycle in the order they were made, and the file object, asked first, would close the file
+    # under the writer: the records that wait would be lost, or written unasked.
+    log = CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False)
+    for step in (1, 2):
+        log.append(step=step, time=0.0, pH=7.0, states=[0, 0])       # they wait
+    log.itself = log
+    del log
+    gc.collect()
+    assert said == [] and [r["step"] for r in loadLog(path)["records"]] == [1, 2]
+    # ... and it is asked as a writer that is closed is: not over another's records.
+    first = CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False)
+    for step in (1, 2):
+        first.append(step=step, time=0.0, pH=7.0, states=[0, 0])
+    first.itself = first
+    with CpHMDLogWriter.openExisting(path, sync=False) as second:
+        for step in (101, 102, 103):
+            second.append(step=step, time=0.0, pH=7.0, states=[1, 1])
+    del first
+    gc.collect()
+    assert said == [] and [r["step"] for r in loadLog(path)["records"]] == [101, 102, 103]
+
+
+def test_a_writer_alive_when_the_interpreter_ends_asks_its_file_as_well(tmp_path):
+    # When the interpreter shuts down, the modules are taken apart before the last objects go. A
+    # writer that is closed only then finds the module os gone; it has to ask its file all the
+    # same, or its waiting records go over those of the writer that continued the log.
+    path = tmp_path / "kept.logbin"
+    script = textwrap.dedent(f"""
+        import os, sys
+        import protonica
+        from protonica.io import CpHMDLogWriter
+        assert os.path.samefile(os.path.dirname(os.path.dirname(protonica.__file__)), os.getcwd()), protonica.__file__
+        path = sys.argv[1]
+        first = CpHMDLogWriter.create(path, {_header()!r}, sync=False)
+        for step in (1, 2):
+            first.append(step=step, time=0.0, pH=7.0, states=[0, 0])       # they wait
+        with CpHMDLogWriter.openExisting(path, sync=False) as second:
+            for step in (101, 102, 103):
+                second.append(step=step, time=0.0, pH=7.0, states=[1, 1])
+        sys.kept = first                                    # alive until the modules are gone
+    """)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(cph_io.__file__)))
+    done = subprocess.run([sys.executable, "-c", script, str(path)], cwd=root, capture_output=True, text=True,
+                          timeout=600)
+    assert done.returncode == 0 and done.stderr == "", done.stderr
+    assert [r["step"] for r in loadLog(str(path))["records"]] == [101, 102, 103]
 
 
 @pytest.mark.parametrize("bad, error", [

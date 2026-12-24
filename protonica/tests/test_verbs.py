@@ -631,6 +631,33 @@ def test_run_for_clock_time_tells_one_place_to_save_to_from_two(monkeypatch, tmp
     with open(folder / "beside.chk", "wb") as binary:
         sim.runForClockTime(1.5 * unit.second, binary, io.StringIO())
 
+    # An open file is the file it is open on, whatever name it was opened by: through a link, or
+    # by a name that the file has since lost.
+    real, alias = folder / "real.out", folder / "alias.out"
+    alias.symlink_to(real)
+    with open(alias, "wb") as binary:
+        with pytest.raises(ValueError, match="are the same file .*what is saved to one would be lost"):
+            sim.runForClockTime(1.5 * unit.second, binary, real)
+    with open(folder / "first.name", "w") as text:
+        os.rename(folder / "first.name", folder / "second.name")
+        with pytest.raises(ValueError, match="are the same file .*what is saved to one would be lost"):
+            sim.runForClockTime(1.5 * unit.second, folder / "second.name", text)
+
+    # What can be written to and is no file at all, without so much as fileno(), is a place too.
+    class Sink:
+        def __init__(self):
+            self.written = []
+
+        def write(self, data):
+            self.written.append(data)
+
+    sinks = Sink(), Sink()
+    sim.runForClockTime(1.5 * unit.second, sinks[0], folder / "beside.sink")
+    sim.runForClockTime(1.5 * unit.second, folder / "beside.sink", sinks[1])
+    sim.runForClockTime(1.5 * unit.second, *sinks)
+    assert [len(sink.written) for sink in sinks] == [4, 4]         # the question, and what was saved
+    assert sinks[0].written[0] == b"" and len(sinks[0].written[3]) > 0 and "<?xml" in sinks[1].written[3]
+
     # '..' behind a link to a directory is the directory above what the link points to, and not
     # the one the link is in: read as the operating system reads it, these two are one place ...
     deep = tmp_path / "deep" / "inner"
@@ -666,6 +693,8 @@ def test_run_for_clock_time_asks_the_file_system_what_a_name_cannot_tell(monkeyp
         assert refused.value.errno == errno.ENAMETOOLONG
         with pytest.raises(ValueError, match=f"{which} is .*which names no file .*null"):
             sim.runForClockTime(1.5 * unit.second, **{which: str(tmp_path / "nul\0name")})
+        with pytest.raises(ValueError, match=f"{which} is .*which names no file .*null"):
+            sim.runForClockTime(1.5 * unit.second, **{which: str(tmp_path / "nul\0folder" / "name")})
         # A directory that may be written to and not entered.
         closed = tmp_path / f"closed_{which}"
         closed.mkdir()
@@ -680,9 +709,86 @@ def test_run_for_clock_time_asks_the_file_system_what_a_name_cannot_tell(monkeyp
     # Nothing is left of the asking, and a temporary file that an earlier run left is in nobody's way.
     assert sorted(p.name for p in tmp_path.iterdir()) == ["closed_checkpointFile", "closed_stateFile"]
     (tmp_path / "run.chk.0.tmp").write_bytes(b"left over")
-    sim.runForClockTime(1.5 * unit.second, tmp_path / "run.chk")
+    remove, removed = os.remove, []
+
+    def watched(name, **options):
+        removed.append(name)
+        return remove(name, **options)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "remove", watched)
+        patched.chdir(tmp_path / "closed_stateFile")       # anywhere but where the file is to be
+        sim.runForClockTime(1.5 * unit.second, tmp_path / "run.chk")
+    # It was asked under the next name that was free, and beside the file, not where the process is.
+    assert removed[:1] == [str(tmp_path / "run.chk.1.tmp")]
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("run")) == ["run.chk", "run.chk.0.tmp"]
     assert (tmp_path / "run.chk").stat().st_size > 0 and (tmp_path / "run.chk.0.tmp").read_bytes() == b"left over"
+
+
+def test_run_for_clock_time_leaves_nothing_of_a_question_that_was_interrupted(monkeypatch, tmp_path):
+    # The file system is asked by making a file beside the one to save to and removing it again.
+    # An interrupt between the two would leave it, at every run that is stopped in that instant.
+    _tickingClock(monkeypatch)
+    sim = _simulation(titrationInterval=5)
+    remove, asked = os.remove, []
+
+    def interrupted_once(name, **options):
+        asked.append(name)
+        if len(asked) == 1:
+            raise KeyboardInterrupt
+        return remove(name, **options)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "remove", interrupted_once)
+        with pytest.raises(KeyboardInterrupt):
+            sim.runForClockTime(1.5 * unit.second, tmp_path / "run.chk")
+    assert asked == [str(tmp_path / "run.chk.0.tmp")] * 2 and list(tmp_path.iterdir()) == []
+
+    # ... and so would one that comes when the file has just been made, before a word is said of it.
+    from protonica import cphsimulation
+    made = []
+
+    def made_and_interrupted(name, mode="r", *args, **kwargs):
+        handle = open(name, mode, *args, **kwargs)
+        if "x" in mode:
+            made.append(name)
+            handle.close()
+            raise KeyboardInterrupt
+        return handle
+
+    with monkeypatch.context() as patched:
+        patched.setattr(cphsimulation, "open", made_and_interrupted, raising=False)
+        with pytest.raises(KeyboardInterrupt):
+            sim.runForClockTime(1.5 * unit.second, tmp_path / "run.chk")
+    assert made == [str(tmp_path / "run.chk.0.tmp")] and list(tmp_path.iterdir()) == []
+
+    # A temporary file that another made in the same instant is not this call's to remove: it is
+    # found by the opening and not by the look before it, and the call goes on to the next name.
+    (tmp_path / "run.chk.0.tmp").write_bytes(b"another's")
+    lexists, looked = os.path.lexists, []
+
+    def unseen(name):
+        looked.append(name)
+        return False if str(name).endswith(".0.tmp") else lexists(name)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os.path, "lexists", unseen)
+        sim.runForClockTime(1.5 * unit.second, tmp_path / "run.chk")
+    assert looked[:2] == [str(tmp_path / "run.chk.0.tmp"), str(tmp_path / "run.chk.1.tmp")]
+    assert (tmp_path / "run.chk.0.tmp").read_bytes() == b"another's" and (tmp_path / "run.chk").stat().st_size > 0
+
+    def unseen_and_interrupted(name):
+        looked.append(name)
+        if str(name).endswith(".1.tmp"):
+            raise KeyboardInterrupt
+        return False
+
+    del looked[:]
+    with monkeypatch.context() as patched:
+        patched.setattr(os.path, "lexists", unseen_and_interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            sim.runForClockTime(1.5 * unit.second, tmp_path / "run.chk")
+    assert len(looked) == 2 and (tmp_path / "run.chk.0.tmp").read_bytes() == b"another's"
 
 
 # ---------------------------------------------------------------------------

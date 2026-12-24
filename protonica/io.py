@@ -665,7 +665,8 @@ def _sync_dir(path: str) -> None:
         os.close(dir_fd)
 
 
-def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool) -> None:
+def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool,
+                    made: Optional[List[str]] = None) -> None:
     """
     Create a new log file and write its committed header.
 
@@ -686,14 +687,30 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool) -> None
         it open finds its file gone and is refused, where it would have written into the new
         log. A symbolic link is written through, to the file it points to. What is no regular
         file (a device) is opened as it is when ``overwrite`` is set.
+    made : list, optional
+        A list of the caller's, for one that may not be able to go on with the file and has to
+        remove it then. The file's name, behind every symbolic link, is put into it at the moment
+        from which what stands at the path is this call's own, which is before the file is made:
+        an interrupt finds the name there whenever it finds the file. The list stays empty if the
+        header is written into what stood there (a device), and the name is taken out again if
+        this call removes the file itself.
 
     Raises
     ------
     FileExistsError
-        If ``overwrite`` is ``False`` and ``path`` already exists.
+        If ``overwrite`` is ``False`` and ``path`` already exists. What is there stays.
+    PermissionError
+        If ``overwrite`` is set and the file that is there may not be written to: a log that was
+        write-protected is kept. To replace a log takes a directory that can be written to as
+        well, since the file is removed and a new one made.
     OSError
         If ``path`` is a symbolic link that leads nowhere (a loop), or the header cannot be
-        written. A file that this call made and could not finish is removed again.
+        written.
+
+    Notes
+    -----
+    A file that this call made and could not finish is removed again, whatever stopped it, an
+    interrupt included: no file is left in the way of the next attempt.
     """
     payload = _encode_header_payload(data)
     crc = zlib.crc32(payload) & 0xFFFFFFFF
@@ -706,19 +723,30 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool) -> None
 
     # A literal open mode ("wb"/"xb") keeps the buffered-binary stream type flowing through
     # to _sync_file (a variable mode would widen it to IO[Any]); "xb" fails if path exists.
-    made = True
-    if overwrite and os.path.exists(path) and not os.path.isfile(path):
-        made = False
-        f = open(path, "wb")
-    else:
-        if overwrite:
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
-        f = open(path, "xb")
-
+    #
+    # ``made`` holds the path from the moment at which what stands there is this call's own, to
+    # remove if the call cannot finish. The file is opened inside the ``try``, and the path is
+    # put down before it is: an interrupt that comes when the file has just been made finds both.
+    if made is None:
+        made = []
     try:
+        if overwrite and os.path.exists(path) and not os.path.isfile(path):
+            f = open(path, "wb")
+        else:
+            if overwrite:
+                # A log that was write-protected is kept, though the directory would let it go.
+                if os.path.lexists(path) and not os.access(path, os.W_OK):
+                    raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+            # Nothing stands there now, so what does from here on is this call's; if another
+            # makes the file first, the exclusive open refuses it (FileExistsError, below).
+            if not os.path.lexists(path):
+                made.append(path)
+            f = open(path, "xb")
+
         with f:
             f.write(FILE_MAGIC)
             f.write(U32.pack(VERSION))
@@ -728,19 +756,23 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool) -> None
             f.write(HEADER_COMMIT)
 
             _sync_file(f)
+
+        # Also fsync the parent directory so the new file's directory entry is durable, not just its
+        # contents: POSIX does not guarantee the name is persisted by the file fsync alone.
+        _sync_dir(path)
+    except FileExistsError:
+        # Only the exclusive open raises this, and the file it met is another's: it stays.
+        raise
     except BaseException:
         # A header that could not be written (a full disk, an interrupt) leaves no file in the
         # way of the next attempt: what stands at the path is this call's own, and no log.
-        if made:
+        if path in made:
             try:
                 os.unlink(path)
             except OSError:
                 pass
+            made.remove(path)
         raise
-
-    # Also fsync the parent directory so the new file's directory entry is durable, not just its
-    # contents: POSIX does not guarantee the name is persisted by the file fsync alone.
-    _sync_dir(path)
 
 
 def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]:
@@ -1013,10 +1045,36 @@ class CpHMDLogWriter:
         ------
         FileExistsError
             If ``overwrite`` is ``False`` and ``path`` already exists.
-        """
-        _write_new_file(path, headerData, overwrite=overwrite)
+        PermissionError
+            If ``overwrite`` is set and the log that is there is write-protected (it is kept), or
+            the directory cannot be written to: a log is replaced by removing it and making a new
+            file, whatever its own permissions allow.
+        OSError
+            If ``path`` is a symbolic link that leads back to itself (``ELOOP``), or the header
+            cannot be written.
 
-        return cls.openExisting(path, sync=sync)
+        Notes
+        -----
+        A call that does not return a writer leaves no file that it made, whatever stopped it, an
+        interrupt included: neither an empty file nor a log with a header and nobody to write it
+        stands in the way of the next attempt.
+        """
+        # The file that _write_new_file() makes, from the moment it is this call's: named in a
+        # list of this method's so that an interrupt at any instant, also the one between the two
+        # calls below, finds it here.
+        made: List[str] = []
+        try:
+            _write_new_file(path, headerData, overwrite=overwrite, made=made)
+            return cls.openExisting(path, sync=sync)
+        except FileExistsError:
+            raise                                       # another's file (see _write_new_file)
+        except BaseException:
+            for name in made:
+                try:
+                    os.unlink(name)
+                except OSError:
+                    pass
+            raise
 
     @classmethod
     def openExisting(
@@ -1054,6 +1112,11 @@ class CpHMDLogWriter:
             check_crc=checkCRCOnRecover,
         )
 
+        # The writer is made before its file is opened. Of objects that are dropped together, in a
+        # reference cycle, the collector finalizes the older first (CPython's order, no promise),
+        # and the writer has to be asked before its file object is: that one writes its buffer out
+        # unasked, or loses it when the file under it was closed first. See __del__.
+        self = cls.__new__(cls)
         f = open(path, "r+b")
 
         # Close the handle on any failure during the post-open setup (truncate/seek/fsync can raise,
@@ -1068,7 +1131,8 @@ class CpHMDLogWriter:
             else:
                 f.seek(0, os.SEEK_END)
 
-            return cls(path, f, header, residueIds, sync=sync)
+            cls.__init__(self, path, f, header, residueIds, sync=sync)
+            return self
         except BaseException:
             f.close()
             raise
@@ -1117,7 +1181,13 @@ class CpHMDLogWriter:
         Raises
         ------
         ValueError
-            If the writer is closed, or ``states`` fails validation.
+            If the writer is closed, or ``states`` has not one state index for each residue of
+            the header, each within 16 bits.
+        KeyError, TypeError
+            If ``states`` is a dictionary that lacks a residue of the header, or is neither a
+            dictionary nor a list or tuple.
+        TypeError, ValueError, struct.error
+            If ``step``, ``time`` or ``pH`` is no number, or ``step`` does not fit in 64 bits.
         RuntimeError
             If the file no longer ends where this writer left it (something else has written to
             it or cut it), or has been removed or replaced by another file since this writer
@@ -1125,6 +1195,12 @@ class CpHMDLogWriter:
             one log overwrite each other's records, which is what two reporters given the same
             file would do, or the processes of a parallel run given one name; and what is
             written to a file that was removed is in no file.
+
+        Notes
+        -----
+        A record that is refused for what it holds (its states, step, time or pH) leaves nothing
+        behind, in the file or in the writer's buffer: the records before it and after it are
+        read back whole, and the writer can be used on.
         """
         if self.closed:
             raise ValueError("Cannot append to a closed log writer")
@@ -1171,7 +1247,7 @@ class CpHMDLogWriter:
             _sync_file(f)
             self._waiting = False
 
-    def _refuseAChangedFile(self) -> None:
+    def _refuseAChangedFile(self, _fstat=os.fstat, _lseek=os.lseek, _SEEK_CUR=os.SEEK_CUR) -> None:
         """
         Raise if the file does not end where this writer stands, or is no longer in its place.
 
@@ -1194,12 +1270,16 @@ class CpHMDLogWriter:
         A writer that has refused once refuses from then on, and is cut off from the file: records
         still waiting in its buffer would otherwise be written over the other writer's when it is
         closed.
+
+        The three functions of ``os`` that it asks with are its own (default arguments, which are
+        not to be given): a writer that lives until the interpreter shuts down is closed when
+        the module ``os`` may be gone already, and the question has to be asked then as well.
         """
         if self._refusal is None:
             try:
                 descriptor = self._file.fileno()
-                status = os.fstat(descriptor)
-                place = os.lseek(descriptor, 0, os.SEEK_CUR)    # where what was handed over so far ends
+                status = _fstat(descriptor)
+                place = _lseek(descriptor, 0, _SEEK_CUR)        # where what was handed over so far ends
             except (AttributeError, OSError, ValueError):       # not a file of the operating system's
                 return
             removed = self._named and status.st_nlink == 0
