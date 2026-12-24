@@ -1072,6 +1072,17 @@ def test_a_structure_the_force_field_cannot_type_is_prepared_through_the_private
     with pytest.raises(ValueError, match="Duplicate termini"):
         CpHModeller(*_structure(_pdb("ALA-NME.pdb")))._addTitratableHydrogens(
             CpHForceField(FF19SB_CONSTPH), [], [(0, "N"), (0, "N")])
+    # a terminus that is none of the chain's, and a C terminus without its second oxygen
+    with pytest.raises(ValueError, match=r"^Cannot titrate the termini \[\(0, 'C'\)\]: not chain termini the force "
+                                         r"field titrates\. Titratable termini, as \(residue index, terminus\): "
+                                         r"\[\(0, 'N'\)\]\.$"):
+        CpHModeller(*_structure(_pdb("ALA-NME.pdb")))._addTitratableHydrogens(ff19sb, [], [(0, "C")])
+    bare = _terminal_peptide("ALA", "C")
+    bare.delete([a for a in bare.topology.atoms() if a.name == "OXT"])
+    with pytest.raises(ValueError, match=r"^Cannot titrate the termini \[\(1, 'C'\)\]: not chain termini the force "
+                                         r"field titrates \(\[\(1, 'C'\)\] lack the C terminus's second oxygen, "
+                                         r"OXT\)\. Titratable termini, as \(residue index, terminus\): \[\]\.$"):
+        CpHModeller(*_structure(bare))._addTitratableHydrogens(ff19sb, [], [(1, "C")])
 
 
 def _structure(source):

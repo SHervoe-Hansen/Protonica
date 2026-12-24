@@ -10,9 +10,9 @@ They check that
   the atoms a family does not switch carry one charge, the generic family shares its terminal main
   chain and keeps ff19SB's side chains but on CB's group, and a chain of plain termini builds the same
   System as OpenMM's ff19SB;
-- the builder finds the termini it can titrate, names a terminus's atoms as its template does, gives a C
-  terminus its four dummy protons in the AS4 convention (and keeps them on a second build), and refuses
-  two sites on one residue and the side chain of a terminal residue;
+- the modeller finds the termini that the force field titrates, names a terminus's atoms as its template
+  does, gives a C terminus its four dummy protons in the AS4 convention in place of an acid proton, and
+  takes them off a C terminus that is not selected (what it refuses is in test_modeller.py);
 - every vertex of a terminal site is the plain ff19SB form with the state's charges, plus the bonded
   terms of its dummies and the four-placement representation, at the built and at a displaced geometry;
 - the pKa and the reference free energy are looked up under the family, and a constant-pH run keeps its
@@ -21,6 +21,7 @@ They check that
 import math
 import os
 import random
+import warnings
 
 import numpy as np
 import pytest
@@ -32,10 +33,11 @@ from protonica import DATA_DIR
 from protonica.calibration import carboxylateSymmetryReport
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
+from protonica import modeller as modeller_module
 from protonica.integrator import createCpHMDIntegrator
+from protonica.modeller import CpHModeller, _dihedral_deg
 from protonica.moves import Proposal, MoveSet
 from protonica.offsets import ProtonationLambdas
-from protonica.protonationbuilder import ProtonationBuilder, _dihedral_deg
 from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.stateterms import attachStateDependentTerms
 from protonica.titration import protonationBias
@@ -130,15 +132,25 @@ def _terminal_index(structure, terminus):
     return residues[0].index if terminus == "N" else residues[-1].index
 
 
-def _build(ff, residue, terminus, **kwargs):
-    """The builder path for one terminus: topology, positions, system, sites, builder."""
+def _titrated(ff, structure, termini, **stages):
+    """
+    A CpHModeller of ``structure`` with ``termini`` (``(residue index, "N" or "C")``, ...) made
+    titratable and no side chain. The hydrogens that are added are left where OpenMM places them:
+    these tests compare energies at one geometry, whichever it is, and the relaxation has tests of
+    its own (test_modeller.py). ``stages`` goes to ``_addTitratableHydrogens``.
+    """
+    modeller = CpHModeller(structure.topology, structure.positions)
+    stages.setdefault("relax", False)
+    modeller._addTitratableHydrogens(ff, [], list(termini), platform=REFERENCE, **stages)
+    return modeller
+
+
+def _build(ff, residue, terminus, **stages):
+    """One terminus made titratable: topology, positions, system, sites, modeller."""
     structure = _terminal_peptide(residue, terminus)
-    index = _terminal_index(structure, terminus)
-    builder = ProtonationBuilder(structure, ff)
-    kwargs.setdefault("relaxHydrogens", False)
-    sites = builder.initializeTitrationSites([], termini=[(index, terminus)], verbose=False, **kwargs)
-    topology, positions = builder.getTopology(), builder.getPositions()
-    return topology, positions, ff.createSystem(topology, **SYSTEM_KWARGS), sites, builder
+    modeller = _titrated(ff, structure, [(_terminal_index(structure, terminus), terminus)], **stages)
+    topology, positions = modeller.topology, modeller.positions
+    return topology, positions, ff.createSystem(topology, **SYSTEM_KWARGS), modeller.getTitrationSites(), modeller
 
 
 def _energy(system, positions):
@@ -468,43 +480,44 @@ def test_a_chain_of_plain_termini_builds_openmms_system(openmm_ff19sb):
 
 
 # ---------------------------------------------------------------------------
-# The builder
+# The modeller
 # ---------------------------------------------------------------------------
 
-def test_the_builder_finds_the_termini_it_can_titrate(ff):
+def test_the_modeller_finds_the_termini_that_the_force_field_titrates(ff):
     for residue, terminus in CASES:
         structure = _terminal_peptide(residue, terminus)
-        builder = ProtonationBuilder(structure, ff)
-        assert builder.findTitratableTermini() == [(_terminal_index(structure, terminus), terminus)]
-        assert builder.titratableResidues == []
+        modeller = CpHModeller(structure.topology, structure.positions)
+        # everything that titrates is the one terminus: a residue with a side chain that would
+        # titrate inside a chain is at the end of this one, and is left out with a warning
+        if residue in ("LYS", "HIS", "ASP", "TYR"):
+            with pytest.warns(UserWarning, match="are left out") as caught:
+                modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE)
+            assert len(caught) == 1
+        else:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE)
+        assert [(s.residueIndex, s.family) for s in modeller.getTitrationSites()] == \
+            [(_terminal_index(structure, terminus), _family(residue, terminus))]
     # capped residues have no terminus; amber10-constph.xml titrates none
     capped = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", "ACE-LYS-NME.pdb"))
-    assert ProtonationBuilder(capped, ff).findTitratableTermini() == []
-    with pytest.warns(UserWarning, match="chain end"):
-        assert ProtonationBuilder(_terminal_peptide("LYS", "N"), CpHForceField(CONSTPH_XML)).findTitratableTermini() == []
+    modeller = CpHModeller(capped.topology, capped.positions)
+    modeller.addTitratableHydrogens(ff, residues=[], termini=True, platform=REFERENCE)
+    assert modeller.getTitrationSites() == []
+    structure = _terminal_peptide("LYS", "N")
+    modeller = CpHModeller(structure.topology, structure.positions)
+    with pytest.warns(UserWarning, match="are left out"):
+        modeller.addTitratableHydrogens(CpHForceField(CONSTPH_XML), termini=True, platform=REFERENCE)
+    assert modeller.getTitrationSites() == []
 
 
-def test_a_c_terminus_needs_its_oxt_and_cystine_has_none(ff):
-    structure = _terminal_peptide("ALA", "C")
-    structure.delete([a for a in structure.topology.atoms() if a.name == "OXT"])
-    assert ProtonationBuilder(structure, ff).findTitratableTermini() == []
-    # two C-terminal cysteines bonded through their SG: CCYX has no four-placement template
-    first, second = _terminal_peptide("CYS", "C"), _terminal_peptide("CYS", "C")
-    shifted = [mm.Vec3(p.x + 0.4, p.y, p.z) for p in second.positions.value_in_unit(u.nanometer)] * u.nanometer
-    first.add(second.topology, shifted)
-    sg = [a for a in first.topology.atoms() if a.name == "SG"]
-    first.topology.addBond(sg[0], sg[1])
-    with pytest.warns(UserWarning):
-        assert ProtonationBuilder(first, ff).findTitratableTermini() == []
-
-
-def test_the_builder_names_the_atoms_as_the_template_and_adds_the_dummies(ff):
-    topology, positions, system, sites, builder = _build(ff, "LYS", "N")
+def test_a_terminus_takes_the_names_of_its_template_and_a_c_terminus_its_dummies(ff):
+    topology, positions, system, sites, modeller = _build(ff, "LYS", "N")
     residue = list(topology.residues())[0]
     assert {"H1", "H2", "H3"} <= {a.name for a in residue.atoms()} and "H" not in {a.name for a in residue.atoms()}
     assert (sites[0].residueName, sites[0].family, sites[0].referenceKey) == ("NLYS", "NTERM", "NTERM")
     assert sorted(sites[0].getTitratableHydrogens()) == ["H3"]
-    topology, positions, system, sites, builder = _build(ff, "ALA", "C")
+    topology, positions, system, sites, modeller = _build(ff, "ALA", "C")
     residue = list(topology.residues())[1]
     atoms = {a.name: a.index for a in residue.atoms()}
     assert (sites[0].residueName, sites[0].referenceKey) == ("CALA4", "CTERM")
@@ -521,26 +534,13 @@ def test_the_builder_names_the_atoms_as_the_template_and_adds_the_dummies(ff):
     assert {frozenset((o, h)) for o, h in PLACEMENTS} <= bonded
 
 
-def test_a_second_build_keeps_the_dummies_and_replaces_a_stray_proton(ff, tmp_path):
-    topology, positions, system, sites, builder = _build(ff, "GLY", "C", relaxHydrogens=True)
-    path = tmp_path / "built.pdb"
-    builder.writePDB(str(path))
-    again = ProtonationBuilder(app.PDBFile(str(path)), ff)
-    index = _terminal_index(again.modeller, "C")
-    sites_again = again.initializeTitrationSites([], termini=[(index, "C")], relaxHydrogens=False, verbose=False)
-    before = {a.name: positions[a.index] for a in list(topology.residues())[index].atoms()}
-    after_topology, after = again.getTopology(), again.getPositions()
-    residue = list(after_topology.residues())[index]
-    assert {a.name for a in residue.atoms()} == set(before)
-    for atom in residue.atoms():
-        assert np.allclose(after[atom.index].value_in_unit(u.nanometer), before[atom.name].value_in_unit(u.nanometer),
-                           atol=1e-3)                                    # PDB precision
-    assert sites_again[0].residueName == "CGLY4"
-    # an acid proton of another name, as a neutral C terminus may arrive, makes way for the dummies
-    builder = ProtonationBuilder(_with_acid_proton(_terminal_peptide("ALA", "C")), ff)
-    sites = builder.initializeTitrationSites([], termini=[(1, "C")], relaxHydrogens=False, verbose=False)
-    names = {a.name for a in list(builder.getTopology().residues())[1].atoms()}
-    assert "HXT" not in names and C_DUMMIES <= names and sites[0].residueName == "CALA4"
+def test_an_acid_proton_of_a_c_terminus_makes_way_for_the_dummies(ff):
+    # as a neutral C terminus may arrive. Under CHARMM's names it is in test_modeller.py, as is the
+    # structure that keeps its dummies where they are when it is prepared a second time.
+    modeller = _titrated(ff, _with_acid_proton(_terminal_peptide("ALA", "C")), [(1, "C")])
+    names = {a.name for a in list(modeller.topology.residues())[1].atoms()}
+    assert "HXT" not in names and C_DUMMIES <= names
+    assert [s.residueName for s in modeller.getTitrationSites()] == ["CALA4"]
 
 
 def _with_acid_proton(structure):
@@ -564,81 +564,46 @@ def _with_acid_proton(structure):
     return app.Modeller(topology, positions * u.nanometer)
 
 
-def test_a_c_terminus_is_found_by_its_second_oxygen_and_named_by_its_template(ff):
-    # oxygens named OT1/OT2 (CHARMM), in a topology built without PDBFile, which would rename them
-    structure = _terminal_peptide("ALA", "C")
-    for atom in structure.topology.atoms():
-        atom.name = {"O": "OT1", "OXT": "OT2"}.get(atom.name, atom.name) if atom.residue.name == "ALA" else atom.name
-    builder = ProtonationBuilder(structure, ff)
-    assert builder.findTitratableTermini() == [(1, "C")]
-    sites = builder.initializeTitrationSites([], termini=[(1, "C")], relaxHydrogens=False, verbose=False)
-    assert {"O", "OXT"} | C_DUMMIES <= {a.name for a in list(builder.getTopology().residues())[1].atoms()}
-    # and with an acid proton on OT2, as a neutral CHARMM C terminus arrives: it makes way for the dummies
-    structure = _with_acid_proton(_terminal_peptide("ALA", "C"))
-    for atom in structure.topology.atoms():
-        if atom.residue.name == "ALA":
-            atom.name = {"O": "OT1", "OXT": "OT2", "HXT": "HT2"}.get(atom.name, atom.name)
-    builder = ProtonationBuilder(structure, ff)
-    sites = builder.initializeTitrationSites([], termini=[(1, "C")], relaxHydrogens=False, verbose=False)
-    names = {a.name for a in list(builder.getTopology().residues())[1].atoms()}
-    assert "HT2" not in names and C_DUMMIES <= names and sites[0].residueName == "CALA4"
-    # without the second oxygen, the refusal says so
-    structure = _terminal_peptide("ALA", "C")
-    structure.delete([a for a in structure.topology.atoms() if a.name == "OXT"])
-    builder = ProtonationBuilder(structure, ff)
-    with pytest.raises(ValueError, match="OXT"):
-        builder.initializeTitrationSites([], termini=[(1, "C")], verbose=False)
-
-
-def test_unfixed_c_terminal_dummies_in_the_wrong_basin_are_reported(ff, tmp_path):
-    topology, positions, system, sites, builder = _build(ff, "ALA", "C")
+def test_dummies_of_a_c_terminus_in_the_wrong_basin_are_found_and_stay_where_the_turn_is_left_out(ff, tmp_path):
+    topology, positions, system, sites, _ = _build(ff, "ALA", "C")
     atoms = {a.name: a.index for a in list(topology.residues())[1].atoms()}
     x = list(positions.value_in_unit(u.nanometer))
     x[atoms["HO1"]], x[atoms["HO2"]] = x[atoms["HO2"]], x[atoms["HO1"]]      # HO1 and HO2 trade places
     path = tmp_path / "swapped.pdb"
     with open(path, "w") as fh:
         app.PDBFile.writeFile(topology, x * u.nanometer, fh)
-    again = ProtonationBuilder(app.PDBFile(str(path)), ff)
-    with pytest.warns(UserWarning, match="cis/trans"):
-        again.initializeTitrationSites([], termini=[(1, "C")], autoFixH=False, relaxHydrogens=False, verbose=False)
+    pdb = app.PDBFile(str(path))
+    # The public call turns them (test_modeller.py). Without that stage nothing moves, and the check
+    # by itself says which protons are in the other one's basin.
+    again = _titrated(ff, pdb, [(1, "C")], fixOrientation=False)
+    after = again.positions.value_in_unit(u.nanometer)
+    assert [a.name for a in again.topology.atoms()] == [a.name for a in pdb.topology.atoms()]
+    assert np.array_equal(np.array(after), np.array(pdb.positions.value_in_unit(u.nanometer)))
+    report = modeller_module._orientCarboxylProtons(again.topology, list(after), fix=False)
+    assert set(report) == {1} and sorted(report[1]["incorrect"]) == ["HO1", "HO2"] and report[1]["reoriented"] == []
+    turned = list(after)
+    report = modeller_module._orientCarboxylProtons(again.topology, turned, fix=True)
+    assert sorted(report[1]["reoriented"]) == ["HO1", "HO2"] and report[1]["incorrect"] == []
+    assert sorted(a.name for a in again.topology.atoms() if turned[a.index] != after[a.index]) == ["HO1", "HO2"]
 
 
 def test_a_c_terminus_not_titrated_loses_the_dummies_of_an_earlier_build(ff, openmm_ff19sb, tmp_path):
-    # a structure written by the builder and read back carries the dummies; left untitrated, the C
-    # terminus must be ff19SB's own (CALA), not the four-placement template
-    topology, positions, system, sites, builder = _build(ff, "ALA", "C")
+    # a structure that Protonica wrote and that is read back carries the dummies; left untitrated,
+    # the C terminus must be ff19SB's own (CALA), not the four-placement template
+    topology, positions, system, sites, _ = _build(ff, "ALA", "C")
     path = tmp_path / "built.pdb"
-    builder.writePDB(str(path))
-    again = ProtonationBuilder(app.PDBFile(str(path)), ff)
+    with open(path, "w") as fh:
+        app.PDBFile.writeFile(topology, positions, fh)
+    pdb = app.PDBFile(str(path))
+    again = CpHModeller(pdb.topology, pdb.positions)
     with pytest.warns(UserWarning, match="dummy protons"):
-        assert again.initializeTitrationSites([], verbose=False) == []
-    topology = again.getTopology()
+        again.addTitratableHydrogens(ff, residues=[], platform=REFERENCE)
+    assert again.getTitrationSites() == []
+    topology = again.topology
     assert not C_DUMMIES & {a.name for a in topology.atoms()}
     assert [t.name for t in ff.getMatchingTemplates(topology)] == ["ACE", "CALA"]
     assert mm.XmlSerializer.serialize(ff.createSystem(topology, **SYSTEM_KWARGS)) == \
         mm.XmlSerializer.serialize(openmm_ff19sb.createSystem(topology, **SYSTEM_KWARGS))
-
-
-def test_the_builder_refuses_two_sites_on_one_residue_and_unknown_termini(ff):
-    builder = ProtonationBuilder(_terminal_peptide("ALA", "N"), ff)
-    with pytest.raises(ValueError, match="not chain termini"):
-        builder.initializeTitrationSites([], termini=[(0, "C")], verbose=False)
-    with pytest.raises(ValueError, match="Duplicate termini"):
-        builder.initializeTitrationSites([], termini=[(0, "N"), (0, "N")], verbose=False)
-    # a one-residue chain: both termini on one residue, left out of the list and refused together
-    pdb = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", "ACE-ALA.pdb"))
-    modeller = app.Modeller(pdb.topology, pdb.positions)
-    modeller.delete([r for r in modeller.topology.residues() if r.name == "ACE"])
-    builder = ProtonationBuilder(modeller, ff)
-    with pytest.warns(UserWarning, match="one-residue chains"):
-        assert builder.findTitratableTermini() == []
-    with pytest.raises(ValueError, match="two titration sites"):
-        builder.initializeTitrationSites([], termini=[(0, "N"), (0, "C")], verbose=False)
-    # the side chain of a terminal residue
-    with pytest.warns(UserWarning, match="chain end"):
-        builder = ProtonationBuilder(_terminal_peptide("LYS", "N"), ff)
-    with pytest.raises(ValueError, match="chain-terminal"):
-        builder.initializeTitrationSites([0], termini=[(0, "N")], verbose=False)
 
 
 # ---------------------------------------------------------------------------
@@ -698,13 +663,10 @@ def _dipeptide(first=0):
 def test_neighbouring_termini_reproduce_every_combination(ff, openmm_ff19sb):
     # the two termini of a dipeptide share a scaled 1-4 pair whose atoms both switch, CA(1)-CA(2): every
     # combination of their states is the plain forms plus the dummies, which needs the cross-site term
-    with pytest.warns(UserWarning, match="chain end"):
-        builder = ProtonationBuilder(_dipeptide(), ff)
-    assert builder.findTitratableTermini() == [(0, "N"), (1, "C")]
-    sites = builder.initializeTitrationSites([], termini=[(0, "N"), (1, "C")], relaxHydrogens=False,
-                                             verbose=False)
-    topology, positions = builder.getTopology(), builder.getPositions()
-    assert [s.residueName for s in sites] == ["NLYS", "CVAL4"]
+    modeller = _titrated(ff, _dipeptide(), [(0, "N"), (1, "C")])
+    sites = modeller.getTitrationSites()
+    topology, positions = modeller.topology, modeller.positions
+    assert [(s.residueIndex, s.residueName) for s in sites] == [(0, "NLYS"), (1, "CVAL4")]
     system = ff.createSystem(topology, **SYSTEM_KWARGS)
     replaced = []
     ctx, lambdas = _bound_context(system, topology, sites, replaced)
@@ -741,12 +703,9 @@ def test_neighbouring_termini_reproduce_every_combination(ff, openmm_ff19sb):
 def test_a_c_terminus_in_the_pdbs_atom_order_reproduces_the_forms(ff, openmm_ff19sb, first):
     # OpenMM orders a wildcard improper's outer atoms by the residue's atom order, here the PDB's and not
     # the template's: the aromatic ring's impropers stay as OpenMM builds them for this residue
-    import warnings
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")                     # Tyr20 is at the chain end
-        builder = ProtonationBuilder(_dipeptide(first), ff)
-    sites = builder.initializeTitrationSites([], termini=[(1, "C")], relaxHydrogens=False, verbose=False)
-    topology, positions = builder.getTopology(), builder.getPositions()
+    modeller = _titrated(ff, _dipeptide(first), [(1, "C")])
+    sites = modeller.getTitrationSites()
+    topology, positions = modeller.topology, modeller.positions
     assert sites[0].residueName == {18: "CTYR4", 1: "CPHE4"}[first]
     order = [a.name for a in list(topology.residues())[1].atoms()]
     assert order != [a.get("name") for a in ff._residue_elements[sites[0].residueName].findall("Atom")]
@@ -769,10 +728,10 @@ def test_solvated_pme_vertices_match_the_forms(ff, openmm_ff19sb, residue, termi
     structure = _terminal_peptide(residue, terminus)
     index = _terminal_index(structure, terminus)
     water = CpHForceField(FF19SB_CONSTPH, "amber14/tip3p.xml")
-    builder = ProtonationBuilder(structure, water)
-    sites = builder.initializeTitrationSites([], termini=[(index, terminus)], relaxHydrogens=False, verbose=False)
-    modeller = app.Modeller(builder.getTopology(), builder.getPositions())
+    modeller = _titrated(water, structure, [(index, terminus)])
+    dry_topology, dry_positions = modeller.topology, modeller.positions
     modeller.addSolvent(water, model="tip3p", padding=0.8 * u.nanometer, neutralize=False)
+    sites = modeller.getTitrationSites()           # taken after the solvent: the solute stays first
     kwargs = dict(nonbondedMethod=app.PME, nonbondedCutoff=0.8 * u.nanometer, constraints=None, rigidWater=False,
                   ewaldErrorTolerance=1e-6, useDispersionCorrection=False)
     system = water.createSystem(modeller.topology, **kwargs)
@@ -792,7 +751,7 @@ def test_solvated_pme_vertices_match_the_forms(ff, openmm_ff19sb, residue, termi
             atom.name = renames.get(atom.name, atom.name)
         plain_system = plain.createSystem(m.topology, residueTemplates={residue_: template}, **kwargs)
         e_plain = _energy(plain_system, m.positions)
-        e_dummy = _dummy_energy(plain, forms, builder.getTopology(), builder.getPositions(), index, state)
+        e_dummy = _dummy_energy(plain, forms, dry_topology, dry_positions, index, state)
         assert e_alch == pytest.approx(e_plain + e_dummy, abs=2e-3), (state, e_alch, e_plain, e_dummy)
 
 
@@ -805,11 +764,10 @@ def _two_termini(ff):
     n_terminal, c_terminal = _terminal_peptide("ALA", "N"), _terminal_peptide("GLY", "C")
     shifted = [mm.Vec3(p.x + 1.5, p.y, p.z) for p in c_terminal.positions.value_in_unit(u.nanometer)] * u.nanometer
     n_terminal.add(c_terminal.topology, shifted)
-    builder = ProtonationBuilder(n_terminal, ff)
-    termini = builder.findTitratableTermini()
-    assert termini == [(0, "N"), (3, "C")]
-    sites = builder.initializeTitrationSites([], termini=termini, relaxHydrogens=False, verbose=False)
-    topology, positions = builder.getTopology(), builder.getPositions()
+    modeller = _titrated(ff, n_terminal, [(0, "N"), (3, "C")])
+    sites = modeller.getTitrationSites()
+    assert [(s.residueIndex, s.family) for s in sites] == [(0, "NTERM"), (3, "CTERM_GLY")]
+    topology, positions = modeller.topology, modeller.positions
     return topology, positions, ff.createSystem(topology, **SYSTEM_KWARGS), sites
 
 

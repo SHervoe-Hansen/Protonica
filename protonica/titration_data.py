@@ -117,9 +117,9 @@ class Atom:
         Atom name as it appears in the topology (e.g. ``"OD1"``).
     index : int, optional
         Zero-based index of the atom in the OpenMM ``Topology``/``System``. This is
-        left ``None`` in the force-field definition and is assigned by the builder
-        once the state is bound to a concrete topology (see
-        :meth:`protonica.protonationbuilder.ProtonationBuilder._buildTitrationSite`).
+        left ``None`` in the force-field definition and is assigned once the state is
+        bound to a concrete topology (see
+        :meth:`protonica.modeller.CpHModeller.getTitrationSites`).
     nonbondedParams : NonBondedParams
         Charge and Lennard-Jones parameters of this atom in the owning state.
     """
@@ -400,7 +400,7 @@ class TitrationSite:
         -------
         list of int
             Atom indices, or an empty list if no states are defined. Entries are
-            ``None`` until the site has been bound to a concrete topology by the builder.
+            ``None`` until the site has been bound to a concrete topology.
         """
         if not self.protonationStates:
             return []
@@ -492,7 +492,8 @@ class TitrationData:
     """
     Lightweight, indexed accessor over a collection of :class:`TitrationSite` objects.
 
-    ``TitrationData`` wraps the list of titration sites produced by the builder and
+    ``TitrationData`` wraps a list of titration sites (those of
+    :meth:`protonica.modeller.CpHModeller.getTitrationSites`, say) and
     exposes convenient ``(siteIndex, stateIndex)`` lookups of the per-state charges,
     reference energies, proton counts, and atom indices. It is a thin metadata accessor
     over the same sites the Monte Carlo proposal and NCMC kernels use -- those read the

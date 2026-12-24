@@ -229,7 +229,8 @@ def _changing_atom_indices(site) -> set:
             if index is None:
                 raise RuntimeError(
                     f"Atom {atom.name!r} of residue {site.residueName} has no topology "
-                    f"index; bind the site to a system with the ProtonationBuilder first."
+                    f"index: the site was never bound to a topology. Take the sites from "
+                    f"CpHModeller.getTitrationSites()."
                 )
             params_by_index.setdefault(index, set()).add((
                 atom.nonbondedParams.charge,
@@ -421,8 +422,9 @@ def bindNonbondedExceptions(nonbondedForce, topology, titrationSites,
         Topology supplying the bond graph used to classify 1-2 / 1-3 / 1-4 pairs. Must index
         atoms consistently with ``nonbondedForce``.
     titrationSites : list of TitrationSite
-        Sites whose protonation states receive the reconstructed exceptions. Atom indices
-        must already be bound (by :class:`ProtonationBuilder`).
+        Sites whose protonation states receive the reconstructed exceptions. Their atoms must
+        hold their indices in ``topology``, as the sites of
+        :meth:`protonica.modeller.CpHModeller.getTitrationSites` do.
     tolerance : float, default=1e-5
         Relative tolerance for the 1-4 scale uniformity check and for verifying that the
         reconstruction reproduces the force's own build-state exceptions.

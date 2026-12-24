@@ -518,7 +518,7 @@ class LinearPerturbation:
             if index is None:
                 raise RuntimeError(
                     f"Atom {atom_from.name!r} has no topology index; its protonation state "
-                    f"was never bound to a system. Build sites with the ProtonationBuilder first."
+                    f"was never bound to a topology. Take the sites from CpHModeller.getTitrationSites()."
                 )
 
             charge_from = atom_from.nonbondedParams.charge
