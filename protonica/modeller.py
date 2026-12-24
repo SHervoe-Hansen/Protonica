@@ -42,6 +42,7 @@ __author__ = "Stefan Hervø-Hansen"
 
 import functools
 import inspect
+import itertools
 import os
 import warnings
 from collections import Counter
@@ -395,6 +396,17 @@ def _label(residue: app.Residue) -> str:
     return f"{residue.name} {residue.id}{code}" + (f" of chain {chain}" if chain else "") + f" (index {residue.index})"
 
 
+def _terminusLabel(residue: app.Residue, terminus: str) -> str:
+    """A terminus as a message names it: ``"the N terminus of ALA 1 of chain A (index 0)"``."""
+    return f"the {terminus} terminus of {_label(residue)}"
+
+
+def _isIndex(value: Any) -> bool:
+    """Whether a value given where a residue belongs is a whole number, which is most likely meant
+    as the residue's index (``True`` is no number here)."""
+    return isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_))
+
+
 def _isHydrogen(atom: app.Atom) -> bool:
     return atom.element is not None and atom.element.symbol == "H"
 
@@ -464,6 +476,33 @@ def _chainEnds(topology: app.Topology, positions: Sequence[Vec3],
             if these:
                 ends[res.index] = these
     return ends
+
+
+def _gaps(topology: app.Topology, positions: Sequence[Vec3]) -> List[Tuple[app.Residue, app.Residue, float]]:
+    """
+    The pairs of residues that are bonded, the C of one to the N of the other, over a distance no
+    bond spans (more than :data:`_PEPTIDE_BOND_NM`), each with that distance in nm.
+
+    ``PDBFile`` bonds every residue of a chain to the one that follows it in the file, also where
+    the residues between the two are missing from the structure. With a periodic box the distance
+    is that to the nearest image, so a chain that is written across the edge of its box has no gap.
+    """
+    box = topology.getPeriodicBoxVectors()
+    if box is not None:
+        box = [_as_array(v) for v in box]
+    found = []
+    for first, second in topology.bonds():
+        if first.residue is second.residue or {first.name, second.name} != {"C", "N"}:
+            continue
+        delta = _as_array(positions[second.index]) - _as_array(positions[first.index])
+        if box is not None:                             # reduced box vectors: c, then b, then a
+            for vector, axis in ((box[2], 2), (box[1], 1), (box[0], 0)):
+                delta = delta - vector * np.round(delta[axis] / vector[axis])
+        distance = float(np.linalg.norm(delta))
+        if distance > _PEPTIDE_BOND_NM:
+            carbon, nitrogen = (first, second) if first.name == "C" else (second, first)
+            found.append((carbon.residue, nitrogen.residue, distance))
+    return found
 
 
 def _hasCarboxylate(residue: app.Residue, neighbours: Dict[int, List[app.Atom]]) -> bool:
@@ -651,14 +690,19 @@ def _rebuilt(topology: app.Topology, positions: Sequence[Vec3],
     ``additions`` is ``{residue index: [(name, name of the parent atom, position in nm)]}``; each
     hydrogen is put right after its parent in the residue and bonded to it. The copy keeps the
     chains with their ids, the residues with their ids and insertion codes, the atoms with their
-    ids and formal charges, the bonds with their types and orders, and the box. Returned are the
-    new topology, its positions (plain ``Vec3`` in nm) and, for each of its atoms, whether it is
-    an atom of the original that ``was`` there (every atom of the original, if ``was`` is not
-    given); an inserted atom was not.
+    ids and formal charges, the bonds with their types and orders, and the box. An inserted
+    hydrogen takes an id that no atom of the structure holds: the numbers after the highest one
+    (the id that ``Topology.addAtom`` gives by default is the atom's place in the topology, which
+    an atom further on holds already, and a PDB file written with ``keepIds`` would number two
+    atoms alike). Returned are the new topology, its positions (plain ``Vec3`` in nm) and, for
+    each of its atoms, whether it is an atom of the original that ``was`` there (every atom of
+    the original, if ``was`` is not given); an inserted atom was not.
     """
     additions = additions or {}
     copy = app.Topology()
     copy.setPeriodicBoxVectors(topology.getPeriodicBoxVectors())
+    numbered = [int(atom.id) for atom in topology.atoms() if str(atom.id).isascii() and str(atom.id).isdigit()]
+    fresh = itertools.count(max(numbered, default=topology.getNumAtoms()) + 1)
     new_atom: Dict[int, app.Atom] = {}
     new_positions: List[Vec3] = []
     new_was: List[bool] = []
@@ -677,7 +721,7 @@ def _rebuilt(topology: app.Topology, positions: Sequence[Vec3],
                 new_positions.append(Vec3(*(float(v) for v in _as_array(positions[atom.index]))))
                 new_was.append(True if was is None else bool(was[atom.index]))
                 for name, xyz in after.get(atom.name, []):
-                    h = copy.addAtom(name, hydrogen, new_residue)
+                    h = copy.addAtom(name, hydrogen, new_residue, str(next(fresh)))
                     new_positions.append(Vec3(*(float(v) for v in xyz)))
                     new_was.append(False)
                     new_bonds.append((new_atom[atom.index], h))
@@ -714,9 +758,10 @@ def _origins(before: app.Topology, after: app.Topology) -> List[Optional[int]]:
         twice = sorted(n for n, k in Counter(a.name for a in new_atoms).items() if k > 1)
         if twice:
             raise ValueError(
-                f"Residue {_label(old)} was given hydrogens it already had ({twice}): in the topology "
-                f"they are not bonded to the atoms that carry them. Bond the residue's atoms (CONECT "
-                f"records in a PDB file, or Topology.addBond).")
+                f"Residue {_label(old)} was given hydrogens under names it already holds ({twice}). Either "
+                f"the topology does not bond those hydrogens to the atoms that carry them (bond the "
+                f"residue's atoms: CONECT records in a PDB file, or Topology.addBond), or a hydrogen of the "
+                f"residue has one of these names on another atom than the one it names (rename it).")
         by_name = {a.name: a.index for a in old_atoms}
         origins.extend(by_name.get(a.name) for a in new_atoms)
     return origins
@@ -930,9 +975,14 @@ def _relaxHydrogens(topology: app.Topology, positions: List[Vec3], forcefield: C
     The whole structure has to be parameterizable by the force field (``createSystem`` must
     succeed), and the minimization runs on ``platform``, by default the Reference platform, which
     keeps a loop over many structures off the GPU.
+
+    Water is built flexible, as ``Modeller.addHydrogens`` builds it: a rigid water is held by
+    constraints, and a constraint cannot hold an atom that is fixed. With rigid water in the System
+    the hydrogens added to a water whose oxygen came with the structure stopped the relaxation, and
+    beside water that was complete the minimizer moved nothing at all.
     """
     chosen = set(mobile)
-    system = forcefield.createSystem(topology)
+    system = forcefield.createSystem(topology, rigidWater=False)
     for index in range(system.getNumParticles()):
         if index not in chosen:
             system.setParticleMass(index, 0.0)  # fix everything else
@@ -1413,6 +1463,14 @@ class CpHModeller(app.Modeller):
         self._refuseIfCalled()
         topology, positions = self._workingCopy()
         indices, ends = self._selection(topology, positions, forcefield, residues, termini)
+        gaps = _gaps(topology, positions)
+        if gaps:
+            _warn(
+                "These residues are bonded, C to N, over a distance that no bond spans: "
+                + "; ".join(f"{_label(first)} and {_label(second)}, {distance:.2f} nm" for first, second, distance in gaps)
+                + ". Residues are missing from the structure between them (PDBFile bonds each residue of a "
+                  "chain to the one that follows it in the file). They are prepared as residues inside a "
+                  "chain; complete the structure before it is simulated.")
         self._commit(*_prepared(topology, positions, forcefield, indices, ends, platform=platform), forcefield)
 
     def _addTitratableHydrogens(self, forcefield: CpHForceField, indices: Sequence[int],
@@ -1507,7 +1565,7 @@ class CpHModeller(app.Modeller):
                 raise TypeError(f"residues= takes a list: residues=[{one}] for that one alone.")
             raise TypeError(
                 f"residues= takes None, or a list of residue names and Residue objects; got "
-                f"{type(residues).__name__}" + (f" ({hint})." if isinstance(residues, (int, np.integer)) else "."))
+                f"{type(residues).__name__}" + (f" ({hint})." if _isIndex(residues) else "."))
         chosen: Set[int] = set()
         by_name: Set[int] = set()
         if residues is None:
@@ -1548,54 +1606,82 @@ class CpHModeller(app.Modeller):
                 else:
                     raise TypeError(
                         f"residues= takes residue names and Residue objects; got {item!r}"
-                        + (f" ({hint})." if isinstance(item, (int, np.integer)) else "."))
+                        + (f" ({hint})." if _isIndex(item) else "."))
         at_ends = sorted(i for i in by_name - chosen if i in chain_ends)
         locked = sorted(i for i in by_name - chosen
                         if i not in chain_ends and TITRATABLE_NAME_MAP[copies[i].name] == "CYS" and i in disulfides)
+        indices = sorted(chosen | (by_name - set(at_ends) - set(locked)))
+
+        # -- the termini
+        available = _candidateTermini(topology, forcefield, chain_ends, graph[0], disulfides)
+        both: List[int] = []
+        if isinstance(termini, (bool, np.bool_)):
+            ends: List[Tuple[int, str]] = []
+            if termini:
+                both = sorted({i for i, _ in available if [j for j, _ in available].count(i) > 1})
+                ends = [t for t in available if t[0] not in both]
+        elif not isinstance(termini, (list, tuple, set, frozenset)):
+            raise TypeError(
+                "termini= takes False (no terminus), True (every terminus that the force field titrates) "
+                f"or a list of (residue, 'N' or 'C'); got {termini!r}.")
+        else:
+            ends = []
+            for item in termini:
+                if not (isinstance(item, (tuple, list)) and len(item) == 2 and isinstance(item[0], app.Residue)
+                        and isinstance(item[1], str)):
+                    whole = _isIndex(item) or isinstance(item, (app.Residue, str))
+                    first = isinstance(item, (tuple, list)) and len(item) == 2 and _isIndex(item[0])
+                    raise TypeError(
+                        f"termini= takes a list of (residue, 'N' or 'C') pairs; got {item!r}"
+                        + (" where a pair belongs: termini=[(residue, 'N')]." if whole
+                           else f" ({hint})." if first else "."))
+                if item[1] not in ("N", "C"):
+                    raise ValueError(f"A terminus is 'N' or 'C'; got {item[1]!r} for the residue {_label(item[0])}.")
+                pair = (indexOf(item[0]), item[1])
+                if pair not in ends:
+                    ends.append(pair)
+            ends.sort()
+            # What cannot titrate is refused here, in the words of the call: by residue, where
+            # _checkedSelection, which works on indices, would name it by its index.
+            for index, terminus in ends:
+                if (index, terminus) in available:
+                    continue
+                if terminus not in chain_ends.get(index, ()):
+                    reason = f"the residue is not at the {terminus} end of a chain"
+                elif terminus == "C" and not _hasCarboxylate(copies[index], graph[0]):
+                    reason = "it lacks the C terminus's second oxygen (OXT)"
+                else:
+                    reason = "the force field has no protonation states for it"
+                what = _terminusLabel(copies[index], terminus)
+                raise ValueError(
+                    f"{what[0].upper()}{what[1:]} cannot titrate: {reason}. "
+                    + ("The termini that can: "
+                       + ", ".join(_terminusLabel(copies[i], t) for i, t in available) + "."
+                       if available else "The force field titrates no terminus of this structure."))
+            crowded = sorted({i for i, _ in ends if [j for j, _ in ends].count(i) > 1})
+            if crowded:
+                raise ValueError(
+                    f"The residue {_label(copies[crowded[0]])} would carry two titration sites, both its "
+                    f"termini; a residue carries at most one site.")
+
+        # -- what was left out, said once everything is read (a call that is refused has warned of nothing)
         if at_ends:
+            selected = set(ends)
+            free = [i for i in at_ends if any(j == i and (j, t) not in selected for j, t in available)]
             _warn(
                 f"The side chains of {[_label(copies[i]) for i in at_ends]} are left out: they are at "
                 f"chain ends, and Protonica has no protonation states for the side chain of a "
-                f"chain-terminal residue. Their termini may titrate (termini=).")
+                f"chain-terminal residue." + (" Their termini may titrate (termini=)." if free else ""))
         if locked:
             _warn(
                 f"The cysteines {[_label(copies[i]) for i in locked]} are left out: they are in "
                 f"disulfide (SG-SG) bonds and cannot titrate.")
-        indices = sorted(chosen | (by_name - set(at_ends) - set(locked)))
-
-        # -- the termini
-        if isinstance(termini, (bool, np.bool_)):
-            ends: List[Tuple[int, str]] = []
-            if termini:
-                ends = _candidateTermini(topology, forcefield, chain_ends, graph[0], disulfides)
-                both = sorted({i for i, _ in ends if [j for j, _ in ends].count(i) > 1})
-                if both:
-                    _warn(
-                        f"The termini of {[_label(copies[i]) for i in both]} are left out: they are "
-                        f"one-residue chains, whose two termini cannot both titrate (a residue carries at "
-                        f"most one site). Select one of the two: termini=[(residue, 'N')].")
-                    ends = [t for t in ends if t[0] not in both]
-            return indices, ends
-        if not isinstance(termini, (list, tuple, set, frozenset)):
-            raise TypeError(
-                "termini= takes False (no terminus), True (every terminus that the force field titrates) "
-                f"or a list of (residue, 'N' or 'C'); got {termini!r}.")
-        ends = []
-        for item in termini:
-            if not (isinstance(item, (tuple, list)) and len(item) == 2 and isinstance(item[0], app.Residue)
-                    and isinstance(item[1], str)):
-                whole = isinstance(item, (int, np.integer, app.Residue, str))
-                first = isinstance(item, (tuple, list)) and len(item) == 2 and isinstance(item[0], (int, np.integer))
-                raise TypeError(
-                    f"termini= takes a list of (residue, 'N' or 'C') pairs; got {item!r}"
-                    + (" where a pair belongs: termini=[(residue, 'N')]." if whole
-                       else f" ({hint})." if first else "."))
-            if item[1] not in ("N", "C"):
-                raise ValueError(f"A terminus is 'N' or 'C'; got {item[1]!r} for the residue {_label(item[0])}.")
-            pair = (indexOf(item[0]), item[1])
-            if pair not in ends:
-                ends.append(pair)
-        return indices, sorted(ends)
+        if both:
+            _warn(
+                f"The termini of {[_label(copies[i]) for i in both]} are left out: they are "
+                f"one-residue chains, whose two termini cannot both titrate (a residue carries at "
+                f"most one site).")
+        return indices, ends
 
     # ------------------------------------------------------------------ the sites
     def getTitrationSites(self) -> List[TitrationSite]:
@@ -1633,7 +1719,8 @@ class CpHModeller(app.Modeller):
                 raise RuntimeError(
                     f"This modeller no longer knows what it made titratable: {self._forgotten}. Prepare "
                     f"the structure in a new one: CpHModeller(modeller.topology, modeller.positions), and "
-                    f"addTitratableHydrogens() on that (a structure that has its hydrogens is not changed).")
+                    f"addTitratableHydrogens() on that with the same selection (a structure that has its "
+                    f"hydrogens is then not changed).")
             raise RuntimeError(
                 "There are no titration sites yet: call addTitratableHydrogens(forcefield, ...) first.")
         sites = [_buildTitrationSite(self._forcefield, residue, entry.template)
