@@ -63,6 +63,7 @@ __author__ = "Yuming Sun"
 import errno
 import io
 import os
+import stat
 import struct
 import zlib
 from typing import Any, BinaryIO, Dict, Iterable, Iterator, List, Optional, Tuple
@@ -665,8 +666,70 @@ def _sync_dir(path: str) -> None:
         os.close(dir_fd)
 
 
+#: the flags with which a file that may be anything is opened to be looked at: without waiting for
+#: the other end of a pipe, and as bytes (where the system has the two flags)
+_NO_WAIT = getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+
+
+def _names_no_file(path: str) -> bool:
+    """Whether ``path`` is one that no file can be made under: it is empty, ends in a separator or
+    in ``.`` or ``..`` (a directory's), or holds a NUL."""
+    path = os.fspath(path)
+    return os.path.basename(path) in ("", ".", "..") or "\0" in path
+
+
+def _header_bytes(data: Dict[str, Any]) -> bytes:
+    """What a new log begins with: the magic, the version, the header payload behind its length,
+    the payload's CRC32, and the commit marker."""
+    payload = _encode_header_payload(data)
+    crc = zlib.crc32(payload) & 0xFFFFFFFF
+    return b"".join((FILE_MAGIC, U32.pack(VERSION), U64.pack(len(payload)), payload, U32.pack(crc),
+                     HEADER_COMMIT))
+
+
+def _remove_unfinished(path: str, header: bytes, *, whole: bool = False) -> bool:
+    """
+    Remove the file that a call was making and cannot finish, if it still is that file.
+
+    The file is removed by its name, and the name may have gone to another's file since: a second
+    process that was told to replace the same log removes the file of the first and makes its
+    own. So the file goes only while it holds what the call wrote and nothing else: ``header``
+    itself once that was written out (``whole``), and before that a leading part of it, which an
+    empty file is too. A file that holds anything else is another's and stays, as does one that
+    cannot be read, and what is no regular file (the call made one): the look does not wait for
+    a pipe to be written to. A look that is itself stopped (a second interrupt) counts as the
+    call's own file: two interrupts leave no file either.
+
+    Returns
+    -------
+    bool
+        ``False`` if the call's file is still there because it could not be removed, and ``True``
+        otherwise: it is gone, or what stands at the path is not the call's.
+    """
+    own = True
+    try:
+        try:
+            # Without waiting: to open a pipe that nobody writes to would never return.
+            with open(os.open(path, os.O_RDONLY | _NO_WAIT), "rb") as f:
+                found = f.read(len(header) + 1) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+        except OSError:
+            own = False
+        else:
+            own = found is not None and (found == header if whole else header.startswith(found))
+    finally:
+        gone = True
+        if own:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                gone = False
+    return gone
+
+
 def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool,
-                    made: Optional[List[str]] = None) -> None:
+                    made: Optional[List[str]] = None, encoded: Optional[bytes] = None) -> None:
     """
     Create a new log file and write its committed header.
 
@@ -692,8 +755,11 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool,
         remove it then. The file's name, behind every symbolic link, is put into it at the moment
         from which what stands at the path is this call's own, which is before the file is made:
         an interrupt finds the name there whenever it finds the file. The list stays empty if the
-        header is written into what stood there (a device), and the name is taken out again if
-        this call removes the file itself.
+        header is written into what stood there (a device), and the name is taken out again when
+        nothing of this call's is left at the path: this call has removed its file, or the file
+        that stands there is another's.
+    encoded : bytes, optional
+        The header as :func:`_header_bytes` gives it, for a caller that has encoded it already.
 
     Raises
     ------
@@ -710,10 +776,11 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool,
     Notes
     -----
     A file that this call made and could not finish is removed again, whatever stopped it, an
-    interrupt included: no file is left in the way of the next attempt.
+    interrupt included: no file is left in the way of the next attempt. It is removed while it
+    holds what this call wrote and nothing else (:func:`_remove_unfinished`): a file that another
+    process has put at the path in the meantime is not this call's to remove.
     """
-    payload = _encode_header_payload(data)
-    crc = zlib.crc32(payload) & 0xFFFFFFFF
+    header = _header_bytes(data) if encoded is None else encoded
 
     # The file a symbolic link points to: an exclusive open of the link itself is refused whether
     # or not that file exists. A link that is still one afterwards cannot be followed.
@@ -748,12 +815,7 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool,
             f = open(path, "xb")
 
         with f:
-            f.write(FILE_MAGIC)
-            f.write(U32.pack(VERSION))
-            f.write(U64.pack(len(payload)))
-            f.write(payload)
-            f.write(U32.pack(crc))
-            f.write(HEADER_COMMIT)
+            f.write(header)
 
             _sync_file(f)
 
@@ -761,16 +823,16 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool,
         # contents: POSIX does not guarantee the name is persisted by the file fsync alone.
         _sync_dir(path)
     except FileExistsError:
-        # Only the exclusive open raises this, and the file it met is another's: it stays.
+        # Only the exclusive open raises this, and the file it met is another's, made between the
+        # look and the open: it stays, and the list does not name it.
+        if path in made:
+            made.remove(path)
         raise
     except BaseException:
         # A header that could not be written (a full disk, an interrupt) leaves no file in the
-        # way of the next attempt: what stands at the path is this call's own, and no log.
-        if path in made:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+        # way of the next attempt: what stands at the path is this call's own, and no log, unless
+        # another has put a file of its own there since, which stays.
+        if path in made and _remove_unfinished(path, header):
             made.remove(path)
         raise
 
@@ -1052,28 +1114,39 @@ class CpHMDLogWriter:
         OSError
             If ``path`` is a symbolic link that leads back to itself (``ELOOP``), or the header
             cannot be written.
+        ValueError
+            If ``path`` names no file: it is empty, or ends in a separator or in ``.`` or ``..``.
+            What stands at the path without that ending is not touched.
 
         Notes
         -----
         A call that does not return a writer leaves no file that it made, whatever stopped it, an
         interrupt included: neither an empty file nor a log with a header and nobody to write it
-        stands in the way of the next attempt.
+        stands in the way of the next attempt. What it removes is its own file: one that holds
+        the header this call wrote, or the part of it that was written, and nothing else. A file
+        that another process has put at the path in the meantime stays (two processes that are
+        given one log path are not kept from writing into each other's log otherwise: give each
+        its own).
         """
+        if _names_no_file(path):
+            raise ValueError(f"The log path {os.fspath(path)!r} names no file: a path that is empty, or "
+                             f"ends in a separator or in '.' or '..', is a directory's.")
+        header = _header_bytes(headerData)
         # The file that _write_new_file() makes, from the moment it is this call's: named in a
         # list of this method's so that an interrupt at any instant, also the one between the two
-        # calls below, finds it here.
+        # calls below, finds it here. ``whole`` says that its header is written out, from when on
+        # only a file that holds all of the header is this call's.
         made: List[str] = []
+        whole = False
         try:
-            _write_new_file(path, headerData, overwrite=overwrite, made=made)
+            _write_new_file(path, headerData, overwrite=overwrite, made=made, encoded=header)
+            whole = True
             return cls.openExisting(path, sync=sync)
-        except FileExistsError:
-            raise                                       # another's file (see _write_new_file)
         except BaseException:
+            # The list is empty where the path was taken (FileExistsError): what stands there is
+            # another's file, and the function that met it has named nothing.
             for name in made:
-                try:
-                    os.unlink(name)
-                except OSError:
-                    pass
+                _remove_unfinished(name, header, whole=whole)
             raise
 
     @classmethod

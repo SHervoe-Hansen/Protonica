@@ -7,6 +7,7 @@ states the frame was sampled at, stay paired with the trajectory when a run is c
 never leave a frame behind whose pH is unknown without saying so. A ProtonationReporter writes
 the same kind of record at an interval of steps: at a step with a sweep, what stood before it.
 """
+import errno
 import os
 import struct
 import warnings
@@ -618,7 +619,9 @@ def test_what_is_no_file_is_not_replaced_by_a_log(tmp_path, make):
     # Nor is a path that names no file: the log would be made under another name than the one
     # that was given, the one before the separator, where a file may stand that nobody removed.
     (tmp_path / "is.pro").write_text("kept")
-    for nameless in (str(tmp_path / "is.pro") + os.sep, str(tmp_path / "new.pro") + os.sep, ""):
+    for nameless in (str(tmp_path / "is.pro") + os.sep, str(tmp_path / "new.pro") + os.sep, "",
+                     str(tmp_path / "is.pro") + os.sep + ".", str(tmp_path / "is.pro") + os.sep + "..",
+                     str(tmp_path / "new.pro") + "\0"):
         for append in (False, True):
             with pytest.raises(ValueError, match="log '.*' names no file"):
                 if make is _frames:                        # its trajectory has a name of its own here
@@ -626,6 +629,32 @@ def test_what_is_no_file_is_not_replaced_by_a_log(tmp_path, make):
                 else:
                     make(nameless, append=append)
     assert (tmp_path / "is.pro").read_text() == "kept" and not (tmp_path / "new.pro").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="the superuser is refused nothing")
+@pytest.mark.parametrize("make", [lambda path, **options: ProtonationReporter(path, 5, **options), _frames],
+                         ids=["protonation", "frames"])
+def test_a_write_protected_log_is_not_replaced_by_a_new_one(tmp_path, make):
+    # The directory would let the file go, and an OpenMM reporter, which opens its file to empty
+    # it, is refused by a file that may not be written to: so is a log's reporter, through a link
+    # as well. The file may still be continued where it may be written to again.
+    path, link = tmp_path / "kept.pro", tmp_path / "link.pro"
+    reporter = make(path)
+    sim = _verbs_simulation(titrationInterval=5)
+    sim.reporters.append(reporter)
+    sim.run(10)
+    sim.reporters.pop().close()
+    kept = path.read_bytes()
+    link.symlink_to(path)
+    path.chmod(0o400)
+    for name in (path, link):
+        with pytest.raises(PermissionError, match="log is write-protected, and a new log would replace it") as refused:
+            make(name)
+        assert refused.value.errno == errno.EACCES and refused.value.filename == str(name)
+    assert path.read_bytes() == kept and link.is_symlink()
+    path.chmod(0o600)
+    make(link).close()                                     # replaced now, through the link
+    assert not path.exists() and link.is_symlink()
 
 
 def test_a_device_is_not_replaced_by_a_log(tmp_path):

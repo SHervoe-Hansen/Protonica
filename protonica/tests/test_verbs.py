@@ -777,6 +777,10 @@ def test_run_for_clock_time_leaves_nothing_of_a_question_that_was_interrupted(mo
     assert looked[:2] == [str(tmp_path / "run.chk.0.tmp"), str(tmp_path / "run.chk.1.tmp")]
     assert (tmp_path / "run.chk.0.tmp").read_bytes() == b"another's" and (tmp_path / "run.chk").stat().st_size > 0
 
+    # Nor is one that stands under the next name, when the interrupt comes while it is looked at:
+    # a name is this call's from the look that found it free, and not before.
+    (tmp_path / "run.chk.1.tmp").write_bytes(b"another's too")
+
     def unseen_and_interrupted(name):
         looked.append(name)
         if str(name).endswith(".1.tmp"):
@@ -789,6 +793,7 @@ def test_run_for_clock_time_leaves_nothing_of_a_question_that_was_interrupted(mo
         with pytest.raises(KeyboardInterrupt):
             sim.runForClockTime(1.5 * unit.second, tmp_path / "run.chk")
     assert len(looked) == 2 and (tmp_path / "run.chk.0.tmp").read_bytes() == b"another's"
+    assert (tmp_path / "run.chk.1.tmp").read_bytes() == b"another's too"
 
 
 # ---------------------------------------------------------------------------

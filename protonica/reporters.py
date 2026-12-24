@@ -64,6 +64,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+import errno
 import math
 import os
 import warnings
@@ -71,8 +72,8 @@ import weakref
 from typing import Any, Optional
 
 from ._quantities import checkedCount, inUnit
-from .io import (FRAME_LOG_FORMAT, PROTONATION_LOG_FORMAT, CpHMDLogWriter, isFrameLog, iterRecords,
-                 readHeader)
+from .io import (FRAME_LOG_FORMAT, PROTONATION_LOG_FORMAT, CpHMDLogWriter, _names_no_file, isFrameLog,
+                 iterRecords, readHeader)
 
 __all__ = ["ProtonationReporter", "FrameLogReporter"]
 
@@ -116,13 +117,15 @@ def _prepareLogFile(path: str, kind: str, append: bool) -> None:
     written through the link, into the file an OpenMM reporter would have emptied. What is no file
     is refused: a log is read back while it is written, which a device or a pipe does not allow,
     and removing one would do harm. So is a path that names no file, one that is empty or ends in
-    a separator: the log would be made under another name than the one that was given.
+    a separator or in ``.`` or ``..``: the log would be made under another name than the one that
+    was given. A log that is write-protected is kept, as OpenMM's reporters keep such a file:
+    the new log is refused.
     """
     if os.path.isdir(path):
         raise IsADirectoryError(f"The {kind} '{path}' is a directory.")
-    if not os.path.basename(path):
-        raise ValueError(f"The {kind} {path!r} names no file: a path that ends in a separator, "
-                         f"or is empty, is a directory's.")
+    if _names_no_file(path):
+        raise ValueError(f"The {kind} {path!r} names no file: a path that is empty, or ends in a "
+                         f"separator or in '.' or '..', is a directory's.")
     if os.path.exists(path) and not os.path.isfile(path):
         raise ValueError(f"The {kind} '{path}' is no regular file. A log is read back while it is "
                          f"written, which a device or a pipe does not allow.")
@@ -131,6 +134,9 @@ def _prepareLogFile(path: str, kind: str, append: bool) -> None:
             raise FileNotFoundError(f"The {kind} '{path}' does not exist; "
                                     f"append=True continues an existing one.")
     elif os.path.isfile(path):
+        if not os.access(path, os.W_OK):
+            raise PermissionError(errno.EACCES, f"The {kind} is write-protected, and a new log would "
+                                                f"replace it (append=True continues a log)", path)
         os.remove(os.path.realpath(path))
 
 
