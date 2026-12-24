@@ -1,0 +1,1237 @@
+"""
+Tests of CpHModeller, the Modeller that makes a structure titratable.
+
+They check that
+
+- on a structure with its bonds it gives what ProtonationBuilder gives, with the same random
+  numbers: the topology, every position to the last bit, and the sites;
+- the constructor bonds what PDBFile leaves unbonded (AS4 and GL4 of a tleap file with their peptide
+  bond, the dummies of a C terminus) and nothing else, and its table is the force fields' templates;
+- ``residues=`` and ``termini=`` select what their description says, leave out with a warning what
+  does not titrate, and refuse the rest with the reason;
+- a call may be made once, a failed one changes nothing (not the modeller, not the caller's
+  topology), and no atom that was there moves, on a platform that works in single precision too;
+- a residue that arrives protonated, or with part of its hydrogens, or with a hydrogen its states
+  do not name, is completed or refused before OpenMM fails on it;
+- the sites are those of the structure as it is, through every method of the modeller that changes
+  it, and are forgotten when a topology is put in by hand.
+"""
+import io
+import os
+import random
+import warnings
+
+import numpy as np
+import pytest
+import openmm as mm
+from openmm import app
+from openmm import unit as u
+
+from protonica import DATA_DIR
+from protonica import modeller as modeller_module
+from protonica.cphforcefield import CpHForceField
+from protonica.modeller import (
+    CpHModeller, TITRATABLE_NAME_MAP, CARBOXYL_GEOMETRY, _FORCED_VARIANTS, _REPAIR_BONDS,
+    _TERMINAL_REPAIR_BONDS, _WATER_BOXES, _chainEnds, _dihedral_deg, _inNanometers,
+)
+from protonica.protonationbuilder import ProtonationBuilder
+from protonica.tests._amber_inputs import AMBER_DIR, amber_input, TITRATABLE_PROTONS, STANDARD_NAME_CASES
+from protonica.tests.test_termini import _terminal_peptide, _with_acid_proton
+
+REFERENCE = mm.Platform.getPlatformByName("Reference")
+FF19SB_CONSTPH = os.path.join(str(DATA_DIR), "ff19SB-constph.xml")
+AMBER10_CONSTPH = os.path.join(str(DATA_DIR), "amber10-constph.xml")
+C_DUMMIES = {"HO1", "HO2", "HXT1", "HXT2"}
+
+
+@pytest.fixture(scope="module")
+def ff():
+    return CpHForceField(FF19SB_CONSTPH)
+
+
+@pytest.fixture(scope="module")
+def amber10():
+    return CpHForceField(AMBER10_CONSTPH)
+
+
+# ---------------------------------------------------------------------------
+# Structures
+# ---------------------------------------------------------------------------
+
+def _pdb(name):
+    return app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", name))
+
+
+def _capped(residue):
+    """The shipped ACE-X-NME, with X's standard hydrogens."""
+    return _pdb(f"ACE-{residue}-NME.pdb")
+
+
+def _side_by_side(*structures, spacing=1.5):
+    """The structures in one plain Modeller, each ``spacing`` nm further along x than the one before."""
+    first = app.Modeller(structures[0].topology, structures[0].positions)
+    for k, structure in enumerate(structures[1:], start=1):
+        x = structure.positions.value_in_unit(u.nanometer)
+        first.add(structure.topology, [mm.Vec3(p[0] + k * spacing, p[1], p[2]) for p in x] * u.nanometer)
+    return first
+
+
+def _numbers(positions):
+    return np.array(positions.value_in_unit(u.nanometer), dtype=float)
+
+
+def _described(topology):
+    """What a topology holds, for a comparison: its atoms with their residues and chains, and its bonds."""
+    atoms = [(a.name, a.element, a.id, a.residue.name, a.residue.index, a.residue.id, a.residue.insertionCode,
+              a.residue.chain.index, a.residue.chain.id) for a in topology.atoms()]
+    bonds = sorted(tuple(sorted((a.index, b.index))) for a, b in topology.bonds())
+    return atoms, bonds
+
+
+def _residue_named(topology, name):
+    return next(r for r in topology.residues() if r.name == name)
+
+
+def _fit(modeller, sites):
+    """Whether every atom of every state of every site is the atom of that name in the site's residue."""
+    residues, atoms = list(modeller.topology.residues()), list(modeller.topology.atoms())
+    for site in sites:
+        for state in site.protonationStates:
+            for atom in state.atoms:
+                found = atoms[atom.index]
+                if found.name != atom.name or found.residue is not residues[site.residueIndex]:
+                    return False
+    return True
+
+
+def _disulfide_pair():
+    """Two capped cysteines without their HG, the second a mirror image of the first through a point
+    beside its SG, and the two SG bonded."""
+    first = _capped("CYS")
+    one = app.Modeller(first.topology, first.positions)
+    one.delete([a for a in one.topology.atoms() if a.name == "HG"])
+    x = _numbers(one.positions)
+    sg = next(a.index for a in one.topology.atoms() if a.name == "SG")
+    centre = x[sg] + np.array([0.1, 0.0, -0.02])
+    other = app.Modeller(one.topology, one.positions)
+    one.add(other.topology, [mm.Vec3(*(2.0 * centre - p)) for p in x] * u.nanometer)
+    sulfurs = [a for a in one.topology.atoms() if a.name == "SG"]
+    one.topology.addBond(sulfurs[0], sulfurs[1])
+    return one
+
+
+# ---------------------------------------------------------------------------
+# The builder's result, with the same random numbers
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("as_pdb", [True, False], ids=["pdb", "prmtop"])
+@pytest.mark.parametrize("standard, constph", STANDARD_NAME_CASES)
+def test_a_side_chain_comes_out_as_the_builder_made_it(amber10, standard, constph, as_pdb):
+    def source():
+        return amber_input(constph, strip=TITRATABLE_PROTONS[constph], rename_to=standard, as_pdb=as_pdb)
+
+    random.seed(11)
+    builder = ProtonationBuilder(source(), amber10)
+    expected = builder.initializeTitrationSites([1], platform=REFERENCE)
+    random.seed(11)
+    given = source()
+    modeller = CpHModeller(given.topology, given.positions)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        modeller.addTitratableHydrogens(amber10, platform=REFERENCE)
+
+    assert _described(modeller.topology) == _described(builder.getTopology())
+    assert np.array_equal(_numbers(modeller.positions), _numbers(builder.getPositions()))
+    assert modeller.getTitrationSites() == expected
+    assert [s.residueName for s in expected] == [constph]
+
+
+def test_a_peptide_with_termini_comes_out_as_the_builder_made_it(ff):
+    def source():
+        return _side_by_side(_pdb("ALA-NME.pdb"), _pdb("ACE-GLY.pdb"), _capped("ASP"), _capped("HIS"),
+                             _capped("LYS"), _capped("GLU"))
+
+    random.seed(5)
+    builder = ProtonationBuilder(source(), ff)
+    indices = [i for i, _ in builder.titratableResidues]
+    termini = builder.findTitratableTermini()
+    assert (len(indices), termini) == (4, [(0, "N"), (3, "C")])
+    expected = builder.initializeTitrationSites(indices, termini=termini, platform=REFERENCE)
+    random.seed(5)
+    given = source()
+    modeller = CpHModeller(given.topology, given.positions)
+    modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE)
+
+    assert _described(modeller.topology) == _described(builder.getTopology())
+    assert np.array_equal(_numbers(modeller.positions), _numbers(builder.getPositions()))
+    sites = modeller.getTitrationSites()
+    # the builder lists the termini after the side chains, the modeller every site where its residue is
+    assert sites == sorted(expected, key=lambda site: site.residueIndex)
+    assert [s.residueName for s in sites] == ["NALA", "CGLY4", "AS4", "HIP", "LYS", "GL4"]
+    assert [s.residueIndex for s in sites] == sorted(s.residueIndex for s in sites)
+
+
+# ---------------------------------------------------------------------------
+# The bonds that PDBFile leaves out
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("xml", [AMBER10_CONSTPH, FF19SB_CONSTPH], ids=["amber10", "ff19SB"])
+@pytest.mark.parametrize("name", sorted(_REPAIR_BONDS))
+def test_the_repair_table_holds_the_bonds_of_the_residue_template(xml, name):
+    template = CpHForceField(xml)._templates[name]
+    bonds = {frozenset((template.atoms[a].name, template.atoms[b].name)) for a, b in template.bonds}
+    assert bonds == {frozenset(pair) for pair in _REPAIR_BONDS[name]}
+    assert len(_REPAIR_BONDS[name]) == len(bonds)                       # no bond twice
+    assert sorted(template.atoms[k].name for k in template.externalBonds) == ["C", "N"]
+    # the table's residues are the ones with dummies on a side-chain carboxyl group, and no others
+    assert sorted(_REPAIR_BONDS) == sorted(CARBOXYL_GEOMETRY)
+
+
+@pytest.mark.parametrize("name", sorted(_REPAIR_BONDS))
+def test_a_tleap_file_gets_the_bonds_that_pdbfile_leaves_out(amber10, name):
+    path = os.path.join(AMBER_DIR, f"ACE-{name}-NME_leap.pdb")
+    pdb = app.PDBFile(path)
+    residue = _residue_named(pdb.topology, name)
+    assert not [1 for a, b in pdb.topology.bonds() if a.residue is residue or b.residue is residue
+                if a.residue is b.residue], "PDBFile bonds the residue now: the repair has lost its reason"
+    count = pdb.topology.getNumAtoms()
+
+    modeller = CpHModeller(pdb.topology, pdb.positions)
+    assert modeller.topology is pdb.topology                            # repaired in place
+    # the bonds are those of AMBER's own topology of the same structure
+    reference = amber_input(name)
+    assert [a.name for a in pdb.topology.atoms()] == [a.name for a in reference.topology.atoms()]
+    assert _described(pdb.topology)[1] == _described(reference.topology)[1]
+    assert _chainEnds(pdb.topology, _inNanometers(pdb.positions)) == {}
+    # a second repair adds nothing
+    again = CpHModeller(pdb.topology, pdb.positions)
+    assert _described(again.topology)[1] == _described(reference.topology)[1]
+
+    # and the structure, which has every hydrogen, passes through unchanged
+    before = _numbers(pdb.positions)
+    modeller.addTitratableHydrogens(amber10, platform=REFERENCE)
+    assert modeller.topology.getNumAtoms() == count
+    assert np.array_equal(_numbers(modeller.positions), before)
+    assert [s.residueName for s in modeller.getTitrationSites()] == [name]
+
+
+def _tleap_residue_after(first, name="AS4", gap=0.133, protons=1):
+    """
+    A chain of ``first`` (a structure whose last residue ends in a carbonyl C) and the residue
+    ``name`` of the tleap file, unbonded as PDBFile leaves it, moved so that its N is ``gap`` nm
+    from that C; with ``protons`` hydrogens on its N.
+    """
+    leap = app.PDBFile(os.path.join(AMBER_DIR, f"ACE-{name}-NME_leap.pdb"))
+    residue = _residue_named(leap.topology, name)
+    x = _numbers(leap.positions)
+    topology = app.Topology()
+    chain = topology.addChain()
+    new, positions = {}, []
+    y = _numbers(first.positions)
+    for old in first.topology.residues():
+        r = topology.addResidue(old.name, chain)
+        for atom in old.atoms():
+            new[atom.index] = topology.addAtom(atom.name, atom.element, r)
+            positions.append(y[atom.index])
+    for a, b in first.topology.bonds():
+        topology.addBond(new[a.index], new[b.index])
+    carbon = positions[[a.index for a in topology.atoms() if a.name == "C"][-1]]
+    nitrogen = x[next(a.index for a in residue.atoms() if a.name == "N")]
+    shift = carbon + np.array([gap, 0.0, 0.0]) - nitrogen
+    r = topology.addResidue(name, chain)
+    for atom in residue.atoms():
+        topology.addAtom(atom.name, atom.element, r)
+        positions.append(x[atom.index] + shift)
+        if atom.name == "H":
+            for k in range(1, protons):
+                topology.addAtom(f"H{k + 1}", app.element.hydrogen, r)
+                positions.append(x[atom.index] + shift + np.array([0.0, 0.05 * k, 0.05]))
+    if protons > 1:
+        next(a for a in r.atoms() if a.name == "H").name = "H1"
+    return topology, [mm.Vec3(*p) for p in positions] * u.nanometer
+
+
+def _peptide_bonds(topology):
+    return [(a.residue.index, a.name, b.residue.index, b.name) for a, b in topology.bonds()
+            if a.residue is not b.residue]
+
+
+def test_the_peptide_bond_is_restored_only_between_residues_that_are_linked():
+    ace = _pdb("ACE-ALA.pdb")
+    acetyl = app.Modeller(ace.topology, ace.positions)
+    acetyl.delete([r for r in acetyl.topology.residues() if r.name != "ACE"])
+    carboxylate = app.Modeller(ace.topology, ace.positions)              # ACE-ALA, whose C has O and OXT
+
+    # an amide N within a bond length of a carbonyl C: one chain, bonded C to N
+    topology, positions = _tleap_residue_after(acetyl)
+    CpHModeller(topology, positions)
+    assert _peptide_bonds(topology) == [(0, "C", 1, "N")]
+    assert _chainEnds(topology, _inNanometers(positions)) == {1: ("C",)}
+    # too far for a bond: two chains
+    topology, positions = _tleap_residue_after(acetyl, gap=0.25)
+    CpHModeller(topology, positions)
+    assert _peptide_bonds(topology) == []
+    assert _chainEnds(topology, _inNanometers(positions)) == {1: ("N", "C")}
+    # two chain ends that face each other stay two ends: an N with its three protons ...
+    topology, positions = _tleap_residue_after(acetyl, protons=3)
+    CpHModeller(topology, positions)
+    assert _peptide_bonds(topology) == []
+    assert {frozenset((a.name, b.name)) for a, b in topology.bonds() if a.residue.index == 1 and "N" in (a.name, b.name)} \
+        == {frozenset(("N", h)) for h in ("H1", "H2", "H3", "CA")}       # (and the N's own bonds are made)
+    assert _chainEnds(topology, _inNanometers(positions)) == {1: ("N", "C")}
+    # ... and a C with its two oxygens (the carboxylate is an end; the N, with one proton and that
+    # close to a C, is read as a residue whose bond the topology lacks, and none is made up for it)
+    topology, positions = _tleap_residue_after(carboxylate)
+    CpHModeller(topology, positions)
+    assert [bond for bond in _peptide_bonds(topology) if 2 in (bond[0], bond[2])] == []
+    assert _chainEnds(topology, _inNanometers(positions)) == {1: ("C",), 2: ("C",)}
+
+
+def test_a_residue_with_its_bonds_is_left_alone():
+    # GL4 from AMBER's topology has its bonds; one of them taken out is not put back, because the
+    # residue is not one that PDBFile left unbonded
+    given = amber_input("GL4")
+    bonds = [(a, b) for a, b in given.topology.bonds() if {a.name, b.name} != {"CG", "CD"}]
+    topology = app.Topology()
+    chain = topology.addChain()
+    new = {}
+    for residue in given.topology.residues():
+        r = topology.addResidue(residue.name, chain)
+        for atom in residue.atoms():
+            new[atom.index] = topology.addAtom(atom.name, atom.element, r)
+    for a, b in bonds:
+        topology.addBond(new[a.index], new[b.index])
+    before = _described(topology)
+    CpHModeller(topology, given.positions)
+    assert _described(topology) == before
+
+
+def test_a_structure_that_protonica_wrote_is_read_back_with_its_dummies_bonded(ff, tmp_path):
+    given = _pdb("ACE-GLY.pdb")
+    modeller = CpHModeller(given.topology, given.positions)
+    modeller.addTitratableHydrogens(ff, residues=[], termini=True, platform=REFERENCE)
+    path = tmp_path / "prepared.pdb"
+    with open(path, "w") as handle:
+        app.PDBFile.writeFile(modeller.topology, modeller.positions, handle)
+
+    pdb = app.PDBFile(str(path))
+    bonded = {frozenset((a.name, b.name)) for a, b in pdb.topology.bonds()}
+    assert not any(frozenset(pair) in bonded for pair in (("O", "HO1"), ("OXT", "HXT2")))
+    again = CpHModeller(pdb.topology, pdb.positions)
+    bonded = {frozenset((a.name, b.name)) for a, b in pdb.topology.bonds()}
+    assert all(frozenset(pair) in bonded for pair in (("O", "HO1"), ("O", "HO2"), ("OXT", "HXT1"), ("OXT", "HXT2")))
+    # a bond that is there is not made a second time, by a further modeller or by the call
+    count = pdb.topology.getNumBonds()
+    CpHModeller(pdb.topology, pdb.positions)
+    assert pdb.topology.getNumBonds() == count
+    # prepared again with the same selection, nothing is added and nothing moves
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        again.addTitratableHydrogens(ff, residues=[], termini=True, platform=REFERENCE)
+    assert _described(again.topology) == _described(pdb.topology)
+    assert again.topology.getNumBonds() == count
+    assert np.array_equal(_numbers(again.positions), _numbers(pdb.positions))
+    assert [s.residueName for s in again.getTitrationSites()] == ["CGLY4"]
+
+    # left out of the selection, the C terminus loses its dummies and is the force field's own again
+    pdb = app.PDBFile(str(path))
+    plain = CpHModeller(pdb.topology, pdb.positions)
+    with pytest.warns(UserWarning, match="dummy protons, but their termini are not selected"):
+        plain.addTitratableHydrogens(ff, platform=REFERENCE)
+    assert not C_DUMMIES & {a.name for a in plain.topology.atoms()}
+    assert [t.name for t in ff.getMatchingTemplates(plain.topology)] == ["ACE", "CGLY"]
+    assert plain.getTitrationSites() == []
+
+
+# ---------------------------------------------------------------------------
+# residues=
+# ---------------------------------------------------------------------------
+
+SIX = ["ASP", "GLU", "HIS", "LYS", "CYS", "TYR"]
+
+
+def _six():
+    """The six capped residues that titrate, side by side: residue 1 + 3k is the k-th of SIX."""
+    return _side_by_side(*(_capped(name) for name in SIX))
+
+
+def _prepared(forcefield, structure=None, **selection):
+    structure = structure if structure is not None else _six()
+    modeller = CpHModeller(structure.topology, structure.positions)
+    modeller.addTitratableHydrogens(forcefield, platform=REFERENCE, **selection)
+    return modeller
+
+
+def test_without_a_selection_every_residue_that_titrates_is_made_titratable(ff, amber10):
+    for forcefield in (ff, amber10):
+        modeller = _prepared(forcefield)
+        sites = modeller.getTitrationSites()
+        assert [(s.residueIndex, s.residueName) for s in sites] == \
+            [(1, "AS4"), (4, "GL4"), (7, "HIP"), (10, "LYS"), (13, "CYS"), (16, "TYR")]
+        assert [r.name for r in modeller.topology.residues()][1::3] == ["AS4", "GL4", "HIP", "LYS", "CYS", "TYR"]
+        assert _fit(modeller, sites)
+        assert all(s.currentState == 0 for s in sites)
+        # every site holds every atom of its residue's states, the dummies among them
+        names = {a.name for a in list(modeller.topology.residues())[1].atoms()}
+        assert {"HD11", "HD12", "HD21", "HD22"} <= names
+
+
+def test_a_name_selects_every_residue_that_titrates_as_it_does(ff):
+    # whatever the file calls it: AS4 and ASP, HIE and HIS, LYN and LYS, CYM and CYS
+    structure = _side_by_side(_capped("ASP"), amber_input("AS4"), _capped("HIS"), _capped("LYS"),
+                              amber_input("LYS", strip=("HZ1",), rename_to="LYN"), _capped("GLU"), _capped("CYS"),
+                              amber_input("CYS", strip=("HG",), rename_to="CYM"))
+    for residue in structure.topology.residues():
+        if residue.name == "HIS":
+            residue.name = "HIE"
+    modeller = CpHModeller(structure.topology, structure.positions)
+    modeller.addTitratableHydrogens(ff, residues=["ASP", "HIS", "LYN", "CYS"], platform=REFERENCE)
+    sites = modeller.getTitrationSites()
+    assert [(s.residueIndex, s.residueName) for s in sites] == \
+        [(1, "AS4"), (4, "AS4"), (7, "HIP"), (10, "LYS"), (13, "LYS"), (19, "CYS"), (22, "CYS")]
+    # the glutamate was not named: it keeps its name and gets no dummies
+    residues = list(modeller.topology.residues())
+    assert residues[16].name == "GLU" and not {"HE11", "HE12"} & {a.name for a in residues[16].atoms()}
+    # the neutral lysine and the thiolate were completed
+    assert {"HZ1", "HZ2", "HZ3"} <= {a.name for a in residues[13].atoms()}
+    assert "HG" in {a.name for a in residues[22].atoms()}
+    assert _fit(modeller, sites)
+
+
+def test_residues_are_selected_as_objects_and_together_with_names(ff):
+    structure = _six()
+    modeller = CpHModeller(structure.topology, structure.positions)
+    residues = list(modeller.topology.residues())
+    # a name twice, and a name with one of its residues, are one selection; a tuple and a set are lists
+    modeller.addTitratableHydrogens(ff, residues=("GLU", residues[1], "GLU", residues[4], residues[16]),
+                                    platform=REFERENCE)
+    assert [(s.residueIndex, s.residueName) for s in modeller.getTitrationSites()] == [(1, "AS4"), (4, "GL4"), (16, "TYR")]
+    assert [r.name for r in residues][1::3] == SIX, "the topology the modeller was given is not renamed"
+    assert [r.name for r in modeller.topology.residues()][1::3] == ["AS4", "GL4", "HIS", "LYS", "CYS", "TYR"]
+    assert modeller.topology is not structure.topology
+
+    assert _prepared(ff, residues={"TYR"}).getTitrationSites()[0].residueName == "TYR"
+
+
+def test_an_empty_selection_is_no_side_chain_and_differs_from_none(ff):
+    modeller = _prepared(ff, residues=[])
+    assert modeller.getTitrationSites() == []
+    assert [r.name for r in modeller.topology.residues()][1::3] == SIX
+    # the call was made all the same: the hydrogens are there, and it is not made twice
+    with pytest.raises(RuntimeError, match="already been called"):
+        modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+
+
+@pytest.mark.parametrize("residues, error, message", [
+    ("ASP", TypeError, r"residues=\['ASP'\]"),
+    (3, TypeError, r"list\(modeller.topology.residues\(\)\)\[index\]"),
+    ([3], TypeError, r"list\(modeller.topology.residues\(\)\)\[index\]"),
+    ([None], TypeError, "residue names and Residue objects"),
+    ({"ASP": True}, TypeError, "takes None, or a list"),
+    (["ALA"], ValueError, "'ALA', which is no residue that titrates"),
+    (["asp"], ValueError, "no residue that titrates"),
+    (["ASH"], ValueError, "no residue that titrates"),
+])
+def test_a_selection_of_another_form_is_refused(ff, residues, error, message):
+    structure = _six()
+    modeller = CpHModeller(structure.topology, structure.positions)
+    with pytest.raises(error, match=message):
+        modeller.addTitratableHydrogens(ff, residues=residues, platform=REFERENCE)
+
+
+def test_a_residue_that_cannot_be_selected_is_refused_with_the_reason(ff, amber10):
+    structure = _six()
+    modeller = CpHModeller(structure.topology, structure.positions)
+    residues = list(modeller.topology.residues())
+    with pytest.raises(TypeError, match=r"residues=\[residue\]"):
+        modeller.addTitratableHydrogens(ff, residues=residues[1], platform=REFERENCE)
+    with pytest.raises(ValueError, match="ACE 1 .*does not titrate"):
+        modeller.addTitratableHydrogens(ff, residues=[residues[0]], platform=REFERENCE)
+    other = list(_six().topology.residues())[1]
+    with pytest.raises(ValueError, match="not a residue of this modeller's topology"):
+        modeller.addTitratableHydrogens(ff, residues=[other], platform=REFERENCE)
+    # a force field that is no constant-pH force field, and one without states for the residue
+    with pytest.raises(TypeError, match="CpHForceField"):
+        modeller.addTitratableHydrogens(app.ForceField("amber14-all.xml"), platform=REFERENCE)
+    plain = CpHForceField("amber14-all.xml")
+    with pytest.raises(ValueError, match="no protonation states for AS4, the residue template on which ASP titrates"):
+        modeller.addTitratableHydrogens(plain, residues=["ASP"], platform=REFERENCE)
+    with pytest.raises(ValueError, match="no protonation states for AS4, the residue template on which the residue ASP"):
+        modeller.addTitratableHydrogens(plain, residues=[residues[1]], platform=REFERENCE)
+    # ... which, asked for everything it titrates, titrates nothing
+    modeller.addTitratableHydrogens(plain, platform=REFERENCE)
+    assert modeller.getTitrationSites() == []
+
+
+def test_a_chain_end_is_left_out_of_a_name_and_refused_as_an_object(ff):
+    def lysines():
+        return _side_by_side(_terminal_peptide("LYS", "N"), _capped("LYS"))
+
+    structure = lysines()
+    modeller = CpHModeller(structure.topology, structure.positions)
+    first = list(modeller.topology.residues())[0]
+    with pytest.raises(ValueError, match=r"LYS 1 .*\(index 0\) is at a chain end"):
+        modeller.addTitratableHydrogens(ff, residues=[first], platform=REFERENCE)
+    for selection in (None, ["LYS"]):
+        structure = lysines()
+        modeller = CpHModeller(structure.topology, structure.positions)
+        with pytest.warns(UserWarning, match=r"side chains of \['LYS 1 .*\(index 0\)'\] are left out") as caught:
+            modeller.addTitratableHydrogens(ff, residues=selection, platform=REFERENCE)
+        assert len(caught) == 1
+        assert [(s.residueIndex, s.residueName) for s in modeller.getTitrationSites()] == [(3, "LYS")]
+    # its terminus titrates, and then nothing warns: the side chain was not asked for
+    structure = lysines()
+    modeller = CpHModeller(structure.topology, structure.positions)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        modeller.addTitratableHydrogens(ff, residues=[], termini=True, platform=REFERENCE)
+    assert [(s.residueIndex, s.residueName) for s in modeller.getTitrationSites()] == [(0, "NLYS")]
+
+
+def test_a_cysteine_in_a_disulfide_bond_is_left_out_of_a_name_and_refused_as_an_object(ff):
+    structure = _side_by_side(_disulfide_pair(), _capped("CYS"), spacing=3.0)
+    modeller = CpHModeller(structure.topology, structure.positions)
+    with pytest.raises(ValueError, match=r"CYS 2 .*\(index 1\) is in a disulfide"):
+        modeller.addTitratableHydrogens(ff, residues=[list(modeller.topology.residues())[1]], platform=REFERENCE)
+    with pytest.warns(UserWarning, match=r"cysteines \['CYS 2 .*\(index 1\)', 'CYS 2 .*\(index 4\)'\] are left out") as caught:
+        modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+    assert len(caught) == 1
+    assert [(s.residueIndex, s.residueName) for s in modeller.getTitrationSites()] == [(7, "CYS")]
+    assert [sum(1 for a in r.atoms() if a.name == "HG") for r in modeller.topology.residues()][1::3] == [0, 0, 1]
+
+
+def test_a_cystine_at_a_chain_end_titrates_neither_way(ff):
+    # two C-terminal cysteines bonded through their SG: the side chains are at chain ends, and the
+    # termini are cystine's, for which the force field has no four-placement template
+    first, second = _terminal_peptide("CYS", "C"), _terminal_peptide("CYS", "C")
+    for structure in (first, second):
+        structure.delete([a for a in structure.topology.atoms() if a.name == "HG"])
+    shifted = [mm.Vec3(p.x + 0.4, p.y, p.z) for p in second.positions.value_in_unit(u.nanometer)] * u.nanometer
+    first.add(second.topology, shifted)
+    sulfurs = [a for a in first.topology.atoms() if a.name == "SG"]
+    first.topology.addBond(sulfurs[0], sulfurs[1])
+    modeller = CpHModeller(first.topology, first.positions)
+    with pytest.warns(UserWarning, match="at chain ends") as caught:
+        modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE)
+    assert len(caught) == 1 and modeller.getTitrationSites() == []
+    assert not [a for a in modeller.topology.atoms() if a.name in C_DUMMIES | {"HG"}]
+
+
+# ---------------------------------------------------------------------------
+# termini=
+# ---------------------------------------------------------------------------
+
+def _two_ends():
+    """ALA-NME, ACE-GLY and a capped aspartate: an N terminus, a C terminus and a side chain."""
+    return _side_by_side(_pdb("ALA-NME.pdb"), _pdb("ACE-GLY.pdb"), _capped("ASP"))
+
+
+def test_termini_are_none_all_or_a_list(ff):
+    assert [s.residueName for s in _prepared(ff, _two_ends()).getTitrationSites()] == ["AS4"]
+    assert [s.residueName for s in _prepared(ff, _two_ends(), termini=False).getTitrationSites()] == ["AS4"]
+    everything = _prepared(ff, _two_ends(), termini=True)
+    sites = everything.getTitrationSites()
+    assert [(s.residueIndex, s.residueName, s.family) for s in sites] == \
+        [(0, "NALA", "NTERM"), (3, "CGLY4", "CTERM_GLY"), (5, "AS4", None)]
+    assert _fit(everything, sites)
+    # the residues keep their names; the N terminus's protons are named as its template names them
+    residues = list(everything.topology.residues())
+    assert [residues[i].name for i in (0, 3, 5)] == ["ALA", "GLY", "AS4"]
+    assert {"H1", "H2", "H3"} <= {a.name for a in residues[0].atoms()}
+    assert C_DUMMIES <= {a.name for a in residues[3].atoms()}
+
+    structure = _two_ends()
+    modeller = CpHModeller(structure.topology, structure.positions)
+    residues = list(modeller.topology.residues())
+    modeller.addTitratableHydrogens(ff, residues=[], termini=[(residues[3], "C"), [residues[3], "C"]], platform=REFERENCE)
+    assert [(s.residueIndex, s.residueName) for s in modeller.getTitrationSites()] == [(3, "CGLY4")]
+    assert "H3" in {a.name for a in list(modeller.topology.residues())[0].atoms()}     # hydrogens everywhere
+
+
+def test_the_dummies_of_a_c_terminus_are_placed_in_the_amber_convention(ff):
+    # as they are placed, before anything turns or relaxes them
+    given = _pdb("ACE-GLY.pdb")
+    modeller = CpHModeller(given.topology, given.positions)
+    modeller._addTitratableHydrogens(ff, [], [(1, "C")], platform=REFERENCE, fixOrientation=False, relax=False)
+    atoms = {a.name: a.index for a in list(modeller.topology.residues())[1].atoms()}
+    x = _numbers(modeller.positions)
+    for oxygen, (cis, trans) in (("O", ("HO2", "HO1")), ("OXT", ("HXT2", "HXT1"))):
+        for proton, want in ((cis, 0.0), (trans, 180.0)):
+            angle = _dihedral_deg(*(x[atoms[n]] for n in ("CA", "C", oxygen, proton)))
+            assert abs((angle - want + 180.0) % 360.0 - 180.0) < 1.0, (proton, angle)
+            assert np.linalg.norm(x[atoms[oxygen]] - x[atoms[proton]]) == pytest.approx(0.096, abs=1e-5)
+    names = [a.name for a in list(modeller.topology.residues())[1].atoms()]
+    assert names[names.index("O"):names.index("O") + 3] == ["O", "HO1", "HO2"]       # each after its oxygen
+    assert names[names.index("OXT"):] == ["OXT", "HXT1", "HXT2"]
+    # and as the public call leaves them
+    modeller = _prepared(ff, _pdb("ACE-GLY.pdb"), residues=[], termini=True)
+    atoms = {a.name: a.index for a in list(modeller.topology.residues())[1].atoms()}
+    x = _numbers(modeller.positions)
+    for oxygen, (cis, trans) in (("O", ("HO2", "HO1")), ("OXT", ("HXT2", "HXT1"))):
+        for proton, want in ((cis, 0.0), (trans, 180.0)):
+            angle = _dihedral_deg(*(x[atoms[n]] for n in ("CA", "C", oxygen, proton)))
+            assert abs((angle - want + 180.0) % 360.0 - 180.0) < 30.0, (proton, angle)
+    bonded = {frozenset((a.name, b.name)) for a, b in modeller.topology.bonds() if a.residue.index == 1}
+    assert {frozenset(pair) for pair in (("O", "HO1"), ("O", "HO2"), ("OXT", "HXT1"), ("OXT", "HXT2"))} <= bonded
+
+
+def test_a_force_field_without_termini_titrates_none(amber10):
+    modeller = _prepared(amber10, _capped("ASP"), termini=True)
+    assert [s.residueName for s in modeller.getTitrationSites()] == ["AS4"]
+
+
+@pytest.mark.parametrize("termini, error, message", [
+    (None, TypeError, "termini= takes False"),
+    ("N", TypeError, "termini= takes False"),
+    (1, TypeError, "termini= takes False"),
+    ([(0, "N")], TypeError, r"list\(modeller.topology.residues\(\)\)\[index\]"),
+    (["N"], TypeError, r"termini=\[\(residue, 'N'\)\]"),
+    ([("N", 0)], TypeError, "pairs"),
+])
+def test_termini_of_another_form_are_refused(ff, termini, error, message):
+    structure = _two_ends()
+    modeller = CpHModeller(structure.topology, structure.positions)
+    with pytest.raises(error, match=message):
+        modeller.addTitratableHydrogens(ff, termini=termini, platform=REFERENCE)
+
+
+def test_a_terminus_that_cannot_titrate_is_refused_with_the_reason(ff):
+    structure = _two_ends()
+    modeller = CpHModeller(structure.topology, structure.positions)
+    residues = list(modeller.topology.residues())
+    with pytest.raises(TypeError, match=r"termini=\[\(residue, 'N'\)\]"):
+        modeller.addTitratableHydrogens(ff, termini=[residues[0]], platform=REFERENCE)
+    with pytest.raises(ValueError, match="A terminus is 'N' or 'C'; got 'n'"):
+        modeller.addTitratableHydrogens(ff, termini=[(residues[0], "n")], platform=REFERENCE)
+    with pytest.raises(ValueError, match=r"Cannot titrate the termini \[\(0, 'C'\)\]: not chain termini"):
+        modeller.addTitratableHydrogens(ff, termini=[(residues[0], "C")], platform=REFERENCE)     # bonded to NME
+    with pytest.raises(ValueError, match="not a residue of this modeller's topology"):
+        modeller.addTitratableHydrogens(ff, termini=[(list(_two_ends().topology.residues())[0], "N")],
+                                        platform=REFERENCE)
+    # a C terminus without its second oxygen
+    structure = _pdb("ACE-GLY.pdb")
+    bare = app.Modeller(structure.topology, structure.positions)
+    bare.delete([a for a in bare.topology.atoms() if a.name == "OXT"])
+    modeller = CpHModeller(bare.topology, bare.positions)
+    with pytest.raises(ValueError, match="lack the C terminus's second oxygen, OXT"):
+        modeller.addTitratableHydrogens(ff, termini=[(list(modeller.topology.residues())[1], "C")], platform=REFERENCE)
+
+
+def test_the_two_termini_of_a_one_residue_chain_do_not_both_titrate(ff):
+    structure = _pdb("ACE-ALA.pdb")
+    alone = app.Modeller(structure.topology, structure.positions)
+    alone.delete([r for r in alone.topology.residues() if r.name == "ACE"])
+    modeller = CpHModeller(alone.topology, alone.positions)
+    residue = list(modeller.topology.residues())[0]
+    with pytest.raises(ValueError, match="two titration sites"):
+        modeller.addTitratableHydrogens(ff, termini=[(residue, "N"), (residue, "C")], platform=REFERENCE)
+    # all termini: the two are left out with a warning (and OpenMM then has no template for the
+    # residue, which is both ends of its chain)
+    with pytest.warns(UserWarning, match=r"termini of \['ALA 2 .*\(index 0\)'\] are left out"):
+        with pytest.raises(ValueError, match="No template found"):
+            modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE)
+
+
+def test_a_c_terminus_is_found_by_its_second_oxygen_and_named_by_its_template(ff):
+    # oxygens named OT1/OT2 (CHARMM), with an acid proton on the second, in a topology built without
+    # PDBFile, which would rename them
+    structure = _with_acid_proton(_terminal_peptide("ALA", "C"))
+    for atom in structure.topology.atoms():
+        if atom.residue.name == "ALA":
+            atom.name = {"O": "OT1", "OXT": "OT2", "HXT": "HT2"}.get(atom.name, atom.name)
+    modeller = _prepared(ff, structure, residues=[], termini=True)
+    names = {a.name for a in list(modeller.topology.residues())[1].atoms()}
+    assert "HT2" not in names and {"O", "OXT"} | C_DUMMIES <= names
+    assert [s.residueName for s in modeller.getTitrationSites()] == ["CALA4"]
+
+
+# ---------------------------------------------------------------------------
+# Once, and nothing changed by a call that fails
+# ---------------------------------------------------------------------------
+
+def test_a_second_call_is_refused_and_a_failed_one_may_be_made_again(ff):
+    structure = _six()
+    names = [r.name for r in structure.topology.residues()]
+    modeller = CpHModeller(structure.topology, structure.positions)
+    with pytest.raises(RuntimeError, match="no titration sites yet: call addTitratableHydrogens"):
+        modeller.getTitrationSites()
+    topology, positions = modeller.topology, modeller.positions
+    before = _described(topology), _numbers(positions)
+
+    # a failure late in the call: after the renaming, the clearing and Modeller.addHydrogens
+    def fails(*args, **kwargs):
+        raise OSError("no such platform")
+    original = modeller_module._orientCarboxylProtons
+    modeller_module._orientCarboxylProtons = fails
+    try:
+        with pytest.raises(OSError, match="no such platform"):
+            modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+    finally:
+        modeller_module._orientCarboxylProtons = original
+    assert modeller.topology is topology and modeller.positions is positions
+    assert modeller.topology is structure.topology
+    assert _described(topology) == before[0] and np.array_equal(_numbers(positions), before[1])
+    assert [r.name for r in structure.topology.residues()] == names
+    with pytest.raises(RuntimeError, match="no titration sites yet"):
+        modeller.getTitrationSites()
+
+    # the same call again succeeds, and then no other is taken
+    modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+    assert len(modeller.getTitrationSites()) == 6
+    assert _described(topology) == before[0], "the caller's topology is not the one that was changed"
+    prepared = _described(modeller.topology), _numbers(modeller.positions)
+    for call in (lambda: modeller.addTitratableHydrogens(ff, platform=REFERENCE),
+                 lambda: modeller.addTitratableHydrogens(ff, residues=[], platform=REFERENCE),
+                 lambda: modeller._addTitratableHydrogens(ff, [1])):
+        with pytest.raises(RuntimeError, match="already been called on this modeller"):
+            call()
+    assert (_described(modeller.topology), _numbers(modeller.positions))[0] == prepared[0]
+    assert np.array_equal(_numbers(modeller.positions), prepared[1])
+    assert len(modeller.getTitrationSites()) == 6
+
+
+def test_a_selection_that_is_refused_leaves_the_names_of_the_callers_topology(ff):
+    structure = _six()
+    modeller = CpHModeller(structure.topology, structure.positions)
+    carbon = next(a for a in list(modeller.topology.residues())[4].atoms() if a.name == "CD")
+    plain = app.Modeller(modeller.topology, modeller.positions)
+    plain.delete([carbon])
+    modeller = CpHModeller(plain.topology, plain.positions)
+    names = [r.name for r in plain.topology.residues()]
+    with pytest.raises(ValueError, match=r"GLU 2 .*\(index 4\) lacks heavy atoms that its protonation states name: "
+                                         r"\['CD'\]"):
+        modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+    assert [r.name for r in modeller.topology.residues()] == names == [r.name for r in plain.topology.residues()]
+    assert modeller.topology is plain.topology
+
+
+def test_the_positions_and_the_topology_have_to_fit(ff):
+    structure = _capped("ASP")
+    modeller = CpHModeller(structure.topology, structure.positions)
+    modeller.positions = modeller.positions[:-1]
+    with pytest.raises(ValueError, match="23 positions for a topology of 24 atoms"):
+        modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+
+
+# ---------------------------------------------------------------------------
+# No atom that was there moves
+# ---------------------------------------------------------------------------
+
+def _in_single_precision(monkeypatch):
+    """Make Modeller.addHydrogens hand its positions back as a GPU platform does: rounded to single."""
+    original = app.Modeller.addHydrogens
+
+    def rounded(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        x = np.array(self.positions.value_in_unit(u.nanometer), dtype=np.float32).astype(float)
+        self.positions = [mm.Vec3(*row) for row in x] * u.nanometer
+        return result
+    monkeypatch.setattr(app.Modeller, "addHydrogens", rounded)
+
+
+def _positions_by_name(topology, positions):
+    x = _numbers(positions)
+    return {(a.residue.index, a.name): tuple(x[a.index]) for a in topology.atoms()}
+
+
+def test_no_atom_that_was_there_moves_by_a_bit(ff, monkeypatch):
+    _in_single_precision(monkeypatch)
+    structure = _side_by_side(_capped("ASP"), _capped("HIS"), _pdb("ACE-GLY.pdb"))
+    given = _positions_by_name(structure.topology, structure.positions)
+    assert any(np.float32(v) != v for xyz in given.values() for v in xyz)     # single precision would show
+    modeller = CpHModeller(structure.topology, structure.positions)
+    modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE)
+    after = _positions_by_name(modeller.topology, modeller.positions)
+    assert len(after) > len(given)
+    assert {key: after[key] for key in given} == given
+    # the atoms that were added are the titratable protons, and they are where the force field puts them
+    added = sorted(name for _, name in set(after) - set(given))
+    assert added == sorted(["HD11", "HD12", "HD21", "HD22", "HD1", "HO1", "HO2", "HXT1", "HXT2"])
+
+
+def test_the_relaxation_writes_back_the_added_atoms_only(ff, monkeypatch):
+    # A platform in single precision hands every atom back rounded, the fixed ones too (the CPU
+    # platform does not: it keeps the positions in double precision). Here the minimizer leaves the
+    # context in that state, whatever the platform.
+    class Rounding:
+        @staticmethod
+        def minimize(context, *arguments):
+            mm.LocalEnergyMinimizer.minimize(context, *arguments)
+            x = context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
+            context.setPositions(np.array(x, dtype=np.float32).astype(float))
+    monkeypatch.setattr(modeller_module, "LocalEnergyMinimizer", Rounding)
+
+    structure = _side_by_side(_capped("TYR"), _capped("CYS"))
+    plain = app.Modeller(structure.topology, structure.positions)
+    plain.delete([a for a in plain.topology.atoms() if a.name in ("HH", "HG")])
+    given = _positions_by_name(plain.topology, plain.positions)
+    assert any(np.float32(v) != v for xyz in given.values() for v in xyz)     # single precision would show
+    modeller = CpHModeller(plain.topology, plain.positions)
+    modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+    after = _positions_by_name(modeller.topology, modeller.positions)
+    assert {key: after[key] for key in given} == given
+    added = {key: after[key] for key in set(after) - set(given)}
+    assert sorted(name for _, name in added) == ["HG", "HH"]
+    assert all(np.float32(v) == v for xyz in added.values() for v in xyz)     # these two are the relaxation's
+
+
+def test_the_atoms_that_were_added_are_told_by_their_place_and_not_by_their_names(ff, monkeypatch):
+    # an N terminus that arrives with one of its three protons, named H2: OpenMM adds two, and the
+    # template's names are then given to all three. By its name one added proton would pass for the
+    # one that was there, and would not be relaxed.
+    structure = _pdb("ALA-NME.pdb")
+    plain = app.Modeller(structure.topology, structure.positions)
+    protons = [a for a in plain.topology.atoms() if a.residue.index == 0 and a.name in ("H", "H1", "H2", "H3")]
+    assert len(protons) == 3
+    plain.delete(protons[:2])
+    kept = next(a for a in plain.topology.atoms() if a.residue.index == 0 and a.name in ("H", "H1", "H2", "H3"))
+    kept.name = "H2"
+    where = tuple(_numbers(plain.positions)[kept.index])
+    count = plain.topology.getNumAtoms()
+
+    relaxed = []
+    original = modeller_module._relaxHydrogens
+
+    def recorded(topology, positions, forcefield, mobile, **kwargs):
+        relaxed.append([(a.name, tuple(positions[a.index])) for a in topology.atoms() if a.index in set(mobile)])
+        return original(topology, positions, forcefield, mobile, **kwargs)
+    monkeypatch.setattr(modeller_module, "_relaxHydrogens", recorded)
+    modeller = CpHModeller(plain.topology, plain.positions)
+    modeller.addTitratableHydrogens(ff, residues=[], termini=True, platform=REFERENCE)
+
+    assert modeller.topology.getNumAtoms() == count + 2
+    (mobile,) = relaxed
+    assert len(mobile) == 2 and all(xyz != where for _, xyz in mobile)
+    amine = {a.name: tuple(_numbers(modeller.positions)[a.index]) for a in list(modeller.topology.residues())[0].atoms()
+             if a.name in ("H1", "H2", "H3")}
+    assert len(amine) == 3 and list(amine.values()).count(where) == 1
+    assert {name for name, _ in mobile} == {name for name, xyz in amine.items() if xyz != where}
+    assert [s.residueName for s in modeller.getTitrationSites()] == ["NALA"]
+
+
+def test_a_dummy_that_arrives_in_the_wrong_basin_is_turned_and_nothing_else_moves(amber10):
+    given = amber_input("AS4")
+    x = [mm.Vec3(*p) for p in _numbers(given.positions)]
+    atoms = {a.name: a.index for a in given.topology.atoms() if a.residue.name == "AS4"}
+    x[atoms["HD11"]], x[atoms["HD12"]] = x[atoms["HD12"]], x[atoms["HD11"]]      # the labels trade places
+    modeller = CpHModeller(given.topology, x * u.nanometer)
+    modeller.addTitratableHydrogens(amber10, platform=REFERENCE)
+    after = _numbers(modeller.positions)
+    moved = sorted(a.name for a in modeller.topology.atoms() if tuple(after[a.index]) != tuple(x[a.index]))
+    assert moved == ["HD11", "HD12"]
+    def angle(name):
+        return _dihedral_deg(*(after[atoms[n]] for n in ("CB", "CG", "OD1", name)))
+    assert abs(angle("HD12")) < 90.0 < abs(angle("HD11"))
+    # the stages can be left out through the private call: without the turn the labels stay as they came
+    modeller = CpHModeller(given.topology, x * u.nanometer)
+    modeller._addTitratableHydrogens(amber10, [1], fixOrientation=False, addHydrogens=False)
+    assert np.array_equal(_numbers(modeller.positions), np.array(x))
+    assert [s.residueName for s in modeller.getTitrationSites()] == ["AS4"]
+
+
+def test_positions_in_another_unit_are_read_in_it(amber10):
+    given = amber_input("AS4", strip=TITRATABLE_PROTONS["AS4"])
+    random.seed(3)
+    modeller = CpHModeller(given.topology, given.positions)
+    modeller.addTitratableHydrogens(amber10, platform=REFERENCE)
+    random.seed(3)
+    other = CpHModeller(given.topology, given.positions.in_units_of(u.angstrom))
+    other.addTitratableHydrogens(amber10, platform=REFERENCE)
+    assert other.positions.unit == u.nanometer
+    assert np.allclose(_numbers(other.positions), _numbers(modeller.positions), rtol=0.0, atol=1e-9)
+    # and an array of numbers is in nanometers, as Modeller reads it
+    random.seed(3)
+    bare = CpHModeller(given.topology, _numbers(given.positions))
+    bare.addTitratableHydrogens(amber10, platform=REFERENCE)
+    assert np.array_equal(_numbers(bare.positions), _numbers(modeller.positions))
+
+
+def test_the_platform_goes_to_both_contexts(amber10, monkeypatch):
+    asked = []
+    original = app.Modeller.addHydrogens
+
+    def recorded(self, *args, **kwargs):
+        asked.append(("addHydrogens", kwargs.get("platform")))
+        return original(self, *args, **kwargs)
+
+    class Recorded(mm.Context):
+        def __init__(self, system, integrator, platform):
+            asked.append(("relaxation", platform.getName()))
+            super().__init__(system, integrator, platform)
+    monkeypatch.setattr(app.Modeller, "addHydrogens", recorded)
+    monkeypatch.setattr(modeller_module, "Context", Recorded)
+    cpu = mm.Platform.getPlatformByName("CPU")
+    for platform, expected in ((cpu, [("addHydrogens", cpu), ("relaxation", "CPU")]),
+                               (None, [("addHydrogens", None), ("relaxation", "Reference")])):
+        del asked[:]
+        given = amber_input("AS4", strip=TITRATABLE_PROTONS["AS4"])
+        CpHModeller(given.topology, given.positions).addTitratableHydrogens(amber10, platform=platform)
+        assert asked == expected
+
+
+# ---------------------------------------------------------------------------
+# Residues that arrive protonated, incomplete or with other names
+# ---------------------------------------------------------------------------
+
+def test_an_aspartate_that_arrives_protonated_gets_its_dummies_in_place_of_the_acid_proton(ff):
+    # as Modeller.addHydrogens itself protonates an aspartate at a low pH
+    for name, proton, dummies in (("ASP", "HD2", ("HD11", "HD12", "HD21", "HD22")),
+                                  ("GLU", "HE2", ("HE11", "HE12", "HE21", "HE22"))):
+        given = _capped(name)
+        plain = app.Modeller(given.topology, given.positions)
+        plain.addHydrogens(pH=2.0, platform=REFERENCE)
+        assert proton in {a.name for a in plain.topology.atoms()}
+        modeller = CpHModeller(plain.topology, plain.positions)
+        modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+        names = [a.name for a in list(modeller.topology.residues())[1].atoms()]
+        assert proton not in names and set(dummies) <= set(names) and len(names) == len(set(names))
+        assert len(modeller.getTitrationSites()) == 1
+
+
+def test_a_selected_residue_gets_all_its_protons_whatever_it_arrives_with(ff):
+    # a neutral lysine with OpenMM's two protons (HZ1, HZ2), a thiolate, a neutral histidine of
+    # either tautomer and one with no ring proton at all
+    lysine = app.Modeller(_capped("LYS").topology, _capped("LYS").positions)
+    lysine.delete([a for a in lysine.topology.atoms() if a.name == "HZ3"])
+    cysteine = app.Modeller(_capped("CYS").topology, _capped("CYS").positions)
+    cysteine.delete([a for a in cysteine.topology.atoms() if a.name == "HG"])
+    histidines = []
+    for missing in (("HD1",), ("HE2",), ("HD1", "HE2")):
+        histidine = app.Modeller(_capped("HIS").topology, _capped("HIS").positions)
+        histidine.delete([a for a in histidine.topology.atoms() if a.name in missing])
+        histidines.append(histidine)
+    modeller = _prepared(ff, _side_by_side(lysine, cysteine, *histidines))
+    residues = list(modeller.topology.residues())
+    assert {"HZ1", "HZ2", "HZ3"} <= {a.name for a in residues[1].atoms()}
+    assert "HG" in {a.name for a in residues[4].atoms()}
+    for index in (7, 10, 13):
+        assert residues[index].name == "HIP" and {"HD1", "HE2"} <= {a.name for a in residues[index].atoms()}
+    assert _fit(modeller, modeller.getTitrationSites()) and len(modeller.getTitrationSites()) == 5
+
+
+def test_the_variants_that_are_forced_are_variants_of_openmm():
+    app.Modeller._loadStandardHydrogenDefinitions()
+    assert _FORCED_VARIANTS == {"HIP": "HIP", "LYS": "LYS", "CYS": "CYS"}
+    for residue, variant in (("HIS", "HIP"), ("LYS", "LYS"), ("CYS", "CYS")):
+        assert variant in app.Modeller._residueHydrogens[residue].variants
+    # tyrosine has none, and AS4 and GL4 have the definitions that this module loads
+    assert not app.Modeller._residueHydrogens["TYR"].variants
+    for name, geometry in CARBOXYL_GEOMETRY.items():
+        defined = {h.name for h in app.Modeller._residueHydrogens[name].hydrogens}
+        assert {h for _, pair in geometry["oxygens"] for h in pair} <= defined
+
+
+def test_a_hydrogen_that_the_states_do_not_name_is_refused_before_openmm_drops_it(ff):
+    # under a forced variant OpenMM takes off a hydrogen of another name and puts none in its place
+    for name, old, new in (("LYS", "HZ1", "HZ4"), ("TYR", "HH", "HO"), ("ASP", "HB2", "HB1")):
+        given = _capped(name)
+        structure = app.Modeller(given.topology, given.positions)
+        next(a for a in structure.topology.atoms() if a.name == old).name = new
+        modeller = CpHModeller(structure.topology, structure.positions)
+        with pytest.raises(ValueError, match=rf"{name} 2 .*holds hydrogens that its protonation states do not name: "
+                                             rf"\['{new}'\]"):
+            modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+        # not selected, the residue is OpenMM's business
+        modeller.addTitratableHydrogens(ff, residues=[], platform=REFERENCE)
+
+
+def test_a_selected_residue_without_bonds_or_with_a_name_twice_is_refused(ff):
+    given = _capped("LYS")
+    topology = app.Topology()
+    chain = topology.addChain()
+    new = {}
+    for residue in given.topology.residues():
+        r = topology.addResidue(residue.name, chain)
+        for atom in residue.atoms():
+            new[atom.index] = topology.addAtom(atom.name, atom.element, r)
+    for a, b in given.topology.bonds():
+        if "LYS" not in (a.residue.name, b.residue.name):
+            topology.addBond(new[a.index], new[b.index])
+    modeller = CpHModeller(topology, given.positions)
+    with pytest.raises(ValueError, match=r"LYS 2 .*\(index 1\) has no bond between two of its atoms"):
+        modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+
+    structure = app.Modeller(_capped("TYR").topology, _capped("TYR").positions)
+    next(a for a in structure.topology.atoms() if a.name == "HB3").name = "HB2"
+    modeller = CpHModeller(structure.topology, structure.positions)
+    with pytest.raises(ValueError, match=r"holds the atom names \['HB2'\] more than once"):
+        modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+
+
+def test_a_structure_the_force_field_cannot_type_is_prepared_through_the_private_call(amber10):
+    # the stages that build a System of the whole structure can be left out: a ligand without a
+    # template beside a residue that has all its hydrogens
+    given = amber_input("AS4")
+    structure = app.Modeller(given.topology, given.positions)
+    ligand = app.Topology()
+    ligand.addAtom("XE", app.element.xenon, ligand.addResidue("XEN", ligand.addChain()))
+    structure.add(ligand, [mm.Vec3(3.0, 3.0, 3.0)] * u.nanometer)
+    modeller = CpHModeller(structure.topology, structure.positions)
+    with pytest.raises(ValueError, match="No template found"):
+        modeller.addTitratableHydrogens(amber10, platform=REFERENCE)
+    modeller._addTitratableHydrogens(amber10, [1], addHydrogens=False)
+    assert [s.residueName for s in modeller.getTitrationSites()] == ["AS4"]
+    # and without its hydrogens the residue is refused with what it lacks
+    bare = amber_input("AS4", strip=TITRATABLE_PROTONS["AS4"])
+    modeller = CpHModeller(bare.topology, bare.positions)
+    with pytest.raises(ValueError, match=r"lacks atoms that its protonation states name: \['HD11', 'HD12', 'HD21', "
+                                         r"'HD22'\]. Its hydrogens were not added"):
+        modeller._addTitratableHydrogens(amber10, [1], addHydrogens=False)
+    for indices, message in (([7], "out of range"), ([1, 1], "Duplicate residue indices"), ([0], "Cannot titrate the "
+                             "residues"), ([True], "out of range"), ([1.0], "out of range"), ([-1], "out of range")):
+        with pytest.raises(ValueError, match=message):
+            modeller._addTitratableHydrogens(amber10, indices)
+    # by index, what does not titrate is refused, where the public call leaves it out of a name
+    ff19sb = CpHForceField(FF19SB_CONSTPH)
+    with pytest.raises(ValueError, match="side chains of chain-terminal residues"):
+        CpHModeller(*_structure(_terminal_peptide("LYS", "N")))._addTitratableHydrogens(ff19sb, [0])
+    with pytest.raises(ValueError, match=r"Cannot titrate the cysteines \[\(1, 'CYS'\)\]"):
+        CpHModeller(*_structure(_disulfide_pair()))._addTitratableHydrogens(ff19sb, [1])
+    with pytest.raises(ValueError, match=r"no protonation states for \['AS4'\]"):
+        CpHModeller(*_structure(_capped("ASP")))._addTitratableHydrogens(CpHForceField("amber14-all.xml"), [1])
+    with pytest.raises(ValueError, match="Duplicate termini"):
+        CpHModeller(*_structure(_pdb("ALA-NME.pdb")))._addTitratableHydrogens(
+            CpHForceField(FF19SB_CONSTPH), [], [(0, "N"), (0, "N")])
+
+
+def _structure(source):
+    return source.topology, source.positions
+
+
+# ---------------------------------------------------------------------------
+# The sites, through what is done to the structure afterwards
+# ---------------------------------------------------------------------------
+
+def _who(modeller, sites):
+    """The sites as they are told apart: the residue's name and id, the site's name, its atoms' names."""
+    residues = list(modeller.topology.residues())
+    return [(residues[s.residueIndex].name, residues[s.residueIndex].id, s.residueName,
+             tuple(a.name for a in s.protonationStates[0].atoms)) for s in sites]
+
+
+def test_the_sites_follow_the_structure_through_the_methods_of_the_modeller():
+    forcefield = CpHForceField(FF19SB_CONSTPH, "amber19/opc.xml")
+    structure = _side_by_side(_pdb("ALA-NME.pdb"), _pdb("ACE-GLY.pdb"), _capped("ASP"), _capped("HIS"), spacing=1.0)
+    modeller = CpHModeller(structure.topology, structure.positions)
+    modeller.addTitratableHydrogens(forcefield, termini=True, platform=REFERENCE)
+    sites = modeller.getTitrationSites()
+    who = _who(modeller, sites)
+    assert [w[2] for w in who] == ["NALA", "CGLY4", "AS4", "HIP"]
+    again = modeller.getTitrationSites()
+    assert again == sites and all(a is not b for a, b in zip(again, sites))     # built anew at each call
+
+    def unchanged():
+        now = modeller.getTitrationSites()
+        return _fit(modeller, now) and _who(modeller, now) == who
+
+    # solvent and ions: the solute stays first, so even the indices stay
+    modeller.addSolvent(forcefield, model="opc", padding=0.5 * u.nanometer, ionicStrength=0.3 * u.molar)
+    waters = [r for r in modeller.topology.residues() if r.name == "HOH"]
+    assert len(waters) > 100 and all(len(list(r.atoms())) == 4 for r in waters)     # OPC, with its site
+    assert unchanged() and modeller.getTitrationSites() == sites
+    # a molecule put in, hydrogens and extra particles asked for again, the water converted
+    xenon = app.Topology()
+    xenon.addAtom("XE", app.element.xenon, xenon.addResidue("XEN", xenon.addChain("A"), "1"))
+    modeller.add(xenon, [mm.Vec3(0.0, 0.0, 0.0)] * u.nanometer)
+    assert unchanged()
+    modeller.delete([r for r in modeller.topology.residues() if r.name == "XEN"])
+    modeller.addHydrogens(forcefield, platform=REFERENCE)
+    assert unchanged()
+    modeller.addExtraParticles(forcefield)
+    assert unchanged()
+    if hasattr(app.Modeller, "convertWater"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            modeller.convertWater("tip3p")
+        assert unchanged()
+    # atoms before the sites are taken out: the indices move, the sites follow
+    first = modeller.getTitrationSites()[0].protonationStates[0].atoms[0].index
+    nme = next(r for r in modeller.topology.residues() if r.name == "NME")
+    modeller.delete([a for a in nme.atoms() if a.name == "H1"])
+    moved = modeller.getTitrationSites()
+    assert unchanged() and moved[0].protonationStates[0].atoms[0].index == first
+    assert moved[1].protonationStates[0].atoms[0].index == sites[1].protonationStates[0].atoms[0].index - 1
+    # the water goes (through delete, with a generator), and a prepared residue with it
+    histidine = next(r for r in modeller.topology.residues() if r.name == "HIP")
+    modeller.deleteWater()
+    assert not [r for r in modeller.topology.residues() if r.name == "HOH"] and unchanged()
+    modeller.delete([histidine_atom for histidine_atom in next(
+        r for r in modeller.topology.residues() if r.name == "HIP").atoms()])
+    del histidine
+    left = modeller.getTitrationSites()
+    assert _fit(modeller, left) and _who(modeller, left) == who[:3]
+    # a residue that lost an atom of its states has a site that cannot be built
+    aspartate = next(r for r in modeller.topology.residues() if r.name == "AS4")
+    modeller.delete([a for a in aspartate.atoms() if a.name == "HD21"])
+    with pytest.raises(ValueError, match=r"AS4 2 .*lacks the atom 'HD21'"):
+        modeller.getTitrationSites()
+    # through all of it the modeller went on knowing what it prepared: a second call is a second call
+    with pytest.raises(RuntimeError, match="has already been called on this modeller"):
+        modeller.addTitratableHydrogens(forcefield, platform=REFERENCE)
+
+
+def test_equal_residue_numbers_are_told_apart_by_their_order():
+    # three copies of one capped aspartate: every chain id and residue number is there three times
+    forcefield = CpHForceField(FF19SB_CONSTPH)
+    structure = _side_by_side(_capped("ASP"), _capped("ASP"), _capped("ASP"))
+    modeller = CpHModeller(structure.topology, structure.positions)
+    middle = list(modeller.topology.residues())[4]
+    assert len({(r.chain.id, r.id, r.insertionCode) for r in modeller.topology.residues()}) == 3
+    modeller.addTitratableHydrogens(forcefield, residues=[middle, list(modeller.topology.residues())[7]],
+                                    platform=REFERENCE)
+    assert [s.residueIndex for s in modeller.getTitrationSites()] == [4, 7]
+    assert [r.name for r in modeller.topology.residues()][1::3] == ["ASP", "AS4", "AS4"]
+    # the first copy goes: the two sites are the first and the second of their number now
+    modeller.delete(list(modeller.topology.chains())[0:1])
+    sites = modeller.getTitrationSites()
+    assert [s.residueIndex for s in sites] == [1, 4] and _fit(modeller, sites)
+    # the middle one of the three goes: the site left is the last one's
+    modeller.delete([list(modeller.topology.residues())[1]])
+    sites = modeller.getTitrationSites()
+    assert [s.residueIndex for s in sites] == [3] and _fit(modeller, sites)
+    assert [r.name for r in modeller.topology.residues()] == ["ACE", "NME", "ACE", "AS4", "NME"]
+    modeller.delete([a for a in modeller.topology.atoms()])
+    assert modeller.getTitrationSites() == []
+
+
+def test_a_topology_put_in_by_hand_makes_the_modeller_forget_its_sites(ff):
+    modeller = _prepared(ff, _capped("ASP"))
+    assert len(modeller.getTitrationSites()) == 1
+    modeller.positions = modeller.positions                              # positions may be assigned
+    modeller.topology = modeller.topology                                # and the topology it has
+    assert len(modeller.getTitrationSites()) == 1
+    # another topology cannot be followed, however much it looks the same
+    other = app.Modeller(modeller.topology, modeller.positions)
+    other.add(modeller.topology, modeller.positions)
+    modeller.topology, modeller.positions = other.topology, other.positions
+    with pytest.raises(RuntimeError, match="a topology was assigned to modeller.topology after "
+                                           r"addTitratableHydrogens\(\). Prepare the structure in a new one"):
+        modeller.getTitrationSites()
+    with pytest.raises(RuntimeError, match="no longer knows what it made titratable"):
+        modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+    modeller.deleteWater()                                               # its methods still work
+    # as the message says: a new modeller takes the structure as it is, and nothing is added
+    count = modeller.topology.getNumAtoms()
+    fresh = CpHModeller(modeller.topology, modeller.positions)
+    fresh.addTitratableHydrogens(ff, platform=REFERENCE)
+    assert fresh.topology.getNumAtoms() == count
+    assert [(s.residueIndex, s.residueName) for s in fresh.getTitrationSites()] == [(1, "AS4"), (4, "AS4")]
+    assert np.array_equal(_numbers(fresh.positions), _numbers(modeller.positions))
+
+    # before the call there is nothing to forget: a structure put in by hand is the one prepared
+    modeller = CpHModeller(app.Topology(), [] * u.nanometer)
+    given = _capped("GLU")
+    modeller.topology, modeller.positions = given.topology, given.positions
+    modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+    assert [s.residueName for s in modeller.getTitrationSites()] == ["GL4"]
+    # ... and gets the bonds the constructor would have given it, in the modeller and not in the
+    # caller's topology, which the constructor never saw
+    leap = app.PDBFile(os.path.join(AMBER_DIR, "ACE-AS4-NME_leap.pdb"))
+    unbonded = _described(leap.topology)
+    modeller = CpHModeller(app.Topology(), [] * u.nanometer)
+    modeller.topology, modeller.positions = leap.topology, leap.positions
+    modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+    assert [s.residueName for s in modeller.getTitrationSites()] == ["AS4"]
+    assert modeller.topology.getNumAtoms() == leap.topology.getNumAtoms()
+    assert modeller.topology.getNumBonds() == amber_input("AS4").topology.getNumBonds()
+    assert _described(leap.topology) == unbonded
+
+
+def test_a_residue_changed_in_place_is_reported_and_not_taken_for_another(ff):
+    modeller = _prepared(ff, _side_by_side(_capped("ASP"), _capped("TYR")))
+    aspartate, tyrosine = (list(modeller.topology.residues())[i] for i in (1, 4))
+    # renamed behind the modeller's back: the site is not handed out under another name
+    aspartate.name = "ASP"
+    with pytest.raises(RuntimeError, match=r"AS4 2 .*that was made titratable is now ASP 2 .*\(index 1\)"):
+        modeller.getTitrationSites()
+    # delete() goes on following it all the same, and with its name back the sites are there
+    modeller.delete([list(modeller.topology.residues())[0]])
+    list(modeller.topology.residues())[0].name = "AS4"
+    assert [(s.residueIndex, s.residueName) for s in modeller.getTitrationSites()] == [(0, "AS4"), (3, "TYR")]
+    # renumbered behind its back, a residue is not found, and delete() can follow it no further
+    list(modeller.topology.residues())[3].id = "77"
+    with pytest.raises(RuntimeError, match="TYR 2 .*that was made titratable is no longer in the topology"):
+        modeller.getTitrationSites()
+    modeller.delete([])
+    with pytest.raises(RuntimeError, match=r"no longer in the topology when delete\(\) was called. Prepare the "
+                                           r"structure in a new one"):
+        modeller.getTitrationSites()
+
+
+def _one_residue(names, bonds=()):
+    topology = app.Topology()
+    residue = topology.addResidue("XXX", topology.addChain())
+    atoms = [topology.addAtom(name, app.element.hydrogen if name.startswith("H") else app.element.carbon, residue)
+             for name in names]
+    for a, b in bonds:
+        topology.addBond(atoms[a], atoms[b])
+    return topology
+
+
+def test_the_atoms_of_a_changed_residue_are_followed_by_their_names():
+    from protonica.modeller import _origins
+    # the same atoms: followed one by one, names twice or not
+    assert _origins(_one_residue(["C1", "H1", "H1"]), _one_residue(["C1", "H1", "H1"])) == [0, 1, 2]
+    # hydrogens added after their parents, and one taken off: by name
+    assert _origins(_one_residue(["C1", "HX", "C2", "H2"]), _one_residue(["C1", "H1", "C2", "H3", "H2"])) == \
+        [0, None, 2, None, 3]
+    assert _origins(_one_residue(["C1", "HX"]), _one_residue(["C1", "H1"])) == [0, None]
+    # a name twice, before or after, cannot be followed
+    with pytest.raises(ValueError, match=r"holds the atom names \['H1'\] more than once"):
+        _origins(_one_residue(["C1", "H1", "H1"]), _one_residue(["C1", "H1", "H1", "H2"]))
+    with pytest.raises(ValueError, match=r"was given hydrogens it already had \(\['H1'\]\)"):
+        _origins(_one_residue(["C1", "H1"]), _one_residue(["C1", "H1", "H1"]))
+    with pytest.raises(ValueError):                                      # not the same residues at all
+        _origins(_one_residue(["C1"]), app.Topology())
+
+
+# ---------------------------------------------------------------------------
+# Modeller's own methods
+# ---------------------------------------------------------------------------
+
+def test_the_water_models_without_a_box_of_their_own_take_another_ones(monkeypatch):
+    asked = []
+    monkeypatch.setattr(app.Modeller, "addSolvent", lambda self, forcefield, model="tip3p", *args, **kwargs:
+                        asked.append((model, args, kwargs)))
+    modeller = CpHModeller(app.Topology(), [] * u.nanometer)
+    modeller.addSolvent("ff", "opc", "size")
+    modeller.addSolvent("ff", model="opc", padding=1.0)
+    modeller.addSolvent("ff", model="opc3")
+    modeller.addSolvent("ff", model="spce", numAdded=5)
+    modeller.addSolvent("ff")
+    assert asked == [("tip4pew", ("size",), {}), ("tip4pew", (), {"padding": 1.0}), ("tip3p", (), {}),
+                     ("spce", (), {"numAdded": 5}), ("tip3p", (), {})]
+    assert _WATER_BOXES == {"opc": "tip4pew", "opc3": "tip3p"}
+
+
+def test_the_methods_of_modeller_keep_their_names_and_descriptions():
+    import inspect
+    for name in ("add", "delete", "deleteWater", "addSolvent", "addHydrogens", "addExtraParticles", "addMembrane"):
+        own, inherited = getattr(CpHModeller, name), getattr(app.Modeller, name)
+        assert own is not inherited and own.__name__ == name
+        assert list(inspect.signature(own).parameters)[:2] == list(inspect.signature(inherited).parameters)[:2]
+    assert inspect.signature(CpHModeller.addSolvent) == inspect.signature(app.Modeller.addSolvent)
+    assert "opc" in CpHModeller.addSolvent.__doc__ and app.Modeller.addSolvent.__doc__.strip()[:40] in \
+        CpHModeller.addSolvent.__doc__
+
+
+def test_the_names_that_titrate_are_those_the_force_fields_have_states_for(ff, amber10):
+    for forcefield in (ff, amber10):
+        assert set(TITRATABLE_NAME_MAP.values()) <= set(forcefield.protonationStates)
+    assert set(TITRATABLE_NAME_MAP.values()) == {"AS4", "GL4", "HIP", "CYS", "TYR", "LYS"}
+
+
+# ---------------------------------------------------------------------------
+# Where a warning points
+# ---------------------------------------------------------------------------
+
+def test_a_warning_of_the_modeller_points_at_the_line_that_called_it(ff, tmp_path):
+    # (run from a file outside the package: the tests themselves are inside it, and its lines are skipped)
+    structure = _side_by_side(_terminal_peptide("LYS", "N"), _capped("LYS"))
+    modeller = CpHModeller(structure.topology, structure.positions)
+    script = str(tmp_path / "prepare.py")
+    line = 7
+    with pytest.warns(UserWarning, match="left out") as caught:
+        exec(compile("\n" * (line - 1) + "modeller.addTitratableHydrogens(ff, platform=platform)\n", script, "exec"),
+             {"modeller": modeller, "ff": ff, "platform": REFERENCE})
+    assert [(w.filename, w.lineno) for w in caught] == [(script, line)]

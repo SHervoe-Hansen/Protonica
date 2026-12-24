@@ -9,6 +9,7 @@ box or the sidebar to jump to a class or function.
 protonica
 cphsimulation
 cphforcefield
+modeller
 protonationbuilder
 titration
 prescreen
