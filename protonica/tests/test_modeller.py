@@ -1567,3 +1567,41 @@ def test_a_residue_that_is_not_selected_keeps_its_hydrogens_and_gets_those_of_ph
         residue = list(modeller.topology.residues())[1]
         assert sorted(a.name for a in residue.atoms() if a.name in watched) == kept, (name, variant)
         assert [s.residueName for s in modeller.getTitrationSites()] == ["TYR"]
+
+
+def test_a_simulation_refuses_the_sites_of_the_structure_as_it_was(amber10):
+    # the sites are taken, and then a molecule before the prepared residue is taken out
+    from protonica.cphsimulation import CpHSimulation
+    structure = _side_by_side(_capped("TYR"), _capped("ASP"))
+    modeller = CpHModeller(structure.topology, structure.positions)
+    modeller.addTitratableHydrogens(amber10, residues=["ASP"], platform=REFERENCE)
+    early = modeller.getTitrationSites()
+    assert [(s.residueIndex, s.residueName) for s in early] == [(4, "AS4")]
+
+    def simulation(sites):
+        system = amber10.createSystem(modeller.topology)
+        integrator = mm.LangevinMiddleIntegrator(300 * u.kelvin, 1 / u.picosecond, 2 * u.femtosecond)
+        return CpHSimulation(modeller.topology, system, integrator, sites, platform=REFERENCE)
+
+    simulation(early)                                                    # the structure they were taken of
+    modeller.delete(list(modeller.topology.chains())[:1])
+    with pytest.raises(ValueError, match=r"The titration site AS4 is of the residue with index 4, and the topology "
+                                         r"has 3 residues\. .*take the sites after the last change to the structure "
+                                         r"\(modeller\.getTitrationSites\(\)\)"):
+        simulation(early)
+    now = modeller.getTitrationSites()
+    assert [(s.residueIndex, s.residueName) for s in now] == [(1, "AS4")]
+    assert simulation(now).topology is modeller.topology
+    # hydrogens that come in before the residue move its atoms and leave its index
+    bare = app.Modeller(*_structure(_capped("TYR")))
+    bare.delete([a for a in bare.topology.atoms() if a.name == "HH"])
+    structure = _side_by_side(bare, amber_input("AS4"))
+    modeller = CpHModeller(structure.topology, structure.positions)
+    modeller._addTitratableHydrogens(amber10, [4], addHydrogens=False)
+    early = modeller.getTitrationSites()
+    modeller.addHydrogens(amber10, platform=REFERENCE)
+    with pytest.raises(ValueError, match=r"The titration site AS4 of the residue with index 4 does not fit the "
+                                         r"topology: its atom '\w+' has the index \d+, and that residue of the "
+                                         r"topology \(AS4 2\) holds that atom at index \d+\. "):
+        simulation(early)
+    assert simulation(modeller.getTitrationSites()).topology is modeller.topology

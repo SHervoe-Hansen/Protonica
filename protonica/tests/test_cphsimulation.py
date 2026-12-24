@@ -641,6 +641,89 @@ def test_cphsimulation_refuses_another_kind_of_integrator_before_touching_the_sy
     assert mm.XmlSerializer.serialize(system) == untouched
 
 
+# ---------------------------------------------------------------------------
+# The sites have to be those of the topology
+#
+# A site holds the indices that its atoms had in the structure it was built for. Sites taken before
+# the structure was last changed name other atoms than their own, and the simulation would switch
+# the charges of those without a word.
+# ---------------------------------------------------------------------------
+
+def _built(system, top, sites):
+    return CpHSimulation(top, system, createCpHMDIntegrator(), sites, platform=Platform.getPlatformByName("Reference"),
+                         moveSet=MoveSet(pairProbability=0.0))
+
+
+def _atoms_of(site):
+    return [atom for state in site.protonationStates for atom in state.atoms]
+
+
+@pytest.mark.parametrize("change, message", [
+    # an atom came in before the site's: every index is one too low for the topology
+    (lambda top, site: [setattr(atom, "index", atom.index + 1) for atom in _atoms_of(site)],
+     r"The titration site AS4 of the residue with index 0 does not fit the topology: its atom 'OD1' has the "
+     r"index 1, and that residue of the topology \(AS4 1\) holds that atom at index 0\. "),
+    # a residue came in before the site's: its index names another residue
+    (lambda top, site: setattr(site, "residueIndex", 1),
+     r"The titration site AS4 of the residue with index 1 does not fit the topology: its atom 'OD1' has the "
+     r"index 0, and that residue of the topology \(HOH 2\) holds no atom of that name\. "),
+    # the residue of the site is gone
+    (lambda top, site: setattr(site, "residueIndex", 2),
+     r"The titration site AS4 is of the residue with index 2, and the topology has 2 residues\. "),
+    (lambda top, site: setattr(site, "residueIndex", -1),             # not the last residue
+     r"is of the residue with index -1, and the topology has 2 residues"),
+    (lambda top, site: setattr(site, "residueIndex", 0.0), r"is of the residue with index 0\.0"),
+    (lambda top, site: setattr(site, "residueIndex", None), r"is of the residue with index None"),
+    # one atom of one state is enough, and it need not be of the first state
+    (lambda top, site: setattr(site.protonationStates[1].atoms[1], "index", 2),
+     r"its atom 'HD11' has the index 2, and that residue of the topology \(AS4 1\) holds that atom at index 1"),
+    (lambda top, site: setattr(site.protonationStates[1].atoms[0], "index", None),
+     r"its atom 'OD1' has no index, and that residue of the topology \(AS4 1\) holds that atom at index 0"),
+    # the atom at the index has another name in the topology
+    (lambda top, site: setattr(list(top.atoms())[1], "name", "HD2"),
+     r"its atom 'HD11' has the index 1, and that residue of the topology \(AS4 1\) holds no atom of that name"),
+], ids=["atoms moved", "another residue", "no such residue", "a negative index", "no whole number", "no index",
+        "a later state", "an atom without an index", "another name"])
+def test_sites_that_are_not_those_of_the_topology_are_refused_before_the_system_is_touched(change, message):
+    def build(system, top, site):
+        change(top, site)
+        return _built(system, top, [site])
+    _refused(build, message + r"(.*\. )?A site holds the indices that its atoms had when it was built: take the sites "
+                              r"after the last change to the structure \(modeller\.getTitrationSites\(\)\) and give the "
+                              r"simulation the topology of the same moment \(modeller\.topology\)\.$"
+             if message.endswith(r"\. ") else message)
+
+
+def test_the_sites_are_compared_with_a_topology_only_and_a_whole_number_of_numpy_is_one():
+    from protonica.cphsimulation import _checkSitesAgainstTopology
+    system, top, site = _as4_pieces()
+    for atom in _atoms_of(site):
+        atom.index += 1
+    # without a topology there is nothing to compare the sites with
+    sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site], platform=Platform.getPlatformByName("Reference"),
+                        moveSet=MoveSet(pairProbability=0.0))
+    assert [a.index for a in sim.titration.titrationData.titrationSites[0].protonationStates[0].atoms] == [1, 2]
+    # the sites that fit are taken, also when a number of theirs is numpy's
+    system, top, site = _as4_pieces()
+    site.residueIndex = np.int64(0)
+    for atom in _atoms_of(site):
+        atom.index = np.int64(atom.index)
+    _checkSitesAgainstTopology(top, [site])
+    _checkSitesAgainstTopology(top, [])
+    # a name that the residue holds twice is that of the first of the two atoms
+    twice = app.Topology()
+    residue = twice.addResidue("AS4", twice.addChain("A"), "1")
+    for name, element in (("OD1", app.element.oxygen), ("HD11", app.element.hydrogen), ("OD1", app.element.oxygen)):
+        twice.addAtom(name, element, residue)
+    _checkSitesAgainstTopology(twice, [site])
+    # the second site is compared as the first is
+    system, top, site = _as4_pieces()
+    other = _as4_pieces()[2]
+    other.residueIndex = 1
+    with pytest.raises(ValueError, match=r"index 1 does not fit the topology"):
+        _checkSitesAgainstTopology(top, [site, other])
+
+
 def _seeded_as4_sim(seeds, platform="Reference", thermostat_seed=None, seed=None, **kwargs):
     """
     The AS4 pieces under a compound integrator whose integrators carry ``seeds`` ({index: seed}),

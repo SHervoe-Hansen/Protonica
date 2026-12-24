@@ -177,6 +177,47 @@ def _checkFreezeAgainstMoveSet(freeze, moveSet):
         )
 
 
+def _checkSitesAgainstTopology(topology, titrationSites) -> None:
+    """Refuse titration sites that are not those of the topology.
+
+    A site holds the index of its residue and, for each atom of its states, the atom's name and
+    the index the atom had in the structure the site was built for. Every one of them has to be
+    the atom of that name in the residue with that index. Sites that were taken before the
+    structure was changed (solvent, hydrogens or a membrane added before them, atoms deleted) are
+    not, and a simulation built on them would switch the charges of other atoms without a word.
+
+    Raises
+    ------
+    ValueError
+        If a site's residue index is no residue of the topology, or an atom of one of its states is
+        not the atom of that name in that residue.
+    """
+    residues = list(topology.residues())
+    advice = ("A site holds the indices that its atoms had when it was built: take the sites after the "
+              "last change to the structure (modeller.getTitrationSites()) and give the simulation the "
+              "topology of the same moment (modeller.topology).")
+    for site in titrationSites:
+        index = site.residueIndex
+        if not isinstance(index, (int, np.integer)) or not 0 <= index < len(residues):
+            raise ValueError(
+                f"The titration site {site.residueName} is of the residue with index {index!r}, and the "
+                f"topology has {len(residues)} residues. {advice}")
+        residue = residues[index]
+        held: Dict[str, int] = {}
+        for atom in residue.atoms():
+            held.setdefault(atom.name, atom.index)
+        for state in site.protonationStates:
+            for atom in state.atoms:
+                if atom.index is None or held.get(atom.name) != atom.index:
+                    has = "has no index" if atom.index is None else f"has the index {atom.index}"
+                    there = (f"holds that atom at index {held[atom.name]}" if atom.name in held
+                             else "holds no atom of that name")
+                    raise ValueError(
+                        f"The titration site {site.residueName} of the residue with index {index} does not "
+                        f"fit the topology: its atom {atom.name!r} {has}, and that residue of the topology "
+                        f"({residue.name} {residue.id}) {there}. {advice}")
+
+
 def _switchOnDevice(compoundIntegrator, titrationSites, driver, thermostat=False, virtualSites=False,
                     system=None):
     """Return the compound integrator to run with, its propagator carrying the NCMC segment.
@@ -416,7 +457,11 @@ class CpHSimulation(Simulation):
             not the integrator in use. A compound assembled by the caller is used as it is, seeds
             and force groups included, and its switches are driven segment by segment from Python.
         titrationSites : list of TitrationSite
-            Metadata for each titratable residue. Everything after it is passed by keyword.
+            The titration sites, as :meth:`~protonica.modeller.CpHModeller.getTitrationSites` hands
+            them out. They have to be those of ``topology``: a site holds the indices of its atoms,
+            so the sites are taken after the last change to the structure, and the topology at the
+            same moment (a simulation built with ``topology=None`` is not checked). Everything
+            after it is passed by keyword.
         pH : float, optional
             The solution pH the titration moves are decided at (:attr:`pH`). It can be left out
             and assigned later, before the first sweep; a pH replica exchange assigns it itself.
@@ -481,7 +526,10 @@ class CpHSimulation(Simulation):
             If ``integrator`` is neither a ``LangevinMiddleIntegrator`` nor a ``CompoundIntegrator``,
             ``seed`` or ``titrationInterval`` is not a whole number, or ``engine`` is not an engine.
         ValueError
-            If ``seed`` is negative or ``titrationInterval`` is less than one.
+            If ``seed`` is negative or ``titrationInterval`` is less than one; if a titration site
+            does not fit ``topology``: its residue index is no residue of the topology, or an atom
+            of one of its states is not the atom of that name in that residue (the sites were taken
+            before the structure was last changed).
         """
         seed = _resolveSeed(seed)
         decisions, dynamicsSeed = _seedStreams(seed)
@@ -506,6 +554,10 @@ class CpHSimulation(Simulation):
         # caller's System, so an argument combination that cannot work must be rejected while the
         # System is still pristine and the call can simply be retried.
         _checkFreezeAgainstMoveSet(freeze, moveSet)
+        # The sites have to be those of the topology: every atom of their states the atom of that
+        # name in their residue. (A simulation built without a topology has nothing to compare with.)
+        if topology is not None:
+            _checkSitesAgainstTopology(topology, titrationSites)
         # For a compound that is rebuilt below: one seed for its integrators and an Andersen
         # thermostat, and one set of force groups for the dynamics and the switch.
         integratorSeed = compoundRandomSeed(compoundIntegrator, system)
