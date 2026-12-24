@@ -168,9 +168,7 @@ In its `.o` file, `$PBS_NODEFILE` must list two different nodes, the `nvidia-smi
 `GH200` and its driver, the platform list must contain `CUDA`, the `compute apps` block must show one
 `python` process, and the last block two lines, `GPU 0 of mgNNNN` for two different nodes, each with
 a count of 1; the run takes about a minute. The file must not contain `ranks on this node` or `CUDA is
-not available`. It does contain, twice per rank (from the builder and from the script's own call of
-`findTitratableResidues`), the builder's warnings that lysozyme's eight disulfide-bonded cysteines and
-its N-terminal Lys1, at the chain end, are excluded from the titration; those are expected.
+not available`.
 
 ### The production job
 

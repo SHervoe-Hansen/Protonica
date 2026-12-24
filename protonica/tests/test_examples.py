@@ -18,6 +18,7 @@ import pytest
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _EXAMPLES = [
     os.path.join(_ROOT, "examples", "model_compound_titration", "titrate_model_compound.py"),
+    os.path.join(_ROOT, "examples", "protein_ph_remd", "run_ph_remd.py"),
     os.path.join(_ROOT, "examples", "anniversary_hewl", "run_hewl.py"),
     os.path.join(_ROOT, "examples", "anniversary_hewl", "analyze_hewl.py"),
 ]

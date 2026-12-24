@@ -87,9 +87,9 @@ the uniform-background scheme is calibrated at present (see {doc}`titration-sett
 
 ### A protein (long route)
 
-For a full structure the steps are explicit. Read the coordinates, find the titratable residues with
-{class}`~protonica.protonationbuilder.ProtonationBuilder`, add the titratable protons, solvate, build
-the `System`, construct the integrator, and hand everything to
+For a full structure the steps are explicit. Read the coordinates, make the residues titratable with
+{class}`~protonica.modeller.CpHModeller`, which adds the titratable protons, solvate, take the
+titration sites, build the `System`, construct the integrator, and hand everything to
 {class}`~protonica.cphsimulation.CpHSimulation`.
 
 ```python
@@ -97,7 +97,7 @@ import openmm as mm
 from openmm import app, unit as u
 from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
-from protonica.protonationbuilder import ProtonationBuilder
+from protonica.modeller import CpHModeller
 from protonica.cphsimulation import CpHSimulation
 
 pdb = app.PDBFile("protein.pdb")
@@ -105,12 +105,10 @@ pdb = app.PDBFile("protein.pdb")
 forcefield = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
 forcefield.loadFile("tip3p.xml")                     # water and ion templates (shipped with OpenMM)
 
-builder = ProtonationBuilder(pdb, forcefield)
-titratable = [index for index, name in builder.findTitratableResidues()]
-sites = builder.initializeTitrationSites(titratable, addHydrogen=True, autoFixH=True)
-
-modeller = app.Modeller(builder.getTopology(), builder.getPositions())
+modeller = CpHModeller(pdb.topology, pdb.positions)
+modeller.addTitratableHydrogens(forcefield)          # every side chain the force field titrates
 modeller.addSolvent(forcefield, model="tip3p", padding=1.2 * u.nanometers, neutralize=False)
+sites = modeller.getTitrationSites()                 # after the last change to the structure
 
 system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME,
                                  nonbondedCutoff=1.0 * u.nanometers,
@@ -129,20 +127,22 @@ the script built is read once and not used again: a change made to it later, its
 step size, is not seen by the simulation, and a simulation at another temperature is built anew (the
 temperature also enters the acceptance of every move, see {doc}`titration-settings`).
 
-{meth}`~protonica.protonationbuilder.ProtonationBuilder.findTitratableResidues` returns a
-`(residueIndex, residueName)` pair for every aspartate, glutamate, histidine, lysine, cysteine, and
-tyrosine it recognizes. A cysteine in a disulfide bond is identified from the `SG`-`SG` connectivity and
-excluded, and so, with a warning, is a residue at a chain end (such as lysozyme's Lys1): its side-chain
-states are those of a residue inside a chain and would overwrite the charges of its terminal amine or
-carboxylate. Where the force field titrates the termini (`ff19SB-constph.xml`, see the force-field
-guide), {meth}`~protonica.protonationbuilder.ProtonationBuilder.findTitratableTermini` lists them as
-`(residueIndex, "N" or "C")` pairs, and passing them as `termini=` titrates them as sites of their
-own, after the side chains. Passing the full list to
-{meth}`~protonica.protonationbuilder.ProtonationBuilder.initializeTitrationSites` titrates every site,
-whereas passing a subset of the indices titrates only those. The builder accepts either standard residue
-names (`ASP`, `GLU`, `HIS`, and so on) or the AMBER constant-pH names (`AS4`, `GL4`, `HIP`) and
-reconciles them internally, adding the missing titratable protons through `addHydrogen=True` and
-rotating the carboxyl dummy protons into the AMBER convention through `autoFixH=True`. The simulation
+{meth}`~protonica.modeller.CpHModeller.addTitratableHydrogens` makes titratable every aspartate,
+glutamate, histidine, lysine, cysteine, and tyrosine that the force field has protonation states for.
+A cysteine in a disulfide bond is identified from the `SG`-`SG` connectivity and left out with a
+warning, and so is a residue at a chain end (such as lysozyme's Lys1): its side-chain states are those
+of a residue inside a chain and would overwrite the charges of its terminal amine or carboxylate. Where
+the force field titrates the termini (`ff19SB-constph.xml`, see the force-field guide), `termini=True`
+titrates them as sites of their own, and a list of `(residue, "N" or "C")` pairs, with `Residue` objects
+of `modeller.topology`, titrates only those. Without `residues=` every such side chain titrates, whereas
+a list of residue names (`residues=["ASP", "GLU"]`) or of `Residue` objects titrates only those. The
+modeller accepts either standard residue names (`ASP`, `GLU`, `HIS`, and so on) or the AMBER constant-pH
+names (`AS4`, `GL4`, `HIP`) and reconciles them internally. It adds the hydrogens of the whole
+structure, the titratable protons among them, and rotates the carboxyl dummy protons into the AMBER
+convention; no other atom that the structure came with is moved.
+{meth}`~protonica.modeller.CpHModeller.getTitrationSites` returns the sites in the order of the
+residues, each with the atom indices of the structure as it is at the call, which is why it comes after
+the last change to the structure, here after `addSolvent`. The simulation
 is built with the default engine, `NCMCEngine()`, which holds the protein fixed during each switch so
 that only the water responds (`freeze="solute"`). The engine's other settings, and how to pass one,
 are described in {doc}`titration-settings`.

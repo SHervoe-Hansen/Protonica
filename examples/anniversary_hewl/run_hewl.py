@@ -11,9 +11,9 @@ The sampled protonation states are written to  protonation_data_pH_<pH>.pro  (Pr
 protonation-log format) in the current directory; analyze_hewl.py turns a set of those into
 titration curves and fitted pKa.
 
-This is the LONG route -- every step is spelled out: load the PDB, find the titratable residues with
-ProtonationBuilder, add the titratable protons, solvate, build the System, and hand it to
-CpHSimulation. For the one-call SHORT route on a single model compound, see
+This is the LONG route -- every step is spelled out: load the PDB, make its titratable residues
+titratable with CpHModeller, which adds their protons, solvate, take the titration sites, build the
+System, and hand it to CpHSimulation. For the one-call SHORT route on a single model compound, see
 examples/model_compound_titration/titrate_model_compound.py.
 """
 
@@ -41,14 +41,14 @@ sys.path.insert(0, _ROOT)
 
 from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
-from protonica.protonationbuilder import ProtonationBuilder
+from protonica.modeller import CpHModeller
 from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
 from protonica.moves import MoveSet
 from protonica.ncmc import NCMCEngine
 from protonica.reporters import ProtonationReporter
 
-_DATA = DATA_DIR                                      # bundled inputs: force field, hydrogen defs
+_DATA = DATA_DIR                                      # bundled inputs: the force field
 
 pH = float(os.environ.get("PH", pH))                 # the environment overrides the edit above
 temperature = 298.15 * u.kelvin
@@ -57,7 +57,7 @@ temperature = 298.15 * u.kelvin
 # 4LYT_cphmd.pdb uses AMBER constant-pH residue names. OpenMM's PDBFile understands HIP and CYX (it
 # maps them to HIS/CYS and still finds the disulfides) but NOT AS4/GL4 -- it would leave those
 # residues bond-less and break the protein chain. So rename AS4->ASP and GL4->GLU as we read the
-# file; ProtonationBuilder renames them back and adds the titratable protons. A structure that
+# file; addTitratableHydrogens renames them back and adds the titratable protons. A structure that
 # already uses standard names needs none of this.
 print("Loading initial configuration and topology")
 _CPH_TO_STANDARD = {"AS4": "ASP", "GL4": "GLU"}
@@ -76,16 +76,23 @@ print("Finding titratable residues and adding titratable protons")
 forcefield = CpHForceField(os.path.join(_DATA, "amber10-constph.xml"))
 forcefield.loadFile("tip3p.xml")                     # water/ion templates (ship with OpenMM)
 
-builder = ProtonationBuilder(pdb, forcefield, hydrodefXML=os.path.join(_DATA, "carboxylprotons.xml"))
-titratable = [index for index, name in builder.findTitratableResidues()]
-sites = builder.initializeTitrationSites(titratable, addHydrogen=True, autoFixH=True)
-print(f"  {len(sites)} titratable sites "
-      f"({', '.join(f'{n}x{sum(s.residueName == n for s in sites)}' for n in sorted({s.residueName for s in sites}))})")
+# CpHModeller is OpenMM's Modeller with two methods of its own. addTitratableHydrogens makes every
+# side chain titratable that the force field has protonation states for (residues=None, the default;
+# a list of residue names such as ["ASP", "GLU"] selects those alone) and adds the hydrogens of the
+# whole protein. It leaves out, with a warning, the eight cysteines in disulfide bonds and Lys1, the
+# residue at the chain end, whose side chain Protonica has no states for.
+modeller = CpHModeller(pdb.topology, pdb.positions)
+modeller.addTitratableHydrogens(forcefield)
 
 # ---- Solvate in an explicit-water PME box -------------------------------
 print("Solvating")
-modeller = app.Modeller(builder.getTopology(), builder.getPositions())
 modeller.addSolvent(forcefield, model="tip3p", padding=1.2 * u.nanometers, neutralize=False)
+
+# The titration sites are asked for after the last change to the structure: a site holds the indices
+# of its atoms in the topology as it is now. They come in the order of the residues.
+sites = modeller.getTitrationSites()
+print(f"  {len(sites)} titratable sites "
+      f"({', '.join(f'{n}x{sum(s.residueName == n for s in sites)}' for n in sorted({s.residueName for s in sites}))})")
 
 # ---- Create the OpenMM System -------------------------------------------
 print("Creating OpenMM System")

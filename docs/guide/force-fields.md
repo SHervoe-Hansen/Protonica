@@ -43,8 +43,8 @@ another file redefines the Lennard-Jones parameters of an atom type the states u
 the new values, as the `System` does, and they are then no longer the shipped force field's, so the
 shipped reference energies are refused for them.
 
-From there the usual path applies: {class}`~protonica.protonationbuilder.ProtonationBuilder`
-renames the titratable residues, adds the protons and binds the sites,
+From there the usual path applies: {class}`~protonica.modeller.CpHModeller`
+renames the titratable residues, adds the protons and hands out the sites,
 {class}`~protonica.cphsimulation.CpHSimulation` takes the system, the sites and the reference
 energies. The sites are named by Protonica's residue names (`HIP`, `LYS`, `CYS`, ...), so the
 reference p$K_\mathrm{a}$ table, the pre-screen and the move set apply as usual.
@@ -214,8 +214,8 @@ Amber's) and the OH-C-HO-HO improper on the oxygen (k = 4.184 kJ/mol, periodicit
 holds the two protons in plane with the C-O bond. Besides the constant-pH charges, they are the
 only parameters in the file that are not ff19SB's; they couple two protons that are never real
 together, and are therefore the same in every state. On the same topology, the System carries them exactly as the shipped force
-field builds them. Reference p$K_\mathrm{a}$ values and the carboxyl orientation conventions of the
-builder apply to AS4 and GL4 as for the shipped force field.
+field builds them. Reference p$K_\mathrm{a}$ values and the carboxyl orientation conventions of
+{class}`~protonica.modeller.CpHModeller` apply to AS4 and GL4 as for the shipped force field.
 
 The angle has a consequence for the real proton, in this file as in Amber's constant-pH
 residues and the shipped force field. With the C-O-H angles at 113 degrees (113 + 113 + 134 =
@@ -301,10 +301,11 @@ takes the wildcard one, whose outer atoms OpenMM orders by the order of the atom
 template's order, it is the same atom quadruple in every state, and a placement on O is the mirror image
 of one on OXT up to that term. The C terminus of a cystine and of hydroxyproline cannot titrate. Like a
 carboxylate's, a C terminus's C-O bonds switch, so `AllBonds` and `HAngles` are refused for it; an N
-terminus accepts every constraint mode. The builder finds the termini with
-{meth}`~protonica.protonationbuilder.ProtonationBuilder.findTitratableTermini`, titrates those passed as
-`termini` to {meth}`~protonica.protonationbuilder.ProtonationBuilder.initializeTitrationSites`, names a
-terminus's atoms as its template does and adds a C terminus's dummy protons. A residue carries one site:
-the side chain of a residue at a chain end does not titrate, and the termini of a one-residue chain are
-left out. A C terminus that is not titrated loses the dummy protons a structure written by the builder
-carries, so that it takes ff19SB's own template.
+terminus accepts every constraint mode.
+{meth}`~protonica.modeller.CpHModeller.addTitratableHydrogens` titrates the termini passed as `termini`
+(`True` for every terminus the force field has states for, or a list of `(residue, "N" or "C")` pairs),
+names a terminus's atoms as its template does and adds a C terminus's dummy protons. A residue carries
+one site: the side chain of a residue at a chain end does not titrate, and the two termini of a
+one-residue chain cannot both titrate, so `termini=True` leaves them out. A C terminus that is not
+titrated loses the dummy protons it carries in a structure that Protonica prepared before, so that it
+takes ff19SB's own template.

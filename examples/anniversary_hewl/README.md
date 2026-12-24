@@ -56,8 +56,8 @@ experimental reference.
   Lys1 as a 19th site with the in-chain lysine's states, which left it with a charge of +1.43 or +0.43
   instead of +2 or +1. Rerun the example to reproduce it with the current code.
 - `4LYT_cphmd.pdb` uses the AMBER constant-pH residue names. On loading, `run_hewl.py` renames
-  `AS4→ASP` and `GL4→GLU` so that OpenMM can bond the chain; the builder then restores the original
-  names and adds the titratable protons.
+  `AS4→ASP` and `GL4→GLU` so that OpenMM can bond the chain; `CpHModeller.addTitratableHydrogens`
+  then restores the original names and adds the titratable protons.
 - The experimental reference pKa in `REFERENCE_PKA` (`analyze_hewl.py`) are approximate literature
   values from NMR titration studies, and should be confirmed against your preferred source.
 - Because all 18 sites are attempted every sweep, a converged run is computationally demanding

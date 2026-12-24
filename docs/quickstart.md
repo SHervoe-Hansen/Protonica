@@ -15,7 +15,7 @@ from protonica.reporters import ProtonationReporter
 ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
 
 # 2. Build a solvated, energy-minimized titratable system (capped ACE-ASP-NME here).
-#    The builder finds the titratable sites, adds the titratable protons, solvates in a
+#    The call finds the titratable sites, adds the titratable protons, solvates in a
 #    PME water box, relaxes its density at 1 bar (the shipped reference energies were
 #    calibrated at 1 bar), and returns a ready-to-run CpHSimulation.
 sim = buildSolvatedModelCompound(

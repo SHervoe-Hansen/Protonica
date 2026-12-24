@@ -37,8 +37,8 @@ from protonica.analysis import TitrationCurves                    # noqa: E402
 from protonica.calibration import buildSolvatedModelCompound   # noqa: E402
 from protonica.cphforcefield import CpHForceField                 # noqa: E402
 from protonica.hybrid import HybridGBEngine                      # noqa: E402
+from protonica.modeller import TITRATABLE_NAME_MAP                # noqa: E402
 from protonica.ncmc import NCMCEngine                             # noqa: E402
-from protonica.protonationbuilder import TITRATABLE_NAME_MAP      # noqa: E402
 from protonica.reporters import ProtonationReporter               # noqa: E402
 
 _DATA = str(DATA_DIR)                                             # bundled force field, model PDBs, pKa

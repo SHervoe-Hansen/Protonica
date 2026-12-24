@@ -55,9 +55,9 @@ from protonica.cphforcefield import CpHForceField                 # noqa: E402
 from protonica.cphsimulation import CpHSimulation                 # noqa: E402
 from protonica.hybrid import HybridGBEngine                      # noqa: E402
 from protonica.integrator import createCpHMDIntegrator            # noqa: E402
+from protonica.modeller import CpHModeller                        # noqa: E402
 from protonica.moves import MoveSet                             # noqa: E402
 from protonica.ncmc import NCMCEngine                             # noqa: E402
-from protonica.protonationbuilder import ProtonationBuilder, TITRATABLE_NAME_MAP  # noqa: E402
 from protonica.replica_exchange import PHReplicaExchange          # noqa: E402
 from protonica.reporters import FrameLogReporter, ProtonationReporter  # noqa: E402
 
@@ -85,30 +85,27 @@ def log(message):
 # ---- The protein and its titratable sites ---------------------------------
 # Strip the crystallographic waters and ions; each alternate location keeps its first conformer.
 pdb = app.PDBFile(os.path.join(_HERE, "3LZT.pdb"))
-modeller = app.Modeller(pdb.topology, pdb.positions)
+modeller = CpHModeller(pdb.topology, pdb.positions)
 modeller.delete([r for r in modeller.topology.residues() if r.name in ("HOH", "NO3", "ACT")])
 
 forcefield = CpHForceField(os.path.join(_DATA, "amber10-constph.xml"))
 forcefield.loadFile("tip3p.xml")
 forcefield.loadFile(os.path.join(_DATA, "ions_jc_tip3p.xml"))   # Joung-Cheatham ions, as Amber
 
-builder = ProtonationBuilder(modeller, forcefield,
-                             hydrodefXML=os.path.join(_DATA, "carboxylprotons.xml"))
-# findTitratableResidues lists every residue that could titrate; keep the types asked for. Each is
-# renamed to its constant-pH form (ASP -> AS4, GLU -> GL4, HIS -> HIP) and given its titratable protons.
-wanted = {TITRATABLE_NAME_MAP[name] for name in TITRATE}
-titratable = [index for index, name in builder.findTitratableResidues()
-              if TITRATABLE_NAME_MAP.get(name, name) in wanted]
-sites = builder.initializeTitrationSites(titratable)
+# residues= takes the names of the residue types to titrate. Each residue of those types is renamed
+# to its constant-pH form (ASP -> AS4, GLU -> GL4, HIS -> HIP) and given its titratable protons; every
+# other residue gets the hydrogens of pH 7.
+modeller.addTitratableHydrogens(forcefield, residues=sorted(TITRATE))
 
 # ---- Solvate and build the System -----------------------------------------
 # A 1 nm water buffer in a truncated octahedron, neutralized, plus SALT_M of NaCl. PME electrostatics
 # with a 1 nm cutoff and a barostat at 1 bar: the conditions the shipped reference energies were
-# calibrated in, which a production run has to share for them to hold.
-solvated = app.Modeller(builder.getTopology(), builder.getPositions())
-solvated.addSolvent(forcefield, model="tip3p", padding=1.0 * u.nanometers, boxShape="octahedron",
+# calibrated in, which a production run has to share for them to hold. The titration sites are asked
+# for once the solvent is in: a site holds the indices of its atoms in the structure as it is then.
+modeller.addSolvent(forcefield, model="tip3p", padding=1.0 * u.nanometers, boxShape="octahedron",
                     ionicStrength=SALT_M * u.molar, neutralize=True)
-system = forcefield.createSystem(solvated.topology, nonbondedMethod=app.PME,
+sites = modeller.getTitrationSites()
+system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME,
                                  nonbondedCutoff=1.0 * u.nanometers,
                                  constraints=app.HBonds, rigidWater=True)
 system.addForce(mm.MonteCarloBarostat(1.0 * u.bar, temperature, 25))
@@ -116,10 +113,10 @@ if FRAME_EVERY_PS:
     # The frames of all replicas are later sorted into one trajectory per pH, so the copies of the
     # system the ranks built must have the same atoms. Where the ions start differs between them;
     # their number, and that of the waters, should not.
-    if len(set(comm.allgather(solvated.topology.getNumAtoms()))) != 1:
+    if len(set(comm.allgather(modeller.topology.getNumAtoms()))) != 1:
         sys.exit("The replicas were built with different numbers of atoms; start the run again.")
     if rank == 0:                                   # the structure to load the trajectories with
-        app.PDBFile.writeFile(solvated.topology, solvated.positions, "solvated.pdb")
+        app.PDBFile.writeFile(modeller.topology, modeller.positions, "solvated.pdb")
 
 # ---- The constant-pH simulation, one per replica ---------------------------
 integrator = createCpHMDIntegrator(langevinTemperature=temperature,
@@ -138,9 +135,9 @@ if ENGINE == "hybrid":
 else:
     # Nonequilibrium switches with the whole system relaxing, single-site moves only.
     engine_options = dict(engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0))
-sim = CpHSimulation(solvated.topology, system, integrator, sites, platform=platform,
+sim = CpHSimulation(modeller.topology, system, integrator, sites, platform=platform,
                     platformProperties=properties, titrationInterval=MD_STEPS_PER_SWEEP, **engine_options)
-sim.context.setPositions(solvated.positions)
+sim.context.setPositions(modeller.positions)
 log(f"{system.getNumParticles()} atoms, {len(sites)} titratable sites, engine {ENGINE}, "
     f"seed {sim.seed}, {where} of {MPI.Get_processor_name()}")
 

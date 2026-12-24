@@ -84,14 +84,14 @@ from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
 from protonica.hybrid import HybridGBEngine
 from protonica.integrator import createCpHMDIntegrator
-from protonica.protonationbuilder import ProtonationBuilder, TITRATABLE_NAME_MAP
+from protonica.modeller import CpHModeller
 from protonica.reporters import ProtonationReporter
 
 temperature = 298.15 * u.kelvin
 
 # 1. The structure, without the crystal waters and ions.
 pdb = app.PDBFile("examples/protein_ph_remd/3LZT.pdb")
-modeller = app.Modeller(pdb.topology, pdb.positions)
+modeller = CpHModeller(pdb.topology, pdb.positions)
 modeller.delete([r for r in modeller.topology.residues() if r.name in ("HOH", "NO3", "ACT")])
 
 # 2. The constant-pH force field, TIP3P water and the matching (Joung-Cheatham) ions.
@@ -99,21 +99,16 @@ forcefield = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
 forcefield.loadFile("tip3p.xml")
 forcefield.loadFile(str(DATA_DIR / "ions_jc_tip3p.xml"))
 
-# 3. Choose the residues to titrate. The builder renames them to their constant-pH forms
+# 3. Choose the residues to titrate. The modeller renames them to their constant-pH forms
 #    (ASP -> AS4, GLU -> GL4, HIS -> HIP) and adds the titratable protons.
-builder = ProtonationBuilder(modeller, forcefield,
-                             hydrodefXML=str(DATA_DIR / "carboxylprotons.xml"))
-wanted = {TITRATABLE_NAME_MAP[name] for name in ("ASP", "GLU", "HIS")}
-residues = [index for index, name in builder.findTitratableResidues()
-            if TITRATABLE_NAME_MAP.get(name, name) in wanted]
-sites = builder.initializeTitrationSites(residues)
+modeller.addTitratableHydrogens(forcefield, residues=["ASP", "GLU", "HIS"])
 
-# 4. Solvate, and build the System with the settings the reference energies were calibrated at:
-#    PME with a 1.0 nm cutoff, and a barostat at 1 bar.
-solvated = app.Modeller(builder.getTopology(), builder.getPositions())
-solvated.addSolvent(forcefield, model="tip3p", padding=1.0 * u.nanometers,
+# 4. Solvate, take the titration sites, and build the System with the settings the reference
+#    energies were calibrated at: PME with a 1.0 nm cutoff, and a barostat at 1 bar.
+modeller.addSolvent(forcefield, model="tip3p", padding=1.0 * u.nanometers,
                     boxShape="octahedron", ionicStrength=0.1 * u.molar, neutralize=True)
-system = forcefield.createSystem(solvated.topology, nonbondedMethod=app.PME,
+sites = modeller.getTitrationSites()                # after the last change to the structure
+system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME,
                                  nonbondedCutoff=1.0 * u.nanometers,
                                  constraints=app.HBonds, rigidWater=True)
 system.addForce(mm.MonteCarloBarostat(1.0 * u.bar, temperature, 25))
@@ -122,12 +117,12 @@ system.addForce(mm.MonteCarloBarostat(1.0 * u.bar, temperature, 25))
 integrator = createCpHMDIntegrator(langevinTemperature=temperature,
                                    langevinFrictionCoefficient=1.0 / u.picoseconds,
                                    langevinStepSize=2.0 * u.femtoseconds)
-sim = CpHSimulation(solvated.topology, system, integrator, sites,
+sim = CpHSimulation(modeller.topology, system, integrator, sites,
                     pH=4.0, titrationInterval=250,  # a titration sweep every 0.5 ps of MD
                     platform=mm.Platform.getPlatformByName("CUDA"),
                     platformProperties={"Precision": "mixed"},
                     engine=HybridGBEngine())
-sim.context.setPositions(solvated.positions)
+sim.context.setPositions(modeller.positions)
 
 # 6. Minimize, equilibrate, run.
 sim.minimizeEnergy()
