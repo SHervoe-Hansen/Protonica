@@ -29,7 +29,7 @@ from openmm import unit
 from protonica.titration_data import (
     Atom, NonBondedParams, ProtonationState, TitrationSite, ExceptionParams,
 )
-from protonica.protonationbuilder import ProtonationBuilder
+from protonica.modeller import CpHModeller
 from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.cphforcefield import CpHForceField
 from protonica.ncmc import LinearPerturbation
@@ -383,7 +383,7 @@ def test_cphsimulation_switch_updates_live_14_exception():
 # Every constant-pH residue with an ACE-<res>-NME AMBER reference, paired with the
 # ``amber_input`` kwargs used to build it: all go through the genuine "user supplies a PDB"
 # path (strip the titratable protons, relabel to a standard name, rebuild connectivity from
-# PDB templates, let the builder re-add hydrogens -- HIP included, since the builder forces
+# PDB templates, let the modeller re-add hydrogens -- HIP included, since the modeller forces
 # the doubly-protonated HIP variant when adding histidine hydrogens).
 _RESIDUES = [
     ("AS4", dict(strip=TITRATABLE_PROTONS["AS4"], rename_to="ASP", as_pdb=True)),
@@ -406,11 +406,11 @@ def _build_residue_sim(cph_name, amber_kwargs):
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     cphFF = CpHForceField(os.path.join(root, "protonica", "data", "amber10-constph.xml"))
     source = amber_input(cph_name, **amber_kwargs)
-    builder = ProtonationBuilder(source, cphFF,
-                                 hydrodefXML=os.path.join(root, "protonica", "data", "carboxylprotons.xml"))
-    sites = builder.initializeTitrationSites([1], addHydrogen=True, autoFixH=True, verbose=False)
-    topology = builder.getTopology()
-    positions = builder.getPositions()
+    modeller = CpHModeller(source.topology, source.positions)
+    modeller.addTitratableHydrogens(cphFF, residues=[list(modeller.topology.residues())[1]])
+    sites = modeller.getTitrationSites()
+    topology = modeller.topology
+    positions = modeller.positions
     system = cphFF.createSystem(topology)
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites,
                         platform=mm.Platform.getPlatformByName("Reference"))

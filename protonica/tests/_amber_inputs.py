@@ -36,16 +36,16 @@ TITRATABLE_PROTONS = {
     "CYS": ("HG",),
     "LYS": ("HZ1",),
     "TYR": ("HH",),
-    # Histidine's two titratable ring protons (HD1 on ND1, HE2 on NE2). The builder rebuilds
+    # Histidine's two titratable ring protons (HD1 on ND1, HE2 on NE2). The modeller rebuilds
     # both to form HIP even from a neutral tautomer or a hydrogen-free input -- it forces the
-    # HIP addHydrogens variant (see ProtonationBuilder.initializeTitrationSites) -- so HIP goes
+    # HIP addHydrogens variant (see CpHModeller.addTitratableHydrogens) -- so HIP goes
     # through the same strip-and-rebuild paths as the other residues.
     "HIP": ("HD1", "HE2"),
 }
 
 # Non-constant-pH residue names a user's PDB may legitimately carry, paired with the
-# constant-pH residue the builder must resolve each to via
-# ``protonationbuilder.TITRATABLE_NAME_MAP``. Restricted to names that (a) the map
+# constant-pH residue the modeller must resolve each to via
+# ``modeller.TITRATABLE_NAME_MAP``. Restricted to names that (a) the map
 # recognizes and (b) have an AMBER reference in ``tests/amber``, so the full genuine
 # "PDB + XML -> matches AMBER" pipeline can run.
 STANDARD_NAME_CASES = [
@@ -55,14 +55,14 @@ STANDARD_NAME_CASES = [
     ("CYS", "CYS"),   # cysteine  (constant-pH template shares the standard name)
     ("LYS", "LYS"),   # lysine
     ("TYR", "TYR"),   # tyrosine
-    ("HIS", "HIP"),   # histidine -> doubly-protonated HIP (builder forces the HIP variant)
+    ("HIS", "HIP"),   # histidine -> doubly-protonated HIP (modeller forces the HIP variant)
 ]
 
 
 def amber_input(res: str, *, strip: Iterable[str] = (), rename_to: Optional[str] = None,
                 as_pdb: bool = False) -> Union[Modeller, PDBFile]:
     """
-    Load ``ACE-{res}-NME`` from the AMBER golden files as a ``ProtonationBuilder`` input.
+    Load ``ACE-{res}-NME`` from the AMBER golden files as a structure for ``CpHModeller``.
 
     Parameters
     ----------
@@ -74,7 +74,7 @@ def amber_input(res: str, *, strip: Iterable[str] = (), rename_to: Optional[str]
         preparation starts from. Default: delete nothing (the fully protonated reference).
     rename_to : str, optional
         If given, rename the titratable residue to this name (e.g. ``"ASP"``) so the input
-        arrives under its *standard* residue name, exercising the builder's name-mapping
+        arrives under its *standard* residue name, exercising the modeller's name-mapping
         path (``ASP -> AS4``). The ACE/NME caps are never renamed. Default: keep the AMBER
         (constant-pH) name.
     as_pdb : bool, optional
@@ -87,8 +87,8 @@ def amber_input(res: str, *, strip: Iterable[str] = (), rename_to: Optional[str]
     Returns
     -------
     openmm.app.Modeller or openmm.app.PDBFile
-        An object exposing ``.topology`` and ``.positions``, ready to hand to
-        ``ProtonationBuilder``: a Modeller (AMBER prmtop bonds) by default, or a PDBFile
+        An object exposing ``.topology`` and ``.positions``, of which a ``CpHModeller`` is
+        made: a Modeller (AMBER prmtop bonds) by default, or a PDBFile
         (standard-template bonds) when ``as_pdb=True``. Freshly constructed on each call, so
         callers may mutate it without affecting one another.
     """

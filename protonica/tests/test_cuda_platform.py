@@ -39,8 +39,8 @@ from openmm import unit as u
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
+from protonica.modeller import CpHModeller
 from protonica.ncmc import LinearPerturbation, NCMCDriver, PropagationKernel, NCMCEngine
-from protonica.protonationbuilder import ProtonationBuilder
 from protonica.moves import Proposal
 from protonica.calibration import (
     CalibrationProtocol,
@@ -52,7 +52,6 @@ from ._amber_inputs import amber_input
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _XML = os.path.join(_ROOT, "protonica", "data", "amber10-constph.xml")
-_HDEF = os.path.join(_ROOT, "protonica", "data", "carboxylprotons.xml")
 
 
 def _cuda_platform():
@@ -342,12 +341,11 @@ def test_cuda_offset_switch_on_solvated_hewl_telescopes(on_device, tol):
     # mixed-precision round-off twice per segment, and it holds a ~100x tighter tolerance here.
     cphFF = CpHForceField(_XML)
     cphFF.loadFile("tip3p.xml")
-    builder = ProtonationBuilder(_load_hewl_pdb(), cphFF, hydrodefXML=_HDEF)
-    titratable = [index for index, _ in builder.findTitratableResidues()]
-    sites = builder.initializeTitrationSites(titratable, addHydrogen=True, autoFixH=True,
-                                             verbose=False)
+    pdb = _load_hewl_pdb()
+    modeller = CpHModeller(pdb.topology, pdb.positions)
+    modeller.addTitratableHydrogens(cphFF)                 # every side chain that can titrate
+    sites = modeller.getTitrationSites()                   # the protein's, which stays first in the solvent
 
-    modeller = app.Modeller(builder.getTopology(), builder.getPositions())
     modeller.addSolvent(cphFF, model="tip3p", padding=1.0 * u.nanometer, neutralize=False)
     system = cphFF.createSystem(modeller.topology, nonbondedMethod=app.PME,
                                  nonbondedCutoff=1.0 * u.nanometer,

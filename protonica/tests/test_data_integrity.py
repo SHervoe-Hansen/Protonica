@@ -1,7 +1,7 @@
 """
 Integrity checks on the shipped reference data.
 
-The experimental pKa table (``data/pKa.json``) must describe exactly what the builder can titrate,
+The experimental pKa table (``data/pKa.json``) must describe exactly what the modeller makes titratable,
 key for key: the residues of its name map and the terminal families of ``ff19SB-constph.xml``; the
 calibrated reference energies (``data/reference_energies/amber10_tip3p/charge_accumulation.json``)
 exactly what ``amber10-constph.xml`` titrates, the side chains. The acceptance criterion pairs each
@@ -21,12 +21,12 @@ from openmm import unit as u
 
 from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
+from protonica.modeller import TITRATABLE_NAME_MAP
 from protonica.moves import Proposal
-from protonica.protonationbuilder import TITRATABLE_NAME_MAP
 from protonica.titration import protonationBias
 from protonica.titration_data import TitrationSite
 
-# The residues the builder can actually build (the values of the name map): AS4, GL4, HIP, CYS,
+# The residues the modeller can make titratable (the values of its name map): AS4, GL4, HIP, CYS,
 # LYS, TYR. This is the single source of truth the data tables are checked against.
 SUPPORTED = set(TITRATABLE_NAME_MAP.values())
 # The families of the titratable termini, which only ff19SB-constph.xml defines: NTERM, NTERM_GLY,
@@ -119,7 +119,7 @@ def test_histidine_tautomers_titrate_at_their_experimental_channel_pka():
 
 def test_unsupported_residues_are_not_titratable():
     # ARG/NTER/CTER are titratable in principle, but Protonica ships no model compound or calibrated
-    # reference energy for them. The builder is the upstream gate: it must not recognize them as
+    # reference energy for them. The modeller is the upstream gate: it must not recognize them as
     # titratable, so an uncalibrated residue can never reach the acceptance criterion.
     for name in ("ARG", "NTER", "CTER"):
         assert name not in TITRATABLE_NAME_MAP

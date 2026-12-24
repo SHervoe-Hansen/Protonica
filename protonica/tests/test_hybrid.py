@@ -24,8 +24,8 @@ from protonica.cphsimulation import CpHSimulation
 from protonica.hybrid import (GB_GROUP, NONBONDED_GROUP, GBSoluteModel, HybridGBMove,
                               HybridGBEngine, debyeKappa, resolveGBModel, selectGBSoluteAtoms)
 from protonica.integrator import createCpHMDIntegrator
+from protonica.modeller import CpHModeller
 from protonica.moves import Proposal, MoveSet
-from protonica.protonationbuilder import ProtonationBuilder
 from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.tests._amber_inputs import AMBER_DIR, amber_input
 from protonica.tests.test_charge_states import parse_cpin
@@ -33,7 +33,6 @@ from protonica.tests.test_charge_states import parse_cpin
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
 XML = os.path.join(_ROOT, "protonica", "data", "amber10-constph.xml")
-HDEF = os.path.join(_ROOT, "protonica", "data", "carboxylprotons.xml")
 
 RESIDUES = ["AS4", "GL4", "CYS", "LYS", "TYR", "HIP"]
 REFERENCE = mm.Platform.getPlatformByName("Reference")
@@ -42,14 +41,15 @@ REFERENCE = mm.Platform.getPlatformByName("Reference")
 def _vacuum_compound(res):
     """ACE-<res>-NME from the AMBER golden files, parameterized from the XML (no solvent)."""
     ff = CpHForceField(XML)
-    builder = ProtonationBuilder(amber_input(res), ff, hydrodefXML=HDEF)
-    sites = builder.initializeTitrationSites([1], addHydrogen=False, autoFixH=False,
-                                             relaxHydrogens=False)
-    topology = builder.getTopology()
+    source = amber_input(res)
+    modeller = CpHModeller(source.topology, source.positions)
+    modeller._addTitratableHydrogens(ff, [1], addHydrogens=False, fixOrientation=False, relax=False)
+    sites = modeller.getTitrationSites()
+    topology = modeller.topology
     system = ff.createSystem(topology, nonbondedMethod=app.NoCutoff)
     nonbonded = [f for f in system.getForces() if isinstance(f, mm.NonbondedForce)][0]
     bindNonbondedExceptions(nonbonded, topology, sites)
-    return system, topology, builder.getPositions(), sites
+    return system, topology, modeller.positions, sites
 
 
 def _cpinutil_radii(prmtop, gb_force, radius_nm):
@@ -258,12 +258,12 @@ def test_titratable_atoms_must_be_in_the_solute():
 def _two_molecule_solute():
     """ACE-AS4-NME and a copy of it, in a periodic box, parameterized from the XML."""
     ff = CpHForceField(XML)
-    builder = ProtonationBuilder(amber_input("AS4"), ff, hydrodefXML=HDEF)
-    sites = builder.initializeTitrationSites([1], addHydrogen=False, autoFixH=False,
-                                             relaxHydrogens=False)
-    modeller = app.Modeller(builder.getTopology(), builder.getPositions())
-    shifted = [p + mm.Vec3(0.9, 0.0, 0.0) * u.nanometer for p in builder.getPositions()]
-    modeller.add(builder.getTopology(), shifted)
+    source = amber_input("AS4")
+    modeller = CpHModeller(source.topology, source.positions)
+    modeller._addTitratableHydrogens(ff, [1], addHydrogens=False, fixOrientation=False, relax=False)
+    sites = modeller.getTitrationSites()                   # of the first molecule, which stays first
+    shifted = [p + mm.Vec3(0.9, 0.0, 0.0) * u.nanometer for p in modeller.positions]
+    modeller.add(modeller.topology, shifted)
     box = np.diag([3.0, 3.0, 3.0])
     modeller.topology.setPeriodicBoxVectors(box * u.nanometer)
     system = ff.createSystem(modeller.topology, nonbondedMethod=app.CutoffPeriodic,

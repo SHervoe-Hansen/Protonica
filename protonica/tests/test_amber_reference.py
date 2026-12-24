@@ -39,7 +39,7 @@ from openmm.unit import (
 )
 
 from protonica.cphforcefield import CpHForceField
-from protonica.protonationbuilder import ProtonationBuilder
+from protonica.modeller import CpHModeller
 from protonica.tests._amber_inputs import amber_input, TITRATABLE_PROTONS, STANDARD_NAME_CASES
 
 # --------------------------------------------------------------------------
@@ -49,7 +49,6 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
 
 XML = os.path.join(_ROOT, "protonica", "data", "amber10-constph.xml")
-HDEF = os.path.join(_ROOT, "protonica", "data", "carboxylprotons.xml")
 AMBER_DIR = os.path.join(_HERE, "amber")
 
 # All titratable residues with an AMBER reference (parm7/rst7/leap.pdb/cpin) in tests/amber.
@@ -289,7 +288,7 @@ def test_lj_and_exceptions_match_amber(res):
 
 
 # ==========================================================================
-# Tests: stochastic builder path (add hydrogens) -> name-level comparison,
+# Tests: the modeller's stochastic path (add hydrogens) -> name-level comparison,
 # repeated to account for random hydrogen placement.
 # ==========================================================================
 @pytest.mark.stochastic
@@ -298,7 +297,7 @@ def test_stochastic_build_matches_amber_torsions(res_std, res_cph):
     """
     Genuine end-to-end preparation contract: a PDB carrying a NON-constant-pH residue name
     (ASP, GLU, LYN, ...), loaded so its connectivity is rebuilt from OpenMM's standard
-    residue templates, run through the builder (rename + stochastic addHydrogens) with the
+    residue templates, run through the modeller (rename + stochastic addHydrogens) with the
     constant-pH XML force field, must reproduce every non-zero AMBER torsion of the
     corresponding constant-pH residue.
 
@@ -315,9 +314,9 @@ def test_stochastic_build_matches_amber_torsions(res_std, res_cph):
         source = amber_input(res_cph, strip=TITRATABLE_PROTONS[res_cph],
                              rename_to=res_std, as_pdb=True)
         ff = CpHForceField(XML)
-        builder = ProtonationBuilder(source, ff, hydrodefXML=HDEF)
-        builder.initializeTitrationSites([1], addHydrogen=True, autoFixH=True, verbose=False)
-        topo = builder.getTopology()
+        modeller = CpHModeller(source.topology, source.positions)
+        modeller.addTitratableHydrogens(ff, residues=[list(modeller.topology.residues())[1]])
+        topo = modeller.topology
         sys_x = ff.createSystem(topo, nonbondedMethod=NoCutoff, constraints=None)
         got = _nonzero_torsions_by_name(sys_x, topo)
 

@@ -56,10 +56,10 @@ from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
+from protonica.modeller import CpHModeller
 from protonica.moves import Proposal, MoveSet
 from protonica.ncmc import leapfrogReversedVelocities, NCMCEngine
 from protonica.offsets import ProtonationLambdas
-from protonica.protonationbuilder import ProtonationBuilder
 from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.stateterms import attachStateDependentTerms
 from protonica.titration_data import TitrationSite, hasStateDependentTerms, stateDependentTerms
@@ -234,13 +234,16 @@ def _plain_form(kind, state):
 
 
 def _build(ff, kind, source=None, indices=(1,), addHydrogen=True, **kwargs):
-    """The builder path on a shipped PDB (or a given structure): topology, positions, system, sites."""
+    """The modeller's path on a shipped PDB (or a given structure): topology, positions, system, and the
+    sites in the order of ``indices``."""
     if source is None:
         source = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", f"ACE-{PDB_OF[kind]}-NME.pdb"))
-    builder = ProtonationBuilder(source, ff)
-    sites = builder.initializeTitrationSites(list(indices), addHydrogen=addHydrogen,
-                                             autoFixH=kind in CARBOXYLATES, relaxHydrogens=False, verbose=False)
-    topology, positions = builder.getTopology(), builder.getPositions()
+    modeller = CpHModeller(source.topology, source.positions)
+    modeller._addTitratableHydrogens(ff, list(indices), addHydrogens=addHydrogen,
+                                     fixOrientation=kind in CARBOXYLATES, relax=False)
+    # the modeller hands out the sites in the order of the residues
+    sites = sorted(modeller.getTitrationSites(), key=lambda site: list(indices).index(site.residueIndex))
+    topology, positions = modeller.topology, modeller.positions
     system = ff.createSystem(topology, **(kwargs or SYSTEM_KWARGS))
     return topology, positions, system, sites
 
@@ -428,7 +431,7 @@ def _vertex_matches(ctx, lambdas, system, plain, topology, positions, states, to
     """
     Assert that the bound context at the given states, ``[(residue index, kind, state)]`` in site
     order, equals the plain templates plus what the dummies add (:func:`_dummy_energy`), at the
-    given positions and at a displaced copy of them: the builder puts hydrogens at ideal
+    given positions and at a displaced copy of them: the modeller puts hydrogens at ideal
     positions, where some of a dummy's torsions sit at their minimum and would hide a wrong force
     constant. The context is left at ``positions``.
     """
@@ -466,10 +469,10 @@ def test_shipped_force_field_has_charge_only_states_and_gets_no_custom_forces():
         assert all(not s.bonds and not s.angles and not s.torsions and s.cmap is None for s in states)
         assert not hasStateDependentTerms([TitrationSite(0, kind, states)])
     pdb = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", "ACE-ASP-NME.pdb"))
-    builder = ProtonationBuilder(pdb, constph)
-    sites = builder.initializeTitrationSites([1], addHydrogen=True, autoFixH=True, relaxHydrogens=False,
-                                             verbose=False)
-    topology, positions = builder.getTopology(), builder.getPositions()
+    modeller = CpHModeller(pdb.topology, pdb.positions)
+    modeller._addTitratableHydrogens(constph, [1], addHydrogens=True, fixOrientation=True, relax=False)
+    sites = modeller.getTitrationSites()
+    topology, positions = modeller.topology, modeller.positions
     system = constph.createSystem(topology, **SYSTEM_KWARGS)
     n_forces = system.getNumForces()
     replaced = attachStateDependentTerms(system, topology, sites)
@@ -537,7 +540,7 @@ def test_carboxylate_placements_are_the_acid_with_its_proton_on_each_oxygen(ff, 
         assert all(charge[h] == 0.0 for _, h in placements if h != proton)
         assert sum(charge.values()) == pytest.approx(0.0, abs=1e-6)
     # the placements come in the order of the shipped force field's states, which the reference
-    # tables and the orientation conventions of the builder assume
+    # tables and the orientation conventions of the modeller assume
     def real_protons(states_):
         return [[a.name for a in st.atoms if a.name in {h for _, h in placements}
                  and a.nonbondedParams.charge != 0.0] for st in states_]
@@ -633,10 +636,11 @@ def test_states_read_from_a_titration_file_need_their_own_reference_energies(ff)
 
 def _shipped_tyrosine_simulation(xmlFile, **kwargs):
     constph = CpHForceField(xmlFile)
-    builder = ProtonationBuilder(app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", "ACE-TYR-NME.pdb")), constph)
-    sites = builder.initializeTitrationSites([1], addHydrogen=True, autoFixH=False, relaxHydrogens=False,
-                                             verbose=False)
-    return CpHSimulation(builder.getTopology(), constph.createSystem(builder.getTopology(), **SYSTEM_KWARGS),
+    pdb = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", "ACE-TYR-NME.pdb"))
+    modeller = CpHModeller(pdb.topology, pdb.positions)
+    modeller._addTitratableHydrogens(constph, [1], addHydrogens=True, fixOrientation=False, relax=False)
+    sites = modeller.getTitrationSites()
+    return CpHSimulation(modeller.topology, constph.createSystem(modeller.topology, **SYSTEM_KWARGS),
                          createCpHMDIntegrator(), sites, platform=REFERENCE, moveSet=MoveSet(pairProbability=0.0),
                          **kwargs)
 
@@ -1053,10 +1057,10 @@ def test_solvated_pme_vertices_match_the_templates(plain, kind):
     ff_water = CpHForceField(FF19SB_CONSTPH, "amber14/tip3p.xml")
     plain_water = _ff19sb_plain("amber14/tip3p.xml")
     pdb = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", f"ACE-{PDB_OF[kind]}-NME.pdb"))
-    builder = ProtonationBuilder(pdb, ff_water)
-    sites = builder.initializeTitrationSites([1], addHydrogen=True, autoFixH=kind in CARBOXYLATES,
-                                             relaxHydrogens=False, verbose=False)
-    modeller = app.Modeller(builder.getTopology(), builder.getPositions())
+    modeller = CpHModeller(pdb.topology, pdb.positions)
+    modeller._addTitratableHydrogens(ff_water, [1], addHydrogens=True, fixOrientation=kind in CARBOXYLATES,
+                                     relax=False)
+    sites = modeller.getTitrationSites()                  # the solute's, which stays first in the solvent
     modeller.addSolvent(ff_water, model="tip3p", padding=0.7 * u.nanometer)
     kwargs = dict(nonbondedMethod=app.PME, nonbondedCutoff=0.8 * u.nanometer, constraints=app.HBonds, rigidWater=True)
     topology, positions = modeller.topology, modeller.positions
