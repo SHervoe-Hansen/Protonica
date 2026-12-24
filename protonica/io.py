@@ -60,6 +60,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Yuming Sun"
 
+import errno
 import io
 import os
 import struct
@@ -679,38 +680,63 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool) -> None
     data : dict
         The header fields to encode.
     overwrite : bool
-        Overwrite an existing file when ``True`` (mode ``"wb"``); otherwise create
-        exclusively (mode ``"xb"``), failing if ``path`` already exists. Either way a symbolic
-        link is written through, to the file it points to.
+        Replace an existing file when ``True``; otherwise fail if ``path`` already exists.
+        Either way the log is a file that this call made (mode ``"xb"``): a regular file that
+        stood there is removed first and not emptied in place, so that a writer which still has
+        it open finds its file gone and is refused, where it would have written into the new
+        log. A symbolic link is written through, to the file it points to. What is no regular
+        file (a device) is opened as it is when ``overwrite`` is set.
 
     Raises
     ------
     FileExistsError
         If ``overwrite`` is ``False`` and ``path`` already exists.
+    OSError
+        If ``path`` is a symbolic link that leads nowhere (a loop), or the header cannot be
+        written. A file that this call made and could not finish is removed again.
     """
     payload = _encode_header_payload(data)
     crc = zlib.crc32(payload) & 0xFFFFFFFF
 
     # The file a symbolic link points to: an exclusive open of the link itself is refused whether
-    # or not that file exists.
+    # or not that file exists. A link that is still one afterwards cannot be followed.
     path = os.path.realpath(path)
+    if os.path.islink(path):
+        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), path)
 
     # A literal open mode ("wb"/"xb") keeps the buffered-binary stream type flowing through
     # to _sync_file (a variable mode would widen it to IO[Any]); "xb" fails if path exists.
-    if overwrite:
+    made = True
+    if overwrite and os.path.exists(path) and not os.path.isfile(path):
+        made = False
         f = open(path, "wb")
     else:
+        if overwrite:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
         f = open(path, "xb")
 
-    with f:
-        f.write(FILE_MAGIC)
-        f.write(U32.pack(VERSION))
-        f.write(U64.pack(len(payload)))
-        f.write(payload)
-        f.write(U32.pack(crc))
-        f.write(HEADER_COMMIT)
+    try:
+        with f:
+            f.write(FILE_MAGIC)
+            f.write(U32.pack(VERSION))
+            f.write(U64.pack(len(payload)))
+            f.write(payload)
+            f.write(U32.pack(crc))
+            f.write(HEADER_COMMIT)
 
-        _sync_file(f)
+            _sync_file(f)
+    except BaseException:
+        # A header that could not be written (a full disk, an interrupt) leaves no file in the
+        # way of the next attempt: what stands at the path is this call's own, and no log.
+        if made:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        raise
 
     # Also fsync the parent directory so the new file's directory entry is durable, not just its
     # contents: POSIX does not guarantee the name is persisted by the file fsync alone.
@@ -741,7 +767,12 @@ def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]
     Raises
     ------
     ValueError
-        On a bad magic, unsupported version, CRC mismatch, or missing commit marker.
+        On a bad magic, unsupported version, a length that the file does not hold (a damaged
+        length field, or a header that was cut short inside its payload), CRC mismatch, or
+        missing commit marker.
+    EOFError
+        If the file ends inside the fixed fields before the payload, or inside the checksum and
+        the commit marker after it.
     """
     magic = _read_exact(f, len(FILE_MAGIC))
 
@@ -924,6 +955,10 @@ class CpHMDLogWriter:
         Prefer the :meth:`create` and :meth:`openExisting` constructors, which write or
         validate the header and position the file for appending; call this directly only
         with a file already prepared that way. See the class docstring for the parameters.
+
+        The file object is the writer's alone from here on: the writer knows its place in the
+        log by it, so nothing else may read, write or seek through it. (A log is read through
+        its path: :func:`readHeader`, :func:`iterRecords`.)
         """
         self.path = path
         self._file = fileObj
@@ -962,9 +997,10 @@ class CpHMDLogWriter:
             ``{"name", "chain", "resSeq", "possible_states"}``). Any ``records`` present are
             ignored.
         overwrite : bool, default=False
-            Overwrite an existing file when ``True``; otherwise fail if ``path`` exists. A
-            symbolic link is written through either way: with ``False`` the file it points to
-            must not exist.
+            Replace an existing file when ``True``; otherwise fail if ``path`` exists. A file
+            that is replaced is removed and a new one made, so a writer that still has the old
+            log open is refused at its next record (:meth:`append`). A symbolic link is written
+            through either way: with ``False`` the file it points to must not exist.
         sync : bool, default=True
             Whether every appended record is fsync'd.
 
@@ -1094,6 +1130,10 @@ class CpHMDLogWriter:
             raise ValueError("Cannot append to a closed log writer")
 
         _validate_states(states, self.residueIds)
+        # Packed before anything is written: a step, time or pH that is no number, or a step
+        # that does not fit, raises here and leaves no half of a record in the buffer, behind
+        # which the records that follow could not be read.
+        fixed = RECORD_FIXED.pack(int(step), float(time), float(pH))
         self._refuseAChangedFile()
 
         residue_count = len(self.residueIds)
@@ -1109,7 +1149,7 @@ class CpHMDLogWriter:
 
         crc = 0
 
-        raw = RECORD_FIXED.pack(int(step), float(time), float(pH))
+        raw = fixed
         f.write(raw)
         crc = zlib.crc32(raw, crc)
 
@@ -1145,7 +1185,9 @@ class CpHMDLogWriter:
         A file that was removed, or that another file was put in the place of, keeps its length and
         takes what is written to it, into nothing: it has no name left, which is what tells. (A
         reporter made for a log that another one still writes does this to it.) A file that was
-        only renamed is written on, under its new name.
+        only renamed is written on, under its new name; and so is one that has a second name, a
+        hard link, when the name it was opened by is removed or given to another file: it is
+        still a file, under the name that is left.
 
         The file that is asked is the one this writer has open, not the one of its path.
 
@@ -1237,6 +1279,15 @@ class CpHMDLogWriter:
                 self._file.close()
             finally:
                 self.closed = True
+
+    def __del__(self) -> None:
+        # A writer that is dropped without close() is closed here, with close()'s question of
+        # the file: the buffer of the file object would otherwise be written out unasked when
+        # that object is collected, over the records of a writer that has taken the log since.
+        try:
+            self.close()
+        except Exception:                               # refused, or the interpreter is shutting down
+            pass
 
     def __enter__(self) -> "CpHMDLogWriter":
         """

@@ -711,9 +711,12 @@ def test_two_reporters_on_one_log_are_stopped_before_they_overwrite_each_other(t
     sim = _verbs_simulation(titrationInterval=5)
     sim.reporters += [ProtonationReporter(path, 5), ProtonationReporter(path, 10)]
     # Two new ones: the second finds the log the first has just started, and does not empty it.
-    with pytest.raises(FileExistsError, match="states.pro' was started by something else after this "
-                                              "reporter was made"):
+    with pytest.raises(FileExistsError, match=r"A file stands at '.*states.pro', where this reporter is to start "
+                                              r"its protonation log, though the reporter removed what stood "
+                                              r"there when it was made: another reporter given the same file"
+                       ) as refused:
         sim.run(40)
+    assert "changed its directory" not in str(refused.value)         # the path is absolute
     assert sim.currentStep == 0 and _recorded(path) == []
     del sim.reporters[1]
     sim.run(10)                                            # the first is none the worse for it
@@ -726,7 +729,8 @@ def test_two_reporters_on_one_log_are_stopped_before_they_overwrite_each_other(t
     sim.reporters.append(early)
     sim.run(10)
     sim.reporters.append(waiting)
-    with pytest.raises(FileExistsError, match="The frame log .*late.pro' was started by something else"):
+    with pytest.raises(FileExistsError, match="A file stands at '.*late.pro', where this reporter is to start "
+                                              "its frame log"):
         sim.run(5)
     assert waiting.writer is None and [step for step, _, _ in _recorded(late)] == [5, 10]
 
@@ -851,7 +855,9 @@ def test_a_warning_that_is_an_error_costs_no_record_and_is_given_once(tmp_path):
             sim.run(10)
         assert sim.currentStep == 15 and [step for step, _, _ in _recorded(path)] == [5, 10, 15, 20, 15]
         sim.run(5)
-    assert [step for step, _, _ in _recorded(path)] == [5, 10, 15, 20, 15, 20]
+        sim.loadCheckpoint(str(tmp_path / "at10.chk"))     # set back once more: it has been said
+        sim.run(10)
+    assert [step for step, _, _ in _recorded(path)] == [5, 10, 15, 20, 15, 20, 15, 20]
 
     # A log continued from an earlier point: the reporter is open when it has said so.
     sim.reporters.pop().close()
@@ -886,6 +892,73 @@ def test_a_warning_that_is_an_error_costs_no_record_and_is_given_once(tmp_path):
         other.step(2)
     filled.close()
     assert [r["step"] for r in loadLog(log)["records"]] == [2, 4, -1, 8]
+
+
+def test_a_reporter_whose_log_could_not_be_started_may_be_asked_again(tmp_path, monkeypatch):
+    # The header of a new log cannot be written once (a full disk). The file made for it is not
+    # left behind, so the reporter is not refused for a file of its own when the run is tried again.
+    import protonica.io as cph_io
+
+    def full(handle):
+        raise OSError(28, "No space left on device")
+
+    for make in (lambda p: ProtonationReporter(p, 2), _frames):
+        path = tmp_path / f"{make.__name__.strip('<>')}.pro"
+        sim = _verbs_simulation(titrationInterval=5)
+        sim.reporters.append(make(path))
+        with monkeypatch.context() as patched:
+            patched.setattr(cph_io, "_sync_file", full)
+            with pytest.raises(OSError, match="No space left"):
+                sim.run(4)
+        assert sim.currentStep == 0 and not path.exists()
+        sim.run(4)
+        assert [r["step"] for r in loadLog(str(path))["records"]] == [2, 4]
+
+
+def test_a_file_in_the_way_of_a_relative_path_may_be_another_directorys(tmp_path, monkeypatch):
+    # A relative path is read where the process is. A process that changed its directory after
+    # the reporter was made finds there a file that no other reporter started: the message says
+    # so, and the file is not written over.
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    (there / "states.pro").write_bytes(b"of another run")
+    monkeypatch.chdir(here)
+    sim = _verbs_simulation(titrationInterval=5)
+    sim.reporters.append(ProtonationReporter("states.pro", 2))
+    monkeypatch.chdir(there)
+    with pytest.raises(FileExistsError, match="Or the process has changed its directory since the reporter was "
+                                              "made: 'states.pro' is a relative path"):
+        sim.run(4)
+    assert sim.currentStep == 0 and (there / "states.pro").read_bytes() == b"of another run"
+    monkeypatch.chdir(here)
+    sim.run(4)                                             # where it was made, it starts its log
+    assert [step for step, _, _ in _recorded("states.pro")] == [2, 4]
+
+
+def test_a_reporter_lets_go_of_a_writer_whose_close_raises(tmp_path):
+    # A writer that raises as it is closed is closed all the same. Kept by its reporter, it would
+    # refuse every record of the next run as a closed writer.
+    for make in (lambda p: ProtonationReporter(p, 2), _frames):
+        path = tmp_path / f"{make.__name__.strip('<>')}.pro"
+        sim = _verbs_simulation(titrationInterval=5)
+        reporter = make(path)
+        sim.reporters.append(reporter)
+        sim.run(2)
+        writer = reporter.writer
+        closing = writer.close
+
+        def failing():
+            closing()
+            raise RuntimeError("the log could not be closed")
+
+        writer.close = failing
+        with pytest.raises(RuntimeError, match="could not be closed"):
+            reporter.close()
+        assert reporter.writer is None and writer.closed
+        writer.close = closing
+        sim.run(2)                                         # reopened, the log is continued
+        assert [r["step"] for r in loadLog(str(path))["records"]] == [2, 4]
 
 
 def test_what_the_reporter_remembers_of_its_log_and_of_the_steps_it_saw(tmp_path):

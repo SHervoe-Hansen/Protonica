@@ -136,15 +136,24 @@ def _newLog(path: str, header: dict, kind: str, sync: bool) -> CpHMDLogWriter:
 
     What stood at its path was removed when the reporter was made. A file that stands there now
     was put there since, which another reporter given the same file does when it is first asked:
-    that log is not written over, and this reporter is refused, before a step is taken.
+    that log is not written over, and this reporter is refused, before a step is taken. (A log
+    that this reporter could not finish creating, on a full disk, say, is not left there: the
+    reporter may be asked again.)
     """
     try:
         return CpHMDLogWriter.create(path, header, overwrite=False, sync=sync)
     except FileExistsError:
+        # A relative path is read where the process is, now and when the reporter was made. (It
+        # is not made absolute when the reporter is: OpenMM's XTCReporter opens its trajectory by
+        # its name at the first frame, and a frame log belongs beside its trajectory.)
+        moved = "" if os.path.isabs(path) else (
+            f" Or the process has changed its directory since the reporter was made: '{path}' is "
+            f"a relative path, and the file is that of the directory the process is in now.")
         raise FileExistsError(
-            f"The {kind} '{path}' was started by something else after this reporter was made: "
-            f"another reporter given the same file, most likely. A log has one writer, and two "
-            f"would overwrite each other's records; give each reporter a file of its own.") from None
+            f"A file stands at '{path}', where this reporter is to start its {kind}, though the "
+            f"reporter removed what stood there when it was made: another reporter given the same "
+            f"file has started its log there, most likely. A log has one writer, and two would "
+            f"overwrite each other's records; give each reporter a file of its own.{moved}") from None
 
 
 def _headerToContinue(path: str, kind: str) -> dict:
@@ -362,9 +371,11 @@ class ProtonationReporter:
 
     def close(self) -> None:
         """Close the log. Idempotent; a later report reopens it and continues."""
-        if self.writer is not None:
-            self.writer.close()
-            self.writer = None
+        # The reporter lets go of the writer first: one whose close() raises is closed all the
+        # same, and kept, it would refuse every record of the next run.
+        writer, self.writer = self.writer, None
+        if writer is not None:
+            writer.close()
 
     def __del__(self) -> None:
         try:
@@ -567,9 +578,9 @@ class FrameLogReporter:
 
     def close(self) -> None:
         """Close the frame log. Idempotent; the wrapped reporter is left as it is."""
-        if self.writer is not None:
-            self.writer.close()
-            self.writer = None
+        writer, self.writer = self.writer, None         # as in ProtonationReporter
+        if writer is not None:
+            writer.close()
 
     def __del__(self) -> None:
         try:
