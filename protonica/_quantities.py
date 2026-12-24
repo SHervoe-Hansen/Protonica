@@ -74,8 +74,10 @@ def checkedCount(value: Any, name: str, least: int = 0, of: str = "", hint: str 
     Return a count (of steps, of sweeps) as an ``int`` no smaller than ``least``, or refuse it.
 
     ``int()`` alone would cut 2.5 down to 2 and take ``True`` as 1, and a run of another length
-    than the one written would say nothing. Any whole number is taken: a numpy integer, and a
-    float with no fraction (``1e6``), which OpenMM's ``step()`` takes as well.
+    than the one written would say nothing. Taken are an ``int`` and what stands for one (a NumPy
+    integer), and a float with no fraction (``1e6``, a NumPy float of any width), which OpenMM's
+    ``step()`` takes as well; an array that holds one such number is taken for it. Other kinds of
+    number (a ``Fraction``, a ``Decimal``) are not.
 
     Parameters
     ----------
@@ -98,10 +100,14 @@ def checkedCount(value: Any, name: str, least: int = 0, of: str = "", hint: str 
         If it is smaller than ``least``.
     """
     refusal = TypeError(f"{name} has to be a whole number{of}, not {value!r}.")
+    if isinstance(value, np.ndarray) and value.ndim == 0:
+        value = value[()]                                  # an array of one number is that number
     if isinstance(value, (bool, np.bool_)):
         raise refusal
     if isinstance(value, (float, np.floating)):
-        if not float(value).is_integer():                  # a fraction, an infinity, not a number
+        # A fraction, an infinity, not a number. Asked of the number as it is: float() of a wider
+        # one would round its fraction away first.
+        if not np.isfinite(value) or value != np.floor(value):
             raise refusal
         value = int(value)
     else:

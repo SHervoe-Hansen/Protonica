@@ -381,6 +381,18 @@ def test_an_interval_assigned_under_a_misspelt_name_is_refused(name):
         setattr(sim, name, 7)
     assert sim.titrationInterval == 5 and not hasattr(sim, name)
     sim._titrationInterval_of_my_own = 7                   # a private name is the caller's business
+    sim._titration_interval = 7                            # also one that is the interval's but for its case
+    assert sim.titrationInterval == 5
+
+    class Mine(CpHSimulation):                             # and so is a name that a subclass has made its own
+        titration_interval = None
+        PH = None
+
+    sim.__class__ = Mine
+    sim.titration_interval, sim.PH = 9, 3.0
+    assert (sim.titration_interval, sim.PH, sim.titrationInterval, sim.pH) == (9, 3.0, 5, 7.0)
+    with pytest.raises(AttributeError, match="not as simulation.Titration_Interval"):
+        sim.Titration_Interval = 9
 
 
 # ---------------------------------------------------------------------------
@@ -507,6 +519,63 @@ def test_run_for_clock_time_refuses_a_file_it_could_not_write_before_it_runs(mon
     # With no time to run for nothing is written, but what was named is looked at all the same.
     with pytest.raises(FileNotFoundError, match=which):
         sim.runForClockTime(0, **{which: str(tmp_path / "no_such_directory" / "run.out")})
+
+
+def test_run_for_clock_time_refuses_an_open_file_that_could_not_take_what_is_saved(monkeypatch, tmp_path):
+    # saveCheckpoint() writes bytes and saveState() text. A file that is closed, opened for reading
+    # or of the other kind has write() all the same, and would be found out at the end of the run.
+    import io
+    _tickingClock(monkeypatch)
+    sim = _simulation(titrationInterval=5)
+    (tmp_path / "there").write_bytes(b"")
+    closed = {"checkpointFile": open(tmp_path / "closed.chk", "wb"), "stateFile": open(tmp_path / "closed.xml", "w")}
+    for handle in closed.values():
+        handle.close()
+    with open(tmp_path / "there", "rb") as readBytes, open(tmp_path / "there") as readText, \
+            open(tmp_path / "text.out", "w") as text, open(tmp_path / "bytes.out", "wb") as binary:
+        cases = [("checkpointFile", readBytes, ValueError, "checkpointFile cannot be written to"),
+                 ("checkpointFile", closed["checkpointFile"], ValueError, "checkpointFile cannot be written to"),
+                 ("checkpointFile", text, TypeError, "checkpointFile has to be a file that takes bytes"),
+                 ("checkpointFile", io.StringIO(), TypeError, "checkpointFile has to be a file that takes bytes"),
+                 ("stateFile", readText, ValueError, "stateFile cannot be written to"),
+                 ("stateFile", closed["stateFile"], ValueError, "stateFile cannot be written to"),
+                 ("stateFile", binary, TypeError, "stateFile has to be a file that takes text"),
+                 ("stateFile", io.BytesIO(), TypeError, "stateFile has to be a file that takes text")]
+        for which, handle, error, message in cases:
+            with pytest.raises(error, match=message):
+                sim.runForClockTime(1.5 * unit.second, **{which: handle})
+        # One file object for both is one of the two kinds, and refused for the other.
+        with pytest.raises(TypeError, match="stateFile has to be a file that takes text"):
+            sim.runForClockTime(1.5 * unit.second, binary, binary)
+    assert sim.currentStep == 0 and sim.titration.numAttempts == 0
+    assert (tmp_path / "text.out").read_text() == "" and (tmp_path / "bytes.out").read_bytes() == b""
+    # What is asked of a file is to write nothing: one that can take the data is left as it was.
+    binary, text = io.BytesIO(b"kept"), io.StringIO("kept")
+    binary.seek(4), text.seek(4)
+    sim.runForClockTime(1.5 * unit.second, binary, text)
+    assert binary.getvalue().startswith(b"kept") and len(binary.getvalue()) > 4
+    assert text.getvalue().startswith("kept<?xml") and 'stepCount="10"' in text.getvalue()
+
+
+def test_run_for_clock_time_refuses_a_name_that_is_no_file_and_one_file_for_both(monkeypatch, tmp_path):
+    _tickingClock(monkeypatch)
+    sim = _simulation(titrationInterval=5)
+    (tmp_path / "folder").mkdir()
+    for which in ("checkpointFile", "stateFile"):
+        with pytest.raises(IsADirectoryError, match=f"{which} is .*folder', which is a directory"):
+            sim.runForClockTime(1.5 * unit.second, **{which: tmp_path / "folder"})
+        for nameless in ("", str(tmp_path / "folder") + os.sep):
+            with pytest.raises(ValueError, match=f"{which} is .*, which names no file"):
+                sim.runForClockTime(1.5 * unit.second, **{which: nameless})
+    # The state is written after the checkpoint, and would replace it.
+    for other in (tmp_path / "run.out", tmp_path / "folder" / ".." / "run.out"):
+        with pytest.raises(ValueError, match="checkpointFile and stateFile are the same file"):
+            sim.runForClockTime(1.5 * unit.second, tmp_path / "run.out", other)
+    assert sim.currentStep == 0 and sorted(path.name for path in tmp_path.iterdir()) == ["folder"]
+    # A bare name is a file in the working directory.
+    monkeypatch.chdir(tmp_path)
+    sim.runForClockTime(1.5 * unit.second, "bare.chk", "bare.xml")
+    assert (tmp_path / "bare.chk").stat().st_size > 0 and 'stepCount="10"' in (tmp_path / "bare.xml").read_text()
 
 
 # ---------------------------------------------------------------------------

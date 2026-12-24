@@ -754,14 +754,16 @@ def test_a_reporter_that_cannot_open_its_log_stops_every_replica_before_the_run(
     def body(comm):
         sim = sims[comm.rank] = _replica()
         remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=99)
-        sim.reporters.append(reporter(comm.rank, "not_there" if comm.rank == 1 else "there"))
+        # Every reporter is asked, not the first alone: the one that cannot is the second.
+        sound = ProtonationReporter(tmp_path / "there" / f"sound_{comm.rank}.pro", 2, sync=False)
+        sim.reporters += [sound, reporter(comm.rank, "not_there" if comm.rank == 1 else "there")]
         try:
             remd.run(4)
         except ValueError as error:
             refused = (str(error), sim.currentStep)
         # With a log that can be written, the replicas run: the refusal left nothing behind.
         if comm.rank == 1:
-            sim.reporters[:] = [reporter(comm.rank, "there")]
+            sim.reporters[:] = [sound, reporter(comm.rank, "there")]
         remd.run(4)
         return refused
 

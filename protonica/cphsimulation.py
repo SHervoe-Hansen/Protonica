@@ -205,11 +205,12 @@ def _checkedInterval(value: Any, name: str = "titrationInterval") -> int:
                         hint="; for sweeps with no dynamics between them, call titrate()")
 
 
-def _checkedSaveTarget(file: Any, name: str) -> Any:
+def _checkedSaveTarget(file: Any, name: str, nothing: Any) -> Any:
     """
     Return what ``saveCheckpoint()`` and ``saveState()`` take for a file, a name or an object with
     ``write()``, or refuse what they could not write to. A path object is turned into its name,
-    which they do not take as it is.
+    which they do not take as it is. ``nothing`` is what the method writes, of length zero:
+    ``b""`` for a checkpoint, which is bytes, and ``""`` for a state, which is text.
 
     Checked before a run that writes only at its end, because the base methods would find out
     then, with the run made and nothing to continue it from.
@@ -219,6 +220,10 @@ def _checkedSaveTarget(file: Any, name: str) -> Any:
     if isinstance(file, os.PathLike):
         file = os.fspath(file)
     if isinstance(file, str):
+        if not os.path.basename(file):
+            raise ValueError(f"{name} is {file!r}, which names no file.")
+        if os.path.isdir(file):
+            raise IsADirectoryError(f"{name} is '{file}', which is a directory.")
         directory = os.path.dirname(os.path.abspath(file))
         if not os.path.isdir(directory):
             raise FileNotFoundError(f"{name} is '{file}', and the directory '{directory}' does not exist.")
@@ -227,6 +232,16 @@ def _checkedSaveTarget(file: Any, name: str) -> Any:
         return file
     if not callable(getattr(file, "write", None)):
         raise TypeError(f"{name} has to be a file name or an open file, not {file!r}.")
+    # An open file is asked to write nothing, which a file that is closed, opened for reading, or
+    # of the other kind (text for a checkpoint, bytes for a state) refuses as it would the data.
+    kind = "bytes" if isinstance(nothing, bytes) else "text"
+    try:
+        file.write(nothing)
+    except TypeError:
+        raise TypeError(f"{name} has to be a file that takes {kind}, which is what is written to "
+                        f"it; {file!r} does not.") from None
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{name} cannot be written to ({error}): {file!r}.") from None
     return file
 
 
@@ -1257,9 +1272,11 @@ class CpHSimulation(Simulation):
             The clock time to run for. A bare number is in hours, as in OpenMM.
         checkpointFile : str, path-like or file, optional
             Written with ``saveCheckpoint()`` when the run ends, and before that at every
-            ``checkpointInterval`` if one is given.
+            ``checkpointInterval`` if one is given. A checkpoint is bytes: a file given open has
+            to be opened for them (``open(name, "wb")``).
         stateFile : str, path-like or file, optional
-            Written with ``saveState()`` at the same moments.
+            Written with ``saveState()`` at the same moments. A state is text (XML): a file given
+            open has to be opened for it (``open(name, "w")``).
         checkpointInterval : openmm.unit.Quantity or float, optional
             The clock time between two writings of the files while the run goes on (a bare number
             is in hours). They are written after a sweep, so at least one block lies between two.
@@ -1268,12 +1285,16 @@ class CpHSimulation(Simulation):
         ------
         TypeError
             If ``time`` or ``checkpointInterval`` is neither a time nor a number, or a file is
-            neither a name nor an object to write to.
+            neither a name nor an object to write to, or an open file of the other kind (text for
+            the checkpoint, bytes for the state).
         ValueError
-            If ``time`` is negative or not a number, or ``checkpointInterval`` is not positive.
-        FileNotFoundError, PermissionError
-            If a file is named in a directory that does not exist or cannot be written to. This
-            is found before anything runs, not at the first writing, when the run would be lost.
+            If ``time`` is negative or not a number, or ``checkpointInterval`` is not positive; if
+            a file's name names no file, an open file cannot be written to (it is closed, or
+            opened for reading), or both files are the same one.
+        FileNotFoundError, PermissionError, IsADirectoryError
+            If a file is named in a directory that does not exist or cannot be written to, or is
+            itself a directory. All of this is found before anything runs, not at the first
+            writing, when the run would be lost.
         AttributeError
             If the solution pH has not been set (:attr:`pH`).
 
@@ -1292,8 +1313,12 @@ class CpHSimulation(Simulation):
             every *= 3600.0
             if not every > 0.0:
                 raise ValueError(f"checkpointInterval has to be a clock time above zero, not {checkpointInterval!r}.")
-        checkpointFile = _checkedSaveTarget(checkpointFile, "checkpointFile")
-        stateFile = _checkedSaveTarget(stateFile, "stateFile")
+        checkpointFile = _checkedSaveTarget(checkpointFile, "checkpointFile", b"")
+        stateFile = _checkedSaveTarget(stateFile, "stateFile", "")
+        if (isinstance(checkpointFile, str) and isinstance(stateFile, str)
+                and os.path.realpath(checkpointFile) == os.path.realpath(stateFile)):
+            raise ValueError(f"checkpointFile and stateFile are the same file, '{stateFile}': the "
+                             f"state would replace the checkpoint.")
         self._prepareToTitrate("runForClockTime")
 
         def save() -> None:

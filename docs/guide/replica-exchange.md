@@ -51,8 +51,10 @@ interval of their own, a multiple of the simulation's:
 Every rank calls `run` with the same number of steps; the replicas compare their step counts and
 intervals first, and all of them refuse a run on which they do not agree, since replicas that came to
 different numbers of rounds would wait for each other for ever. The reporters are asked in the same
-check: if one replica's cannot open its file (a directory that is not there, a log of another system
-to continue), every rank refuses the run and names that replica and its error.
+check, for their next report: Protonica's open their logs at that question, so if one replica's
+cannot (a directory that is not there, a log of another system to continue), every rank refuses the
+run and names that replica and its error. A reporter that opens its file only when it writes, as
+OpenMM's `CheckpointReporter` does, is not found out here.
 
 Launch it with one rank per GPU, e.g. `mpirun -n 12 python run.py`; `mpi4py` must be built against
 the MPI that launches it, and on nodes with several GPUs each rank must pick its own (the

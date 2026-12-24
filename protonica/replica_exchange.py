@@ -395,8 +395,9 @@ class PHReplicaExchange:
             On every replica alike: if ``steps``, the simulations' step counts, their
             ``titrationInterval`` or the ``exchangeInterval`` differ between the replicas, if one
             of them is no such number, if ``exchangeInterval`` is no multiple of
-            ``titrationInterval``, or if a reporter of one replica cannot open its file (the
-            message names the replica and its error). Nothing has run then.
+            ``titrationInterval``, or if a reporter of one replica raises when it is asked for
+            its next report, as Protonica's do when they cannot open their log (the message names
+            the replica and its error). Nothing has run then.
 
         Notes
         -----
@@ -412,10 +413,11 @@ class PHReplicaExchange:
             titration = checkedCount(simulation.titrationInterval, "titrationInterval", least=1)
             exchange = checkedCount(self.exchangeInterval, "exchangeInterval", least=1)
             self._checkIntervals(exchange, titration)
-            # A reporter opens its log when it is first asked for its next report, and one that
-            # cannot (a directory that is not there, a log of another system to continue) raises.
-            # Asked here, its refusal reaches every replica. In the run it would stop this one
-            # alone, and the others would wait for it at the next round.
+            # Protonica's reporters open their logs when they are first asked for their next
+            # report, and one that cannot (a directory that is not there, a log of another system
+            # to continue) raises. Asked here, its refusal reaches every replica. In the run it
+            # would stop this one alone, and the others would wait for it at the next round. (A
+            # reporter that opens its file only when it writes is not found out by the question.)
             for reporter in getattr(simulation, "reporters", ()):
                 reporter.describeNextReport(simulation)
             mine = (None, int(simulation.currentStep), titration, exchange, count)

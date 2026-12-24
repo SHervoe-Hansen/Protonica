@@ -58,11 +58,19 @@ def test_a_count_is_any_whole_number_and_nothing_else():
     import decimal
     import numpy as np
     from protonica._quantities import checkedCount
-    for taken in (5, np.int64(5), np.uint8(5), 5.0, np.float64(5.0), np.float32(5.0), 1e6, -0.0):
+    import fractions
+    for taken in (5, np.int64(5), np.uint8(5), 5.0, np.float64(5.0), np.float32(5.0), 1e6, -0.0,
+                  np.longdouble(5), np.array(5), np.array(5.0)):
         count = checkedCount(taken, "steps")
         assert count == int(taken) and type(count) is int
+    assert checkedCount(np.longdouble(2) ** 60, "steps") == 2 ** 60
+    # A float wider than Python's is asked as it is: float() would round this fraction away.
+    wide = np.longdouble(2) ** 60 + np.longdouble(0.5)
+    fraction_kept = wide != np.floor(wide)                 # false where a long double is a double
     for refused in (2.5, np.float64(2.5), float("inf"), float("-inf"), float("nan"), np.float64("nan"),
-                    True, False, np.True_, "5", b"5", None, [5], 5 + 0j, decimal.Decimal(5)):
+                    np.float32("inf"), np.longdouble("nan"), np.array(2.5), np.array([5]), np.array([5.0]),
+                    True, False, np.True_, np.array(True), "5", b"5", None, [5], 5 + 0j,
+                    decimal.Decimal(5), fractions.Fraction(5, 1)) + ((wide,) if fraction_kept else ()):
         with pytest.raises(TypeError, match="steps has to be a whole number of MD steps, not"):
             checkedCount(refused, "steps", of=" of MD steps")
     for small in (0, 0.0, -3, -3.0):
