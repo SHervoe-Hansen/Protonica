@@ -1,7 +1,8 @@
 # `protonica.modeller`
 
 `CpHModeller` is an OpenMM `Modeller`: the methods that are not listed here (`add`, `deleteWater`,
-`addHydrogens`, `addExtraParticles`, `addMembrane`, `getTopology`, `getPositions`) are OpenMM's, and
+`convertWater`, `addHydrogens`, `addExtraParticles`, `addMembrane`, `getTopology`, `getPositions`) are
+OpenMM's, and
 [its documentation](http://docs.openmm.org/latest/api-python/generated/openmm.app.modeller.Modeller.html)
 describes them.
 

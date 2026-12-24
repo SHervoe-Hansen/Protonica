@@ -1391,7 +1391,9 @@ class CpHModeller(app.Modeller):
               (``"ASP"``, ``"GLU"``, ``"HIS"``, ``"CYS"``, ``"TYR"``, ``"LYS"``) selects every
               residue that titrates as that one does, whatever the file calls it: ``"ASP"`` also a
               residue named AS4, ``"HIS"`` also HID, HIE, HIP, HSD, HSE and HSP, ``"LYS"`` also LYN,
-              ``"CYS"`` also CYM. An object selects that residue.
+              ``"CYS"`` also CYM. Each of those other names may be given as well and selects the
+              same residues: ``"HID"`` is every histidine, as ``"HIS"`` is, and not the ones a file
+              calls HID. An object selects that residue.
             - An empty list: no side chain.
 
             The side chain of a residue at a chain end does not titrate (Protonica has no states
@@ -1410,7 +1412,12 @@ class CpHModeller(app.Modeller):
             Context on it (on the fastest one there is, if none is given) and the relaxation of the
             added hydrogens another (on the Reference platform, if none is given). Give a CPU
             platform when many structures are prepared in a loop: thousands of short-lived GPU
-            contexts can exhaust the driver on some systems.
+            contexts can exhaust the driver on some systems. The relaxation computes every pair of
+            atoms (no cutoff), which on the Reference platform takes a few seconds for two thousand
+            atoms and four times as long for twice as many: prepare a structure before it is
+            solvated, or give a platform for one that is large. (The Reference platform gives the
+            same positions at every run; the CPU platform, with its threads, does not to the last
+            digit.)
 
         Raises
         ------
@@ -1452,6 +1459,16 @@ class CpHModeller(app.Modeller):
         added are placed around them. The one exception is a carboxyl dummy that the structure
         came with in the wrong basin, which is turned (5). A structure that has all its hydrogens
         therefore passes through unchanged.
+
+        A residue that is not selected keeps the hydrogens it has and gets those of pH 7 that it
+        lacks. A histidine that does not titrate can therefore be given its form beforehand, with
+        the inherited ``addHydrogens(forcefield, variants=...)``: HID and HIE are kept, and so is
+        a protonated aspartate or glutamate. A form that lacks a proton of pH 7 is not kept: a
+        neutral lysine gets its third proton, a thiolate its HG.
+
+        Two residues that are bonded, the C of one to the N of the other, over more than a bond
+        spans are warned of: residues are missing between them (``PDBFile`` bonds each residue of
+        a chain to the one that follows it in the file).
 
         ``Modeller.addSolvent(neutralize=True)`` counts the charges of the force field's residue
         templates, which for a titratable residue are those of its first protonation state.
