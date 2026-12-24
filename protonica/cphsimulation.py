@@ -41,6 +41,7 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 import struct
+import itertools
 import operator
 import os
 import random
@@ -224,11 +225,30 @@ def _checkedSaveTarget(file: Any, name: str, nothing: Any) -> Any:
             raise ValueError(f"{name} is {file!r}, which names no file.")
         if os.path.isdir(file):
             raise IsADirectoryError(f"{name} is '{file}', which is a directory.")
-        directory = os.path.dirname(os.path.abspath(file))
+        # The directory as the operating system reads it: '..' behind a symbolic link is the
+        # directory above what the link points to, not the one the link is in.
+        directory = os.path.realpath(os.path.dirname(file) or os.curdir)
         if not os.path.isdir(directory):
             raise FileNotFoundError(f"{name} is '{file}', and the directory '{directory}' does not exist.")
-        if not os.access(directory, os.W_OK):
+        if not os.access(directory, os.W_OK | os.X_OK):    # to make a file in it takes both
             raise PermissionError(f"{name} is '{file}', and the directory '{directory}' cannot be written to.")
+        # The rest is asked of the file system, in the way the file will be written: under a
+        # temporary name beside it, '<file>.<number>.tmp', that is then renamed (OpenMM's
+        # safesave). A name too long for that, or one the file system does not take, is found here.
+        try:
+            for number in itertools.count():
+                try:
+                    with open(f"{file}.{number}.tmp", "x"):
+                        pass
+                except FileExistsError:
+                    continue
+                os.remove(f"{file}.{number}.tmp")
+                break
+        except ValueError as error:                        # a name that no file can have
+            raise ValueError(f"{name} is {file!r}, which names no file ({error}).") from None
+        except OSError as error:
+            raise OSError(error.errno, f"{name} is '{file}', which cannot be written beside "
+                                       f"('{file}.{number}.tmp': {error.strerror})") from None
         return file
     if not callable(getattr(file, "write", None)):
         raise TypeError(f"{name} has to be a file name or an open file, not {file!r}.")
@@ -243,6 +263,37 @@ def _checkedSaveTarget(file: Any, name: str, nothing: Any) -> Any:
     except (OSError, ValueError) as error:
         raise ValueError(f"{name} cannot be written to ({error}): {file!r}.") from None
     return file
+
+
+def _savedInOnePlace(first: Any, second: Any) -> bool:
+    """
+    Whether two files to save to, as :func:`_checkedSaveTarget` returns them, are one, so that
+    what is saved to the first would be lost to what is saved to the second.
+
+    A named file is written under a temporary name and renamed into place, which replaces the
+    entry of its directory, a symbolic link included, and not the file that was there. Two names
+    are therefore one place if they are the same entry of the same directory (two links to one
+    file are two places, and both come out whole), and a name and an open file if that entry is
+    the open file itself: the renaming would leave the open file without a name, and what is
+    written to it in no file. Two open files are one if they are open on the same file. What has
+    no file of the operating system's behind it (a ``BytesIO``) is a place of its own.
+    """
+    def entry(name: str) -> str:
+        directory = os.path.realpath(os.path.dirname(name) or os.curdir)
+        return os.path.join(directory, os.path.basename(name))
+
+    def status(file: Any) -> Any:
+        try:
+            return os.lstat(file) if isinstance(file, str) else os.fstat(file.fileno())
+        except (AttributeError, OSError, TypeError, ValueError):    # no such file yet, or no file at all
+            return None
+
+    if first is None or second is None:
+        return False
+    if isinstance(first, str) and isinstance(second, str):
+        return entry(first) == entry(second)
+    one, other = status(first), status(second)
+    return one is not None and other is not None and os.path.samestat(one, other)
 
 
 def _resolveSeed(seed: Optional[int]) -> int:
@@ -1290,11 +1341,14 @@ class CpHSimulation(Simulation):
         ValueError
             If ``time`` is negative or not a number, or ``checkpointInterval`` is not positive; if
             a file's name names no file, an open file cannot be written to (it is closed, or
-            opened for reading), or both files are the same one.
-        FileNotFoundError, PermissionError, IsADirectoryError
-            If a file is named in a directory that does not exist or cannot be written to, or is
-            itself a directory. All of this is found before anything runs, not at the first
-            writing, when the run would be lost.
+            opened for reading), or both files are the same one (the same name in the same
+            directory, two open files on one file, or a name and that file opened).
+        FileNotFoundError, PermissionError, IsADirectoryError, OSError
+            If a file is named in a directory that does not exist or cannot be written to, is
+            itself a directory, or cannot be made there (its name is too long for the temporary
+            file that is written first, ``<file>.0.tmp``, which is made and removed to find out).
+            All of this is found before anything runs, not at the first writing, when the run
+            would be lost.
         AttributeError
             If the solution pH has not been set (:attr:`pH`).
 
@@ -1315,10 +1369,12 @@ class CpHSimulation(Simulation):
                 raise ValueError(f"checkpointInterval has to be a clock time above zero, not {checkpointInterval!r}.")
         checkpointFile = _checkedSaveTarget(checkpointFile, "checkpointFile", b"")
         stateFile = _checkedSaveTarget(stateFile, "stateFile", "")
-        if (isinstance(checkpointFile, str) and isinstance(stateFile, str)
-                and os.path.realpath(checkpointFile) == os.path.realpath(stateFile)):
-            raise ValueError(f"checkpointFile and stateFile are the same file, '{stateFile}': the "
-                             f"state would replace the checkpoint.")
+        if _savedInOnePlace(checkpointFile, stateFile):
+            if isinstance(checkpointFile, str) and isinstance(stateFile, str):
+                raise ValueError(f"checkpointFile and stateFile are the same file, '{stateFile}': the "
+                                 f"state would replace the checkpoint.")
+            raise ValueError(f"checkpointFile and stateFile are the same file ({checkpointFile!r} and "
+                             f"{stateFile!r}): what is saved to one would be lost to the other.")
         self._prepareToTitrate("runForClockTime")
 
         def save() -> None:

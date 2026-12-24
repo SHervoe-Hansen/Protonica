@@ -547,6 +547,14 @@ def test_run_for_clock_time_refuses_an_open_file_that_could_not_take_what_is_sav
         # One file object for both is one of the two kinds, and refused for the other.
         with pytest.raises(TypeError, match="stateFile has to be a file that takes text"):
             sim.runForClockTime(1.5 * unit.second, binary, binary)
+        # A file that fails as it is written to, where others say that they cannot be.
+        class Broken:
+            def write(self, data):
+                raise OSError(5, "Input/output error")
+
+        for which in ("checkpointFile", "stateFile"):
+            with pytest.raises(ValueError, match=f"{which} cannot be written to .*Input/output error"):
+                sim.runForClockTime(1.5 * unit.second, **{which: Broken()})
     assert sim.currentStep == 0 and sim.titration.numAttempts == 0
     assert (tmp_path / "text.out").read_text() == "" and (tmp_path / "bytes.out").read_bytes() == b""
     # What is asked of a file is to write nothing: one that can take the data is left as it was.
@@ -576,6 +584,105 @@ def test_run_for_clock_time_refuses_a_name_that_is_no_file_and_one_file_for_both
     monkeypatch.chdir(tmp_path)
     sim.runForClockTime(1.5 * unit.second, "bare.chk", "bare.xml")
     assert (tmp_path / "bare.chk").stat().st_size > 0 and 'stepCount="10"' in (tmp_path / "bare.xml").read_text()
+
+
+def test_run_for_clock_time_tells_one_place_to_save_to_from_two(monkeypatch, tmp_path):
+    # A named file is written under a temporary name and renamed into place. That replaces the
+    # entry of its directory, a symbolic link included, and not the file that was there.
+    _tickingClock(monkeypatch)
+    sim = _simulation(titrationInterval=5)
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    (tmp_path / "linked").symlink_to(folder, target_is_directory=True)
+    # One entry, reached through a link to its directory.
+    with pytest.raises(ValueError, match="checkpointFile and stateFile are the same file, "):
+        sim.runForClockTime(1.5 * unit.second, folder / "run.out", tmp_path / "linked" / "run.out")
+    # A name and that file opened, either way round, and two open files on one file: the renaming
+    # would leave the open file without a name, and two writers on one file garble it.
+    with open(folder / "held.out", "wb") as binary, open(folder / "held.out", "w") as text:
+        for files in ((binary, folder / "held.out"), (folder / "held.out", text), (binary, text)):
+            with pytest.raises(ValueError, match="are the same file .*what is saved to one would be lost"):
+                sim.runForClockTime(1.5 * unit.second, *files)
+    assert sim.currentStep == 0 and sorted(p.name for p in folder.iterdir()) == ["held.out"]
+
+    # Two links to one file are two places: each is replaced by what is saved to it.
+    target = folder / "target"
+    target.write_text("kept")
+    first, second = folder / "first", folder / "second"
+    first.symlink_to(target)
+    second.symlink_to(target)
+    sim.runForClockTime(1.5 * unit.second, first, second)
+    assert not first.is_symlink() and first.stat().st_size > 0
+    assert not second.is_symlink() and 'stepCount="10"' in second.read_text()
+    assert target.read_text() == "kept"
+    # So are a name and a link to it ...
+    third = folder / "third"
+    third.symlink_to(first)
+    sim.runForClockTime(1.5 * unit.second, first, third)
+    assert first.stat().st_size > 0 and not third.is_symlink() and 'stepCount="20"' in third.read_text()
+    # ... and an open file with a name that is a link to it.
+    held, link = folder / "open.xml", folder / "link"
+    with open(held, "w") as text:
+        link.symlink_to(held)
+        sim.runForClockTime(1.5 * unit.second, link, text)
+    assert not link.is_symlink() and link.stat().st_size > 0 and 'stepCount="30"' in held.read_text()
+    # What has no file behind it is a place of its own.
+    import io
+    with open(folder / "beside.chk", "wb") as binary:
+        sim.runForClockTime(1.5 * unit.second, binary, io.StringIO())
+
+    # '..' behind a link to a directory is the directory above what the link points to, and not
+    # the one the link is in: read as the operating system reads it, these two are one place ...
+    deep = tmp_path / "deep" / "inner"
+    deep.mkdir(parents=True)
+    (tmp_path / "into").symlink_to(deep, target_is_directory=True)
+    through = str(tmp_path / "into") + os.sep + os.pardir + os.sep + "run.out"
+    with pytest.raises(ValueError, match="checkpointFile and stateFile are the same file, "):
+        sim.runForClockTime(1.5 * unit.second, through, tmp_path / "deep" / "run.out")
+    # ... and these two are two.
+    before = sim.currentStep
+    sim.runForClockTime(1.5 * unit.second, through, tmp_path / "run.out")
+    assert (tmp_path / "deep" / "run.out").stat().st_size > 0
+    assert f'stepCount="{before + 10}"' in (tmp_path / "run.out").read_text()
+    # A directory that is there only when read so is found, and one that is not is not.
+    (tmp_path / "deep" / "side").mkdir()
+    sim.runForClockTime(1.5 * unit.second, str(tmp_path / "into") + "/../side/run.chk")
+    assert (tmp_path / "deep" / "side" / "run.chk").stat().st_size > 0
+    (tmp_path / "beside").mkdir()                          # beside the link, not beside what it points to
+    with pytest.raises(FileNotFoundError, match="deep.beside' does not exist"):
+        sim.runForClockTime(1.5 * unit.second, str(tmp_path / "into") + "/../beside/run.chk")
+
+
+def test_run_for_clock_time_asks_the_file_system_what_a_name_cannot_tell(monkeypatch, tmp_path):
+    # The file is written under a temporary name beside it, '<file>.0.tmp', and renamed. Whether
+    # that can be done is asked by doing it, before the run and not after.
+    import errno
+    _tickingClock(monkeypatch)
+    sim = _simulation(titrationInterval=5)
+    for which in ("checkpointFile", "stateFile"):
+        # A name that the file system takes, and not with '.0.tmp' behind it.
+        with pytest.raises(OSError, match=f"{which} is .*which cannot be written beside") as refused:
+            sim.runForClockTime(1.5 * unit.second, **{which: tmp_path / ("n" * 252)})
+        assert refused.value.errno == errno.ENAMETOOLONG
+        with pytest.raises(ValueError, match=f"{which} is .*which names no file .*null"):
+            sim.runForClockTime(1.5 * unit.second, **{which: str(tmp_path / "nul\0name")})
+        # A directory that may be written to and not entered.
+        closed = tmp_path / f"closed_{which}"
+        closed.mkdir()
+        closed.chmod(0o200)
+        try:
+            if not os.access(closed, os.X_OK):             # the superuser enters anywhere
+                with pytest.raises(PermissionError, match=f"{which} is .*closed.* cannot be written to"):
+                    sim.runForClockTime(1.5 * unit.second, **{which: str(closed / "run.out")})
+        finally:
+            closed.chmod(0o700)
+    assert sim.currentStep == 0 and sim.titration.numAttempts == 0
+    # Nothing is left of the asking, and a temporary file that an earlier run left is in nobody's way.
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["closed_checkpointFile", "closed_stateFile"]
+    (tmp_path / "run.chk.0.tmp").write_bytes(b"left over")
+    sim.runForClockTime(1.5 * unit.second, tmp_path / "run.chk")
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("run")) == ["run.chk", "run.chk.0.tmp"]
+    assert (tmp_path / "run.chk").stat().st_size > 0 and (tmp_path / "run.chk.0.tmp").read_bytes() == b"left over"
 
 
 # ---------------------------------------------------------------------------
