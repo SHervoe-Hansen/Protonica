@@ -124,6 +124,23 @@ the script built is read once and not used again: a change made to it later, its
 step size, is not seen by the simulation, and a simulation at another temperature is built anew (the
 temperature also enters the acceptance of every move, see {doc}`titration-settings`).
 
+(platform-and-precision)=
+A script that names no platform gets the fastest one there is, and a GPU then computes in single precision,
+as in any OpenMM simulation. The work of a titration switch is a sum of small differences between large
+energies, whose round-off in single precision biases the acceptance of the moves (see
+{doc}`../theory/finite-precision`); the simulation says so with a warning. On a GPU, name the platform and ask
+for mixed precision:
+
+```python
+sim = CpHSimulation(modeller.topology, system, integrator, sites, pH=7.0,
+                    platform=mm.Platform.getPlatformByName("CUDA"),       # or "HIP", "OpenCL"
+                    platformProperties={"Precision": "mixed"})
+```
+
+`buildSolvatedModelCompound` and `calibrateReferenceEnergies` take the same two arguments, and the replicas of a
+pH replica exchange get theirs from {func}`~protonica.replica_exchange.replicaPlatform`. The CPU platform has
+no such choice to make.
+
 {meth}`~protonica.modeller.CpHModeller.addTitratableHydrogens` makes titratable every aspartate,
 glutamate, histidine, lysine, cysteine, and tyrosine that the force field has protonation states for.
 A cysteine in a disulfide bond is identified from the `SG`-`SG` connectivity and left out with a

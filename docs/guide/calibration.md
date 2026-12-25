@@ -51,6 +51,8 @@ sim = buildSolvatedModelCompound(
     # match between a calibration and the runs that use it is the DENSITY: the solvation step packs
     # the box a few percent short, which is worth several kJ/mol in every anionic reference energy.
     pressure=1.0 * u.bar, equilibrationSteps=50000,
+    # On a GPU also: platform=Platform.getPlatformByName("CUDA"), platformProperties={"Precision": "mixed"}
+    # (from openmm import Platform); single precision, OpenMM's default there, biases the estimate.
     # Start from a blank table: the estimator never reads it, and the shipped one belongs to the
     # shipped force field, so CpHSimulation refuses it for the states of any other.
     referenceEnergies=ReferenceEnergies())

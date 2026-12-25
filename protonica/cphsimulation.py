@@ -587,6 +587,17 @@ def _savedInOnePlace(first: Any, second: Any) -> bool:
     return one is not None and other is not None and os.path.samestat(one, other)
 
 
+def _runsInSinglePrecision(context: mm.Context) -> bool:
+    """
+    Whether a Context computes in single precision, which is what CUDA, HIP and OpenCL do unless
+    they are asked for something else. The CPU and Reference platforms offer no choice, and to ask
+    them for the value of a property that they do not have is an error, so the names are asked first.
+    """
+    platform = context.getPlatform()
+    return ("Precision" in platform.getPropertyNames()
+            and platform.getPropertyValue(context, "Precision") == "single")
+
+
 def _resolveSeed(seed: Optional[int]) -> int:
     """Return the seed a simulation runs with: the one given, checked, or one drawn afresh.
 
@@ -781,9 +792,13 @@ class CpHSimulation(Simulation):
             compound integrator the caller assembled is left as it is, and ``seed`` then covers
             the Monte Carlo side only. Python's ``random.seed`` does not reach the simulation.
         platform : openmm.Platform, optional
-            Compute platform (CUDA, OpenCL, CPU).
+            Compute platform (CUDA, HIP, OpenCL, CPU). ``None`` (the default) leaves the choice to
+            OpenMM, which takes the fastest there is, and a GPU then in single precision.
         platformProperties : dict, optional
-            Platform-specific configuration.
+            Platform-specific configuration; OpenMM takes it together with ``platform`` only. On a
+            GPU the switches of the :class:`~protonica.ncmc.NCMCEngine` need
+            ``{"Precision": "mixed"}`` (or ``"double"``): a :class:`UserWarning` says so where the
+            simulation computes in single precision.
         state : str, os.PathLike or file, optional
             A file that :meth:`saveState` wrote. The simulation starts from it as after
             :meth:`loadState`: with its positions, velocities, box, step count and time, and with
@@ -993,6 +1008,17 @@ class CpHSimulation(Simulation):
         seedBarostats(system, integratorSeed)
 
         super().__init__(topology, system, compoundIntegrator, platform, platformProperties)
+        # The hybrid engine decides its moves on two energies of the solute alone, and not on the
+        # work of a switch, a sum of small differences between energies of the whole box.
+        if hybrid is None and _runsInSinglePrecision(self.context):
+            name = self.context.getPlatform().getName()
+            warnings.warn(
+                f"This simulation computes in single precision, OpenMM's default on a GPU. The work "
+                f"of a titration switch is a sum of small differences between large energies, and in "
+                f"single precision its round-off biases the acceptance of the moves, and the "
+                f"reference energies of a calibration. Pass platform=Platform.getPlatformByName("
+                f"\"{name}\") and platformProperties={{\"Precision\": \"mixed\"}}.",
+                UserWarning, stacklevel=2)
         self.nonbondedForce = nonbondedForce
         self._lambdas = lambdas
 

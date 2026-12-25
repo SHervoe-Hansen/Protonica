@@ -120,6 +120,10 @@ point = TitrationCurves.fromLogs("asp_states.pro").sites[0].points[0]
 print(f"protonated at pH 4.0: {point.fraction:.2f}")     # ~0.5: pH 4.0 is aspartate's pKa
 ```
 
+On a GPU, also pass `platform=Platform.getPlatformByName("CUDA"), platformProperties={"Precision": "mixed"}`
+(`from openmm import Platform`): single precision, OpenMM's default there, biases the titration moves, and the
+simulation warns of it.
+
 Pass `engine=HybridGBEngine()` (from `protonica.hybrid`) to `buildSolvatedModelCompound`, or to
 `CpHSimulation`, to titrate with the legacy hybrid engine instead.
 

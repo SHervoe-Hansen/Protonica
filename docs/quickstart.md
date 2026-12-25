@@ -36,6 +36,10 @@ print(sim.getTitrationStatistics())                      # how many of the moves
 print(sim.getProtonationStates(asNames=True))            # ["ASH"] or ["ASP"]
 ```
 
+On a GPU, pass `platform=Platform.getPlatformByName("CUDA"), platformProperties={"Precision": "mixed"}` as
+well (`from openmm import Platform`): what OpenMM takes there by itself is single precision, which biases the
+titration moves, and the simulation warns of it (see {ref}`running-cphmd <platform-and-precision>`).
+
 The classes a script is written with are imported from `protonica` itself, by name as here or all at
 once (`from protonica import *`, as `from openmm.app import *`); {doc}`api/protonica` lists them. A helper
 such as `buildSolvatedModelCompound` is imported from its module.

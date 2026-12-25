@@ -30,6 +30,7 @@ What they check, and why it matters
 import io
 import math
 import os
+import warnings
 
 import pytest
 import openmm as mm
@@ -177,6 +178,22 @@ def test_cuda_precision_energy_difference_mixed_tracks_double():
     # the tolerance to your system if needed; the printed single-double gap is the reason to
     # avoid single precision for NCMC work and calibration.)
     assert abs(d_mixed - d_double) < 1.0
+
+
+@pytest.mark.parametrize("properties, warned", [
+    (None, True), ({"Precision": "single"}, True), ({"Precision": "mixed"}, False), ({"Precision": "double"}, False)])
+def test_cuda_simulation_says_that_it_computes_in_single_precision(properties, warned):
+    # What the tests above are the reason for: a script that names no precision gets OpenMM's
+    # default, single, and is told so.
+    from protonica.moves import MoveSet
+    from protonica.tests.test_cphsimulation import _as4_pieces
+    system, topology, site = _as4_pieces()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        CpHSimulation(topology, system, createCpHMDIntegrator(), [site], platform=CUDA, platformProperties=properties,
+                      moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies())
+    said = [str(w.message) for w in caught if "computes in single precision" in str(w.message)]
+    assert len(said) == warned and all('getPlatformByName("CUDA")' in message for message in said)
 
 
 def test_cuda_charge_update_matches_fresh_pme_context():

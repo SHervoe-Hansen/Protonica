@@ -303,7 +303,8 @@ def buildSolvatedModelCompound(
     platform : openmm.Platform, optional
         Compute platform (e.g. the CUDA platform) for hydrogen addition and the simulation.
     platformProperties : dict, optional
-        Platform-specific properties.
+        Platform-specific properties. On a GPU, ``{"Precision": "mixed"}``: in OpenMM's default,
+        single precision, round-off biases the switches and a calibration (the simulation warns).
     engine : NCMCEngine or HybridGBEngine, optional
         How a titration move is carried out (see :class:`~protonica.cphsimulation.CpHSimulation`,
         to which it is forwarded): an :class:`~protonica.ncmc.NCMCEngine` with the length of the
@@ -2340,7 +2341,8 @@ def calibrateReferenceEnergies(
     platform : openmm.Platform, optional
         Compute platform (e.g. the CUDA platform).
     platformProperties : dict, optional
-        Platform properties (e.g. ``{"Precision": "mixed"}`` on CUDA).
+        Platform properties: ``{"Precision": "mixed"}`` on a GPU, whose default in OpenMM, single
+        precision, biases the energies (every simulation of the calibration warns of it).
     solvation : dict, optional
         Extra keyword arguments for :func:`buildSolvatedModelCompound` (``padding``,
         ``nonbondedCutoff``, ``positiveIon``, ``minimize``, ``engine``, ...). Do not

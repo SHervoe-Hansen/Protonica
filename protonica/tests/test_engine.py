@@ -412,3 +412,68 @@ def test_the_model_compound_builder_takes_an_engine():
     # force field is looked at.
     with pytest.raises(TypeError, match="engine has to be an NCMCEngine or a HybridGBEngine"):
         buildSolvatedModelCompound(object(), object(), engine="hybrid")
+
+
+# ---------------------------------------------------------------------------
+# The precision that the work of a switch needs
+# ---------------------------------------------------------------------------
+
+import types
+import warnings
+
+from protonica import cphsimulation
+
+
+class _GPU:
+    """A platform with these properties, for which there is no hardware here. As OpenMM's, it
+    raises where it is asked for the value of a property that it does not have."""
+
+    def __init__(self, **properties):
+        self.properties = properties
+
+    def getPropertyNames(self):
+        return tuple(self.properties)
+
+    def getPropertyValue(self, context, name):
+        if name not in self.properties:
+            raise mm.OpenMMException("getPropertyValue: Illegal property name")
+        return self.properties[name]
+
+
+@pytest.mark.parametrize("properties, single", [
+    ({"DeviceIndex": "0", "Precision": "single"}, True),
+    ({"DeviceIndex": "0", "Precision": "mixed"}, False),
+    ({"DeviceIndex": "0", "Precision": "double"}, False),
+    ({"Threads": "4"}, False),                                      # as the CPU platform
+    ({}, False),                                                    # as the Reference platform
+])
+def test_single_precision_is_read_from_the_context(properties, single):
+    context = types.SimpleNamespace(getPlatform=lambda: _GPU(**properties))
+    assert cphsimulation._runsInSinglePrecision(context) is single
+
+
+def test_a_simulation_in_single_precision_says_what_to_ask_for(monkeypatch):
+    # Nothing is said on the platforms there are here (asked of real Contexts) ...
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _as4()
+    # ... and on a GPU that was asked for nothing, at the line that builds the simulation.
+    asked = []
+    monkeypatch.setattr(cphsimulation, "_runsInSinglePrecision", lambda context: asked.append(context) or True)
+    with pytest.warns(UserWarning, match="computes in single precision") as caught:
+        sim = _as4(engine=NCMCEngine(perturbationSteps=4, propagationSteps=2))
+    warning, = caught
+    assert warning.filename == __file__ and asked == [sim.context]
+    assert ('Pass platform=Platform.getPlatformByName("Reference") and '
+            'platformProperties={"Precision": "mixed"}.') in str(warning.message)
+
+
+def test_the_hybrid_engine_is_not_told_about_single_precision(monkeypatch):
+    # Its moves are decided on the energy of the solute alone, and not on the work of a switch.
+    from protonica.tests.test_hybrid import _vacuum_compound
+    monkeypatch.setattr(cphsimulation, "_runsInSinglePrecision", lambda context: True)
+    system, topology, _, sites = _vacuum_compound("AS4")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=_REFERENCE, pH=4.0,
+                      referenceEnergies=ReferenceEnergies({"AS4": 0.0}), engine=HybridGBEngine())

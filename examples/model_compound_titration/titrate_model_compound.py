@@ -24,7 +24,7 @@ import math
 import os
 import sys
 
-from openmm import app
+from openmm import Platform, app
 from openmm import unit as u
 
 # Make the Protonica package importable straight from a source checkout (no `pip install` needed).
@@ -47,6 +47,13 @@ with open(os.path.join(_DATA, "pKa.json"), encoding="utf-8") as handle:
     channels = json.load(handle)["residues"][TITRATABLE_NAME_MAP[residue]]
 pH = -math.log10(sum(10.0 ** -pka for pka in channels.values()))
 
+# A GPU has to compute in mixed precision: the work of a switch is a sum of small differences between
+# large energies, which OpenMM's default there, single precision, biases.
+try:
+    platform, properties = Platform.getPlatformByName("CUDA"), {"Precision": "mixed"}
+except Exception:                                                 # none here: OpenMM takes what there is
+    platform, properties = None, None
+
 # ---- Build the solvated model compound (short route) --------------------
 # The shipped reference energies were calibrated at 1 bar, so the box is relaxed to that density
 # (100 ps at constant pressure) and the barostat stays on: a density mismatch with the calibration
@@ -59,6 +66,7 @@ sim = buildSolvatedModelCompound(
     padding=1.2 * u.nanometer,
     temperature=298.15 * u.kelvin,
     pressure=1.0 * u.bar, equilibrationSteps=50_000,
+    platform=platform, platformProperties=properties,
     # The hybrid engine decides each move in Generalized Born (Amber's igb=2, saltcon 0.1 M) and
     # reads its own shipped reference energies; the NCMC engine switches the charges over 40 ps.
     engine=HybridGBEngine() if engineName == "hybrid" else NCMCEngine(),
