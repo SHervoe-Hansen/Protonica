@@ -37,8 +37,13 @@ It asks three things of what it is made of, before it touches the `System`:
   `createSystem` that is not told so makes one without (`NoCutoff`), which the constructor refuses.
 
 The table is then `protonica/data/reference_energies/<force field>_<water>/<model>.json`, and it has to
-hold a value for every titratable proton of the sites. Tables are bundled for amber10 in TIP3P, for the
-NCMC engine and for the hybrid engine with OBC1.
+hold a value for every titratable proton of the sites. Three are bundled:
+
+| Force field | Water | Engine | Table |
+|---|---|---|---|
+| amber10 | TIP3P | NCMC | `amber10_tip3p/charge_accumulation.json` |
+| amber10 | TIP3P | hybrid, OBC1 with 0.1 M GB salt | `amber10_tip3p/hybrid_obc1.json` |
+| ff19SB, its termini too | OPC | NCMC | `ff19sb_opc/charge_accumulation.json` |
 
 A reference energy depends on the temperature too, and the bundled tables were calibrated at 298.15 K.
 A simulation at another temperature uses its table all the same, and a `UserWarning` says so at the first sweep
@@ -46,7 +51,7 @@ if the two are more than 2 K apart (300 K passes for 298.15 K). For accurate val
 (`calibrateReferenceEnergies(..., temperature=310*kelvin)`, see {doc}`calibration`) and pass the
 table; the model p$K_\mathrm{a}$ values, which are those of 25 °C, move with the temperature as well. What
 is not compared is the salt in the box with the ionic strength that a table records (none, for the
-bundled table of the NCMC engine).
+bundled tables of the NCMC engine).
 
 No other table is used in the place of one that is not found. Where the sites are not those of one
 bundled force field (states of a file of your own, states made by hand, states that another file gave

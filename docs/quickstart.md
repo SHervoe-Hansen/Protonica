@@ -44,7 +44,8 @@ one by one.
 
 ```{important}
 The reference free energies $\Delta G_\text{ref}$ ship calibrated for the amber10/TIP3P combination used here, at
-298.15 K and 1 bar, so this run is quantitative as written. For a different force field or water model, calibrate
+298.15 K and 1 bar, so this run is quantitative as written. They ship for ff19SB in OPC water as well (see
+{doc}`guide/force-fields`). For another force field or water model, calibrate
 $\Delta G_\text{ref}$ for that combination first (see {doc}`guide/calibration`).
 ```
 

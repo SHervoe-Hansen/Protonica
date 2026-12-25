@@ -91,8 +91,8 @@ result or an attribute such as `MoveSet.cutoff`, is a plain number in the unit i
 gives.
 
 The reference energies are found from what was built: the force field of the sites, the water model and the engine
-(see {doc}`titration-settings`). Tables are bundled for amber10 in TIP3P only, so another water model or force
-field needs a table of its own, passed as `referenceEnergies=`.
+(see {doc}`titration-settings`). Tables are bundled for amber10 in TIP3P and for ff19SB in OPC water. Another
+combination needs a table of its own, passed as `referenceEnergies=`.
 
 The integrator is the one any OpenMM script builds, and it stays the script's: `sim.integrator` is that object. The
 simulation puts it into a compound integrator beside the propagator of the titration switches, which runs at the same

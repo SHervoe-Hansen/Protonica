@@ -1889,8 +1889,8 @@ def _under_another_key():
 
 
 _WHERE = (r"\. The bundled tables are amber10_tip3p/charge_accumulation\.json, amber10_tip3p/hybrid_obc1\.json, "
-          r"each for the force field, the water and the engine's model that its name holds\. Any other table is "
-          r"passed as referenceEnergies=, a ReferenceEnergies or the path of its file\.$")
+          r"ff19sb_opc/charge_accumulation\.json, each for the force field, the water and the engine's model that its "
+          r"name holds\. Any other table is passed as referenceEnergies=, a ReferenceEnergies or the path of its file\.$")
 
 
 @pytest.mark.parametrize("pieces, match", [

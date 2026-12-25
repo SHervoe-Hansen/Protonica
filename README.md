@@ -59,8 +59,9 @@ carboxylates aspartate and glutamate, and the chain termini, in st-AMBER 14SB's 
 charge set, and glycine's and proline's, each with one reference free energy); residues that are not titrated keep
 ff19SB's own charges.
 
-Both engines come with reference energies calibrated for amber10/TIP3P (none are calibrated for ff19SB yet). Two kinds of move are available: a
-single-site protonation change, and a proton-transfer move that relocates a proton between two sites. Both are constructed to obey detailed balance without
+Both engines come with reference energies calibrated for amber10/TIP3P, and the NCMC engine with a set for
+ff19SB in OPC water. Two kinds of move are available: a single-site protonation change, and a proton-transfer
+move that relocates a proton between two sites. Both are constructed to obey detailed balance without
 introducing a bias from the number of representational microstates. Electrostatics are treated with
 particle-mesh Ewald in explicit solvent, and the atoms allowed to relax during a switch may be
 restricted to the solvent alone or extended to the entire non-titrating system. A simulation is
@@ -159,7 +160,8 @@ makes a titration sweep every `titrationInterval` of them; `titrate()` makes one
 
 The reference free energies $\Delta G_\mathrm{ref}$ that enter the acceptance criterion are distributed with the
 package, calibrated for the AMBER10/TIP3P combination used above, so the example titrates
-quantitatively as written. Applying Protonica with a different force field or water model requires
+quantitatively as written, and for ff19SB in OPC water. A simulation finds the set of its force field and its
+water by itself. Applying Protonica with a different force field or water model requires
 ΔG_ref to be calibrated for that combination beforehand; the procedure is described in the
 documentation.
 

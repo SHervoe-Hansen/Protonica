@@ -154,18 +154,30 @@ samples in the channel's own two forms, HIP and HIE for `HD1` of a histidine: th
 $\mathrm{p}K_a$ of the channel whatever the populations of the other forms are.
 
 Because $\Delta G_\text{ref}$ depends on the solvent model, it must be calibrated per force field and
-water model. Protonica ships values calibrated for amber10/TIP3P under the default Ewald-background
-scheme, so runs on that combination are quantitative as delivered. Any other force field or water model
+water model. Protonica ships values calibrated for amber10/TIP3P and for ff19SB/OPC under the default
+Ewald-background scheme, so runs on those combinations are quantitative as delivered. Any other force field or water model
 is calibrated in the same way.
 
 ```{note}
-The oxygen-swap check is an exact null and therefore the calibration's sharpest self-test: the two
-microstates that differ only in which carboxyl oxygen carries the proton are related by the residue's
-local symmetry, so their reference energies must agree. Both shipped carboxylates pass it with margin,
-each pair agreeing to better than 0.04 kJ/mol against a Šidák-corrected 2.5 sigma threshold, as recorded
-in `metadata.calibration.microstate_symmetry_check`. An earlier release carried a GL4 anti pair that
-missed the check by about 1.3 kJ/mol; recalibrating at constant pressure removed it, and an independent
-Crooks measurement of the same edges agrees with the current values.
+For the side chains the oxygen-swap check is an exact null and therefore the calibration's sharpest
+self-test: the two microstates that differ only in which carboxyl oxygen carries the proton are related
+by the residue's local symmetry, so their reference energies must agree. Both carboxylates of the
+amber10/TIP3P set pass it with margin, each pair agreeing to better than 0.04 kJ/mol against a
+Šidák-corrected 2.5 sigma threshold, as recorded in `metadata.calibration.microstate_symmetry_check`. In
+the ff19SB/OPC set aspartate passes; glutamate's anti pair differs by 0.16 kJ/mol, just over the
+threshold but within the realistic errors of the last paragraph. An earlier amber10/TIP3P release
+carried a GL4 anti pair that missed the check by about 1.3 kJ/mol; recalibrating at constant pressure
+removed it, and an independent Crooks measurement of the same edges agrees with the current values.
+
+At a C terminus the two placements are close to mirror images but not exactly. OpenMM orders the atoms
+of ff19SB's improper torsion on the carboxyl carbon by their place in the residue template, so it is
+(CA, O, C, OXT) whichever oxygen carries the proton. That alone makes the acid with its proton on O more
+stable by 0.1 to 0.3 kJ/mol (measured in vacuum), which is what the pairs of `CTERM` and `CTERM_GLY`
+show (0.17 to 0.21 kJ/mol) and why the check flags them. The same term acts in the model compound and in
+a protein, so it cancels from a $\mathrm{p}K_a$. The pairs of `CTERM_PRO` differ by 0.5 to 0.6 kJ/mol;
+about 0.35 kJ/mol of that is not explained by the improper and is probably incomplete sampling. If the
+values of one oxygen are right, it shifts the released value by 0.03 pKa units; the titration of the
+compound at $\mathrm{pH} = \mathrm{p}K_a$ found it $-0.02 \pm 0.05$ off.
 
 Read the quoted uncertainties generously. The bootstrap is autocorrelation-aware but the window energy
 differences carry a slow *conformational* component, on nanosecond scales that no short-lag estimate

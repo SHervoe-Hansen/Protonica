@@ -2,14 +2,15 @@
 
 Protonica reads the protonation states of a titratable residue from `<Protons>` blocks in XML,
 inside the residue templates of the force field. Two force fields ship with them:
-`amber10-constph.xml`, the one the shipped reference free energies are calibrated for and the
-one this page means by "the shipped force field", and `ff19SB-constph.xml`, which is OpenMM's
-Amber ff19SB with the protonation states added. Each is loaded with a water model:
+`amber10-constph.xml`, which this page means by "the shipped force field", and `ff19SB-constph.xml`,
+which is OpenMM's Amber ff19SB with the protonation states added. Each is loaded with a water model.
+Reference free energies ship for the first in TIP3P and for the second in OPC:
 
 ```python
 from protonica import CpHForceField
 
-ff = CpHForceField("ff19SB-constph.xml", "amber14/tip3p.xml")
+ff = CpHForceField("amber10-constph.xml", "tip3p.xml")
+ff = CpHForceField("ff19SB-constph.xml", "amber19/opc.xml")
 ```
 
 The bundled force fields are found by their names, as OpenMM's own are: a name that is neither a
@@ -20,8 +21,8 @@ an `<Include>` is found by OpenMM, next to the including file or in OpenMM's own
 `ff19SB-constph.xml` replaces OpenMM's `amber19/protein.ff19SB.xml`. Load it with the other
 components by their own files (nucleic acids, lipids, water, ions), not with `amber19-all.xml`,
 which carries the plain protein templates as well and is refused for the duplicates. ff19SB was
-parameterized with the OPC water model, which OpenMM ships as `amber19/opc.xml`; the examples here
-use TIP3P, and reference energies have to be calibrated for the water model a run uses.
+parameterized with the OPC water model. With another one, `amber19/tip3p.xml` for instance, reference
+energies have to be calibrated first (see {doc}`calibration`).
 
 `amber10-constph.xml` goes with the water files of OpenMM's top folder: `CpHForceField("amber10-constph.xml",
 "tip3p.xml")`, and `"ions_jc_tip3p.xml"` with them for a box with ions. Those in `amber14/` and `amber19/` hold the ions
@@ -169,7 +170,7 @@ harmonically toward the ff19SB charge of its own form rather than toward zero, a
 it. The fitted charges therefore stay within 0.02 to 0.06 e (root mean square per residue) of ff19SB's,
 where the potentials do not ask for more, and the shared atoms take the compromise the forms'
 potentials call for; the largest single changes, up to 0.11 e, fall on main-chain atoms of the forms
-whose own main chain differs most from the compromise (the carbonyl carbon of HIP and LYN, HA of CYM).
+whose own main chain differs most from the compromise (the carbonyl carbon of HIP and LYS, HA of CYM).
 Even the dominant form's main chain is therefore not exactly ff19SB's, which matters for ff19SB's
 residue-specific CMAP maps, fitted with ff19SB's own charges. Holding one form's main chain and CB group
 at its own charges instead, with the main chain neutralized (st-AMBER 14SB's construction; Amber's
@@ -235,17 +236,49 @@ come from ff19SB's ASH and 15.6 kJ/mol from the dummy partner's torsions; the sh
 gives the same. The vertex identity holds at every geometry, but the dummy terms depend on where
 the real proton sits, so they do not drop out of the syn/anti populations.
 
-No reference free energies are bundled for this parameter set yet, so `referenceEnergies` has
-to be passed explicitly. A {class}`~protonica.cphsimulation.CpHSimulation` that is given none
-looks for the bundled table of its sites' force field, its water and its engine (see
-{doc}`titration-settings`), and, before it touches the System, raises a `ValueError` that names
-`ff19sb` and the tables there are: the table of another force field is not used in its place, for
-the charge-only tyrosine no more than for the rest. A bundled file is recognized by its content,
-wherever it lives, so a modified copy under a bundled name is the states of a file of your own. A
-table that is passed and names another force field than the sites' (`amber10` in its metadata, as
-the shipped files have it) is used, with a `UserWarning` that says so. Reference energies
-calibrated for ff19SB, once they are bundled, are found like the shipped ones, by `ff19sb` and the
-water model. The hybrid engine decides its moves on the solute's nonbonded energy
+Reference free energies for this parameter set are bundled for OPC water, for the six side chains and the
+six terminal families. A simulation finds them by itself, from the force field of its sites and from its water
+(see {doc}`titration-settings`). It is built as in {doc}`running-cphmd`, with the two files of this force field and
+its water in the box:
+
+```python
+ff = CpHForceField("ff19SB-constph.xml", "amber19/opc.xml")
+
+modeller = CpHModeller(pdb.topology, pdb.positions)
+modeller.addTitratableHydrogens(ff, pH=7.0, termini=True)
+modeller.addSolvent(ff, model="opc", padding=1.2*nanometers, neutralize=False)
+sites = modeller.getTitrationSites()
+
+system = ff.createSystem(modeller.topology, nonbondedMethod=PME,
+                         nonbondedCutoff=1.0*nanometers, constraints=HBonds)
+system.addForce(MonteCarloBarostat(1.0*bar, 298.15*kelvin))
+integrator = LangevinMiddleIntegrator(298.15*kelvin, 1.0/picosecond, 2.0*femtoseconds)
+
+sim = CpHSimulation(modeller.topology, system, integrator, sites, pH=7.0)
+print(sim.getReferenceEnergies())
+# ReferenceEnergies(forcefield='ff19sb', waterModel='opc', ...)
+```
+
+The energies belong to these charges, OPC, 298.15 K, 1 bar, no salt and a 1.0 nm cutoff. The side chains were
+calibrated as ACE-X-NME and the termini as alanine pentapeptides, and every one of these compounds then
+titrates within 0.06 pKa units of its pKa (the 95 % intervals of that check are 0.03 to 0.11). In
+Ac-AAXAA-NH2 and Ac-GGXGG-NH2 the reference free energies of cysteine, aspartate, lysine and histidine's HE2
+differ by at most 0.06 pKa units between the two sequences, those of histidine's HD1 by 0.18. Against the
+released values, those of ACE-X-NME in a smaller box, Ac-AAXAA-NH2's differ by +0.04 (Cys), +0.09 (Asp), -0.14 (Lys and
+HE2) and -0.31 (HD1). Three things have
+not been measured: how much the termini's values depend on the neighbouring residue (see below), how
+much the net-charge and solvent-density terms of a periodic box change between a model compound's box and
+a protein's, and how far the switching CMAP map ties aspartate, glutamate and cysteine to the
+conformation of their own backbone. With another water model, or other charges, calibrate again
+({doc}`calibration`).
+
+In another water no table is found: a {class}`~protonica.cphsimulation.CpHSimulation` that is given none
+raises a `ValueError` that names `ff19sb`, the water and the tables there are, before it touches the System.
+The table of another force field is not used in its place, for the charge-only tyrosine no more than for the
+rest. A bundled file is recognized by its content, wherever it lives, so a modified copy under a bundled
+name is the states of a file of your own. A table that is passed and names another force field than the
+sites' (`amber10` or `ff19sb` in its metadata, as the bundled files have it) is used, with a `UserWarning`
+that says so. The hybrid engine decides its moves on the solute's nonbonded energy
 alone and refuses sites that switch bonded terms or Lennard-Jones parameters. A bond or angle
 whose parameters change with the state must stay flexible. `constraints=HBonds` works for every
 residue here. `AllBonds`, and `HAngles`, which in OpenMM constrains every bond as well, constrain

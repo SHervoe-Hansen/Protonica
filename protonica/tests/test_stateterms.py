@@ -762,6 +762,29 @@ def test_states_without_a_source_find_no_table(ff):
                           moveSet=MoveSet(pairProbability=0.0))
 
 
+@pytest.mark.parametrize("name, keys, termini", [("ACE-HIS-NME", ["HIP"], False), ("ACE-ASP-NME", ["AS4"], False),
+                                                 ("H-PAAAA-NH2", ["NTERM_PRO"], True), ("Ac-AAAAG-OH", ["CTERM_GLY"], True)])
+def test_ff19sb_in_opc_water_finds_its_released_reference_energies(name, keys, termini):
+    # As the force field guide builds it.
+    import json
+    source = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", f"{name}.pdb"))
+    forcefield = CpHForceField("ff19SB-constph.xml", "amber19/opc.xml")
+    modeller = CpHModeller(source.topology, source.positions)
+    modeller.addTitratableHydrogens(forcefield, termini=termini)
+    modeller.addSolvent(forcefield, model="opc", padding=0.8 * u.nanometer, neutralize=False)
+    system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME, nonbondedCutoff=0.8 * u.nanometer,
+                                     constraints=app.HBonds)
+    sim = CpHSimulation(modeller.topology, system, createCpHMDIntegrator(), modeller.getTitrationSites(),
+                        platform=REFERENCE)
+    assert [site.referenceKey for site in sim.titrationSites] == keys
+    table = sim.getReferenceEnergies()
+    assert (table.forcefield, table.waterModel, table.model) == ("ff19sb", "opc", "charge_accumulation")
+    path = os.path.join(str(DATA_DIR), "reference_energies", "ff19sb_opc", "charge_accumulation.json")
+    with open(path, encoding="utf-8") as fh:
+        released = json.load(fh)["residues"]
+    assert table.asDict()["residues"] == released
+
+
 def test_states_whose_types_do_not_change_stay_charge_only(tmp_path):
     # the same file with each residue's template types in every state: a charge-only definition
     import xml.etree.ElementTree as ET

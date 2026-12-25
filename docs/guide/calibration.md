@@ -4,8 +4,8 @@ Every titratable proton carries a *reference free energy* $\Delta G_\text{ref}$,
 of (de)protonating the *model compound*, a capped single residue, in bulk solvent. It is the
 environmental term that, together with the experimental model-compound pKa, anchors the
 {doc}`acceptance criterion <../theory/acceptance-criterion>`. Protonica ships $\Delta G_\text{ref}$
-calibrated for the amber10/TIP3P combination in `protonica/data/reference_energies/`, so runs that use
-it are quantitative as delivered. For any other force field or water model, calibration produces the
+calibrated for the amber10/TIP3P and ff19SB/OPC combinations in `protonica/data/reference_energies/`, so runs
+that use them are quantitative as delivered. For any other force field or water model, calibration produces the
 values fitted to that explicit-solvent model.
 
 A new model cannot skip this step, because $\Delta G_\text{ref}$ is *solvent-model-specific*. The AMBER
@@ -48,8 +48,8 @@ sim = buildSolvatedModelCompound(
     pressure=1.0*bar, equilibrationSteps=50000,
     # On a GPU also: platform=Platform.getPlatformByName("CUDA"), platformProperties={"Precision": "mixed"}.
     # Single precision, OpenMM's default there, biases the estimate.
-    # Start from a blank table: the estimator never reads it, and the shipped one belongs to the
-    # shipped force field, so CpHSimulation refuses it for the states of any other.
+    # Start from a blank table: the estimator never reads it, and a simulation that is given none
+    # is not built where no table is bundled for its force field and its water.
     referenceEnergies=ReferenceEnergies())
 
 # 2. Resolve the reference channel: which protonated microstates against which deprotonated state.
