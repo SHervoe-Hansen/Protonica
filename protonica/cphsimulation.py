@@ -48,7 +48,6 @@ import random
 import re
 import secrets
 import warnings
-import xml.etree.ElementTree as ElementTree
 from collections import Counter
 from time import monotonic as _monotonic
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
@@ -69,7 +68,7 @@ from .titration_data import hasStateDependentTerms
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch, steppedSwitchNeeded,
                          compoundRandomSeed, compoundForceGroups, seedAndersenThermostats,
                          seedBarostats,
-                         compoundFromLangevin,
+                         compoundFromLangevin, isOwnCompound,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
                          NCMC_MOBILE_VARIABLE)
 from .nonbondedexceptions import bindNonbondedExceptions
@@ -88,31 +87,41 @@ _NOT_IN_CHECKPOINT = -1.0e30
 _CHECKPOINT_MAGIC = b"OpenMM Binary Checkpoint\n\x00"
 
 
-# The opening tag of the integrator's parameters in a serialized State.
+# The opening tag of the integrator's parameters in a serialized State (a compound's holds one such
+# element for each of its integrators), and the closing one.
 _INTEGRATOR_PARAMETERS = re.compile(r"<IntegratorParameters\b[^>]*>")
+_END_OF_THEM = "</IntegratorParameters>"
 
 
-def _deserializedState(xml: str) -> mm.State:
+def _deserializedState(xml: str, compound: mm.CompoundIntegrator) -> mm.State:
     """
-    The State that ``xml`` holds, as the Context of a constant-pH simulation can take it.
+    The State that ``xml`` holds, as a Context that runs ``compound`` can take it.
 
     ``Simulation.saveState()`` writes the parameters of its integrator, whichever that is, and
-    ``Context.setState()`` hands them to the integrator of its own Context: here a ``CompoundIntegrator``,
-    which stops at those of any other kind. They are left out where a single integrator wrote them. The
-    state is then a plain simulation's, and what such parameters can hold (the variables of a
-    ``CustomIntegrator``, the chains of a ``NoseHooverIntegrator``) belongs to that integrator.
+    ``Context.setState()`` hands them to the integrator of its own Context, which stops at those of
+    another kind. They are left out
+
+    - for a compound that this package built. Its Langevin integrator has none, and those of its
+      propagator are the program of the switch and the freeze mask, which belong to the simulation and
+      not to the file: another engine, or the same one on another platform, runs another program;
+    - where a single integrator wrote them. The state is then a plain simulation's, and what they can
+      hold (the variables of a ``CustomIntegrator``, the chains of a ``NoseHooverIntegrator``) belongs
+      to that integrator.
+
+    A compound that the caller assembled is handed what another compound wrote.
     """
     tag = _INTEGRATOR_PARAMETERS.search(xml)
-    if tag is not None and "currentIntegrator=" not in tag.group():       # (what a compound writes)
-        root = ElementTree.fromstring(xml)
-        for node in root.findall("IntegratorParameters"):
-            root.remove(node)
-        xml = ElementTree.tostring(root, encoding="unicode")
+    if tag is not None and (isOwnCompound(compound) or "currentIntegrator=" not in tag.group()):
+        end = tag.end() if tag.group().endswith("/>") else xml.rindex(_END_OF_THEM) + len(_END_OF_THEM)
+        xml = xml[:tag.start()] + xml[end:]
     return mm.XmlSerializer.deserialize(xml)
 
 
-def _readState(file: Any) -> mm.State:
-    """The State in a file that ``saveState()`` wrote, given by its name, as a path object or opened."""
+def _readState(file: Any, compound: mm.CompoundIntegrator) -> mm.State:
+    """
+    The State in a file that ``saveState()`` wrote, given by its name, as a path object or opened, for
+    a simulation that runs ``compound``.
+    """
     if isinstance(file, (str, os.PathLike)):
         shown = f"'{os.fspath(file)}'"
         with open(file, "rb") as handle:
@@ -127,8 +136,12 @@ def _readState(file: Any) -> mm.State:
         if data.startswith(_CHECKPOINT_MAGIC):
             raise ValueError(f"{shown} is a checkpoint and not a state: loadCheckpoint() loads it.")
         data = data.decode("utf-8", errors="replace")
+    if "<State" in data and "</State>" not in data:
+        # OpenMM reads such a file without a word, and leaves out what is missing: the velocities, say.
+        raise ValueError(f"{shown} breaks off before the end of the state, as a file does whose writing or "
+                         f"copying was stopped.")
     try:
-        state = _deserializedState(data)
+        state = _deserializedState(data, compound)
     except Exception as error:
         raise ValueError(f"{shown} holds no state that saveState() wrote ({error}).") from None
     if not isinstance(state, mm.State):
@@ -166,10 +179,13 @@ def _carriesStates(parameters: Mapping[str, float], what: str, lambdas: Protonat
     advice = "Build the simulation with the sites, in the order, it was saved with."
     if not found:
         if own:
+            held = [int(site.currentState) for site in sites]
             warnings.warn(
                 f"The {what} holds no protonation states (it was not saved by a constant-pH "
                 f"simulation of these sites): the coordinates are loaded and every site keeps "
-                f"the state it has, {[int(site.currentState) for site in sites]}.",
+                f"the state it has, {held}."
+                + (" (A plain simulation of the System that createSystem() makes runs with every site in "
+                   "state 0.)" if any(held) else ""),
                 UserWarning, stacklevel=stacklevel + 1)
         return False
     if set(found) != set(own):
@@ -206,18 +222,18 @@ def _carriesStates(parameters: Mapping[str, float], what: str, lambdas: Protonat
     return True
 
 
-def _checkedState(file: Any, system: mm.System, lambdas: ProtonationLambdas,
+def _checkedState(file: Any, system: mm.System, lambdas: ProtonationLambdas, compound: mm.CompoundIntegrator,
                   parametersOfContext: Callable[[], Optional[Set[str]]], stacklevel: int) -> Tuple[mm.State, bool]:
     """
-    Read a file that ``saveState()`` wrote and check it against a simulation of ``system`` whose sites
-    are those of ``lambdas``, without loading anything.
+    Read a file that ``saveState()`` wrote and check it against a simulation of ``system`` that runs
+    ``compound`` and whose sites are those of ``lambdas``, without loading anything.
 
     Returns the State, and whether it holds the protonation states of the sites (:func:`_carriesStates`,
     with its warning and its errors). What ``Context.setState()`` would refuse part way is refused here:
     another number of particles, and a parameter that nothing in the System has.
     ``parametersOfContext`` gives the names of those that there are.
     """
-    state = _readState(file)
+    state = _readState(file, compound)
     try:
         particles = len(state.getPositions(asNumpy=True))
     except Exception:                                   # serialized without its positions
@@ -802,10 +818,13 @@ class CpHSimulation(Simulation):
         state : str, os.PathLike or file, optional
             A file that :meth:`saveState` wrote. The simulation starts from it as after
             :meth:`loadState`: with its positions, velocities, box, step count and time, and with
-            the protonation states that it holds for the sites. A plain
-            :class:`openmm.app.Simulation` of the same system writes one as well, after an
-            equilibration without titration say; it holds no protonation states, the sites keep
-            the ones they have, and a warning says so. The temperature and the pressure of a
+            the protonation states that it holds for the sites, whichever engine the simulation
+            that saved it had. A plain :class:`openmm.app.Simulation` of the same system writes
+            one as well; it holds no protonation states, the sites keep the ones they have, and a
+            warning says so. (Such a simulation runs with every site in the first state that the
+            force field lists, a histidine doubly protonated. To equilibrate in the states that
+            the sites start in, use :meth:`~openmm.app.Simulation.step`, which does not titrate.)
+            The temperature and the pressure of a
             barostat come from the file. The pH does not, and the random numbers do not go on
             from it: a run that is given the ``seed`` of the one before repeats its random numbers.
 
@@ -931,7 +950,7 @@ class CpHSimulation(Simulation):
         saved = None
         if state is not None:
             # Read and checked here, against the System as it was handed in; loaded at the end.
-            saved = _checkedState(state, system, ProtonationLambdas(titrationSites),
+            saved = _checkedState(state, system, ProtonationLambdas(titrationSites), compoundIntegrator,
                                   lambda: _contextParameters(system), stacklevel=2)
 
         # Locate the NonbondedForce up front: the per-state scaled 1-4 exceptions must be
@@ -1132,13 +1151,15 @@ class CpHSimulation(Simulation):
         method restores the Context alone, and the next of them would then put the sites back into
         the states the simulation was built in.)
 
-        A state that a plain :class:`~openmm.app.Simulation` of the same system saved, after an
-        equilibration without titration say, is loaded as well, whatever its integrator was. It holds
-        no protonation states, and the sites keep theirs.
+        A state that a plain :class:`~openmm.app.Simulation` of the same system saved is loaded as
+        well, whatever its integrator was. It holds no protonation states, and the sites keep theirs.
+        Such a simulation runs with every site in the first state that the force field lists; one that
+        is to equilibrate in the states the sites start in is this class, with
+        :meth:`~openmm.app.Simulation.step`, which does not titrate.
 
         What is this simulation's and not the file's is kept as it was before the load: the
         structural integrator stays the current one, and the switching propagator keeps its freeze
-        mask and its program, even if the file was written under another ``freeze`` or another
+        mask and its program, even if the file was written under another engine, ``freeze`` or
         switch length. Everything else comes from the file, as for any OpenMM simulation, which
         includes the temperature and pressure of a barostat. The solution pH is not part of a saved
         state; assign it (:attr:`pH`).
@@ -1154,8 +1175,9 @@ class CpHSimulation(Simulation):
         Raises
         ------
         ValueError
-            If the file holds no state, or that of another number of particles, or a parameter of a
-            force that the System does not have (a barostat, a restraint);
+            If the file holds no state, or breaks off before its end, or is of another number of
+            particles, or holds a parameter of a force that the System does not have (a barostat, a
+            restraint);
             if it was written for other titration sites than this simulation's (other
             residues, or the same ones in another order), or if a site sits between two states in it
             (it was written inside a lambda window of a calibration, or while a switch was under
@@ -1178,7 +1200,7 @@ class CpHSimulation(Simulation):
         <protonica.protonation.ProtonationController.pullCurrentState>` takes the protonation states
         over and nothing else: the freeze mask and the switch program are then the file's.
         """
-        self._setState(*_checkedState(file, self.system, self._lambdas,
+        self._setState(*_checkedState(file, self.system, self._lambdas, self.compoundIntegrator,
                                       lambda: set(self.context.getParameters()), stacklevel=2))
 
     def _setState(self, state: mm.State, carried: bool) -> None:
@@ -1212,8 +1234,8 @@ class CpHSimulation(Simulation):
         Raises
         ------
         ValueError
-            If the checkpoint was written for other titration sites than this simulation's, or if
-            a site sits between two states in it.
+            If the file is a state (:meth:`loadState` loads it); if the checkpoint was written for
+            other titration sites than this simulation's, or if a site sits between two states in it.
 
         Warns
         -----
@@ -1230,6 +1252,9 @@ class CpHSimulation(Simulation):
                 data = handle.read()
         else:
             data = file.read()
+        if data[:5] in (b"<?xml", "<?xml"):
+            shown = f"'{os.fspath(file)}'" if isinstance(file, (str, os.PathLike)) else repr(file)
+            raise ValueError(f"{shown} is a state and not a checkpoint: loadState() loads it.")
         held = _checkpointParameters(data)
         if held is not None:
             carried = _carriesStates(held, "checkpoint", self._lambdas, stacklevel=2)     # nothing is loaded yet

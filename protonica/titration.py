@@ -654,15 +654,14 @@ class TitrationManager:
 
         Notes
         -----
-        Every non-null proposal increments :attr:`numAttempts`, every one whose switch is run
-        increments :attr:`numSwitches`, and an accepted one also increments :attr:`numAccepted`:
-        the counts of :meth:`getTitrationStatistics`. Null stays are not counted (they
-        short-circuit before the acceptance test).
+        A proposal is counted when it is decided: every one in :attr:`numAttempts`, one whose switch
+        was run in :attr:`numSwitches`, and an accepted one in :attr:`numAccepted`, the counts of
+        :meth:`getTitrationStatistics`. Null stays are not counted (they short-circuit before the
+        acceptance test), and neither is a move that an error or an interrupt stops, which is taken
+        back.
         """
         if proposal.isNull:
             return False
-
-        self.numAttempts += 1
 
         # Stage 1 of the two-step scheme, if a pre-screen is set: decide from the protonation states
         # and the pH alone whether the switch is run. A move stopped here is a rejection and gets
@@ -681,6 +680,7 @@ class TitrationManager:
                 # passes, its logarithm being minus infinity).
                 u = self.simulation.random.random()
                 if u > 0.0 and math.log(u) >= log_g:
+                    self.numAttempts += 1
                     # The NCMC move's rejected-move protocol acts on the cached velocities; the
                     # hybrid move's rejection is a no-op and needs no state read back.
                     self.move.reject(cacheState(self.simulation.context)
@@ -697,7 +697,6 @@ class TitrationManager:
             # Execute the move: the NCMC switch (which modifies the OpenMM parameters and
             # coordinates as it goes), or the hybrid move's GB evaluation (which touches neither).
             work, cached_context = self.move.run(proposal)
-            self.numSwitches += 1
 
             accepted = self._acceptMove(proposal, work, log_correction)
 
@@ -707,14 +706,10 @@ class TitrationManager:
                 self.move.accept(proposal, cached_context)
                 carried_out = True
                 self._applyProposal(proposal)
-                self.numAccepted += 1
-                return True
-
-            # Move rejected: restore the original particle parameters and coordinate states
-            self.protonation.setStateVector(state_vector_snapshot)
-            self.move.reject(cached_context)
-
-            return False
+            else:
+                # Move rejected: restore the original particle parameters and coordinate states
+                self.protonation.setStateVector(state_vector_snapshot)
+                self.move.reject(cached_context)
 
         except BaseException:
             # An error (a reference energy that is missing, say) or an interrupt arrived somewhere
@@ -725,12 +720,21 @@ class TitrationManager:
                 # The move was accepted and the Context holds the acceptance already (the new states
                 # and, for the hybrid move, the solvent relaxed around them): finish the bookkeeping.
                 self._applyProposal(proposal)
+                self._countSwitch(accepted=True)
             else:
                 # Undecided, or rejected and not yet reverted: leave the simulation as the move
                 # found it, states and coordinates.
                 self.protonation.setStateVector(state_vector_snapshot)
                 self.move.abandon(cached_context)
             raise
+        self._countSwitch(accepted)
+        return accepted
+
+    def _countSwitch(self, accepted: bool) -> None:
+        """Count a move that ran its switch and was decided."""
+        self.numAttempts += 1
+        self.numSwitches += 1
+        self.numAccepted += int(accepted)
 
     def _acceptMove(self, proposal: Proposal, work: Any, log_correction: float = 0.0) -> bool:
         """

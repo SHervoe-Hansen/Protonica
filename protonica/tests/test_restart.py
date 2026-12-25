@@ -25,13 +25,17 @@ import openmm as mm
 import pytest
 from openmm import app, unit
 
+from protonica import cphsimulation
 from protonica.cphsimulation import CpHSimulation
+from protonica.hybrid import HybridGBEngine
 from protonica.integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_MOBILE_VARIABLE,
-                                  NCMC_STEPS_PER_SEGMENT_VARIABLE, createCpHMDIntegrator, setFrozenAtoms)
+                                  NCMC_STEPS_PER_SEGMENT_VARIABLE, SEGMENT_ORDER_PERTURB_FIRST,
+                                  createCpHMDIntegrator, setFrozenAtoms)
 from protonica.io import loadLog
 from protonica.moves import MoveSet
 from protonica.offsets import SITES_PARAMETER
 from protonica.reporters import ProtonationReporter
+from protonica.titration import TitrationStatistics
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 from protonica.ncmc import NCMCEngine
 from protonica.referenceenergies import ReferenceEnergies
@@ -75,12 +79,12 @@ def _pieces():
     topology = app.Topology()
     chain = topology.addChain(id="A")
     acid = topology.addResidue("AS4", chain, id="1")
-    topology.addAtom("OD1", app.element.oxygen, acid)
-    topology.addAtom("HD11", app.element.hydrogen, acid)
+    oxygen = topology.addAtom("OD1", app.element.oxygen, acid)
+    topology.addBond(oxygen, topology.addAtom("HD11", app.element.hydrogen, acid))
     histidine = topology.addResidue("HIP", chain, id="2")
-    topology.addAtom("NE2", app.element.nitrogen, histidine)
-    topology.addAtom("HD1", app.element.hydrogen, histidine)
-    topology.addAtom("HE2", app.element.hydrogen, histidine)
+    nitrogen = topology.addAtom("NE2", app.element.nitrogen, histidine)
+    topology.addBond(nitrogen, topology.addAtom("HD1", app.element.hydrogen, histidine))
+    topology.addBond(nitrogen, topology.addAtom("HE2", app.element.hydrogen, histidine))
     water = topology.addResidue("HOH", chain, id="3")
     topology.addAtom("O", app.element.oxygen, water)
     return system, topology
@@ -139,6 +143,26 @@ def _two_acids(order=(0, 1), residues=(0, 1)):
                                  protonCount=1)])
 
     return _built(topology, system, [acid(residues[index]) for index in order], freeze=None)
+
+
+def _assembled():
+    """A simulation on a compound integrator that its caller put together, and the propagator in it. (It
+    has no freeze mask, so the simulation is made without a topology.)"""
+    propagator = mm.CustomIntegrator(1 * unit.femtosecond)
+    propagator.addGlobalVariable("visits", 0.0)
+    propagator.addComputePerDof("v", "v+0.5*dt*f/m")
+    propagator.addComputePerDof("x", "x+dt*v")
+    propagator.addComputePerDof("v", "v+0.5*dt*f/m")
+    propagator.addComputeGlobal("visits", "visits+1")
+    compound = mm.CompoundIntegrator()
+    compound.addIntegrator(mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
+    compound.addIntegrator(propagator)
+    system, _topology = _pieces()
+    simulation = CpHSimulation(None, system, compound, _sites(), platform=REFERENCE, pH=7.0,
+                               engine=NCMCEngine(perturbationSteps=2, propagationSteps=2, freeze=None),
+                               moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_GREF)
+    simulation.context.setPositions(_POSITIONS)
+    return simulation, simulation.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
 
 
 def _save(simulation, kind, directory, name="saved"):
@@ -437,19 +461,98 @@ def _rewritten(path, old, new):
 
 def test_a_state_file_openmm_refuses_part_way_is_taken_back(tmp_path):
     """OpenMM sets the coordinates and the step count before it reaches the parameters of the
-    integrators, here those of one integrator too few; the simulation is put back as it was."""
-    saved = _simulation()
+    integrators, here those of one integrator too few; the simulation is put back as it was. (Only a
+    compound of the caller's own is handed any.)"""
+    saved, _propagator = _assembled()
     saved.protonation.setStateVector([1, 2])
     saved.step(4)
     path = _rewritten(_save(saved, "state", tmp_path), "<IntegratorParameters/>", "")
 
-    target = _simulation()
+    target, propagator = _assembled()
     target.protonation.setStateVector([0, 1])
     target.step(2)
-    before = _fingerprint(target)
+
+    def held():
+        state = target.context.getState(getPositions=True, getVelocities=True)
+        return (state.getPositions(asNumpy=True)._value.tobytes(), state.getVelocities(asNumpy=True)._value.tobytes(),
+                target.currentStep, target.protonation.getStateVector(), target.protonation.getContextStateVector(),
+                propagator.getGlobalVariableByName("visits"))
+    before = held()
     with pytest.raises(mm.OpenMMException, match="wrong number of integrators"):
         target.loadState(path)
-    assert _fingerprint(target) == before
+    assert held() == before
+
+
+# ---------------------------------------------------------------------------
+# A file that a simulation with another engine or another switch program wrote
+# ---------------------------------------------------------------------------
+
+ENGINES = {
+    "ncmc": lambda: NCMCEngine(perturbationSteps=2, propagationSteps=2),
+    "ncmc, perturb first": lambda: NCMCEngine(perturbationSteps=3, propagationSteps=3, freeze=None,
+                                              segmentOrder=SEGMENT_ORDER_PERTURB_FIRST),
+    "ncmc, a step per call": lambda: NCMCEngine(perturbationSteps=2, propagationSteps=2),   # (see below)
+    "hybrid": lambda: HybridGBEngine(relaxationSteps=2),
+    "hybrid, no thermostat": lambda: HybridGBEngine(relaxationSteps=2, relaxationThermostat=False),
+}
+
+
+def _program(simulation):
+    propagator = simulation.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    return {propagator.getGlobalVariableName(i): propagator.getGlobalVariable(i)
+            for i in range(propagator.getNumGlobalVariables())}
+
+
+@pytest.mark.parametrize("kind", KINDS + ("state=",))
+@pytest.mark.parametrize("reader", ENGINES)
+@pytest.mark.parametrize("writer", ENGINES)
+def test_a_file_written_under_another_engine_or_program_is_loaded(tmp_path, monkeypatch, writer, reader, kind):
+    """An equilibration with the hybrid engine that goes on with the other, or a run that moves from a
+    CPU to a GPU: the propagators run different programs, with other variables, and a saved state names
+    them. The program is the simulation's own; what the file is loaded for are the coordinates, the
+    velocities, the step count and the protonation states."""
+    def built(name, **settings):
+        # The program of a System with virtual sites on a platform that places them late.
+        monkeypatch.setattr(cphsimulation, "steppedSwitchNeeded",
+                            lambda *arguments: name == "ncmc, a step per call")
+        return _simulation(engine=ENGINES[name](), seed=7, **settings)
+
+    saved = built(writer)
+    saved.protonation.setStateVector([1, 2])
+    saved.step(3)
+    saved.titrate()
+    states = saved.protonation.getStateVector()
+    path = _save(saved, "state" if kind == "state=" else kind, tmp_path)
+
+    if kind == "state=":
+        program, mask = _program(built(reader)), _mask(built(reader))
+        simulation = built(reader, state=path, positions=False)
+    else:
+        simulation = built(reader)
+        program, mask = _program(simulation), _mask(simulation)
+        _load(simulation, kind, path)
+    assert np.array_equal(_positions(simulation), _positions(saved)) and simulation.currentStep == 3
+    assert simulation.protonation.getStateVector() == simulation.protonation.getContextStateVector() == states
+    assert _program(simulation) == program and _mask(simulation) == mask
+    for _ in range(5):
+        simulation.step(1)
+        simulation.titrate()
+    assert simulation.getTitrationStatistics().numAttempts > 2
+    assert simulation.protonation.getStateVector() == simulation.protonation.getContextStateVector()
+
+
+@pytest.mark.parametrize("opened", [None, "r", "rb"])
+def test_a_state_that_is_loaded_as_a_checkpoint_is_told_apart(tmp_path, opened):
+    simulation = _simulation(states=[1, 2])
+    path = _save(simulation, "state", tmp_path)
+    before = _fingerprint(simulation)
+    with pytest.raises(ValueError, match=r"saved\.xml'.* is a state and not a checkpoint: loadState\(\) loads it"):
+        if opened is None:
+            simulation.loadCheckpoint(path)
+        else:
+            with open(path, opened) as handle:
+                simulation.loadCheckpoint(handle)
+    assert _fingerprint(simulation) == before
 
 
 def test_the_protonation_states_are_read_from_a_checkpoints_head(tmp_path):
@@ -522,11 +625,20 @@ def _custom():
     return integrator
 
 
+def _compound(*integrators):
+    compound = mm.CompoundIntegrator()
+    for integrator in integrators:
+        compound.addIntegrator(integrator)
+    return compound
+
+
 @pytest.mark.parametrize("integrator", [
     lambda: mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond),
     lambda: mm.VerletIntegrator(1 * unit.femtosecond),
     lambda: mm.NoseHooverIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond), _custom,
-], ids=["LangevinMiddle", "Verlet", "NoseHoover", "Custom"])
+    lambda: _compound(mm.VerletIntegrator(1 * unit.femtosecond), _custom()),
+    lambda: _compound(_custom(), mm.VerletIntegrator(1 * unit.femtosecond), _custom()),
+], ids=["LangevinMiddle", "Verlet", "NoseHoover", "Custom", "two in a compound", "three in a compound"])
 @pytest.mark.parametrize("opened", [False, True], ids=["by its name", "as an open file"])
 def test_a_state_that_a_plain_simulation_saved_is_loaded(tmp_path, integrator, opened):
     """The usual way into a constant-pH run: OpenMM alone equilibrates the system. ``saveState()`` writes
@@ -616,6 +728,40 @@ def test_a_simulation_starts_from_the_state_of_a_plain_one(tmp_path):
     assert started.getProtonationStates() == started.protonation.getContextStateVector() == [0, 2]
 
 
+@pytest.mark.parametrize("states, said", [([0, 0], False), ([0, 2], True), ([1, 0], True)])
+def test_the_states_that_a_plain_simulation_ran_in_are_named_where_they_differ(tmp_path, states, said):
+    """The System that createSystem() makes has every site in its first state, and the coordinates of a
+    plain simulation of it are equilibrated in those. Which system it was the file does not tell, so
+    the warning adds it where a site starts in another state, and only there."""
+    path = str(tmp_path / "plain.xml")
+    _plain().saveState(path)
+    with pytest.warns(UserWarning, match="holds no protonation states") as caught:
+        _simulation(states=states).loadState(path)
+    warning, = caught
+    assert str(warning.message).endswith(
+        f"every site keeps the state it has, {states}." +
+        (" (A plain simulation of the System that createSystem() makes runs with every site in state 0.)" if said else ""))
+
+
+@pytest.mark.parametrize("integrator", [
+    lambda: mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond), _custom,
+], ids=["LangevinMiddle", "Custom"])
+def test_a_plain_state_reaches_a_compound_that_the_caller_put_together(tmp_path, integrator):
+    """What a compound of the caller's own is handed are the parameters of another compound, and never
+    those of a single integrator."""
+    system, topology = _pieces()
+    plain = app.Simulation(topology, system, integrator(), REFERENCE)
+    plain.context.setPositions(_POSITIONS)
+    plain.step(5)
+    path = str(tmp_path / "plain.xml")
+    plain.saveState(path)
+    simulation, propagator = _assembled()
+    with pytest.warns(UserWarning, match="holds no protonation states"):
+        simulation.loadState(path)
+    assert np.array_equal(_positions(simulation), _positions(plain)) and simulation.currentStep == 5
+    assert propagator.getGlobalVariableByName("visits") == 0.0
+
+
 def _of_another_system(directory):
     system = mm.System()
     system.addParticle(1.0)
@@ -643,11 +789,20 @@ def _written(directory, content):
     return str(path)
 
 
+def _broken_off(directory, before):
+    """A state whose writing was stopped, just before the last ``before`` of the file."""
+    text = pathlib.Path(_save(_simulation(), "state", directory)).read_text()
+    return _written(directory, text[:text.rindex(before)].encode())
+
+
 #: What a simulation cannot start from, how it is made, and what the error says.
 UNFIT = {
     "missing": (lambda d: str(d / "nothing.xml"), FileNotFoundError, "nothing.xml"),
     "no state": (lambda d: _written(d, b"positions"), ValueError, r"file' holds no state that saveState\(\) wrote"),
     "no text": (lambda d: _written(d, b"\xff\x00\x80"), ValueError, r"file' holds no state that saveState\(\) wrote"),
+    **{f"broken off before {tag}": (lambda d, tag=tag: _broken_off(d, tag), ValueError,
+                                    "file' breaks off before the end of the state")
+       for tag in ("<Position ", "<Velocities>", "<IntegratorParameters", "</IntegratorParameters>", "</State>")},
     "a System": (lambda d: _written(d, mm.XmlSerializer.serialize(_pieces()[0]).encode()), ValueError,
                  "holds a serialized System, and not a state"),
     "a checkpoint": (lambda d: _save(_simulation(), "checkpoint", d), ValueError,
@@ -812,27 +967,11 @@ def test_a_load_keeps_the_freeze_mask_the_switch_program_and_the_structural_inte
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_load_gives_a_propagator_of_the_callers_own_the_variables_of_the_file(tmp_path, kind):
     """Nothing of such a propagator is the simulation's to keep, so the file's integrator parameters
-    have to reach it. (It has no freeze mask, so the simulation is made without a topology.)"""
-    def made():
-        propagator = mm.CustomIntegrator(1 * unit.femtosecond)
-        propagator.addGlobalVariable("visits", 0.0)
-        propagator.addComputePerDof("v", "v+0.5*dt*f/m")
-        propagator.addComputePerDof("x", "x+dt*v")
-        propagator.addComputePerDof("v", "v+0.5*dt*f/m")
-        propagator.addComputeGlobal("visits", "visits+1")
-        compound = mm.CompoundIntegrator()
-        compound.addIntegrator(mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
-        compound.addIntegrator(propagator)
-        system, _topology = _pieces()
-        simulation = CpHSimulation(None, system, compound, _sites(), platform=REFERENCE, pH=7.0,
-                                   engine=NCMCEngine(perturbationSteps=2, propagationSteps=2, freeze=None),
-                                   moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_GREF)
-        simulation.context.setPositions(_POSITIONS)
-        return simulation, simulation.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
-    simulation, propagator = made()
+    have to reach it."""
+    simulation, propagator = _assembled()
     propagator.setGlobalVariableByName("visits", 7.0)
     path = _save(simulation, kind, tmp_path)
-    simulation, propagator = made()
+    simulation, propagator = _assembled()
     _load(simulation, kind, path)
     assert propagator.getGlobalVariableByName("visits") == 7.0
 
@@ -1069,6 +1208,7 @@ def test_an_error_between_the_switch_and_its_decision_rolls_the_move_back(error,
     monkeypatch.setattr(simulation.titration, "_acceptMove", decide)
     with pytest.raises(error):
         simulation.titration._run_proposal(_one_move(simulation))
+    assert simulation.getTitrationStatistics() == TitrationStatistics()          # taken back, and not counted
     assert simulation.protonation.getStateVector() == [0, 0]
     assert simulation.protonation.getContextStateVector() == [0, 0]
     assert np.array_equal(_positions(simulation), before)
@@ -1089,6 +1229,7 @@ def test_an_interrupt_inside_the_switch_rolls_the_move_back(monkeypatch):
     monkeypatch.setattr(driver, "run", interrupted)
     with pytest.raises(KeyboardInterrupt):
         simulation.titration._run_proposal(_one_move(simulation))
+    assert simulation.getTitrationStatistics() == TitrationStatistics()
     assert simulation.protonation.getStateVector() == [0, 0]
     assert simulation.protonation.getContextStateVector() == [0, 0]
     assert np.array_equal(_positions(simulation), before)
@@ -1139,6 +1280,7 @@ def test_an_interrupt_after_an_acceptance_was_carried_out_keeps_the_move(monkeyp
     monkeypatch.setattr(simulation.titration, "_applyProposal", interrupted)
     with pytest.raises(KeyboardInterrupt):
         simulation.titration._run_proposal(_one_move(simulation))
+    assert simulation.getTitrationStatistics() == TitrationStatistics(1, 1, 1)
     assert simulation.protonation.getStateVector() == [1, 0]
     assert simulation.protonation.getContextStateVector() == [1, 0]
     assert not np.array_equal(_positions(simulation), before)       # the end point of the switch

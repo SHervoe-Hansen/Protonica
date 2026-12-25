@@ -894,6 +894,14 @@ def _factorySettings(compoundIntegrator: Any) -> Optional[Dict[str, Any]]:
         return None
 
 
+def isOwnCompound(compoundIntegrator: Any) -> bool:
+    """
+    Whether a compound integrator is one that :func:`createCpHMDIntegrator` built, or
+    :func:`rebuildWithNCMCSwitch` from one of those, and not one that a caller assembled.
+    """
+    return _factorySettings(compoundIntegrator) is not None
+
+
 def compoundRandomSeed(compoundIntegrator: Any, system: Any = None) -> int:
     """
     Return the random number seed a compound integrator from :func:`createCpHMDIntegrator` runs
