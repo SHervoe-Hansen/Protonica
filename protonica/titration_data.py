@@ -678,9 +678,8 @@ def stateDependentTerms(site: "TitrationSite") -> Dict[str, List[Tuple[str, ...]
 
 
 #: The shipped constant-pH force field (the name of its XML file), which the shipped reference free
-#: energies are calibrated for, and the label their files declare for it in their metadata.
+#: energies are calibrated for.
 SHIPPED_FORCE_FIELD = "amber10-constph.xml"
-SHIPPED_REFERENCE_LABEL = "amber10"
 
 #: What the file name of a bundled constant-pH force field ends with. A state read from one of
 #: them records that file name as its source.
@@ -702,17 +701,6 @@ def bundledForceFieldLabel(source: Optional[str]) -> Optional[str]:
     if not name or any(mark in name for mark in ("/", "\\", "<", " ")):
         return None                                      # a path or a description, not a file's name
     return name.lower()
-
-
-def foreignStateSources(sites: Sequence["TitrationSite"]) -> List[str]:
-    """
-    The XML files, other than :data:`SHIPPED_FORCE_FIELD`, that the sites' states were read from
-    (their absolute paths; another bundled file by its name): states the shipped reference free
-    energies are not calibrated for. States with no recorded source (built by hand) are not
-    counted.
-    """
-    return sorted({state.source for site in sites for state in site.protonationStates
-                   if state.source is not None and state.source != SHIPPED_FORCE_FIELD})
 
 
 def hasStateDependentTerms(sites: Sequence["TitrationSite"]) -> bool:

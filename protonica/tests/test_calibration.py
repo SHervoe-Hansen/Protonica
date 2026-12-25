@@ -4,14 +4,14 @@ Tests for protonica.calibration -- the reference-energy calibration machinery.
 The deterministic pieces are exercised here: the Bennett acceptance-ratio estimator (against
 analytic offset-Gaussian work), the channel/state-pair identification (single-pKa sites and
 histidine's two channels referenced to the fully protonated form), the finite-size
-correction, the self-consistent refine step, the JSON writer, and the charging-free-energy
-plumbing end-to-end on a fixed configuration (where the free energy is exactly the energy
+correction, the self-consistent refine step, the table a calibration returns and its labels, and
+the charging-free-energy plumbing end-to-end on a fixed configuration (where the free energy is exactly the energy
 difference). The actual solvated-residue Delta G_ref values need converged explicit-solvent
 MD and are not computed here.
 """
-import json
 import math
 import os
+import re
 import warnings
 
 import numpy as np
@@ -22,6 +22,7 @@ from openmm import Platform, unit as u
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
+from protonica.hybrid import HybridGBEngine
 from protonica.ncmc import NCMCEngine
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 from protonica.calibration import (
@@ -49,7 +50,6 @@ from protonica.calibration import (
     mbarWeights,
     refineReferenceEnergy,
     titratableProtonName,
-    writeReferenceEnergies,
     _block_resample,
     _integrated_autocorr_time,
     _window_delta,
@@ -211,21 +211,6 @@ def test_discover_model_compounds_finds_the_six(tmp_path):
     assert set(discoverModelCompounds(str(tmp_path))) == {"XYZ"}
 
 
-def test_write_reference_energies_roundtrips(tmp_path):
-    path = str(tmp_path / "gref.json")
-    writeReferenceEnergies(
-        path,
-        {"AS4": {"default": -12.3}, "HIP": {"HD1": 4.5, "HE2": 6.7}},
-        forcefield="amber10", waterModel="tip3p", model="charge_accumulation",
-    )
-    with open(path) as handle:
-        data = json.load(handle)
-    assert data["metadata"]["units"] == "kJ/mol"
-    assert data["metadata"]["model"] == "charge_accumulation"
-    assert data["residues"]["AS4"]["default"] == pytest.approx(-12.3)
-    assert data["residues"]["HIP"] == {"HD1": pytest.approx(4.5), "HE2": pytest.approx(6.7)}
-
-
 # ---------------------------------------------------------------------------
 # Charging free energy end-to-end on a fixed configuration
 # ---------------------------------------------------------------------------
@@ -348,7 +333,7 @@ def test_calibrate_site_default_channel_combines_microstates_not_single_rotamer(
 # ---------------------------------------------------------------------------
 
 @pytest.mark.slow
-def test_build_solvated_model_compound_and_calibrate(tmp_path):
+def test_build_solvated_model_compound_and_calibrate():
     # The whole runnable pipeline on a real explicit-solvent box (Reference platform, tiny
     # unconverged protocol): build ACE-CYS-NME -> solvate (PME) -> minimize -> charging FE.
     cphFF = CpHForceField(_XML)
@@ -367,48 +352,49 @@ def test_build_solvated_model_compound_and_calibrate(tmp_path):
     deltaG, _ = result["default"]
     assert math.isfinite(deltaG)
 
-    writeReferenceEnergies(str(tmp_path / "cys.json"), {"CYS": {"default": deltaG}},
-                             forcefield="amber10", waterModel="tip3p",
-                             model="charge_accumulation")
-    assert (tmp_path / "cys.json").exists()
-
 
 @pytest.mark.slow
 def test_calibrate_reference_energies_driver_end_to_end(tmp_path):
-    # The top-level driver: from a data/pdbs structure straight to a written JSON, keyed by the
-    # built site's constant-pH residue name. One residue (CYS) with a tiny protocol.
+    # The top-level driver: from a data/pdbs structure straight to the table a simulation takes, by
+    # the key of the built site. One residue (CYS) with a tiny protocol.
     pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
-    out = str(tmp_path / "gref.json")
     protocol = CalibrationProtocol(numWindows=3, equilibrationSteps=2, productionSteps=4,
                                    sampleInterval=2, numBootstrap=0)
-    result = calibrateReferenceEnergies(
-        {"CYS": pdbs["CYS"]},
-        forcefieldFiles=[_XML, "tip3p.xml"],
-        protocol=protocol,
-        solvation={"padding": 1.0, "nonbondedCutoff": 1.0, "minimizeIterations": 15},
-        outputPath=out, verbose=False,
-    )
-    assert set(result) == {"CYS"}                      # keyed by the built residue name
-    cal = result["CYS"]["default"]
+    solvation = {"padding": 1.0, "nonbondedCutoff": 1.0, "minimizeIterations": 15}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)        # every label is found in the data
+        table = calibrateReferenceEnergies({"CYS": pdbs["CYS"]}, forcefieldFiles=[_XML, "tip3p.xml"],
+                                           protocol=protocol, solvation=solvation, verbose=False)
+    assert isinstance(table, ReferenceEnergies)
+    assert table.getResidues() == ["CYS"] and table.getChannels("CYS") == ["default"]
+    cal = table.getChannelCalibration("CYS")
     assert isinstance(cal, ChannelCalibration)
     assert math.isfinite(cal.deltaG)
     assert cal.deltaGRefined is None                 # estimator-only (validate not set)
-    assert cal.value == cal.deltaG
+    assert table.getReferenceEnergy("CYS") == cal.value == cal.deltaG
+    assert (table.forcefield, table.waterModel, table.model) == ("amber10", "tip3p", "charge_accumulation")
+    assert (table.temperature, table.ionicStrength) == (298.15, 0.0)
 
-    data = json.load(open(out))
-    assert data["residues"]["CYS"]["default"] == pytest.approx(cal.value)
-    assert data["metadata"]["model"] == "charge_accumulation"
+    # It goes to a file and to a simulation, which finds nothing in it to warn of.
+    table.save(tmp_path / "mine.json")
+    assert ReferenceEnergies.load(tmp_path / "mine.json") == table
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        simulation = buildSolvatedModelCompound(
+            amber_input("CYS"), CpHForceField(_XML), extraForcefieldFiles=["tip3p.xml"],
+            referenceEnergies=tmp_path / "mine.json", **solvation)
+    assert simulation.getReferenceEnergy("CYS") == cal.value
 
 
 @pytest.mark.slow
-def test_calibrate_reference_energies_with_validation(tmp_path):
+def test_calibrate_reference_energies_with_validation():
     # Both steps: estimator (B) + validation/refine (A). Tiny protocol -> this checks the B+A
-    # wiring populates the result (not convergence).
+    # wiring populates the table (not convergence).
     pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
     protocol = CalibrationProtocol(numWindows=3, equilibrationSteps=2, productionSteps=4,
                                    sampleInterval=2, numBootstrap=0,
                                    validationIterations=6, validationMDSteps=5)
-    result = calibrateReferenceEnergies(
+    table = calibrateReferenceEnergies(
         {"CYS": pdbs["CYS"]},
         forcefieldFiles=[_XML, "tip3p.xml"],
         protocol=protocol,
@@ -419,12 +405,12 @@ def test_calibrate_reference_energies_with_validation(tmp_path):
                    "engine": NCMCEngine(perturbationSteps=14, propagationSteps=10)},
         verbose=False,
     )
-    cal = result["CYS"]["default"]
+    cal = table.getChannelCalibration("CYS")
     assert math.isfinite(cal.deltaG)                                    # B
     assert cal.fractionProtonated is not None and 0.0 <= cal.fractionProtonated <= 1.0  # A
     assert cal.deltaGRefined is not None and math.isfinite(cal.deltaGRefined)
     assert cal.pKa == pytest.approx(8.5)                                 # CYS pKa
-    assert cal.value == cal.deltaGRefined                             # refined is the answer
+    assert table.getReferenceEnergy("CYS") == cal.value == cal.deltaGRefined      # refined is the answer
 
 
 def test_the_validation_run_is_dynamics_and_then_a_sweep_for_every_sample():
@@ -488,36 +474,28 @@ _CHEAP_SOLVATION = {"padding": 1.0, "nonbondedCutoff": 1.0, "minimizeIterations"
 
 
 @pytest.mark.slow
-def test_calibrate_reference_energies_of_another_force_field(tmp_path, monkeypatch):
+def test_calibrate_reference_energies_of_another_force_field(tmp_path):
     # Calibrating a force field other than the shipped one is how its reference energies come to
-    # exist, so the driver must not run into the guard that refuses the shipped table for its states:
-    # it starts every calibration from a blank table. A copy of the shipped file that differs in a
-    # comment only is another force field as far as that guard is concerned, and its output needs a
-    # force-field label of its own (refused before anything is built).
+    # exist, so the driver must not ask for a bundled table for its states: it starts every
+    # calibration from a blank one. A copy of the shipped file that differs in a comment only is
+    # another force field, whose table has the label it is given.
     pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
     other = tmp_path / "other-constph.xml"
     text = open(_XML).read()
     other.write_text(text.replace("</ForceField>", "<!-- not the shipped file -->\n</ForceField>"))
-    common = dict(forcefieldFiles=[str(other), "tip3p.xml"],
-                  protocol=CalibrationProtocol(**_TINY), validate=True, refineRounds=1,
-                  solvation=dict(_CHEAP_SOLVATION), verbose=False)
-    import protonica.calibration as calibration
-    with monkeypatch.context() as patched:
-        patched.setattr(calibration, "buildSolvatedModelCompound",
-                        lambda *args, **kwargs: pytest.fail("built before the label was checked"))
-        with pytest.raises(ValueError, match="forcefield="):
-            calibrateReferenceEnergies({"CYS": pdbs["CYS"]}, outputPath=str(tmp_path / "unlabelled.json"),
-                                         **common)
-    out = tmp_path / "other.json"
-    result = calibrateReferenceEnergies({"CYS": pdbs["CYS"]}, outputPath=str(out), forcefield="other", **common)
-    cal = result["CYS"]["default"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        table = calibrateReferenceEnergies(
+            {"CYS": pdbs["CYS"]}, forcefieldFiles=[str(other), "tip3p.xml"], forcefield="other",
+            protocol=CalibrationProtocol(**_TINY), validate=True, refineRounds=1,
+            solvation=dict(_CHEAP_SOLVATION), verbose=False)
+    cal = table.getChannelCalibration("CYS")
     assert math.isfinite(cal.deltaG) and cal.deltaGRefined is not None
-    assert json.load(open(out))["metadata"]["forcefield"] == "other"
+    assert (table.forcefield, table.waterModel) == ("other", "tip3p")
 
 
-def test_the_shipped_label_is_refused_for_states_another_file_brings(tmp_path, monkeypatch):
-    # The label of the table defaulted to the shipped force field's whenever the first file was the
-    # shipped one. Since every file's <Protons> are read, a later file can replace a titratable
+def test_states_that_another_file_brings_are_not_labelled_as_the_shipped_ones(tmp_path, monkeypatch):
+    # Every file's <Protons> are read, so a file after the shipped one can replace a titratable
     # residue with states of its own, and a table of those must not pass for the shipped one's.
     import xml.etree.ElementTree as ET
     import protonica.calibration as calibration
@@ -530,22 +508,20 @@ def test_the_shipped_label_is_refused_for_states_another_file_brings(tmp_path, m
     mine = tmp_path / "my_cys.xml"
     ET.ElementTree(overlay).write(str(mine))
 
-    monkeypatch.setattr(calibration, "calibrateSite",
-                        lambda *args, **kwargs: pytest.fail("calibrated before the label was checked"))
-    out = tmp_path / "gref.json"
-    with pytest.raises(ValueError, match=r"my_cys\.xml.*forcefield="):
-        calibrateReferenceEnergies(
+    monkeypatch.setattr(calibration, "calibrateSite", lambda *_arguments, **_settings: {"default": (2.0, 0.1)})
+    with pytest.warns(UserWarning, match=r"my_cys\.xml.*Name it with forcefield="):
+        table = calibrateReferenceEnergies(
             {"CYS": pdbs["CYS"]}, forcefieldFiles=[_XML, "tip3p.xml", str(mine)],
-            protocol=CalibrationProtocol(**_TINY), solvation=dict(_CHEAP_SOLVATION),
-            outputPath=str(out), verbose=False)
-    assert not out.exists()
+            protocol=CalibrationProtocol(**_TINY), solvation=dict(_CHEAP_SOLVATION, minimize=False),
+            platform=Platform.getPlatformByName("Reference"), verbose=False)
+    assert table.forcefield is None
 
 
 @pytest.mark.parametrize("supplied", [None, 7.0])
 def test_a_calibration_gives_a_channel_its_estimate_unless_the_caller_supplied_a_value(monkeypatch, supplied):
     # A validation run proposes moves on every site of a structure, so each has a value by then:
     # its fresh estimate, or the value the caller's own table holds for the channel, which is left
-    # alone. The table a calibration starts from is blank and carries the label of its model.
+    # alone. The table a calibration starts from is blank and names nothing.
     import protonica.calibration as calibration
     pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
     seen = []
@@ -558,17 +534,13 @@ def test_a_calibration_gives_a_channel_its_estimate_unless_the_caller_supplied_a
     solvation = dict(_CHEAP_SOLVATION, minimize=False)
     if supplied is not None:
         solvation["referenceEnergies"] = ReferenceEnergies({"CYS": supplied})
-    result = calibrateReferenceEnergies(
+    table = calibrateReferenceEnergies(
         {"CYS": pdbs["CYS"]}, forcefieldFiles=[_XML, "tip3p.xml"],
         protocol=CalibrationProtocol(**_TINY), validate=False, solvation=solvation,
         platform=Platform.getPlatformByName("Reference"), verbose=False)
-    assert result["CYS"]["default"].deltaG == 2.0
+    assert table.getReferenceEnergy("CYS") == table.getChannelCalibration("CYS").deltaG == 2.0
     (simulation,) = seen
-    table = simulation.getReferenceEnergies()
-    if supplied is None:
-        assert table == ReferenceEnergies({"CYS": 2.0}, model="charge_accumulation")
-    else:
-        assert table == ReferenceEnergies({"CYS": 7.0})
+    assert simulation.getReferenceEnergies() == ReferenceEnergies({"CYS": 2.0 if supplied is None else supplied})
 
 
 def test_a_calibration_stops_at_an_estimate_that_is_no_number(monkeypatch):
@@ -585,34 +557,177 @@ def test_a_calibration_stops_at_an_estimate_that_is_no_number(monkeypatch):
             platform=Platform.getPlatformByName("Reference"), verbose=False)
 
 
-def test_a_calibration_of_the_hybrid_engine_is_labelled_with_its_reference_model(monkeypatch):
-    # The hybrid engine reads its reference energies from a file named after its GB model, so that
-    # is the label a calibration of it carries unless the caller names one. Only the hybrid engine
-    # has such a name: with the NCMC engine, or none, the label is the explicit calibration's.
-    from protonica import calibration
-    from protonica.hybrid import HybridGBEngine
+# --- the table a calibration returns, and what it says of itself ---------------------------
 
-    class Built(Exception):
-        """Raised in place of building the box, once the label is in the keywords."""
+_MINE = "/somewhere/my-constph.xml"
 
-    def build(*_arguments, **settings):
-        raise Built(settings["referenceEnergies"].model)
 
-    monkeypatch.setattr(calibration, "buildSolvatedModelCompound", build)
-    pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
+def _calibrated(monkeypatch, compounds=({},), estimates=None, **settings):
+    """
+    ``calibrateReferenceEnergies`` without its two expensive steps. Each of ``compounds`` is built
+    as a cysteine (``res`` for another) beside one water molecule instead of in a box of it
+    (``test_cphsimulation._in_water`` takes the other arguments; ``source`` is the file its states
+    say they were read from), and every channel is estimated at 2.0 +/- 0.1 kJ/mol. Returns the
+    table, the warnings, and those of them that had come when each compound was sampled.
+    """
+    import protonica.calibration as calibration
+    from protonica.tests.test_cphsimulation import _in_water, _made
+    waiting, before = [dict(compound) for compound in compounds], []
 
-    def label(engine=None, **settings):
-        solvation = {} if engine is None else {"engine": engine}
-        with pytest.raises(Built) as stopped:
-            calibrateReferenceEnergies({"CYS": pdbs["CYS"]}, forcefieldFiles=[_XML, "tip3p.xml"],
-                                       solvation=solvation, verbose=False, **settings)
-        return str(stopped.value)
+    def build(_source, _forcefield, *, referenceEnergies, engine=None, **_settings):
+        compound = waiting.pop(0)
+        source = compound.pop("source", None)
+        topology, system, sites = _in_water(**compound)
+        for state in (state for site in sites for state in site.protonationStates if source is not None):
+            state.source = source
+        return _made(topology, system, sites, referenceEnergies=referenceEnergies, engine=engine)
 
-    assert label() == "charge_accumulation"
-    assert label(NCMCEngine(perturbationSteps=4)) == "charge_accumulation"
-    assert label(HybridGBEngine()) == "hybrid_obc1"
-    assert label(HybridGBEngine(gbModel="GBn2")) == "hybrid_gbn2"
-    assert label(HybridGBEngine(), model="mine") == "mine"          # a label the caller gives is kept
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+
+        def estimate(simulation, _protocol, siteIndex=0, **_settings):
+            before.append([str(warning.message) for warning in caught])
+            residue = simulation.titrationSites[siteIndex].referenceKey
+            return {key: (2.0, 0.1) for key in simulation.getReferencePKas()[residue]}
+
+        monkeypatch.setattr(calibration, "buildSolvatedModelCompound", build)
+        monkeypatch.setattr(calibration, "calibrateSite", estimates or estimate)
+        path = discoverModelCompounds()["CYS"]              # (read, and not built)
+        table = calibrateReferenceEnergies({f"compound {i}": path for i in range(len(waiting))},
+                                           [_XML, "tip3p.xml"], **{"verbose": False, **settings})
+    assert all(warning.filename == __file__ for warning in caught)   # they point at the call
+    return table, [str(warning.message) for warning in caught], before
+
+
+@pytest.mark.parametrize("engine, water, model", [
+    (None, "tip3p", "charge_accumulation"),
+    (NCMCEngine(perturbationSteps=4), "opc3", "charge_accumulation"),
+    (HybridGBEngine(), "tip3p", "hybrid_obc1"),
+    (HybridGBEngine(gbModel="GBn2"), "spce", "hybrid_gbn2"),
+])
+def test_the_table_of_a_calibration_says_what_it_was_calibrated_for(monkeypatch, engine, water, model):
+    table, said, _ = _calibrated(monkeypatch, [{"model": water}, {"res": "HIP", "model": water}],
+                                 solvation={} if engine is None else {"engine": engine},
+                                 temperature=300.0 * u.kelvin)
+    assert said == []
+    assert (table.forcefield, table.waterModel, table.model) == ("amber10", water, model)
+    assert table.temperature == 300.0
+    assert table.asDict()["residues"] == {"CYS": {"default": 2.0}, "HIP": {"HD1": 2.0, "HE2": 2.0}}
+    for residue, proton in (("CYS", None), ("HIP", "HD1"), ("HIP", "HE2")):
+        assert table.getChannelCalibration(residue, proton) == ChannelCalibration(2.0, 0.1)
+
+
+def test_the_table_holds_the_refined_value_of_a_channel_that_was_validated(monkeypatch):
+    import protonica.calibration as calibration
+    refined = ChannelCalibration(2.0, 0.1, fractionProtonated=0.4, deltaGRefined=3.0, pKa=8.5)
+    monkeypatch.setattr(calibration, "_validate_and_refine", lambda *_arguments: refined)
+    table, _, _ = _calibrated(monkeypatch, validate=True)
+    assert table.getReferenceEnergy("CYS") == 3.0 and table.getChannelCalibration("CYS") is refined
+
+
+def test_a_table_of_the_hybrid_engine_records_the_settings_its_energies_hold_for(monkeypatch):
+    # The simulation compares the GB salt and the radius of the carboxylate oxygens with what the
+    # table records (the ionic strength of a hybrid table is its GB salt), so a table has to record
+    # its engine's: with the salt of the box in that place, the engine it was made for was told of
+    # another salt.
+    from protonica.tests.test_cphsimulation import _in_water, _made
+    engine = HybridGBEngine(saltConcentration=0.15, carboxylateRadius=None, soluteDielectric=2.0,
+                            relaxationSteps=30, relaxationThermostat=False)
+    table, said, _ = _calibrated(monkeypatch, [{"res": "AS4"}], solvation={"engine": engine},
+                                 ionicStrength=50.0 * u.millimolar)
+    assert said == [] and table.ionicStrength == 0.15
+    record = table.asDict()["metadata"]["gb"]
+    assert record == {"model": "OBC1", "saltcon_M": 0.15, "carboxylate_radius_nm": None, "relaxation_steps": 30,
+                      "relaxation_thermostat": False, "solute_dielectric": 2.0, "solvent_dielectric": 78.5,
+                      "box_salt_M": pytest.approx(0.05)}
+    bundled = ReferenceEnergies.load("amber10_tip3p/hybrid_obc1.json").asDict()["metadata"]["gb"]
+    assert set(bundled) <= set(record)                       # the same names for the same settings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _made(*_in_water("AS4"), engine=engine, referenceEnergies=table)
+    with pytest.warns(UserWarning, match=r"GB salt of 0\.15 M, and this run screens at 0\.1 M.*radius"):
+        _made(*_in_water("AS4"), engine=HybridGBEngine(), referenceEnergies=table)
+    # The NCMC engine's energies depend on the salt of the box, and that is what is recorded.
+    table, said, _ = _calibrated(monkeypatch, ionicStrength=50.0 * u.millimolar)
+    assert table.ionicStrength == pytest.approx(0.05) and "gb" not in table.asDict()["metadata"]
+
+
+@pytest.mark.parametrize("compounds, settings, told, message, labels", [
+    ([{"source": _MINE}, {}], {}, 0,
+     "compound 0: the force field of its titration sites has no name (states read from " + _MINE + ", which is "
+     "not a bundled constant-pH force field), so the table gets no label for it and no simulation can tell "
+     "whether the table is for it. Name it with forcefield=.", (None, "tip3p", "charge_accumulation")),
+    ([{}, {"hydrogenCharge": 0.5}, {}], {}, 1,
+     "compound 1: the water model of its box has no name (", ("amber10", None, "charge_accumulation")),
+    ([{}, {"model": "opc3"}, {"model": "spce"}, {}], {}, 1,
+     "compound 1: the water model of its box is 'opc3', and that of the compounds before it is 'tip3p': one "
+     "table is for one of them, so it gets no label for it. Name it with waterModel=, or calibrate them apart.",
+     ("amber10", None, "charge_accumulation")),
+    ([{}, {}, {"source": "ff19SB-constph.xml"}], {}, 2,
+     "compound 2: the force field of its titration sites is 'ff19sb', and that of the compounds before it is "
+     "'amber10'", (None, "tip3p", "charge_accumulation")),
+    ([{}], {"neutralize": True}, 0,
+     "The boxes are neutralized with ions (neutralize=True), which is another scheme than 'charge_accumulation', "
+     "the engine's own: the table gets no label for its model. Name the scheme with model=.",
+     ("amber10", "tip3p", None)),
+], ids=["own force field", "unknown water", "two waters", "two force fields", "a co-ion"])
+def test_a_label_the_table_will_lack_is_said_once_and_before_the_compound_is_sampled(
+        monkeypatch, compounds, settings, told, message, labels):
+    table, said, before = _calibrated(monkeypatch, compounds, **settings)
+    assert len(said) == 1 and said[0].startswith(message)
+    assert before == [[]] * told + [said] * (len(compounds) - told)
+    assert (table.forcefield, table.waterModel, table.model) == labels
+
+
+@pytest.mark.parametrize("compounds, settings, told, labels", [
+    # where the data has no answer, or no engine names the scheme, a label is what it is said to be
+    ([{"source": _MINE}, {}], {"forcefield": "mine"},
+     ["compound 1: the table is labelled forcefield='mine', as it was given, and the force field of its "
+      "titration sites is 'amber10'."], ("mine", "tip3p", "charge_accumulation")),
+    ([{"hydrogenCharge": 0.5}], {"waterModel": "my_water"}, [], ("amber10", "my_water", "charge_accumulation")),
+    ([{}], {"neutralize": True, "model": "charge_neutralization_K+"}, [],
+     ("amber10", "tip3p", "charge_neutralization_K+")),
+    # and where the data says what was given, nothing is said
+    ([{}], {"forcefield": "amber10", "waterModel": "tip3p", "model": "charge_accumulation"}, [],
+     ("amber10", "tip3p", "charge_accumulation")),
+    # otherwise it stands, and the difference is told
+    ([{}], {"waterModel": "opc", "model": "mine"},
+     ["The table is labelled model='mine', as it was given, and the engine's model is 'charge_accumulation' "
+      "(NCMCEngine.referenceModel).",
+      "compound 0: the table is labelled waterModel='opc', as it was given, and the water model of its box is "
+      "'tip3p'."], ("amber10", "opc", "mine")),
+    # the energies of the hybrid engine are the solute's: ions in the box make no other scheme of it
+    ([{}], {"neutralize": True, "solvation": {"engine": HybridGBEngine()}}, [], ("amber10", "tip3p", "hybrid_obc1")),
+], ids=["own force field", "own water", "a co-ion", "as the data says", "not as the data says", "hybrid and ions"])
+def test_a_label_that_is_given_stands(monkeypatch, compounds, settings, told, labels):
+    table, said, _ = _calibrated(monkeypatch, compounds, **settings)
+    assert said == told
+    assert (table.forcefield, table.waterModel, table.model) == labels
+
+
+@pytest.mark.parametrize("settings, error", [
+    ({"forcefield": 19}, TypeError), ({"waterModel": b"opc"}, TypeError), ({"model": 1.0}, TypeError),
+    ({"temperature": 1.0 * u.nanometer}, TypeError), ({"solvation": {"engine": "hybrid"}}, TypeError)])
+def test_what_no_table_can_say_of_itself_is_refused_before_anything_is_built(monkeypatch, settings, error):
+    import protonica.calibration as calibration
+    monkeypatch.setattr(calibration, "buildSolvatedModelCompound", lambda *_a, **_s: pytest.fail("built"))
+    with pytest.raises(error):
+        calibrateReferenceEnergies({"CYS": discoverModelCompounds()["CYS"]}, [_XML, "tip3p.xml"],
+                                   verbose=False, **settings)
+
+
+def test_a_calibration_says_what_it_returns(monkeypatch, capsys):
+    table, _, _ = _calibrated(monkeypatch, verbose=True)
+    told = capsys.readouterr().out.splitlines()
+    assert told[0].startswith("[calibrate] compound 0: building and solvating ")
+    assert told[1:] == ["[calibrate]   CYS:default = 2.00 +/- 0.10 kJ/mol (B)", f"[calibrate] {table!r}"]
+
+
+def test_the_calibration_writes_no_file_itself():
+    import protonica.calibration as calibration
+    assert not hasattr(calibration, "writeReferenceEnergies")
+    with pytest.raises(TypeError, match="outputPath"):
+        calibrateReferenceEnergies({}, forcefieldFiles=[_XML], outputPath="mine.json")
 
 
 @pytest.mark.slow
@@ -629,13 +744,13 @@ def test_calibrate_reference_energies_of_a_structure_with_two_sites(tmp_path):
     path = tmp_path / "cys_lys.pdb"
     with open(path, "w") as handle:
         app.PDBFile.writeFile(modeller.topology, modeller.positions, handle)
-    result = calibrateReferenceEnergies(
+    table = calibrateReferenceEnergies(
         {"CYS_LYS": str(path)}, forcefieldFiles=[_XML, "tip3p.xml"],
         protocol=CalibrationProtocol(**_TINY), validate=True, refineRounds=1,
         solvation=dict(_CHEAP_SOLVATION), verbose=False)
-    assert set(result) == {"CYS", "LYS"}
+    assert table.getResidues() == ["CYS", "LYS"]
     for residue in ("CYS", "LYS"):
-        cal = result[residue]["default"]
+        cal = table.getChannelCalibration(residue)
         assert math.isfinite(cal.deltaG) and cal.deltaGRefined is not None
 
 

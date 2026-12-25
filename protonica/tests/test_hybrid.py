@@ -686,21 +686,29 @@ def test_a_table_is_compared_with_the_engine_it_is_of(recwarn):
 
 
 _RADII = [
-    # recorded, wanted, residue, the table that is found is refused, the table that is passed is warned of
-    (None, 0.13, "AS4", True, False),      # a standard-radius file under Amber's radius; it records none
+    # recorded ("no record", or a radius: None is the standard one), wanted, residue, the table that
+    # is found is refused, the table that is passed is warned of
+    ("no record", 0.13, "AS4", True, False),   # a table from before the option: calibrated at the standard radius
+    (None, 0.13, "AS4", True, True),
     (0.13, None, "GL4", True, True),
     (0.13, 0.13, "AS4", False, False),
+    ("no record", None, "AS4", False, False),
     (None, None, "AS4", False, False),
-    (None, 0.13, "CYS", False, False),     # no carboxylate titrates: the radius cannot matter
+    ("no record", 0.13, "CYS", False, False),  # no carboxylate titrates: the radius cannot matter
+    (None, 0.13, "CYS", False, False),
     (0.13, None, "CYS", False, False),
 ]
 
 
 def _radius_table(monkeypatch, tmp_path, recorded):
     metadata = {"conditions": {"ionic_strength": 0.1}}
-    if recorded is not None:
+    if recorded != "no record":
         metadata["gb"] = {"carboxylate_radius_nm": recorded}
     return _bundle(monkeypatch, tmp_path, metadata, {r: {"default": 0.0} for r in ("AS4", "GL4", "CYS")})
+
+
+def _nm(radius):
+    return "the standard value" if radius in (None, "no record") else f"{radius} nm"
 
 
 @pytest.mark.parametrize("recorded,wanted,res,refused,warned", _RADII)
@@ -713,10 +721,8 @@ def test_hybrid_checks_the_carboxylate_radius_only_where_it_matters(tmp_path, mo
                                   platform=REFERENCE,
                                   engine=HybridGBEngine(carboxylateRadius=wanted))
     if refused:
-        said = "the standard value" if recorded is None else f"{recorded} nm"
-        runs = "the standard value" if wanted is None else f"{wanted} nm"
-        with pytest.raises(ValueError, match=f"calibrated with the carboxylate-oxygen GB radius at {said}, and "
-                                             f"this run uses {runs} "):
+        with pytest.raises(ValueError, match=f"calibrated with the carboxylate-oxygen GB radius at {_nm(recorded)}, "
+                                             f"and this run uses {_nm(wanted)} "):
             build()
         assert mm.XmlSerializer.serialize(system) == untouched
     else:
@@ -733,9 +739,9 @@ def test_a_table_that_is_passed_is_told_of_the_radius_it_records(tmp_path, monke
                   engine=HybridGBEngine(carboxylateRadius=wanted), referenceEnergies=path)
     told = [str(w.message) for w in recwarn.list if issubclass(w.category, UserWarning)]
     if warned:
-        assert len(told) == 1 and "by its records, they were calibrated with the carboxylate-oxygen GB radius " \
-            "at 0.13 nm, and this run uses the standard value (HybridGBEngine.carboxylateRadius) and titrates a " \
-            "carboxylate" in told[0]
+        assert len(told) == 1
+        assert (f"by its records, they were calibrated with the carboxylate-oxygen GB radius at {_nm(recorded)}, and "
+                f"this run uses {_nm(wanted)} (HybridGBEngine.carboxylateRadius) and titrates a carboxylate") in told[0]
     else:
         assert not told
 

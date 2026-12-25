@@ -147,7 +147,7 @@ def test_every_reference_energy_file_says_of_itself_what_its_name_says():
     # A simulation finds its table by the label of its sites' force field, by its water model and
     # by the model of its engine, <forcefield>_<water_model>/<model>.json, and uses it only if the
     # table says the same of itself. The label is that of a bundled constant-pH force field.
-    from protonica.titration_data import SHIPPED_REFERENCE_LABEL, bundledForceFieldLabel
+    from protonica.titration_data import SHIPPED_FORCE_FIELD, bundledForceFieldLabel
     from protonica.referenceenergies import WATER_MODELS
     bundled = {bundledForceFieldLabel(path.name) for path in DATA_DIR.glob("*-constph.xml")}
     paths = list((DATA_DIR / "reference_energies").glob("*/*.json"))
@@ -160,7 +160,7 @@ def test_every_reference_energy_file_says_of_itself_what_its_name_says():
         assert path.parent.name == f"{meta['forcefield']}_{meta['water_model']}", path
         assert path.stem == meta.get("model"), path
         labels.add(meta["forcefield"])
-    assert SHIPPED_REFERENCE_LABEL in labels
+    assert bundledForceFieldLabel(SHIPPED_FORCE_FIELD) in labels
 
 
 #: The keys of each bundled force field that its tables hold no reference energy for: a

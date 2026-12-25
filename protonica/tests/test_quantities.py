@@ -15,8 +15,7 @@ from openmm import app, unit
 from protonica import DATA_DIR
 from protonica._quantities import inUnit
 from protonica.calibration import (boltzmannCombineReferenceEnergies, buildSolvatedModelCompound,
-                                   combineChannel, discoverModelCompounds, refineReferenceEnergy,
-                                   writeReferenceEnergies)
+                                   combineChannel, discoverModelCompounds, refineReferenceEnergy)
 from protonica.cphforcefield import CpHForceField
 from protonica.hybrid import HybridGBEngine, debyeKappa
 from protonica.io import loadLog
@@ -157,8 +156,7 @@ def test_reference_energies_record_their_conditions_in_kelvin_and_mol_per_litre(
     for name, temperature, ionic in (("quantities", 300.0 * unit.kelvin, 100.0 * unit.millimolar),
                                      ("numbers", 300.0, 0.1)):
         path = str(tmp_path / f"{name}.json")
-        writeReferenceEnergies(path, {"CYS": {"default": 1.5}}, forcefield="other", waterModel="tip3p",
-                               model="charge_accumulation", temperature=temperature, ionicStrength=ionic)
+        ReferenceEnergies({"CYS": 1.5}, temperature=temperature, ionicStrength=ionic).save(path)
         conditions = json.load(open(path))["metadata"]["conditions"]
         assert conditions["temperature"] == pytest.approx(300.0)
         assert conditions["ionic_strength"] == pytest.approx(0.1)

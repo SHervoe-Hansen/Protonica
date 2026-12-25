@@ -786,7 +786,6 @@ def test_lennard_jones_parameters_another_file_redefines_reach_the_states(tmp_pa
     """The states take a type's parameters from the force field as it stands, which is what
     createSystem uses, and then they are no longer the states of their own file alone."""
     from openmm import NonbondedForce, unit
-    from protonica.titration_data import TitrationSite, foreignStateSources
 
     acid = _write_ff(tmp_path, _PLAIN_ACID.format(protons=_ACID_PROTONS.format(g_k="0.0")), "acid.xml")
     redefined = _write_ff(tmp_path, """
@@ -811,9 +810,7 @@ def test_lennard_jones_parameters_another_file_redefines_reach_the_states(tmp_pa
         return in_system, (params.sigma, params.epsilon), state.source
 
     def sources(forcefield):
-        site = TitrationSite(residueIndex=0, residueName="ACD", currentState=0,
-                             protonationStates=forcefield.getResidueStates("ACD"))
-        return foreignStateSources([site])
+        return sorted({state.source for state in forcefield.getResidueStates("ACD")})
 
     # Alone, and with the other file loaded first (the type's last definition is the acid's own):
     # the file's parameters, and states that are the file's.

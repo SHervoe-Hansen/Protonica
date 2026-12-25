@@ -142,8 +142,10 @@ estimates = calibrateSite(sim, CalibrationProtocol(equilibrationSteps=25_000,
 
 `buildSolvatedModelCompound(..., engine=HybridGBEngine())` finds the shipped hybrid reference table
 unless `referenceEnergies=` is given; to calibrate, pass an empty one, as the top-level
-{func}`~protonica.calibration.calibrateReferenceEnergies` does. It takes
-`solvation={"engine": HybridGBEngine()}` and writes the file under the hybrid name.
+{func}`~protonica.calibration.calibrateReferenceEnergies` does. With
+`solvation={"engine": HybridGBEngine()}` that function returns the table of this engine, labelled with
+its `referenceModel`; the ionic strength it records is the GB salt, and its `gb` record holds the other
+settings of the engine, among them the carboxylate radius that a simulation compares.
 
 ## What it is and is not
 

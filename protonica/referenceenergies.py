@@ -289,12 +289,13 @@ def _hybridMismatches(table: "ReferenceEnergies", titrationSites: Sequence[Any],
     # The carboxylate oxygens' GB radius is part of what an AS4/GL4 hybrid reference energy is,
     # and nothing else depends on it.
     gb = table._metadata.get("gb")
-    radius = gb.get("carboxylate_radius_nm") if isinstance(gb, Mapping) else None
+    recorded = isinstance(gb, Mapping) and "carboxylate_radius_nm" in gb     # (None is the standard radius)
+    radius = gb["carboxylate_radius_nm"] if recorded else None
     wanted = engine.carboxylateRadius
     same = (radius is None and wanted is None) or (
         radius is not None and wanted is not None
         and math.isclose(float(radius), wanted, abs_tol=1e-9))
-    if not same and not (recordedOnly and radius is None) and any(
+    if not same and (recorded or not recordedOnly) and any(
             site.residueName in CARBOXYLATE_RESIDUES for site in titrationSites):
         found.append(
             f"they were calibrated with the carboxylate-oxygen GB radius at "
@@ -514,6 +515,7 @@ class ReferenceEnergies:
                                  f"of ReferenceEnergies write those records.")
             self._metadata.update(copy.deepcopy(dict(metadata)))
         self._residues: Dict[str, Dict[str, float]] = {}
+        self._calibrations: Dict[str, Dict[str, Any]] = {}      # see getChannelCalibration
         if energies is not None:
             if not isinstance(energies, Mapping):
                 raise TypeError(f"energies must map residues to energies, got "
@@ -660,6 +662,46 @@ class ReferenceEnergies:
                            f"holds {', '.join(self._residues) or 'none'})")
         return list(channels)
 
+    def getChannelCalibration(self, residue: str, proton: Optional[str] = None) -> Any:
+        """
+        What the calibration that made this table measured for a residue's proton: the estimate,
+        its standard error and, where the channel was validated, the protonated fraction, the
+        refined value and the pKa it was titrated at.
+
+        The table that :func:`~protonica.calibration.calibrateReferenceEnergies` returns has
+        this, and a :meth:`copy` of it. It is not written to a file, so a table that was read has
+        none, and :meth:`setReferenceEnergy` does not change it: it is a record of what was
+        measured, and the table's own value may be another by now.
+
+        Parameters
+        ----------
+        residue : str
+            The residue, by the key of its titration site.
+        proton : str, optional
+            The titratable proton, looked up as :meth:`getReferenceEnergy` looks it up: the
+            residue's default channel answers for a proton without a channel of its own, and for
+            ``None``.
+
+        Returns
+        -------
+        ChannelCalibration
+            See :class:`protonica.calibration.ChannelCalibration`.
+
+        Raises
+        ------
+        KeyError
+            If nothing was measured for it, in this table.
+        """
+        channels = self._calibrations.get(_name(residue, "A residue"), {})
+        for name in (_channel(proton), DEFAULT):
+            if name in channels:
+                return channels[name]
+        measured = ", ".join(f"{key}:{name}" for key, names in self._calibrations.items()
+                             for name in names)
+        raise KeyError(
+            f"no calibration of {residue}:{_channel(proton)} is kept with this table (it has "
+            f"{measured or 'none: it was made by hand or read from a file, which does not hold them'})")
+
     def asDict(self) -> Dict[str, Any]:
         """
         The table as a file holds it: ``{"metadata": {...}, "residues": {residue: {proton or
@@ -705,12 +747,14 @@ class ReferenceEnergies:
         return cls._fromFile(dict(table), "the mapping")
 
     def copy(self) -> "ReferenceEnergies":
-        """A table of its own with the same energies and the same metadata."""
+        """A table of its own with the same energies, the same metadata and the same calibrations
+        (:meth:`getChannelCalibration`)."""
         return copy.deepcopy(self)
 
     def __eq__(self, other: Any) -> bool:
         """Two tables are equal when they hold the same energies under the same residues and
-        protons, and the same metadata."""
+        protons, and the same metadata. (What a calibration measured beside them,
+        :meth:`getChannelCalibration`, is not compared.)"""
         if not isinstance(other, ReferenceEnergies):
             return NotImplemented
         return self._residues == other._residues and self._metadata == other._metadata
@@ -791,6 +835,7 @@ class ReferenceEnergies:
         table = cls.__new__(cls)
         table._metadata = copy.deepcopy(payload["metadata"])
         table._residues = {}
+        table._calibrations = {}
         for residue, channels in payload["residues"].items():
             if not isinstance(channels, dict):
                 raise ValueError(f"In {shown}, the entry of residue {residue!r} has to map "

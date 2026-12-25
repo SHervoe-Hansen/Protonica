@@ -36,7 +36,7 @@ from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
 from protonica.calibration import (
     CalibrationProtocol, buildSolvatedModelCompound, channelChargingFreeEnergy, channelEdges,
-    channelMicrostates, macrostateChargingFreeEnergy, writeReferenceEnergies,
+    channelMicrostates, macrostateChargingFreeEnergy,
 )
 from protonica.referenceenergies import ReferenceEnergies
 
@@ -71,11 +71,12 @@ result = macrostateChargingFreeEnergy(sim, protonated, deprotonated, protocol)
 print(f"dG_ref({site.residueName}) = {result.deltaG:.2f} +/- {result.std:.2f} kJ/mol")
 print(f"worst adjacent-window overlap: {result.overlapMin:.3f}")
 
-# 4. Write it in the schema the simulation reads.
-writeReferenceEnergies("my_reference_energies.json",
-                         {site.residueName: {"default": result.deltaG}},
-                         forcefield="amber10",   # the force field calibrated: label yours with its own name
-                         waterModel="tip3p", model="charge_accumulation")
+# 4. Keep it as a table, labelled with what it was calibrated for, and write it to a file.
+table = ReferenceEnergies({site.referenceKey: result.deltaG},
+                          forcefield="amber10",   # the force field calibrated: label yours with its own name
+                          waterModel="tip3p", model="charge_accumulation",
+                          temperature=298.15 * u.kelvin)
+table.save("my_reference_energies.json")
 ```
 
 Two features of that `"default"` channel are worth knowing, because they are what makes the calibration
@@ -104,7 +105,39 @@ so it requires two calibrations, and the pair is what the titration later select
 for key in ("HD1", "HE2"):
     protonated, deprotonated = channelMicrostates(site, key)
     result = macrostateChargingFreeEnergy(sim, protonated, deprotonated, protocol)
+    table.setReferenceEnergy(site.referenceKey, result.deltaG, proton=key)
 ```
+
+## Several compounds in one call
+
+{func}`~protonica.calibration.calibrateReferenceEnergies` does all of this for a set of structures and
+returns the table. With `validate=True` it also titrates every channel at `pH = pKa` and keeps the
+fraction of the run in which the compound was protonated:
+
+```python
+from protonica.calibration import calibrateReferenceEnergies, discoverModelCompounds
+
+table = calibrateReferenceEnergies(
+    discoverModelCompounds(),                     # the six capped residues in protonica/data/pdbs
+    [os.path.join(DATA_DIR, "amber10-constph.xml"), "tip3p.xml"],
+    protocol=protocol, validate=True, refineRounds=0,
+    solvation={"pressure": 1.0 * u.bar, "equilibrationSteps": 50000})
+table.save("my_reference_energies.json")
+
+measured = table.getChannelCalibration("HIP", proton="HD1")
+print(measured.deltaG, measured.std, measured.fractionProtonated)
+```
+
+Without `refineRounds=0` each value is also moved by what its titration finds, until half of the run is
+protonated. That is right for a residue with one channel and wrong for histidine: at the pKa of one of
+its protons the other one leaves as well, so with the right table the residue is protonated for 44 % of
+the run at pH 6.5 and for 17 % at pH 7.1, not for half of it. Keep the estimates of histidine.
+
+The table comes back labelled, and the labels are read from what was built: the force field from the
+file the protonation states came from, the water model from the water in the box, the model from the
+engine. A constant-pH force field of your own has no name until you give it one, `forcefield="mine"`. A
+label that the data does not have, or that is not what the data says, is a `UserWarning` as soon as the
+compound is built, before the hours of sampling.
 
 ## Chain termini
 
@@ -130,9 +163,8 @@ degeneracy-free convention seen from the other end:
 site = sim.titrationSites[0]
 edges, side = channelEdges(site, "default")           # [(0, 1), (0, 2)], "deprotonated"
 result = channelChargingFreeEnergy(sim, edges, side, protocol)
-writeReferenceEnergies("my_reference_energies.json",
-                         {site.referenceKey: {"default": result.deltaG}},   # "NTERM_PRO"
-                         forcefield="ff19sb", waterModel="opc", model="charge_accumulation")
+table = ReferenceEnergies({site.referenceKey: result.deltaG},                # "NTERM_PRO"
+                          forcefield="ff19sb", waterModel="opc", model="charge_accumulation")
 ```
 
 For OPC, add `extraForcefieldFiles=["amber19/opc.xml"]` and `waterModel="tip4pew"`. `addSolvent` places
@@ -140,7 +172,7 @@ four-site water with the TIP4P-Ew geometry, and the OPC file supplies its parame
 
 ## Using and checking the result
 
-Pass the file to the simulation when you build it, as `referenceEnergies=` of
+Pass the table or its file to the simulation when you build it, as `referenceEnergies=` of
 {class}`~protonica.cphsimulation.CpHSimulation` or of
 {func}`~protonica.calibration.buildSolvatedModelCompound`:
 
@@ -148,8 +180,8 @@ Pass the file to the simulation when you build it, as `referenceEnergies=` of
 # ... CpHSimulation(..., referenceEnergies="my_reference_energies.json")
 ```
 
-The file is read into a {class}`~protonica.referenceenergies.ReferenceEnergies`, which can be made
-beforehand as well (`ReferenceEnergies.load("my_reference_energies.json")`) and passed in its place.
+A file is read into a {class}`~protonica.referenceenergies.ReferenceEnergies`, as
+`ReferenceEnergies.load("my_reference_energies.json")` reads it.
 
 Without it a simulation looks for the bundled table of its own force field, water model and engine
 (see {doc}`titration-settings`), and is not made where there is none: the table of another force

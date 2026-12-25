@@ -21,7 +21,7 @@ from protonica.referenceenergies import ReferenceEnergies
 BUNDLED = sorted(str(path.relative_to(DATA_DIR / "reference_energies")).replace(os.sep, "/")
                  for path in (DATA_DIR / "reference_energies").glob("*/*.json"))
 
-# What the writer of the calibration module wrote for this table before the class took its place
+# What the calibration module's writer of files wrote for this table before the class took its place
 # (protonica.calibration.writeReferenceEnergies at commit 3d61ab6), to the character.
 AS_THE_WRITER_WROTE_IT = """{
   "metadata": {
@@ -145,12 +145,8 @@ def test_a_table_made_in_memory_is_written_as_the_writer_wrote_it(tmp_path):
                               temperature=300.0 * unit.kelvin, ionicStrength=150.0 * unit.millimolar,
                               description="by hand")
     assert _written(table) == AS_THE_WRITER_WROTE_IT
-    # and the function that writes through it still does
-    from protonica.calibration import writeReferenceEnergies
     path = tmp_path / "written.json"
-    writeReferenceEnergies(str(path), {"CYS": {"default": 1.5}, "HIP": {"HD1": 2, "HE2": -3.25}},
-                           forcefield="other", waterModel="tip3p", model="charge_accumulation",
-                           temperature=300.0, ionicStrength=0.15, modelDescription="by hand")
+    table.save(path)
     assert path.read_text(encoding="utf-8") == AS_THE_WRITER_WROTE_IT
     # what it writes is read back as the same table
     again = ReferenceEnergies.load(str(path))
@@ -437,6 +433,49 @@ def test_the_residues_of_a_table_and_what_each_has_values_under_are_listed():
         table.getChannels("ASP")
     with pytest.raises(TypeError, match="must be given by name"):
         table.getChannels(None)
+
+
+def _calibrated_table():
+    """A table as the calibration returns it, with what was measured for each channel beside it."""
+    from protonica.calibration import ChannelCalibration
+    measured = {"CYS": {"default": ChannelCalibration(1.0, 0.1, 0.55, 1.5, 8.5)},
+                "HIP": {"HD1": ChannelCalibration(2.0, 0.2), "HE2": ChannelCalibration(3.0, 0.3)}}
+    table = ReferenceEnergies({residue: {key: channel.value for key, channel in channels.items()}
+                               for residue, channels in measured.items()})
+    table._calibrations = measured
+    return table, measured
+
+
+def test_what_a_calibration_measured_is_read_by_residue_and_proton():
+    table, measured = _calibrated_table()
+    assert table.getReferenceEnergy("CYS") == 1.5            # the refined value is the table's
+    assert table.getChannelCalibration("CYS") is measured["CYS"]["default"]
+    # looked up as a value is: the residue's default answers for a proton without a channel
+    assert table.getChannelCalibration("CYS", proton="HG") is measured["CYS"]["default"]
+    assert table.getChannelCalibration("HIP", proton="HE2") is measured["HIP"]["HE2"]
+    for residue, proton, named in (("HIP", None, "HIP:default"), ("HIP", "HZ1", "HIP:HZ1"), ("AS4", None, "AS4:default")):
+        with pytest.raises(KeyError, match=rf"no calibration of {named} is kept with this table \(it has "
+                                           r"CYS:default, HIP:HD1, HIP:HE2\)"):
+            table.getChannelCalibration(residue, proton)
+    with pytest.raises(TypeError, match="A residue must be given by name"):
+        table.getChannelCalibration(3)
+
+
+def test_what_a_calibration_measured_stays_what_it_was_and_is_not_written():
+    table, measured = _calibrated_table()
+    table.setReferenceEnergy("CYS", 7.0)
+    assert table.getChannelCalibration("CYS").value == 1.5 and table.getReferenceEnergy("CYS") == 7.0
+    # a copy has it as well, its own; a file does not hold it, and a table that is read has none
+    copied = table.copy()
+    assert copied.getChannelCalibration("CYS") == measured["CYS"]["default"]
+    assert copied.getChannelCalibration("CYS") is not measured["CYS"]["default"]
+    assert set(table.asDict()) == {"metadata", "residues"}
+    again = ReferenceEnergies.load(io.StringIO(_written(table)))
+    assert again == table                                    # (nor is it compared)
+    for other in (again, ReferenceEnergies({"CYS": 7.0}), ReferenceEnergies.fromDict(table.asDict())):
+        with pytest.raises(KeyError, match="no calibration of CYS:default is kept with this table .it has none: it was "
+                                           "made by hand or read from a file, which does not hold them"):
+            other.getChannelCalibration("CYS")
 
 
 def test_the_module_is_imported_without_openmm():
