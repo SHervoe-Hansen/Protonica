@@ -120,7 +120,7 @@ def _macrostate_groups(site: Any) -> Dict[Any, List[int]]:
     carry distinct keys and are sampled as separate macrostates.
 
     The key is each state's :attr:`~protonica.titration_data.ProtonationState.macrostate`
-    (its pKa signature, set by :func:`protonica.titration.assignMacrostates`). When that is
+    (its channel signature, set by :func:`protonica.titration.assignMacrostates`). When that is
     ``None`` -- e.g. sites built directly in a unit test, or residues without pKa data --
     the state falls back to its proton count, recovering the plain stoichiometry grouping.
 
@@ -149,10 +149,10 @@ def _macrostates_by_proton_count(site: Any) -> Dict[int, List[List[int]]]:
 
     Each ``macrostate_group`` is the microstate-index list of one macrostate (from
     :func:`_macrostate_groups`); the microstates of a macrostate all share its proton count (its
-    pKa signature carries one entry per bound proton), so the bucketing is well defined. A proton
-    transfer uses this to choose a target MACROSTATE uniformly among those at the wanted proton
-    count, so distinct tautomers at one proton count (histidine HID vs HIE) are separate targets --
-    NOT lumped together the way :func:`_proton_count_groups` would lump them.
+    channel signature carries one entry per bound proton), so the bucketing is well defined. A
+    proton transfer uses this to choose a target MACROSTATE uniformly among those at the wanted
+    proton count, so distinct tautomers at one proton count (histidine HID vs HIE) are separate
+    targets -- NOT lumped together the way :func:`_proton_count_groups` would lump them.
 
     Parameters
     ----------

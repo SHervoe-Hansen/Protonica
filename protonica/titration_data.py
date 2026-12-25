@@ -219,8 +219,8 @@ class ProtonationState:
         States that share a key are representationally degenerate (e.g. a carboxylate's
         syn/anti microstates) and are collapsed by ``SingleSiteMove``; distinct tautomers
         (HID vs HIE) carry distinct keys and are sampled as separate macrostates. The key
-        is the state's pKa signature, assigned by
-        :func:`protonica.titration.assignMacrostates`. Left ``None`` when unassigned, in
+        is the state's channel signature (the pKa entries of the protons it carries, by
+        their names), assigned by :func:`protonica.titration.assignMacrostates`. Left ``None`` when unassigned, in
         which case the move base falls back to grouping by :attr:`protonCount`.
 
         See Also

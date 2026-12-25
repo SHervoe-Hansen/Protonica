@@ -63,11 +63,13 @@ experimental assignment, in which HIE, the Nε2-H tautomer, is the favoured neut
 other way round, 6.5 for HIP to HID and 7.1 for HIP to HIE, so exchange them when a histidine is to be
 compared with an Amber run.
 
-One caveat is worth stating. The grouping of degenerate microstates into macrostates is computed once,
-when the simulation is constructed, from the pKa values in force at that moment. Overriding a pKa
-afterwards shifts the acceptance bias immediately, because it is read live, but it does not regroup the
-macrostates. For a residue with distinct tautomer channels, of which histidine has two, change the pKa
-before constructing the simulation so that the grouping remains consistent with the value used.
+One caveat is worth stating. Which microstates are grouped into one macrostate follows the entries of
+this table and not the values they hold: the protons that share an entry, such as the four placements
+of a carboxylate's proton under `"default"`, are one form, and protons that have an entry each, such as
+histidine's two, are forms of their own, also where the two values are equal. The grouping is computed
+once, when the simulation is constructed. Overriding a value afterwards shifts the acceptance bias
+immediately, because it is read live, and leaves the grouping as it should be; an entry added for a
+proton that had none of its own does not regroup the states.
 
 ## The move set
 

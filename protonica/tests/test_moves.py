@@ -1044,9 +1044,9 @@ def test_partition_mixture_kernel_is_reversible(ff):
 # =========================================================
 # Macrostate identity -- histidine tautomers as SEPARATE macrostates
 #
-# assignMacrostates() (tested in test_titration.py) labels each microstate with its pKa
+# assignMacrostates() (tested in test_titration.py) labels each microstate with its channel
 # signature. A carboxylate's syn/anti microstates share one signature and stay collapsed;
-# histidine's HID and HIE have DIFFERENT pKa, so they carry distinct labels and must be
+# histidine's HID and HIE have a pKa entry EACH, so they carry distinct labels and must be
 # sampled as two separate macrostates -- not lumped into one degenerate pc=1 macrostate the
 # way grouping by proton count alone would. SingleSiteMove groups by that label (falling
 # back to proton count when unlabeled, which is what every test above relies on). These
@@ -1055,7 +1055,7 @@ def test_partition_mixture_kernel_is_reversible(ff):
 # =========================================================
 
 def _labeled_his_site(e_hip=0.0, e_hid=0.0, e_hie=0.0):
-    """A minimal histidine site with pKa-signature macrostate labels already assigned.
+    """A minimal histidine site with channel-signature macrostate labels already assigned.
 
     Three macrostates, each a single microstate: the HIP cation (both protons, pc=2) and
     the two neutral tautomers HID / HIE (pc=1) carrying DISTINCT labels, so SingleSiteMove
@@ -1064,9 +1064,9 @@ def _labeled_his_site(e_hip=0.0, e_hid=0.0, e_hie=0.0):
     return TitrationSite(
         residueIndex=0, residueName="HIP",
         protonationStates=[
-            ProtonationState(protonCount=2, macrostate=(6.5, 7.1)),   # HIP
-            ProtonationState(protonCount=1, macrostate=(6.5,)),       # HID
-            ProtonationState(protonCount=1, macrostate=(7.1,)),       # HIE
+            ProtonationState(protonCount=2, macrostate=("HD1", "HE2")),   # HIP
+            ProtonationState(protonCount=1, macrostate=("HD1",)),         # HID
+            ProtonationState(protonCount=1, macrostate=("HE2",)),         # HIE
         ],
         currentState=0,
     )
@@ -1082,7 +1082,7 @@ def _single_site_q_row_by_macrostate(states):
 
 
 def test_macrostate_groups_split_labeled_tautomers_but_fall_back_without_labels():
-    """_macrostate_groups keys on the pKa-signature label; unlabeled states fall back to pc."""
+    """_macrostate_groups keys on the channel-signature label; unlabeled states fall back to pc."""
     groups = _macrostate_groups(_labeled_his_site())
     assert len(groups) == 3                                    # HIP, HID, HIE all distinct
     assert all(len(members) == 1 for members in groups.values())

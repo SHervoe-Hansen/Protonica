@@ -58,25 +58,32 @@ from .moves import MoveSet, Proposal
 
 def assignMacrostates(sites: List[TitrationSite], pKaMap: Dict[str, Any]) -> None:
     """
-    Annotate every protonation state with its macrostate identity (pKa signature).
+    Annotate every protonation state with its macrostate identity (channel signature).
 
-    A state's macrostate is the sorted tuple of reference pKa values of the titratable
-    protons it carries (a proton is "carried" when its partial charge is non-zero in that
-    state). States sharing a signature are representationally degenerate and are collapsed
-    into one macrostate by :class:`~protonica.moves.SingleSiteMove`; states with distinct
-    signatures are sampled as separate macrostates. This is exactly the physical rule that
-    the number of distinct pKa values a residue has equals its number of macrostates:
+    A state's macrostate is the sorted tuple of the channels of the titratable protons it
+    carries (a proton is "carried" when its partial charge is non-zero in that state). A
+    proton's channel is the entry its reference pKa is read from: the proton's own name where
+    the residue has an entry for it, and ``"default"``, the entry that serves every titratable
+    proton without one of its own, otherwise. States sharing a signature are representationally
+    degenerate and are collapsed into one macrostate by
+    :class:`~protonica.moves.SingleSiteMove`; states with distinct signatures are sampled as
+    separate macrostates. The entries of a residue's pKa therefore say which of its states are
+    one form:
 
-    * a carboxylate has one pKa, so all four syn/anti protonated microstates map to the
-      single signature ``(pKa,)`` and collapse (the deprotonated state maps to ``()``);
-    * histidine has two pKa values, keyed by the proton each channel removes (``HE2`` for
-      HIP->HID, ``HD1`` for HIP->HIE), so HID -> ``(pKa_HD1,)`` and HIE -> ``(pKa_HE2,)`` are
-      distinct, while HIP -> ``(pKa_HD1, pKa_HE2)``. A tautomer's label is thus the pKa of the
-      proton it KEEPS, which is the pKa of the channel leading to the OTHER tautomer.
+    * a carboxylate has one entry, ``default``, so all four syn/anti protonated microstates map
+      to the single signature ``("default",)`` and collapse (the deprotonated state maps to
+      ``()``);
+    * histidine has two, keyed by the proton each channel removes (``HE2`` for HIP->HID,
+      ``HD1`` for HIP->HIE), so HID -> ``("HD1",)`` and HIE -> ``("HE2",)`` are distinct, while
+      HIP -> ``("HD1", "HE2")``. A tautomer's label is thus the proton it KEEPS, whose entry is
+      the pKa of the channel leading to the OTHER tautomer.
 
-    The pKa is resolved by titratable-atom name (falling back to the residue ``default``),
-    the same lookup :func:`protonationBias` uses, so the grouping and the acceptance bias
-    stay consistent. The signature is written to
+    The channel is resolved by titratable-atom name (falling back to the residue ``default``),
+    the same lookup :func:`protonationBias` uses, so the grouping and the acceptance bias stay
+    consistent. The values do not enter: two channels that hold the same pKa are still two
+    (HID and HIE would each lose a factor of two against HIP if they were collapsed, since
+    the moves leave the degeneracy inside a macrostate uncorrected), and a value that is changed
+    afterwards leaves the grouping as it is. The signature is written to
     :attr:`~protonica.titration_data.ProtonationState.macrostate` in place.
 
     Parameters
@@ -90,7 +97,8 @@ def assignMacrostates(sites: List[TitrationSite], pKaMap: Dict[str, Any]) -> Non
     -----
     A site whose titratable protons are not identifiable as charge-toggling dummies, or a
     residue absent from ``pKaMap``, is left unannotated (``macrostate = None``); the move
-    base then falls back to grouping that site by proton count.
+    base then falls back to grouping that site by proton count. So is a state that carries a
+    proton without a pKa (neither an entry of its own nor a ``default``).
     """
     residues = pKaMap.get("residues", {})
     for site in sites:
@@ -104,11 +112,11 @@ def assignMacrostates(sites: List[TitrationSite], pKaMap: Dict[str, Any]) -> Non
             resolved = True
             for atom in state.atoms:
                 if atom.name in titratable and atom.nonbondedParams.charge != 0:
-                    pka = res.get(atom.name, res.get("default"))
-                    if pka is None:
+                    channel = atom.name if atom.name in res else "default"
+                    if res.get(channel) is None:
                         resolved = False
                         break
-                    signature.append(float(pka))
+                    signature.append(channel)
             state.macrostate = tuple(sorted(signature)) if resolved else None
 
 
@@ -393,7 +401,7 @@ class TitrationManager:
                 f"the acceptance expects 'kJ/mol'."
             )
 
-        # Label every microstate with its macrostate (pKa signature) so SingleSiteMove
+        # Label every microstate with its macrostate (channel signature) so SingleSiteMove
         # collapses representationally degenerate microstates but keeps distinct tautomers
         # (e.g. histidine HID vs HIE) as separate macrostates.
         assignMacrostates(self.titrationData.titrationSites, self.pKaMap)

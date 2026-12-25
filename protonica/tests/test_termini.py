@@ -782,8 +782,8 @@ def test_the_pka_and_the_reference_energy_are_the_familys(ff):
                         moveSet=MoveSet(pairProbability=0.0),
                         referenceEnergies=_gref({"NTERM": 11.0, "CTERM_GLY": -7.0}))
     n_site, c_site = sim.titration.titrationData.titrationSites
-    assert [s.macrostate for s in n_site.protonationStates] == [(8.0,), ()]
-    assert [s.macrostate for s in c_site.protonationStates] == [(), (3.67,), (3.67,), (3.67,), (3.67,)]
+    assert [s.macrostate for s in n_site.protonationStates] == [("default",), ()]
+    assert [s.macrostate for s in c_site.protonationStates] == [()] + 4 * [("default",)]
     rt = (u.MOLAR_GAS_CONSTANT_R * 300 * u.kelvin).in_units_of(u.kilojoule_per_mole)
     # a map keyed by the residue templates has nothing for the family
     with pytest.raises(ValueError, match="No reference energy defined for NTERM"):
@@ -812,7 +812,7 @@ def test_the_neutral_n_terminal_proline_is_one_macrostate_of_two_invertomers(ff)
     assert sorted(site.getTitratableHydrogens()) == ["H2", "H3"]
     with open(os.path.join(str(DATA_DIR), "pKa.json")) as fh:
         assignMacrostates(sites, json.load(fh))
-    assert [s.macrostate for s in site.protonationStates] == [(8.0, 8.0), (8.0,), (8.0,)]
+    assert [s.macrostate for s in site.protonationStates] == [("default", "default"), ("default",), ("default",)]
     # both invertomers are deprotonations of the same channel
     rt = (u.MOLAR_GAS_CONSTANT_R * 300 * u.kelvin).in_units_of(u.kilojoule_per_mole)
     with open(os.path.join(str(DATA_DIR), "pKa.json")) as fh:

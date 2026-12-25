@@ -14,8 +14,8 @@ construction.
 ## Macrostates, microstates, and degeneracy
 
 A titratable group is described at two levels. Its *macrostate* is the physically distinct protonation
-form, identified by which protons it carries and therefore by the reference $\mathrm{p}K_a$ that governs
-them. Its *microstates* are the interchangeable ways the force field represents that one form. The
+form, identified by which protons it carries and therefore by the reference $\mathrm{p}K_a$ entries
+that govern them. Its *microstates* are the interchangeable ways the force field represents that one form. The
 number of microstates in a macrostate is its degeneracy $g$.
 
 The carboxylate is the canonical example. A protonated aspartate or glutamate carries one titratable
@@ -29,12 +29,15 @@ Not every set of states at the same proton count is degenerate in this way. The 
 histidine, HID and HIE, differ in which ring nitrogen is protonated and therefore titrate with different
 $\mathrm{p}K_a$ values. They are genuinely distinct macrostates rather than interchangeable microstates,
 and must be sampled as such. Protonica draws the distinction with a single rule: a state's macrostate is
-the sorted tuple of the reference $\mathrm{p}K_a$ values of the protons it carries. A carboxylate has
-one $\mathrm{p}K_a$, so its four protonated placements share the signature $(\mathrm{p}K_a)$ and
-collapse to one macrostate, while the deprotonated state maps to the empty tuple. Histidine has two, so
-HID $\to (\mathrm{p}K_{a,\delta})$ and HIE $\to (\mathrm{p}K_{a,\varepsilon})$ remain distinct, and the
-doubly protonated HIP $\to (\mathrm{p}K_{a,\delta}, \mathrm{p}K_{a,\varepsilon})$ is a third. The number
-of distinct $\mathrm{p}K_a$ values a residue possesses is the number of macrostates it can occupy.
+the sorted tuple of the *channels* of the protons it carries, where a proton's channel is the entry its
+reference $\mathrm{p}K_a$ is read from, its own where the residue has one entry per proton and the
+residue's single entry otherwise. A carboxylate has one entry, so its four protonated placements share
+one signature and collapse to one macrostate, while the deprotonated state maps to the empty tuple.
+Histidine has two, named after the proton each removes, so HID $\to (\mathrm{H}\delta 1)$ and HIE
+$\to (\mathrm{H}\varepsilon 2)$ remain distinct, and the doubly protonated HIP
+$\to (\mathrm{H}\delta 1, \mathrm{H}\varepsilon 2)$ is a third. It is the entries that make the
+distinction and not the values they hold: two channels with the same $\mathrm{p}K_a$ are two tautomers
+still, and a $\mathrm{p}K_a$ can be changed without changing which states are one form.
 
 ## Balanced proposals keep the populations degeneracy-free
 

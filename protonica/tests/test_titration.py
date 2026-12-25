@@ -150,12 +150,13 @@ def test_attempt_counters_track_accept_and_reject_and_reset(dummy_simulation, mo
 
 
 # ---------------------------------------------------------------------------
-# assignMacrostates: pKa-signature macrostate labels
+# assignMacrostates: channel-signature macrostate labels
 #
-# A microstate's macrostate is the sorted tuple of reference pKa values of the titratable
-# protons it carries. States sharing a signature are representationally degenerate and are
-# collapsed by SingleSiteMove; distinct tautomers get distinct signatures. The number of
-# distinct pKa values a residue has therefore equals its number of macrostates.
+# A microstate's macrostate is the sorted tuple of the channels of the titratable protons it
+# carries, a proton's channel being the entry its pKa is read from (its own name, or "default").
+# States sharing a signature are representationally degenerate and are collapsed by
+# SingleSiteMove; distinct tautomers get distinct signatures. The entries of a residue's pKa,
+# not the values they hold, say which states are one form.
 # ---------------------------------------------------------------------------
 
 _PKA_MAP = {"residues": {"AS4": {"default": 3.9}, "HIP": {"HD1": 6.5, "HE2": 7.1}}}
@@ -179,7 +180,7 @@ def test_assign_macrostates_collapses_carboxylate_placements():
     assignMacrostates([site], _PKA_MAP)
     labels = [s.macrostate for s in site.protonationStates]
     assert labels[0] == ()                        # deprotonated: no titratable proton present
-    assert labels[1] == labels[2] == (3.9,)       # both placements collapse to one macrostate
+    assert labels[1] == labels[2] == ("default",)  # both placements collapse to one macrostate
 
 
 def test_assign_macrostates_splits_histidine_tautomers():
@@ -194,10 +195,92 @@ def test_assign_macrostates_splits_histidine_tautomers():
     )
     assignMacrostates([site], _PKA_MAP)
     labels = [s.macrostate for s in site.protonationStates]
-    assert labels[0] == (6.5, 7.1)                # HIP carries both protons
-    assert labels[1] == (6.5,)                    # HID and HIE are DISTINCT macrostates
-    assert labels[2] == (7.1,)
+    assert labels[0] == ("HD1", "HE2")            # HIP carries both protons
+    assert labels[1] == ("HD1",)                  # HID and HIE are DISTINCT macrostates,
+    assert labels[2] == ("HE2",)                  # each named by the proton it keeps
     assert len(set(labels)) == 3
+
+
+def _histidine():
+    return TitrationSite(
+        residueIndex=0, residueName="HIP",
+        protonationStates=[
+            ProtonationState(atoms=[_proton("HD1", 0.4), _proton("HE2", 0.4)], protonCount=2),  # HIP
+            ProtonationState(atoms=[_proton("HD1", 0.4), _proton("HE2", 0.0)], protonCount=1),  # HID
+            ProtonationState(atoms=[_proton("HD1", 0.0), _proton("HE2", 0.4)], protonCount=1),  # HIE
+        ],
+        currentState=0,
+    )
+
+
+@pytest.mark.parametrize("hd1, he2", [(6.5, 7.1), (7.1, 6.5), (6.8, 6.8), (6.8, 6.8 + 1e-9), (0.0, 0.0)])
+def test_the_grouping_follows_the_entries_of_the_pka_and_not_their_values(hd1, he2):
+    # Two channels that hold the same pKa are two tautomers still. Grouped by the values, HID and
+    # HIE would be one macrostate at equal values, and each would lose a factor of two against HIP,
+    # since the moves leave the degeneracy inside a macrostate uncorrected: what a pKa means would
+    # turn from the channel's own into the residue's at the equality of two numbers.
+    from protonica.moves import _macrostate_groups
+    site = _histidine()
+    assignMacrostates([site], {"residues": {"HIP": {"HD1": hd1, "HE2": he2}}})
+    assert [s.macrostate for s in site.protonationStates] == [("HD1", "HE2"), ("HD1",), ("HE2",)]
+    assert sorted(_macrostate_groups(site).values()) == [[0], [1], [2]]
+
+
+def test_a_proton_without_an_entry_of_its_own_is_in_the_channel_of_the_default():
+    # ... and one that has an entry is a channel of its own beside the default's: the entries make
+    # the grouping, whatever they hold
+    site = _histidine()
+    assignMacrostates([site], {"residues": {"HIP": {"default": 6.8}}})
+    assert [s.macrostate for s in site.protonationStates] == [("default", "default"), ("default",), ("default",)]
+    assignMacrostates([site], {"residues": {"HIP": {"default": 6.8, "HE2": 6.8}}})
+    assert [s.macrostate for s in site.protonationStates] == [("HE2", "default"), ("default",), ("HE2",)]
+
+
+def test_every_bundled_residue_is_grouped_as_its_pka_values_grouped_it():
+    # The grouping was keyed on the values once (a state's macrostate was the tuple of the pKa of
+    # the protons it carries). For every residue template of the two bundled force fields the
+    # entries give the partition that the values gave: no residue of pKa.json has two entries with
+    # one value, and no sampling of a shipped residue changed with the key.
+    import copy
+    import json
+    from protonica import DATA_DIR
+    from protonica.cphforcefield import CpHForceField
+    from protonica.moves import _macrostate_groups
+
+    with open(DATA_DIR / "pKa.json", encoding="utf-8") as handle:
+        table = json.load(handle)
+
+    def by_value(site):
+        entry = table["residues"].get(site.referenceKey)
+        titratable = set(site.getTitratableHydrogens())
+        groups = {}
+        for k, state in enumerate(site.protonationStates):
+            carried = [a.name for a in state.atoms if a.name in titratable and a.nonbondedParams.charge != 0]
+            values = None if entry is None or not titratable else [entry.get(n, entry.get("default")) for n in carried]
+            key = int(state.protonCount or 0) if values is None or None in values else tuple(sorted(values))
+            groups.setdefault(key, []).append(k)
+        return sorted(groups.values())
+
+    seen, annotated = 0, 0
+    for name in ("amber10-constph.xml", "ff19SB-constph.xml"):
+        forcefield = CpHForceField(name)
+        for template, states in forcefield.protonationStates.items():
+            site = TitrationSite(0, template, copy.deepcopy(states), family=forcefield.getResidueFamily(template))
+            assignMacrostates([site], table)
+            assert sorted(_macrostate_groups(site).values()) == by_value(site), (name, template)
+            seen += 1
+            annotated += site.protonationStates[0].macrostate is not None
+    assert seen == 65 and annotated == 57                   # the eight without a pKa are nucleic residues
+    # ... and the three shapes there are, spelt out
+    shipped = CpHForceField("amber10-constph.xml")
+    partitions = {}
+    for template in ("AS4", "HIP", "LYS"):
+        site = TitrationSite(0, template, copy.deepcopy(shipped.protonationStates[template]))
+        assignMacrostates([site], table)
+        partitions[template] = [s.macrostate for s in site.protonationStates]
+    assert partitions["AS4"] == [(), ("default",), ("default",), ("default",), ("default",)]
+    assert partitions["HIP"] == [("HD1", "HE2"), ("HD1",), ("HE2",)]
+    assert sorted(partitions["LYS"]) == [(), ("default",)]  # one of the amine's protons is the one that goes
 
 
 def test_assign_macrostates_leaves_unknown_residue_unlabeled():
@@ -421,8 +504,11 @@ def test_assign_macrostates_partial_resolution_leaves_none():
     assignMacrostates([site], {"residues": {"HIP": {"HD1": 6.5}}})
     labels = [s.macrostate for s in site.protonationStates]
     assert labels[0] is None          # HIP carries HE2 (no pKa) -> unresolved
-    assert labels[1] == (6.5,)        # HID carries only HD1 -> resolved
+    assert labels[1] == ("HD1",)      # HID carries only HD1 -> resolved
     assert labels[2] is None          # HIE carries HE2 -> unresolved
+    # an entry without a value is no pKa either
+    assignMacrostates([site], {"residues": {"HIP": {"HD1": 6.5, "HE2": None}}})
+    assert [s.macrostate for s in site.protonationStates] == [None, ("HD1",), None]
 
 
 # ---------------------------------------------------------------------------
