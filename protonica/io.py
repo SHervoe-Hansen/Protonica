@@ -109,9 +109,20 @@ CHUNK_ITEMS = 65536
 # Low-level helpers
 # ============================================================
 
+def _file_key(path: str) -> Any:
+    """What a file is known by under whatever name, a link or a second name of it: its number on its disk, or
+    its full path where it has none (there is no file yet, or the file system does not number them)."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return os.path.realpath(path)
+    return (found.st_dev, found.st_ino) if found.st_ino else os.path.realpath(path)
+
+
 def _expand(paths: Union[str, "os.PathLike[str]", Iterable[Union[str, "os.PathLike[str]"]]]) -> List[str]:
     """Paths and glob patterns -> sorted, de-duplicated list of files; each of them must match something.
-    A name that a file has is that file, whatever it would match as a pattern."""
+    A name that a file has is that file, whatever it would match as a pattern, and a file that is found
+    under two names (``latest.pro``, a link to ``run3.pro``) counts once, under the first of them."""
     if isinstance(paths, (str, os.PathLike)):
         paths = [paths]
     files = set()
@@ -121,7 +132,7 @@ def _expand(paths: Union[str, "os.PathLike[str]", Iterable[Union[str, "os.PathLi
         if not matches:
             raise FileNotFoundError(f"No file matches {item!r}.")
         files.update(matches)
-    return sorted(files)
+    return sorted({_file_key(file): file for file in sorted(files, reverse=True)}.values())
 
 
 def _sync_file(f: BinaryIO) -> None:

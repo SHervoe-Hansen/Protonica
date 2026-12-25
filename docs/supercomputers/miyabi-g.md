@@ -55,10 +55,11 @@ That is not a broken installation, just the way to check it. If the line names a
 `mpi4py` was built against it (conda's own `mpi4py` is such a build; `--no-binary=mpi4py` forces the
 compilation), and under `mpirun` every rank believes it is rank 0 of 1.
 
-The test suite runs on the login node, on the CPU, in about a minute:
+The test suite runs on the login node, on the CPU, in less than ten minutes. The node is shared, so give OpenMM two
+threads, which are enough:
 
 ```bash
-pytest -q -m 'not slow'               # 839 passed with OpenMM 8.6.1, November 2026
+OPENMM_CPU_THREADS=2 pytest -q -m 'not slow'      # some 2800 tests; those that need CUDA are skipped
 ```
 
 The login nodes have no GPU, so OpenMM's platform list there is `['Reference', 'CPU']` and the CUDA

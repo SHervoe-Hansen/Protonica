@@ -56,7 +56,7 @@ from openmm import unit as u
 
 from ._quantities import checkedCount
 from .integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_FRICTION_VARIABLE,
-                         FREEZE_SELECTIONS, LATE_VIRTUAL_SITE_PLATFORMS, hasFreezeMask, hasVirtualSites,
+                         FREEZE_SELECTIONS, LATE_VIRTUAL_SITE_PLATFORMS, hasVirtualSites, isOwnPropagator,
                          SEGMENT_ORDER_PERTURB_FIRST, SEGMENT_ORDER_SYMMETRIC,
                          armNCMCSwitch, ncmcOnDeviceSwitch, readNCMCWork, splitPropagation)
 from .titration_data import Atom, ExceptionParams
@@ -633,11 +633,9 @@ def _refuseStaleVirtualSites(context: mm.Context, propagator, propagationSteps: 
     """
     if propagationSteps <= 0 or stepped:
         return
-    if not hasFreezeMask(propagator):
-        return                                   # a caller's own propagator: its business
     if context.getPlatform().getName() not in LATE_VIRTUAL_SITE_PLATFORMS:
         return
-    if hasVirtualSites(context.getSystem()):
+    if hasVirtualSites(context.getSystem()) and isOwnPropagator(propagator):    # (a caller's own is its business)
         raise ValueError(
             f"this System has virtual sites (a four-site water, say), and on the "
             f"{context.getPlatform().getName()} platform OpenMM places them only at the end of each "

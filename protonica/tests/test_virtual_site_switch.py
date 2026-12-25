@@ -257,6 +257,35 @@ def test_the_unrolled_and_plain_propagators_refuse_virtual_sites_on_reference(on
     assert ctx.getParameter(move._lambdas.globalName(0, 1)) == pytest.approx(0.0)
 
 
+@pytest.mark.parametrize("mask", [False, True])
+def test_a_propagator_of_the_caller_is_not_refused(mask):
+    # A stock integrator of OpenMM's places the virtual sites itself, and what a script wrote is its business,
+    # also with the variable that holds atoms fixed.
+    own = mm.VerletIntegrator(0.001)
+    if mask:
+        own = mm.CustomIntegrator(0.001)
+        own.addPerDofVariable("mobile", 1.0)
+        own.addComputePerDof("v", "v + mobile*dt*f/m")       # (one force evaluation, before anything moves)
+        own.addComputePerDof("x", "x + mobile*dt*v")
+        own.addConstrainPositions()
+    site = _three_state_site()
+    system, positions, nb = _system(four_site=True)
+    lambdas = ProtonationLambdas([site])
+    lambdas.register(nb)
+    compound = mm.CompoundIntegrator()
+    compound.addIntegrator(mm.LangevinMiddleIntegrator(300, 1, 0.001))
+    compound.addIntegrator(own)
+    context = mm.Context(system, compound, _REFERENCE)
+    context.setPositions(positions * u.nanometer)
+    context.setVelocitiesToTemperature(300 * u.kelvin, 4321)
+    lambdas.setStateVector(context, [site.currentState])
+    driver = NCMCDriver(numSegments=4, propagationKernel=PropagationKernel(stepsPerSegment=2))
+    start, _ = _phase_point(context)
+    work, _ = NCMCMove(context, compound, lambdas, driver=driver).run(Proposal(sites=[0], oldStates=[0], newStates=[1]))
+    assert np.isfinite(work.value_in_unit(u.kilojoule_per_mole))
+    assert (_phase_point(context)[0] != start).any()         # it did propagate
+
+
 def test_a_switch_that_does_not_propagate_is_not_refused():
     ctx, move = _context(SEGMENT_ORDER_PERTURB_FIRST, 0, 4, four_site=True, stepped=False)
     work, _ = move.run(Proposal(sites=[0], oldStates=[0], newStates=[1]))

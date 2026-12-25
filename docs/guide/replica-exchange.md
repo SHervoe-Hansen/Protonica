@@ -155,7 +155,12 @@ For every pH of the ladder it writes three files, named after the pH as in `pH_4
 
 The option `--out-prefix` replaces the `pH_` and may hold a directory, `--overwrite` replaces files
 that exist, and `--frame-log-suffix` names the frame logs when they were not given the usual
-`.frames.pro`. The frames of the replicas are matched by their simulation step, and at every step
+`.frames.pro`. While they are written, the files have `.unfinished` after their names. They take their
+names when all of them are complete, so a command that fails before that leaves the files that were there
+(and `--overwrite` needs the space for both). One that was killed leaves its unfinished files too: delete
+them before the next one.
+
+The frames of the replicas are matched by their simulation step, and at every step
 each pH of the ladder must be held by exactly one replica. If it is not, because the pattern misses a
 replica or also matches the files of another run, the command stops with an error instead of writing a
 trajectory with frames of another pH in it.
@@ -301,7 +306,9 @@ again, and a file that is appended to would hold them twice. (Replicas restored 
 numbered a second time; set `sim.currentStep` to go on counting.)
 
 The analysis takes the logs of all jobs at once, as every record holds its pH (of a second, independent exchange, in a
-call of its own). The trajectories are sorted one job at a time, since frames are matched by their step:
+call of its own). Only if the first job, or the first one at a pH, failed and was started again, leave out what the
+failed one logged: it looks like another exchange, and a part of the burn-in would be averaged. The trajectories are
+sorted one job at a time, since frames are matched by their step:
 
 ```bash
 protonica analyze "job*_replica_*.pro"

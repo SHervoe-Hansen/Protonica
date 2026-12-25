@@ -310,6 +310,221 @@ def test_a_file_that_was_not_there_when_they_were_looked_for_is_not_replaced(tmp
     with pytest.raises(FileExistsError):
         demuxXTC(trajectories, str(tmp_path / "of_"))
     assert loadLog(str(tmp_path / "of_3.0.frames.pro"))["system_name"] == "another's"
+    # ... and a trajectory. Nothing else is left behind then, neither a log without records nor an empty trajectory.
+    os.remove(tmp_path / "of_3.0.frames.pro")
+
+    def lookedAtTrajectories(outputs, inputs, overwrite):
+        look(outputs, inputs, overwrite)
+        (tmp_path / "of_3.0.xtc").write_bytes(b"another's")
+
+    monkeypatch.setattr(demux, "_check_outputs", lookedAtTrajectories)
+    with pytest.raises(FileExistsError):
+        demuxXTC(trajectories, str(tmp_path / "of_"))
+    assert (tmp_path / "of_3.0.xtc").read_bytes() == b"another's"
+    assert sorted(path.name for path in tmp_path.glob("*_*") if not path.name.startswith("replica_")) == [
+        "of_3.0.xtc", "pH_3.0.pro"]
+
+
+def _contents(folder):
+    return {name: (folder / name).read_bytes() for name in os.listdir(folder) if (folder / name).exists()}
+
+
+@pytest.mark.parametrize("link, said", [
+    ("another output", "Two of the files to write are the same file: "),
+    ("the input", "would be both read and written")])
+def test_a_file_that_goes_by_two_names_is_not_written_over(tmp_path, link, said):
+    trajectories = _replica_trajectories(tmp_path)
+    prefix = str(tmp_path / "pH_")
+    outputs = demuxXTC(trajectories, prefix)[1]
+    for make in (os.symlink, os.link):                   # a link, and a second name of the file itself
+        os.remove(outputs[0])
+        make(trajectories[1] if link == "the input" else outputs[2], outputs[0])
+        before = _contents(tmp_path)
+        with pytest.raises(ValueError, match=said):
+            demuxXTC(trajectories, prefix, overwrite=True)
+        assert _contents(tmp_path) == before
+
+
+def _sort_all(folder, *options):
+    """Sort the trajectories and the protonation logs of a folder in one command."""
+    files = [str(folder / "replica_*.xtc"), str(folder / "replica_*.pro")]
+    return main([*files, "--out-prefix", str(folder / "pH_"), *options])
+
+
+@pytest.mark.parametrize("there", [False, True])
+def test_a_call_that_fails_leaves_what_was_there(tmp_path, monkeypatch, capsys, there):
+    _replica_trajectories(tmp_path)
+    _replica_logs(tmp_path)
+    if there:                                                # the files of an earlier call, which are to be replaced
+        assert _sort_all(tmp_path) == 0
+        for name in os.listdir(tmp_path):
+            if name.startswith("pH_"):
+                (tmp_path / name).write_bytes(b"earlier " + name.encode())
+    before = _contents(tmp_path)
+
+    def fails(kind, message):
+        capsys.readouterr()
+        assert _sort_all(tmp_path, *["--overwrite"] * there) == 1
+        assert message in capsys.readouterr().err
+        assert _contents(tmp_path) == before, kind
+        left = sum(name.startswith("pH_") for name in os.listdir(tmp_path))
+        assert left == 9 * there + (kind == "link" and not there)
+
+    # One of the files to write is a link into a folder that is not there (a disk that was cleaned, say). It is found
+    # before any frame is copied.
+    copy = demux._write_frames
+    monkeypatch.setattr(demux, "_write_frames", lambda *args: pytest.fail("a frame was copied"))
+    for name in ("pH_4.5.xtc", "pH_4.5.pro"):
+        kept = before.pop(name, None)
+        if there:
+            os.remove(tmp_path / name)
+        os.symlink(tmp_path / "missing" / name, tmp_path / name)
+        fails("link", f"No such file or directory: '{os.path.realpath(tmp_path)}/missing/{name}.unfinished'")
+        os.remove(tmp_path / name)
+        if there:
+            before[name] = kept
+            (tmp_path / name).write_bytes(kept)
+    monkeypatch.setattr(demux, "_write_frames", copy)
+    # The disk is full, when some of the files are written already.
+    append = CpHMDLogWriter.appendRecord
+    written = []
+
+    def appended(writer, record, error=OSError(28, "No space left on device")):
+        written.append(writer.path)
+        if len(written) % 25 == 0:                           # (18 are records of frames)
+            raise error
+        append(writer, record)
+
+    monkeypatch.setattr(CpHMDLogWriter, "appendRecord", appended)
+    fails("disk", "No space left on device")
+    assert sorted({os.path.basename(path) for path in written}) == [
+        f"pH_{pH}{kind}.unfinished" for pH in ("2.0", "3.0", "4.5") for kind in (".frames.pro", ".pro")]
+    # An interrupt.
+    monkeypatch.setattr(CpHMDLogWriter, "appendRecord",
+                        lambda writer, record: appended(writer, record, error=KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        _sort_all(tmp_path, *["--overwrite"] * there)
+    assert _contents(tmp_path) == before
+    # The logs of the replicas do not belong together.
+    monkeypatch.setattr(CpHMDLogWriter, "appendRecord", append)
+    _log(tmp_path / "replica_1.pro", _records(1), 1, temperature_K=310.0)
+    before = _contents(tmp_path)
+    fails("header", "was run at another temperature than")
+
+
+def test_unfinished_files_are_those_of_a_call_that_is_running_or_was_killed(tmp_path, capsys):
+    _replica_trajectories(tmp_path)
+    _replica_logs(tmp_path)
+    another = tmp_path / "pH_3.0.pro.unfinished"
+    another.write_bytes(b"another's")
+    before = _contents(tmp_path)
+    for options in ((), ("--overwrite",)):
+        assert _sort_all(tmp_path, *options) == 1
+        assert f"error: {another} is there: another call is writing it, or one was killed." in capsys.readouterr().err
+        assert _contents(tmp_path) == before
+    another.unlink()
+    assert _sort_all(tmp_path) == 0 and len(loadLog(tmp_path / "pH_3.0.pro")["records"]) == 6
+
+
+def test_a_path_that_leads_nowhere_is_not_the_file_it_reads_like(tmp_path, monkeypatch):
+    # missing/../pH_3.0.pro is no file while there is no folder "missing", though pH_3.0.pro is there.
+    logs = _replica_logs(tmp_path)
+    there = tmp_path / "pH_3.0.pro"
+    there.write_bytes(b"earlier")
+    os.symlink(os.path.join("missing", "..", "pH_3.0.pro"), tmp_path / "of_3.0.pro")
+    os.symlink(os.path.join("missing", "..", "new.pro"), tmp_path / "to_3.0.pro")
+    os.symlink("on_3.0.pro", tmp_path / "on_3.0.pro")                      # a link to itself
+    before = sorted(os.listdir(tmp_path)), _contents(tmp_path)
+    for prefix in (os.path.join("missing", "..", "pH_"), os.path.join("missing", "..", "new_"), "of_", "to_", "on_"):
+        for overwrite in (False, True):
+            with pytest.raises(OSError) as refused:
+                demuxLogs(logs, str(tmp_path / prefix), overwrite=overwrite)
+            assert not isinstance(refused.value, FileExistsError)
+            assert (sorted(os.listdir(tmp_path)), _contents(tmp_path)) == before
+
+
+def test_a_file_that_is_replaced_keeps_its_permissions(tmp_path, monkeypatch):
+    trajectories = _replica_trajectories(tmp_path)
+    prefix = str(tmp_path / "pH_")
+    outputs = [path for output in demuxXTC(trajectories, prefix)[1] for path in (output, frameLogPath(output))]
+    for path, mode in zip(outputs, (0o600, 0o640, 0o644, 0o660, 0o664, 0o666)):
+        os.chmod(path, mode)
+    modes = [os.stat(path).st_mode for path in outputs]
+    demuxXTC(trajectories, prefix, overwrite=True)
+    assert [os.stat(path).st_mode for path in outputs] == modes and len(set(modes)) == 6
+    # Where the system does not allow that, it is replaced all the same.
+
+    def refused(*args, **options):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "chmod", refused)
+    (tmp_path / "pH_2.0.xtc").write_bytes(b"earlier")
+    demuxXTC(trajectories, prefix, overwrite=True)
+    assert len(indexXTC(outputs[0])) == 6
+    assert not [name for name in os.listdir(tmp_path) if name.endswith(".unfinished")]
+
+
+def test_no_unfinished_file_stays_when_one_cannot_take_its_place(tmp_path, monkeypatch):
+    logs = _replica_logs(tmp_path)
+    replace = os.replace
+
+    def refused(source, target):
+        if "3.0" in target:
+            raise PermissionError(1, "Operation not permitted", source, None, target)
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", refused)
+    with pytest.raises(PermissionError):
+        demuxLogs(logs, str(tmp_path / "pH_"))
+    assert sorted(set(os.listdir(tmp_path)) - {os.path.basename(path) for path in logs}) == ["pH_2.0.pro"]
+
+
+def test_only_a_file_is_replaced(tmp_path):
+    logs = _replica_logs(tmp_path)
+    for make in (lambda path: os.symlink(os.devnull, path), os.mkdir):
+        make(tmp_path / "pH_3.0.pro")
+        with pytest.raises(ValueError, match=r"pH_3\.0\.pro is not a file that can be replaced"):
+            demuxLogs(logs, str(tmp_path / "pH_"), overwrite=True)
+        assert sorted(os.listdir(tmp_path)) == ["pH_3.0.pro", *(os.path.basename(path) for path in logs)]
+        (os.rmdir if os.path.isdir(tmp_path / "pH_3.0.pro") else os.remove)(tmp_path / "pH_3.0.pro")
+
+
+def test_every_file_is_closed_when_it_has_been_sorted(tmp_path, monkeypatch):
+    import gc
+    import warnings
+    _replica_trajectories(tmp_path)
+    _replica_logs(tmp_path)
+    writers, create = [], CpHMDLogWriter.create
+
+    def created(*args, **options):
+        writers.append(create(*args, **options))
+        return writers[-1]
+
+    monkeypatch.setattr(CpHMDLogWriter, "create", created)
+    with warnings.catch_warnings(record=True) as said:       # (Python warns of an open file that nobody has any more)
+        warnings.simplefilter("always")
+        assert _sort_all(tmp_path) == 0
+        gc.collect()
+    assert not [str(warning.message) for warning in said]
+    assert [writer.closed for writer in writers] == [True] * 6
+
+
+def test_the_files_are_written_through_links(tmp_path):
+    # As a script lays them out that keeps its trajectories on another disk.
+    trajectories = _replica_trajectories(tmp_path)
+    (tmp_path / "large").mkdir()
+    os.symlink(tmp_path / "large" / "pH_2.0.xtc", tmp_path / "pH_2.0.xtc")
+    os.symlink(os.path.join("large", "pH_2.0.frames.pro"), tmp_path / "pH_2.0.frames.pro")
+    outputs = demuxXTC(trajectories, str(tmp_path / "pH_"))[1]
+    plain = demuxXTC(trajectories, str(tmp_path / "plain_"))[1]
+    assert sorted(os.listdir(tmp_path / "large")) == ["pH_2.0.frames.pro", "pH_2.0.xtc"]
+    assert os.path.islink(outputs[0]) and open(outputs[0], "rb").read() == open(plain[0], "rb").read()
+    # They are replaced through them too. A copy of the old file that is a second name of it stays as it is.
+    (tmp_path / "large" / "pH_2.0.xtc").write_bytes(b"earlier")
+    os.link(tmp_path / "large" / "pH_2.0.xtc", tmp_path / "kept.xtc")
+    demuxXTC(trajectories, str(tmp_path / "pH_"), overwrite=True)
+    assert os.path.islink(outputs[0]) and open(outputs[0], "rb").read() == open(plain[0], "rb").read()
+    assert (tmp_path / "kept.xtc").read_bytes() == b"earlier"
 
 
 def test_logs_of_different_systems_are_not_sorted_together(tmp_path):
@@ -442,6 +657,51 @@ def test_command_line_sorts_trajectories_and_logs_in_one_call(tmp_path, capsys):
     assert main([str(tmp_path / "replica_*.frames.pro"), "--out-prefix", alone]) == 0
     assert "6 frame records per pH" in capsys.readouterr().out
     assert loadLog(alone + "4.5.frames.pro")["format"] == FRAME_LOG_FORMAT
+
+
+def test_the_command_looks_at_all_its_files_before_it_writes_one(tmp_path, capsys):
+    _replica_trajectories(tmp_path)
+    logs = _replica_logs(tmp_path)
+    files = [str(tmp_path / "replica_*.xtc"), str(tmp_path / "replica_*.pro"), "--out-prefix", str(tmp_path / "pH_")]
+
+    def is_refused(message, *options, given=files):
+        before = _contents(tmp_path)
+        assert main([*given, *options]) == 1
+        printed = capsys.readouterr()
+        assert message in printed.err and printed.out == "" and _contents(tmp_path) == before
+
+    # A sorted log that is there already stops the sorting of the trajectories.
+    old = tmp_path / "pH_3.0.pro"
+    old.write_bytes(b"another's")
+    is_refused(f"{old} already exists")
+    # So does one that must not be written, and then none of the others is emptied.
+    assert main([*files, "--overwrite"]) == 0
+    capsys.readouterr()
+    os.chmod(old, 0o444)
+    if not os.access(old, os.W_OK):                          # (the superuser may write it)
+        is_refused("Permission denied", "--overwrite")
+    os.chmod(old, 0o644)
+    # A frame log to write may be a protonation log that is read, by another name.
+    frames = tmp_path / "pH_3.0.frames.pro"
+    os.remove(frames)
+    os.symlink(logs[0], frames)
+    is_refused(f"{frames} would be both read and written", "--overwrite")
+    os.remove(frames)
+    # Sorted frame logs that are called as the sorted protonation logs are.
+    for r in range(3):
+        os.rename(tmp_path / f"replica_{r}.pro", tmp_path / f"states_{r}.pro")
+        os.rename(tmp_path / f"replica_{r}.frames.pro", tmp_path / f"replica_{r}.pro")
+    is_refused(f"Two of the files to write are the same file: {tmp_path / 'pH_2.0.pro'}, {old}, ", "--overwrite",
+               "--frame-log-suffix", ".pro", given=[str(tmp_path / "states_*.pro"), *files])
+
+
+def test_a_frame_log_goes_with_its_trajectory_by_any_of_its_names(tmp_path, capsys):
+    trajectories = _replica_trajectories(tmp_path)
+    for r, make in enumerate((os.symlink, os.link)):
+        make(tmp_path / f"replica_{r}.frames.pro", tmp_path / f"a{r}.pro")            # (which come first)
+    files = [*trajectories, str(tmp_path / "a*.pro"), str(tmp_path / "replica_*.pro")]
+    assert main([*files, "--out-prefix", str(tmp_path / "pH_")]) == 0
+    assert "6 frames per pH" in capsys.readouterr().out
 
 
 def test_command_line_says_what_it_cannot_sort(tmp_path, capsys):

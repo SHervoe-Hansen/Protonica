@@ -111,7 +111,8 @@ belong to the temperature they were calibrated at (see {doc}`titration-settings`
 
 The `System`, the integrator and the titration sites serve one simulation. A second one in the same script, a replicate
 or one at another pH, gets new ones: `createSystem(...)`, `LangevinMiddleIntegrator(...)` and
-`modeller.getTitrationSites()` are called again.
+`modeller.getTitrationSites()` are called again. (A copy of a `System` that was in a simulation is one to be careful
+with: a random number seed that the script set on the integrator is on its thermostat and its barostat too.)
 
 (platform-and-precision)=
 A script that names no platform gets the fastest one there is, and a GPU then computes in single precision,
@@ -335,13 +336,22 @@ for site in curves.sites:
 ```
 
 For each site and pH the protonated fraction is the share of records spent in the site's most
-protonated macrostate, after a burn-in (`burnin=0.4`, the first 40 % of each pH's series, by default), with a
-block-averaged standard error and a convergence verdict. The curves are fitted to the Hill equation
-$f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$. The logs of replicates may be given together: runs
-that count the same steps at the same pH are taken one after the other, and each loses its own burn-in. A job
-that went on from the files of a killed one is part of the same run, though it made the last steps again. Where
-every job of a replicate wrote a log of its own, give the logs of one replicate at a time: their steps do not always
-tell which replicate a job went on with, and a warning says when that was guessed.
+protonated macrostate, after a burn-in (`burnin=0.4`, the first 40 % of the run, by default), with a block-averaged
+standard error and a convergence verdict. The curves are fitted to the Hill equation
+$f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$.
+
+The burn-in is over when 40 % of the records at that pH are behind, and 40 % of the MD steps from the first of them to
+the last. A job that went on from the files of a killed one is part of the same run, though it made the last steps
+again, and it may have written a log of its own: a log that begins later than another is taken for one of a later job.
+If the first job at a pH failed and was started again, leave out what the failed one logged. It looks like a
+replicate, and a part of the burn-in would be averaged.
+
+The logs of replicates may be given together if the replicates wrote their records at the same steps, from the first one
+on, and each kept one log (or one for each replica of its exchange). Each then loses its own burn-in. If their records
+begin at different steps, or were written at different intervals, give the logs of one replicate at a time: a replicate
+that begins later is taken for a later job, and good records of a shorter one can be lost, or some of a burn-in kept,
+without a warning. The same holds where every job of a replicate wrote a log of its own: the steps do not tell which
+replicate a job went on with, and a warning says so.
 
 The same analysis runs from the command line ({ref}`the-protonica-command`):
 
@@ -404,9 +414,9 @@ for res_id, meta in residues.items():
 Each record carries the MD step, the simulation time, the pH, and the protonation-state index of every
 site at that step. The indices are small integers whose meaning is specific to each residue. That
 mapping, and how to read or preset it, is the subject of {doc}`protonation-states`. The header
-additionally records the system name, the ionic strength, the temperature at the first record (so append the
-reporter after the system has been heated, not before), and, for each site, the residue name, chain, sequence
-number, and the list of possible state indices.
+additionally records the system name, the ionic strength, the temperature at which the run goes on once the
+reporter is appended (so append it after the system has been heated, not before), and, for each site, the residue
+name, chain, sequence number, and the list of possible state indices.
 
 ### The protonation states of saved frames
 

@@ -527,13 +527,7 @@ class PHReplicaExchange:
         """
         gathered = self.comm.allgather((self.pHIndex, self.simulation.protonation.getTotalProtons(),
                                         self._kelvin(self.simulation)))
-        first = gathered[0][2]
-        for rank, (_index, _protons, kelvin) in enumerate(gathered):
-            if kelvin != first:
-                raise ValueError(
-                    f"Replicas 0 and {rank} are at different temperatures ({first} and {kelvin} K). The swap of two pH "
-                    f"values is decided as for replicas at one temperature, so set the same on every replica before "
-                    f"the next round.")
+        self._checkTemperatures([g[2] for g in gathered])
         pHIndex = [g[0] for g in gathered]
         protons = [g[1] for g in gathered]
         new_index, outcomes = attemptExchanges(pHIndex, protons, self.ladder, self._round % 2,
@@ -579,9 +573,10 @@ class PHReplicaExchange:
             On every replica alike: if ``steps``, the simulations' step counts, their
             ``titrationInterval`` or the ``exchangeInterval`` differ between the replicas, if one
             of them is no such number, if ``exchangeInterval`` is no multiple of
-            ``titrationInterval``, or if a reporter of one replica raises when it is asked for
-            its next report, as Protonica's do when they cannot open their log (the message names
-            the replica and its error). Nothing has run then.
+            ``titrationInterval``, if the replicas are not at one temperature, or if a reporter of
+            one replica raises when it is asked for its next report, as Protonica's do when they
+            cannot open their log (the message names the replica and its error). Nothing has run
+            then.
 
         Notes
         -----
@@ -727,7 +722,7 @@ class PHReplicaExchange:
         Returns what each replica told, by rank.
         """
         simulation = self.simulation
-        mine: Tuple[Optional[str], Dict[str, int], Any]
+        mine: Tuple[Optional[str], Dict[str, int], Any, Optional[float]]
         try:
             same, tells = ask()
             titration = checkedCount(simulation.titrationInterval, "titrationInterval", least=1)
@@ -741,19 +736,19 @@ class PHReplicaExchange:
             for reporter in getattr(simulation, "reporters", ()):
                 reporter.describeNextReport(simulation)
             mine = (None, {"step counts": int(simulation.currentStep), "titrationInterval": titration,
-                           "exchangeInterval": exchange, **same}, tells)
+                           "exchangeInterval": exchange, **same}, tells, self._kelvin(simulation))
         except (TypeError, ValueError) as error:
-            mine = (str(error), {}, None)
+            mine = (str(error), {}, None, None)
         except Exception as error:              # a file that cannot be opened, a pH not set
-            mine = (f"{type(error).__name__}: {error}", {}, None)
+            mine = (f"{type(error).__name__}: {error}", {}, None, None)
         everyone = self.comm.allgather(mine)
-        refused = [(rank, reason) for rank, (reason, _same, _tells) in enumerate(everyone) if reason is not None]
+        refused = [(rank, told[0]) for rank, told in enumerate(everyone) if told[0] is not None]
         if refused:
             raise ValueError("The replicas cannot run: "
                              + "; ".join(f"replica {rank}: {reason}" for rank, reason in refused))
         differing = []
-        for name in dict.fromkeys(name for _reason, same, _tells in everyone for name in same):
-            values = [same.get(name) for _reason, same, _tells in everyone]
+        for name in dict.fromkeys(name for told in everyone for name in told[1]):
+            values = [told[1].get(name) for told in everyone]
             if len(set(values)) != 1:
                 differing.append(f"{name} {values}")
         if differing:
@@ -763,7 +758,20 @@ class PHReplicaExchange:
                 f"count, so replicas that differ would come to different numbers of rounds. Restore "
                 f"every replica from the same point of the run, and give all of them the same "
                 f"intervals and steps.")
-        return [tells for _reason, _same, tells in everyone]
+        # (The hybrid engine refuses another temperature than its own in its next sweep: one replica that was
+        # heated by itself would raise there, alone, while the others wait for it in the round.)
+        self._checkTemperatures([told[3] for told in everyone])
+        return [told[2] for told in everyone]
+
+    @staticmethod
+    def _checkTemperatures(kelvin: Sequence[Optional[float]]) -> None:
+        """Refuse replicas that are not at one temperature, on every rank alike: ``kelvin`` has that of each."""
+        for rank, theirs in enumerate(kelvin):
+            if theirs != kelvin[0]:
+                raise ValueError(
+                    f"Replicas 0 and {rank} are at different temperatures ({kelvin[0]} and {theirs} K). The swap of "
+                    f"two pH values is decided as for replicas at one temperature, so set the same on every replica "
+                    f"before the next round.")
 
     @staticmethod
     def _checkFiles(places: Sequence[Sequence[Optional[str]]]) -> None:

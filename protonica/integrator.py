@@ -55,7 +55,8 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 import weakref
-from typing import Any, Dict, FrozenSet, Iterable, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from functools import lru_cache
+from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 from openmm import unit as u
 from openmm import (AndersenThermostat, CompoundIntegrator, LangevinMiddleIntegrator, CustomIntegrator,
                     OpenMMException, Vec3)
@@ -104,8 +105,8 @@ NCMC_SUBSTEP_VARIABLE = "ncmc_substep"
 #: ``numSegments * stepsPerSegment``, written by :func:`armNCMCSwitch`.
 NCMC_SUBSTEPS_VARIABLE = "ncmc_nsub"
 
-#: Per-DOF variable carrying the switching propagator's freeze mask, and this module's signature
-#: on a propagator: 1.0 for a degree of freedom that relaxes during a switch, 0.0 for a frozen one.
+#: Per-DOF variable carrying the switching propagator's freeze mask: 1.0 for a degree of freedom that
+#: relaxes during a switch, 0.0 for a frozen one.
 NCMC_MOBILE_VARIABLE = "mobile"
 
 #: Integrator global variable recording the segment order the program was built with: 1.0 for
@@ -765,7 +766,7 @@ def rebuildWithNCMCSwitch(compoundIntegrator: Any,
     every switch runs on the device without the caller having to ask for it.
 
     Only a compound integrator built by :func:`createCpHMDIntegrator` is rebuilt, recognized by its
-    ``LangevinMiddleIntegrator`` and the freeze mask its propagator carries. What a caller can set
+    ``LangevinMiddleIntegrator`` and its propagator (:func:`isOwnPropagator`). What a caller can set
     on the two integrators is carried over: temperature, friction, step sizes and constraint
     tolerances, the propagator's kinetic-energy expression, the integration force groups
     (:func:`compoundForceGroups`: one set for both) and the random number seed
@@ -854,16 +855,17 @@ def rebuildWithNCMCSwitch(compoundIntegrator: Any,
     return rebuilt
 
 
-def refuseIntegratorInUse(integrator: LangevinMiddleIntegrator) -> None:
+def refuseIntegratorInUse(integrator: Any) -> None:
     """
-    Refuse a stock integrator that a simulation has, or had: an OpenMM integrator serves one.
+    Refuse an integrator that a simulation has, or had: an OpenMM integrator serves one.
 
     Raises
     ------
     ValueError
         If the integrator is part of a compound integrator, whether or not its simulation is still
         there, or bound to a ``Context``. (A copy of it is free. One that was bound to a ``Context``
-        which is gone looks free too, and is refused when the next ``Context`` is made.)
+        which is gone looks free too. OpenMM refuses it when the next ``Context`` is made, or takes it and
+        runs with it, if that one happens to lie where the old one did in memory.)
     """
     # (In this order: an integrator whose compound is gone must not be asked for anything else.)
     if integrator.thisown:
@@ -872,9 +874,8 @@ def refuseIntegratorInUse(integrator: LangevinMiddleIntegrator) -> None:
         except OpenMMException:                  # "This Integrator is not bound to a context!"
             return
     raise ValueError(
-        "The integrator is that of another simulation, or of one that is gone or could not be made: an OpenMM "
-        "integrator serves one simulation. Make a new one for this one, "
-        "LangevinMiddleIntegrator(temperature, frictionCoeff, stepSize).")
+        f"The integrator is that of another simulation, or of one that is gone or could not be made: an OpenMM "
+        f"integrator serves one simulation. Make a new {type(integrator).__name__} for this one.")
 
 
 def compoundFromLangevin(integrator: LangevinMiddleIntegrator) -> CompoundIntegrator:
@@ -952,9 +953,33 @@ def _thermostatVariables(friction: u.Quantity, temperature: u.Quantity) -> Dict[
 
 def hasFreezeMask(integrator: Any) -> bool:
     """Whether an integrator has the per-atom variable that :func:`setFrozenAtoms` writes, as the propagator of
-    :func:`createCpHMDIntegrator` has. It is this module's signature too."""
+    :func:`createCpHMDIntegrator` has and one that a caller wrote may have."""
     return isinstance(integrator, CustomIntegrator) and any(
         integrator.getPerDofVariableName(i) == NCMC_MOBILE_VARIABLE for i in range(integrator.getNumPerDofVariables()))
+
+
+def _program(integrator: CustomIntegrator) -> List[Tuple[Any, ...]]:
+    """The steps of a program, each as its kind, its variable and its expression."""
+    return [tuple(integrator.getComputationStep(i)) for i in range(integrator.getNumComputations())]
+
+
+@lru_cache(maxsize=None)
+def _plainProgram() -> List[Tuple[Any, ...]]:
+    """The program of a propagator that carries no switch and no thermostat."""
+    return _program(_createNCMCPropagator(1.0 * u.femtoseconds, 1e-6))
+
+
+def isOwnPropagator(integrator: Any) -> bool:
+    """
+    Whether a switching propagator is one that this module wrote, and not a caller's with a freeze mask.
+
+    One that carries a switch or a thermostat has the variables of that. The plain one has nothing but its
+    program to be told by: whatever else moves the atoms is the caller's.
+    """
+    if not hasFreezeMask(integrator):
+        return False
+    names = {integrator.getGlobalVariableName(i) for i in range(integrator.getNumGlobalVariables())}
+    return bool(names & {NCMC_WORK_VARIABLE, NCMC_FRICTION_VARIABLE}) or _program(integrator) == _plainProgram()
 
 
 def _factorySettings(compoundIntegrator: Any) -> Optional[Dict[str, Any]]:
@@ -964,8 +989,8 @@ def _factorySettings(compoundIntegrator: Any) -> Optional[Dict[str, Any]]:
 
     This is how a compound this module built is told from one a caller assembled: a
     ``LangevinMiddleIntegrator`` at :data:`MD_INTEGRATOR_INDEX` and, at
-    :data:`NCMC_INTEGRATOR_INDEX`, a propagator carrying the freeze mask, which is this module's
-    signature. Only such a compound is rebuilt, and only to such a compound do the rules of
+    :data:`NCMC_INTEGRATOR_INDEX`, a propagator that this module wrote (:func:`isOwnPropagator`).
+    Only such a compound is rebuilt, and only to such a compound do the rules of
     :func:`compoundRandomSeed` and :func:`compoundForceGroups` apply; any other is the caller's and
     is left exactly as it is.
     """
@@ -975,7 +1000,7 @@ def _factorySettings(compoundIntegrator: Any) -> Optional[Dict[str, Any]]:
         return None
     md_integrator = compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX)
     ncmcIntegrator = compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
-    if not isinstance(md_integrator, LangevinMiddleIntegrator) or not hasFreezeMask(ncmcIntegrator):
+    if not isinstance(md_integrator, LangevinMiddleIntegrator) or not isOwnPropagator(ncmcIntegrator):
         return None                              # not the pair createCpHMDIntegrator builds
     return dict(
         langevinTemperature=md_integrator.getTemperature(),

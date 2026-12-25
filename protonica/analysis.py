@@ -21,8 +21,8 @@ or, from the command line::
 Records are grouped by the pH stored in each record, across all logs, and ordered by MD step within
 a pH. For independent runs (one log per pH) that is simply each file; for pH replica exchange, whose
 replicas each visit many pH values, it reassembles one continuous time series per pH from whichever
-replica held that pH at each record's step. Replicates, runs that count the same steps at the same pH, are
-taken one after the other, and the burn-in is discarded from the start of each.
+replica held that pH at each record's step. The logs of replicates that wrote their records at the same
+steps may be given together: the burn-in is discarded from the start of each.
 
 The curves are computed from protonation logs. A frame log (written beside a trajectory by
 :class:`~protonica.reporters.FrameLogReporter`) holds the states at the moments frames were saved,
@@ -84,9 +84,9 @@ import os
 import statistics
 import sys
 import warnings
-from bisect import bisect_left
+from bisect import bisect_right
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 
@@ -95,7 +95,9 @@ from .io import _expand, isFrameLog, isVoidRecord, loadLog, readHeader
 PathOrPattern = Union[str, os.PathLike]
 
 _States = Dict[str, int]                                          # one record: {residueId: state index}
-_Part = Dict[float, Dict[Tuple[int, int], _States]]               # {pH: {(step, which of that step): states}}
+_Record = Tuple[int, float, _States]                              # (MD step, pH, states)
+_At = Tuple[int, int]                                             # (MD step, which of the records of that step)
+_Piece = Tuple[int, List[Tuple[_At, _States]]]                    # of a run at one pH: (its last step, records)
 
 
 # ============================================================
@@ -106,19 +108,33 @@ _Part = Dict[float, Dict[Tuple[int, int], _States]]               # {pH: {(step,
 _ENOUGH_TRANSITIONS = 30
 
 
-def _runsAverage(runs: Sequence[Sequence[Sequence[int]]], burnin: float, blocks: int = 10) -> Dict[str, Any]:
-    """
-    :func:`blockAverage` of several runs, each given by its parts. The first ``burnin`` of every run is
-    discarded, and what is left of them is taken one after the other. From one part to the next, and from one
-    run to the next, no transition is counted.
-    """
+def _checkBurnin(burnin: float) -> None:
     if not 0 <= burnin < 1:
         raise ValueError(f"burnin is the fraction of a series that is discarded, from 0 to below 1, not {burnin:g}.")
-    records: List[Tuple[Tuple[int, int], int]] = []
-    for number, run in enumerate(runs):
-        series = [((number, place), flag) for place, part in enumerate(run) for flag in part]
-        records += series[int(burnin * len(series)):]
-    kept = [flag for _, flag in records]
+
+
+def _afterBurnin(pieces: Sequence[_Piece], burnin: float) -> List[List[_States]]:
+    """
+    What is left of each piece of one pH without the first ``burnin`` of the run that it is from.
+
+    The run is what was recorded at this pH up to the last step that the piece names (see :func:`_readRuns`).
+    Its burn-in ends where the fraction has passed both of the records and of the time from the first of them
+    to the last. (These differ if the interval between the records was changed on the way.)
+    """
+    steps = sorted({at for _, records in pieces for at, _ in records})
+    left = []
+    for last, records in pieces:
+        count = bisect_right(steps, (last, math.inf))
+        time = steps[0][0] + burnin * (steps[count - 1][0] - steps[0][0])
+        end = max(steps[int(burnin * count)], (steps[bisect_right(steps, (time, math.inf)) - 1][0], 0))
+        left.append([states for at, states in records if at >= end])
+    return left
+
+
+def _average(parts: Sequence[Sequence[int]], blocks: int = 10) -> Dict[str, Any]:
+    """The statistics of :func:`blockAverage` for series that follow one another. From one to the next no
+    transition is counted."""
+    kept = [flag for part in parts for flag in part]
     if not kept:
         return {"f": float("nan"), "sem": float("nan"), "n_kept": 0,
                 "n_transitions": 0, "drift": float("nan"), "verdict": "no samples"}
@@ -137,7 +153,7 @@ def _runsAverage(runs: Sequence[Sequence[Sequence[int]]], burnin: float, blocks:
         limit = 3 * 2 * math.sqrt(neighbours / (2 * (n_blocks - 1) * n_blocks))
     half = len(kept) // 2
     drift = abs(sum(kept[:half]) / max(1, half) - sum(kept[half:]) / max(1, len(kept) - half))
-    transitions = sum(1 for (here, a), (there, b) in zip(records, records[1:]) if here == there and a != b)
+    transitions = sum(1 for part in parts for a, b in zip(part, part[1:]) if a != b)
     if transitions < _ENOUGH_TRANSITIONS:
         verdict = f"UNDER-SAMPLED ({transitions} transitions)"
     elif drift > limit:
@@ -171,7 +187,8 @@ def blockAverage(sequence: Sequence[int], *, burnin: float = 0.4, blocks: int = 
         difference (which is estimated from the differences of neighbouring blocks), else
         ``"equilibrated within error"``.
     """
-    return _runsAverage([[sequence]], burnin, blocks)
+    _checkBurnin(burnin)
+    return _average([sequence[int(burnin * len(sequence)):]], blocks)
 
 
 def _protonation_logs(files: List[str]) -> Tuple[List[str], str]:
@@ -189,113 +206,118 @@ def _protonation_logs(files: List[str]) -> Tuple[List[str], str]:
     return [path for path in files if path not in frame_logs], note
 
 
-class _Run:
-    """The records of one run. It has one of a pH at a step in each of its parts."""
+class _Log:
+    """A protonation log, its records in stretches. A new one begins where the steps go back."""
 
-    def __init__(self) -> None:
-        self.parts: List[_Part] = [{}]
-        self._steps: Dict[float, List[List[int]]] = {}                # of every stretch in it, by the pH
-
-    def numRepeated(self, stretch: _Part) -> int:
-        """How many records of a stretch are there already, in the newest part that has any of its pH values."""
-        newest = next((part for part in reversed(self.parts) if not part.keys().isdisjoint(stretch)), {})
-        return sum(len(newest[pH].keys() & records.keys()) for pH, records in stretch.items() if pH in newest)
-
-    def before(self, step: int, pHValues: Iterable[float]) -> Tuple[float, int]:
-        """Which share of the records at some pH values is from before a step, and the last step of those."""
-        found = [(bisect_left(steps, step), steps) for pH in pHValues for steps in self._steps.get(pH, ())]
-        return (sum(count for count, _ in found) / max(1, sum(len(steps) for _, steps in found)),
-                max((steps[count - 1] for count, steps in found if count), default=-1))
-
-    def append(self, stretch: _Part) -> None:
-        """Take a stretch into the newest part, or into a new one if that has some of its records already."""
-        newest = self.parts[-1]
-        if any(not newest[pH].keys().isdisjoint(records) for pH, records in stretch.items() if pH in newest):
-            self.parts.append({})
-        for pH, records in stretch.items():
-            self.parts[-1].setdefault(pH, {}).update(records)
-            self._steps.setdefault(pH, []).append([step for step, _ in records])
-
-
-def _readRuns(files: List[str]
-              ) -> Tuple[Dict[str, Dict[str, Any]], List[List[_States]], Dict[float, List[List[List[_States]]]]]:
-    """
-    Read protonation logs, and put the records of each pH together into the runs they are from.
-
-    A log is taken apart where its steps go back, into stretches: a job that is continued from files older
-    than the last record of the one before makes the last steps again. The stretches are put together in the
-    order of their first steps. Those that begin at one step are taken as they follow one another in their
-    logs, and the logs as they are given:
-
-    - What a log holds is one run, unless its steps begin anew.
-    - The log of another replica of a pH replica exchange, or of the next job, goes on in the run that it
-      repeats no record of, or no more than the end. Several runs may be such. It is then put to the one that
-      stands closest before its first step, and among equals to the one of which it repeats the least: a
-      guess, which a warning speaks of.
-    - Any other begins a run. It is a replicate.
-
-    Returns the logs' shared residue header; the records of every stretch, as they follow one another in the
-    log; and ``{pH: [run, ...]}``, a run being its parts and a part the records in the order of their steps.
-    """
-    if not files:
-        raise ValueError("No protonation logs were given.")
-    residues: Optional[Dict[str, Any]] = None
-    stretches: List[Tuple[str, int, List[Dict[str, Any]]]] = []          # (log, which of it, records)
-    for path in files:
+    def __init__(self, path: str) -> None:
         data = loadLog(path)
-        if not data["records"]:
-            continue
-        if residues is not None and data["residues"] != residues:
-            raise ValueError(f"{os.path.basename(path)} titrates other residues than the other logs.")
-        residues = data["residues"]
-        last, number = None, -1
+        self.path, self.residues, self.empty = path, data["residues"], not data["records"]
+        self.stretches: List[List[_Record]] = []
         for record in data["records"]:
             if isVoidRecord(record):                  # a frame nothing is known about
                 continue
-            if last is None or record["step"] < last:
-                number += 1
-                stretches.append((path, number, []))
-            last = record["step"]
-            stretches[-1][2].append(record)
+            if not self.stretches or record["step"] < self.stretches[-1][-1][0]:
+                self.stretches.append([])
+            self.stretches[-1].append((record["step"], float(record["pH"]), record["states"]))
+        self.pHs = {pH for stretch in self.stretches for _, pH, _ in stretch}
+        self.first = self.stretches[0][0][0] if self.stretches else 0           # the step at which it was begun
+        self.last = max((stretch[-1][0] for stretch in self.stretches), default=0)              # the highest
 
-    runs: List[_Run] = []
-    runOf: Dict[str, _Run] = {}                                        # what each log was last found to hold
-    guessed: List[str] = []
-    for path, _, stretch in sorted(stretches, key=lambda found: (found[2][0]["step"], found[1])):
-        part: _Part = {}
-        last, nth = None, 0
-        for record in stretch:
-            nth = nth + 1 if record["step"] == last else 0             # (sweeps without dynamics between them)
-            last = record["step"]
-            part.setdefault(float(record["pH"]), {})[last, nth] = record["states"]
-        begin = stretch[0]["step"]
-        if path not in runOf or not runOf[path].before(begin, part)[0]:
-            fit = []                              # (the last step before it, how little it repeats, the run)
-            for run in runs:
-                (share, step), repeated = run.before(begin, part), run.numRepeated(part)
-                if not repeated or share > 0.5:
-                    fit.append((step, -repeated, run))
-            if fit:
-                closest, _, runOf[path] = max(fit, key=lambda found: found[:2])
-                if closest >= 0 and sum(step == closest for step, _, _ in fit) > 1:
-                    guessed.append(path)
-            else:
-                runOf[path] = _Run()
-                runs.append(runOf[path])
-        runOf[path].append(part)
-    if guessed:
-        more = f" and {len(guessed) - 1} more" if len(guessed) > 1 else ""
-        warnings.warn(f"The steps in {guessed[0]}{more} do not tell which of several replicates the job continued. "
-                      f"This was guessed, and the burn-in of a replicate can come out too short. Analyse one replicate "
-                      f"at a time.", stacklevel=3)
 
-    byPH: Dict[float, List[List[List[_States]]]] = {}
-    for run in runs:
-        for pH in {pH for part in run.parts for pH in part}:
-            byPH.setdefault(pH, []).append(
-                [[part[pH][at] for at in sorted(part[pH])] for part in run.parts if pH in part])
-    return (residues or {}, [[record["states"] for record in stretch] for _, _, stretch in stretches],
-            dict(sorted(byPH.items())))
+class _Part:
+    """Stretches that begin at one step and share no record, as those of the replicas of an exchange do."""
+
+    def __init__(self, begin: int, last: int) -> None:
+        self.begin, self.last = begin, last                            # (the last step of the longest)
+        self.records: Dict[float, Dict[_At, _States]] = {}             # of each pH
+        self.logs: Set[_Log] = set()
+
+
+def _joinStretches(logs: Sequence[_Log]) -> List[_Part]:
+    """
+    Put the stretches of all logs into parts, which follow one another by the steps at which they begin and end.
+
+    A log goes back where a job was continued from files older than the last record of the one before, and made
+    the last steps again.
+    """
+    # (The longest first. Of a job that died at once, a replica or two may have written a record, which the
+    # replicas of the job that was started in its place could share a part with.)
+    order = sorted((stretch[0][0], -stretch[-1][0], number, which)
+                   for which, log in enumerate(logs) for number, stretch in enumerate(log.stretches))
+    parts: List[_Part] = []
+    for begin, last, number, which in order:
+        records: Dict[float, Dict[_At, _States]] = {}
+        before, nth = None, 0
+        for step, pH, states in logs[which].stretches[number]:
+            nth = nth + 1 if step == before else 0                     # (sweeps without dynamics between them)
+            before = step
+            records.setdefault(pH, {})[step, nth] = states
+        for part in parts:
+            if part.begin == begin and all(part.records[pH].keys().isdisjoint(records[pH])
+                                           for pH in part.records.keys() & records.keys()):
+                break
+        else:
+            part = _Part(begin, -last)
+            parts.append(part)
+        for pH in records:
+            part.records.setdefault(pH, {}).update(records[pH])
+        part.logs.add(logs[which])
+    return sorted(parts, key=lambda part: (part.begin, part.last))
+
+
+def _readRuns(files: List[str]
+              ) -> Tuple[Dict[str, Dict[str, Any]], List[List[_States]], Dict[float, List[_Piece]]]:
+    """
+    Read protonation logs, and put the records of each pH in order.
+
+    Which logs are from one run their steps do not always tell, for every job may have written a log of its
+    own. So each record is given with the last step of the longest run that it can be from. At each pH, the
+    logs that begin at the first step are replicates, or the replicas of an exchange. A log that begins later
+    may be from a later job of any of them. If there are several, a warning says so.
+
+    Returns the logs' shared residue header; the records of every stretch, as they follow one another in the
+    log; and ``{pH: [(last step of the run, records), ...]}``, the records in the order of their steps.
+    """
+    if not files:
+        raise ValueError("No protonation logs were given.")
+    logs: List[_Log] = []
+    for log in map(_Log, files):
+        if log.empty:
+            continue
+        if logs and log.residues != logs[0].residues:
+            raise ValueError(f"{os.path.basename(log.path)} titrates other residues than the other logs.")
+        logs.append(log)
+    parts = _joinStretches(logs)
+
+    series: Dict[float, List[_Piece]] = {}
+    unknown: Dict[str, int] = {}                      # logs that could go on with several runs: where these begin
+    for pH in sorted({pH for log in logs for pH in log.pHs}):
+        having = [log for log in logs if pH in log.pHs]
+        start = min(log.first for log in having)
+        later = [log for log in having if log.first > start]
+        end = max((log.last for log in later), default=start)
+        longest = max(log.last for log in having)
+        series[pH] = []
+        runs: List[Set[_Log]] = []
+        for part in parts:
+            if pH in part.records:
+                own = [log for log in part.logs if pH in log.pHs]
+                # (A log that was begun later may be from the run of any other.)
+                last = longest if any(log.first > start for log in own) else max(end, *(log.last for log in own))
+                series[pH].append((last, sorted(part.records[pH].items())))
+                if part.begin == start and all(run.isdisjoint(part.logs) for run in runs):       # (a log is of one run)
+                    runs.append(part.logs)
+        if len(runs) > 1:
+            unknown.update({log.path: start for log in later})
+    if unknown:
+        path, start = next(iter(unknown.items()))
+        more = f" and {len(unknown) - 1} more" if len(unknown) > 1 else ""
+        warnings.warn(f"Several runs begin at step {start}, and a later job may have gone on with any of them ({path}"
+                      f"{more}). The shorter ones lose more than their own burn-in, and the errors can come out too "
+                      f"small. Analyse one replicate at a time. If the first job at a pH failed and was started "
+                      f"again, leave out what the failed one logged.", stacklevel=3)
+    return (logs[0].residues if logs else {},
+            [[states for _, _, states in stretch] for log in logs for stretch in log.stretches], series)
 
 
 def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
@@ -307,8 +329,8 @@ def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
     ----------
     paths : str or path-like, glob pattern, or iterable of them
         The logs: one per pH for independent runs, one per replica for pH replica exchange. Frame
-        logs among protonation logs are left out, with a warning. (Of replicates whose jobs wrote a log
-        each: see :meth:`TitrationCurves.fromLogs`.)
+        logs among protonation logs are left out, with a warning. (On replicates: see
+        :meth:`TitrationCurves.fromLogs`.)
 
     Returns
     -------
@@ -330,8 +352,8 @@ def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
     files, left_out = _protonation_logs(_expand(paths))
     if left_out:
         warnings.warn(left_out, stacklevel=2)
-    residues, _, runs = _readRuns(files)
-    return residues, {pH: [states for run in series for part in run for states in part] for pH, series in runs.items()}
+    residues, _, series = _readRuns(files)
+    return residues, {pH: [states for _, records in pieces for _, states in records] for pH, pieces in series.items()}
 
 
 def protonatedFlags(forcefieldXML: Optional[str] = None) -> Dict[str, List[int]]:
@@ -536,7 +558,7 @@ class TitrationCurves:
     numLogs : int
         Number of logs read.
     burnin : float
-        Burn-in fraction discarded at each pH.
+        Burn-in fraction discarded from the start of each run.
     """
 
     def __init__(self, sites: List[SiteCurve], pHValues: List[float], numLogs: int,
@@ -561,21 +583,28 @@ class TitrationCurves:
         Parameters
         ----------
         paths : str or path-like, glob pattern, or iterable of them
-            The logs. One that matches no file is an error. Replicates whose jobs wrote a log each are best
-            read one at a time: their steps do not always tell which replicate a job continued, and where that
-            is guessed there is a warning.
+            The logs. One that matches no file is an error. Those of replicates may be given together if
+            the replicates wrote their records at the same steps, from the first one on, and each kept one log
+            (or one for each replica of its exchange). Where every job of a replicate wrote a log of its own,
+            read one replicate at a time: the steps do not tell which replicate a job continued, and a warning
+            says so. If the first job at a pH failed and was started again, leave out what the failed one
+            logged. It looks like a replicate, and part of its burn-in would be averaged.
         burnin : float, default=0.4
-            Fraction of each pH's time series discarded as equilibration, from 0 to below 1; where there
-            are replicates, of the series of each.
+            Fraction of the run discarded as equilibration, from 0 to below 1: of its records at that pH,
+            and of the MD steps from the first of them to the last. A log that begins later than another is
+            taken for one of a later job. Of replicates that wrote their records at the same steps, with one
+            log each, each loses its own burn-in.
         forcefieldXML : str, optional
             Constant-pH force field defining the states (the shipped one by default). A logged
             residue it has no states for (an ff19SB terminus, NALA or CALA4, read with the shipped
             amber10 file) is left out, with a warning.
         """
+        _checkBurnin(burnin)
         files, left_out = _protonation_logs(_expand(paths))
         if left_out:
             warnings.warn(left_out, stacklevel=2)
-        residues, stretches, runs = _readRuns(files)
+        residues, stretches, series = _readRuns(files)
+        left = {pH: _afterBurnin(pieces, burnin) for pH, pieces in series.items()}
         flags = protonatedFlags(forcefieldXML)
         unknown = sorted({meta["name"] for meta in residues.values() if meta["name"] not in flags})
         if unknown:
@@ -596,14 +625,13 @@ class TitrationCurves:
             site = SiteCurve(residueId, meta["name"], int(meta["resSeq"]), meta.get("chain", ""))
             along = [[protonated[states[residueId]] for states in stretch] for stretch in stretches]
             site.numChanges = sum(1 for flagged in along for a, b in zip(flagged, flagged[1:]) if a != b)
-            for pH, series in runs.items():
-                flagged = [[[protonated[states[residueId]] for states in part] for part in run] for run in series]
-                stats = _runsAverage(flagged, burnin)
+            for pH, pieces in series.items():
+                stats = _average([[protonated[states[residueId]] for states in piece] for piece in left[pH]])
                 site.points.append(CurvePoint(pH, stats["f"], stats["sem"], stats["n_transitions"],
-                                              sum(len(part) for run in series for part in run), stats["verdict"]))
+                                              sum(len(records) for _, records in pieces), stats["verdict"]))
             sites.append(site)
         ordered = sorted(sites, key=lambda s: (s.chain, s.resSeq))
-        return cls(ordered, sorted(runs), len(files), burnin)
+        return cls(ordered, sorted(series), len(files), burnin)
 
     # ------------------------------------------------------------------ results
 

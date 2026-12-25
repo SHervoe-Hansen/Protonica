@@ -1456,6 +1456,22 @@ def test_replicas_that_were_heated_apart_do_not_swap():
     assert not errors and results == {0: (1, 2), 1: (1, 2)}, errors
 
 
+def test_a_replica_that_was_heated_by_itself_stops_every_replica_before_the_run():
+    # The hybrid engine refuses another temperature than its own in its next sweep, so this replica would
+    # raise in the middle of the run, and the others would wait for it in the round.
+    def body(comm):
+        remd = PHReplicaExchange(_single(), _LADDER, comm=comm)
+        if comm.rank == 2:
+            remd.simulation.integrator.getIntegrator(0).setTemperature(310 * unit.kelvin)
+        for call in (lambda: remd.run(100), lambda: remd.runForClockTime(1.0), remd.exchange):
+            with pytest.raises(ValueError, match=r"^Replicas 0 and 2 are at different temperatures \(300\.0 and 310\.0 K\)"):
+                call()
+        return remd.simulation.currentStep, int(remd.numAttempted.sum())
+
+    results, errors = _run_as_ranks(3, body)
+    assert not errors and results == {0: (0, 0), 1: (0, 0), 2: (0, 0)}, errors
+
+
 def test_the_pka_is_compared_for_each_proton():
     # A histidine has two. Asked for without the proton, a site with two values has no one answer.
     def body(comm):

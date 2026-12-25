@@ -69,8 +69,8 @@ from .titration_data import hasStateDependentTerms
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch, steppedSwitchNeeded,
                          compoundRandomSeed, compoundForceGroups, seedAndersenThermostats,
                          seedBarostats,
-                         compoundFromLangevin, followStructuralIntegrator, hasFreezeMask, isOwnCompound,
-                         refuseIntegratorInUse,
+                         compoundFromLangevin, followStructuralIntegrator, hasFreezeMask,
+                         isOwnCompound, isOwnPropagator, refuseIntegratorInUse,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
                          NCMC_MOBILE_VARIABLE)
 from .nonbondedexceptions import bindNonbondedExceptions
@@ -342,7 +342,8 @@ def _checkCompound(compound: mm.CompoundIntegrator, holdsAtoms: bool) -> None:
     Raises
     ------
     ValueError
-        If it does not hold two integrators, or if its propagator cannot hold atoms fixed where it has to.
+        If it does not hold two integrators, if its propagator cannot hold atoms fixed where it has to, or if
+        it is used as it is and another simulation has it.
     """
     count = compound.getNumIntegrators()
     if count != 2:
@@ -358,6 +359,8 @@ def _checkCompound(compound: mm.CompoundIntegrator, holdsAtoms: bool) -> None:
             f"{type(propagator).__name__}) cannot hold atoms fixed, as the engine's freeze= asks: it has no "
             f"per-atom variable {NCMC_MOBILE_VARIABLE!r}. createCpHMDIntegrator() makes one that has it, and "
             f"NCMCEngine(freeze=None) holds nothing fixed.")
+    if not isOwnCompound(compound):              # (of one that this package built, a new one is made)
+        refuseIntegratorInUse(compound)
 
 
 def _checkFreezeAgainstMoveSet(freeze, moveSet):
@@ -814,24 +817,27 @@ class CpHSimulation(Simulation):
             before the simulation is made, because the program of the switches is written for them.
             It serves this simulation alone: another one needs an integrator of its own.
 
+            A random number seed that is set on it (``setRandomNumberSeed``) is put on what else
+            draws random numbers: on an ``AndersenThermostat`` of the System, because the two cannot
+            be seeded one by one (:func:`~protonica.integrator.compoundRandomSeed`), and on a
+            barostat that has none. It stays on these forces, so a copy of the System that is made
+            afterwards hands it on to another simulation. Where none is set, the one derived from
+            ``seed`` takes its place.
+
             A ``CompoundIntegrator`` is taken too. It has to hold exactly two integrators, the one of
             the structural dynamics at index 0 and the propagator of the NCMC segments at index 1.
             One from :func:`~protonica.integrator.createCpHMDIntegrator` is rebuilt here, with its
             settings preserved, so that its propagator carries the whole switching segment and the
             switch runs on the device (see :func:`~protonica.integrator.rebuildWithNCMCSwitch`).
-            A random number seed set on either of its integrators (``setRandomNumberSeed``) is put
-            on both, on an ``AndersenThermostat`` of the System, because they cannot be seeded
-            one by one (:func:`~protonica.integrator.compoundRandomSeed`), and on a barostat that
-            has none; two different seeds are refused. Where none is set, the one derived from
-            ``seed`` takes its place. The force groups set on its structural integrator are the
-            propagator's too
-            (:func:`~protonica.integrator.compoundForceGroups`).
+            A random number seed set on either of its integrators counts for both, and two different
+            ones are refused. The force groups set on its structural integrator are the propagator's
+            too (:func:`~protonica.integrator.compoundForceGroups`).
             The rebuilt compound is the one bound to the ``Context`` and the one
             :attr:`compoundIntegrator` holds, so a reference kept to the integrator passed in is
             not the integrator in use. A compound assembled by the caller is used as it is, seeds
-            and force groups included, and its switches are driven segment by segment from Python.
-            To hold atoms fixed (the engine's ``freeze``), its propagator needs the per-atom variable
-            ``mobile``, which multiplies what moves an atom.
+            and force groups included, serves this simulation alone, and has its switches driven
+            segment by segment from Python. To hold atoms fixed (the engine's ``freeze``), its
+            propagator needs the per-atom variable ``mobile``, which multiplies what moves an atom.
         titrationSites : list of TitrationSite
             The titration sites, as :meth:`~protonica.modeller.CpHModeller.getTitrationSites` hands
             them out. They have to be those of ``topology``: a site holds the indices of its atoms,
@@ -1231,11 +1237,12 @@ class CpHSimulation(Simulation):
         self.pH = pH
         self._titrationInterval = titrationInterval
 
-        # Whether the switching propagator is one this package built (recognized by its freeze
-        # mask). Its program variables and its mask are this simulation's, and a saved state or a
-        # checkpoint carries them next to the coordinates, so loadState and loadCheckpoint keep
-        # them across a load. A caller's own propagator takes whatever a load gives it.
-        self._owns_propagator = hasFreezeMask(self.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
+        # Whether the switching propagator is one this package built. Its program variables are this
+        # simulation's, and so is the mask of the atoms held fixed, also on a caller's own propagator. A
+        # saved state or a checkpoint carries them next to the coordinates, so loadState and
+        # loadCheckpoint keep them across a load. The other variables of a caller's propagator take
+        # whatever a load gives them.
+        self._owns_propagator = isOwnPropagator(self.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
 
         if saved is not None:
             self._setState(*saved)
@@ -1458,16 +1465,16 @@ class CpHSimulation(Simulation):
 
     def _switchSettings(self):
         """
-        What the switching propagator holds now and a load must not replace: every variable of its
-        program and the freeze mask, as they are at this moment (a mask set after construction with
-        :func:`~protonica.integrator.setFrozenAtoms` included). ``None`` for a propagator this
-        package did not build.
+        What the switching propagator holds now and a load must not replace: every variable of a
+        program that this package wrote, and the freeze mask, as they are at this moment (a mask set
+        after construction with :func:`~protonica.integrator.setFrozenAtoms` included). ``None`` for a
+        propagator without a mask.
         """
-        if not self._owns_propagator:
-            return None
         propagator = self.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+        if not hasFreezeMask(propagator):
+            return None
         return ({propagator.getGlobalVariableName(i): propagator.getGlobalVariable(i)
-                 for i in range(propagator.getNumGlobalVariables())},
+                 for i in range(propagator.getNumGlobalVariables()) if self._owns_propagator},
                 list(propagator.getPerDofVariableByName(NCMC_MOBILE_VARIABLE)))
 
     def _afterLoad(self, carried: bool, kept) -> None:
@@ -1475,9 +1482,10 @@ class CpHSimulation(Simulation):
         Finish a load: put back what is this simulation's, and take the protonation states over.
 
         A saved state and a checkpoint carry the integrator's variables. The structural integrator
-        is made the current one, and a propagator this package built gets back the program variables
-        and the freeze mask it had before the load (``kept``, from :meth:`_switchSettings`), so that
-        the simulation runs the protocol it was running whatever simulation wrote the file. Then the
+        is made the current one, and the switching propagator gets back the freeze mask and, if this
+        package built it, the program variables it had before the load (``kept``, from
+        :meth:`_switchSettings`), so that the simulation runs the protocol it was running whatever
+        simulation wrote the file. Then the
         sites' ``currentState`` is read from the Context, or, if the file carried no states, the
         sites' own are written into it again.
         """

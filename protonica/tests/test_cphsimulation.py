@@ -10,8 +10,8 @@ import openmm.app as app
 from openmm import Platform, unit
 
 from protonica.cphsimulation import CpHSimulation
-from protonica.integrator import (createCpHMDIntegrator, ncmcOnDeviceSwitch,
-                                  MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
+from protonica.integrator import (createCpHMDIntegrator, hasFreezeMask, isOwnPropagator, ncmcOnDeviceSwitch,
+                                  setFrozenAtoms, MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from protonica.ncmc import NCMCDriver, PropagationKernel, NCMCEngine
 from protonica.titration import TitrationStatistics
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
@@ -674,7 +674,7 @@ def test_an_integrator_serves_one_simulation():
     untouched = mm.XmlSerializer.serialize(system)
 
     def refuses(integrator):
-        with pytest.raises(ValueError, match=refused):
+        with pytest.raises(ValueError, match=f"{refused}: .* Make a new {type(integrator).__name__} for this one"):
             CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"),
                           referenceEnergies=ReferenceEnergies())
         assert mm.XmlSerializer.serialize(system) == untouched
@@ -693,14 +693,24 @@ def test_an_integrator_serves_one_simulation():
     compound = mm.CompoundIntegrator()
     compound.addIntegrator(mm.LangevinMiddleIntegrator(300, 1, 0.002))
     refuses(compound.getIntegrator(0))
+    # A compound that the caller assembled is used itself; of one that this package made, a new one is made.
+    others = _on_a_stock_integrator(integrator=_compound_of(_langevin(), _masked_leapfrog()))
+    refuses(others.compoundIntegrator)
+    second = _on_a_stock_integrator(integrator=createCpHMDIntegrator())
+    assert _on_a_stock_integrator(integrator=second.compoundIntegrator).compoundIntegrator is not second.compoundIntegrator
     failed = mm.LangevinMiddleIntegrator(300, 1, 0.002)
     with pytest.raises(Exception, match="(?i)property"):
         _on_a_stock_integrator(integrator=failed, platformProperties={"NoSuchProperty": "1"})
     refuses(failed)
-    # One whose plain Simulation is gone looks free, until OpenMM is to make the Context.
-    used = plain.integrator
+    # One whose plain Simulation is gone looks free, until OpenMM is to make the Context. (OpenMM knows the old one by
+    # its place in memory, and takes a new one in the same place for it. So another is put there.)
+    used, place = plain.integrator, int(plain.context.this)
     del plain
     gc.collect()
+    particle, contexts = mm.System(), []
+    particle.addParticle(1.0)
+    while place not in [int(context.this) for context in contexts] and len(contexts) < 100:
+        contexts.append(mm.Context(particle, mm.VerletIntegrator(0.001), Platform.getPlatformByName("Reference")))
     with pytest.raises(ValueError, match=r"The integrator was that of a simulation that is gone, .* anew, the integrator and the System"):
         _on_a_stock_integrator(integrator=used)
 
@@ -1539,6 +1549,67 @@ def _another_propagator():
     propagator.addPerDofVariable("x1", 0.0)
     propagator.addComputePerDof("x", "x+dt*v")
     return propagator
+
+
+def _masked_leapfrog():
+    """A propagator of the caller's own that can hold atoms fixed, and counts its steps."""
+    propagator = mm.CustomIntegrator(0.001)
+    propagator.addPerDofVariable("mobile", 1.0)
+    propagator.addGlobalVariable("steps", 0.0)
+    propagator.addComputeGlobal("steps", "steps + 1")
+    propagator.addComputePerDof("v", "v + mobile*dt*f/m")
+    propagator.addComputePerDof("x", "x + mobile*dt*v")
+    return propagator
+
+
+def test_a_callers_propagator_that_can_hold_atoms_fixed_is_used_as_it_is(tmp_path):
+    # It has the variable that the package's own propagator has, as the refusal of one without it asks for. It
+    # was taken for the package's by that, and velocity Verlet ran in its place.
+    compound = _compound_of(_langevin(), _masked_leapfrog())
+    propagator = compound.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    program = [propagator.getComputationStep(i) for i in range(propagator.getNumComputations())]
+    sim = _on_a_stock_integrator(integrator=compound)
+    assert sim.compoundIntegrator is compound
+    assert [propagator.getComputationStep(i) for i in range(propagator.getNumComputations())] == program
+    assert sim.frozenAtoms == {0, 1}                         # the solute, by default
+    held = propagator.getPerDofVariableByName("mobile")
+    assert held == [mm.Vec3(0, 0, 0), mm.Vec3(0, 0, 0), mm.Vec3(1, 1, 1)]
+
+    def places():
+        return sim.context.getState(positions=True).getPositions(asNumpy=True)._value
+
+    before = places()
+    while sim.titration.numAttempts < 3:                     # (a sweep may leave the site as it is)
+        sim.titrate()
+    after = places()
+    steps = propagator.getGlobalVariableByName("steps")
+    assert steps == 4 * sim.titration.numAttempts            # two segments of two steps each
+    assert (after[:2] == before[:2]).all() and (after[2] != before[2]).any()
+
+    # A load gives it its own variables back, and leaves the atoms held fixed that this simulation holds.
+    sim.saveCheckpoint(str(tmp_path / "a.chk"))
+    sim.saveState(str(tmp_path / "a.xml"))
+    for load, name in ((sim.loadCheckpoint, "a.chk"), (sim.loadState, "a.xml")):
+        setFrozenAtoms(propagator, {2}, 3)
+        propagator.setGlobalVariableByName("steps", 0.0)
+        load(str(tmp_path / name))
+        assert propagator.getGlobalVariableByName("steps") == steps
+        assert propagator.getPerDofVariableByName("mobile") == [mm.Vec3(1, 1, 1), mm.Vec3(1, 1, 1), mm.Vec3(0, 0, 0)]
+
+
+@pytest.mark.parametrize("settings, own", [
+    ({}, True), ({"propagatorFriction": 5 / unit.picosecond}, True), ({"stepsPerSegment": 4}, True), (None, False)])
+def test_the_packages_propagator_is_told_by_its_program(settings, own):
+    # With the sites it carries the switch, with a friction the thermostat, and otherwise nothing but its steps.
+    if settings is None:
+        compound = _compound_of(_langevin(), _masked_leapfrog())
+    else:
+        if "stepsPerSegment" in settings:
+            settings = {**settings, "titrationSites": [_as4_pieces()[2]]}
+        compound = createCpHMDIntegrator(vvStepSize=3 * unit.femtosecond, vvConstraintTolerance=1e-7, **settings)
+    propagator = compound.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    assert hasFreezeMask(propagator)
+    assert isOwnPropagator(propagator) is own
 
 
 @pytest.mark.parametrize("make, reason", [
