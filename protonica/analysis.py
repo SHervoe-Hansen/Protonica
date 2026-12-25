@@ -21,7 +21,8 @@ or, from the command line::
 Records are grouped by the pH stored in each record, across all logs, and ordered by MD step within
 a pH. For independent runs (one log per pH) that is simply each file; for pH replica exchange, whose
 replicas each visit many pH values, it reassembles one continuous time series per pH from whichever
-replica held that pH at each record's step.
+replica held that pH at each record's step. Replicates, runs that count the same steps at the same pH, are
+taken one after the other, and the burn-in is discarded from the start of each.
 
 The curves are computed from protonation logs. A frame log (written beside a trajectory by
 :class:`~protonica.reporters.FrameLogReporter`) holds the states at the moments frames were saved,
@@ -92,10 +93,59 @@ from .io import _expand, isFrameLog, isVoidRecord, loadLog, readHeader
 
 PathOrPattern = Union[str, os.PathLike]
 
+_States = Dict[str, int]                                          # one record: {residueId: state index}
+_Part = Dict[float, Dict[Tuple[int, int], _States]]               # {pH: {(step, which of that step): states}}
+
 
 # ============================================================
 # Time series
 # ============================================================
+
+#: Fewer changes of state than this say little of a fraction.
+_ENOUGH_TRANSITIONS = 30
+
+
+def _runsAverage(runs: Sequence[Sequence[Sequence[int]]], burnin: float, blocks: int = 10) -> Dict[str, Any]:
+    """
+    :func:`blockAverage` of several runs, each given by its parts. The first ``burnin`` of every run is
+    discarded, and what is left of them is taken one after the other. From one part to the next, and from one
+    run to the next, no transition is counted.
+    """
+    if not 0 <= burnin < 1:
+        raise ValueError(f"burnin is the fraction of a series that is discarded, from 0 to below 1, not {burnin:g}.")
+    records: List[Tuple[Tuple[int, int], int]] = []
+    for number, run in enumerate(runs):
+        series = [((number, place), flag) for place, part in enumerate(run) for flag in part]
+        records += series[int(burnin * len(series)):]
+    kept = [flag for _, flag in records]
+    if not kept:
+        return {"f": float("nan"), "sem": float("nan"), "n_kept": 0,
+                "n_transitions": 0, "drift": float("nan"), "verdict": "no samples"}
+    f = sum(kept) / len(kept)
+    # One record is a fraction without an error bar.
+    sem = float("nan")
+    limit = float("inf")
+    if len(kept) > 1:
+        n_blocks = min(blocks, max(2, len(kept) // 2))
+        size = len(kept) // n_blocks
+        fractions = [sum(kept[i * size:(i + 1) * size]) / size for i in range(n_blocks)]
+        sem = statistics.pstdev(fractions) / math.sqrt(len(fractions))
+        # The two halves of an equilibrated series differ by twice the error of its mean. A drift is
+        # itself in the spread of all blocks; in the differences of neighbouring blocks it hardly is.
+        neighbours = sum((a - b) ** 2 for a, b in zip(fractions, fractions[1:]))
+        limit = 3 * 2 * math.sqrt(neighbours / (2 * (n_blocks - 1) * n_blocks))
+    half = len(kept) // 2
+    drift = abs(sum(kept[:half]) / max(1, half) - sum(kept[half:]) / max(1, len(kept) - half))
+    transitions = sum(1 for (here, a), (there, b) in zip(records, records[1:]) if here == there and a != b)
+    if transitions < _ENOUGH_TRANSITIONS:
+        verdict = f"UNDER-SAMPLED ({transitions} transitions)"
+    elif drift > limit:
+        verdict = "STILL DRIFTING"
+    else:
+        verdict = "equilibrated within error"
+    return {"f": f, "sem": sem, "n_kept": len(kept), "n_transitions": transitions,
+            "drift": drift, "verdict": verdict}
+
 
 def blockAverage(sequence: Sequence[int], *, burnin: float = 0.4, blocks: int = 10) -> Dict[str, Any]:
     """
@@ -116,34 +166,11 @@ def blockAverage(sequence: Sequence[int], *, burnin: float = 0.4, blocks: int = 
         ``f`` (fraction), ``sem`` (block standard error), ``n_kept``, ``n_transitions`` (0/1
         changes after burn-in), ``drift`` (the absolute difference between the fractions of the
         first and second halves) and ``verdict``: ``"UNDER-SAMPLED"`` below 30 transitions,
-        ``"STILL DRIFTING"`` when the two halves differ by more than three standard errors, else
+        ``"STILL DRIFTING"`` when the two halves differ by more than three times the error of their
+        difference (which is estimated from the differences of neighbouring blocks), else
         ``"equilibrated within error"``.
     """
-    if not 0 <= burnin < 1:
-        raise ValueError(f"burnin is the fraction of a series that is discarded, from 0 to below 1, not {burnin:g}.")
-    n = len(sequence)
-    kept = list(sequence[int(burnin * n):])
-    if not kept:
-        return {"f": float("nan"), "sem": float("nan"), "n_kept": 0,
-                "n_transitions": 0, "drift": float("nan"), "verdict": "no samples"}
-    f = sum(kept) / len(kept)
-    sem = float("nan")                                  # undefined from a single sample
-    if len(kept) >= 2:
-        n_blocks = min(blocks, max(2, len(kept) // 2))
-        size = len(kept) // n_blocks
-        fractions = [sum(kept[i * size:(i + 1) * size]) / size for i in range(n_blocks)]
-        sem = statistics.pstdev(fractions) / math.sqrt(len(fractions))
-    half = len(kept) // 2
-    drift = abs(sum(kept[:half]) / max(1, half) - sum(kept[half:]) / max(1, len(kept) - half))
-    transitions = sum(1 for a, b in zip(kept, kept[1:]) if a != b)
-    if transitions < 30:
-        verdict = f"UNDER-SAMPLED ({transitions} transitions)"
-    elif math.isfinite(sem) and drift > 3 * sem:
-        verdict = "STILL DRIFTING"
-    else:
-        verdict = "equilibrated within error"
-    return {"f": f, "sem": sem, "n_kept": len(kept), "n_transitions": transitions,
-            "drift": drift, "verdict": verdict}
+    return _runsAverage([[sequence]], burnin, blocks)
 
 
 def _protonation_logs(files: List[str]) -> Tuple[List[str], str]:
@@ -159,6 +186,79 @@ def _protonation_logs(files: List[str]) -> Tuple[List[str], str]:
             f"({os.path.basename(frame_logs[0])}{', ...' if len(frame_logs) > 1 else ''}): the curves "
             f"are computed from the protonation logs.")
     return [path for path in files if path not in frame_logs], note
+
+
+def _readRuns(files: List[str]
+              ) -> Tuple[Dict[str, Dict[str, Any]], List[List[_States]], Dict[float, List[List[List[_States]]]]]:
+    """
+    Read protonation logs, and put the records of each pH together into the runs they are from.
+
+    A log is taken apart where its steps go back, into stretches. They are put together in the order of
+    their first steps, and those that begin at one step in the order the logs are given in:
+
+    - A run has one record of a pH at a step. A stretch that has none in common with the newest part of a run
+      goes on in that part: the log of another replica of a pH replica exchange, or of the next job.
+    - One that repeats no more than the end of the newest part of a run is a further part of that run: a job
+      that was continued from files older than the last record of the job before.
+    - Any other begins a run. It is a replicate.
+
+    Returns the logs' shared residue header; the records of every stretch, as they follow one another in the
+    log; and ``{pH: [run, ...]}``, a run being its parts and a part the records in the order of their steps.
+    """
+    if not files:
+        raise ValueError("No protonation logs were given.")
+    residues: Optional[Dict[str, Any]] = None
+    stretches: List[List[Dict[str, Any]]] = []
+    for path in files:
+        data = loadLog(path)
+        if not data["records"]:
+            continue
+        if residues is not None and data["residues"] != residues:
+            raise ValueError(f"{os.path.basename(path)} titrates other residues than the other logs.")
+        residues = data["residues"]
+        last: Optional[int] = None
+        for record in data["records"]:
+            if isVoidRecord(record):                  # a frame nothing is known about
+                continue
+            if last is None or record["step"] < last:
+                stretches.append([])
+            last = record["step"]
+            stretches[-1].append(record)
+
+    runs: List[List[_Part]] = []
+    for stretch in sorted(stretches, key=lambda records: records[0]["step"]):
+        part: _Part = {}
+        last, again = None, 0
+        for record in stretch:
+            again = again + 1 if record["step"] == last else 0           # (sweeps without dynamics between them)
+            last = record["step"]
+            part.setdefault(float(record["pH"]), {})[last, again] = record["states"]
+        begin = stretch[0]["step"]
+
+        def meets(run: List[_Part]) -> bool:
+            return any(not run[-1][pH].keys().isdisjoint(records) for pH, records in part.items() if pH in run[-1])
+
+        def isRepeatedAtItsEnd(run: List[_Part]) -> bool:
+            steps = [step for pH in part for step, _ in run[-1].get(pH, ())]
+            return 2 * sum(step < begin for step in steps) > len(steps)
+
+        run = next((run for run in runs if not meets(run)), None)
+        if run is None:
+            run = next((run for run in runs if isRepeatedAtItsEnd(run)), None)
+            if run is None:
+                run = []
+                runs.append(run)
+            run.append({})
+        for pH, records in part.items():
+            run[-1].setdefault(pH, {}).update(records)
+
+    byPH: Dict[float, List[List[List[_States]]]] = {}
+    for run in runs:
+        for pH in {pH for part in run for pH in part}:
+            byPH.setdefault(pH, []).append(
+                [[part[pH][at] for at in sorted(part[pH])] for part in run if pH in part])
+    return (residues or {}, [[record["states"] for record in stretch] for stretch in stretches],
+            dict(sorted(byPH.items())))
 
 
 def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
@@ -177,8 +277,10 @@ def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
     residues : dict
         The logs' shared residue header, ``{residueId: {name, chain, resSeq, possible_states}}``.
     series : dict of {float: list of dict}
-        ``{pH: [states, ...]}``, each ``states`` a ``{residueId: stateIndex}`` record, ordered by
-        MD step.
+        ``{pH: [states, ...]}``, each ``states`` a ``{residueId: stateIndex}`` record, in the order of the
+        MD steps. The runs of replicates, which count the same steps, follow one another. (A burn-in
+        that is then cut from the start of a series is that of the first run only.
+        :meth:`TitrationCurves.fromLogs` cuts one from every run.)
 
     Raises
     ------
@@ -187,28 +289,11 @@ def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
     ValueError
         If the logs describe different residues.
     """
-    files = _expand(paths)
-    if not files:
-        raise ValueError("No protonation logs were given.")
-    files, left_out = _protonation_logs(files)
+    files, left_out = _protonation_logs(_expand(paths))
     if left_out:
         warnings.warn(left_out, stacklevel=2)
-    residues: Optional[Dict[str, Any]] = None
-    timed: Dict[float, List[Tuple[int, Dict[str, int]]]] = {}
-    for path in files:
-        data = loadLog(path)
-        if not data["records"]:
-            continue
-        if residues is not None and data["residues"] != residues:
-            raise ValueError(f"{os.path.basename(path)} titrates other residues than the other logs.")
-        residues = data["residues"]
-        for record in data["records"]:
-            if isVoidRecord(record):                  # a frame nothing is known about
-                continue
-            timed.setdefault(float(record["pH"]), []).append((record["step"], record["states"]))
-    series = {pH: [states for _, states in sorted(items, key=lambda x: x[0])]
-              for pH, items in sorted(timed.items())}
-    return residues or {}, series
+    residues, _, runs = _readRuns(files)
+    return residues, {pH: [states for run in series for part in run for states in part] for pH, series in runs.items()}
 
 
 def protonatedFlags(forcefieldXML: Optional[str] = None) -> Dict[str, List[int]]:
@@ -236,6 +321,10 @@ def protonatedFlags(forcefieldXML: Optional[str] = None) -> Dict[str, List[int]]
 def hill(pH, pKa: float, n: float):
     """The Hill titration curve ``1 / (1 + 10^(n (pH - pKa)))``."""
     return 1.0 / (1.0 + 10.0 ** (n * (np.asarray(pH, float) - pKa)))
+
+
+#: Between which values the Hill coefficient is fitted.
+_HILL_BOUNDS = (0.1, 5.0)
 
 
 def fitHill(pH: Sequence[float], fraction: Sequence[float],
@@ -288,7 +377,7 @@ def fitHill(pH: Sequence[float], fraction: Sequence[float],
             step = np.linalg.solve(jtwj + lam * np.diag(np.diag(jtwj) + 1e-12), jtwr)
         except np.linalg.LinAlgError:
             break
-        pka_new, n_new = pka + step[0], np.clip(n + step[1], 0.1, 5.0)
+        pka_new, n_new = pka + step[0], np.clip(n + step[1], *_HILL_BOUNDS)
         if np.sum(w * (hill(pH, pka_new, n_new) - f) ** 2) <= np.sum(w * r * r):
             pka, n, lam = pka_new, n_new, max(lam * 0.5, 1e-6)
             if abs(step[0]) < 1e-5 and abs(step[1]) < 1e-5:
@@ -333,7 +422,13 @@ class CurvePoint:
 
 @dataclass
 class SiteCurve:
-    """The titration curve of one site and, once fitted, its Hill parameters."""
+    """
+    The titration curve of one site and, once fitted, its Hill parameters.
+
+    ``numChanges`` is how often the site was protonated or deprotonated along the logs. In a pH replica
+    exchange that is not the sum of the transitions at every pH: two replicas in different states that swap
+    their pH make a transition at both without a change of state. ``None`` where it is not known.
+    """
 
     residueId: str
     resname: str
@@ -344,11 +439,48 @@ class SiteCurve:
     pKaSD: float = float("nan")
     hillN: float = float("nan")
     note: str = ""
+    numChanges: Optional[int] = None
 
     @property
     def label(self) -> str:
         """``"AS4 52 (A)"`` style label."""
-        return f"{self.resname} {self.resSeq}" + (f" ({self.chain})" if self.chain else "")
+        chain = self.chain.strip()                     # a PDB file writes a chain without a name as a blank
+        return f"{self.resname} {self.resSeq}" + (f" ({chain})" if chain else "")
+
+    def _judge(self) -> None:
+        """
+        Say in :attr:`note` what the points tell of the fitted pKa and the fit does not.
+
+        Of the points only those that decide the pKa are asked: the ones in the range of pH in which the
+        curve falls, between the first that is less than 80 % protonated and the last that is more than 20 %.
+        A point outside has few transitions in a good run as well. Where every point is all or nothing, no
+        error and no Hill coefficient can be fitted, and they are taken back. Where the site never changed its
+        state, the fractions are those the runs began with, and the pKa is taken back too.
+        """
+        notes = [self.note] if self.note else []
+        if self.numChanges == 0:
+            self.pKa = self.pKaSD = self.hillN = float("nan")
+            self.note = "; ".join([*notes, "no change of state in any log"])
+            return
+        points = sorted(self.points, key=lambda p: p.pH)
+        first = min((p.pH for p in points if p.fraction < 0.8), default=points[-1].pH)
+        last = max((p.pH for p in points if p.fraction > 0.2), default=points[0].pH)
+        deciding = [p for p in points if min(first, last) <= p.pH <= max(first, last)]
+        before, after = [p.pH for p in points if p.pH < first], [p.pH for p in points if p.pH > last]
+        if before and after and all(min(p.fraction, 1 - p.fraction) <= 0.02 for p in points):
+            notes.append(f"all or nothing at every pH: the pKa is between {before[-1]:g} and {after[0]:g}")
+            self.pKaSD = self.hillN = float("nan")
+        elif self.hillN in _HILL_BOUNDS:
+            notes.append("Hill n at its bound")
+        few, drifting = ([f"{p.pH:g}" for p in deciding if p.verdict.startswith(verdict)]
+                         for verdict in ("UNDER-SAMPLED", "STILL DRIFTING"))
+        if few:
+            notes.append(f"under-sampled at pH {', '.join(few)}")
+        elif self.numChanges is not None and self.numChanges < _ENOUGH_TRANSITIONS:
+            notes.append(f"under-sampled: {self.numChanges} changes of state in all logs")
+        if drifting:
+            notes.append(f"still drifting at pH {', '.join(drifting)}")
+        self.note = "; ".join(notes)
 
 
 class TitrationCurves:
@@ -379,19 +511,22 @@ class TitrationCurves:
             site.pKa, site.pKaSD, site.hillN, site.note = fitHill(
                 [p.pH for p in site.points], [p.fraction for p in site.points],
                 [p.sem for p in site.points])
+            if math.isfinite(site.pKa):
+                site._judge()
 
     @classmethod
     def fromLogs(cls, paths: Union[PathOrPattern, Iterable[PathOrPattern]], *,
                   burnin: float = 0.4, forcefieldXML: Optional[str] = None) -> "TitrationCurves":
         """
-        Read protonation logs (one per pH, or pH-REMD replicas) and fit every site.
+        Read protonation logs (one per pH, pH-REMD replicas, or replicates of either) and fit every site.
 
         Parameters
         ----------
         paths : str or path-like, glob pattern, or iterable of them
             The logs. One that matches no file is an error.
         burnin : float, default=0.4
-            Fraction of each pH's time series discarded as equilibration, from 0 to below 1.
+            Fraction of each pH's time series discarded as equilibration, from 0 to below 1; where there
+            are replicates, of the series of each.
         forcefieldXML : str, optional
             Constant-pH force field defining the states (the shipped one by default). A logged
             residue it has no states for (an ff19SB terminus, NALA or CALA4, read with the shipped
@@ -400,7 +535,7 @@ class TitrationCurves:
         files, left_out = _protonation_logs(_expand(paths))
         if left_out:
             warnings.warn(left_out, stacklevel=2)
-        residues, series = seriesByPH(files)
+        residues, stretches, runs = _readRuns(files)
         flags = protonatedFlags(forcefieldXML)
         unknown = sorted({meta["name"] for meta in residues.values() if meta["name"] not in flags})
         if unknown:
@@ -408,24 +543,27 @@ class TitrationCurves:
                 f"The force field {forcefieldXML or 'shipped with Protonica'} has no protonation states for "
                 f"the logged residues {unknown}; they are left out. Pass the force field the run used "
                 f"(forcefieldXML=, or --forcefield of the protonica analyze command).", stacklevel=2)
-        sites: Dict[str, SiteCurve] = {}
-        for pH, records in series.items():
-            for residueId, meta in residues.items():
-                site_flags = flags.get(meta["name"])
-                if site_flags is None:
-                    continue
-                if any(s >= len(site_flags) for s in meta["possible_states"]):
-                    raise ValueError(
-                        f"{meta['name']} ({residueId}) logs states {list(meta['possible_states'])} "
-                        f"but the force field {forcefieldXML or 'shipped with Protonica'} defines "
-                        f"{len(site_flags)}; pass the force field the run used.")
-                stats = blockAverage([site_flags[r[residueId]] for r in records], burnin=burnin)
-                site = sites.setdefault(residueId, SiteCurve(
-                    residueId, meta["name"], int(meta["resSeq"]), meta.get("chain", "")))
+        sites: List[SiteCurve] = []
+        for residueId, meta in residues.items():
+            protonated = flags.get(meta["name"])
+            if protonated is None:
+                continue
+            if any(s >= len(protonated) for s in meta["possible_states"]):
+                raise ValueError(
+                    f"{meta['name']} ({residueId}) logs states {list(meta['possible_states'])} "
+                    f"but the force field {forcefieldXML or 'shipped with Protonica'} defines "
+                    f"{len(protonated)}; pass the force field the run used.")
+            site = SiteCurve(residueId, meta["name"], int(meta["resSeq"]), meta.get("chain", ""))
+            along = [[protonated[states[residueId]] for states in stretch] for stretch in stretches]
+            site.numChanges = sum(1 for flagged in along for a, b in zip(flagged, flagged[1:]) if a != b)
+            for pH, series in runs.items():
+                flagged = [[[protonated[states[residueId]] for states in part] for part in run] for run in series]
+                stats = _runsAverage(flagged, burnin)
                 site.points.append(CurvePoint(pH, stats["f"], stats["sem"], stats["n_transitions"],
-                                              len(records), stats["verdict"]))
-        ordered = sorted(sites.values(), key=lambda s: (s.chain, s.resSeq))
-        return cls(ordered, sorted(series), len(files), burnin)
+                                              sum(len(part) for run in series for part in run), stats["verdict"]))
+            sites.append(site)
+        ordered = sorted(sites, key=lambda s: (s.chain, s.resSeq))
+        return cls(ordered, sorted(runs), len(files), burnin)
 
     # ------------------------------------------------------------------ results
 
@@ -475,6 +613,18 @@ class TitrationCurves:
                 print(f"\n  vs reference over {stats['n']} sites:  MAE {stats['mae']:.2f}  ·  "
                       f"RMSE {stats['rmse']:.2f} pKa units", file=file)
 
+    def printFractions(self, file=None) -> None:
+        """Print the protonated fraction of every site at every pH, with its block error, its transitions
+        and the verdict on its sampling: what there is to see before a pKa can be fitted."""
+        file = file or sys.stdout
+        print("\n━━━ protonated fraction ━━━", file=file)
+        print(f"  {'residue':<14}{'pH':>7}{'fraction':>17}{'transitions':>13}   sampling", file=file)
+        for site in self.sites:
+            for p in site.points:
+                error = f"±{p.sem:.3f}" if math.isfinite(p.sem) else ""
+                print(f"  {site.label:<14}{p.pH:>7g}{(f'{p.fraction:.3f} ' + error).strip():>17}"
+                      f"{p.numTransitions:>13}   {p.verdict}", file=file)
+
     def writeCSV(self, path: str) -> None:
         """One row per site and pH: fraction, block error, transitions, samples, verdict."""
         with open(path, "w", newline="", encoding="utf-8") as handle:
@@ -504,9 +654,9 @@ class TitrationCurves:
                 "hill_n": clean(site.hillN, 2), "pka_ref": ref,
                 "delta": (round(site.pKa - ref, 2) if ref is not None and math.isfinite(site.pKa)
                           else None),
-                "note": site.note,
+                "note": site.note, "n_changes": site.numChanges,
                 "curve": [{"pH": p.pH, "f": clean(p.fraction), "sem": clean(p.sem),
-                           "n_transitions": p.numTransitions} for p in site.points],
+                           "n_transitions": p.numTransitions, "verdict": p.verdict} for p in site.points],
             })
         payload = {"model": "Hill fit  f_prot(pH) = 1 / (1 + 10^(n (pH - pKa)))",
                    "pH_values": self.pHValues, "n_logs": self.numLogs,
@@ -536,8 +686,9 @@ class TitrationCurves:
             ax.errorbar([p.pH for p in site.points], [p.fraction for p in site.points],
                         yerr=[p.sem if math.isfinite(p.sem) else 0.0 for p in site.points],
                         fmt="o", ms=4, color="#1f77b4", capsize=2, zorder=3)
-            if math.isfinite(site.pKa):
+            if math.isfinite(site.hillN):
                 ax.plot(grid, hill(grid, site.pKa, site.hillN), "-", color="#1f77b4", lw=1.5)
+            if math.isfinite(site.pKa):
                 ax.axvline(site.pKa, color="#1f77b4", ls="--", lw=0.8, alpha=0.7)
             ref = reference.get(site.resSeq) if reference is not None else None
             if ref is not None:
@@ -583,7 +734,8 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.
         description="Titration curves and Hill-fit pKa from Protonica protonation logs "
                     "(one log per pH, or pH replica-exchange replicas).")
     parser.add_argument("logs", nargs="+", help="log files or glob patterns (quote the patterns)")
-    parser.add_argument("--burnin", type=float, default=0.4, help="fraction discarded per pH")
+    parser.add_argument("--burnin", type=float, default=0.4,
+                        help="fraction discarded from the start of every run at each pH (default: 0.4)")
     parser.add_argument("--out-prefix", default=None,
                         help="write <prefix>_titration.csv, <prefix>_pka.json and, with "
                              "matplotlib, <prefix>_titration_curves.png")
@@ -605,7 +757,11 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.
             raise ValueError(f"no record in {', '.join(logs)}")
         print(f"{curves.numLogs} logs · pH {', '.join(f'{v:g}' for v in curves.pHValues)} · "
               f"{len(curves.sites)} sites")
-        curves.printTable(reference)
+        if len(curves.pHValues) < 3:
+            curves.printFractions()
+            print("\n  A pKa needs the fractions at three pH values or more.")
+        else:
+            curves.printTable(reference)
         if args.out_prefix:
             curves.writeCSV(f"{args.out_prefix}_titration.csv")
             curves.writeJSON(f"{args.out_prefix}_pka.json", reference)

@@ -94,14 +94,24 @@ The reference energies are found from what was built: the force field of the sit
 (see {doc}`titration-settings`). Tables are bundled for amber10 in TIP3P only, so another water model or force
 field needs a table of its own, passed as `referenceEnergies=`.
 
-The integrator is the one any OpenMM script builds. The simulation wraps it together with the
-propagator of the titration switches and takes over its temperature, friction, step size, constraint
-tolerance, force groups and seed; the switches run at the same step size and tolerance. The
-integrator in use afterwards is `sim.integrator`, a `CompoundIntegrator` that holds the Langevin
-integrator at index 0 (`sim.integrator.getIntegrator(0)`) and the propagator at index 1. The object
-the script built is read once and not used again: a change made to it later, its temperature or its
-step size, is not seen by the simulation, and a simulation at another temperature is built anew (the
-temperature also enters the acceptance of every move, see {doc}`titration-settings`).
+The integrator is the one any OpenMM script builds, and it stays the script's: `sim.integrator` is that object. The
+simulation puts it into a compound integrator beside the propagator of the titration switches, which runs at the same
+step size and constraint tolerance. What the script sets on it later is in force for both, for the dynamics from the
+next step on and for the switches from the next sweep on. A structure is heated as in OpenMM:
+
+```python
+for T in (50, 100, 150, 200, 250, 298.15):
+    integrator.setTemperature(T*kelvin)
+    sim.context.setParameter(MonteCarloBarostat.Temperature(), T*kelvin)   # the barostat's
+    sim.step(5000)
+```
+
+The acceptance of a move is computed at the temperature that the integrator has at the time, and the reference energies
+belong to the temperature they were calibrated at (see {doc}`titration-settings`), so titrate once it is reached.
+
+The `System`, the integrator and the titration sites serve one simulation. A second one in the same script, a replicate
+or one at another pH, gets new ones: `createSystem(...)`, `LangevinMiddleIntegrator(...)` and
+`modeller.getTitrationSites()` are called again.
 
 (platform-and-precision)=
 A script that names no platform gets the fastest one there is, and a GPU then computes in single precision,
@@ -170,12 +180,24 @@ one sweep from the next. With a 2 fs step, 1000 steps corresponds to 2 ps. The b
 further attention, and neither would an `AndersenThermostat`: both act during the dynamics and are held inactive
 for the duration of every switch, which runs at constant volume and with momenta of its own.
 
+(what-a-sweep-costs)=
+**What a sweep costs.** Plan a run by its number of sweeps, because nearly all of the computing goes into them. A move
+is a switch of `perturbationSteps` times `propagationSteps` MD steps ({doc}`titration-settings`), 20 000 by default, or
+40 ps. A sweep visits every site once, and a visit becomes a move if it draws another state than the one the site has:
+half of the visits to a lysine, a cysteine or a tyrosine do, two thirds of those to a histidine, and almost nine in ten
+of those to an aspartate or a glutamate. For lysozyme, with 18 sites, that is about ten switches a sweep, or 200 000 MD
+steps, beside the 1000 steps of dynamics from one sweep to the next. The 2000 sweeps of the run above are then 0.8 µs of
+dynamics, which takes more than a day on one GH200 GPU. A longer `titrationInterval` lets the structure move more
+between two attempts and costs little. Fewer sites (`residues=`) and a {ref}`pre-screen <inherent-pka-prescreen>`, which
+leaves out the switches that have no chance, make a sweep cheaper.
+
 {meth}`~protonica.cphsimulation.CpHSimulation.getTitrationStatistics` says how many moves the run
 attempted and how many it accepted. The acceptance rate is the first quantity to check. For a model compound at its
 pKa a low value points to a poorly tuned switch rather than to the physics (see {doc}`titration-settings`). In a
 protein it is typically a few percent, as most sites are far from their pKa at any one pH and rightly refuse to
 change; what counts there is how often each site changes ([below](#is-it-converged)). Printed, the statistics are
-one line; the numbers are its attributes:
+one line; the numbers are its attributes (`numAttempts` counts the moves, and is less than the number of sweeps times
+that of sites, as above):
 
 ```python
 statistics = sim.getTitrationStatistics()
@@ -217,17 +239,31 @@ sim.runForClockTime(23.5*hours, checkpointFile="run.chk", checkpointInterval=1*h
 
 ## Saving and continuing a run
 
-A run is saved and continued as in OpenMM, with `saveState` and the constructor's `state=`:
+A run is saved and continued as in OpenMM, with `saveState` and the constructor's `state=`. The next job builds its
+simulation of the same atoms, so the first one also writes the solvated structure (a box is not solvated twice in the
+same way where ions are placed at random):
 
 ```python
-sim.saveState("run.xml")                                      # at the end of a job
+PDBFile.writeFile(modeller.topology, modeller.positions,      # in the first job, after addSolvent
+                  "solvated.pdb", keepIds=True)
+...
+sim.saveState("run.xml")                                      # at its end
+```
 
-sim = CpHSimulation(topology, system, integrator, sites,      # in the next one: built as before,
+```python
+pdb = PDBFile("solvated.pdb")                                 # in the next job
+modeller = CpHModeller(pdb.topology, pdb.positions)
+modeller.addTitratableHydrogens(forcefield)                   # they are there: this finds the sites
+sites = modeller.getTitrationSites()
+...                                                           # the System and the integrator, as before
+sim = CpHSimulation(modeller.topology, system, integrator, sites,
                     pH=7.0, titrationInterval=1000,
-                    state="run.xml")                          # and started from the file
+                    state="run.xml")                          # goes on from the file
 sim.reporters.append(ProtonationReporter("states.pro", 1000, append=True))
 sim.run(2_000_000)
 ```
+
+What `addTitratableHydrogens` was given in the first job (`residues=`, `termini=`) it is given again.
 
 `loadState("run.xml")` does the same for a simulation that is built already, `saveCheckpoint` and
 `loadCheckpoint` are there for a restart on the same machine, and a `CheckpointReporter` among the reporters
@@ -298,18 +334,33 @@ for site in curves.sites:
 ```
 
 For each site and pH the protonated fraction is the share of records spent in the site's most
-protonated macrostate, after a burn-in (`burnin=0.4` of each pH's series by default), with a
+protonated macrostate, after a burn-in (`burnin=0.4`, the first 40 % of each pH's series, by default), with a
 block-averaged standard error and a convergence verdict. The curves are fitted to the Hill equation
-$f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$. The same analysis runs from the command line
-({ref}`the-protonica-command`):
+$f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$. The logs of replicates may be given together: runs
+that count the same steps at the same pH are taken one after the other, and each loses its own burn-in. A job
+that went on from the files of a killed one is part of the same run, though it made the last steps again.
+
+The same analysis runs from the command line ({ref}`the-protonica-command`):
 
 ```bash
 protonica analyze "results/*.pro" --out-prefix my_protein
 ```
 
 It prints the table, and writes the fractions (`my_protein_titration.csv`), the fits (`my_protein_pka.json`)
-and, with matplotlib, the curves. A run with another force field than the shipped amber10 one names it
+and, with matplotlib, the curves. With logs of one or two pH values, too few for a pKa, it prints the fractions
+instead. A run with another force field than the shipped amber10 one names it
 (`--forcefield ff19SB-constph.xml`).
+
+The last column of the table is a note, and a pKa with a note is not one to quote before you have looked at its curve:
+
+| The note says | because |
+| --- | --- |
+| `all or nothing at every pH: the pKa is between 3.6 and 4.4` | no pH caught the site half way. Any curve through the gap fits as well, so there is no error and no Hill coefficient; run pH values in between |
+| `under-sampled at pH 4`, `still drifting at pH 4` | the fraction at a pH where the curve falls has that [verdict](#is-it-converged) |
+| `under-sampled: 12 changes of state in all logs` | in a replica exchange the swaps make transitions at a pH too, and so few of them were changes of the site's state |
+| `no change of state in any log` | the fractions are those of the states that the runs began with, so no pKa is given |
+| `Hill n at its bound` | the points are steeper, or flatter, than any curve that is fitted (*n* from 0.1 to 5) |
+| `barely titrates in range`, `pKa outside sampled pH (extrapolated)` | the curve falls beyond the pH values that were run |
 
 ### Is it converged?
 
@@ -317,15 +368,17 @@ Three things to look at, in this order.
 
 1. **Transitions.** Every site needs many protonation changes at the pH values near its pKa. The CSV file and
    {class}`~protonica.analysis.TitrationCurves` report them for each site and pH, with a verdict: `UNDER-SAMPLED`
-   (fewer than 30 transitions), `STILL DRIFTING` (the first and the second half of the run disagree), or
-   `equilibrated within error`. Far from a site's pKa, few transitions are expected and harmless.
+   (fewer than 30 transitions), `STILL DRIFTING` (the first and the second half of the records, or two
+   replicates, differ by more than three times the error of the difference), or `equilibrated within error`.
+   A slow drift can hide in that error, so the last is no proof. Far from a site's pKa, few transitions are
+   expected and harmless, and the table's note does not count them.
 2. **Smooth curves.** The protonated fraction should fall monotonically with pH. A point out of line usually
    means a slow conformational change; pH replica exchange is the cure.
 3. **Independent replicates.** The error bars of a single run measure the noise *within* that run, and
    underestimate the real uncertainty. On lysozyme, two independent replica-exchange runs of 150 ns and 419 ns
    (with the {doc}`hybrid engine <hybrid-solvent>`) differed by 0.3 pKa per site on average, while each run's own
    error bars were five times smaller. For numbers you intend to publish, run at least two independent
-   replicates and compare them.
+   replicates and compare them, each analysed on its own.
 
 ### The raw log
 

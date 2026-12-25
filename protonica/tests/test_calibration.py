@@ -1039,7 +1039,8 @@ def test_a_model_compound_titrates_the_terminus_it_is_asked_for(structure, site)
     source = app.PDBFile(path)
     residue = list(source.topology.residues())[site[0]]
     assert _sites_of(source, ff19sb, residues=[], termini=[(residue, site[1][0])]) == [site]
-    with pytest.raises(ValueError, match="has no titration site"):
+    with pytest.warns(UserWarning, match="No residue of this structure titrates: "), \
+            pytest.raises(ValueError, match="has no titration site"):
         _sites_of(app.PDBFile(path), ff19sb)             # no side chain titrates, and no terminus unasked
 
 
@@ -1068,14 +1069,17 @@ def test_a_model_compound_without_a_site_is_refused_before_it_is_solvated(monkey
     monkeypatch.setattr(CpHModeller, "addSolvent", lambda self, *a, **k: solvated.append(1))
     cys = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))["CYS"]
     alanines = os.path.join(_ROOT, "protonica", "data", "pdbs", "H-AAAAA-NH2.pdb")
-    for structure, selection, asked in [
-            (cys, {"residues": ["ASP"]}, r"residues=\['ASP'\] and termini=False"),
-            (cys, {"residues": []}, r"residues=\[\] and termini=False"),
-            (alanines, {"termini": True}, "residues=None and termini=True"),      # the shipped force field
+    for structure, selection, asked, notes in [                                   # (notes: the modeller's)
+            (cys, {"residues": ["ASP"]}, r"residues=\['ASP'\] and termini=False", 1),
+            (cys, {"residues": []}, r"residues=\[\] and termini=False", 0),
+            (alanines, {"termini": True}, "residues=None and termini=True", 2),   # the shipped force field
     ]:
-        with pytest.raises(ValueError, match="The model compound has no titration site: with " + asked
-                                             + " nothing in the structure titrates"):
-            _sites_of(app.PDBFile(structure), **selection)
+        with warnings.catch_warnings(record=True) as told:
+            warnings.simplefilter("always")
+            with pytest.raises(ValueError, match="The model compound has no titration site: with " + asked
+                                                 + " nothing in the structure titrates"):
+                _sites_of(app.PDBFile(structure), **selection)
+        assert len(told) == notes
     assert solvated == []
 
 

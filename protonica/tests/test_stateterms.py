@@ -63,7 +63,7 @@ from protonica.offsets import ProtonationLambdas
 from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.referenceenergies import ReferenceEnergies
 from protonica.stateterms import attachStateDependentTerms
-from protonica.tests._one_water import addOneWater
+from protonica.tests._one_water import addOneWater, underALatticeSum
 from protonica.titration_data import TitrationSite, hasStateDependentTerms, stateDependentTerms
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
@@ -652,7 +652,7 @@ def _shipped_tyrosine_simulation(xmlFile, **kwargs):
     topology = modeller.topology
     system = constph.createSystem(topology, **SYSTEM_KWARGS)
     addOneWater(topology, system, modeller.positions)
-    return CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+    return CpHSimulation(topology, underALatticeSum(system), createCpHMDIntegrator(), sites, platform=REFERENCE,
                          moveSet=MoveSet(pairProbability=0.0), **kwargs)
 
 
@@ -732,7 +732,7 @@ def test_a_bundled_table_is_found_by_its_name_and_has_to_say_what_the_name_says(
                                 "residues": {"TYR": {"default": 1.5}}}))
     monkeypatch.setattr(referenceenergies, "_bundledDirectory", lambda: str(tmp_path / "reference_energies"))
     topology, positions, system, sites = _build(ff, "TYR")
-    addOneWater(topology, system, positions)
+    addOneWater(topology, underALatticeSum(system), positions)
     untouched = mm.XmlSerializer.serialize(system)
 
     def build():

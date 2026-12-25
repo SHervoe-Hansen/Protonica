@@ -273,13 +273,14 @@ def suspendBarostats(context: mm.Context) -> Iterator[List[mm.Force]]:
     system = context.getSystem()
     suspended: List[Tuple[mm.Force, int]] = []
 
-    for index in range(system.getNumForces()):
-        force = system.getForce(index)
-        if isinstance(force, _BAROSTAT_TYPES) and force.getFrequency() != 0:
-            suspended.append((force, force.getFrequency()))
-            force.setFrequency(0)
-
+    # (The change is made inside the try, here and wherever a switch changes what it has to put back: an
+    # interrupt can arrive as the call that makes the change returns.)
     try:
+        for index in range(system.getNumForces()):
+            force = system.getForce(index)
+            if isinstance(force, _BAROSTAT_TYPES) and force.getFrequency() != 0:
+                suspended.append((force, force.getFrequency()))
+                force.setFrequency(0)
         yield [force for force, _ in suspended]
     finally:
         for force, frequency in suspended:
@@ -349,10 +350,9 @@ def suspendThermostats(context: mm.Context) -> Iterator[List[mm.Force]]:
     frequency = context.getParameter(parameter) if thermostats else 0.0
     suspended = thermostats if frequency != 0.0 else []
 
-    if suspended:
-        context.setParameter(parameter, 0.0)
-
     try:
+        if suspended:
+            context.setParameter(parameter, 0.0)
         yield suspended
     finally:
         if suspended:
@@ -815,9 +815,9 @@ class NCMCDriver:
         # the rejected-move protocol undoes.
         with suspendBarostats(context), suspendThermostats(context):
 
-            compoundIntegrator.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
-
             try:
+                compoundIntegrator.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
+
                 # Assert the lambda=0 endpoint before the first segment so the switch is correct
                 # even if the caller left the context in another state. In production the context
                 # is already at lambda=0, so this is a no-op and adds nothing to the work.
@@ -877,8 +877,8 @@ class NCMCDriver:
         time_before = context.getState().getTime()
 
         with suspendBarostats(context), suspendThermostats(context):
-            compoundIntegrator.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
             try:
+                compoundIntegrator.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
                 # Assert the lambda=0 endpoint exactly as the host-driven loop does, and before
                 # arming: arm() reads the context's current values to pin the sites that are NOT
                 # switching, so it has to see the settled starting state.

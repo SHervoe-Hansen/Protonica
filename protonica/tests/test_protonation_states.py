@@ -4,12 +4,15 @@ of a form (``getProtonationStates``, ``setProtonationStates``, ``setProtonationS
 ``TitrationSite.getStateNames``).
 """
 import copy
+import re
 
 import numpy as np
 import pytest
 from openmm import app
 
+from protonica import DATA_DIR
 from protonica.cphforcefield import CpHForceField
+from protonica.modeller import CpHModeller
 from protonica.titration import assignMacrostates
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 from protonica.tests.test_restart import _energy, _globals, _simulation, _two_acids
@@ -101,7 +104,7 @@ def test_states_with_more_than_two_numbers_of_protons_are_named_by_the_protons_t
     # two places for one proton, and never none: the number of protons tells the two apart no more
     pair = TitrationSite(0, "PAIR", [state("HA1"), state("HA2")])
     assert pair.getStateNames() == ["HA1", "HA2"]
-    with pytest.raises(ValueError, match=r"PAIR \(residue 0\) is protonated as HA1 and as HA2\. Give one of these names\."):
+    with pytest.raises(ValueError, match=r"PAIR \(residue index 0\) is protonated as HA1 and as HA2\. Give one of these names\."):
         pair.getStateIndex("protonated")
 
 
@@ -122,15 +125,15 @@ def test_every_site_takes_protonated_and_deprotonated_where_they_say_one_name():
         assert site.getStateIndex("deprotonated") == deprotonated, template
     histidine = _site(forcefield, "HIP")
     assert histidine.getStateIndex("protonated") == 0
-    with pytest.raises(ValueError, match=r"HIP \(residue 7\) is deprotonated as HID and as HIE\. Give one of these "
+    with pytest.raises(ValueError, match=r"HIP \(residue index 7\) is deprotonated as HID and as HIE\. Give one of these "
                                          r"names\."):
         histidine.getStateIndex("deprotonated")
 
 
 @pytest.mark.parametrize("state, error, message", [
-    ("HIE", ValueError, r"AS4 \(residue 7\) has no protonation state named 'HIE'; its states are named ASP, ASH\."),
+    ("HIE", ValueError, r"AS4 \(residue index 7\) has no protonation state named 'HIE'; its states are named ASP, ASH\."),
     ("ash", ValueError, "no protonation state named 'ash'"),
-    (5, ValueError, r"AS4 \(residue 7\) has no protonation state 5; it has 5, counted from 0\."),
+    (5, ValueError, r"AS4 \(residue index 7\) has no protonation state 5; it has 5, counted from 0\."),
     (-1, ValueError, "no protonation state -1"),
     (True, TypeError, "by its index or by its name, not by True"),
     (1.0, TypeError, "by its index or by its name, not by 1.0"),
@@ -143,9 +146,29 @@ def test_what_is_no_state_of_a_site_is_refused(state, error, message):
 
 def test_a_site_prints_as_one_line():
     forcefield = CpHForceField("ff19SB-constph.xml")
-    assert repr(_site(forcefield, "AS4", 2)) == "<TitrationSite of residue 7 (AS4): state 2 (ASH) of 5>"
-    assert repr(_site(forcefield, "NALA")) == "<TitrationSite of residue 7 (NALA): state 0 (protonated) of 2>"
-    assert repr(TitrationSite(3, "X", [])) == "<TitrationSite of residue 3 (X): state 0 of 0>"
+    assert repr(_site(forcefield, "AS4", 2)) == "<TitrationSite AS4 (residue index 7): state 2 (ASH) of 5>"
+    assert repr(_site(forcefield, "NALA")) == "<TitrationSite NALA (residue index 7): state 0 (protonated) of 2>"
+    assert repr(TitrationSite(3, "X", [])) == "<TitrationSite X (residue index 3): state 0 of 0>"
+
+
+@pytest.mark.parametrize("chain, code, label", [
+    ("A", " ", "AS4 52 of chain A (index 1)"),
+    ("A", "B", "AS4 52B of chain A (index 1)"),
+    (" ", " ", "AS4 52 (index 1)"),
+])
+def test_a_site_goes_by_the_number_of_its_residue(chain, code, label):
+    """A user knows a residue by the number it has in the PDB file. Its index in the topology, which counts
+    from 0 over all chains, is another number and stands in brackets."""
+    pdb = app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb"))
+    for residue in pdb.topology.residues():
+        residue.id, residue.insertionCode, residue.chain.id = str(51 + residue.index), code, chain
+    modeller = CpHModeller(pdb.topology, pdb.positions)
+    modeller.addTitratableHydrogens(CpHForceField("amber10-constph.xml"))
+    (site,) = modeller.getTitrationSites()
+    assert site.label == label
+    assert repr(site) == f"<TitrationSite {label}: state 0 (ASP) of 5>"
+    with pytest.raises(ValueError, match=re.escape(f"{label} has no protonation state named 'HIE'")):
+        site.getStateIndex("HIE")
 
 
 # ---------------------------------------------------------------------------
@@ -194,8 +217,8 @@ def test_one_site_is_set_by_its_index_or_by_itself():
 @pytest.mark.parametrize("states, error, message", [
     ([1], ValueError, "1 states were given for 2 titration sites"),
     ([1, "HIP", 0], ValueError, "3 states were given for 2 titration sites"),
-    (["ASH", "GLH"], ValueError, r"HIP \(residue 1\) has no protonation state named 'GLH'; its states are named HIP, HID, HIE"),
-    ([1, 3], ValueError, r"HIP \(residue 1\) has no protonation state 3"),
+    (["ASH", "GLH"], ValueError, r"HIP \(residue index 1\) has no protonation state named 'GLH'; its states are named HIP, HID, HIE"),
+    ([1, 3], ValueError, r"HIP \(residue index 1\) has no protonation state 3"),
     ([True, 1], TypeError, "not by True"),
     ("AH", TypeError, r"a list with one entry for each of the 2 sites, not as 'AH'"),
     ({0: 1, 1: 2}, TypeError, r"setProtonationState\(site, state\) sets a single one"),
@@ -226,7 +249,7 @@ def test_what_is_no_site_of_the_simulation_is_refused(site, error, message):
 def test_a_site_of_another_simulation_is_refused():
     simulation, other = _simulation(), _simulation()
     for site in (other.titrationSites[1], copy.deepcopy(simulation.titrationSites[1])):
-        with pytest.raises(ValueError, match=r"<TitrationSite of residue 1 \(HIP\): state 0 \(HIP\) of 3> is not one of "
+        with pytest.raises(ValueError, match=r"<TitrationSite HIP \(residue index 1\): state 0 \(HIP\) of 3> is not one of "
                                              r"this simulation's titrationSites"):
             simulation.setProtonationState(site, "HID")
     assert simulation.getProtonationStates() == other.getProtonationStates() == [0, 0]

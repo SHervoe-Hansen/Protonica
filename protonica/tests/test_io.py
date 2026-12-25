@@ -49,6 +49,7 @@ from protonica.reporters import ProtonationReporter
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 from protonica.moves import MoveSet
 from protonica.referenceenergies import ReferenceEnergies
+from protonica.tests._one_water import bundledEnergies
 
 
 # ---------------------------------------------------------------------------
@@ -1605,7 +1606,7 @@ def _live_single_site(pH=7.0, seed=None):
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         platform=mm.Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0), seed=seed,
-                        referenceEnergies="amber10_tip3p/charge_accumulation.json")
+                        referenceEnergies=bundledEnergies())
     sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 7)

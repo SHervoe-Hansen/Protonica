@@ -52,6 +52,7 @@ from protonica.ncmc import (NCMCDriver, NCMCMove, PropagationKernel, cacheState,
                             leapfrogKick, leapfrogReversedVelocities, NCMCEngine)
 from protonica.offsets import ProtonationLambdas
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
+from protonica.tests._one_water import bundledEnergies
 
 _REFERENCE = mm.Platform.getPlatformByName("Reference")
 _KJ = u.kilojoule_per_mole
@@ -575,7 +576,7 @@ def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4, seed=N
                         engine=NCMCEngine(perturbationSteps=perturbationSteps,
                                           propagationSteps=propagationSteps),
                         moveSet=MoveSet(pairProbability=0.0), seed=seed,
-                        referenceEnergies="amber10_tip3p/charge_accumulation.json")
+                        referenceEnergies=bundledEnergies())
     sim.context.setPositions(positions * _NM)
     sim.context.applyConstraints(_TOL)
     sim.minimizeEnergy(maxIterations=200)

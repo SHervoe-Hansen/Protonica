@@ -21,6 +21,7 @@ from protonica.referenceenergies import ReferenceEnergies
 
 
 from protonica.tests._offset_reads import effective_charge as _effective_charge
+from protonica.tests._one_water import bundledEnergies
 
 
 @pytest.fixture
@@ -342,7 +343,7 @@ def _live_as4_sim(pH=7.0, seed=None):
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         platform=Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0), seed=seed,
-                        referenceEnergies="amber10_tip3p/charge_accumulation.json")
+                        referenceEnergies=bundledEnergies())
     sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * unit.nanometer)
     sim.context.setVelocitiesToTemperature(300 * unit.kelvin, 7)
@@ -439,8 +440,8 @@ _LINE = [mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * unit.nanome
 
 
 def test_cphsimulation_takes_a_stock_langevin_integrator():
-    # The integrator is built as in any OpenMM script; the simulation wraps it with the propagator
-    # of the switches and takes every one of its settings over.
+    # The integrator is built as in any OpenMM script; the simulation puts it into a compound with
+    # the propagator of the switches, which takes every one of its settings over.
     system, top, site = _as4_pieces()
     stock = mm.LangevinMiddleIntegrator(310.0 * unit.kelvin, 5.0 / unit.picosecond, 1.5 * unit.femtosecond)
     stock.setConstraintTolerance(1e-7)
@@ -450,7 +451,7 @@ def test_cphsimulation_takes_a_stock_langevin_integrator():
                         moveSet=MoveSet(pairProbability=0.0),
                         engine=NCMCEngine(perturbationSteps=2, propagationSteps=2), pH=7.0,
                         referenceEnergies=ReferenceEnergies())
-    assert isinstance(sim.integrator, mm.CompoundIntegrator) and sim.integrator is sim.compoundIntegrator
+    assert sim.integrator is stock and isinstance(sim.compoundIntegrator, mm.CompoundIntegrator)
     md, ncmc = (sim.compoundIntegrator.getIntegrator(i) for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
     assert md.getTemperature() == 310.0 * unit.kelvin and md.getFriction() == 5.0 / unit.picosecond
     assert md.getStepSize() == ncmc.getStepSize() == 1.5 * unit.femtosecond
@@ -500,7 +501,10 @@ def test_a_stock_integrator_runs_its_switches_at_its_own_step_and_the_factory_at
         system, top, site = _as4_pieces()
         sim = CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"),
                             moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies())
-        return tuple(sim.integrator.getIntegrator(i).getStepSize().value_in_unit(unit.femtosecond)
+        assert (sim.integrator is sim.compoundIntegrator) == isinstance(integrator, mm.CompoundIntegrator)
+        sim.pH = 7.0
+        sim.run(0)                                           # (which looks at the integrators again)
+        return tuple(sim.compoundIntegrator.getIntegrator(i).getStepSize().value_in_unit(unit.femtosecond)
                      for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
 
     four = 4 * unit.femtosecond
@@ -519,7 +523,7 @@ def test_a_stock_integrator_is_taken_by_keyword_and_by_the_hybrid_engine():
                                                                1 * unit.femtosecond),
                         platform=Platform.getPlatformByName("Reference"),
                         engine=HybridGBEngine(relaxationSteps=2), referenceEnergies=table, pH=4.0, seed=5)
-    md, relaxation = (sim.integrator.getIntegrator(i) for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
+    md, relaxation = (sim.compoundIntegrator.getIntegrator(i) for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
     assert md.getTemperature() == 310 * unit.kelvin and md.getFriction() == 7.5 / unit.picosecond
     assert md.getStepSize() == relaxation.getStepSize() == 1 * unit.femtosecond
     sim.context.setPositions(positions)
@@ -527,6 +531,298 @@ def test_a_stock_integrator_is_taken_by_keyword_and_by_the_hybrid_engine():
     sim.titrationInterval = 2
     sim.run(6)
     assert sim.currentStep == 6 and sim.titration.numAttempts > 0
+
+
+def _on_a_stock_integrator(kelvin=300.0, integrator=None, platform="Reference", **settings):
+    """A simulation of the AS4 pieces, ready to run, on a stock integrator."""
+    system, top, site = _as4_pieces()
+    if integrator is None:
+        integrator = mm.LangevinMiddleIntegrator(kelvin * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtosecond)
+    settings = {"moveSet": MoveSet(pairProbability=0.0), "pH": 7.0, "titrationInterval": 2, "seed": 1,
+                "referenceEnergies": ReferenceEnergies({"AS4": 0.0}),
+                "engine": NCMCEngine(perturbationSteps=2, propagationSteps=2, rejectionVelocities="reinitialize"),
+                **settings}
+    sim = CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName(platform), **settings)
+    sim.context.setPositions(_LINE)
+    return sim
+
+
+@pytest.mark.parametrize("verb", ["titrate", "run", "runForClockTime"])
+def test_what_a_script_sets_on_its_integrator_is_in_force(verb):
+    # As in OpenMM: a script heats its system, or raises the step, between two calls or from a reporter.
+    sim = _on_a_stock_integrator(kelvin=50.0)
+    integrator, compound = sim.integrator, sim.compoundIntegrator
+    propagator = compound.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    seen, sweep = [], sim.titration.runNCMCStage
+
+    def looking():
+        seen.append((propagator.getStepSize(), propagator.getConstraintTolerance(),
+                     sim.titration.ncmcMove.temperature, sim._RT() / unit.MOLAR_GAS_CONSTANT_R))
+        return sweep()
+
+    def change(kelvin, femtoseconds, tolerance):
+        integrator.setTemperature(kelvin * unit.kelvin)
+        integrator.setStepSize(femtoseconds * unit.femtosecond)
+        integrator.setConstraintTolerance(tolerance)
+        return (femtoseconds * unit.femtosecond, tolerance, kelvin * unit.kelvin, kelvin * unit.kelvin)
+
+    class Heater:                                            # (at every step, by a reporter)
+        kelvin = 310.0
+
+        def describeNextReport(self, simulation):
+            return {"steps": 1, "periodic": None, "include": []}
+
+        def report(self, simulation, state):
+            self.kelvin += 10.0
+            self.set = change(self.kelvin, 0.5 + self.kelvin / 1000, 1e-6)
+
+    sim.titration.runNCMCStage = looking
+    expected = [change(310.0, 1.0, 1e-7)]
+    if verb == "titrate":
+        sim.titrate()
+    else:
+        heater = Heater()
+        sim.reporters.append(heater)
+        sim.titrationInterval = 1
+        if verb == "run":
+            sim.run(1)
+        else:
+            sim.runForClockTime(1e-9)                        # hours: one block
+        expected = [heater.set]
+        assert heater.kelvin == 320.0
+    assert [tuple(found) for found in seen] == expected
+    # It is the integrator that the dynamics run with, and what the log and the seeds are read from.
+    kelvin = expected[-1][-1].value_in_unit(unit.kelvin)
+    assert compound.getIntegrator(MD_INTEGRATOR_INDEX).getTemperature() == sim.temperature == kelvin * unit.kelvin
+    assert sim._buildLogHeader("s", 0.0)["temperature_K"] == kelvin
+    before = sim.currentStep
+    integrator.step(3)
+    assert sim.currentStep == before + 3
+    with pytest.raises(AttributeError, match=r"changed there: integrator\.setTemperature\(temperature\)"):
+        sim.temperature = 300 * unit.kelvin
+
+
+def test_the_relaxation_of_the_hybrid_engine_follows_the_thermostat():
+    from protonica.hybrid import HybridGBEngine
+    from protonica.integrator import NCMC_FRICTION_VARIABLE
+    from protonica.tests.test_hybrid import _vacuum_compound
+
+    def build(salt):
+        system, topology, positions, sites = _vacuum_compound("CYS")
+        sim = CpHSimulation(topology, system, mm.LangevinMiddleIntegrator(
+            300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond), sites,
+            platform=Platform.getPlatformByName("Reference"), pH=8.0, seed=5,
+            engine=HybridGBEngine(relaxationSteps=2, saltConcentration=salt),
+            referenceEnergies=ReferenceEnergies({"CYS": 0.0}))
+        sim.context.setPositions(positions)
+        return sim, sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+
+    def thermostat(propagator):
+        return [propagator.getGlobalVariableByName(name) for name in (NCMC_FRICTION_VARIABLE, "kT")]
+
+    def kT(kelvin):
+        return (unit.MOLAR_GAS_CONSTANT_R * kelvin * unit.kelvin).value_in_unit(unit.kilojoule_per_mole)
+
+    sim, propagator = build(salt=0.1)
+    assert thermostat(propagator) == [1.0, kT(300.0)]
+    sim.integrator.setFriction(7 / unit.picosecond)
+    sim.integrator.setTemperature(302 * unit.kelvin)         # within what counts as the same temperature
+    sim.titrate()
+    assert thermostat(propagator) == [7.0, kT(302.0)]
+    # The screening of the salt is written into the GB model, for the temperature it was made at.
+    sim.integrator.setTemperature(302.1 * unit.kelvin)
+    with pytest.raises(RuntimeError, match=r"The integrator is at 302\.1 K, and the salt of the hybrid engine's "
+                                           r"Generalized Born model screens as at 300 K"):
+        sim.titrate()
+    sim, propagator = build(salt=0.0)                        # nothing is written into it without salt
+    sim.integrator.setTemperature(350 * unit.kelvin)
+    sim.titrate()
+    assert thermostat(propagator) == [1.0, kT(350.0)]
+
+
+def test_changed_force_groups_are_refused_when_the_simulation_titrates():
+    # The program of the switch integrates, and measures its work in, the groups it was made for.
+    sim = _on_a_stock_integrator()
+    sim.integrator.setIntegrationForceGroups({0})
+    sim.step(2)                                              # the dynamics run with what is set
+    changed = pytest.raises(RuntimeError, match="The force groups of the integrator were changed after")
+    with changed:
+        sim.titrate()
+    sim.compoundIntegrator.setIntegrationForceGroups(1)      # of both integrators
+    with changed:
+        sim.titrate()
+    sim.integrator.setIntegrationForceGroups(-1)             # every group, as it was: the switches' are not yet
+    with changed:
+        sim.titrate()
+    sim.compoundIntegrator.setIntegrationForceGroups(-1)
+    sim.titrate()
+
+
+def test_an_integrator_serves_one_simulation():
+    import copy
+    import gc
+    refused = r"The integrator is that of another simulation, or of one that is gone or could not be made"
+    system, top, site = _as4_pieces()
+    untouched = mm.XmlSerializer.serialize(system)
+
+    def refuses(integrator):
+        with pytest.raises(ValueError, match=refused):
+            CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"),
+                          referenceEnergies=ReferenceEnergies())
+        assert mm.XmlSerializer.serialize(system) == untouched
+
+    first = _on_a_stock_integrator()
+    integrator = first.integrator
+    refuses(integrator)
+    copied = copy.deepcopy(integrator)                       # a copy is an integrator of its own
+    del first
+    gc.collect()
+    refuses(integrator)                                      # whether or not the simulation is still there
+    assert _on_a_stock_integrator(integrator=copied).integrator is copied
+    # One that a plain Simulation has, one that a compound has, and one whose simulation could not be made.
+    plain = app.Simulation(top, system, mm.LangevinMiddleIntegrator(300, 1, 0.002), Platform.getPlatformByName("Reference"))
+    refuses(plain.integrator)
+    compound = mm.CompoundIntegrator()
+    compound.addIntegrator(mm.LangevinMiddleIntegrator(300, 1, 0.002))
+    refuses(compound.getIntegrator(0))
+    failed = mm.LangevinMiddleIntegrator(300, 1, 0.002)
+    with pytest.raises(Exception, match="(?i)property"):
+        _on_a_stock_integrator(integrator=failed, platformProperties={"NoSuchProperty": "1"})
+    refuses(failed)
+
+
+def test_the_scripts_integrator_outlives_its_simulation():
+    # OpenMM gives an integrator over to the compound that it is put into, and deletes the two together.
+    import gc
+    import weakref
+    integrator = mm.LangevinMiddleIntegrator(310 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtosecond)
+    sim = _on_a_stock_integrator(integrator=integrator)
+    sim.run(2)
+    compound = weakref.ref(sim.compoundIntegrator)
+    del sim
+    gc.collect()
+    assert compound() is not None                            # kept for the integrator
+    assert integrator.getTemperature() == 310 * unit.kelvin
+    integrator.setTemperature(320 * unit.kelvin)
+    with pytest.raises(mm.OpenMMException, match="not bound to a context"):
+        integrator.step(1)
+    del integrator
+    gc.collect()
+    assert compound() is None                                # and gone with it
+
+
+def test_the_scripts_integrator_is_there_after_a_reload_and_in_an_exit_function():
+    # In a process of its own whose freed memory is overwritten (MALLOC_PERTURB_, with glibc): an integrator
+    # that is gone reads as nonsense there, and not as the numbers that it had.
+    import os
+    import pathlib
+    import subprocess
+    import sys
+    script = '''
+import atexit
+import gc
+
+def tell():
+    gc.collect()
+    print(integrator.getTemperature(), "|", integrator.getFriction(), "|", integrator.getStepSize())
+
+atexit.register(tell)                # the first to be registered is the last to run
+
+import importlib
+import openmm as mm
+from openmm import unit
+import protonica.integrator
+from protonica.tests.test_cphsimulation import _on_a_stock_integrator
+
+integrator = mm.LangevinMiddleIntegrator(310 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtosecond)
+_on_a_stock_integrator(integrator=integrator).run(2)
+importlib.reload(protonica.integrator)
+tell()
+'''
+    done = subprocess.run([sys.executable, "-B", "-c", script], cwd=pathlib.Path(__file__).parents[2],
+                          capture_output=True, text=True, env={**os.environ, "MALLOC_PERTURB_": "170"})
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["310.0 K | 1.0 /ps | 0.002 ps"] * 2
+
+
+def test_a_copy_of_an_integrator_does_not_hand_the_seed_of_its_run_on():
+    # A seed that was derived is told by its sign from one that the script set: two runs from one seed
+    # of the dynamics would add the same noise.
+    import copy
+    import pickle
+
+    def seeds(sim):
+        return [sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
+                for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)]
+
+    first = _on_a_stock_integrator(seed=1)
+    assert first.integrator.getRandomNumberSeed() < 0
+    for copied in (copy.deepcopy(first.integrator), pickle.loads(pickle.dumps(first.integrator))):
+        assert copied.getRandomNumberSeed() == first.integrator.getRandomNumberSeed()
+        second = _on_a_stock_integrator(integrator=copied, seed=2)
+        assert seeds(second) == seeds(_on_a_stock_integrator(seed=2)) and seeds(second) != seeds(first)
+    # One that the script set is the script's to repeat.
+    integrator = mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtosecond)
+    integrator.setRandomNumberSeed(5)
+    assert seeds(_on_a_stock_integrator(integrator=copy.deepcopy(integrator))) == [5, 5]
+    # So for a thermostat and a barostat that were in a run.
+    from protonica.integrator import compoundRandomSeed, seedBarostats
+    system = mm.System()
+    barostat, thermostat = mm.MonteCarloBarostat(1, 300), mm.AndersenThermostat(300, 1)
+    for force in (barostat, thermostat):
+        force.setRandomNumberSeed(-7)
+        system.addForce(force)
+    assert compoundRandomSeed(createCpHMDIntegrator(), system) == 0
+    seedBarostats(system, 11)
+    assert barostat.getRandomNumberSeed() == 11
+
+
+def test_titration_sites_serve_one_simulation():
+    import copy
+    import gc
+    from protonica.cphsimulation import _TAKEN
+
+    def build(sites, **settings):
+        system, top, _site = _as4_pieces()
+        untouched = mm.XmlSerializer.serialize(system)
+        try:
+            return CpHSimulation(top, system, createCpHMDIntegrator(), sites, moveSet=MoveSet(pairProbability=0.0),
+                                 platform=Platform.getPlatformByName("Reference"),
+                                 referenceEnergies=ReferenceEnergies(), **settings)
+        except ValueError:
+            assert mm.XmlSerializer.serialize(system) == untouched
+            raise
+
+    gc.collect()
+    there = len(_TAKEN)
+    _system, _top, site = _as4_pieces()
+    refused = (r"The titration site AS4 \(residue index 0\) is one of a simulation that was made before, whose moves change "
+               r"its state\. Every simulation takes sites of its own: modeller\.getTitrationSites\(\) makes new ones")
+    with pytest.raises(Exception, match="(?i)property"):     # a simulation that is not made takes none
+        build([site], platformProperties={"NoSuchProperty": "1"})
+    first = build([site])
+    with pytest.raises(ValueError, match=refused):
+        build([site])
+    with pytest.raises(ValueError, match=refused):           # a shallow copy has the same states
+        build([copy.copy(site)])
+    build(copy.deepcopy([site]))
+    del first
+    gc.collect()
+    with pytest.raises(ValueError, match=refused):           # in the states that the one before left them in
+        build([site])
+    del site
+    gc.collect()
+    assert len(_TAKEN) == there                              # nothing is kept of sites that are gone
+
+
+def test_a_simulation_without_a_titration_site_says_so():
+    topology, system, _sites = _by_hand()
+    with pytest.warns(UserWarning, match="is given no titration site, so its sweeps change nothing") as warned:
+        sim = _made(topology, system, [], pH=7.0, titrationInterval=1)
+    assert len(warned) == 1 and warned[0].filename == __file__
+    sim.context.setPositions([mm.Vec3(0.3 * i, 0, 0) for i in range(system.getNumParticles())])
+    sim.run(2)
+    assert sim.getProtonationStates() == [] and sim.currentStep == 2
 
 
 def test_a_simulation_on_a_stock_integrator_saves_and_loads_like_any_other(tmp_path):
@@ -594,9 +890,9 @@ def test_what_a_seed_leads_to_does_not_change_from_one_version_to_the_next():
     # A seed written down with a result has to mean the same run later: the generator's numbers
     # and the dynamics' seed derived from it are pinned here, for a small seed and a very large one.
     from protonica.cphsimulation import _seedStreams
-    for seed, first, second, dynamics in ((0, 0.34677533022523543, 89564001, 673228720),
-                                          (12345, 0.4975890142922851, 1669557520, 1457248423),
-                                          (2**200, 0.2119904277509731, 1217564949, 1195789693)):
+    for seed, first, second, dynamics in ((0, 0.34677533022523543, 89564001, -673228720),
+                                          (12345, 0.4975890142922851, 1669557520, -1457248423),
+                                          (2**200, 0.2119904277509731, 1217564949, -1195789693)):
         generator, dynamicsSeed = _seedStreams(seed)
         assert (generator.random(), generator.randrange(1, 2**31), dynamicsSeed) == (first, second, dynamics)
 
@@ -934,7 +1230,7 @@ def test_the_simulations_seed_reaches_the_integrators_a_thermostat_and_a_barosta
                     thermostat.getRandomNumberSeed(), barostat.getRandomNumberSeed()]
 
     first, again, other = seeds(7), seeds(7), seeds(8)
-    assert len(set(first)) == 1 and 0 < first[0] < 2**31
+    assert len(set(first)) == 1 and -2**31 < first[0] < 0           # (negative: one that nobody set)
     assert first == again and first != other
 
 
@@ -1313,7 +1609,7 @@ def _npt_as4_sim(pH=7.0, ncmcDriver=None, barostat_frequency=25, box=2.5, n_solv
                         platform=Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0),
                         engine=NCMCEngine(driver=ncmcDriver), seed=seed,
-                        referenceEnergies="amber10_tip3p/charge_accumulation.json")
+                        referenceEnergies=bundledEnergies())
     sim.pH = pH
     positions = np.empty((system.getNumParticles(), 3))
     positions[0] = [0.0, 0.0, 0.0]
@@ -1384,7 +1680,7 @@ _TABLE = {"AS4": 1.5, "HIP": {"HD1": -2.0, "HE2": 3.0}}
 
 
 def test_reference_energies_are_given_as_a_table_or_as_the_path_of_its_file(tmp_path):
-    table = ReferenceEnergies(_TABLE, forcefield="mine", waterModel="tip3p", model="charge_accumulation")
+    table = ReferenceEnergies(_TABLE, forcefield="mine", waterModel="tip3p")
     path = tmp_path / "mine.json"
     table.save(path)
     for given in (table, str(path), path):
@@ -1395,7 +1691,9 @@ def test_reference_energies_are_given_as_a_table_or_as_the_path_of_its_file(tmp_
         assert sim.getReferenceEnergy("HIP", proton="HE2") == 3.0
     # a bundled table goes by its name, as ReferenceEnergies.load takes it
     bundled = "amber10_tip3p/charge_accumulation.json"
-    assert _acid_and_histidine(bundled).getReferenceEnergies() == ReferenceEnergies.load(bundled)
+    with pytest.warns(UserWarning, match="whose energies hold for a lattice sum"):
+        sim = _acid_and_histidine(bundled)
+    assert sim.getReferenceEnergies() == ReferenceEnergies.load(bundled)
 
 
 @pytest.mark.parametrize("given, match", [
@@ -1452,9 +1750,9 @@ def _in_water(res="CYS", **water):
     """A model compound of the shipped force field beside one water molecule (TIP3P unless
     ``water`` says otherwise): the topology, the System and the sites of a simulation."""
     from protonica.tests.test_hybrid import _vacuum_compound
-    from protonica.tests._one_water import addOneWater
+    from protonica.tests._one_water import addOneWater, underALatticeSum
     system, topology, positions, sites = _vacuum_compound(res)
-    addOneWater(topology, system, positions, **water)
+    addOneWater(topology, underALatticeSum(system), positions, **water)
     return topology, system, sites
 
 
@@ -1484,24 +1782,71 @@ def test_a_simulation_finds_the_table_of_its_force_field_its_water_and_its_engin
     (298.15, False), (300.0, False), (296.2, False), (296.1, True), (300.2, True), (310.0, True)])
 def test_a_table_that_is_found_is_used_at_another_temperature_and_the_simulation_says_so(kelvin, told, recwarn):
     # The bundled tables were calibrated at 298.15 K, and there is none for another temperature.
-    sim = _made(*_in_water(), kelvin=kelvin)
+    # Nothing is said before the simulation titrates: a script may heat it first.
+    sim = _made(*_in_water(), kelvin=50.0, pH=7.0)
     assert sim.getReferenceEnergies() == ReferenceEnergies.load(_BUNDLED)
-    assert sim.temperature == kelvin * unit.kelvin
+    assert sim.temperature == 50 * unit.kelvin
+    assert not [w for w in recwarn.list if issubclass(w.category, UserWarning)]
+    sim.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX).setTemperature(kelvin * unit.kelvin)
+    warnings.simplefilter("always")
+    for _ in range(2):                                       # said once, though it titrates again
+        sim.run(0)
     warned = [w for w in recwarn.list if issubclass(w.category, UserWarning)]
     if not told:
         assert not warned
         return
     assert len(warned) == 1 and warned[0].filename == __file__
-    assert str(warned[0].message).startswith(
-        f"The bundled table of reference energies of this simulation was calibrated at 298.15 K, and this "
-        f"simulation is at {kelvin:g} K. The energies depend on the temperature.")
+    assert str(warned[0].message) == (
+        f"The reference energies of this simulation were calibrated at 298.15 K, and this simulation is at "
+        f"{kelvin:g} K. They depend on the temperature, and are used as they are. Those for another temperature "
+        f"come of protonica.calibration.calibrateReferenceEnergies(temperature=) and are passed as "
+        f"referenceEnergies=.")
 
 
-def test_no_temperature_is_compared_where_there_is_none(recwarn):
-    topology, system, _sites = _by_hand()
-    _made(topology, system, [], kelvin=350.0)                # no sites: the empty table
-    _made(*_in_water(), kelvin=350.0, referenceEnergies=ReferenceEnergies({"CYS": 4.0}))
+def test_the_temperature_of_a_table_that_is_passed_is_compared_and_none_where_there_is_none(recwarn):
+    _made(*_in_water(), kelvin=350.0, pH=7.0, referenceEnergies=ReferenceEnergies({"CYS": 4.0})).run(0)
+    table = ReferenceEnergies({"CYS": 4.0}, temperature=300.0 * unit.kelvin)
+    _made(*_in_water(), kelvin=302.0, pH=7.0, referenceEnergies=table).run(0)
+    sim = _made(*_in_water(), kelvin=350.0, pH=7.0, referenceEnergies=table)
     assert not [w for w in recwarn.list if issubclass(w.category, UserWarning)]
+    with pytest.warns(UserWarning, match="were calibrated at 300 K, and this simulation is at 350 K"):
+        sim.run(0)
+
+
+@pytest.mark.parametrize("method, refused", [
+    ("NoCutoff", "NoCutoff, the default of createSystem(): build it with"), ("CutoffPeriodic", "CutoffPeriodic: build"),
+    ("CutoffNonPeriodic", "CutoffNonPeriodic: build it with"), ("Ewald", None), ("PME", None), ("LJPME", None)])
+def test_the_bundled_table_of_the_ncmc_engine_is_for_a_lattice_sum(method, refused, recwarn):
+    # Its energies were calibrated with the uniform background that neutralizes a charged box.
+    from protonica.hybrid import HybridGBEngine
+
+    def pieces():
+        topology, system, sites = _in_water()
+        nonbonded = next(force for force in system.getForces() if isinstance(force, mm.NonbondedForce))
+        nonbonded.setNonbondedMethod(getattr(mm.NonbondedForce, method))
+        return topology, system, sites
+
+    topology, system, sites = pieces()
+    if refused is None:
+        assert _made(topology, system, sites).getReferenceEnergies() == ReferenceEnergies.load(_BUNDLED)
+    else:
+        untouched = mm.XmlSerializer.serialize(system)
+        with pytest.raises(ValueError) as raised:
+            _made(topology, system, sites)
+        assert str(raised.value).startswith(f"The nonbonded method of this System is {refused}")
+        assert f"energies of this simulation, {_BUNDLED}, were calibrated with a lattice sum" in str(raised.value)
+        assert mm.XmlSerializer.serialize(system) == untouched
+    # The hybrid engine decides its moves without the box, and a table that does not say what it is for is
+    # not asked.
+    _made(*pieces(), engine=HybridGBEngine())
+    _made(*pieces(), referenceEnergies=ReferenceEnergies({"CYS": 4.0}))
+    assert not [w for w in recwarn.list if issubclass(w.category, UserWarning)]
+    _made(*pieces(), referenceEnergies=ReferenceEnergies.load(_BUNDLED))
+    told = [str(w.message) for w in recwarn.list if issubclass(w.category, UserWarning)]
+    assert told == ([] if refused is None else [
+        "The table passed as referenceEnergies= says of itself what this simulation does not bear out: it is of the "
+        "model 'charge_accumulation', whose energies hold for a lattice sum (nonbondedMethod=PME), and the nonbonded "
+        f"method of this System is {method}. It is used as it is."])
 
 
 def test_the_engine_cannot_be_given_another_model():
@@ -1599,7 +1944,8 @@ def test_a_simulation_whose_table_is_not_found_is_not_made_and_its_system_not_to
 
 def test_a_simulation_without_sites_has_an_empty_table():
     topology, system, _sites = _by_hand()
-    sim = _made(topology, system, [])
+    with pytest.warns(UserWarning, match="no titration site"):
+        sim = _made(topology, system, [])
     assert sim.getReferenceEnergies() == ReferenceEnergies()
 
 
@@ -1611,14 +1957,12 @@ def test_a_simulation_without_sites_has_an_empty_table():
     ({"waterModel": "opc"}, "it is for the water model 'opc', and the water of this system is 'tip3p'"),
     ({"model": "hybrid_obc1"},
      "it is of the model 'hybrid_obc1', and the engine's is 'charge_accumulation' (NCMCEngine.referenceModel)"),
-    ({"temperature": 350.0}, "it was calibrated at 350 K, and this simulation is at 298.15 K"),
-    ({"temperature": 300.0 * unit.kelvin}, None),
+    ({"temperature": 350.0}, None),                                   # (compared when the simulation titrates)
     ({"forcefield": "ff19sb", "waterModel": "opc", "model": "charge_neutralization_K+", "temperature": 277.0},
      "it is for the force field 'ff19sb', and the titration sites are those of 'amber10'; it is for the water "
-     "model 'opc', and the water of this system is 'tip3p'; it was calibrated at 277 K, and this simulation is at "
-     "298.15 K; it is of the model 'charge_neutralization_K+', and the engine's is 'charge_accumulation' "
-     "(NCMCEngine.referenceModel)"),
-], ids=["no label", "the run's labels", "force field", "water", "model", "temperature", "2 K apart", "all four"])
+     "model 'opc', and the water of this system is 'tip3p'; it is of the model 'charge_neutralization_K+', and "
+     "the engine's is 'charge_accumulation' (NCMCEngine.referenceModel)"),
+], ids=["no label", "the run's labels", "force field", "water", "model", "temperature", "all"])
 def test_a_table_that_is_passed_is_used_and_told_where_the_run_differs(labels, told, recwarn):
     table = ReferenceEnergies({"CYS": 4.0}, **labels)
     sim = _made(*_in_water(), referenceEnergies=table)

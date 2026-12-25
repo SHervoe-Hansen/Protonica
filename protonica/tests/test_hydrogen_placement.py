@@ -36,6 +36,7 @@ from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator, MD_INTEGRATOR_INDEX
 from protonica.modeller import CpHModeller, _dihedral_deg, _norm180, _orientCarboxylProtons
 from protonica.tests._amber_inputs import amber_input
+from protonica.tests._one_water import bundledEnergies
 
 # --------------------------------------------------------------------------
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -519,7 +520,7 @@ def _count_basin_flips(temperature, n_blocks=2500, steps_per_block=100, seed=202
     integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(seed)       # the thermostat's noise
     simulation = CpHSimulation(topology, system, integrator, sites,
                                platform=mm.Platform.getPlatformByName("Reference"),
-                               referenceEnergies="amber10_tip3p/charge_accumulation.json")   # in vacuum
+                               referenceEnergies=bundledEnergies())   # in vacuum
     simulation.context.setPositions(modeller.positions)
     assert sites[0].currentState == 0
 

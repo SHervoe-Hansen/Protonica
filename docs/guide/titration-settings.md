@@ -32,15 +32,17 @@ It asks three things of what it is made of, before it touches the `System`:
   OPC3, TIP4P-Ew, TIP4P-FB, OPC and TIP5P apart.
 - **The model** is the engine's, `engine.referenceModel`: `charge_accumulation` for the NCMC engine,
   whose moves leave the box non-neutral and rely on the uniform Ewald background (see {doc}`net-charge`),
-  and `hybrid_<gbModel>` for the {doc}`hybrid engine <hybrid-solvent>`.
+  and `hybrid_<gbModel>` for the {doc}`hybrid engine <hybrid-solvent>`. The NCMC engine's tables are therefore for
+  a `System` that computes its electrostatics with a lattice sum, `nonbondedMethod=PME` (or `LJPME`, or `Ewald`). A
+  `createSystem` that is not told so makes one without (`NoCutoff`), which the constructor refuses.
 
 The table is then `protonica/data/reference_energies/<force field>_<water>/<model>.json`, and it has to
 hold a value for every titratable proton of the sites. Tables are bundled for amber10 in TIP3P, for the
 NCMC engine and for the hybrid engine with OBC1.
 
 A reference energy depends on the temperature too, and the bundled tables were calibrated at 298.15 K.
-A simulation at another temperature uses its table all the same, and a `UserWarning` says so if the two
-are more than 2 K apart (300 K passes for 298.15 K). For accurate values at 310 K, calibrate there
+A simulation at another temperature uses its table all the same, and a `UserWarning` says so at the first sweep
+if the two are more than 2 K apart (300 K passes for 298.15 K). For accurate values at 310 K, calibrate there
 (`calibrateReferenceEnergies(..., temperature=310*kelvin)`, see {doc}`calibration`) and pass the
 table; the model p$K_\mathrm{a}$ values, which are those of 25 °C, move with the temperature as well. What
 is not compared is the salt in the box with the ionic strength that a table records (none, for the
@@ -136,7 +138,7 @@ representational microstates.
 The mixture is controlled by a {class}`~protonica.moves.MoveSet` passed to the simulation:
 
 ```python
-from openmm import unit as u
+from openmm.unit import nanometers
 from protonica import MoveSet
 
 sim = CpHSimulation(topology, system, integrator, sites,
@@ -265,6 +267,7 @@ state, the engine's `rejectionVelocities` decides what happens to the velocities
 `"reverse"`, flips the momenta, whereas `"reinitialize"` redraws them from the Maxwell-Boltzmann
 distribution.
 
+(inherent-pka-prescreen)=
 ## Pre-screening on the inherent pKa
 
 Most of the switches of a titration end in rejection, and at a pH far from a site's p$K_\mathrm{a}$
@@ -321,19 +324,22 @@ then run at one step size and one constraint tolerance. A compound from
 dynamics and `vvStepSize` for the switch, and each has its own default of 2 fs: with
 `langevinStepSize=4 * femtoseconds` alone the dynamics run at 4 fs and the switches still at 2 fs,
 where the stock integrator at 4 fs runs both at 4 fs. Pass `vvStepSize` as well to have the two
-routes agree at a step other than 2 fs. The Langevin temperature also fixes the temperature that
-enters the acceptance criterion. Because there is no separate runtime temperature setter, changing
-the temperature requires rebuilding the integrator and the simulation. The reference energies do not
-follow it: they are those of the temperature they were calibrated at (see above).
+routes agree at a step other than 2 fs.
 
-One thing happens to the integrator on the way in. The switch itself runs inside the switching
-propagator, which advances the charges and accumulates the work in its own program rather than from
-Python, and that program has to be written for the protocol in force and for the sites of this system.
-{class}`~protonica.cphsimulation.CpHSimulation` therefore rebuilds the integrator it is given, keeping
-every setting, and the rebuilt one is what runs. Nothing needs to be passed for this, but the
-integrator held by the caller is consequently not the integrator in use, so reach for it through
-{attr}`sim.compoundIntegrator <protonica.cphsimulation.CpHSimulation.compoundIntegrator>`. A
-`CompoundIntegrator` assembled by hand cannot be reproduced this way and is used exactly as given,
+The temperature of the integrator is also the one that enters the acceptance criterion. It is read before every
+sweep, so `integrator.setTemperature(...)` changes both. The reference energies do not follow it: they are those of the
+temperature they were calibrated at (see above). Neither does the salt of the hybrid engine, whose screening is worked
+out for the temperature that the simulation is made at: more than 2 K away from it, that engine refuses to titrate.
+
+The switch itself runs inside the switching propagator, which advances the charges and accumulates the work in its own
+program rather than from Python, and that program has to be written for the protocol in force and for the sites of this
+system. {class}`~protonica.cphsimulation.CpHSimulation` therefore makes the propagator, and a compound integrator of the
+two: {attr}`sim.compoundIntegrator <protonica.cphsimulation.CpHSimulation.compoundIntegrator>`. A stock
+`LangevinMiddleIntegrator` becomes a part of it as it is, and the propagator follows its step size and its constraint
+tolerance if they are changed later. Its force groups are set before the simulation is made, because the program is
+written for them: if they are changed afterwards, the simulation refuses to titrate. Of a compound from
+`createCpHMDIntegrator` a new one is made with every setting kept, so there the integrator in use is not the one that
+the caller holds. A `CompoundIntegrator` assembled by hand cannot be reproduced this way and is used exactly as given,
 its switches driven from Python. The arrangement is described in {doc}`../theory/parameter-offsets`;
 it costs nothing in accuracy and saves three force evaluations per segment, which is a few percent of
 a switch at the default propagation length and up to 2.5 times for a very short one.

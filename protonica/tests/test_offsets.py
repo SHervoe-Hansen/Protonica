@@ -38,6 +38,7 @@ from protonica.cphsimulation import CpHSimulation
 from protonica.ncmc import NCMCDriver, NCMCMove, PropagationKernel, NCMCEngine
 from protonica.moves import Proposal, MoveSet
 from protonica.referenceenergies import ReferenceEnergies
+from protonica.tests._one_water import bundledEnergies
 
 _REF = mm.Platform.getPlatformByName("Reference")
 _SIGMA, _EPS = 0.30, 0.5
@@ -535,7 +536,7 @@ def _live_sim(pH):
         top, system, createCpHMDIntegrator(), [site], platform=_REF,
         moveSet=MoveSet(pairProbability=0.0),
         engine=NCMCEngine(perturbationSteps=4, propagationSteps=0),
-        referenceEnergies="amber10_tip3p/charge_accumulation.json")
+        referenceEnergies=bundledEnergies())
     sim.pH = pH
     sim.context.setPositions(
         [mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)

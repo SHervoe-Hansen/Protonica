@@ -503,11 +503,13 @@ def test_the_modeller_finds_the_termini_that_the_force_field_titrates(ff):
     # capped residues have no terminus; amber10-constph.xml titrates none
     capped = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", "ACE-LYS-NME.pdb"))
     modeller = CpHModeller(capped.topology, capped.positions)
-    modeller.addTitratableHydrogens(ff, residues=[], termini=True, platform=REFERENCE)
+    with pytest.warns(UserWarning, match="states for none of the chain ends of this structure"):
+        modeller.addTitratableHydrogens(ff, residues=[], termini=True, platform=REFERENCE)
     assert modeller.getTitrationSites() == []
     structure = _terminal_peptide("LYS", "N")
     modeller = CpHModeller(structure.topology, structure.positions)
-    with pytest.warns(UserWarning, match="are left out"):
+    with pytest.warns(UserWarning, match="the force field has no protonation states for termini"), \
+            pytest.warns(UserWarning, match="are left out"):
         modeller.addTitratableHydrogens(CpHForceField(CONSTPH_XML), termini=True, platform=REFERENCE)
     assert modeller.getTitrationSites() == []
 

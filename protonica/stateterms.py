@@ -264,7 +264,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
             try:
                 return tuple(index_of[n] for n in key)
             except KeyError as exc:
-                raise ValueError(f"{site.residueName} {site.residueIndex}: no atom {exc} for the term "
+                raise ValueError(f"{site.label}: no atom {exc} for the term "
                                  f"{key} (a terminal residue has no neighbour to bond to)") from exc
 
         if keys["bonds"]:
@@ -282,7 +282,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
                 idx = tuple(sorted(indices(key)))
                 if idx in constrained_pairs:
                     raise ValueError(
-                        f"{site.residueName} {site.residueIndex}: bond {key} is constrained; a bond "
+                        f"{site.label}: bond {key} is constrained; a bond "
                         "whose parameters change with the protonation state must stay flexible "
                         "(constraints=HBonds leaves the heavy-atom bonds free, AllBonds and HAngles "
                         "do not)")
@@ -294,7 +294,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
                 per = []
                 for s, t in enumerate(tables):
                     if key not in t["bonds"]:
-                        raise ValueError(f"{site.residueName} {site.residueIndex}: state {s} has no "
+                        raise ValueError(f"{site.label}: state {s} has no "
                                          f"parameters for the bond {key}, which another state has")
                     length, ks = t["bonds"][key]
                     per += [ks, length]
@@ -319,7 +319,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
                 oriented = min(idx, idx[::-1])
                 if tuple(sorted((idx[0], idx[2]))) in constrained_pairs:
                     raise ValueError(
-                        f"{site.residueName} {site.residueIndex}: angle {key} is constrained; an angle "
+                        f"{site.label}: angle {key} is constrained; an angle "
                         "whose parameters change with the protonation state must stay flexible "
                         "(build the System with constraints=HBonds at most)")
                 if oriented in angle_entries:               # the template may lack a parameter for it
@@ -330,7 +330,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
                 per = []
                 for s, t in enumerate(tables):
                     if key not in t["angles"]:
-                        raise ValueError(f"{site.residueName} {site.residueIndex}: state {s} has no "
+                        raise ValueError(f"{site.label}: state {s} has no "
                                          f"parameters for the angle {key}, which another state has")
                     angle, ks = t["angles"][key]
                     per += [ks, angle]
@@ -377,10 +377,10 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
                 raise ValueError("the System has no CMAPTorsionForce for the state-dependent CMAP")
             idx = indices(keys["cmap"][0])
             if idx[4:7] != idx[1:4]:
-                raise ValueError(f"{site.residueName} {site.residueIndex}: the CMAP dihedrals do not "
+                raise ValueError(f"{site.label}: the CMAP dihedrals do not "
                                  "share their middle atoms; only backbone phi/psi maps are supported")
             if idx not in cmap_entries:
-                raise ValueError(f"{site.residueName} {site.residueIndex}: its CMAP term is not in the System")
+                raise ValueError(f"{site.label}: its CMAP term is not in the System")
             entry = cmap_entries[idx]
             if zero_map is None:
                 size = cmap_force.getMapParameters(0)[0]
@@ -440,7 +440,7 @@ def _reconcileConstantTerms(system: mm.System, site: TitrationSite, residue, tab
     index_of = {name: index for index, name in own.items()}
     element = {a.name: a.element for a in residue.atoms()}
     protons = set(site.getTitratableHydrogens())
-    label = f"{site.residueName} {site.residueIndex}"
+    label = site.label
     actions: List[Tuple[str, Tuple[str, ...], str]] = []
 
     def is_h(name):

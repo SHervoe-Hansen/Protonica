@@ -38,6 +38,7 @@ from protonica.cphsimulation import CpHSimulation
 from protonica.tests._amber_inputs import amber_input, TITRATABLE_PROTONS
 from protonica.tests._offset_reads import effective_charge, effective_exception_chargeprod
 from protonica.referenceenergies import ReferenceEnergies
+from protonica.tests._one_water import bundledEnergies
 
 # AMBER's global 1-4 scale factors (coulomb14scale, lj14scale).
 SCEE = 1.0 / 1.2
@@ -415,7 +416,7 @@ def _build_residue_sim(cph_name, amber_kwargs):
     system = cphFF.createSystem(topology)
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites,
                         platform=mm.Platform.getPlatformByName("Reference"),
-                        referenceEnergies="amber10_tip3p/charge_accumulation.json")
+                        referenceEnergies=bundledEnergies())
     sim.context.setPositions(positions)
     return sim, sites[0], sim.nonbondedForce
 

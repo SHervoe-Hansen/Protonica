@@ -50,19 +50,16 @@ experimental reference.
   pass it to the simulation in `run_hewl.py`: `CpHSimulation(..., referenceEnergies="reference_energies.json")`.
 - The 18 titratable sites (7 Asp, 2 Glu, 1 His, 5 Lys, 3 Tyr) are located automatically; the eight
   disulfide-bonded cysteines are excluded, and so is Lys1, at the N-terminus, whose side chain Protonica
-  has no states for (it stays charged, as do the termini, which are not treated as titratable). The
-  logs shipped here (`protonation_data_pH_*.pro`, `hewl-pH*.o*`) predate that exclusion: they titrate
-  Lys1 as a 19th site with the in-chain lysine's states, which left it with a charge of +1.43 or +0.43
-  instead of +2 or +1. Rerun the example to reproduce it with the current code.
+  has no states for (it stays charged, as do the termini, which are not treated as titratable).
 - `4LYT_cphmd.pdb` uses the AMBER constant-pH residue names (`AS4`, `GL4`, `HIP`). OpenMM's `PDBFile` does not
   know the first two and leaves such residues without bonds; `CpHModeller` gives them theirs. A structure with
   the usual names (`ASP`, `GLU`, `HIS`) works as well: `addTitratableHydrogens` renames what it titrates.
 - The experimental reference pKa in `REFERENCE_PKA` (`analyze_hewl.py`) are approximate literature
   values from NMR titration studies, and should be confirmed against your preferred source.
-- Because all 18 sites are attempted every sweep, a converged run is computationally demanding
-  (several GPU-hours per pH). Look at the acceptance rate reported at the end of a run, and adjust the
-  sweep and MD-step counts at the top of `run_hewl.py` (`productionSweeps`, `equilibrationSweeps`,
-  `titrationInterval`) accordingly.
+- All 18 sites are visited in every sweep, which runs about ten switches of 40 ps. The 2000 sweeps of
+  `run_hewl.py` are therefore 0.8 µs of dynamics at each pH, and take more than a day on a GH200 GPU. For a
+  first try, lower `productionSweeps` at the top of the script, and look at the acceptance rate that it reports
+  at the end.
 
 ## Files
 

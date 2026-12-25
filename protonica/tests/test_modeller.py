@@ -39,6 +39,7 @@ from protonica.modeller import (
 )
 from protonica.tests._amber_inputs import AMBER_DIR, amber_input, TITRATABLE_PROTONS, STANDARD_NAME_CASES
 from protonica.tests.test_termini import _terminal_peptide, _with_acid_proton
+from protonica.tests._one_water import bundledEnergies
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
 FF19SB_CONSTPH = os.path.join(str(DATA_DIR), "ff19SB-constph.xml")
@@ -381,7 +382,7 @@ def test_a_simulation_starts_in_the_states_of_the_ph(amber10):
     integrator = mm.LangevinMiddleIntegrator(300 * u.kelvin, 1 / u.picosecond, 2 * u.femtosecond)
     simulation = CpHSimulation(modeller.topology, amber10.createSystem(modeller.topology), integrator, sites,
                                pH=7.0, platform=REFERENCE,
-                               referenceEnergies="amber10_tip3p/charge_accumulation.json")
+                               referenceEnergies=bundledEnergies())
     simulation.context.setPositions(modeller.positions)
     # the states that the Context holds, read back from it, and the charges of a neutral histidine
     assert simulation.protonation.pullCurrentState() == [2, 0]
@@ -617,7 +618,8 @@ def test_a_structure_that_protonica_wrote_is_read_back_with_its_dummies_bonded(f
     # left out of the selection, the C terminus loses its dummies and is the force field's own again
     pdb = app.PDBFile(str(path))
     plain = CpHModeller(pdb.topology, pdb.positions)
-    with pytest.warns(UserWarning, match="dummy protons, but their termini are not selected"):
+    with pytest.warns(UserWarning, match="No residue of this structure titrates: "), \
+            pytest.warns(UserWarning, match="dummy protons, but their termini are not selected"):
         plain.addTitratableHydrogens(ff, platform=REFERENCE)
     assert not C_DUMMIES & {a.name for a in plain.topology.atoms()}
     assert [t.name for t in ff.getMatchingTemplates(plain.topology)] == ["ACE", "CGLY"]
@@ -771,7 +773,8 @@ def test_a_residue_that_cannot_be_selected_is_refused_with_the_reason(ff, amber1
     with pytest.raises(ValueError, match="no protonation states for AS4, the residue template on which the residue ASP"):
         modeller.addTitratableHydrogens(plain, residues=[residues[1]], platform=REFERENCE)
     # ... which, asked for everything it titrates, titrates nothing
-    modeller.addTitratableHydrogens(plain, platform=REFERENCE)
+    with pytest.warns(UserWarning, match="No residue of this structure titrates: the force field has no protonation"):
+        modeller.addTitratableHydrogens(plain, platform=REFERENCE)
     assert modeller.getTitrationSites() == []
 
 
@@ -831,9 +834,10 @@ def test_a_cystine_at_a_chain_end_titrates_neither_way(ff):
     # no four-placement template
     given = _terminal_cystine()
     modeller = CpHModeller(given.topology, given.positions)
-    with pytest.warns(UserWarning, match="at chain ends") as caught:
+    with pytest.warns(UserWarning, match="termini=True selects no terminus: "), \
+            pytest.warns(UserWarning, match="at chain ends") as caught:
         modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE)
-    assert len(caught) == 1 and modeller.getTitrationSites() == []
+    assert len(caught) == 2 and modeller.getTitrationSites() == []
     assert not [a for a in modeller.topology.atoms() if a.name in C_DUMMIES | {"HG"}]
 
 
@@ -964,7 +968,8 @@ def test_the_relaxation_is_given_every_atom_that_was_added_and_no_other(ff, monk
 
 
 def test_a_force_field_without_termini_titrates_none(amber10):
-    modeller = _prepared(amber10, _capped("ASP"), termini=True)
+    with pytest.warns(UserWarning, match="termini=True selects no terminus: "):
+        modeller = _prepared(amber10, _capped("ASP"), termini=True)
     assert [s.residueName for s in modeller.getTitrationSites()] == ["AS4"]
 
 
@@ -1032,8 +1037,9 @@ def test_the_two_termini_of_a_one_residue_chain_do_not_both_titrate(ff):
     # all termini: the two are left out with a warning, which advises nothing: OpenMM has no
     # template for the residue, which is both ends of its chain, whichever terminus is selected
     for termini in (True, np.True_):
-        with pytest.warns(UserWarning, match=r"termini of \['ALA 2 .*\(index 0\)'\] are left out.*at most one "
-                                             r"site\)\.$"):
+        with pytest.warns(UserWarning, match="No residue of this structure titrates: "), \
+                pytest.warns(UserWarning, match=r"termini of \['ALA 2 .*\(index 0\)'\] are left out.*at most one "
+                                                r"site\)\.$"):
             with pytest.raises(ValueError, match="No template found"):
                 modeller.addTitratableHydrogens(ff, termini=termini, platform=REFERENCE)
     with pytest.raises(ValueError, match="No template found"):
@@ -2269,6 +2275,40 @@ def test_a_warning_of_the_modeller_points_at_the_line_that_called_it(ff, tmp_pat
 # What the reviews of the class found (24 December 2026)
 # ---------------------------------------------------------------------------
 
+def test_a_call_that_finds_nothing_to_titrate_says_why(ff, amber10):
+    def said(forcefield, structure, **selection):
+        modeller = CpHModeller(structure.topology, structure.positions)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            modeller.addTitratableHydrogens(forcefield, platform=REFERENCE, **selection)
+        return len(modeller.getTitrationSites()), [str(w.message) for w in caught]
+
+    nothing = "No residue of this structure titrates: "
+    # An OpenMM force field, without the file that has the states.
+    plain = CpHForceField("amber14-all.xml")
+    assert said(plain, _capped("ASP")) == (0, [
+        nothing + "the force field has no protonation states. Load a file that has them among the others, as in "
+                  "CpHForceField('amber10-constph.xml', 'tip3p.xml')."])
+    # A structure without a residue that titrates, and one without the residues that are named.
+    alanines = _pdb("H-AAAAA-NH2.pdb")
+    names = "ASP, CYS, GLU, HIS, LYS, TYR"
+    assert said(amber10, alanines) == (0, [nothing + f"it has none of those that the force field titrates ({names})."])
+    assert said(amber10, _capped("ASP"), residues=["HIS", "GLU"]) == (0, [
+        nothing + "it has none of those that residues= names (GLU, HIS)."])
+    # termini=True says so whether or not a side chain titrates; what is not asked for is not missed.
+    for forcefield, structure, reason in (
+            (amber10, _capped("ASP"), "no protonation states for termini (ff19SB-constph.xml has them, "
+                                      "amber10-constph.xml has not)."),
+            (ff, _capped("ASP"), "protonation states for none of the chain ends of this structure (a C terminus needs "
+                                 "its second oxygen, OXT).")):
+        assert said(forcefield, structure, termini=True) == (
+            1, ["termini=True selects no terminus: the force field has " + reason])
+    assert said(amber10, alanines, termini=True)[1][0].startswith(nothing)
+    assert said(amber10, _capped("ASP"), residues=[]) == said(amber10, alanines, residues=[]) == (0, [])
+    assert said(ff, alanines, termini=True) == (1, [])                 # its N terminus titrates
+    assert said(amber10, _capped("ASP"), residues=["ASP", "HIS"]) == (1, [])
+
+
 def test_two_residues_bonded_across_a_gap_are_warned_of(ff):
     def apart(by, box=None):
         """A capped aspartate whose NME is ``by`` nm further along x than the file has it (or further
@@ -2317,7 +2357,7 @@ def test_two_residues_bonded_across_a_gap_are_warned_of(ff):
     whole.topology.setPeriodicBoxVectors((mm.Vec3(3, 0, 0), mm.Vec3(0, 3, 0), mm.Vec3(0, 0, 3)))
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        CpHModeller(whole.topology, whole.positions).addTitratableHydrogens(ff, platform=REFERENCE)
+        CpHModeller(whole.topology, whole.positions).addTitratableHydrogens(ff, residues=[], platform=REFERENCE)
     # a selection that is refused has warned of nothing
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -2870,7 +2910,7 @@ def test_a_simulation_refuses_the_sites_of_the_structure_as_it_was(amber10):
         system = amber10.createSystem(modeller.topology)
         integrator = mm.LangevinMiddleIntegrator(300 * u.kelvin, 1 / u.picosecond, 2 * u.femtosecond)
         return CpHSimulation(modeller.topology, system, integrator, sites, platform=REFERENCE,
-                             referenceEnergies="amber10_tip3p/charge_accumulation.json")
+                             referenceEnergies=bundledEnergies())
 
     simulation(early)                                                    # the structure they were taken of
     modeller.delete(list(modeller.topology.chains())[:1])

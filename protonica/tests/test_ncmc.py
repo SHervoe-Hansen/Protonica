@@ -42,6 +42,7 @@ from protonica.titration_data import (
     Atom, NonBondedParams, ProtonationState, TitrationSite,
 )
 from protonica.moves import Proposal, MoveSet
+from protonica.tests._one_water import bundledEnergies
 
 # A never-driven ProtonationLambdas, for constructor-guard tests that never run a switch.
 _LAMBDAS_STUB = ProtonationLambdas([])
@@ -289,6 +290,22 @@ def test_suspend_barostats_restores_frequency_on_exception():
     assert barostat.getFrequency() == 1
 
 
+def test_an_interrupt_as_a_barostat_is_switched_off_switches_it_on_again(monkeypatch):
+    _, barostat, _, ctx = _barostat_context()
+    setFrequency = mm.MonteCarloBarostat.setFrequency
+
+    def interrupted(force, frequency):
+        setFrequency(force, frequency)
+        if frequency == 0:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(mm.MonteCarloBarostat, "setFrequency", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        with suspendBarostats(ctx):
+            pytest.fail("the block was entered")
+    assert barostat.getFrequency() == 1
+
+
 def test_suspend_barostats_restores_the_original_frequency():
     _, barostat, _, ctx = _barostat_context()
     barostat.setFrequency(25)
@@ -349,6 +366,22 @@ def test_suspend_thermostats_restores_frequency_on_exception():
     with pytest.raises(RuntimeError):
         with suspendThermostats(ctx):
             raise RuntimeError("switch failed mid-protocol")
+    assert _collision_frequency(ctx) == pytest.approx(1000.0)
+
+
+def test_an_interrupt_as_a_thermostat_is_switched_off_switches_it_on_again(monkeypatch):
+    _, _, _, ctx = _thermostat_context()
+    setParameter = mm.Context.setParameter
+
+    def interrupted(context, name, value):
+        setParameter(context, name, value)
+        if value == 0:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(mm.Context, "setParameter", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        with suspendThermostats(ctx):
+            pytest.fail("the block was entered")
     assert _collision_frequency(ctx) == pytest.approx(1000.0)
 
 
@@ -1148,7 +1181,7 @@ def _live_simulation(pH):
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         platform=mm.Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0),
-                        referenceEnergies="amber10_tip3p/charge_accumulation.json")
+                        referenceEnergies=bundledEnergies())
     sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 7)

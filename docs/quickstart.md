@@ -39,7 +39,8 @@ one by one.
 
 {class}`~protonica.analysis.TitrationCurves`
 : turns the records back into protonated fractions and, from runs at several pH values, into titration curves
-  and pKa. The command `protonica analyze "states_*.pro"` does the same.
+  and pKa. In a shell, `protonica analyze states.pro` prints the fractions of a run, and
+  `protonica analyze "states_*.pro"` the pKa from the logs of three pH values or more.
 
 ```{important}
 The reference free energies $\Delta G_\text{ref}$ ship calibrated for the amber10/TIP3P combination used here, at

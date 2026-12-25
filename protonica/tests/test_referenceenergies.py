@@ -19,6 +19,7 @@ from openmm import unit as u
 
 from protonica import DATA_DIR
 from protonica.referenceenergies import ReferenceEnergies
+from protonica.tests._one_water import underALatticeSum
 
 BUNDLED = sorted(str(path.relative_to(DATA_DIR / "reference_energies")).replace(os.sep, "/")
                  for path in (DATA_DIR / "reference_energies").glob("*/*.json"))
@@ -760,6 +761,7 @@ def test_the_table_of_a_simulation_is_found_from_its_sites_its_water_and_its_eng
     from protonica.ncmc import NCMCEngine
     from protonica.referenceenergies import findReferenceEnergies
     topology, system = _waters(["tip3p.xml"])
+    underALatticeSum(system)
     sites = [_site("CYS", [_AMBER10] * 2, proton="HG"), _site("HIP", [_AMBER10] * 2, proton="HD1")]
     found = findReferenceEnergies(sites, topology, system, NCMCEngine())
     assert found == ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json")
@@ -777,6 +779,7 @@ def test_a_table_is_found_only_if_it_holds_every_titratable_proton_of_the_sites(
     from protonica.ncmc import NCMCEngine
     from protonica.referenceenergies import findReferenceEnergies
     topology, system = _waters(["tip3p.xml"])
+    underALatticeSum(system)
 
     def find(*sites):
         return findReferenceEnergies(list(sites), topology, system, NCMCEngine())

@@ -39,6 +39,7 @@ from protonica.titration import TitrationStatistics
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 from protonica.ncmc import NCMCEngine
 from protonica.referenceenergies import ReferenceEnergies
+from protonica.tests._one_water import bundledEnergies
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
 KINDS = ("state", "checkpoint")
@@ -326,7 +327,7 @@ def test_a_real_site_with_many_states_and_exceptions_round_trips(tmp_path):
         simulation = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                                    engine=NCMCEngine(perturbationSteps=2, propagationSteps=2, freeze=None),
                                    moveSet=MoveSet(pairProbability=0.0),
-                                   referenceEnergies="amber10_tip3p/charge_accumulation.json")
+                                   referenceEnergies=bundledEnergies())
         simulation.pH = 4.0
         simulation.context.setPositions(positions)
         return simulation
@@ -358,7 +359,7 @@ def test_a_file_between_two_states_is_refused_and_leaves_the_simulation_as_it_wa
     target.protonation.setStateVector([0, 1])
     target.step(2)
     before = _fingerprint(target)
-    with pytest.raises(ValueError, match=r"site 1 \(HIP, residue 1\) sits between two protonation states"):
+    with pytest.raises(ValueError, match=r"site 1, HIP \(residue index 1\), sits between two protonation states"):
         _load(target, kind, path)
     assert _fingerprint(target) == before
 
@@ -1150,7 +1151,7 @@ def test_a_push_makes_the_pushed_states_the_ones_the_controller_wrote():
 def test_pulling_refuses_a_context_between_two_states():
     simulation = _simulation()
     simulation.context.setParameter("protonica_lambda_0_1", 0.25)
-    with pytest.raises(ValueError, match="site 0 .*protonica_lambda_0_1 = 0.25"):
+    with pytest.raises(ValueError, match=r"state for site 0, AS4 \(residue index 0\): protonica_lambda_0_1 = 0\.25\. Its parameters"):
         simulation.protonation.pullCurrentState()
     assert simulation.protonation.getStateVector() == [0, 0]
     assert simulation.protonation.getStatesSetOutside() is None    # a lambda window is not a state
@@ -1287,6 +1288,31 @@ def test_an_interrupt_while_the_switch_takes_over_the_velocities_puts_them_back(
     assert np.array_equal(velocities(), before)
     assert simulation.protonation.getStateVector() == [0, 0]
     assert simulation.protonation.getContextStateVector() == [0, 0]
+
+
+@pytest.mark.parametrize("make", [lambda: _simulation(freeze=None), lambda: _assembled()[0]],
+                         ids=["one call", "segment by segment"])
+def test_an_interrupt_as_the_switch_selects_its_integrator_selects_the_other_again(make, monkeypatch):
+    """An interrupt that arrives as the switching integrator has just been selected: the dynamics that
+    follow would otherwise run with it, and nothing would tell."""
+    simulation = make()
+    simulation.run(0)
+    before = _positions(simulation)
+    select, selected = mm.CompoundIntegrator.setCurrentIntegrator, []
+
+    def interrupted(compound, index):
+        select(compound, index)
+        selected.append(index)
+        if index == NCMC_INTEGRATOR_INDEX:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(mm.CompoundIntegrator, "setCurrentIntegrator", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        simulation.titration._run_proposal(_one_move(simulation))
+    assert selected[-2:] == [NCMC_INTEGRATOR_INDEX, MD_INTEGRATOR_INDEX]
+    assert simulation.compoundIntegrator.getCurrentIntegrator() == MD_INTEGRATOR_INDEX
+    assert simulation.protonation.getContextStateVector() == [0, 0]
+    assert np.array_equal(_positions(simulation), before)
 
 
 def test_an_interrupt_after_an_acceptance_was_carried_out_keeps_the_move(monkeypatch):

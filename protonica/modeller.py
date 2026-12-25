@@ -44,6 +44,7 @@ import functools
 import inspect
 import itertools
 import os
+import re
 import warnings
 from collections import Counter
 from math import atan2, degrees
@@ -639,6 +640,8 @@ def _buildTitrationSite(forcefield: CpHForceField, residue: app.Residue,
         protonationStates=states,
         currentState=currentState,
         family=forcefield.getResidueFamily(name),
+        residueId=f"{residue.id}{str(residue.insertionCode).strip()}",
+        chainId=str(residue.chain.id).strip() or None,
     )
 
 
@@ -1629,14 +1632,15 @@ class CpHModeller(app.Modeller):
             The side chain of a residue at a chain end does not titrate (Protonica has no states
             for it; its terminus may titrate, see ``termini``), and neither does a cysteine in a
             disulfide bond. Among the residues of ``None`` or of a name they are left out with a
-            warning; given as objects they are refused.
+            warning; given as objects they are refused. A warning also says so if nothing of the
+            structure is selected, and why.
         termini : bool or list, default=False
             The chain termini to titrate: ``False`` for none, ``True`` for every terminus that the
             force field titrates (``ff19SB-constph.xml`` does, ``amber10-constph.xml`` does not), or
             a list of ``(residue, "N" or "C")`` with ``Residue`` objects of ``modeller.topology``. A
             C terminus needs its second carboxyl oxygen (OXT). A residue carries one site, so the
             two termini of a one-residue chain cannot both titrate: ``True`` leaves them out with a
-            warning.
+            warning, and warns if it finds no terminus that titrates.
         pH : float, optional
             The pH that the structure is prepared for. The residues that do not titrate get the
             hydrogens that ``Modeller.addHydrogens`` gives them at it, and each titration site
@@ -2083,6 +2087,22 @@ class CpHModeller(app.Modeller):
         # -- what was left out, for the caller to say once everything is read (a call that is refused
         #    has warned of nothing). A chain end that was given its plain name is named once, by that.
         notes: List[str] = []
+        if not (chosen or by_name or ends) and (residues is None or len(residues)):
+            named = {template: name for name, template in reversed(TITRATABLE_NAME_MAP.items())}  # (its first name)
+            titrated = sorted(name for template, name in named.items() if template in with_states)
+            notes.append(
+                "No residue of this structure titrates: "
+                + (f"it has none of those that residues= names ({', '.join(sorted(set(residues)))})." if residues
+                   else f"it has none of those that the force field titrates ({', '.join(titrated)})." if titrated
+                   else "the force field has no protonation states. Load a file that has them among the others, "
+                        "as in CpHForceField('amber10-constph.xml', 'tip3p.xml')."))
+        if isinstance(termini, (bool, np.bool_)) and termini and not available:
+            notes.append(
+                "termini=True selects no terminus: the force field has "
+                + ("protonation states for none of the chain ends of this structure (a C terminus needs its "
+                   "second oxygen, OXT)." if any(re.fullmatch("N[A-Z]{3}|C[A-Z]{3}4", name) for name in with_states)
+                   else "no protonation states for termini (ff19SB-constph.xml has them, amber10-constph.xml "
+                        "has not)."))
         if plain:
             notes.append(self._plainNote(topology, plain))
         at_ends = [i for i in at_ends if i not in plain]

@@ -29,7 +29,7 @@ from protonica.moves import Proposal, MoveSet
 from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.referenceenergies import ReferenceEnergies
 from protonica.tests._amber_inputs import AMBER_DIR, amber_input
-from protonica.tests._one_water import addOneWater
+from protonica.tests._one_water import addOneWater, bundledEnergies
 from protonica.tests.test_charge_states import parse_cpin
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -233,7 +233,7 @@ def test_solute_nonbonded_energy_matches_explicit_parameters_in_every_state(res)
     for force in system.getForces():
         force.setForceGroup(1 if isinstance(force, mm.NonbondedForce) else 0)
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                        referenceEnergies="amber10_tip3p/charge_accumulation.json")
+                        referenceEnergies=bundledEnergies())
     sim.context.setPositions(positions)
     gb = GBSoluteModel(sim.system, topology, sites, HybridGBEngine(), platform=REFERENCE)
     gb.setPositions(positions)
@@ -580,7 +580,7 @@ def test_relaxation_propagator_is_langevin_only_when_asked(thermostat):
     # The NCMC engine never gets one: its switch must stay deterministic.
     system, topology, _positions, sites = _vacuum_compound("AS4")
     ncmc = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                         referenceEnergies="amber10_tip3p/charge_accumulation.json")
+                         referenceEnergies=bundledEnergies())
     propagator = ncmc.compoundIntegrator.getIntegrator(1)
     assert "ncmc_friction" not in {propagator.getGlobalVariableName(i)
                                    for i in range(propagator.getNumGlobalVariables())}

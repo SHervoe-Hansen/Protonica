@@ -91,6 +91,11 @@ WATER_MODELS: Dict[str, Tuple[int, float, float, float]] = {
 # the charge of the hydrogen.
 _WATER_TOLERANCE = 1e-4
 
+# The model of the NCMC engine's tables. They hold where the electrostatics are a lattice sum, whose uniform
+# background neutralizes a box that a titration has charged: under one of these nonbonded methods.
+_CHARGE_ACCUMULATION = "charge_accumulation"
+_LATTICE_SUMS = ("Ewald", "PME", "LJPME")
+
 # The units of a table's temperature and ionic strength, as every file written here states them.
 _CONDITION_UNITS = {"temperature": "K", "ionic_strength": "mol/L"}
 
@@ -345,13 +350,27 @@ def _hybridMismatches(table: "ReferenceEnergies", titrationSites: Sequence[Any],
 _SAME_TEMPERATURE = 2.0
 
 
-def _temperatureMismatch(table: "ReferenceEnergies", temperature: Optional[float]) -> Optional[str]:
+def _temperatureMismatch(table: "ReferenceEnergies", temperature: float) -> Optional[str]:
     """That a table was calibrated at another temperature than ``temperature``, in K, in words;
-    ``None`` where the two are the same (within :data:`_SAME_TEMPERATURE`) or one of them is not known."""
+    ``None`` where the two are the same (within :data:`_SAME_TEMPERATURE`) or the table does not say."""
     calibrated = table.temperature
-    if calibrated is None or temperature is None or abs(calibrated - temperature) <= _SAME_TEMPERATURE:
+    if calibrated is None or abs(calibrated - temperature) <= _SAME_TEMPERATURE:
         return None
     return f"calibrated at {calibrated:g} K, and this simulation is at {temperature:g} K"
+
+
+def _methodWithoutLatticeSum(system: Any) -> Optional[str]:
+    """The nonbonded method of a System, by its name, unless it is a lattice sum (or the System has no
+    ``NonbondedForce``): ``None`` then."""
+    from openmm import NonbondedForce
+    for force in system.getForces():
+        if isinstance(force, NonbondedForce):
+            method = force.getNonbondedMethod()
+            if method in [getattr(NonbondedForce, name) for name in _LATTICE_SUMS]:
+                return None
+            return next(name for name in ("NoCutoff", "CutoffNonPeriodic", "CutoffPeriodic")
+                        if getattr(NonbondedForce, name) == method)
+    return None
 
 
 def findReferenceEnergies(titrationSites: Sequence[Any], topology: Any, system: Any,
@@ -365,6 +384,8 @@ def findReferenceEnergies(titrationSites: Sequence[Any], topology: Any, system: 
     itself what its name says. There is no table to fall back on: a table calibrated for another
     force field, another water or another engine is not used in its place.
 
+    The tables of the NCMC engine were calibrated under a lattice sum, whose uniform background
+    neutralizes the box, so its System has to compute the electrostatics as one (Ewald, PME or LJPME).
     The table that is found has to hold a value for every titratable proton of every site, and,
     for the hybrid engine, to have been calibrated with the engine's GB salt, its dielectric
     constants and, where a carboxylate titrates, its radius of the carboxylate oxygens. Its
@@ -372,8 +393,8 @@ def findReferenceEnergies(titrationSites: Sequence[Any], topology: Any, system: 
     of the salt in the box.
 
     This is what :class:`~protonica.cphsimulation.CpHSimulation` does when it is given no
-    ``referenceEnergies``; it warns if the table that is found was calibrated at another
-    temperature than its own. A simulation without titration sites gets an empty table.
+    ``referenceEnergies``; it warns if it titrates at another temperature than the one the table
+    was calibrated at. A simulation without titration sites gets an empty table.
 
     Parameters
     ----------
@@ -394,9 +415,9 @@ def findReferenceEnergies(titrationSites: Sequence[Any], topology: Any, system: 
     Raises
     ------
     ValueError
-        If one of the three cannot be told, no table is bundled for them, or the table that is
-        cannot serve the simulation. The message says what was found, which tables are bundled
-        and how a table is given.
+        If one of the three cannot be told, no table is bundled for them, the System of an NCMC engine
+        has no lattice sum, or the table cannot serve the simulation. The message says what was
+        found, which tables are bundled and how a table is given.
     """
     from .titration_data import _toggling_names
     sites = list(titrationSites)
@@ -419,6 +440,14 @@ def findReferenceEnergies(titrationSites: Sequence[Any], topology: Any, system: 
                   "hybrid-solvent guide has their calibration" if model.startswith("hybrid_") else "")
         raise _notFound(f"none is bundled for the force field {forcefield}, the water {water} "
                         f"and the model {model} of its engine (it would be {name}){hybrid}")
+    method = _methodWithoutLatticeSum(system) if model == _CHARGE_ACCUMULATION else None
+    if method is not None:
+        raise ValueError(
+            f"The nonbonded method of this System is {method}"
+            + (", the default of createSystem()" if method == "NoCutoff" else "")
+            + f": build it with nonbondedMethod=PME. The bundled reference energies of this simulation, {name}, "
+              f"were calibrated with a lattice sum, whose background neutralizes the charge that a titration "
+              f"leaves in the box. Energies for another method are passed as referenceEnergies=.")
     table = ReferenceEnergies.load(os.path.join(_bundledDirectory(), *name.split("/")))
     said = (table.forcefield, table.waterModel, table.model)
     if said != (forcefield, water, model):
@@ -449,12 +478,13 @@ def findReferenceEnergies(titrationSites: Sequence[Any], topology: Any, system: 
 
 
 def _disagreements(table: "ReferenceEnergies", titrationSites: Sequence[Any], topology: Any,
-                   system: Any, engine: Any, temperature: Optional[float]) -> List[str]:
+                   system: Any, engine: Any) -> List[str]:
     """
     Where a table that was passed in says of itself what the data of the run answers otherwise:
-    its force field, its water model, its temperature (``temperature`` is the run's, in K), its
-    model, and for the hybrid engine the GB settings it records. One sentence for each; none for
-    what the table does not name, and none for a question the data cannot answer.
+    its force field, its water model, its model, the lattice sum of the NCMC engine's, and for the
+    hybrid engine the GB settings it records. One sentence for each; none for what the table does not
+    name, and none for a question the data cannot answer. (Its temperature is compared when the run
+    titrates: :func:`_temperatureMismatch`.)
     """
     sites = list(titrationSites)
     found = []
@@ -466,14 +496,15 @@ def _disagreements(table: "ReferenceEnergies", titrationSites: Sequence[Any], to
     if table.waterModel is not None and water is not None and table.waterModel != water:
         found.append(f"it is for the water model {table.waterModel!r}, and the water of this "
                      f"system is {water!r}")
-    otherTemperature = _temperatureMismatch(table, temperature)
-    if otherTemperature is not None:
-        found.append(f"it was {otherTemperature}")
     model = engine.referenceModel
     if table.model is not None and table.model != model:
         # (What a table of another model records are not this engine's settings.)
         return found + [f"it is of the model {table.model!r}, and the engine's is {model!r} "
                         f"({type(engine).__name__}.referenceModel)"]
+    method = _methodWithoutLatticeSum(system) if table.model == _CHARGE_ACCUMULATION else None
+    if method is not None:
+        found.append(f"it is of the model {table.model!r}, whose energies hold for a lattice sum "
+                     f"(nonbondedMethod=PME), and the nonbonded method of this System is {method}")
     return found + [f"by its records, {sentence}"
                     for sentence in _hybridMismatches(table, sites, engine, recordedOnly=True)]
 

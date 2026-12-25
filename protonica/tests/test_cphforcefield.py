@@ -896,6 +896,26 @@ def test_a_template_generator_stays_the_callers_own_object(tmp_path):
     assert [g.__self__ for g in forcefield._templateGenerators] == [generator]
 
 
+def test_a_residue_template_that_is_there_twice_is_refused_with_the_files_that_hold_it():
+    """OpenMM names the template alone. The water files of its amber14 folder hold the cerium ion, CE, which
+    is the name of a nucleotide of amber10, and nothing in the refusal says what the two have to do with it."""
+    def notes(load):
+        with pytest.raises(ValueError, match="Residue template .* already exists") as failure:
+            load()
+        return failure.value.__notes__
+
+    (note,) = notes(lambda: CpHForceField("amber10-constph.xml", "amber14/tip3p.xml"))
+    assert note == ("CE is a residue template of amber10-constph.xml and of amber14/tip3p.xml. With amber10-constph.xml "
+                    "go the water files of OpenMM's top folder, such as tip3p.xml, and ions_jc_tip3p.xml for the ions.")
+    (note,) = notes(lambda: CpHForceField(XML).loadFile("amber14/tip3p.xml"))
+    assert note.startswith("CE is a residue template of amber14/tip3p.xml and of a file loaded before. With amber10")
+    # The advice is for that one clash; a file that another one includes is named as well.
+    assert notes(lambda: CpHForceField("ff19SB-constph.xml", "amber19-all.xml")) == [
+        "ALA is a residue template of ff19SB-constph.xml and of amber19/protein.ff19SB.xml."]
+    assert notes(lambda: CpHForceField("spce.xml").loadFile(("tip3p.xml", "tip3p.xml"), resname_prefix="X")) == [
+        "XHOH is a residue template of tip3p.xml and of tip3p.xml."]
+
+
 def test_a_force_field_no_copy_can_be_taken_of_still_loads(tmp_path):
     """OpenMM's AMOEBA parameters cannot be copied, for one. Such a force field is loaded without
     the way back, and a load that fails says what that means."""

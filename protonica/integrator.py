@@ -54,10 +54,11 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+import weakref
 from typing import Any, Dict, FrozenSet, Iterable, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 from openmm import unit as u
 from openmm import (AndersenThermostat, CompoundIntegrator, LangevinMiddleIntegrator, CustomIntegrator,
-                    Vec3)
+                    OpenMMException, Vec3)
 
 
 # Indices of the two integrators within a CpHMD CompoundIntegrator. They are the contract every
@@ -327,6 +328,22 @@ def createCpHMDIntegrator(
     Hand it to :class:`~protonica.cphsimulation.CpHSimulation`, which rebuilds the propagator for
     the protocol it is given so that the switch runs on the device.
     """
+    # Langevin dynamics with LFMiddle discretization (index 0 -- structural MD)
+    structural = LangevinMiddleIntegrator(langevinTemperature, langevinFrictionCoefficient, langevinStepSize)
+    structural.setConstraintTolerance(langevinConstraintTolerance)
+    return _withPropagator(structural, vvStepSize, vvConstraintTolerance, titrationSites, stepsPerSegment,
+                           propagatorFriction, segmentOrder, virtualSites)
+
+
+def _withPropagator(structural: LangevinMiddleIntegrator, vvStepSize: u.Quantity, vvConstraintTolerance: float,
+                    titrationSites: Optional[Sequence[Any]], stepsPerSegment: Optional[int],
+                    propagatorFriction: Optional[u.Quantity], segmentOrder: str,
+                    virtualSites: bool) -> CompoundIntegrator:
+    """
+    The compound integrator of :func:`createCpHMDIntegrator`, whose arguments these are, around the
+    structural integrator that is given. The compound owns it from then on, and nothing is refused
+    after that.
+    """
     if (titrationSites is None) != (stepsPerSegment is None):
         raise ValueError(
             "createCpHMDIntegrator needs both titrationSites and stepsPerSegment to build the "
@@ -343,12 +360,6 @@ def createCpHMDIntegrator(
         splitPropagation(stepsPerSegment, segmentOrder)      # rejects an odd symmetric segment
 
     # ============================================================
-    # Langevin dynamics with LFMiddle discretization (index 0 -- structural MD)
-    # ============================================================
-    md_integrator = LangevinMiddleIntegrator(langevinTemperature, langevinFrictionCoefficient, langevinStepSize)
-    md_integrator.setConstraintTolerance(langevinConstraintTolerance)
-
-    # ============================================================
     # NCMC switching propagator (freeze-capable Velocity Verlet + RATTLE)
     # ============================================================
     switching_globals: Sequence[str] = ()
@@ -363,13 +374,13 @@ def createCpHMDIntegrator(
                                             switching_globals=switching_globals,
                                             stepsPerSegment=stepsPerSegment,
                                             friction=propagatorFriction,
-                                            temperature=langevinTemperature,
+                                            temperature=structural.getTemperature(),
                                             segmentOrder=segmentOrder,
                                             stepped=virtualSites)
 
     cphmd_compound = CompoundIntegrator()
     # addIntegrator appends, so the call order is what fixes the two indices.
-    cphmd_compound.addIntegrator(md_integrator)    # index MD_INTEGRATOR_INDEX (0)
+    cphmd_compound.addIntegrator(structural)      # index MD_INTEGRATOR_INDEX (0)
     cphmd_compound.addIntegrator(ncmcIntegrator)  # index NCMC_INTEGRATOR_INDEX (1)
     return cphmd_compound
 
@@ -526,10 +537,8 @@ def _createNCMCPropagator(
     if langevin:
         if temperature is None:
             raise ValueError("A thermostatted propagator needs a temperature.")
-        integrator.addGlobalVariable(NCMC_FRICTION_VARIABLE,
-                                     friction.value_in_unit(u.picosecond ** -1))
-        integrator.addGlobalVariable(
-            'kT', (u.MOLAR_GAS_CONSTANT_R * temperature).value_in_unit(u.kilojoule_per_mole))
+        for name, value in _thermostatVariables(friction, temperature).items():
+            integrator.addGlobalVariable(name, value)
         integrator.addGlobalVariable('a', 0.0)
         integrator.addGlobalVariable('b', 0.0)
     if on_device:
@@ -742,7 +751,9 @@ def rebuildWithNCMCSwitch(compoundIntegrator: Any,
                           thermostat: bool = False,
                           segmentOrder: str = SEGMENT_ORDER_SYMMETRIC,
                           virtualSites: bool = False,
-                          system: Any = None) -> Optional[CompoundIntegrator]:
+                          system: Any = None,
+                          structural: Optional[LangevinMiddleIntegrator] = None
+                          ) -> Optional[CompoundIntegrator]:
     """
     Rebuild a compound integrator so that its propagator carries the on-device switching program.
 
@@ -787,6 +798,11 @@ def rebuildWithNCMCSwitch(compoundIntegrator: Any,
     system : openmm.System, optional
         The System the integrator will run. An ``AndersenThermostat`` in it shares the integrators'
         random number seed (:func:`compoundRandomSeed`).
+    structural : openmm.LangevinMiddleIntegrator, optional
+        The integrator that ``compoundIntegrator`` was wrapped from (:func:`compoundFromLangevin`).
+        It becomes the structural integrator of the new compound itself, and not a copy of it, so
+        that what a script sets on it reaches the dynamics. The compound owns it then, and is kept
+        for as long as the script keeps the integrator.
 
     Returns
     -------
@@ -803,17 +819,30 @@ def rebuildWithNCMCSwitch(compoundIntegrator: Any,
     settings = _factorySettings(compoundIntegrator)
     if settings is None:
         return None
-    if thermostat:
-        settings["propagatorFriction"] = settings["langevinFrictionCoefficient"]
     seed = compoundRandomSeed(compoundIntegrator, system)
     groups = compoundForceGroups(compoundIntegrator)
-    rebuilt = createCpHMDIntegrator(titrationSites=titrationSites,
-                                    stepsPerSegment=stepsPerSegment,
-                                    segmentOrder=segmentOrder, virtualSites=virtualSites, **settings)
+    given = structural
+    if structural is None:
+        structural = LangevinMiddleIntegrator(settings["langevinTemperature"],
+                                              settings["langevinFrictionCoefficient"],
+                                              settings["langevinStepSize"])
+        structural.setConstraintTolerance(settings["langevinConstraintTolerance"])
+    rebuilt = _withPropagator(structural, settings["vvStepSize"], settings["vvConstraintTolerance"],
+                              titrationSites, stepsPerSegment,
+                              settings["langevinFrictionCoefficient"] if thermostat else None,
+                              segmentOrder, virtualSites)
+    if given is not None:
+        # The compound owns the integrator now, and deletes it with itself: a script that still holds the
+        # integrator of a simulation that is gone would hold the name of freed memory. So a finalizer of
+        # the integrator keeps the compound for as long as there is the integrator. (A table of this module
+        # would do so until the module is reloaded. The finalizer does not run when Python ends, where an
+        # exit function of the script may still ask the integrator something. No reference may lead from the
+        # compound back to the integrator: the two would then stay for good. A copy of an integrator, or a
+        # pickled one, is part of no compound.)
+        weakref.finalize(given, id, rebuilt).atexit = False
     # What a caller can set on the two integrators and the factory has no argument for. Leaving
     # any of it behind would silently drop a request: a seed that was set, or force groups, which
     # change the dynamics.
-    structural = rebuilt.getIntegrator(MD_INTEGRATOR_INDEX)
     propagator = rebuilt.getIntegrator(NCMC_INTEGRATOR_INDEX)
     structural.setIntegrationForceGroups(groups)
     propagator.setIntegrationForceGroups(groups)
@@ -824,6 +853,29 @@ def rebuildWithNCMCSwitch(compoundIntegrator: Any,
     return rebuilt
 
 
+def refuseIntegratorInUse(integrator: LangevinMiddleIntegrator) -> None:
+    """
+    Refuse a stock integrator that a simulation has, or had: an OpenMM integrator serves one.
+
+    Raises
+    ------
+    ValueError
+        If the integrator is part of a compound integrator, whether or not its simulation is still
+        there, or bound to a ``Context``. (A copy of it is free. One that was bound to a ``Context``
+        which is gone looks free too, and OpenMM refuses it when the next ``Context`` is made.)
+    """
+    # (In this order: an integrator whose compound is gone must not be asked for anything else.)
+    if integrator.thisown:
+        try:
+            integrator.step(0)
+        except OpenMMException:                  # "This Integrator is not bound to a context!"
+            return
+    raise ValueError(
+        "The integrator is that of another simulation, or of one that is gone or could not be made: an OpenMM "
+        "integrator serves one simulation. Make a new one for this one, "
+        "LangevinMiddleIntegrator(temperature, frictionCoeff, stepSize).")
+
+
 def compoundFromLangevin(integrator: LangevinMiddleIntegrator) -> CompoundIntegrator:
     """
     Wrap a stock ``LangevinMiddleIntegrator`` in the compound integrator constant-pH MD runs with.
@@ -832,8 +884,9 @@ def compoundFromLangevin(integrator: LangevinMiddleIntegrator) -> CompoundIntegr
     :class:`~protonica.cphsimulation.CpHSimulation`. The structural integrator of the compound
     takes the caller's temperature, friction, step size, constraint tolerance, integration force
     groups and random number seed; the switching propagator takes the same step size and
-    tolerance. The caller's own object is read and not used again: the integrator in use is the
-    simulation's ``integrator``.
+    tolerance. The caller's own object is read here and not used. The simulation puts it into the
+    compound that it runs with, in the place of that copy (``structural`` of
+    :func:`rebuildWithNCMCSwitch`).
 
     Parameters
     ----------
@@ -856,6 +909,44 @@ def compoundFromLangevin(integrator: LangevinMiddleIntegrator) -> CompoundIntegr
     structural.setIntegrationForceGroups(integrator.getIntegrationForceGroups())
     structural.setRandomNumberSeed(integrator.getRandomNumberSeed())
     return compound
+
+
+def followStructuralIntegrator(compoundIntegrator: CompoundIntegrator, stepSize: bool) -> None:
+    """
+    Bring the propagator of a compound this module built in line with the structural integrator as it
+    is now, which a script may have changed since: heated, or given another step size.
+
+    A thermostatted propagator (the relaxation of the hybrid engine) takes its temperature and its
+    friction, and with ``stepSize`` every propagator takes its step size and its constraint
+    tolerance. The random number seed and the force groups are those the ``Context`` was made with.
+
+    Parameters
+    ----------
+    compoundIntegrator : openmm.CompoundIntegrator
+        The compound integrator, bound to its ``Context``.
+    stepSize : bool
+        Whether the two have one step size and one tolerance, as in a compound from
+        :func:`compoundFromLangevin`. (:func:`createCpHMDIntegrator` takes one for each.)
+    """
+    structural = compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX)
+    propagator = compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    if stepSize:
+        if propagator.getStepSize() != structural.getStepSize():
+            propagator.setStepSize(structural.getStepSize())
+        if propagator.getConstraintTolerance() != structural.getConstraintTolerance():
+            propagator.setConstraintTolerance(structural.getConstraintTolerance())
+    names = {propagator.getGlobalVariableName(i) for i in range(propagator.getNumGlobalVariables())}
+    if NCMC_FRICTION_VARIABLE in names:
+        for name, value in _thermostatVariables(structural.getFriction(), structural.getTemperature()).items():
+            if propagator.getGlobalVariableByName(name) != value:
+                propagator.setGlobalVariableByName(name, value)
+
+
+def _thermostatVariables(friction: u.Quantity, temperature: u.Quantity) -> Dict[str, float]:
+    """The global variables that hold the friction (1/ps) and the thermal energy (kJ/mol) of a
+    thermostatted propagator."""
+    return {NCMC_FRICTION_VARIABLE: friction.value_in_unit(u.picosecond ** -1),
+            'kT': (u.MOLAR_GAS_CONSTANT_R * temperature).value_in_unit(u.kilojoule_per_mole)}
 
 
 def _factorySettings(compoundIntegrator: Any) -> Optional[Dict[str, Any]]:
@@ -918,6 +1009,10 @@ def compoundRandomSeed(compoundIntegrator: Any, system: Any = None) -> int:
     :class:`~protonica.cphsimulation.CpHSimulation` puts it on every piece: a seed set on either
     integrator, or on the thermostat, seeds them all.
 
+    A negative seed is not one that is set here. The simulation derives such a seed from its own
+    where the caller set none, and a copy of an integrator or of a barostat that was in a run does not
+    hand it on to the next simulation, which derives its own.
+
     The rule is for the compound this module builds and rebuilds. A compound a caller assembled is
     not rebuilt, its seeds are OpenMM's to interpret, and it gives 0 here.
 
@@ -931,7 +1026,7 @@ def compoundRandomSeed(compoundIntegrator: Any, system: Any = None) -> int:
     Returns
     -------
     int
-        The seed, or 0 (a fresh seed for every Context) if none is set.
+        The seed, a positive number, or 0 (a fresh seed for every Context) if none is set.
 
     Raises
     ------
@@ -943,10 +1038,10 @@ def compoundRandomSeed(compoundIntegrator: Any, system: Any = None) -> int:
     seeds = {}
     for index in range(compoundIntegrator.getNumIntegrators()):
         seed = compoundIntegrator.getIntegrator(index).getRandomNumberSeed()
-        if seed != 0:
+        if seed > 0:
             seeds[f"integrator {index}"] = seed
     for index, force in enumerate(system.getForces() if system is not None else ()):
-        if isinstance(force, AndersenThermostat) and force.getRandomNumberSeed() != 0:
+        if isinstance(force, AndersenThermostat) and force.getRandomNumberSeed() > 0:
             seeds[f"the Andersen thermostat (force {index})"] = force.getRandomNumberSeed()
     if len(set(seeds.values())) > 1:
         raise ValueError(
@@ -991,7 +1086,7 @@ def seedBarostats(system: Any, seed: int) -> None:
     moves whatever the barostat's is (see :func:`compoundRandomSeed`). Where nothing does, the
     barostat's seed decides them, and a barostat left at 0 draws a fresh one for every Context: a
     run that is seeded everywhere else would still not repeat. A seed the caller set on a barostat
-    is kept.
+    is kept, unless it is negative, as those are that a simulation derived.
 
     Parameters
     ----------
@@ -1004,7 +1099,7 @@ def seedBarostats(system: Any, seed: int) -> None:
         return
     for force in system.getForces():
         if (not isinstance(force, AndersenThermostat) and hasattr(force, "setRandomNumberSeed")
-                and force.getRandomNumberSeed() == 0):
+                and force.getRandomNumberSeed() <= 0):
             force.setRandomNumberSeed(seed)
 
 

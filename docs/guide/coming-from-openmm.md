@@ -9,7 +9,7 @@ what differs; {doc}`../quickstart` shows it in one piece.
 | Import | `from openmm.app import *` | `from protonica import *` as well |
 | Force field | `ForceField("amber14-all.xml", ...)` | `CpHForceField("amber10-constph.xml", "tip3p.xml")` |
 | Hydrogens | `modeller.addHydrogens(forcefield, pH=7.0)` | `modeller.addTitratableHydrogens(forcefield)` |
-| Solvent, `System` | `addSolvent(...)`, `createSystem(...)` | the same |
+| Solvent, `System` | `addSolvent(...)`, `createSystem(...)` | the same; ions need a file of their own (below) |
 | Titration sites | | `modeller.getTitrationSites()`, after the last change to the structure |
 | Integrator | `LangevinMiddleIntegrator(...)` | the same; no other kind is taken |
 | Simulation | `Simulation(topology, system, integrator)` | `CpHSimulation(topology, system, integrator, sites, pH=7.0)` |
@@ -30,6 +30,13 @@ force field is a file of its own: `amber10-constph.xml`, or `ff19SB-constph.xml`
 name, together with the files that OpenMM brings. The free energies that belong to them are calibrated for a
 combination of force field and water ({doc}`force-fields`, {doc}`calibration`).
 
+**Ions.** OpenMM's `tip3p.xml` holds water alone. A box that gets ions needs one file more,
+`CpHForceField("amber10-constph.xml", "tip3p.xml", "ions_jc_tip3p.xml")`, and `addSolvent` adds them unless it is told
+`neutralize=False`. Without the file, `createSystem` stops at the first of them (`No template found for residue ...
+(CL)`). The files of OpenMM's `amber14/` and `amber19/` folders hold water and ions together. They go with
+`ff19SB-constph.xml` and not with `amber10-constph.xml`: both have a residue template called `CE`, a nucleotide in the
+one and the cerium ion in the other, and OpenMM refuses to load a name twice.
+
 **Hydrogens.** `addTitratableHydrogens` adds the hydrogens of the whole structure, so it takes the place of
 `addHydrogens`. Every residue that the force field has states for titrates, or those named with
 `residues=["ASP", "GLU"]`. A titratable residue holds the protons of all its states at once, and those that a
@@ -42,11 +49,16 @@ whatever ions it is given. `neutralize=False` leaves the whole charge to the uni
 as the reference energies were calibrated ({doc}`net-charge`). `addSolvent` also takes `model="opc"` and
 `model="opc3"`, which OpenMM has no box for.
 
-**Titration sites.** A site holds the indices of its atoms. Take the sites once the solvent is in, and make the
-simulation with the same topology.
+**The `System`** needs `nonbondedMethod=PME`, as most boxes of water have it. The bundled free energies are for a lattice
+sum, and `createSystem` makes a `System` without one if it is not told ({doc}`titration-settings`).
 
-**Integrator.** The simulation wraps the `LangevinMiddleIntegrator` it is given, together with the integrator that
-carries out the titration moves. The one in use is `simulation.integrator`.
+**Titration sites.** A site holds the indices of its atoms. Take the sites once the solvent is in, and make the
+simulation with the same topology. They hold the protonation states too, so every simulation gets sites of its own,
+as it gets a `System` and an integrator of its own: call `modeller.getTitrationSites()` again for a second one.
+
+**Integrator.** The `LangevinMiddleIntegrator` of the script runs the dynamics, and `simulation.integrator` is that
+object. `integrator.setTemperature(...)` heats the system as usual, and the titration moves follow its temperature and
+its step size. What carries the moves out is an integrator beside it, in `simulation.compoundIntegrator`.
 
 **Simulation.** What follows the sites is given by keyword, `platform=` and `platformProperties=` as well. A GPU
 has to compute in mixed precision, `platformProperties={"Precision": "mixed"}`: a titration move is decided on

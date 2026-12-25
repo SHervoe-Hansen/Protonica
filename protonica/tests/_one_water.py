@@ -12,11 +12,28 @@ import openmm as mm
 import openmm.app as app
 from openmm import unit as u
 
-from protonica.referenceenergies import WATER_MODELS
+from protonica.referenceenergies import WATER_MODELS, ReferenceEnergies
 
 # The geometry of a three-site water (TIP3P's; nothing reads it but the constraints).
 _OH = 0.09572
 _HH = 0.15139
+
+
+def underALatticeSum(system):
+    """Give ``system`` a box of 5 nm and the lattice sum that the bundled tables of the NCMC engine were
+    calibrated with (Ewald, the quick one of the three for a few atoms), and return it."""
+    system.setDefaultPeriodicBoxVectors(mm.Vec3(5, 0, 0), mm.Vec3(0, 5, 0), mm.Vec3(0, 0, 5))
+    for force in system.getForces():
+        if isinstance(force, mm.NonbondedForce):
+            force.setNonbondedMethod(mm.NonbondedForce.Ewald)
+            force.setCutoffDistance(1.0)
+    return system
+
+
+def bundledEnergies():
+    """The energies of the bundled table for amber10 in TIP3P without what the table says of itself, for a
+    System that it was not calibrated for (one in vacuum): the simulation would warn of the difference."""
+    return ReferenceEnergies(ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json").asDict()["residues"])
 
 
 def addOneWater(topology, system, positions, model="tip3p", name="HOH", hydrogenCharge=None):

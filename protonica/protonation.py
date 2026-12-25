@@ -508,10 +508,8 @@ class ProtonationController:
             raise ValueError(
                 "The Context holds no protonation state for "
                 + "; ".join(
-                    f"site {index} ({self.titrationSites[index].residueName}, residue "
-                    f"{self.titrationSites[index].residueIndex}: "
-                    + ", ".join(f"{name} = {parameters[name]:g}"
-                                for name in self._lambdas.siteNames(index)) + ")"
+                    f"site {index}, {self.titrationSites[index].label}: "
+                    + ", ".join(f"{name} = {parameters[name]:g}" for name in self._lambdas.siteNames(index))
                     for index in off)
                 + ". Its parameters sit between two states, as inside a switch or in a lambda window "
                   "of a calibration, so there is nothing to read back.")

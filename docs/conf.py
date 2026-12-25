@@ -38,6 +38,7 @@ exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 # -- Autodoc / autosummary ----------------------------------------------------------------------
 autosummary_generate = True
 autodoc_member_order = "bysource"          # follow the source layout, not alphabetical
+autoclass_content = "both"                 # the text of a constructor stands below its class's
 autodoc_typehints = "description"          # fold signature annotations into the description
 autodoc_default_options = {
     "members": True,

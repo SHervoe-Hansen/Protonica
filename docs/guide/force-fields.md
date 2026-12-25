@@ -23,6 +23,11 @@ which carries the plain protein templates as well and is refused for the duplica
 parameterized with the OPC water model, which OpenMM ships as `amber19/opc.xml`; the examples here
 use TIP3P, and reference energies have to be calibrated for the water model a run uses.
 
+`amber10-constph.xml` goes with the water files of OpenMM's top folder: `CpHForceField("amber10-constph.xml",
+"tip3p.xml")`, and `"ions_jc_tip3p.xml"` with them for a box with ions. Those in `amber14/` and `amber19/` hold the ions
+too, and one of them, the cerium ion, has the name of a nucleotide of amber10 (`Residue template CE with the same
+override level 0 already exists`).
+
 Any other force field can be given its states the same way, in a copy of its own file or in a
 separate file loaded after it: {class}`~protonica.cphforcefield.CpHForceField` reads `<Protons>`
 from every file it loads, whether it is given to the constructor or to

@@ -342,6 +342,11 @@ class TitrationSite:
         The family the template's ``<Protons>`` block names (``family="NTERM"``), under which the
         site's pKa and reference free energy are looked up, shared by every template of the family
         (the titratable termini of ``ff19SB-constph.xml``). ``None``: the residue name is the key.
+    residueId : str, optional
+        The number of the residue in its chain, with its insertion code: what a PDB file calls it, and
+        ``Residue.id`` in OpenMM. ``None`` for a site made without a topology.
+    chainId : str, optional
+        The name of the chain, ``None`` where it has none.
     """
 
     residueIndex: int
@@ -349,17 +354,27 @@ class TitrationSite:
     protonationStates: List[ProtonationState]
     currentState: int = 0
     family: Optional[str] = None
+    residueId: Optional[str] = None
+    chainId: Optional[str] = None
 
     @property
     def referenceKey(self) -> str:
         """The key of the site's pKa and reference free energies: its family, else its residue name."""
         return self.family if self.family is not None else self.residueName
 
+    @property
+    def label(self) -> str:
+        """The site as a message names it: ``"AS4 52 of chain A (index 51)"``, with the residue's index in the
+        topology in brackets, or ``"AS4 (residue index 51)"`` where the number of the residue is not known."""
+        if self.residueId is None:
+            return f"{self.residueName} (residue index {self.residueIndex})"
+        chain = f" of chain {self.chainId}" if self.chainId else ""
+        return f"{self.residueName} {self.residueId}{chain} (index {self.residueIndex})"
+
     def __repr__(self) -> str:
         names = self.getStateNames()
         name = f" ({names[self.currentState]})" if self.currentState in range(len(names)) else ""
-        return (f"<TitrationSite of residue {self.residueIndex} ({self.residueName}): "
-                f"state {self.currentState}{name} of {len(names)}>")
+        return f"<TitrationSite {self.label}: state {self.currentState}{name} of {len(names)}>"
 
     def getTitratableHydrogens(self) -> List[str]:
         """
@@ -567,7 +582,7 @@ class TitrationSite:
             If the site has no state of that index or name, or ``"protonated"`` or ``"deprotonated"``
             could be more than one of its names.
         """
-        where = f"{self.residueName} (residue {self.residueIndex})"
+        where = self.label
         if isinstance(state, str):
             names = self.getStateNames()
             found = [index for index, name in enumerate(names) if name == state]
@@ -753,11 +768,11 @@ def stateDependentTerms(site: "TitrationSite") -> Dict[str, List[Tuple[str, ...]
                      if any(t[kind].get(k, absent) != tables[0][kind].get(k, absent) for t in tables[1:])]
     cmaps = [s.cmap for s in states]
     if any(c is None for c in cmaps) != all(c is None for c in cmaps):
-        raise ValueError(f"{site.residueName} {site.residueIndex}: some states carry a CMAP term and others do not")
+        raise ValueError(f"{site.label}: some states carry a CMAP term and others do not")
     out["cmap"] = []
     if cmaps[0] is not None:
         if any(c.atoms != cmaps[0].atoms for c in cmaps):
-            raise ValueError(f"{site.residueName} {site.residueIndex}: the CMAP atoms differ between states")
+            raise ValueError(f"{site.label}: the CMAP atoms differ between states")
         if any(c.size != cmaps[0].size or list(c.energies) != list(cmaps[0].energies) for c in cmaps[1:]):
             out["cmap"] = [cmaps[0].atoms]
     return out

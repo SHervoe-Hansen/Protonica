@@ -479,9 +479,10 @@ def test_the_manager_finds_the_table_of_a_simulation_that_gives_it_none(dummy_si
     # that is made directly and given none finds it the same way, from the simulation's sites,
     # its water and its engine, and there is none for sites made by hand.
     from protonica.titration import TitrationManager
+    from protonica.tests._one_water import underALatticeSum
     from protonica.tests.test_hybrid import _compound_beside_a_water
     system, topology, _positions, sites = _compound_beside_a_water("CYS")
-    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites,
+    sim = CpHSimulation(topology, underALatticeSum(system), createCpHMDIntegrator(), sites,
                         platform=Platform.getPlatformByName("Reference"))
     bundled = ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json")
     assert sim.titration.referenceEnergies == bundled

@@ -44,6 +44,7 @@ import copy
 import hashlib
 import io
 import os
+import re
 import warnings
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -412,15 +413,17 @@ class CpHForceField(ForceField):
                         f"block, replaces.", UserWarning)
             states, families = self._buildStates(elements, origins)
         except BaseException as failure:
+            notes = [self._whereTwice(str(failure), loaded, resname_prefix)]
             if before is not None:
                 self.__dict__.clear()
                 self.__dict__.update(before)
             else:
                 self._loading = False
-                note = ("The force field could not be copied before this load "
-                        f"({type(uncopied).__name__}: {uncopied}), so the load could not be undone: "
-                        "its templates and its protonation states may no longer agree. Build the "
-                        "force field again.")
+                notes.append("The force field could not be copied before this load "
+                             f"({type(uncopied).__name__}: {uncopied}), so the load could not be undone: "
+                             "its templates and its protonation states may no longer agree. Build the "
+                             "force field again.")
+            for note in filter(None, notes):
                 if hasattr(failure, "add_note"):
                     failure.add_note(note)
                 else:                                    # before Python 3.11
@@ -549,6 +552,30 @@ class CpHForceField(ForceField):
     # -----------------------
     # Internal API (_camelCase)
     # -----------------------
+    def _whereTwice(self, refusal: str, loaded: Sequence[Tuple[Any, Any]], prefix: str) -> Optional[str]:
+        """
+        Where the residue template is that OpenMM has just refused to register a second time: in which
+        of the files of the load, by the names OpenMM finds them under. ``None`` for any other refusal.
+        """
+        template = re.match("Residue template (.+) with the same override level", refusal)
+        if template is None:
+            return None
+        name, files = template.group(1), []
+        try:
+            for root, source in self._loadedRoots(loaded):
+                if any(prefix + residue.get("name", "") == name for residue in root.iterfind("Residues/Residue")):
+                    files.append(next((os.path.relpath(source, directory) for directory in _dataDirectories()
+                                       if source.startswith(os.path.join(directory, ""))), source))
+        except Exception:                                # a file that cannot be read says nothing of it
+            return None
+        if not files:
+            return None
+        if len(files) == 1:
+            files.append("a file loaded before")
+        advice = (" With amber10-constph.xml go the water files of OpenMM's top folder, such as tip3p.xml, and "
+                  "ions_jc_tip3p.xml for the ions." if name == "CE" else "")
+        return f"{name} is a residue template of {' and of '.join(files)}.{advice}"
+
     def _loadedRoots(self, loaded: Sequence[Tuple[Any, Any]]) -> Iterator[Tuple[ET.Element, str]]:
         """
         The root element and the source of every document a :meth:`loadFile` call loaded, in the

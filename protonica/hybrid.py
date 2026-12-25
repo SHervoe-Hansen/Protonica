@@ -530,7 +530,7 @@ class GBSoluteModel:
                       for s in site.protonationStates for a in s.atoms if a.index == atom_index}
                 if len(lj) > 1:
                     raise NotImplementedError(
-                        f"site {site.residueName} {site.residueIndex} changes Lennard-Jones "
+                        f"The site {site.label} changes Lennard-Jones "
                         "parameters between its states; the hybrid engine supports charge-only "
                         "protonation states.")
 

@@ -48,6 +48,7 @@ import random
 import re
 import secrets
 import warnings
+import weakref
 from collections import Counter
 from time import monotonic as _monotonic
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
@@ -61,14 +62,15 @@ from .titration import TitrationManager, TitrationStatistics
 from .moves import MoveSet
 from .ncmc import NCMCEngine
 from .prescreen import InherentPKaPrescreen
-from .referenceenergies import (ReferenceEnergies, _disagreements, _temperatureMismatch,
-                                findReferenceEnergies)
+from .referenceenergies import (ReferenceEnergies, _SAME_TEMPERATURE, _disagreements,
+                                _temperatureMismatch, findReferenceEnergies)
 from .stateterms import attachStateDependentTerms
 from .titration_data import hasStateDependentTerms
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch, steppedSwitchNeeded,
                          compoundRandomSeed, compoundForceGroups, seedAndersenThermostats,
                          seedBarostats,
-                         compoundFromLangevin, isOwnCompound,
+                         compoundFromLangevin, followStructuralIntegrator, isOwnCompound,
+                         refuseIntegratorInUse,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
                          NCMC_MOBILE_VARIABLE)
 from .nonbondedexceptions import bindNonbondedExceptions
@@ -210,8 +212,7 @@ def _carriesStates(parameters: Mapping[str, float], what: str, lambdas: Protonat
         raise ValueError(
             f"In the {what}, "
             + "; ".join(
-                f"site {index} ({sites[index].residueName}, residue {sites[index].residueIndex}) "
-                f"sits between two protonation states ("
+                f"site {index}, {sites[index].label}, sits between two protonation states ("
                 + ", ".join(f"{name} = {found[name]:g}" for name in lambdas.siteNames(index))
                 + ")" for index in between)
             + ". It was written in a lambda window of a calibration or while a switch was under "
@@ -434,13 +435,43 @@ def _checkSitesAgainstTopology(topology, titrationSites) -> None:
                 f"atom of its residue, also those that are the same in each. {advice}")
 
 
+# The titration sites that simulations have taken, and the protonation states of those sites (which a
+# shallow copy of a site shares), by identity: neither is hashable. An entry goes with its object.
+_TAKEN: Dict[int, "weakref.ref[Any]"] = {}
+
+
+def _refuseTakenSites(titrationSites) -> None:
+    """
+    Refuse a titration site that another simulation has taken: the moves of each would change the
+    states that the other one accounts for. The sites of a simulation that is gone are refused as
+    well. They are in the states it left them in, and when it goes is not for the script to say.
+    """
+    for site in titrationSites:
+        for piece in (site, *site.protonationStates):
+            taken = _TAKEN.get(id(piece))
+            if taken is not None and taken() is piece:
+                raise ValueError(
+                    f"The titration site {site.label} is one of a simulation that was made before, whose moves "
+                    f"change its state. Every simulation takes sites of its own: modeller.getTitrationSites() "
+                    f"makes new ones at every call, and sites made by hand are copied with "
+                    f"copy.deepcopy(sites).")
+
+
+def _takeSites(titrationSites) -> None:
+    """Note that a simulation has these titration sites now (:func:`_refuseTakenSites`)."""
+    for site in titrationSites:
+        for piece in (site, *site.protonationStates):
+            # (Both names are bound in it: at the end of the interpreter the module's are gone.)
+            _TAKEN[id(piece)] = weakref.ref(piece, lambda gone, key=id(piece), taken=_TAKEN: taken.pop(key, None))
+
+
 def _isWholeNumber(value: Any) -> bool:
     """Whether ``value`` is an index as a topology counts them: an integer, and no truth value."""
     return isinstance(value, (int, np.integer)) and not isinstance(value, bool)
 
 
 def _switchOnDevice(compoundIntegrator, titrationSites, driver, thermostat=False, virtualSites=False,
-                    system=None):
+                    system=None, structural=None):
     """Return the compound integrator to run with, its propagator carrying the NCMC segment.
 
     The switching program is unrolled for one ``stepsPerSegment`` and carries one compute step
@@ -452,13 +483,14 @@ def _switchOnDevice(compoundIntegrator, titrationSites, driver, thermostat=False
     returned untouched, to be driven segment by segment from Python. With ``virtualSites`` (a System
     with virtual sites on a platform that places them only at the end of a call; see
     :func:`~protonica.integrator.steppedSwitchNeeded`) the program is written one propagation step
-    per call, so that no force is evaluated at virtual sites OpenMM has not yet placed.
+    per call, so that no force is evaluated at virtual sites OpenMM has not yet placed. ``structural``
+    is the script's own integrator, where the compound was wrapped from one: it is the one that runs.
     """
     rebuilt = rebuildWithNCMCSwitch(compoundIntegrator, titrationSites,
                                     driver.propagationKernel.stepsPerSegment,
                                     thermostat=thermostat,
                                     segmentOrder=driver.propagationKernel.segmentOrder,
-                                    virtualSites=virtualSites, system=system)
+                                    virtualSites=virtualSites, system=system, structural=structural)
     return compoundIntegrator if rebuilt is None else rebuilt
 
 
@@ -665,7 +697,9 @@ def _resolveSeed(seed: Optional[int]) -> int:
 
 def _seedStreams(seed: int) -> Tuple[random.Random, int]:
     """Derive what a simulation draws from, from its seed: the generator of its Monte Carlo
-    decisions, and the random number seed of its dynamics (never 0, which OpenMM reads as "draw one").
+    decisions, and the random number seed of its dynamics. That one is negative, which tells it from a
+    seed that a script set (:func:`~protonica.integrator.compoundRandomSeed`); to OpenMM it is a seed
+    like any other but 0, which it reads as "draw one".
 
     The two come from separate children of one ``numpy.random.SeedSequence``, so that neither
     repeats the other's numbers and two seeds that differ in one bit give unrelated streams.
@@ -673,7 +707,7 @@ def _seedStreams(seed: int) -> Tuple[random.Random, int]:
     decisions, dynamics = np.random.SeedSequence(seed).spawn(2)
     words = decisions.generate_state(4)                       # 128 bits, as 32-bit words
     generator = random.Random(sum(int(word) << (32 * i) for i, word in enumerate(words)))
-    return generator, 1 + int(dynamics.generate_state(1)[0]) % (2**31 - 1)
+    return generator, -1 - int(dynamics.generate_state(1)[0]) % (2**31 - 1)
 
 
 class CpHSimulation(Simulation):
@@ -738,15 +772,17 @@ class CpHSimulation(Simulation):
             System containing forces, parameters, and constraints.
         integrator : openmm.LangevinMiddleIntegrator or openmm.CompoundIntegrator
             The integrator of the structural dynamics, built as in any OpenMM script: a
-            ``LangevinMiddleIntegrator``. The simulation wraps it together with the propagator of
-            the switches (:func:`~protonica.integrator.compoundFromLangevin`), taking over its
-            temperature, friction, step size, constraint tolerance, force groups and random number
-            seed; the object passed in is not used again, and the integrator in use is
-            :attr:`integrator`.
+            ``LangevinMiddleIntegrator``. The simulation puts it into a compound integrator
+            (:attr:`compoundIntegrator`) beside the propagator of the switches, which takes over
+            its step size, constraint tolerance, force groups and random number seed. It stays the
+            script's, as :attr:`integrator`, and what is set on it later is in force, as in OpenMM:
+            the temperature, the friction, the step size and the tolerance for the dynamics from
+            the next step on and for the titration from the next sweep on. Its force groups are set
+            before the simulation is made, because the program of the switches is written for them.
+            It serves this simulation alone: another one needs an integrator of its own.
 
-            A ``CompoundIntegrator`` is taken too. It must contain **exactly two integrators**:
-                index 0 → structural sampling MD
-                index 1 → propagation integrator for NCMC segments
+            A ``CompoundIntegrator`` is taken too. It has to hold exactly two integrators, the one of
+            the structural dynamics at index 0 and the propagator of the NCMC segments at index 1.
             One from :func:`~protonica.integrator.createCpHMDIntegrator` is rebuilt here, with its
             settings preserved, so that its propagator carries the whole switching segment and the
             switch runs on the device (see :func:`~protonica.integrator.rebuildWithNCMCSwitch`).
@@ -767,7 +803,10 @@ class CpHSimulation(Simulation):
             so the sites are taken after the last change to the structure, and the topology at the
             same moment (a simulation built with ``topology=None`` is not checked). The states of
             a site name every atom of its residue, also the atoms that are the same in each: a
-            site that is made by hand does so too. Everything after it is passed by keyword.
+            site that is made by hand does so too. The simulation takes them over, and its moves
+            change their states: another simulation, a later one as well, needs sites of its own
+            (``getTitrationSites()`` makes new ones at every call). An empty list is taken with a
+            :class:`UserWarning`. Everything after it is passed by keyword.
         pH : float, optional
             The solution pH the titration moves are decided at (:attr:`pH`). It can be left out
             and assigned later, before the first sweep; a pH replica exchange assigns it itself.
@@ -804,8 +843,10 @@ class CpHSimulation(Simulation):
             finds the bundled table that belongs to the simulation
             (:func:`~protonica.referenceenergies.findReferenceEnergies`): the one calibrated for
             the force field its titration sites were made from, for its water model, and for the
-            model of its engine (the engine's ``referenceModel``). Where one of the three cannot
-            be told from the data, where no table is bundled for them, or where the table does not
+            model of its engine (the engine's ``referenceModel``). Those of the NCMC engine are for
+            a System with a lattice sum (``nonbondedMethod=PME``, which is not the default of
+            ``createSystem``). Where one of the three cannot be told from the data, where no table
+            is bundled for them, where the System has no lattice sum, or where the table does not
             hold every titratable proton of the sites, the simulation is not made, and the error
             says what was found and which tables there are: no other table is used in its place.
 
@@ -815,13 +856,15 @@ class CpHSimulation(Simulation):
             <protonica.referenceenergies.ReferenceEnergies.load>` (a bundled table goes by its
             name there, ``"amber10_tip3p/charge_accumulation.json"``). Where it names a force
             field, a water model or a model and the simulation's data answer otherwise, a
-            :class:`UserWarning` says so, and so it does for a table of the hybrid engine that
+            :class:`UserWarning` says so, and so it does for a table of the bundled one's model
+            and a System without a lattice sum, and for a table of the hybrid engine that
             records another GB salt, dielectric constant or carboxylate radius than the engine's;
             whether it holds a value for every site is not asked before a move needs one.
 
-            Of either table, a :class:`UserWarning` says if it was calibrated at a temperature that
-            is more than 2 K from that of the simulation: the energies depend on it. The salt in the
-            box is not compared with the ionic strength that a table records.
+            Of either table, a :class:`UserWarning` says at the first sweep if it was calibrated at
+            a temperature that is more than 2 K from that of the simulation then: the energies
+            depend on it. The salt in the box is not compared with the ionic strength that a table
+            records.
 
             The simulation keeps a copy of its own, which is read with
             :meth:`getReferenceEnergies` and :meth:`getReferenceEnergy` and changed with
@@ -833,7 +876,8 @@ class CpHSimulation(Simulation):
             and on a barostat. ``None`` (the default) draws a seed afresh and keeps it in
             :attr:`seed`, so that the run can be repeated by passing that number. Zero is a seed
             like any other. A random number seed the caller set on the integrator
-            (``setRandomNumberSeed``) is kept for the dynamics, and so is one set on a barostat; a
+            (``setRandomNumberSeed``, a number above zero: the derived ones are negative, to tell
+            the two apart) is kept for the dynamics, and so is one set on a barostat; a
             compound integrator the caller assembled is left as it is, and ``seed`` then covers
             the Monte Carlo side only. Python's ``random.seed`` does not reach the simulation.
         platform : openmm.Platform, optional
@@ -870,13 +914,14 @@ class CpHSimulation(Simulation):
             tables, or if there is no file ``state``.
         ValueError
             If no ``referenceEnergies`` are given and the bundled table of the simulation cannot
-            be found or cannot serve it (see ``referenceEnergies``);
-            if ``seed`` is negative or ``titrationInterval`` is less than one; if a titration site
-            does not fit ``topology``: its residue index is no residue of the topology, an atom of
-            one of its states is not the atom of that name in that residue (the sites were taken
-            before the structure was last changed), the residue holds an atom that the states
-            do not name, or one name for two atoms, or a state names an atom twice; if the
-            simulation cannot start from ``state`` (see :meth:`loadState`).
+            be found or cannot serve it (see ``referenceEnergies``); if ``integrator`` is that of
+            another simulation; if ``seed`` is negative or ``titrationInterval`` is less than one;
+            if a titration site does not fit ``topology``: its residue index is no residue of the
+            topology, an atom of one of its states is not the atom of that name in that residue (the
+            sites were taken before the structure was last changed), the residue holds an atom that
+            the states do not name, or one name for two atoms, or a state names an atom twice; if a
+            titration site is one that another simulation was given; if the simulation cannot start
+            from ``state`` (see :meth:`loadState`).
         """
         seed = _resolveSeed(seed)
         decisions, dynamicsSeed = _seedStreams(seed)
@@ -888,8 +933,12 @@ class CpHSimulation(Simulation):
         # it is that engine (the NCMC engine otherwise).
         freeze = engine.freeze
         hybrid = engine if isinstance(engine, HybridGBEngine) else None
-        # A stock Langevin integrator, as any OpenMM script builds one, is wrapped here.
-        if isinstance(integrator, mm.LangevinMiddleIntegrator):
+        # A stock Langevin integrator, as any OpenMM script builds one, is wrapped here: read into a
+        # compound now, and taken into the one that runs at the end, when nothing can refuse the call
+        # any more (OpenMM gives an integrator to a compound for good).
+        wrapped = isinstance(integrator, mm.LangevinMiddleIntegrator)
+        if wrapped:
+            refuseIntegratorInUse(integrator)
             compoundIntegrator = compoundFromLangevin(integrator)
         elif isinstance(integrator, mm.CompoundIntegrator):
             compoundIntegrator = integrator
@@ -906,10 +955,16 @@ class CpHSimulation(Simulation):
         # name in their residue. (A simulation built without a topology has nothing to compare with.)
         if topology is not None:
             _checkSitesAgainstTopology(topology, titrationSites)
+        _refuseTakenSites(titrationSites)
+        if not len(titrationSites):
+            warnings.warn(
+                "This simulation is given no titration site, so its sweeps change nothing. "
+                "modeller.getTitrationSites() is empty where addTitratableHydrogens() found nothing to titrate.",
+                UserWarning, stacklevel=2)
         # For a compound that is rebuilt below: one seed for its integrators and an Andersen
         # thermostat, and one set of force groups for the dynamics and the switch.
         integratorSeed = compoundRandomSeed(compoundIntegrator, system)
-        compoundForceGroups(compoundIntegrator)
+        groups = compoundForceGroups(compoundIntegrator)
         temperature = _compoundTemperature(compoundIntegrator)
         if hybrid is not None:
             if topology is None:
@@ -943,7 +998,7 @@ class CpHSimulation(Simulation):
                           for s in site.protonationStates for a in s.atoms if a.index == atom_index}
                     if len(lj) > 1:
                         raise NotImplementedError(
-                            f"site {site.residueName} {site.residueIndex} changes Lennard-Jones "
+                            f"The site {site.label} changes Lennard-Jones "
                             "parameters between its states; the hybrid engine supports charge-only "
                             "protonation states.")
         if prescreen is not None:
@@ -958,18 +1013,11 @@ class CpHSimulation(Simulation):
             # Found here, before the System is mutated below: the bundled table of the sites'
             # force field, the water and the engine's model, or an error that says what was found.
             referenceEnergies = findReferenceEnergies(titrationSites, topology, system, engine)
-            differing = _temperatureMismatch(referenceEnergies, temperature.value_in_unit(u.kelvin))
-            if differing is not None:
-                warnings.warn(
-                    f"The bundled table of reference energies of this simulation was {differing}. The "
-                    f"energies depend on the temperature. It is used as it is; a table for this "
-                    f"temperature comes of protonica.calibration.calibrateReferenceEnergies"
-                    f"(temperature=) and is passed as referenceEnergies=.", UserWarning, stacklevel=2)
         else:
             # A table that is passed is used as it is; what it says of itself is compared with
-            # the run, and a difference is told, not refused.
-            differing = _disagreements(referenceEnergies, titrationSites, topology, system, engine,
-                                       temperature.value_in_unit(u.kelvin))
+            # the run, and a difference is told, not refused. (Its temperature is compared when the
+            # simulation titrates: a script may heat it first, see _followIntegrator.)
+            differing = _disagreements(referenceEnergies, titrationSites, topology, system, engine)
             if differing:
                 warnings.warn(
                     f"The table passed as referenceEnergies= says of itself what this simulation "
@@ -1044,7 +1092,8 @@ class CpHSimulation(Simulation):
         rebuilt = _switchOnDevice(
             compoundIntegrator, titrationSites, driver,
             thermostat=hybrid is not None and hybrid.relaxationThermostat,
-            virtualSites=steppedSwitchNeeded(system, platform), system=system)
+            virtualSites=steppedSwitchNeeded(system, platform), system=system,
+            structural=integrator if wrapped else None)
         if rebuilt is not compoundIntegrator and integratorSeed == 0:
             # The caller seeded nothing, so the simulation's seed decides the dynamics too. Only
             # for the compound rebuilt here: one the caller assembled is the caller's to seed.
@@ -1056,6 +1105,10 @@ class CpHSimulation(Simulation):
         seedBarostats(system, integratorSeed)
 
         super().__init__(topology, system, compoundIntegrator, platform, platformProperties)
+        # The script's integrator is the simulation's, as in OpenMM: it is the one of the compound
+        # that propagates the dynamics, so step() calls it, and what is set on it is in force.
+        if wrapped:
+            self.integrator = integrator
         # The hybrid engine decides its moves on two energies of the solute alone, and not on the
         # work of a switch, a sum of small differences between energies of the whole box.
         if hybrid is None and _runsInSinglePrecision(self.context):
@@ -1082,12 +1135,20 @@ class CpHSimulation(Simulation):
         # store integrator
         self.compoundIntegrator = compoundIntegrator
         """The ``CompoundIntegrator`` bound to the ``Context``: index 0 propagates the structural
-        MD, index 1 the NCMC switches. This is the compound rebuilt for the switching protocol (see
-        :func:`~protonica.integrator.rebuildWithNCMCSwitch`) rather than the object passed to the
-        constructor, so read the integrator in use from here.
+        MD, index 1 the NCMC switches. This is the compound built for the switching protocol (see
+        :func:`~protonica.integrator.rebuildWithNCMCSwitch`). A ``LangevinMiddleIntegrator`` passed to
+        the constructor is itself at index 0; a compound that was passed is not the one in use, unless
+        the caller assembled it.
         """
 
-        self.temperature = temperature
+        # What _followIntegrator compares the integrators with: whether the switches have the step
+        # size and the tolerance of the dynamics, the force groups that the program of the switch was
+        # made for (None: a compound the caller assembled), and the temperature the GB model of the
+        # hybrid engine is made for below.
+        self._oneStepSize = wrapped
+        self._forceGroups = groups
+        self._builtTemperature = temperature
+        self._saidOfTemperature = False
 
         # Freeze the chosen selection during each NCMC switch so only the complement (by default
         # the solvent water) relaxes. The mask lives on the NCMC integrator (index 1) alone, so
@@ -1136,6 +1197,7 @@ class CpHSimulation(Simulation):
 
         if saved is not None:
             self._setState(*saved)
+        _takeSites(titrationSites)
 
     @property
     def titrationSites(self) -> List[TitrationSite]:
@@ -1143,6 +1205,18 @@ class CpHSimulation(Simulation):
         site has it: :meth:`getProtonationStates`, the records of a protonation log, the exchange
         of a pH replica exchange."""
         return self.titration.titrationData.titrationSites
+
+    @property
+    def temperature(self) -> u.Quantity:
+        """The temperature of the simulation, read from the integrator of its dynamics
+        (``integrator.getTemperature()``), where it is changed as well: ``integrator.setTemperature()``
+        is in force from the next step on, and for every sweep after it."""
+        return self.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX).getTemperature()
+
+    @temperature.setter
+    def temperature(self, value: Any) -> None:
+        raise AttributeError("The temperature is that of the integrator, and is changed there: "
+                             "integrator.setTemperature(temperature).")
 
     @property
     def seed(self) -> int:
@@ -1841,6 +1915,7 @@ class CpHSimulation(Simulation):
         """
         # Fail fast if pH is unset, rather than partway through the first acceptance test.
         self.pH                                          # noqa: B018 (reading it is the check)
+        self._followIntegrator()
 
         # Run the dynamics with each site's currentState charges: the Context may have been
         # parameterized in a different state (e.g. the force-field build state), so assert the
@@ -1862,6 +1937,51 @@ class CpHSimulation(Simulation):
                 UserWarning, stacklevel=3)
         self.protonation.pushCurrentState()
 
+    def _followIntegrator(self) -> None:
+        """
+        Bring the sweeps in line with the integrator of the dynamics as it is now, which a script may
+        have heated since, or given another step size: as in any OpenMM simulation, what is set on it
+        is in force at once. Asked before every sweep.
+
+        The switches take the step size and the constraint tolerance over (from a stock integrator; a
+        compound of the caller's has its own for each), and so do the relaxation of the hybrid engine
+        and the acceptance of the moves the temperature. What was written into the program of the
+        switch or into the GB model when the simulation was made cannot follow, and is refused.
+        """
+        compound = self.compoundIntegrator
+        temperature = _compoundTemperature(compound)
+        kelvin = temperature.value_in_unit(u.kelvin)
+        if self._forceGroups is not None:
+            if any(compound.getIntegrator(index).getIntegrationForceGroups() != self._forceGroups
+                   for index in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)):
+                raise RuntimeError(
+                    "The force groups of the integrator were changed after the simulation was made. The "
+                    "switches of its titration moves integrate the groups they were made with, so the moves "
+                    "would be decided for another system than the dynamics sample. Set the groups before the "
+                    "simulation is made.")
+            followStructuralIntegrator(compound, stepSize=self._oneStepSize)
+        built = self._builtTemperature.value_in_unit(u.kelvin)
+        if (isinstance(self._engine, HybridGBEngine) and self._engine.saltConcentration > 0
+                and abs(kelvin - built) > _SAME_TEMPERATURE):
+            raise RuntimeError(
+                f"The integrator is at {kelvin:g} K, and the salt of the hybrid engine's Generalized Born model "
+                f"screens as at {built:g} K, the temperature the simulation was made at. Make the simulation "
+                f"with the integrator at the temperature that it titrates at.")
+        self.titration.ncmcMove.temperature = temperature
+        differing = None if self._saidOfTemperature else _temperatureMismatch(self.titration.referenceEnergies, kelvin)
+        if differing is not None:
+            self._saidOfTemperature = True
+            warnings.warn(
+                f"The reference energies of this simulation were {differing}. They depend on the temperature, "
+                f"and are used as they are. Those for another temperature come of "
+                f"protonica.calibration.calibrateReferenceEnergies(temperature=) and are passed as "
+                f"referenceEnergies=.", UserWarning, stacklevel=4)
+
+    def _sweep(self) -> None:
+        """One titration sweep, with the integrator as it is now."""
+        self._followIntegrator()
+        self.titration.runNCMCStage()
+
     def titrate(self) -> None:
         """
         Make one titration sweep: every titratable site attempts a change of state once.
@@ -1878,6 +1998,11 @@ class CpHSimulation(Simulation):
         ------
         AttributeError
             If the solution pH has not been set (:attr:`pH`).
+        RuntimeError
+            If something was set on the integrator that the switches cannot follow: other force
+            groups than those the simulation was made with, or, with the salt of the
+            :class:`~protonica.hybrid.HybridGBEngine`, a temperature more than 2 K away from the one
+            it was made at.
         """
         self._prepareToTitrate("titrate")
         self.titration.runNCMCStage()
@@ -1913,6 +2038,8 @@ class CpHSimulation(Simulation):
             If it is negative.
         AttributeError
             If the solution pH has not been set (:attr:`pH`).
+        RuntimeError
+            If the integrator was given what the switches cannot follow (see :meth:`titrate`).
         """
         steps = checkedCount(steps, "steps", of=" of MD steps")
         self._prepareToTitrate("run")
@@ -1922,7 +2049,7 @@ class CpHSimulation(Simulation):
             boundary = (self.currentStep // interval + 1) * interval
             self.step(min(boundary, end) - self.currentStep)
             if self.currentStep % interval == 0:
-                self.titration.runNCMCStage()
+                self._sweep()
 
     def runForClockTime(self, time, checkpointFile=None, stateFile=None, checkpointInterval=None) -> None:
         """
@@ -1974,6 +2101,8 @@ class CpHSimulation(Simulation):
             would be lost.
         AttributeError
             If the solution pH has not been set (:attr:`pH`).
+        RuntimeError
+            If the integrator was given what the switches cannot follow (see :meth:`titrate`).
 
         Notes
         -----
@@ -1999,7 +2128,7 @@ class CpHSimulation(Simulation):
         unsaved = False
         while now < end:
             self.step((self.currentStep // interval + 1) * interval - self.currentStep)
-            self.titration.runNCMCStage()
+            self._sweep()
             unsaved = True
             now = _monotonic()                                 # once a block: after its sweep
             if nextSave is not None and now >= nextSave:
