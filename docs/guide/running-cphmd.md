@@ -240,6 +240,10 @@ selection and switch length, the temperature of its integrators. The temperature
 the temperature of an Andersen thermostat, are parameters of the Context and come from the file, as
 they do in any OpenMM simulation.
 
+`loadState` also takes a state that a plain OpenMM `Simulation` of the same system saved, so a system can be
+equilibrated without titration first. Such a file holds no protonation states: the sites keep the ones
+they have, and a warning says so.
+
 A file the run cannot be continued from is refused before anything is loaded, and the simulation is
 left as it was: one written for other titration sites (other residues, or the same ones listed in
 another order; build the simulation with the sites, in the order, the file was saved with), and one in

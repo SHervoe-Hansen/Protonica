@@ -506,6 +506,51 @@ def test_a_state_file_without_protonation_states_is_announced(tmp_path):
     assert simulation.protonation.getContextStateVector() == [1, 2]
 
 
+def _custom():
+    integrator = mm.CustomIntegrator(1 * unit.femtosecond)
+    integrator.addGlobalVariable("count", 3.0)
+    integrator.addPerDofVariable("before", 1.0)
+    integrator.addComputePerDof("x", "x+dt*v")
+    return integrator
+
+
+@pytest.mark.parametrize("integrator", [
+    lambda: mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond),
+    lambda: mm.VerletIntegrator(1 * unit.femtosecond),
+    lambda: mm.NoseHooverIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond), _custom,
+], ids=["LangevinMiddle", "Verlet", "NoseHoover", "Custom"])
+@pytest.mark.parametrize("opened", [False, True], ids=["by its name", "as an open file"])
+def test_a_state_that_a_plain_simulation_saved_is_loaded(tmp_path, integrator, opened):
+    """The usual way into a constant-pH run: OpenMM alone equilibrates the system. ``saveState()`` writes
+    the parameters of the integrator as well, and those of a single one stopped the compound of a
+    constant-pH simulation."""
+    system, topology = _pieces()
+    plain = app.Simulation(topology, system, integrator(), REFERENCE)
+    plain.context.setPositions(_POSITIONS)
+    plain.context.setVelocitiesToTemperature(300 * unit.kelvin, 3)
+    plain.step(5)
+    path = str(tmp_path / "equilibrated.xml")
+    plain.saveState(path)
+
+    simulation = _simulation(states=[1, 2])
+    mask = _mask(simulation)
+    with pytest.warns(UserWarning, match=r"holds no protonation states .* every site keeps the state it has, \[1, 2\]"):
+        if opened:
+            with open(path) as handle:
+                simulation.loadState(handle)
+        else:
+            simulation.loadState(path)
+    saved, loaded = (one.context.getState(getPositions=True, getVelocities=True) for one in (plain, simulation))
+    assert np.array_equal(loaded.getPositions(asNumpy=True)._value, saved.getPositions(asNumpy=True)._value)
+    assert np.array_equal(loaded.getVelocities(asNumpy=True)._value, saved.getVelocities(asNumpy=True)._value)
+    assert simulation.currentStep == 5 and loaded.getTime() == saved.getTime()
+    assert simulation.protonation.getStateVector() == simulation.protonation.getContextStateVector() == [1, 2]
+    assert _mask(simulation) == mask
+    assert simulation.compoundIntegrator.getCurrentIntegrator() == MD_INTEGRATOR_INDEX
+    simulation.run(2)
+    simulation.titrate()
+
+
 @pytest.mark.parametrize("kind, readable", [("state", True), ("checkpoint", True), ("checkpoint", False)])
 def test_a_file_without_protonation_states_is_announced_before_it_is_loaded(tmp_path, monkeypatch,
                                                                              kind, readable):
@@ -578,6 +623,34 @@ def test_a_load_keeps_the_freeze_mask_the_switch_program_and_the_structural_inte
     assert reader.protonation.getStateVector() == [1, 0]
     reader.step(2)
     reader.titrate()                                                 # and a sweep still runs
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_load_gives_a_propagator_of_the_callers_own_the_variables_of_the_file(tmp_path, kind):
+    """Nothing of such a propagator is the simulation's to keep, so the file's integrator parameters
+    have to reach it. (It has no freeze mask, so the simulation is made without a topology.)"""
+    def made():
+        propagator = mm.CustomIntegrator(1 * unit.femtosecond)
+        propagator.addGlobalVariable("visits", 0.0)
+        propagator.addComputePerDof("v", "v+0.5*dt*f/m")
+        propagator.addComputePerDof("x", "x+dt*v")
+        propagator.addComputePerDof("v", "v+0.5*dt*f/m")
+        propagator.addComputeGlobal("visits", "visits+1")
+        compound = mm.CompoundIntegrator()
+        compound.addIntegrator(mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
+        compound.addIntegrator(propagator)
+        system, _topology = _pieces()
+        simulation = CpHSimulation(None, system, compound, _sites(), platform=REFERENCE, pH=7.0,
+                                   engine=NCMCEngine(perturbationSteps=2, propagationSteps=2, freeze=None),
+                                   moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_GREF)
+        simulation.context.setPositions(_POSITIONS)
+        return simulation, simulation.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    simulation, propagator = made()
+    propagator.setGlobalVariableByName("visits", 7.0)
+    path = _save(simulation, kind, tmp_path)
+    simulation, propagator = made()
+    _load(simulation, kind, path)
+    assert propagator.getGlobalVariableByName("visits") == 7.0
 
 
 @pytest.mark.parametrize("kind", KINDS)

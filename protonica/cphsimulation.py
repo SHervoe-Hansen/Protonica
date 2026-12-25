@@ -45,8 +45,10 @@ import itertools
 import operator
 import os
 import random
+import re
 import secrets
 import warnings
+import xml.etree.ElementTree as ElementTree
 from collections import Counter
 from time import monotonic as _monotonic
 from typing import Any, Dict, Mapping, Optional, Tuple, Union
@@ -84,6 +86,29 @@ _NOT_IN_CHECKPOINT = -1.0e30
 # How an OpenMM checkpoint begins (ContextImpl::createCheckpoint, unchanged from 8.2 to 8.5): these
 # bytes, the platform's name, the number of particles, then every global parameter by name.
 _CHECKPOINT_MAGIC = b"OpenMM Binary Checkpoint\n\x00"
+
+
+# The opening tag of the integrator's parameters in a serialized State.
+_INTEGRATOR_PARAMETERS = re.compile(r"<IntegratorParameters\b[^>]*>")
+
+
+def _deserializedState(xml: str) -> mm.State:
+    """
+    The State that ``xml`` holds, as the Context of a constant-pH simulation can take it.
+
+    ``Simulation.saveState()`` writes the parameters of its integrator, whichever that is, and
+    ``Context.setState()`` hands them to the integrator of its own Context: here a ``CompoundIntegrator``,
+    which stops at those of any other kind. They are left out where a single integrator wrote them. The
+    state is then a plain simulation's, and what such parameters can hold (the variables of a
+    ``CustomIntegrator``, the chains of a ``NoseHooverIntegrator``) belongs to that integrator.
+    """
+    tag = _INTEGRATOR_PARAMETERS.search(xml)
+    if tag is not None and "currentIntegrator=" not in tag.group():       # (what a compound writes)
+        root = ElementTree.fromstring(xml)
+        for node in root.findall("IntegratorParameters"):
+            root.remove(node)
+        xml = ElementTree.tostring(root, encoding="unicode")
+    return mm.XmlSerializer.deserialize(xml)
 
 
 def _checkpointParameters(data: bytes) -> Optional[Dict[str, float]]:
@@ -928,6 +953,10 @@ class CpHSimulation(Simulation):
         method restores the Context alone, and the next of them would then put the sites back into
         the states the simulation was built in.)
 
+        A state that a plain :class:`~openmm.app.Simulation` of the same system saved, after an
+        equilibration without titration say, is loaded as well, whatever its integrator was. It holds
+        no protonation states, and the sites keep theirs.
+
         What is this simulation's and not the file's is kept as it was before the load: the
         structural integrator stays the current one, and the switching propagator keeps its freeze
         mask and its program, even if the file was written under another ``freeze`` or another
@@ -973,7 +1002,7 @@ class CpHSimulation(Simulation):
                 xml = handle.read()
         else:
             xml = file.read()
-        state = mm.XmlSerializer.deserialize(xml)
+        state = _deserializedState(xml)
         try:
             parameters = dict(state.getParameters())
         except Exception:                               # serialized without its parameters
