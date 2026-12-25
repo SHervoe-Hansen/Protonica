@@ -1,47 +1,288 @@
 """
-Smoke tests for the runnable examples in ``examples/``.
+The example scripts, each run for a moment.
 
-The example scripts build real simulations at module scope, so importing one would run a whole
-titration; these tests therefore guard them WITHOUT executing them. ``py_compile`` catches syntax
-errors, and an AST pass checks that every name each example imports from ``protonica`` still exists,
-so a renamed or moved public symbol is caught here rather than only when a user runs the script.
-(Deeper drift, such as a changed keyword argument used mid-script, is covered by the slow
-end-to-end tests that exercise the same public API.)
+They are what a user starts from, so they are run as a user runs them, in a folder that holds their input
+files. Only their numbers of steps are cut down, and each piece of text that is replaced for that has to be in
+the script once. The pages that show a script, or edit it with ``sed``, are held to the script that is there.
 """
-import ast
-import importlib
+import json
+import math
 import os
-import py_compile
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import types
+import warnings
 
+import numpy as np
 import pytest
 
+from protonica import DATA_DIR, replica_exchange
+from protonica.__main__ import main
+from protonica.io import loadLog
+from protonica.replica_exchange import loadExchangeLog
+from protonica.tests.test_replica_exchange import _ThreadComm
+
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-_EXAMPLES = [
-    os.path.join(_ROOT, "examples", "model_compound_titration", "titrate_model_compound.py"),
-    os.path.join(_ROOT, "examples", "protein_ph_remd", "run_ph_remd.py"),
-    os.path.join(_ROOT, "examples", "anniversary_hewl", "run_hewl.py"),
-    os.path.join(_ROOT, "examples", "anniversary_hewl", "analyze_hewl.py"),
-]
+_COMPOUND = os.path.join("model_compound_titration", "titrate_model_compound.py")
+_HEWL = os.path.join("anniversary_hewl", "run_hewl.py")
+_ANALYSIS = os.path.join("anniversary_hewl", "analyze_hewl.py")
+_REMD = os.path.join("protein_ph_remd", "run_ph_remd.py")
+
+pytestmark = pytest.mark.skipif(not os.path.isdir(os.path.join(_ROOT, "examples")),
+                                reason="the examples come with the repository, not with the installed package")
 
 
-@pytest.mark.parametrize("path", _EXAMPLES, ids=os.path.basename)
-def test_example_byte_compiles(path, tmp_path):
-    # Syntax check only (no import): the scripts run a titration at import time.
-    py_compile.compile(path, cfile=str(tmp_path / "example.pyc"), doraise=True)
+def _text(*path):
+    with open(os.path.join(_ROOT, *path), encoding="utf-8") as handle:
+        return handle.read()
 
 
-@pytest.mark.parametrize("path", _EXAMPLES, ids=os.path.basename)
-def test_example_protonica_imports_resolve(path):
-    with open(path, encoding="utf-8") as handle:
-        tree = ast.parse(handle.read(), filename=path)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            if node.module and node.module.split(".")[0] == "protonica":
-                module = importlib.import_module(node.module)
-                for alias in node.names:
-                    assert hasattr(module, alias.name), \
-                        f"{node.module}.{alias.name} no longer exists (used in {os.path.basename(path)})"
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.split(".")[0] == "protonica":
-                    importlib.import_module(alias.name)
+def _shortened(script, folder, replaced):
+    """Put a copy of an example into ``folder``, with some of its text replaced and with the files that lie
+    beside it. Returns the path of the copy."""
+    source = os.path.join(_ROOT, "examples", script)
+    text = _text("examples", script)
+    for old, new in replaced.items():
+        assert text.count(old) == 1, f"{script} holds {old!r} {text.count(old)} times"
+        text = text.replace(old, new)
+    for name in os.listdir(os.path.dirname(source)):
+        if name.endswith(".pdb"):
+            shutil.copy(os.path.join(os.path.dirname(source), name), folder)
+    copy = os.path.join(folder, os.path.basename(script))
+    with open(copy, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return copy
+
+
+def _run(script, folder, *arguments, **environment):
+    """Run a script in a process of its own, in ``folder``, and return what it prints."""
+    path = os.pathsep.join(filter(None, [_ROOT, os.environ.get("PYTHONPATH")]))
+    done = subprocess.run([sys.executable, script, *arguments], cwd=folder, capture_output=True, text=True,
+                          timeout=1800, env={**os.environ, "PYTHONPATH": path, **environment})
+    assert done.returncode == 0, done.stdout + done.stderr
+    return done.stdout
+
+
+# ---------------------------------------------------------------------------
+# One script at a time
+# ---------------------------------------------------------------------------
+
+@pytest.mark.slow
+@pytest.mark.parametrize("residue", ["ASP", "HIS"])
+def test_the_model_compound_script_runs(tmp_path, residue):
+    script = _shortened(_COMPOUND, tmp_path, {
+        'residue = "ASP"': f'residue = "{residue}"',
+        "titrationInterval=1000,": "titrationInterval=5, engine=NCMCEngine(perturbationSteps=2, propagationSteps=2),",
+        "minimizeEnergy()": "minimizeEnergy(maxIterations=100)",
+        "step(50_000)": "step(10)", "run(20_000)": "run(10)", "run(500_000)": "run(200)",
+        'ProtonationReporter("states.pro", 1000)': 'ProtonationReporter("states.pro", 5)'})
+    printed = _run(script, tmp_path)
+    log = loadLog(str(tmp_path / "states.pro"))
+    assert [record["step"] for record in log["records"]] == [*range(25, 225, 5)]
+    assert {record["pH"] for record in log["records"]} == {4.0}
+    assert re.search(rf"^{residue} at pH 4: [01]\.\d\d \+/- \S+ protonated$", printed, re.M), printed
+
+
+@pytest.mark.slow
+def test_the_lysozyme_script_and_its_analysis_run(tmp_path):
+    script = _shortened(_HEWL, tmp_path, {
+        "titrationInterval = 1000 ": "titrationInterval = 2 ",
+        "equilibrationSweeps = 20 ": "equilibrationSweeps = 1 ",
+        "productionSweeps = 2000 ": "productionSweeps = 4 ",
+        "padding=1.2*nanometers": "padding=0.6*nanometers",
+        "NCMCEngine(freeze=None)": "NCMCEngine(freeze=None, perturbationSteps=2, propagationSteps=2)",
+        "minimizeEnergy()": "minimizeEnergy(maxIterations=50)",
+        "step(50_000)": "step(2)", "StateDataReporter(stdout, 50*": "StateDataReporter(stdout, 2*"})
+    printed = _run(script, tmp_path, PH="3.5")
+    assert "Lysozyme at pH 3.5: " in printed and "18 titratable sites" in printed
+    assert printed.count("\n") >= 1 + 1 + 2                    # the system, the header and lines of the reporter
+    log = loadLog(str(tmp_path / "protonation_data_pH_3.5.pro"))
+    assert [record["step"] for record in log["records"]] == [6, 8, 10, 12]
+    assert {record["pH"] for record in log["records"]} == {3.5}
+
+    # The name of the log is the one the analysis looks for.
+    printed = _run(os.path.join(_ROOT, "examples", _ANALYSIS), tmp_path)
+    assert "1 logs · pH 3.5 · 18 sites" in printed
+    assert (tmp_path / "hewl_titration.csv").exists() and (tmp_path / "hewl_pka.json").exists()
+
+
+# ---------------------------------------------------------------------------
+# The replica exchange, with threads for the ranks
+# ---------------------------------------------------------------------------
+
+class _World:
+    """``MPI.COMM_WORLD`` for a script that runs on threads: it is the communicator of the thread that asks."""
+
+    def __init__(self, size):
+        shared = _ThreadComm._Shared(size, timeout=900)
+        self._comms = {f"rank {rank}": _ThreadComm(shared, rank) for rank in range(size)}
+
+    def __getattr__(self, name):
+        return getattr(self._comms[threading.current_thread().name], name)
+
+    def Split_type(self, kind):
+        assert kind == "shared"
+        return self                                            # every rank is on this node
+
+
+def _run_on_ranks(script, size, monkeypatch):
+    """Run a script on ``size`` threads that take each other for MPI ranks. Returns what they raise."""
+    mpi = types.ModuleType("mpi4py")
+    mpi.MPI = types.SimpleNamespace(COMM_WORLD=_World(size), COMM_TYPE_SHARED="shared",
+                                    Get_processor_name=lambda: "thisnode")
+    monkeypatch.setitem(sys.modules, "mpi4py", mpi)
+    with open(script, encoding="utf-8") as handle:
+        code = compile(handle.read(), script, "exec")
+    raised = {}
+
+    def main_of_rank(rank):
+        try:
+            exec(code, {"__name__": "__main__"})
+        except BaseException as error:                         # SystemExit as well
+            raised[rank] = error
+
+    threads = [threading.Thread(target=main_of_rank, args=(rank,), name=f"rank {rank}") for rank in range(size)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return raised
+
+
+def _commands(text):
+    """The ``protonica`` commands in a text, as lists of arguments."""
+    lines = re.findall(r"^ *protonica (.+)$", text, re.M)
+    return [shlex.split(line, comments=True) for line in lines]
+
+
+@pytest.mark.slow
+def test_the_replica_exchange_script_runs_and_goes_on(tmp_path, monkeypatch, capsys):
+    script = _shortened(_REMD, tmp_path, {
+        "ladder = [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8]": "ladder = [3, 4]",
+        "equilibrationTime = 116*nanoseconds": "equilibrationTime = 0.01*picoseconds",
+        "titrationInterval = 250 ": "titrationInterval = 2 ",
+        "frameInterval = 50_000 ": "frameInterval = 4 ",
+        "gpusPerNode = None ": "gpusPerNode = 2 ",
+        "HybridGBEngine(),": "HybridGBEngine(relaxationSteps=2),",
+        "minimizeEnergy()": "minimizeEnergy(maxIterations=50)"})
+    monkeypatch.chdir(tmp_path)
+    readings = {}
+
+    def clock():
+        """Every reading is five hours after the one before it. The script takes one when it starts and one when
+        the exchange begins, and replica 0 takes one there and one after every round."""
+        name = threading.current_thread().name
+        readings[name] = readings.get(name, 0) + 5
+        return 3600.0 * readings[name]
+
+    monkeypatch.setattr(time, "monotonic", clock)
+    monkeypatch.setattr(replica_exchange, "_monotonic", clock)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="OpenMM finds no GPU")
+        warnings.filterwarnings("ignore", message=".*share.*GPU")
+        assert _run_on_ranks(script, 2, monkeypatch) == {}
+
+        # The first job: five steps of equilibration, and rounds at the even steps for what is left of 20 hours.
+        log = loadExchangeLog("exchange.log")
+        assert log.steps.tolist() == [5, 6, 8, 10] and log.rounds.tolist() == [0, 1, 2, 3]
+        for rank in range(2):
+            assert [r["step"] for r in loadLog(f"job1_replica_{rank}.pro")["records"]] == [6, 8, 10]
+            assert [r["step"] for r in loadLog(f"job1_replica_{rank}.frames.pro")["records"]] == [8]
+        printed = capsys.readouterr().out
+        assert printed.count("] job 1: 1") == 2 and "10 titratable sites" in printed
+        assert printed.count("] job 1 ends at step 10, at pH ") == 2
+
+        # The same script again goes on from there, into files of its own.
+        first = {name: (tmp_path / name).read_bytes() for name in os.listdir(tmp_path) if name.startswith("job1_")}
+        assert _run_on_ranks(script, 2, monkeypatch) == {}
+    log = loadExchangeLog("exchange.log")
+    assert log.steps.tolist() == [5, *range(6, 18, 2)] and log.rounds.tolist() == [*range(7)]
+    for rank in range(2):
+        records = loadLog(f"job2_replica_{rank}.pro")["records"]
+        assert [r["step"] for r in records] == [12, 14, 16]
+        assert records[0]["pH"] == log.ladder[log.pHIndex[3, rank]]
+    assert first == {name: (tmp_path / name).read_bytes() for name in first}
+
+    # And its files are what the commands in its description take.
+    commands = _commands(_text("examples", _REMD).split('"""')[1])
+    assert [command[0] for command in commands] == ["analyze", "exchanges", "demux"]
+    for command in commands:
+        assert main(command) in (None, 0)
+    assert "6 rounds of swaps" in capsys.readouterr().out
+    assert (tmp_path / "hewl_pka.json").exists() and (tmp_path / "job1_pH_3.0.xtc").exists()
+
+
+def test_the_replica_exchange_script_refuses_a_wrong_launch(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    # A launch that is let through ends right there: what follows is a run of days.
+    after = {"platform, properties = replicaPlatform() ": "raise AssertionError('not refused') "}
+    script = _shortened(_REMD, tmp_path, after)
+    raised = _run_on_ranks(script, 2, monkeypatch)
+    assert [str(raised[rank]) for rank in range(2)] == 2 * [
+        "Launch one MPI rank per pH value: mpirun -n 12 python -m mpi4py run_ph_remd.py"]
+    script = _shortened(_REMD, tmp_path, {
+        "ladder = [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8]": "ladder = [3, 4]",
+        "gpusPerNode = None ": "gpusPerNode = 1 ", **after})
+    raised = _run_on_ranks(script, 2, monkeypatch)
+    assert [str(raised[rank]) for rank in range(2)] == 2 * [
+        "2 ranks on this node (thisnode), but gpusPerNode = 1: start 1 ranks per node"]
+    assert all(isinstance(error, SystemExit) for error in raised.values())
+    assert sorted(os.listdir(tmp_path)) == ["3LZT.pdb", "run_ph_remd.py"]
+
+
+# ---------------------------------------------------------------------------
+# What the pages say of the scripts
+# ---------------------------------------------------------------------------
+
+def test_the_pka_values_in_the_model_compound_script_are_those_of_the_data():
+    script = _text("examples", _COMPOUND)
+    residues = re.search(r"^residue = .*# *(.+)$", script, re.M).group(1).split()
+    values = re.search(r"^pH = .*# their pKa: *(.+)$", script, re.M).group(1).split()
+    with open(DATA_DIR / "pKa.json", encoding="utf-8") as handle:
+        table = json.load(handle)["residues"]
+    names = {"ASP": "AS4", "GLU": "GL4", "HIS": "HIP"}
+    # Histidine loses its proton at two places, so half of it is protonated at the pKa of both together.
+    macroscopic = [-math.log10(sum(10.0 ** -pKa for pKa in table[names.get(residue, residue)].values()))
+                   for residue in residues]
+    assert len(residues) == 6 and np.allclose(macroscopic, [float(value) for value in values], atol=0.05)
+    assert float(re.search(r"^pH = (\S+)", script, re.M).group(1)) == float(values[residues.index("ASP")])
+
+
+def test_the_quickstart_in_the_readme_is_the_model_compound_script():
+    shown = re.findall(r"^```python\n(.*?)^```$", _text("README.md"), re.M | re.S)
+    script = _text("examples", _COMPOUND)
+    assert shown[0] == script[script.index("from openmm import *"):]
+    # The page of the documentation has room for 92 characters; the rest of a line is out of sight.
+    assert max(len(line) for line in shown[0].splitlines()) <= 92
+
+
+def test_the_readme_of_the_replica_script_gives_the_commands_of_the_script():
+    readme = _commands(_text("examples", "protein_ph_remd", "README.md"))
+    script = _commands(_text("examples", _REMD).split('"""')[1])
+    assert len(readme) == 3 and sorted(readme) == sorted(script)
+
+
+@pytest.mark.parametrize("page", ["miyabi-g.md", "squid.md"])
+def test_the_machine_pages_edit_settings_that_the_replica_script_has(page):
+    # Their test jobs shorten the script with sed, which says nothing when a line is not found.
+    page, script = _text("docs", "supercomputers", page), _text("examples", _REMD)
+    edits = re.findall(r"-e 's/\^(\w+) = \.\*/(.+?)/'", page)
+    assert len(edits) >= 2
+    for name, line in edits:
+        line = line.replace(r"\/", "/")                        # as sed reads it
+        assert len(re.findall(rf"^{name} = .*", script, re.M)) == 1, name
+        assert line.startswith(f"{name} = ")
+        script = re.sub(rf"^{name} = .*", line, script, flags=re.M)
+    settings = {}
+    block = script[script.index("# ===="):]
+    exec("from openmm.unit import *\n" + block[:block.index("\ncomm = ")].replace("monotonic()", "0"), settings)
+    assert settings["equilibrationTime"] < settings["jobTime"]
+    # And what else a page says of the script by name is there as well.
+    for name in re.findall(r"`(ladder|jobTime|gpusPerNode|equilibrationTime|titrationInterval)\b", page):
+        assert re.search(rf"^{name} = ", script, re.M), name
+    assert not re.search(r"PH_LADDER|GPUS_PER_NODE|_NS\b|protonation_data_replica", page)

@@ -28,31 +28,26 @@ model-compound structures and the constant-pH force field ship as package data u
 {data}`protonica.DATA_DIR`. The whole estimate is four calls.
 
 ```python
-import os
-from openmm import app
-from openmm import unit as u
-
-from protonica import DATA_DIR, CpHForceField
-from protonica.calibration import (
-    CalibrationProtocol, buildSolvatedModelCompound, channelChargingFreeEnergy, channelEdges,
-    channelMicrostates, macrostateChargingFreeEnergy,
-)
-from protonica import ReferenceEnergies
+from openmm import *
+from openmm.app import *
+from openmm.unit import *
+from protonica import *
+from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompound, channelMicrostates,
+                                   macrostateChargingFreeEnergy)
 
 residue = "CYS"          # ASP  CYS  GLU  HIS  LYS  TYR
 
 # 1. Build the capped ACE-X-NME compound, solvated and minimized, in one call.
-ff = CpHForceField(os.path.join(DATA_DIR, "amber10-constph.xml"))
+forcefield = CpHForceField("amber10-constph.xml", "tip3p.xml")
 sim = buildSolvatedModelCompound(
-    app.PDBFile(os.path.join(DATA_DIR, "pdbs", f"ACE-{residue}-NME.pdb")), ff,
-    extraForcefieldFiles=["tip3p.xml"],
-    temperature=298.15 * u.kelvin, minimize=True,
+    PDBFile(str(DATA_DIR / "pdbs" / f"ACE-{residue}-NME.pdb")), forcefield,
+    temperature=298.15*kelvin, minimize=True,
     # Relax the density at 1 bar before sampling, and keep the barostat on through it. What has to
     # match between a calibration and the runs that use it is the DENSITY: the solvation step packs
     # the box a few percent short, which is worth several kJ/mol in every anionic reference energy.
-    pressure=1.0 * u.bar, equilibrationSteps=50000,
-    # On a GPU also: platform=Platform.getPlatformByName("CUDA"), platformProperties={"Precision": "mixed"}
-    # (from openmm import Platform); single precision, OpenMM's default there, biases the estimate.
+    pressure=1.0*bar, equilibrationSteps=50000,
+    # On a GPU also: platform=Platform.getPlatformByName("CUDA"), platformProperties={"Precision": "mixed"}.
+    # Single precision, OpenMM's default there, biases the estimate.
     # Start from a blank table: the estimator never reads it, and the shipped one belongs to the
     # shipped force field, so CpHSimulation refuses it for the states of any other.
     referenceEnergies=ReferenceEnergies())
@@ -76,7 +71,7 @@ print(f"worst adjacent-window overlap: {result.overlapMin:.3f}")
 table = ReferenceEnergies({site.referenceKey: result.deltaG},
                           forcefield="amber10",   # the force field calibrated: label yours with its own name
                           waterModel="tip3p", model="charge_accumulation",
-                          temperature=298.15 * u.kelvin)
+                          temperature=298.15*kelvin)
 table.save("my_reference_energies.json")
 ```
 
@@ -121,9 +116,9 @@ from protonica.calibration import calibrateReferenceEnergies, discoverModelCompo
 
 table = calibrateReferenceEnergies(
     discoverModelCompounds(),                     # the six capped residues in protonica/data/pdbs
-    [os.path.join(DATA_DIR, "amber10-constph.xml"), "tip3p.xml"],
+    ["amber10-constph.xml", "tip3p.xml"],
     protocol=protocol, validate=True, refineRounds=0,
-    solvation={"pressure": 1.0 * u.bar, "equilibrationSteps": 50000})
+    solvation={"pressure": 1.0*bar, "equilibrationSteps": 50000})
 table.save("my_reference_energies.json")
 
 measured = table.getChannelCalibration("HIP", proton="HD1")
@@ -168,6 +163,8 @@ degeneracy-free convention seen from the other end:
 ```python
 # with sim built from H-PAAAA-NH2, residues=[] and termini=True
 site = sim.titrationSites[0]
+from protonica.calibration import channelChargingFreeEnergy, channelEdges
+
 edges, side = channelEdges(site, "default")           # [(0, 1), (0, 2)], "deprotonated"
 result = channelChargingFreeEnergy(sim, edges, side, protocol)
 table = ReferenceEnergies({site.referenceKey: result.deltaG},                # "NTERM_PRO"

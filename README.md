@@ -95,37 +95,67 @@ energies) lives inside the package and is exposed as `protonica.DATA_DIR`.
 
 ## Quickstart
 
-A minimal constant-pH run on a capped aspartate model compound:
+A Protonica script is an OpenMM script in which the force field, the modeller and the simulation are Protonica's.
+This one titrates an aspartate between two caps at its p*K*ₐ, where it holds its proton half of the time. It is
+[`examples/model_compound_titration/titrate_model_compound.py`](examples/model_compound_titration/titrate_model_compound.py),
+and it runs from any folder:
 
 ```python
-from openmm import app, unit as u
-from protonica import DATA_DIR, CpHForceField, ProtonationReporter
-from protonica.calibration import buildSolvatedModelCompound
+from openmm import *
+from openmm.app import *
+from openmm.unit import *
+from protonica import *
 
-ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
-sim = buildSolvatedModelCompound(
-    app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")), ff,
-    extraForcefieldFiles=["tip3p.xml"],
-    padding=1.2 * u.nanometer, temperature=298.15 * u.kelvin,
-    pressure=1.0 * u.bar, equilibrationSteps=50_000,   # the 1 bar the reference energies assume
-)
-sim.pH = 4.0
-sim.titrationInterval = 1000                             # a titration sweep every 2 ps of MD
-sim.reporters.append(ProtonationReporter("asp_states.pro", 1000, systemName="ACE-ASP-NME"))
-sim.run(500_000)                                         # 1 ns of MD, 500 sweeps
-print(sim.getTitrationStatistics())                      # how many of the moves were accepted
+# ============================ EDIT ME ============================
+residue = "ASP"                         # ASP  CYS  GLU  HIS  LYS  TYR
+pH = 4.0                                # their pKa: 4.0  8.5  4.4  6.4  10.4  9.6
+# =================================================================
+temperature = 298.15*kelvin
 
-from protonica import TitrationCurves
-point = TitrationCurves.fromLogs("asp_states.pro").sites[0].points[0]
-print(f"protonated at pH 4.0: {point.fraction:.2f}")     # ~0.5: pH 4.0 is aspartate's pKa
+# The structure, with the hydrogens of every protonation state, in a box of water.
+pdb = PDBFile(str(DATA_DIR / "pdbs" / f"ACE-{residue}-NME.pdb"))
+forcefield = CpHForceField("amber10-constph.xml", "tip3p.xml")
+modeller = CpHModeller(pdb.topology, pdb.positions)
+modeller.addTitratableHydrogens(forcefield)
+modeller.addSolvent(forcefield, model="tip3p", padding=1.2*nanometers, neutralize=False)
+sites = modeller.getTitrationSites()
+
+# The system, under the conditions the reference energies were calibrated for: PME with a
+# cutoff of 1 nm, 298.15 K and 1 bar.
+system = forcefield.createSystem(modeller.topology, nonbondedMethod=PME,
+                                 nonbondedCutoff=1.0*nanometers, constraints=HBonds)
+system.addForce(MonteCarloBarostat(1.0*bar, temperature))
+integrator = LangevinMiddleIntegrator(temperature, 1.0/picosecond, 2.0*femtoseconds)
+
+# A GPU has to compute in mixed precision. In single precision, OpenMM's default, round-off
+# biases a titration.
+try:
+    platform, properties = Platform.getPlatformByName("CUDA"), {"Precision": "mixed"}
+except OpenMMException:                 # no CUDA here: OpenMM chooses the platform
+    platform, properties = None, None
+
+# The simulation. Every 1000 steps (2 ps) of run(), the sites try to change their state.
+simulation = CpHSimulation(modeller.topology, system, integrator, sites, pH=pH,
+                           titrationInterval=1000, platform=platform,
+                           platformProperties=properties)
+simulation.context.setPositions(modeller.positions)
+
+simulation.minimizeEnergy()
+simulation.context.setVelocitiesToTemperature(temperature)
+simulation.step(50_000)                 # 100 ps of dynamics alone, for the density at 1 bar
+simulation.run(20_000)                  # dynamics and titration, not recorded
+
+simulation.reporters.append(ProtonationReporter("states.pro", 1000))
+simulation.run(500_000)                 # 1 ns of dynamics, 500 titration sweeps
+print(simulation.getTitrationStatistics())
+
+# The protonated fraction, from the record.
+point = TitrationCurves.fromLogs("states.pro").sites[0].points[0]
+print(f"{residue} at pH {pH:g}: {point.fraction:.2f} +/- {point.sem:.2f} protonated")
 ```
 
-On a GPU, also pass `platform=Platform.getPlatformByName("CUDA"), platformProperties={"Precision": "mixed"}`
-(`from openmm import Platform`): single precision, OpenMM's default there, biases the titration moves, and the
-simulation warns of it.
-
-Pass `engine=HybridGBEngine()` (from `protonica.hybrid`) to `buildSolvatedModelCompound`, or to
-`CpHSimulation`, to titrate with the legacy hybrid engine instead.
+`step(n)` runs `n` steps of dynamics and never changes a protonation state. `run(n)` runs `n` steps as well, and
+makes a titration sweep every `titrationInterval` of them; `titrate()` makes one sweep.
 
 The reference free energies $\Delta G_\mathrm{ref}$ that enter the acceptance criterion are distributed with the
 package, calibrated for the AMBER10/TIP3P combination used above, so the example titrates
@@ -135,13 +165,12 @@ documentation.
 
 ## Where to start
 
-1. Run the quickstart above, then [`examples/model_compound_titration/`](examples/model_compound_titration/):
-   one residue, either engine, a protonated fraction of about one half at its p*K*ₐ.
-2. Read the user guide's *Running constant-pH MD* page: building a protein, running, and reading
-   titration curves back with `protonica.analysis`.
-3. For a protein, start from [`examples/protein_ph_remd/`](examples/protein_ph_remd/) (lysozyme, hybrid
-   engine, pH replica exchange, about 1.1 p*K*ₐ RMSE against experiment), or
-   [`examples/anniversary_hewl/`](examples/anniversary_hewl/) for one run per pH with the NCMC engine.
+1. Run the quickstart above.
+2. Read the user guide's *Coming from OpenMM* page for what is different, and *Running constant-pH MD* for
+   the choices behind a run: building a protein, running, and reading titration curves back.
+3. For a protein, start from [`examples/anniversary_hewl/`](examples/anniversary_hewl/) (one run per pH with the
+   NCMC engine), or from [`examples/protein_ph_remd/`](examples/protein_ph_remd/) (lysozyme by pH replica
+   exchange with the hybrid engine, about 1.1 p*K*ₐ RMSE against experiment).
 4. The theory pages explain what the acceptance criterion, the switches and the reference energies are.
 
 The calibration and validation drivers that produced the shipped reference energies, and the research
@@ -157,15 +186,16 @@ pip install -r docs/requirements.txt
 cd docs && make html          # → docs/_build/html/index.html
 ```
 
-They cover installation, a quickstart, a user guide (running CpHMD and reading the results, the
-titration settings, the hybrid engine, pH replica exchange, calibrating ΔG_ref, the anniversary
+They cover installation, a quickstart, a user guide (what is different from OpenMM, running CpHMD and reading
+the results, the titration settings, pH replica exchange, calibrating ΔG_ref, the hybrid engine, the anniversary
 systems), the theory (the semi-grand ensemble, the acceptance criterion, NCMC switching,
-move selection, and $\Delta G_\mathrm{ref}$ calibration), and a full API reference generated from the source. Read the Docs hosting is configured (`.readthedocs.yaml`).
+move selection, and $\Delta G_\mathrm{ref}$ calibration), and an API reference generated from the source and
+ordered by task. Read the Docs hosting is configured (`.readthedocs.yaml`).
 
 ## Examples
 
-The [`examples/`](examples/) directory collects runnable scripts written in an instructive style,
-ranging from a single capped model compound to a complete protein titrated by pH replica exchange.
+The [`examples/`](examples/) directory collects runnable scripts, ranging from a single capped model compound to
+a complete protein titrated by pH replica exchange. The test suite runs each of them briefly.
 Among them are the *anniversary systems*: each year, on the anniversary of the project, a new system is put through the current
 version of the code. The first of these (2026) is a constant-pH titration of hen egg-white lysozyme
 (HEWL) across the range pH 0–10, from which the per-residue p*K*ₐ are recovered.

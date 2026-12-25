@@ -1,8 +1,9 @@
 # The hybrid explicit/implicit-solvent engine
 
 ```{warning}
-Protonica is under active development. None of the API calls are final. The hybrid engine is new;
-reference energies are shipped for its default settings (OBC1, `saltcon` 0.1 M, amber10/TIP3P) only.
+Protonica is under active development. None of the API calls are final. The hybrid engine is a legacy
+engine: it is kept working, and it is imported from `protonica.hybrid`, not with `from protonica import *`.
+Reference energies are shipped for its default settings (OBC1, `saltcon` 0.1 M, amber10/TIP3P) only.
 ```
 
 Protonica titrates by nonequilibrium candidate Monte Carlo (NCMC) by default: the charges are switched
@@ -28,14 +29,28 @@ dynamics of an NCMC switch, and a rejected attempt costs nothing more.
 Pass a {class}`~protonica.hybrid.HybridGBEngine` as the simulation's `engine`:
 
 ```python
-from openmm import unit as u
 from protonica.hybrid import HybridGBEngine
 
-sim = CpHSimulation(topology, system, integrator, sites, platform=platform,
+sim = CpHSimulation(topology, system, integrator, sites, titrationInterval=250,
                     engine=HybridGBEngine(gbModel="OBC1",                   # Amber igb=2
-                                          saltConcentration=0.1 * u.molar,  # Amber saltcon
+                                          saltConcentration=0.1*molar,      # Amber saltcon
                                           relaxationSteps=200))             # Amber ntrelax
 ```
+
+These are the defaults, so `HybridGBEngine()` is the same. A sweep costs little, so there can be many. To run the
+script of the {doc}`../quickstart` with this engine, add the import and change the lines that set the pace:
+
+```python
+simulation = CpHSimulation(..., titrationInterval=250, engine=HybridGBEngine())     # a sweep every 0.5 ps
+...
+simulation.run(250_000)                                 # 1000 sweeps, not recorded
+simulation.reporters.append(ProtonationReporter("states.pro", 250))
+simulation.run(5_000_000)                               # 10 ns of dynamics, 20 000 sweeps
+```
+
+On a GPU this takes about twenty minutes. The protonated fraction should come out within a few percent of 0.5,
+with roughly a third to a half of the attempts accepted. For a protein, `examples/protein_ph_remd/` is a complete
+script: lysozyme by {doc}`pH replica exchange <replica-exchange>`.
 
 Everything else is unchanged: the same move set, the same reporter for the protonation states, the
 same `step()`, `titrate()` and `run()`, and the same acceptance-rate diagnostics. The hybrid engine takes the place of the NCMC engine, so the settings of a switch (its
@@ -92,6 +107,26 @@ made whole along its bonds, and further molecules (a second chain, a ligand) are
 nearest the largest one. A complex whose parts sit more than half a box apart has no unique non-periodic
 image and should not be titrated this way.
 
+## What must match the calibration
+
+A run gives quantitative pKa only under the conditions that the reference energies were calibrated in:
+
+| Setting | Value | Another value |
+|---|---|---|
+| force field, water | `amber10-constph.xml`, TIP3P | is refused, as no table is bundled for it |
+| temperature | 298.15 K | is a warning from 2 K on |
+| pressure | 1 bar, with a barostat | is not noticed |
+| electrostatics | PME, 1.0 nm cutoff | is not noticed |
+| GB model | OBC1 (Amber `igb=2`) | is refused, as no table is bundled for it |
+| GB salt | 0.1 M (Amber `saltcon`) | is refused |
+| dielectric constants | 1 and 78.5 | are refused |
+| carboxylate oxygen radius | 1.3 Å (Amber `cpinutil.py`) | is refused where a carboxylate titrates |
+| solvent relaxation | 200 steps under the thermostat | is not noticed |
+
+The defaults of `HybridGBEngine()` are these values, so the things to get right yourself are the barostat and the
+cutoff. Forgetting the barostat is the classic mistake: the box then stays at the density `addSolvent` packed it
+to, which is several percent too low and shifts carboxylate pKa by a few tenths.
+
 ## Reference energies
 
 The hybrid engine's reference energies are GB charging free energies, a different quantity from the
@@ -131,7 +166,7 @@ from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompou
 from protonica import ReferenceEnergies
 
 sim = buildSolvatedModelCompound(pdb, forcefield, extraForcefieldFiles=["tip3p.xml"],
-                                    pressure=1.0 * u.bar, equilibrationSteps=50_000,
+                                    pressure=1.0*bar, equilibrationSteps=50_000,
                                     engine=HybridGBEngine(), platform=platform,
                                     # blank: the table under calibration is the one being filled
                                     referenceEnergies=ReferenceEnergies())

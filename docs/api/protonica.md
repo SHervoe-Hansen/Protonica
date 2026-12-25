@@ -21,7 +21,7 @@
 | {class}`~protonica.analysis.TitrationCurves` | titration curves and p*K*ₐ values from the logs |
 | {data}`~protonica.DATA_DIR` | the bundled data: the force fields, the model compounds, the experimental p*K*ₐ values, the reference energies |
 
-The modules are documented on the pages that follow.
+Everything else is imported from its module, which the page that describes it names.
 
 (the-protonica-command)=
 ## The `protonica` command

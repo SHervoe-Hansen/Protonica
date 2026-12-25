@@ -1,181 +1,71 @@
 """
-run_hewl.py -- constant-pH molecular dynamics of hen egg-white lysozyme (HEWL, PDB 4LYT).
+run_hewl.py -- constant-pH molecular dynamics of hen egg-white lysozyme (HEWL, PDB 4LYT) at one pH.
 
-Protonica's 2026 anniversary system, written as a plain top-to-bottom OpenMM-style script so it
-also serves as a template for titrating your own protein. Set the pH near the top and run:
+Protonica's 2026 anniversary system, and a script to start from for a protein of your own. Run it in this
+folder, at the pH that is set below or at another one:
 
-    python run_hewl.py              # simulate at the pH set below
-    PH=3.0 python run_hewl.py       # ...or override it from the environment (handy for a pH sweep)
+    python run_hewl.py
+    PH=3.0 python run_hewl.py
 
-The sampled protonation states are written to  protonation_data_pH_<pH>.pro  (Protonica's ".pro"
-protonation-log format) in the current directory; analyze_hewl.py turns a set of those into
-titration curves and fitted pKa.
-
-This is the LONG route -- every step is spelled out: load the PDB, make its titratable residues
-titratable with CpHModeller, which adds their protons, solvate, take the titration sites, build the
-System, and hand it to CpHSimulation. For the one-call SHORT route on a single model compound, see
-examples/model_compound_titration/titrate_model_compound.py.
+The protonation states go to  protonation_data_pH_<pH>.pro . From one such log for each pH, analyze_hewl.py
+makes the titration curves and fits the pKa.
 """
+from os import environ
+from sys import stdout
+
+from openmm import *
+from openmm.app import *
+from openmm.unit import *
+from protonica import *
 
 # ============================ EDIT ME ============================
-pH = 7.0                       # solution pH  (or set the $PH environment variable, e.g. for a sweep)
-production_sweeps = 2000       # logged titration sweeps to record
-equilibration_sweeps = 20      # unlogged sweeps to relax the structure + protonation first
-md_steps_per_sweep = 1000      # MD steps between titration attempts  (2 fs x 1000 = 2 ps)
+pH = float(environ.get("PH", 7.0))      # the pH of the solution: $PH if it is set, or else the number here
+titrationInterval = 1000                # steps of dynamics between two titration sweeps (2 ps)
+equilibrationSweeps = 20                # sweeps before anything is recorded
+productionSweeps = 2000                 # recorded sweeps (4 ns of dynamics)
 # =================================================================
+temperature = 298.15*kelvin
 
-# Imports
-import io
-import os
-import sys
-
-import openmm as mm
-from openmm import app
-from openmm import unit as u
-
-# Make the Protonica package importable straight from a source checkout (no `pip install` needed).
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(os.path.dirname(_HERE))      # examples/anniversary_hewl/ -> repo root
-sys.path.insert(0, _ROOT)
-
-from protonica import (DATA_DIR, CpHForceField, CpHModeller, CpHSimulation, NCMCEngine, MoveSet,
-                       ProtonationReporter)
-from protonica.integrator import createCpHMDIntegrator
-
-_DATA = DATA_DIR                                      # bundled inputs: the force field
-
-pH = float(os.environ.get("PH", pH))                 # the environment overrides the edit above
-temperature = 298.15 * u.kelvin
-
-# ---- Load the initial configuration and topology ------------------------
-# 4LYT_cphmd.pdb uses AMBER constant-pH residue names. OpenMM's PDBFile understands HIP and CYX (it
-# maps them to HIS/CYS and still finds the disulfides) but NOT AS4/GL4 -- it would leave those
-# residues bond-less and break the protein chain. So rename AS4->ASP and GL4->GLU as we read the
-# file; addTitratableHydrogens renames them back and adds the titratable protons. A structure that
-# already uses standard names needs none of this.
-print("Loading initial configuration and topology")
-_CPH_TO_STANDARD = {"AS4": "ASP", "GL4": "GLU"}
-lines = []
-with open(os.path.join(_HERE, "4LYT_cphmd.pdb"), encoding="utf-8") as handle:
-    for line in handle:
-        if line.startswith(("ATOM", "HETATM")):
-            standard = _CPH_TO_STANDARD.get(line[17:20].strip())
-            if standard is not None:
-                line = line[:17] + f"{standard:>3}" + line[20:]
-        lines.append(line)
-pdb = app.PDBFile(io.StringIO("".join(lines)))
-
-# ---- Constant-pH force field + titratable sites -------------------------
-print("Finding titratable residues and adding titratable protons")
-forcefield = CpHForceField(os.path.join(_DATA, "amber10-constph.xml"))
-forcefield.loadFile("tip3p.xml")                     # water/ion templates (ship with OpenMM)
-
-# CpHModeller is OpenMM's Modeller with two methods of its own. addTitratableHydrogens makes every
-# side chain titratable that the force field has protonation states for (residues=None, the default;
-# a list of residue names such as ["ASP", "GLU"] selects those alone) and adds the hydrogens of the
-# whole protein. It leaves out, with a warning, the eight cysteines in disulfide bonds and Lys1, the
-# residue at the chain end, whose side chain Protonica has no states for.
+# The structure. All side chains that the force field has protonation states for are titrated;
+# residues=["ASP", "GLU"] would choose. Left out, with a warning, are the eight cysteines in disulfide bonds
+# and Lys1, at the end of the chain.
+pdb = PDBFile("4LYT_cphmd.pdb")
+forcefield = CpHForceField("amber10-constph.xml", "tip3p.xml")
 modeller = CpHModeller(pdb.topology, pdb.positions)
 modeller.addTitratableHydrogens(forcefield)
+modeller.addSolvent(forcefield, model="tip3p", padding=1.2*nanometers, neutralize=False)
 
-# ---- Solvate in an explicit-water PME box -------------------------------
-print("Solvating")
-modeller.addSolvent(forcefield, model="tip3p", padding=1.2 * u.nanometers, neutralize=False)
+# The system, under the conditions the reference energies were calibrated for: PME with a cutoff of 1 nm,
+# 298.15 K and 1 bar. Without the barostat the box would keep the density it is packed with, which is too low
+# and shifts every pKa. (A box is held at its volume while a titration switch runs.)
+system = forcefield.createSystem(modeller.topology, nonbondedMethod=PME,
+                                 nonbondedCutoff=1.0*nanometers, constraints=HBonds)
+system.addForce(MonteCarloBarostat(1.0*bar, temperature))
+integrator = LangevinMiddleIntegrator(temperature, 1.0/picosecond, 2.0*femtoseconds)
 
-# The titration sites are asked for after the last change to the structure: a site holds the indices
-# of its atoms in the topology as it is now. They come in the order of the residues.
-sites = modeller.getTitrationSites()
-print(f"  {len(sites)} titratable sites "
-      f"({', '.join(f'{n}x{sum(s.residueName == n for s in sites)}' for n in sorted({s.residueName for s in sites}))})")
-
-# ---- Create the OpenMM System -------------------------------------------
-print("Creating OpenMM System")
-system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME,
-                                 nonbondedCutoff=1.0 * u.nanometers,
-                                 constraints=app.HBonds, rigidWater=True)
-
-# Constant pressure. The shipped dG_ref were calibrated at 1 bar with the box sampling NPT, and
-# a reference energy is only comparable to a production run in the same ensemble: without the
-# barostat this box would stay at Modeller's under-packed density, which is worth several
-# kJ/mol in every titration. The NCMC switches are unaffected -- suspendBarostats pins the
-# frequency to zero for each switch's duration, so they remain fixed-volume maps.
-system.addForce(mm.MonteCarloBarostat(1.0 * u.bar, temperature, 25))
-
-# The CpHMD integrator is a CompoundIntegrator: a Langevin integrator for the structural MD plus an
-# NCMC propagation integrator for the titration switches.
-integrator = createCpHMDIntegrator(langevinTemperature=temperature,
-                                   langevinFrictionCoefficient=1.0 / u.picoseconds,
-                                   langevinStepSize=2.0 * u.femtoseconds)
-
-# Fastest available platform: CUDA on a GPU box, otherwise let OpenMM choose.
+# A GPU has to compute in mixed precision. Round-off biases a titration in single precision, OpenMM's default.
 try:
-    platform = mm.Platform.getPlatformByName("CUDA")
-    properties = {"Precision": "mixed"}
-except Exception:
+    platform, properties = Platform.getPlatformByName("CUDA"), {"Precision": "mixed"}
+except OpenMMException:                 # no CUDA here: OpenMM chooses the platform
     platform, properties = None, None
 
-# ---- Reference energies (dG_ref) ----------------------------------------
-# The dG_ref that anchor each residue's intrinsic pKa ship with Protonica, already calibrated for the
-# amber10 / TIP3P combination used here, so the pKa are quantitative out of the box. To run on your
-# own calibration instead (dev/calibration/run_calibration.py, or a different force field / water model), drop
-# its reference_energies.json next to this script: the simulation then takes that table in place of
-# the shipped one.
-reference = os.path.join(_HERE, "reference_energies.json")
-if os.path.exists(reference):
-    print(f"Using dG_ref from {os.path.basename(reference)} (in place of the shipped calibration)")
-else:
-    reference = None                                 # the shipped table
-    print("Using Protonica's shipped dG_ref (calibrated for amber10 / TIP3P)")
+# The simulation. All atoms move while a switch changes the charges of a site (freeze=None), which gives the
+# highest acceptance. It is exact for moves of one site, so the moves that pass a proton between two sites are
+# off (pairProbability=0.0). Reference energies of your own would be given as referenceEnergies="my_table.json".
+sites = modeller.getTitrationSites()
+simulation = CpHSimulation(modeller.topology, system, integrator, sites, pH=pH, titrationInterval=titrationInterval,
+                           engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0),
+                           platform=platform, platformProperties=properties)
+simulation.context.setPositions(modeller.positions)
+print(f"Lysozyme at pH {pH:g}: {system.getNumParticles()} atoms, {len(sites)} titratable sites, seed {simulation.seed}")
 
-# The constant-pH simulation ties topology, system, integrator and titratable sites together.
-# freeze=None lets the WHOLE system relax during each NCMC switch -- the narrowest work
-# distributions and the highest acceptance -- and is legal exactly because the move set
-# proposes single-site moves only (pairProbability=0): a single-site proposal density reads
-# no geometry, so nothing the switch moves can break detailed balance. This is the combination
-# the Crooks fluctuation-theorem campaign certified on all six reference compounds.
-# PairTransfer moves under freeze=None are an open methods question; to trade this for paired
-# proton transfers, use freeze="solute" (or "titratable") with the default move set instead.
-# titrationInterval is the number of MD steps between two titration sweeps in sim.run().
-sim = CpHSimulation(modeller.topology, system, integrator, sites,
-                    titrationInterval=md_steps_per_sweep,
-                    platform=platform, platformProperties=properties, engine=NCMCEngine(freeze=None),
-                    moveSet=MoveSet(pairProbability=0.0), referenceEnergies=reference)
-sim.context.setPositions(modeller.positions)
-# The simulation drew a seed for its random numbers (none was passed); with seed= that number, a
-# simulation built on the same structure draws them again.
-print(f"Seed of this run's random numbers: {sim.seed}")
+simulation.minimizeEnergy()
+simulation.context.setVelocitiesToTemperature(temperature)
+simulation.step(50_000)                 # 100 ps of dynamics alone: the box takes its density at 1 bar
+simulation.run(equilibrationSweeps*titrationInterval)
 
-
-sim.pH = pH
-
-# ---- Minimise and equilibrate -------------------------------------------
-print("Minimizing energy")
-sim.minimizeEnergy()
-sim.context.setVelocitiesToTemperature(temperature, sim.random.randrange(1, 2**31))
-
-# Relax the density once before any titration is attempted, matching the calibration's own
-# 100 ps constant-pressure relaxation, so the box the acceptance ratios see is the equilibrated
-# one rather than the packing transient.
-print("Relaxing the box at 1 bar (50000 steps, 100 ps)")
-sim.step(50000)
-
-# run(n) is n steps of dynamics with a titration sweep at every multiple of titrationInterval.
-print(f"Equilibrating ({equilibration_sweeps} unlogged sweeps at pH {pH:g})")
-sim.run(equilibration_sweeps * md_steps_per_sweep)
-
-# ---- Production: run constant-pH MD and record the protonation states ---
-# The log is a reporter, like a trajectory's: every md_steps_per_sweep it records the state of
-# every titratable residue (before the sweep of that step, so a record describes the same instant
-# as a trajectory frame written at that step).
-output = f"protonation_data_pH_{pH:g}.pro"           # written to the current directory
-print(f"Running constant-pH MD at pH {pH:g}  ({production_sweeps} logged sweeps -> {output})")
-sim.resetTitrationStatistics()
-sim.reporters.append(ProtonationReporter(output, md_steps_per_sweep, systemName="HEWL_4LYT"))
-sim.run(production_sweeps * md_steps_per_sweep)
-print(f"Done, {sim.getTitrationStatistics()}.")
-
-# Particle-mesh-Ewald parameters actually used (as in a standard OpenMM script).
-forces = {sim.system.getForce(i).__class__.__name__: sim.system.getForce(i)
-          for i in range(sim.system.getNumForces())}
-separation, nx, ny, nz = forces["NonbondedForce"].getPMEParametersInContext(sim.context)
-print(f"PME: separation {separation}, grid {nx} x {ny} x {nz}")
+simulation.reporters.append(ProtonationReporter(f"protonation_data_pH_{pH:g}.pro", titrationInterval))
+simulation.reporters.append(StateDataReporter(stdout, 50*titrationInterval, step=True, temperature=True,
+                                              density=True, elapsedTime=True))
+simulation.run(productionSweeps*titrationInterval)
+print(simulation.getTitrationStatistics())

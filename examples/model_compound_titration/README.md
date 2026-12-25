@@ -2,20 +2,22 @@
 
 *A Protonica example ([more examples](../README.md)).*
 
-This is the shortest constant-pH calculation in Protonica. It titrates a single capped model compound
-(`ACE-<residue>-NME`) at the pH where the residue is half protonated (its model-compound pKa; for
-histidine the macroscopic pKa of its two channels), where the calibrated reference energies supplied
-with the package give a protonated fraction of about one half.
-
-Choose the residue (`ASP`, `CYS`, `GLU`, `HIS`, `LYS` or `TYR`) and the engine (`ncmc` or `hybrid`)
-at the top of [`titrate_model_compound.py`](titrate_model_compound.py), and run it:
+The shortest constant-pH script: one residue between two caps (`ACE-<residue>-NME`) in a box of water, at its
+pKa. There it holds its proton half of the time, so the protonated fraction that the script prints at its end
+should be about one half.
 
 ```bash
 python titrate_model_compound.py
 ```
 
-The script builds the solvated model compound in a single call to `buildSolvatedModelCompound`,
-relaxing its density at 1 bar as the reference energies were calibrated, writes the sampled protonation
-states to `protonation_data_ACE-<residue>-NME.pro`, and prints the protonated fraction with its block
-error (via `protonica.analysis`). Short runs scatter around one half; the shipped values were validated
-to within 0.02 pKa with much longer ones.
+Set the residue (`ASP`, `CYS`, `GLU`, `HIS`, `LYS` or `TYR`) and the pH at the top of
+[`titrate_model_compound.py`](titrate_model_compound.py). The rest is an OpenMM script, to be read from top to
+bottom: the structure with its hydrogens and water, the system, the integrator, the simulation, and a reporter
+that records the protonation states in `states.pro`.
+
+A run this short scatters around one half. The reference energies that come with Protonica were validated to
+within 0.02 pKa with much longer ones. (Histidine can lose its proton at two places, and is half protonated at the
+pKa of both together, 6.4.)
+
+For a titration curve, run it at several pH values, with a log of its own for each, and fit them all with one
+command: `protonica analyze "states_pH_*.pro"`.

@@ -41,7 +41,7 @@ NCMC engine and for the hybrid engine with OBC1.
 A reference energy depends on the temperature too, and the bundled tables were calibrated at 298.15 K.
 A simulation at another temperature uses its table all the same, and a `UserWarning` says so if the two
 are more than 2 K apart (300 K passes for 298.15 K). For accurate values at 310 K, calibrate there
-(`calibrateReferenceEnergies(..., temperature=310 * unit.kelvin)`, see {doc}`calibration`) and pass the
+(`calibrateReferenceEnergies(..., temperature=310*kelvin)`, see {doc}`calibration`) and pass the
 table; the model p$K_\mathrm{a}$ values, which are those of 25 °C, move with the temperature as well. What
 is not compared is the salt in the box with the ionic strength that a table records (none, for the
 bundled table of the NCMC engine).
@@ -140,7 +140,7 @@ from openmm import unit as u
 from protonica import MoveSet
 
 sim = CpHSimulation(topology, system, integrator, sites,
-                    moveSet=MoveSet(pairProbability=0.25, cutoff=0.2 * u.nanometer))
+                    moveSet=MoveSet(pairProbability=0.25, cutoff=0.2*nanometers))
 ```
 
 `pairProbability` is the chance that a site with an eligible, still-unpaired neighbor titrates as a pair

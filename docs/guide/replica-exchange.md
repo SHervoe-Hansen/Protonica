@@ -32,18 +32,24 @@ decisions without a coordinator.
 
 ```python
 from mpi4py import MPI
-from protonica import CpHSimulation, PHReplicaExchange, ProtonationReporter, replicaPlatform
+from openmm import *
+from openmm.app import *
+from openmm.unit import *
+from protonica import *
 
+comm = MPI.COMM_WORLD
 ladder = [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8]          # one pH per rank
 platform, properties = replicaPlatform()                  # a GPU for each rank
 sim = CpHSimulation(topology, system, integrator, sites, titrationInterval=250,
                     platform=platform, platformProperties=properties)
 ...                                                       # minimized and equilibrated as usual
 remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log")   # rank r starts at ladder[r]
-sim.reporters.append(ProtonationReporter(f"replica_{MPI.COMM_WORLD.rank}.pro", 250))
+sim.reporters.append(ProtonationReporter(f"replica_{comm.rank}.pro", 250))
 remd.run(75_000_000)                # 150 ns: every 250 steps a sweep, then a round of swaps
 print(remd.acceptance)              # swap acceptance per neighbour pair
 ```
+
+`examples/protein_ph_remd/run_ph_remd.py` is a complete script, for lysozyme.
 
 `remd.run(n)` is the simulation's own `run(n)` with the swaps added: `n` steps of dynamics, a
 titration sweep whenever the step count reaches a multiple of the simulation's `titrationInterval`,
@@ -79,8 +85,8 @@ modeller = None
 if comm.rank == 0:
     modeller = CpHModeller(pdb.topology, pdb.positions)
     modeller.addTitratableHydrogens(forcefield, residues=["ASP", "GLU", "HIS"])
-    modeller.addSolvent(forcefield, padding=1.0 * unit.nanometers, ionicStrength=0.1 * unit.molar)
-modeller = comm.bcast(modeller, root=0)                   # comm = MPI.COMM_WORLD
+    modeller.addSolvent(forcefield, padding=1.0*nanometers, ionicStrength=0.1*molar)
+modeller = comm.bcast(modeller)
 ```
 
 Each replica's log records, every 250 steps here, the pH the replica ran at and its protonation
@@ -91,9 +97,8 @@ series per pH before fitting the titration curves:
 protonica analyze "replica_*.pro" --out-prefix my_protein
 ```
 
-The example `examples/protein_ph_remd/` runs lysozyme this way, after Swails, York and Roitberg
-(*J. Chem. Theory Comput.* 2014, **10**, 1341), and reaches an RMSE of about 1.1 pKa against
-experiment (theirs, with Amber: 0.9).
+The example runs lysozyme this way, after Swails, York and Roitberg (*J. Chem. Theory Comput.* 2014, **10**,
+1341), and reaches an RMSE of about 1.1 pKa against experiment (theirs, with Amber: 0.9).
 
 The swap acceptance falls as the ladder spacing and the number of titrating sites grow. If a pair's
 acceptance in `remd.acceptance` drops toward zero, the ladder is too coarse there and the replicas
@@ -121,14 +126,10 @@ simulation step and time, the pH, and the state of every titratable residue. Rec
 log describes frame $i$ of the trajectory.
 
 ```python
-from openmm import app
-from protonica import ProtonationReporter, FrameLogReporter
-
-rank = MPI.COMM_WORLD.rank
 remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log")
-sim.reporters.append(FrameLogReporter(app.XTCReporter(f"replica_{rank}.xtc", 5000),
-                                      f"replica_{rank}.frames.pro"))
-sim.reporters.append(ProtonationReporter(f"replica_{rank}.pro", 250))
+sim.reporters.append(FrameLogReporter(XTCReporter(f"replica_{comm.rank}.xtc", 5000),
+                                      f"replica_{comm.rank}.frames.pro"))
+sim.reporters.append(ProtonationReporter(f"replica_{comm.rank}.pro", 250))
 remd.run(75_000_000)
 ```
 
@@ -243,25 +244,31 @@ the exchange log, which knows which replica was at which pH, where the alternati
 many swaps were tried and accepted. One script serves the first job and all that follow it:
 
 ```python
-import sys
+from os.path import exists
 
-comm = MPI.COMM_WORLD
-job = int(sys.argv[1])                                     # 1, 2, 3, ...
-restart = f"replica_{comm.rank}.chk"                       # every replica has a file of its own
+continued, job = exists("exchange.log"), 1                 # is there a run to go on with?
+while exists(f"job{job}_replica_0.pro"):                   # the jobs count themselves
+    job += 1
+continued, job = comm.bcast((continued, job))
 
 sim = ...                                                  # build as before
-if job == 1:
-    ...                                                    # minimize and equilibrate
-else:
+restart = f"replica_{comm.rank}.chk"                       # every replica has a file of its own
+if continued:
     sim.loadCheckpoint(restart)
+else:
+    ...                                                    # minimize and equilibrate
+    sim.saveCheckpoint(restart)
 
-remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log", resume=job > 1)
+remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log", resume=continued)
 name = f"job{job}_replica_{comm.rank}"                     # and every job writes output of its own
-sim.reporters.append(FrameLogReporter(app.XTCReporter(f"{name}.xtc", 5000), f"{name}.frames.pro"))
+sim.reporters.append(FrameLogReporter(XTCReporter(f"{name}.xtc", 5000), f"{name}.frames.pro"))
 sim.reporters.append(ProtonationReporter(f"{name}.pro", 250))
 
-remd.runForClockTime(23.5 * unit.hours, checkpointFile=restart, checkpointInterval=1 * unit.hours)
+remd.runForClockTime(23.5*hours, checkpointFile=restart, checkpointInterval=1*hours)
 ```
+
+The same job script can then be submitted again and again, or in a chain. The example does this; its first job
+writes the solvated structure to a file as well, from which the later ones build the simulation.
 
 {meth}`~protonica.replica_exchange.PHReplicaExchange.runForClockTime` runs as `run` does until the time is up,
 and writes the files that the next job loads, at the end and, with `checkpointInterval`, on the way. It goes by
@@ -280,12 +287,12 @@ With `run`, the script saves the files itself once it has returned.
 
 `resume=True` gives every replica the pH that the exchange log has for the step it stands at, so load its file
 before the `PHReplicaExchange` is made. When the job before ended by itself, that is the last round in the log. When
-it was killed, the log goes on past the files. The replicas then continue from the round their files are of, the
-rounds after it are made again, and a warning names the round. For the same reason every job writes output of its
-own: the files of a killed job hold steps that the next one makes again, and a file that is appended to would hold
-them twice. (Replicas restored from coordinates alone stand at step 0, before every round. They continue at the pH
-of the log's last round, and a warning says that the steps are numbered a second time; set `sim.currentStep` to go
-on counting.)
+it was killed, the log goes on past the files. The replicas then continue from the round their files are of (or from
+the start, if they are of the equilibration), the rounds after it are made again, and a warning names the round. For
+the same reason every job writes output of its own: the files of a killed job hold steps that the next one makes
+again, and a file that is appended to would hold them twice. (Replicas restored from coordinates alone stand at step
+0, before every round. They continue at the pH of the log's last round, and a warning says that the steps are
+numbered a second time; set `sim.currentStep` to go on counting.)
 
 The analysis takes the logs of all jobs at once, as every record holds its pH. The trajectories are sorted one job
 at a time, since frames are matched by their step:

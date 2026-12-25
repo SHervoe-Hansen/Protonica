@@ -16,21 +16,21 @@ The reference energies $\Delta G_\text{ref}$ ship calibrated for the amber10/TIP
 here, so no separate calibration step is required. Calibrating for another force field is described in
 {doc}`calibration`. The flow is then two steps:
 
-1. **Run** one independent simulation per pH. Set the `pH` at the top of the script, or through the
-   `$PH` environment variable, and run it once per pH. Each run writes
-   `protonation_data_pH_<pH>.pro` to the working directory:
+1. **Run** one independent simulation per pH, in the example's folder. Set the `pH` at the top of the
+   script, or through the `$PH` environment variable, and run it once per pH. Each run writes
+   `protonation_data_pH_<pH>.pro`:
 
    ```bash
-   PH=7 python examples/anniversary_hewl/run_hewl.py
+   cd examples/anniversary_hewl
+   PH=7 python run_hewl.py
    ```
 
 2. **Analyze** by fitting a Hill titration curve per site and comparing with experiment:
 
    ```bash
-   python examples/anniversary_hewl/analyze_hewl.py
+   python analyze_hewl.py
    ```
 
    This writes `hewl_titration.csv`, `hewl_pka.json`, and `hewl_titration_curves.png`.
 
-See `examples/anniversary_hewl/README.md` for the full details, including how the AMBER constant-pH
-residue names (`AS4` and `GL4`) are normalized so that OpenMM can bond the chain.
+See `examples/anniversary_hewl/README.md` for the full details.

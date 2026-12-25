@@ -1,8 +1,9 @@
 # Protonica examples
 
-This directory collects self-contained scripts, written in an instructive OpenMM/Protonica style,
-that may be copied and adapted as starting points for your own systems. Each example is kept in its
-own folder together with a short description.
+This directory collects self-contained scripts that may be copied and adapted as starting points for your
+own systems. They are written as OpenMM scripts are, to be read from top to bottom, with what is most often
+changed in a block at the top. Each example is kept in its own folder together with a short description, and
+is run in that folder.
 
 ## Getting started
 
@@ -13,7 +14,7 @@ copied and modified for a new system.
 
 | example                                                  | system                                                      |
 |----------------------------------------------------------|-------------------------------------------------------------|
-| [`model_compound_titration/`](model_compound_titration/) | capped model compound (`ASP` `CYS` `GLU` `HIS` `LYS` `TYR`), either engine |
+| [`model_compound_titration/`](model_compound_titration/) | capped model compound (`ASP` `CYS` `GLU` `HIS` `LYS` `TYR`) at its pKa |
 | [`protein_ph_remd/`](protein_ph_remd/)                   | lysozyme over pH −3 to 8 by pH replica exchange (hybrid engine) |
 
 ## Anniversary systems

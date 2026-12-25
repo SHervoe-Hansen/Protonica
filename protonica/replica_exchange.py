@@ -952,19 +952,20 @@ class PHReplicaExchange:
         row, again = len(log) - 1, ""
         if step < int(log.steps[row]):
             # The log goes on past the files the replicas come from. It knows where each of them was
-            # at their step, which is after the last round at or before it. (The start is not taken
-            # for one: step 0 is also where a simulation stands that was given its coordinates and
-            # not its step counter.)
+            # at their step, which is after the last round at or before it, or at the start. (Step 0
+            # says nothing: there a simulation stands as well that was given its coordinates and not
+            # its step counter.)
             ends = (f"{path} ends with round {int(log.rounds[row])} at MD step {int(log.steps[row])}, and "
                     f"this run starts at step {step}, before it. ")
-            before = np.flatnonzero(log.steps[1:] <= step)
+            before = np.flatnonzero(log.steps <= step) if step > 0 else ()
             if len(before):
-                row = int(before[-1]) + 1
+                row = int(before[-1])
                 again = self._roundLine(log.rounds[row], log.steps[row], log.times[row], log.pHIndex[row])
                 more = int(log.rounds[-1] - log.rounds[row])
+                place = f"round {int(log.rounds[row])}" if log.rounds[row] else "the start of the run"
                 message = (
-                    f"{ends}The replicas continue from round {int(log.rounds[row])} (MD step "
-                    f"{int(log.steps[row])}), at the pH it left them at, and the "
+                    f"{ends}The replicas continue from {place} (MD step {int(log.steps[row])}), at the pH "
+                    f"they had then, and the "
                     f"{'round' if more == 1 else f'{more} rounds'} after it "
                     f"{'is' if more == 1 else 'are'} made again. Let the replicas write new files: those of "
                     f"the run before hold steps after {step} already. (If the replicas do stand where that "

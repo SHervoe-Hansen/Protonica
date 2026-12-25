@@ -89,11 +89,11 @@ option of its own. In the example driver
 `examples/protein_ph_remd/run_ph_remd.py`, set
 
 ```python
-GPUS_PER_NODE = 1                     # Miyabi-G: one GH200 per node
+gpusPerNode = 1                       # Miyabi-G: one GH200 per node
 ```
 
 in its `EDIT ME` block, and the run refuses to start with two ranks on a node (as `mpiprocs=2` would
-give). Each rank then uses device 0, the node's only GPU. The driver's `PH_LADDER` needs one value
+give). Each rank then uses device 0, the node's only GPU. The driver's `ladder` needs one value
 per rank, that is, one per node: the example's twelve values from −3 to 8 take `select=12`, and
 `select=24` takes the same range in steps of 0.48, `[-3 + 11 * i / 23 for i in range(24)]`. The
 driver stops at once when the count does not match.
@@ -126,7 +126,7 @@ instead, or pass values as command-line arguments. PBS also starts the job in `$
 Both scripts expect the driver and its structure (`run_ph_remd.py` and `3LZT.pdb` from the example,
 or your own) in the submission directory, read the number of nodes from the allocation, and start one
 rank per node. Replace `hpXXXXXX` with your group. The test takes two nodes of the `debug-g` queue for
-two minutes:
+three minutes. Give it a directory of its own: the driver goes on with a run that it finds.
 
 ```bash
 #!/bin/bash
@@ -139,7 +139,7 @@ two minutes:
 #PBS -j oe
 #
 # debug-g: up to 16 nodes for 30 minutes, a wait of minutes to an hour. Two nodes on purpose: the launch line
-# must put one rank on each node, which a 1-node test cannot check. The run itself takes ~2 minutes.
+# must put one rank on each node, which a 1-node test cannot check. The run itself takes ~3 minutes.
 
 cd "$PBS_O_WORKDIR"                   # PBS starts the job in $HOME
 source ~/.bashrc                      # conda's init block
@@ -151,11 +151,11 @@ echo "$NODES node(s) x 1 GH200 -> $NODES replicas, one per node:"; cat "$PBS_NOD
 nvidia-smi --query-gpu=index,name,driver_version,compute_mode --format=csv
 python -c "import openmm as mm; print('OpenMM', mm.__version__, [mm.Platform.getPlatform(i).getName() for i in range(mm.Platform.getNumPlatforms())])"
 
-# A copy of the driver with two pH values, one GPU per node, 0.1 ns of equilibration and of exchange.
-sed -e 's/^PH_LADDER = .*/PH_LADDER = [2, 6]/' \
-    -e 's/^GPUS_PER_NODE = .*/GPUS_PER_NODE = 1/' \
-    -e 's/^EQUILIBRATION_NS = .*/EQUILIBRATION_NS = 0.1/' \
-    -e 's/^PRODUCTION_NS = .*/PRODUCTION_NS = 0.1/' run_ph_remd.py > run_ph_remd_test.py
+# A copy of the driver with two pH values, one GPU per node, 0.1 ns of equilibration and 3 minutes in all.
+sed -e 's/^ladder = .*/ladder = [2, 6]/' \
+    -e 's/^gpusPerNode = .*/gpusPerNode = 1/' \
+    -e 's/^equilibrationTime = .*/equilibrationTime = 0.1*nanoseconds/' \
+    -e 's/^jobTime = .*/jobTime = 3*minutes/' run_ph_remd.py > run_ph_remd_test.py
 
 # The proof: one python process on this node's GPU while it runs, and afterwards one "GPU 0 of <node>"
 # line per node, all different (each replica reports its GPU and node when it starts).
@@ -185,9 +185,9 @@ GPU`.
 #PBS -N phremd
 #PBS -j oe
 #
-# The one knob is select=N, the number of nodes: N nodes -> N replicas, and the driver's PH_LADDER
-# must have N values, with GPUS_PER_NODE = 1. regular-g sorts jobs by size into small-g (1-16 nodes),
-# medium-g (17-64) and large-g (65-128), all limited to 48 h.
+# The one knob is select=N, the number of nodes: N nodes -> N replicas, and the driver's ladder
+# must have N values, with gpusPerNode = 1. regular-g sorts jobs by size into small-g (1-16 nodes),
+# medium-g (17-64) and large-g (65-128), all limited to 48 h. The driver stops after its jobTime.
 
 cd "$PBS_O_WORKDIR"                   # PBS starts the job in $HOME
 source ~/.bashrc                      # conda's init block
@@ -210,6 +210,10 @@ allows for up to 16 nodes: all twelve replicas reported twelve different nodes, 
 cancelled. Jobs with these directives in `regular-g`, of 12 and 24 nodes and up to 46 hours, have run
 the group's production.
 
+To go on, submit the same script again from the same directory. The driver finds the run by its
+`exchange.log`, continues it, and numbers its files (`job2_replica_0.pro` and so on), so jobs can also be
+queued in a chain, `qsub -W depend=afterany:<id> phremd.sh`.
+
 ## Good to know
 
 ### Queues
@@ -227,17 +231,17 @@ Submit to `regular-g`; the size picks the sub-queue, and `qstat` lists the job u
 --rsc -x` prints these limits as they stand, and `qstat --limit` how many jobs and nodes the project
 may have at once. A job's cost is one token per node-hour (`qstat` shows them next to each job: a
 12-node run of 1.12 h cost 13.4), so a 24-replica day costs 576 tokens. Ask for the queue's full
-walltime and let the driver's own budget end the run: the projected start time `qstat` prints in
+walltime and let the driver's own `jobTime` end the run: the projected start time `qstat` prints in
 parentheses is pessimistic (jobs projected 15 h ahead have started after 4–6 h), and a run killed at
-the walltime leaves nothing but its logs. The header of `qstat` names the next scheduled stop of the
-machine; plan the walltime around it.
+the walltime loses what it made since it last saved its restart files, up to an hour. The header of
+`qstat` names the next scheduled stop of the machine; plan the walltime around it.
 
 ### Output files
 
 With `-j oe`, the job writes one file, `<name>.o<id>`, into the directory `qsub` ran in, with stderr
 merged into it; it is visible while the job runs. Without `-j oe` there is also `<name>.e<id>`.
 Python's own output appears line by line because the drivers print with `flush=True`. The replica
-logs (`protonation_data_replica_<rank>.pro`) go wherever the driver writes them, that is, the
+logs (`job1_replica_<rank>.pro`) go wherever the driver writes them, that is, the
 submission directory for the example.
 
 ### Speed
@@ -267,12 +271,12 @@ Every replica reports the same pH, or `comm.size` is 1
 : `mpi4py` was built against another MPI than HPC-X. Rebuild it with `OMPI_CC=gcc MPICC=$(which
   mpicc) pip install --no-binary=mpi4py mpi4py` and check `MPI.Get_library_version()` under `mpirun`.
 
-`2 ranks on this node (mgNNNN), but GPUS_PER_NODE = 1: start 1 ranks per node`
+`2 ranks on this node (mgNNNN), but gpusPerNode = 1: start 1 ranks per node`
 : The job asked for `mpiprocs=2`: `$PBS_NODEFILE` then lists each node twice, `NODES` is doubled,
   and PBS maps two ranks per node. With one GPU per node it must be `select=N:mpiprocs=1`.
 
 `Launch one MPI rank per pH value: mpirun -n 12 python -m mpi4py run_ph_remd.py`
-: `select=N` and the length of `PH_LADDER` differ; `NODES` is read from the allocation, so change the
+: `select=N` and the length of `ladder` differ; `NODES` is read from the allocation, so change the
   ladder or `select`.
 
 `OpenMM finds no GPU, so the replicas run on the CPU`, or `CUDA` is missing from the platform list
@@ -290,5 +294,5 @@ Every replica reports the same pH, or `comm.size` is 1
 
 ```{seealso}
 {doc}`../guide/replica-exchange` for what the exchange does and how to analyse its logs, and
-{doc}`../hybrid-quickstart` for the titration itself.
+{doc}`../guide/hybrid-solvent` for the engine that the example titrates with.
 ```

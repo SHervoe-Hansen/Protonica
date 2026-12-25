@@ -59,14 +59,15 @@ crash-safe log by a reporter.
 
 ## Quick links
 
-- If you are new to Protonica, begin with {doc}`installation` and {doc}`quickstart`; to titrate a
-  protein with the hybrid explicit/GB engine, follow {doc}`hybrid-quickstart`.
+- If you are new to Protonica, begin with {doc}`installation` and {doc}`quickstart`; if you know OpenMM,
+  {doc}`guide/coming-from-openmm` lists what is different.
 - For running a complete system or calibrating a force field, see the {doc}`guide/index`.
 - To run on a cluster, the {doc}`supercomputers/index` pages record what each machine needs and the
   job scripts tested on it: {doc}`SQUID <supercomputers/squid>` and {doc}`Miyabi-G <supercomputers/miyabi-g>`.
 - The {doc}`theory/index` describes the method: the acceptance criterion, NCMC switching, and
   $\Delta G_\text{ref}$ calibration.
-- The {doc}`api/index`, generated from the source, documents the individual classes and functions.
+- The {doc}`api/index`, generated from the source, documents the classes and functions that a script uses, by
+  task.
 
 ```{toctree}
 :hidden:
@@ -74,7 +75,6 @@ crash-safe log by a reporter.
 
 installation
 quickstart
-hybrid-quickstart
 ```
 
 ```{toctree}
@@ -103,4 +103,5 @@ theory/index
 :caption: Reference
 
 api/index
+internals/index
 ```

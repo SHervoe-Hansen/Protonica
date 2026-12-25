@@ -45,75 +45,54 @@ protonation states are written to the protonation log by a reporter, described
 
 ## Building a system
 
-Two routes produce a ready-to-run {class}`~protonica.cphsimulation.CpHSimulation`. The short route is a
-single call for a capped model compound, whereas the long route spells out every step and generalizes to
-a whole protein.
+A simulation is built as in an OpenMM script. Read the coordinates, make the residues titratable with
+{class}`~protonica.modeller.CpHModeller`, which adds the titratable protons, solvate, take the titration sites, build
+the `System`, construct the integrator, and hand everything to {class}`~protonica.cphsimulation.CpHSimulation`:
+
+```python
+from openmm import *
+from openmm.app import *
+from openmm.unit import *
+from protonica import *
+
+temperature = 298.15*kelvin
+
+pdb = PDBFile("protein.pdb")
+forcefield = CpHForceField("amber10-constph.xml", "tip3p.xml")
+
+modeller = CpHModeller(pdb.topology, pdb.positions)
+modeller.addTitratableHydrogens(forcefield, pH=7.0)     # all that the force field titrates
+modeller.addSolvent(forcefield, model="tip3p", padding=1.2*nanometers, neutralize=False)
+sites = modeller.getTitrationSites()                    # after the last structural change
+
+system = forcefield.createSystem(modeller.topology, nonbondedMethod=PME,
+                                 nonbondedCutoff=1.0*nanometers, constraints=HBonds)
+system.addForce(MonteCarloBarostat(1.0*bar, temperature))
+integrator = LangevinMiddleIntegrator(temperature, 1.0/picosecond, 2.0*femtoseconds)
+
+sim = CpHSimulation(modeller.topology, system, integrator, sites, pH=7.0)
+sim.context.setPositions(modeller.positions)
+```
+
+A structure with crystal waters or ligands is cleaned first, with the methods that `CpHModeller` has from OpenMM's
+`Modeller` (`modeller.deleteWater()`, `modeller.delete(...)`). A box with salt (`ionicStrength=0.1*molar`) needs
+parameters for its ions, `ions_jc_tip3p.xml` for TIP3P, named with the other files of the force field.
+
+The conditions matter as much as the force field. The reference energies that ship with Protonica were calibrated
+with PME and a cutoff of 1.0 nm, at 298.15 K and 1 bar. Without the barostat the box keeps the density that
+`addSolvent` packs it with, which is several percent too low and shifts the pKa of a carboxylate by a few tenths.
 
 The arguments with a dimension that this guide uses (`padding`, `nonbondedCutoff`, `pressure`,
 `ionicStrength`, `temperature`, the move set's `cutoff`, the hybrid engine's `saltConcentration`)
-take an `openmm.unit` quantity, as OpenMM's own arguments do: `padding=1.2 * u.nanometer`,
-`pressure=1.0 * u.bar`, `ionicStrength=0.15 * u.molar`. A bare number is read in the unit OpenMM
+take an `openmm.unit` quantity, as OpenMM's own arguments do: `padding=1.2*nanometers`,
+`pressure=1.0*bar`, `ionicStrength=0.15*molar`. A bare number is read in the unit OpenMM
 would read it in (nm, bar, K, mol/L, and radians for an angle). What comes back, the fields of a
 result or an attribute such as `MoveSet.cutoff`, is a plain number in the unit its description
 gives.
 
-### A model compound (short route)
-
-{func}`~protonica.calibration.buildSolvatedModelCompound` takes a capped single residue
-(`ACE-<residue>-NME`), adds its titratable protons, solvates it in a PME water box, builds the `System`,
-and returns a minimized simulation. It is the quickest way to exercise the machinery, and it is what the
-{doc}`../quickstart` uses:
-
-```python
-from openmm import app, unit as u
-from protonica import DATA_DIR, CpHForceField
-from protonica.calibration import buildSolvatedModelCompound
-
-ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
-sim = buildSolvatedModelCompound(
-    app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")), ff,
-    extraForcefieldFiles=["tip3p.xml"], padding=1.2 * u.nanometer, temperature=298.15 * u.kelvin,
-)
-```
-
-By default every titratable residue in the structure is activated. Passing `residues=[...]`, a list
-of residue names (`["ASP", "GLU"]`) or of `Residue` objects of the structure's topology, restricts the
-set, and `termini=True` adds the chain termini where the force field titrates them (both as
-{meth}`~protonica.modeller.CpHModeller.addTitratableHydrogens` takes them). The call also exposes the box padding, the water model,
-the nonbonded cutoff, the constraints, and whether to neutralize the box with an explicit co-ion at
-build time. The reference energies are found from what was built: the force field of the sites, the
-water model and the engine (see {doc}`titration-settings`). Tables are bundled for amber10 in TIP3P
-only, so another water model here needs a table of its own, passed as `referenceEnergies=`.
-
-### A protein (long route)
-
-For a full structure the steps are explicit. Read the coordinates, make the residues titratable with
-{class}`~protonica.modeller.CpHModeller`, which adds the titratable protons, solvate, take the
-titration sites, build the `System`, construct the integrator, and hand everything to
-{class}`~protonica.cphsimulation.CpHSimulation`.
-
-```python
-import openmm as mm
-from openmm import app, unit as u
-from protonica import DATA_DIR, CpHForceField, CpHModeller, CpHSimulation
-
-pdb = app.PDBFile("protein.pdb")
-
-forcefield = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
-forcefield.loadFile("tip3p.xml")                     # water and ion templates (shipped with OpenMM)
-
-modeller = CpHModeller(pdb.topology, pdb.positions)
-modeller.addTitratableHydrogens(forcefield, pH=7.0)  # every side chain the force field titrates
-modeller.addSolvent(forcefield, model="tip3p", padding=1.2 * u.nanometers, neutralize=False)
-sites = modeller.getTitrationSites()                 # after the last change to the structure
-
-system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME,
-                                 nonbondedCutoff=1.0 * u.nanometers,
-                                 constraints=app.HBonds, rigidWater=True)
-integrator = mm.LangevinMiddleIntegrator(298.15 * u.kelvin, 1.0 / u.picosecond, 2.0 * u.femtoseconds)
-sim = CpHSimulation(modeller.topology, system, integrator, sites, pH=7.0)
-sim.context.setPositions(modeller.positions)
-```
+The reference energies are found from what was built: the force field of the sites, the water model and the engine
+(see {doc}`titration-settings`). Tables are bundled for amber10 in TIP3P only, so another water model or force
+field needs a table of its own, passed as `referenceEnergies=`.
 
 The integrator is the one any OpenMM script builds. The simulation wraps it together with the
 propagator of the titration switches and takes over its temperature, friction, step size, constraint
@@ -133,13 +112,12 @@ for mixed precision:
 
 ```python
 sim = CpHSimulation(modeller.topology, system, integrator, sites, pH=7.0,
-                    platform=mm.Platform.getPlatformByName("CUDA"),       # or "HIP", "OpenCL"
+                    platform=Platform.getPlatformByName("CUDA"),          # or "HIP", "OpenCL"
                     platformProperties={"Precision": "mixed"})
 ```
 
-`buildSolvatedModelCompound` and `calibrateReferenceEnergies` take the same two arguments, and the replicas of a
-pH replica exchange get theirs from {func}`~protonica.replica_exchange.replicaPlatform`. The CPU platform has
-no such choice to make.
+The replicas of a pH replica exchange get theirs from {func}`~protonica.replica_exchange.replicaPlatform`. The CPU
+platform has no such choice to make.
 
 {meth}`~protonica.modeller.CpHModeller.addTitratableHydrogens` makes titratable every aspartate,
 glutamate, histidine, lysine, cysteine, and tyrosine that the force field has protonation states for.
@@ -175,27 +153,29 @@ recorded in production:
 ```python
 sim.pH = 7.0
 sim.minimizeEnergy()
-sim.context.setVelocitiesToTemperature(298.15 * u.kelvin)
+sim.context.setVelocitiesToTemperature(temperature)
+sim.step(50_000)                                # 100 ps of dynamics alone, for the density
 
 sim.titrationInterval = 1000
-sim.run(20_000)                                      # equilibration: 20 sweeps, nothing recorded
+sim.run(20_000)                                 # equilibration: 20 sweeps, nothing recorded
 
 sim.resetTitrationStatistics()
 sim.reporters.append(ProtonationReporter("states.pro", 1000, systemName="protein"))
-sim.run(2_000_000)                                   # production: 2000 sweeps, 2000 records
+sim.run(2_000_000)                              # production: 2000 sweeps, 2000 records
 print(sim.getTitrationStatistics())
 ```
 
 The argument of `run` is a number of MD steps, and `titrationInterval` sets how much dynamics separates
-one sweep from the next. With a 2 fs step, 1000 steps corresponds to 2 ps. A barostat added to the
-`System` in the usual way (`system.addForce(MonteCarloBarostat(...))`) needs no further attention, and
-neither does an `AndersenThermostat`: both act during the dynamics and are held inactive for the
-duration of every switch, which runs at constant volume and with momenta of its own.
+one sweep from the next. With a 2 fs step, 1000 steps corresponds to 2 ps. The barostat needs no
+further attention, and neither would an `AndersenThermostat`: both act during the dynamics and are held inactive
+for the duration of every switch, which runs at constant volume and with momenta of its own.
 
 {meth}`~protonica.cphsimulation.CpHSimulation.getTitrationStatistics` says how many moves the run
-attempted and how many it accepted. The acceptance rate is the first quantity to check, since a low value
-points to a poorly tuned switch rather than to the physics (see {doc}`titration-settings`). Printed, the
-statistics are one line; the numbers are its attributes:
+attempted and how many it accepted. The acceptance rate is the first quantity to check. For a model compound at its
+pKa a low value points to a poorly tuned switch rather than to the physics (see {doc}`titration-settings`). In a
+protein it is typically a few percent, as most sites are far from their pKa at any one pH and rightly refuse to
+change; what counts there is how often each site changes ([below](#is-it-converged)). Printed, the statistics are
+one line; the numbers are its attributes:
 
 ```python
 statistics = sim.getTitrationStatistics()
@@ -232,7 +212,7 @@ that does not exist, say), which is looked at before the run and not at the firs
 budget would be spent with nothing to continue from.
 
 ```python
-sim.runForClockTime(23.5 * u.hour, checkpointFile="run.chk", checkpointInterval=1 * u.hour)
+sim.runForClockTime(23.5*hours, checkpointFile="run.chk", checkpointInterval=1*hours)
 ```
 
 ## Saving and continuing a run
@@ -294,6 +274,11 @@ was built in and to every atom mobile, unless it is called with `preserveState=T
 
 ### Titration curves and pKa
 
+A pKa needs the protonated fraction at several pH values. There are two ways to get them. With one run for each
+pH, each a job of its own, every run samples only the conformations that it happens to reach, and the curves of
+residues that interact can come out ragged. In a {doc}`pH replica exchange <replica-exchange>`, the runs swap their
+pH, so conformations travel across the whole range; this is what we recommend for a protein.
+
 {mod}`protonica.analysis` turns any set of protonation logs into titration curves and fitted pKa:
 runs at several pH values, one log each, or the replica logs of a {doc}`pH replica-exchange
 <replica-exchange>` run. Records are grouped by the pH stored in each record, so both kinds read the
@@ -325,6 +310,22 @@ protonica analyze "results/*.pro" --out-prefix my_protein
 It prints the table, and writes the fractions (`my_protein_titration.csv`), the fits (`my_protein_pka.json`)
 and, with matplotlib, the curves. A run with another force field than the shipped amber10 one names it
 (`--forcefield ff19SB-constph.xml`).
+
+### Is it converged?
+
+Three things to look at, in this order.
+
+1. **Transitions.** Every site needs many protonation changes at the pH values near its pKa. The CSV file and
+   {class}`~protonica.analysis.TitrationCurves` report them for each site and pH, with a verdict: `UNDER-SAMPLED`
+   (fewer than 30 transitions), `STILL DRIFTING` (the first and the second half of the run disagree), or
+   `equilibrated within error`. Far from a site's pKa, few transitions are expected and harmless.
+2. **Smooth curves.** The protonated fraction should fall monotonically with pH. A point out of line usually
+   means a slow conformational change; pH replica exchange is the cure.
+3. **Independent replicates.** The error bars of a single run measure the noise *within* that run, and
+   underestimate the real uncertainty. On lysozyme, two independent replica-exchange runs of 150 ns and 419 ns
+   (with the {doc}`hybrid engine <hybrid-solvent>`) differed by 0.3 pKa per site on average, while each run's own
+   error bars were five times smaller. For numbers you intend to publish, run at least two independent
+   replicates and compare them.
 
 ### The raw log
 
@@ -358,10 +359,7 @@ together. To tie the states to the frames themselves, write the trajectory throu
 {class}`~protonica.reporters.FrameLogReporter`:
 
 ```python
-from openmm import app
-from protonica import FrameLogReporter
-
-sim.reporters.append(FrameLogReporter(app.XTCReporter("traj.xtc", 5000), "traj.frames.pro"))
+sim.reporters.append(FrameLogReporter(XTCReporter("traj.xtc", 5000), "traj.frames.pro"))
 ```
 
 The wrapped reporter writes the trajectory as it always does, and each time it writes a frame, one

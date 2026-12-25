@@ -69,13 +69,13 @@ sim = CpHSimulation(..., platform=platform, platformProperties=properties)
 ```
 
 {func}`~protonica.replica_exchange.replicaPlatform` stops a run with more ranks than GPUs on a node. The example
-driver `examples/protein_ph_remd/run_ph_remd.py` uses it, and with `GPUS_PER_NODE = 8` set in its `EDIT ME`
+driver `examples/protein_ph_remd/run_ph_remd.py` uses it, and with `gpusPerNode = 8` set in its `EDIT ME`
 block it refuses fewer than eight as well.
 
 Such a check is what turned the wrong launch line below into an error after two seconds instead of a week
 on one GPU. The driver's pH ladder needs one value per rank, so its length
 is a multiple of eight; for the example's range of −3 to 8, two nodes take
-`PH_LADDER = [-3 + 11 * i / 15 for i in range(16)]` (0.73 pH units apart) and four nodes the same with
+`ladder = [-3 + 11 * i / 15 for i in range(16)]` (0.73 pH units apart) and four nodes the same with
 `/ 31` and `range(32)` (0.35 apart). The driver refuses to start when the count does not match.
 
 ### The launch line
@@ -102,7 +102,7 @@ others would wait for that rank until the job's limit.
 Both scripts expect the driver and its structure (`run_ph_remd.py` and `3LZT.pdb` from the example, or
 your own) in the submission directory, read the number of nodes from the allocation, and start eight
 ranks per node. Replace `hpXXXXXX` with your group. The test takes two nodes of the `DBG` queue for
-about two minutes:
+about three minutes. Give it a directory of its own: the driver goes on with a run that it finds.
 
 ```bash
 #!/bin/bash
@@ -116,7 +116,7 @@ about two minutes:
 #PBS -N phremd_test
 #
 # DBG: 10 minutes, up to 2 whole GPU nodes, a short wait. Two nodes on purpose: the launch line must
-# spread the ranks over the nodes, which a 1-node test cannot check. The run itself takes ~2 minutes.
+# spread the ranks over the nodes, which a 1-node test cannot check. The run itself takes ~3 minutes.
 
 cd "$PBS_O_WORKDIR"
 type module >/dev/null 2>&1 || source /etc/profile.d/modules.sh   # batch shells may lack the module command
@@ -131,9 +131,11 @@ echo "$NODES node(s) x 8 GPUs -> $NP replicas, 8 per node"
 nvidia-smi --query-gpu=index,name,driver_version,compute_mode,mig.mode.current --format=csv
 python -c "import openmm as mm; print('OpenMM', mm.__version__, [mm.Platform.getPlatform(i).getName() for i in range(mm.Platform.getNumPlatforms())])"
 
-# A copy of the driver with 0.1 ns of equilibration and 0.1 ns of exchange per replica.
-sed -e 's/^EQUILIBRATION_NS = .*/EQUILIBRATION_NS = 0.1/' \
-    -e 's/^PRODUCTION_NS = .*/PRODUCTION_NS = 0.1/' run_ph_remd.py > run_ph_remd_test.py
+# A copy of the driver with sixteen pH values, 0.1 ns of equilibration and 3 minutes in all.
+sed -e 's/^ladder = .*/ladder = [-3 + 11 * i \/ 15 for i in range(16)]/' \
+    -e 's/^gpusPerNode = .*/gpusPerNode = 8/' \
+    -e 's/^equilibrationTime = .*/equilibrationTime = 0.1*nanoseconds/' \
+    -e 's/^jobTime = .*/jobTime = 3*minutes/' run_ph_remd.py > run_ph_remd_test.py
 
 # The proof: 8 python processes on 8 DIFFERENT GPUs of this node while it runs, and afterwards 16
 # different "GPU k of <node>" lines, 8 per node (each replica reports its GPU and node when it starts).
@@ -163,7 +165,7 @@ of 1. The `.e` file must not contain `ranks on this node`.
 #PBS -N phremd
 #
 # The one knob is -b, the number of whole 8-GPU nodes: 1, 2, 3, 4 nodes -> 8, 16, 24, 32 replicas;
-# the driver's PH_LADDER must have that many values. -T intmpi because mpi4py in the protonica
+# the driver's ladder must have that many values. -T intmpi because mpi4py in the protonica
 # environment is built against Intel MPI 2021.11 (BaseCPU/2026); launched with OpenMPI's mpirun
 # instead, every rank would believe it is rank 0 of 1.
 
@@ -186,6 +188,10 @@ nvidia-smi --query-gpu=index,name,driver_version,compute_mode --format=csv
 # I_MPI_HYDRA_BOOTSTRAP*). The driver stops if it finds anything but 8 ranks on a node.
 mpirun -hostfile "$PBS_NODEFILE" -np $NP -ppn 8 python -m mpi4py run_ph_remd.py
 ```
+
+The driver stops after its `jobTime`, 20 hours unless it is changed. To go on, submit the same script again from
+the same directory: the driver finds the run by its `exchange.log`, continues it, and numbers its files
+(`job2_replica_0.pro` and so on).
 
 ## Good to know
 
@@ -214,7 +220,7 @@ replicas on one GPU get about 280 ns/day each of plain MD, eight get an eighth.
 
 ### When something is off
 
-`N ranks on this node (gpu0705), but GPUS_PER_NODE = 8`
+`N ranks on this node (gpu0705), but gpusPerNode = 8`
 : The launch line put more than eight ranks on a node. Use the `-hostfile "$PBS_NODEFILE" … -ppn 8`
   line above; `mpirun ${NQSV_MPIOPTS} … -ppn 8` fails this way on more than one node.
 
@@ -234,5 +240,5 @@ The job ends at once and the `.o` file is empty
 
 ```{seealso}
 {doc}`../guide/replica-exchange` for what the exchange does and how to analyse its logs, and
-{doc}`../hybrid-quickstart` for the titration itself.
+{doc}`../guide/hybrid-solvent` for the engine that the example titrates with.
 ```

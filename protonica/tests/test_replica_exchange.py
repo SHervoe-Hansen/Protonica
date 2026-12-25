@@ -585,7 +585,7 @@ def test_a_run_continued_from_before_the_end_of_its_log_goes_on_from_the_round_o
     assert not _stub_run(path, 11)[1]                           # rounds at steps 5 to 55
     with pytest.warns(UserWarning, match=r"ends with round 11 at MD step 55, and this run starts at step 20, "
                                          r"before it. The replicas continue from round 4 .MD step 20., at the pH "
-                                         r"it left them at, and the 7 rounds after it are made again") as said:
+                                         r"they had then, and the 7 rounds after it are made again") as said:
         results, errors = _stub_run(path, 2, step=20, resume=True)
     assert not errors, errors
     assert len(said) == 1 and said[0].filename == __file__      # said once, where the script makes it
@@ -620,17 +620,32 @@ def test_a_run_continued_from_before_the_end_of_its_log_goes_on_from_the_round_o
 
 
 def test_a_run_that_stopped_before_its_first_round_starts_again_at_the_start(tmp_path):
-    # The start of the log is no round to go on from: replicas without their step counter stand at
-    # step 0 as well, and those have made all the rounds of the log.
+    # Its files are of the step it started at, or of one before the first round: saved after the
+    # equilibration, say, and the job was killed before it saved again.
     path = str(tmp_path / "exchange.log")
-    assert not _stub_run(path, 0)[1]
+    assert not _stub_run(path, 0, step=40)[1]
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        results, errors = _stub_run(path, 2, step=0, resume=True)
+        results, errors = _stub_run(path, 2, step=40, resume=True)
     assert not errors and results[0][0][2] == 0
-    with pytest.warns(UserWarning, match="starts at step 3, before it. The replicas continue at the pH that round"):
-        results, errors = _stub_run(path, 1, step=3, resume=True)
-    assert not errors and results[0][0][2] == 2
+    for step in (40, 43):
+        with pytest.warns(UserWarning, match=f"starts at step {step}, before it. The replicas continue from the "
+                                             "start of the run .MD step 40., at the pH they had then, and the "):
+            results, errors = _stub_run(path, 1, step=step, resume=True)
+        assert not errors and results[0][0][2] == 0
+        assert [start[0] for start, _remd in (results[r] for r in range(3))] == _PATTERN[0]
+        log = loadExchangeLog(path)
+        assert log.rounds[-2:].tolist() == [0, 1] and log.steps[-2:].tolist() == [40, 45]
+        assert log.pHIndex[-2:].tolist() == [_PATTERN[0], _PATTERN[1]]
+
+    # A step before the start is no such place, and step 0 never is: replicas that were restored from
+    # their coordinates alone stand there, and they have made all the rounds of the log.
+    for start, step in ((40, 39), (40, 0), (0, 0)):
+        assert not _stub_run(path, 3, step=start, overwrite=True)[1]
+        with pytest.warns(UserWarning, match=f"starts at step {step}, before it. The replicas continue at the pH "
+                                             "that round left them at"):
+            results, errors = _stub_run(path, 1, step=step, resume=True)
+        assert not errors and results[0][0][2] == 3
 
 
 def test_rounds_that_were_made_again_are_left_out_of_the_round_trips(tmp_path):
