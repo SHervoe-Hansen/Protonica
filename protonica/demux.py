@@ -430,10 +430,10 @@ def _shared_header(logs: Sequence[str]) -> dict:
     return headers[0]
 
 
-def _write_logs(plan: DemuxPlan, outputs: Sequence[str]) -> None:
+def _write_logs(plan: DemuxPlan, outputs: Sequence[str], overwrite: bool) -> None:
     """Copy every matched record into the log of the pH it was sampled at."""
     header = _shared_header(plan.logs)
-    writers = [CpHMDLogWriter.create(path, header, overwrite=True, sync=False) for path in outputs]
+    writers = [CpHMDLogWriter.create(path, header, overwrite=overwrite, sync=False) for path in outputs]
     try:
         # Every replica's log is read once, front to back, all of them in step with the sets, so
         # that each pH's log is filled in the order of the steps.
@@ -476,7 +476,7 @@ def demuxLogs(logs: Sequence[PathOrPattern], outPrefix: str = "pH_", *, suffix: 
     plan = planDemux(logs)
     outputs = [f"{outPrefix}{label}{suffix}" for label in pHLabels(plan.ladder)]
     _check_outputs(outputs, plan.logs, overwrite)
-    _write_logs(plan, outputs)
+    _write_logs(plan, outputs, overwrite)
     return plan, outputs
 
 
@@ -571,7 +571,7 @@ def demuxXTC(trajectories: Sequence[PathOrPattern], outPrefix: str = "pH_", *,
     finally:
         for handle in sources + sinks:
             handle.close()
-    _write_logs(plan, out_logs)
+    _write_logs(plan, out_logs, overwrite)
     return plan, outputs
 
 

@@ -1277,6 +1277,31 @@ def test_a_log_is_not_replaced_through_a_path_that_the_system_does_not_open(tmp_
     assert loadLog("run.logbin")["system_name"] == "second" and loadLog("run.logbin")["records"] == []
 
 
+@pytest.mark.parametrize("target, error", [("missing/../run.logbin", FileNotFoundError),
+                                           ("a_file/../run.logbin", NotADirectoryError),
+                                           ("run.logbin/", NotADirectoryError)])
+def test_a_log_is_not_replaced_through_a_link_that_the_system_does_not_follow(tmp_path, monkeypatch, target, error):
+    # What a link says is a path like any other. os.path.realpath() finds 'run.logbin' in each of
+    # these, and the system finds nothing: the log that is there would be removed for one that cannot
+    # be opened under the name that was given.
+    monkeypatch.chdir(tmp_path)
+    with CpHMDLogWriter.create("run.logbin", _header(system_name="kept"), sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+    (tmp_path / "a_file").write_text("kept")
+    os.symlink(target, "a_link")
+    content = (tmp_path / "run.logbin").read_bytes()
+    for name in ("a_link", str(tmp_path / "a_link"), b"a_link"):
+        for overwrite in (True, False):
+            with pytest.raises(error):
+                CpHMDLogWriter.create(name, _header(), overwrite=overwrite, sync=False)
+            assert (tmp_path / "run.logbin").read_bytes() == content
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["a_file", "a_link", "run.logbin"]
+    # ... and one that it follows is written through
+    os.symlink("run.logbin", "another")
+    CpHMDLogWriter.create("another", _header(system_name="second"), overwrite=True, sync=False).close()
+    assert os.path.islink("another") and loadLog("run.logbin")["system_name"] == "second"
+
+
 def test_a_log_path_is_taken_as_text_as_bytes_and_as_a_path_object(tmp_path):
     import pathlib
     for k, name in enumerate((str(tmp_path / "text.logbin"), os.fsencode(str(tmp_path / "bytes.logbin")),

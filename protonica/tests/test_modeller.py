@@ -925,6 +925,16 @@ def test_the_dummies_of_a_c_terminus_are_placed_in_the_amber_convention(ff):
     assert {frozenset(pair) for pair in (("O", "HO1"), ("O", "HO2"), ("OXT", "HXT1"), ("OXT", "HXT2"))} <= bonded
 
 
+def test_the_dummies_of_a_flat_c_terminus_stand_in_its_plane(ff):
+    # The structures of tleap's have their carboxyl group at z = 0. Round-off of -1e-17 nm is the far edge of
+    # the box in single precision, where OpenMM's CPU platform loses some of a proton's neighbours.
+    structure = _terminal_peptide("LYS", "C")
+    modeller = CpHModeller(structure.topology, structure.positions)
+    modeller._addTitratableHydrogens(ff, [], [(1, "C")], platform=REFERENCE, relax=False)
+    z = _numbers(modeller.positions)[[a.index for a in modeller.topology.atoms() if a.name in C_DUMMIES], 2]
+    assert len(z) == 4 and np.all(z == 0.0) and not np.any(np.signbit(z))
+
+
 ADDED_ATOMS_CASES = [
     # the structure, what is left out of it, the selection, and the atoms that are added to it
     ("ACE-ASP-NME.pdb", (), {}, {(1, name) for name in ("HD11", "HD12", "HD21", "HD22")}),

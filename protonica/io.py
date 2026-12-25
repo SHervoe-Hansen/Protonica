@@ -808,8 +808,8 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool,
         well, since the file is removed and a new one made.
     FileNotFoundError, NotADirectoryError
         If the directory of ``path``, as the path was given, is not there or is no directory
-        (``missing/../run.log``, ``a_file/../run.log``). Nothing is removed then, also not the log
-        that the path names once its ``..`` is taken away.
+        (``missing/../run.log``, ``a_file/../run.log``), or if ``path`` is a link to such a path.
+        Nothing is removed then, also not the log that the path names once its ``..`` is taken away.
     OSError
         If ``path`` is a symbolic link that leads nowhere (a loop), or the header cannot be
         written.
@@ -835,10 +835,14 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool,
         raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), os.fsdecode(directory))
 
     # The file a symbolic link points to: an exclusive open of the link itself is refused whether
-    # or not that file exists. A link that is still one afterwards cannot be followed.
-    path = os.path.realpath(path)
+    # or not that file exists. A link that is still one afterwards cannot be followed. What a link
+    # says may be such a "missing/../run.log" as well, so where a file is there, the path that was
+    # given has to lead to it (os.stat refuses one that does not).
+    given, path = path, os.path.realpath(path)
     if os.path.islink(path):
         raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), path)
+    if os.path.lexists(path):
+        os.stat(given)
 
     # A literal open mode ("wb"/"xb") keeps the buffered-binary stream type flowing through
     # to _sync_file (a variable mode would widen it to IO[Any]); "xb" fails if path exists.

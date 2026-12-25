@@ -19,6 +19,7 @@ import pytest
 from openmm import Vec3, app, unit
 from openmm.app.internal import xtc_utils
 
+from protonica import demux
 from protonica.cphsimulation import CpHSimulation
 from protonica.demux import (demuxLogs, demuxXTC, frameLogPath, indexXTC, main, pHLabels,
                              planDemux)
@@ -283,6 +284,32 @@ def test_protonation_logs_are_sorted_into_one_log_per_ph(tmp_path):
     with pytest.raises(ValueError, match="would be both read and written"):
         demuxLogs(outputs, prefix, overwrite=True)
     assert len(loadLog(outputs[0])["records"]) == 6
+
+
+def test_a_file_that_was_not_there_when_they_were_looked_for_is_not_replaced(tmp_path, monkeypatch):
+    # Whether a file is in the way is asked before anything is read. One that has come since is kept.
+    logs, prefix = _replica_logs(tmp_path), str(tmp_path / "pH_")
+    look = demux._check_outputs
+
+    def looked(outputs, inputs, overwrite):
+        look(outputs, inputs, overwrite)
+        _log(tmp_path / "pH_3.0.pro", [(1, 7.0)], system_name="another's")
+
+    monkeypatch.setattr(demux, "_check_outputs", looked)
+    with pytest.raises(FileExistsError):
+        demuxLogs(logs, prefix)
+    assert loadLog(str(tmp_path / "pH_3.0.pro"))["system_name"] == "another's"
+    # ... for the frame logs of trajectories as well
+    trajectories = _replica_trajectories(tmp_path)
+
+    def lookedAgain(outputs, inputs, overwrite):
+        look(outputs, inputs, overwrite)
+        _log(tmp_path / "of_3.0.frames.pro", [(1, 7.0)], system_name="another's")
+
+    monkeypatch.setattr(demux, "_check_outputs", lookedAgain)
+    with pytest.raises(FileExistsError):
+        demuxXTC(trajectories, str(tmp_path / "of_"))
+    assert loadLog(str(tmp_path / "of_3.0.frames.pro"))["system_name"] == "another's"
 
 
 def test_logs_of_different_systems_are_not_sorted_together(tmp_path):
