@@ -237,44 +237,62 @@ any MD step, from a source independent of the replicas' own logs.
 
 ## Continuing a run
 
-A run that stopped, at the end of a job's walltime for instance, is continued in three parts. The
-state of each replica (coordinates, velocities, box, step counter and protonation states) is saved
-and restored by the script, as for any OpenMM simulation. The state of the run (which replica is at
-which pH, where the alternation of the pairs stood, and the acceptance counts) is restored from the
-exchange log by `resume=True`. And the output files are appended to instead of replaced.
+A production run takes several jobs. Each goes on where the one before it stopped, from two things: a file of
+every replica (a checkpoint or a state: coordinates, velocities, box, step counter and protonation states), and
+the exchange log, which knows which replica was at which pH, where the alternation of the pairs stood, and how
+many swaps were tried and accepted. One script serves the first job and all that follow it:
 
 ```python
-name = f"replica_{MPI.COMM_WORLD.rank}"
-sim = ...                                                  # build as before, without equilibrating
-sim.loadState(f"{name}.xml")                               # coordinates, velocities, box, step, time,
-                                                           # and the protonation states
+import sys
 
-remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log", resume=True)
-sim.reporters.append(FrameLogReporter(app.XTCReporter(f"{name}.xtc", 5000, append=True),
-                                      f"{name}.frames.pro", append=True))
-sim.reporters.append(ProtonationReporter(f"{name}.pro", 250, append=True))
-remd.run(75_000_000)
+comm = MPI.COMM_WORLD
+job = int(sys.argv[1])                                     # 1, 2, 3, ...
+restart = f"replica_{comm.rank}.chk"                       # every replica has a file of its own
 
-sim.saveState(f"{name}.xml")                               # for the next continuation
+sim = ...                                                  # build as before
+if job == 1:
+    ...                                                    # minimize and equilibrate
+else:
+    sim.loadCheckpoint(restart)
+
+remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log", resume=job > 1)
+name = f"job{job}_replica_{comm.rank}"                     # and every job writes output of its own
+sim.reporters.append(FrameLogReporter(app.XTCReporter(f"{name}.xtc", 5000), f"{name}.frames.pro"))
+sim.reporters.append(ProtonationReporter(f"{name}.pro", 250))
+
+remd.runForClockTime(23.5 * unit.hours, checkpointFile=restart, checkpointInterval=1 * unit.hours)
 ```
 
-A saved state holds the protonation state of every site next to the coordinates, and
-{meth}`~protonica.cphsimulation.CpHSimulation.loadState` (like
-{meth}`~protonica.cphsimulation.CpHSimulation.loadCheckpoint`) reads them back, so nothing else has to
-be written for them; {doc}`running-cphmd` describes what a load keeps and what it refuses. Load before
-the `PHReplicaExchange` is made, which reads the replica's step from the simulation.
+{meth}`~protonica.replica_exchange.PHReplicaExchange.runForClockTime` runs as `run` does until the time is up,
+and writes the files that the next job loads, at the end and, with `checkpointInterval`, on the way. It goes by
+the clock of replica 0, which tells the others after every round of swaps whether to go on. (Replicas that each
+looked at their own clock, in a loop of the script's, would not stop after the same round, and one that made
+another would wait for the rest for ever.) The time runs from the call, so subtract what the job needs before it.
+It is overrun by the block of dynamics the replicas are in and by the writing of the files; leave some minutes
+over.
 
-The first part of the run ends with the same last line. `resume=True` continues from the last
-round in the exchange log, so the state of every replica must be the one it had when that round was
-written. That is the case when the state is saved after `run` has returned and nothing ran afterwards.
-The walltime is therefore best budgeted inside the script, with `run` called for as many steps as fit
-and the state saved before the queue ends the job. Every replica then stands at the same step, which
-`run` asks for: it refuses, on all ranks, to continue replicas whose step counts differ.
+The files the replicas go on from have to be of one step: `run` and `runForClockTime` refuse, on all ranks, to
+continue replicas whose step counts differ. `runForClockTime` sees to that. The replicas write after the same round
+of swaps, each to `<file>.new`, and the new files take the places of the old ones when all are complete. If a disk
+is full or the job is killed, the files of the time before are still there. (Only a job killed in the very moment the
+files change places can leave some of them as `<file>.new`. The next job is then refused; rename them, and it runs.)
+With `run`, the script saves the files itself once it has returned.
 
-A job that is killed in the middle of `run` leaves the exchange log and the output files ahead of the
-last saved state. Continuing from that state is possible, and a warning says that the simulation is at
-an earlier step than the log's last round. The replicas then take the pH of that last round, which is
-not the one their saved state was sampled at, and the steps in between are run and numbered a second
-time, so the appended files hold them twice. Protonica does not cut the files back to the saved state.
-The same warning appears when the replicas are restored without their step counter, for instance from
-coordinates alone; the pH assignment is then right, but the step numbers start over.
+`resume=True` gives every replica the pH that the exchange log has for the step it stands at, so load its file
+before the `PHReplicaExchange` is made. When the job before ended by itself, that is the last round in the log. When
+it was killed, the log goes on past the files. The replicas then continue from the round their files are of, the
+rounds after it are made again, and a warning names the round. For the same reason every job writes output of its
+own: the files of a killed job hold steps that the next one makes again, and a file that is appended to would hold
+them twice. (Replicas restored from coordinates alone stand at step 0, before every round. They continue at the pH
+of the log's last round, and a warning says that the steps are numbered a second time; set `sim.currentStep` to go
+on counting.)
+
+The analysis takes the logs of all jobs at once, as every record holds its pH. The trajectories are sorted one job
+at a time, since frames are matched by their step:
+
+```bash
+protonica analyze "job*_replica_*.pro"
+protonica demux "job1_replica_*.xtc" "job1_replica_*.pro" --out-prefix job1_pH_
+```
+
+What a killed job wrote after its last files is sampled as well as the rest, and may be used with it.

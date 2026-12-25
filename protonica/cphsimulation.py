@@ -572,6 +572,13 @@ def _checkedSaveTarget(file: Any, name: str, nothing: Any) -> Any:
     return file
 
 
+def _directoryEntry(name: str) -> str:
+    """The entry of a directory that a file's name stands for, the same for every name of that entry:
+    what a file that is written under another name and renamed takes the place of."""
+    directory = os.path.realpath(os.path.dirname(name) or os.curdir)
+    return os.path.join(directory, os.path.basename(name))
+
+
 def _savedInOnePlace(first: Any, second: Any) -> bool:
     """
     Whether two files to save to, as :func:`_checkedSaveTarget` returns them, are one, so that
@@ -585,10 +592,6 @@ def _savedInOnePlace(first: Any, second: Any) -> bool:
     written to it in no file. Two open files are one if they are open on the same file. What has
     no file of the operating system's behind it (a ``BytesIO``) is a place of its own.
     """
-    def entry(name: str) -> str:
-        directory = os.path.realpath(os.path.dirname(name) or os.curdir)
-        return os.path.join(directory, os.path.basename(name))
-
     def status(file: Any) -> Any:
         try:
             return os.lstat(file) if isinstance(file, str) else os.fstat(file.fileno())
@@ -598,9 +601,35 @@ def _savedInOnePlace(first: Any, second: Any) -> bool:
     if first is None or second is None:
         return False
     if isinstance(first, str) and isinstance(second, str):
-        return entry(first) == entry(second)
+        return _directoryEntry(first) == _directoryEntry(second)
     one, other = status(first), status(second)
     return one is not None and other is not None and os.path.samestat(one, other)
+
+
+def _checkedClockTime(time: Any, checkpointFile: Any, stateFile: Any, checkpointInterval: Any
+                      ) -> Tuple[float, Optional[float], Any, Any]:
+    """
+    Check the arguments of ``runForClockTime()``, a simulation's or a replica exchange's, before
+    anything runs, and return them as they are worked with: the two times in seconds (``None`` for a
+    ``checkpointInterval`` left out), and the two files as :func:`_checkedSaveTarget` returns them.
+    """
+    seconds = 3600.0 * inUnit(time, "hour", "time")
+    every = inUnit(checkpointInterval, "hour", "checkpointInterval", optional=True)
+    if not seconds >= 0.0:                                 # a negative time, and one that is no number
+        raise ValueError(f"time has to be a clock time of zero or more, not {time!r}.")
+    if every is not None:
+        every *= 3600.0
+        if not every > 0.0:
+            raise ValueError(f"checkpointInterval has to be a clock time above zero, not {checkpointInterval!r}.")
+    checkpointFile = _checkedSaveTarget(checkpointFile, "checkpointFile", b"")
+    stateFile = _checkedSaveTarget(stateFile, "stateFile", "")
+    if _savedInOnePlace(checkpointFile, stateFile):
+        if isinstance(checkpointFile, str) and isinstance(stateFile, str):
+            raise ValueError(f"checkpointFile and stateFile are the same file, '{stateFile}': the "
+                             f"state would replace the checkpoint.")
+        raise ValueError(f"checkpointFile and stateFile are the same file ({checkpointFile!r} and "
+                         f"{stateFile!r}): what is saved to one would be lost to the other.")
+    return seconds, every, checkpointFile, stateFile
 
 
 def _runsInSinglePrecision(context: mm.Context) -> bool:
@@ -1947,22 +1976,8 @@ class CpHSimulation(Simulation):
         neither the pH nor ``titrationInterval``, which the script that continues gives again
         (see :meth:`loadCheckpoint`).
         """
-        seconds = 3600.0 * inUnit(time, "hour", "time")
-        every = inUnit(checkpointInterval, "hour", "checkpointInterval", optional=True)
-        if not seconds >= 0.0:                                 # a negative time, and one that is no number
-            raise ValueError(f"time has to be a clock time of zero or more, not {time!r}.")
-        if every is not None:
-            every *= 3600.0
-            if not every > 0.0:
-                raise ValueError(f"checkpointInterval has to be a clock time above zero, not {checkpointInterval!r}.")
-        checkpointFile = _checkedSaveTarget(checkpointFile, "checkpointFile", b"")
-        stateFile = _checkedSaveTarget(stateFile, "stateFile", "")
-        if _savedInOnePlace(checkpointFile, stateFile):
-            if isinstance(checkpointFile, str) and isinstance(stateFile, str):
-                raise ValueError(f"checkpointFile and stateFile are the same file, '{stateFile}': the "
-                                 f"state would replace the checkpoint.")
-            raise ValueError(f"checkpointFile and stateFile are the same file ({checkpointFile!r} and "
-                             f"{stateFile!r}): what is saved to one would be lost to the other.")
+        seconds, every, checkpointFile, stateFile = _checkedClockTime(time, checkpointFile, stateFile,
+                                                                      checkpointInterval)
         self._prepareToTitrate("runForClockTime")
 
         def save() -> None:

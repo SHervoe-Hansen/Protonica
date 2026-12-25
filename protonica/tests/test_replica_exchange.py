@@ -8,8 +8,11 @@ in-process communicator, which stands in for MPI. The exchange log is checked on
 whose swaps are all accepted, so the replicas move over the ladder in a pattern known beforehand, and
 against the replicas' own logs on real ones.
 """
+import errno
 import math
+import os
 import threading
+import time
 import warnings
 
 import numpy as np
@@ -197,7 +200,7 @@ def _run_as_ranks(size, body):
         except Exception as exc:
             errors.append(exc)
 
-    threads = [threading.Thread(target=rank_main, args=(r,)) for r in range(size)]
+    threads = [threading.Thread(target=rank_main, args=(r,), name=f"rank {r}") for r in range(size)]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -224,6 +227,13 @@ class _Stub:
 
     def run(self, steps):
         self.currentStep += steps
+
+    # What a replica saves: the step and the pH it stood at.
+    def saveCheckpoint(self, file):
+        file.write(f"{self.currentStep} {self.pH}".encode())
+
+    def saveState(self, file):
+        file.write(f"{self.currentStep} {self.pH}")
 
 
 # Replicas with equal proton counts accept every swap. On three rungs the ladder positions of the
@@ -568,6 +578,75 @@ def test_resume_takes_the_ph_assignment_parity_and_counts_from_the_log(tmp_path)
         log.indexAt(12)
 
 
+def test_a_run_continued_from_before_the_end_of_its_log_goes_on_from_the_round_of_its_step(tmp_path):
+    # A job is killed some time after it last saved the replicas' files: the log has rounds that are
+    # not in them. The replicas go on where the files are from, and what came after is made again.
+    path = str(tmp_path / "exchange.log")
+    assert not _stub_run(path, 11)[1]                           # rounds at steps 5 to 55
+    with pytest.warns(UserWarning, match=r"ends with round 11 at MD step 55, and this run starts at step 20, "
+                                         r"before it. The replicas continue from round 4 .MD step 20., at the pH "
+                                         r"it left them at, and the 7 rounds after it are made again") as said:
+        results, errors = _stub_run(path, 2, step=20, resume=True)
+    assert not errors, errors
+    assert len(said) == 1 and said[0].filename == __file__      # said once, where the script makes it
+    for rank, ((pHIndex, pH, round_, attempted), remd) in results.items():
+        assert pHIndex == _PATTERN[4][rank] and pH == _LADDER[pHIndex]
+        assert round_ == 4 and attempted.tolist() == [6, 5]     # what was tried was tried
+        assert remd.numAttempted.tolist() == [7, 6] and remd._round == 6
+    log = loadExchangeLog(path)
+    assert log.rounds.tolist() == [*range(12), 4, 5, 6] and log.steps.tolist() == [*range(0, 60, 5), 20, 25, 30]
+    assert log.pHIndex[12:].tolist() == [_PATTERN[r] for r in (4, 5, 0)]        # the pairs alternate on
+    assert "\n# resumed after round 4 at MD step 20, time 0.0400 ps; seed: 3\n4 20 0.0400 " in open(path).read()
+    assert log.attempts()[0].tolist() == [7, 6]                 # the line that is there again is no round
+
+    # And again: from the step of a round that has been made again, from between two rounds, and from
+    # before the point where the last run went on.
+    for step, round_ in ((25, 5), (24, 4), (12, 2)):
+        with pytest.warns(UserWarning, match=rf"continue from round {round_} .MD step {5 * round_}."):
+            results, errors = _stub_run(path, 1, step=step, resume=True)
+        assert not errors, errors
+        assert all(start[0] == _PATTERN[round_][rank] and start[2] == round_
+                   for rank, (start, _remd) in results.items())
+        last = loadExchangeLog(path)
+        assert last.rounds[-2:].tolist() == [round_, round_ + 1]
+        assert last.steps[-2:].tolist() == [5 * round_, 5 * round_ + 5]
+    with pytest.raises(ValueError, match="do not increase"):    # the replicas' files hold such a step twice
+        last.indexAt(12)
+
+    # One round is told in the singular.
+    assert not _stub_run(path, 3, overwrite=True)[1]
+    with pytest.warns(UserWarning, match="and the round after it is made again"):
+        assert not _stub_run(path, 1, step=10, resume=True)[1]
+
+
+def test_a_run_that_stopped_before_its_first_round_starts_again_at_the_start(tmp_path):
+    # The start of the log is no round to go on from: replicas without their step counter stand at
+    # step 0 as well, and those have made all the rounds of the log.
+    path = str(tmp_path / "exchange.log")
+    assert not _stub_run(path, 0)[1]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        results, errors = _stub_run(path, 2, step=0, resume=True)
+    assert not errors and results[0][0][2] == 0
+    with pytest.warns(UserWarning, match="starts at step 3, before it. The replicas continue at the pH that round"):
+        results, errors = _stub_run(path, 1, step=3, resume=True)
+    assert not errors and results[0][0][2] == 2
+
+
+def test_rounds_that_were_made_again_are_left_out_of_the_round_trips(tmp_path):
+    # Twelve rounds take every replica over the ladder and back twice. Continued from round 3, the
+    # nine after it are another run's: a replica did not cross the ladder in them and again after.
+    path = str(tmp_path / "exchange.log")
+    assert not _stub_run(path, 12)[1]
+    assert loadExchangeLog(path).roundTrips().tolist() == [2, 1, 2]
+    with pytest.warns(UserWarning, match="continue from round 3 "):
+        assert not _stub_run(path, 3, step=15, resume=True)[1]
+    log = loadExchangeLog(path)
+    assert log.rounds.tolist() == [*range(13), 3, 4, 5, 6]
+    assert log.roundTrips().tolist() == [1, 0, 1]               # those of the six rounds of _PATTERN
+    assert log.attempts()[0].tolist() == [7, 8]                 # all that were tried
+
+
 def test_a_log_that_cannot_be_opened_stops_every_rank(tmp_path):
     path = str(tmp_path / "exchange.log")
     assert not _stub_run(path, 2)[1]
@@ -651,6 +730,379 @@ def test_command_line_prints_acceptance_and_round_trips(tmp_path, capsys):
     assert "round trips" in printed and "in all" in printed
     assert main([str(tmp_path / "none.log")]) == 1
     assert "error:" in capsys.readouterr().err
+
+    # Continued from round 8, two more: 14 rounds were made, and the one it went on from is no other.
+    with pytest.warns(UserWarning, match="continue from round 8 "):
+        assert not _stub_run(path, 2, step=40, resume=True)[1]
+    assert main([path]) == 0
+    printed = capsys.readouterr().out
+    assert "14 rounds of swaps · steps 0 to 50" in printed and "(7 of 7)" in printed
+
+
+# ---------------------------------------------------------------------------
+# A run for an amount of clock time, and the files the next one continues from
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The clock of the replicas, ``tick`` seconds later each time it is read; ``passed`` can be moved by a
+    test. Only replica 0 may read it: two clocks would let the replicas stop at different rounds."""
+    class Clock:
+        tick, passed, reads = 10.0, 0.0, 0
+
+        def read(self):
+            assert threading.current_thread().name == "rank 0", "a replica reads a clock of its own"
+            now = self.passed
+            self.passed, self.reads = now + self.tick, self.reads + 1
+            return now
+
+    clock = Clock()
+    monkeypatch.setattr(replica_exchange, "_monotonic", clock.read)
+    return clock
+
+
+class _Saving(_Stub):
+    """A stand-in that keeps the steps it ran to and the steps it saved at."""
+
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.ran, self.saved = [], []
+
+    def run(self, steps):
+        super().run(steps)
+        self.ran.append(self.currentStep)
+
+    def saveCheckpoint(self, file):
+        self.saved.append(self.currentStep)
+        super().saveCheckpoint(file)
+
+
+def _clock_run(folder, *args, step=0, **options):
+    """Three replicas that run for a clock time, each with the files ``replica_<rank>.chk`` and
+    ``.xml``; ``args`` and ``options`` are those of runForClockTime()."""
+    def body(comm):
+        sim = _Saving(step=step)
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchangeLog=str(folder / "exchange.log"),
+                                 exchangeInterval=10, overwrite=True)
+        remd.runForClockTime(*args, checkpointFile=folder / f"replica_{comm.rank}.chk",
+                             stateFile=str(folder / f"replica_{comm.rank}.xml"), **options)
+        remd.close()
+        return sim, remd
+    return _run_as_ranks(len(_LADDER), body)
+
+
+SECOND = 1.0 / 3600.0                                          # a bare number is in hours, as in OpenMM
+
+
+@pytest.mark.parametrize("seconds, tick, rounds", [
+    (35.0, 10.0, 4),                                           # read at 10, 20, 30 and 40 s
+    (40.0, 10.0, 4),                                           # 40 s have passed: that is the time
+    (40.1, 10.0, 5),
+    (1e-3, 10.0, 1),                                           # any time at all is one block
+    (0.0, 10.0, 0),
+])
+def test_the_replicas_run_for_a_clock_time_and_stop_after_one_round(tmp_path, clock, seconds, tick, rounds):
+    clock.tick = tick
+    results, errors = _clock_run(tmp_path, seconds * unit.second, step=37)
+    assert not errors, errors
+    steps = [40 + 10 * block for block in range(rounds)]       # to the multiples, from wherever it stood
+    log = loadExchangeLog(str(tmp_path / "exchange.log"))
+    assert log.steps.tolist() == [37, *steps] and log.pHIndex.tolist() == _PATTERN[:rounds + 1]
+    assert clock.reads == rounds + 1                           # at the call and once a round
+    for rank, (sim, remd) in results.items():
+        assert sim.ran == steps and remd._round == rounds
+        # Saved once, at the end, after the round: the step and the pH the log has last.
+        assert sim.saved == steps[-1:]
+        for name in (f"replica_{rank}.chk", f"replica_{rank}.xml"):
+            if rounds:
+                assert (tmp_path / name).read_text() == f"{steps[-1]} {_LADDER[log.pHIndex[-1, rank]]}"
+            else:
+                assert not (tmp_path / name).exists()          # nothing ran, so nothing is written
+    assert not list(tmp_path.glob("*.new"))
+
+
+@pytest.mark.parametrize("seconds, saved", [(55, [20, 40, 60]),        # at 20, 40 and 60 s, the last of which is
+                                            (65, [20, 40, 60, 70])])   # the end; and at an end that is not
+def test_the_files_are_written_every_so_often_and_at_the_end(tmp_path, clock, seconds, saved):
+    results, errors = _clock_run(tmp_path, seconds * SECOND, checkpointInterval=15 * SECOND)
+    assert not errors, errors
+    assert all(sim.saved == saved for sim, _remd in results.values())
+    # Counted from the reading that found one due, not from when it was: 20 + 15 is 40, not 30.
+
+
+def test_the_clock_starts_at_the_call_of_replica_0(tmp_path, clock):
+    # The time replica 0 waits for one that is late is part of the job's. One block runs all the same.
+    def body(comm):
+        sim = _Saving()
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3)
+        if comm.rank == 1:
+            until = time.monotonic() + 20.0
+            while not clock.reads and time.monotonic() < until:        # until replica 0 has called it
+                time.sleep(0.001)
+            clock.passed += 1000.0
+        remd.runForClockTime(500 * unit.second)
+        return sim
+
+    results, errors = _run_as_ranks(3, body)
+    assert not errors, errors
+    assert [results[rank].ran for rank in range(3)] == [[5]] * 3 and clock.reads == 2
+
+
+def test_the_times_of_replica_0_count(tmp_path, clock):
+    # A script gives what is left of its job, which comes out a little different on every replica:
+    # replicas that each went by their own number would not make the same rounds.
+    def run(times, every):
+        def body(comm):
+            sim = _Saving()
+            remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3)
+            remd.runForClockTime(times[comm.rank] * unit.second, tmp_path / f"replica_{comm.rank}.chk",
+                                 checkpointInterval=every[comm.rank] and every[comm.rank] * unit.second)
+            return sim
+        results, errors = _run_as_ranks(3, body)
+        assert not errors, errors
+        assert len({tuple(sim.ran) for sim in results.values()}) == 1
+        assert len({tuple(sim.saved) for sim in results.values()}) == 1
+        return results[0].ran, results[0].saved
+
+    assert run([35, 5, 500], [None, 10, 20]) == ([5, 10, 15, 20], [20])
+    assert run([35, 0, 0], [15, None, None]) == ([5, 10, 15, 20], [10, 20])
+    assert run([0, 500, 500], [None] * 3) == ([], [])
+
+
+@pytest.mark.parametrize("differing, said", [
+    (dict(time=[1.0, -1.0, 1.0]), "replica 1: time has to be a clock time of zero or more"),
+    (dict(time=[1.0, 1.0, float("nan")]), "replica 2: time has to be a clock time of zero or more"),
+    (dict(time=[1.0, 1.0 * unit.kelvin, 1.0]), "replica 1: time"),
+    (dict(checkpointInterval=[1.0, 0.0, 1.0]), "replica 1: checkpointInterval has to be a clock time above zero"),
+    (dict(checkpointFile=["0.chk", "none/1.chk", "2.chk"]), "replica 1: FileNotFoundError: checkpointFile is"),
+    (dict(checkpointFile=["0.chk", None, None]), r"checkpointFile is given on some replicas and not on others "
+                                                 r".not on replica 1, 2."),
+    (dict(checkpointFile=["0.chk", "1.chk", "2.chk"], stateFile=[None, "1.xml", "2.xml"]),
+     r"stateFile is given on some replicas and not on others .not on replica 0."),
+    (dict(checkpointFile=["one.chk"] * 3), r"the checkpointFile of replica 0 and the checkpointFile of replica 1 would "
+                                           r"both be written to '.*one.chk'.*Give every replica files of its own, "
+                                           r"f\"replica_\{comm.rank\}.chk\""),
+    (dict(checkpointFile=["one.chk", "folder/../one.chk", "2.chk"]), "would both be written to '.*one.chk'"),
+    (dict(checkpointFile=["0.chk", "1.chk", "2.chk"], stateFile=["0.xml", "0.chk", "2.xml"]),
+     "the checkpointFile of replica 0 and the stateFile of replica 1 would both be written to '.*0.chk'"),
+    (dict(checkpointFile=["0.chk", "1.chk", "2.chk"], stateFile=["0.chk", "1.xml", "2.xml"]),
+     "replica 0: checkpointFile and stateFile are the same file"),
+    # A file is written as <file>.new first, which is a place that no other may have either.
+    (dict(checkpointFile=["0.chk", "0.chk.new", "2.chk"]),
+     "the checkpointFile of replica 0 and the checkpointFile of replica 1 would both be written to '.*0.chk.new'"),
+    (dict(checkpointFile=["0.chk", "1.chk", "2.chk"], stateFile=["0.xml", "1.xml", "2.chk.new"]),
+     "the checkpointFile of replica 2 and the stateFile of replica 2 would both be written to '.*2.chk.new'"),
+    (dict(checkpointFile=["open", "1.chk", "2.chk"]), "replica 0: checkpointFile has to be the name of a file, not an "
+                                                      "open one"),
+    # And what run() refuses.
+    (dict(step=[0, 5, 0]), r"step counts \[0, 5, 0\]"),
+    (dict(exchangeInterval=[12, 12, 12]), "replica 0: exchangeInterval .12. has to be a multiple"),
+])
+def test_a_run_for_clock_time_that_cannot_be_made_is_refused_by_all(tmp_path, clock, differing, said):
+    def of(name, rank, default=None):
+        return differing.get(name, [default] * 3)[rank]
+
+    (tmp_path / "folder").mkdir()
+
+    def body(comm):
+        def place(name):
+            file = of(name, comm.rank)
+            if file == "open":
+                return open(tmp_path / "opened.chk", "wb")
+            return None if file is None else tmp_path / file
+        sim = _Saving(step=of("step", comm.rank, 0))
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3,
+                                 exchangeInterval=of("exchangeInterval", comm.rank))
+        with pytest.raises(ValueError, match=said):
+            remd.runForClockTime(of("time", comm.rank, 1.0), place("checkpointFile"), place("stateFile"),
+                                 of("checkpointInterval", comm.rank))
+        return sim
+
+    results, errors = _run_as_ranks(3, body)
+    assert not errors, errors
+    assert [sim.ran for sim in results.values()] == [[]] * 3
+    assert {file.name for file in tmp_path.rglob("*")} <= {"folder", "opened.chk"}
+
+
+def test_a_replica_that_calls_the_other_run_is_told(tmp_path, clock):
+    def body(comm):
+        sim = _Saving()
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3)
+        with pytest.raises(ValueError, match=r"do not agree on the run .by replica: steps to run \[None, 20, None\]"):
+            remd.run(20) if comm.rank == 1 else remd.runForClockTime(1.0)
+        return sim.ran
+
+    results, errors = _run_as_ranks(3, body)
+    assert not errors and list(results.values()) == [[]] * 3
+
+
+def _contents(folder):
+    return {file.name: file.read_text() for file in folder.iterdir() if file.name != "exchange.log"}
+
+
+def test_a_replica_that_cannot_write_its_file_leaves_every_file_as_it_was(tmp_path, clock, monkeypatch):
+    # The disk is full when replica 1 writes its state the second time, after its checkpoint: a part
+    # of it is written. All replicas have to hear of it, and the files of the first time stay.
+    written = _Stub.saveState
+
+    def full(self, file):
+        if threading.current_thread().name == "rank 1" and self.currentStep == 40:
+            file.write("4")
+            raise OSError(errno.ENOSPC, "No space left on device")
+        written(self, file)
+
+    monkeypatch.setattr(_Stub, "saveState", full)
+    results, errors = _clock_run(tmp_path, 1000 * SECOND, checkpointInterval=15 * SECOND)
+    assert not results and len(errors) == 3
+    for error in errors:
+        assert isinstance(error, OSError)
+        assert str(error) == ("The files to continue from could not be written (replica 1: OSError: [Errno 28] No space "
+                              "left on device). Those written before them are as they were.")
+    held = loadExchangeLog(str(tmp_path / "exchange.log")).pHIndex[2]
+    assert _contents(tmp_path) == {f"replica_{rank}.{kind}": f"20 {_LADDER[held[rank]]}"
+                                   for rank in range(3) for kind in ("chk", "xml")}
+
+
+def test_a_file_that_cannot_take_its_place_is_told_to_all(tmp_path, clock, monkeypatch):
+    # Every file is complete, and replica 2's checkpoint cannot be renamed. The others' have been, so
+    # its own stays beside, where the message says it is.
+    rename = os.replace
+
+    def refused(source, target):
+        if str(target).endswith("replica_2.chk"):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        rename(source, target)
+
+    monkeypatch.setattr(os, "replace", refused)
+    results, errors = _clock_run(tmp_path, 5 * SECOND)
+    assert not results and len(errors) == 3
+    for error in errors:
+        assert isinstance(error, OSError) and "replica 2: PermissionError: [Errno 13] Permission denied" in str(error)
+        assert "could not all take their places" in str(error) and "still called '<file>.new'" in str(error)
+    assert set(_contents(tmp_path)) == {"replica_0.chk", "replica_0.xml", "replica_1.chk", "replica_1.xml",
+                                        "replica_2.chk.new", "replica_2.xml.new"}
+
+
+def test_the_files_take_their_places_when_all_are_on_the_disk(tmp_path, clock, monkeypatch):
+    # In this order: the exchange log, which has to know the round, the new files, and the renaming,
+    # which no replica may begin before the last one has written.
+    done, sync, rename = [], os.fsync, os.replace
+
+    def synced(handle):
+        name = os.path.basename(os.readlink(f"/proc/self/fd/{handle}")) if os.path.isdir("/proc/self/fd") else "a file"
+        done.append((threading.current_thread().name, "synced", name))
+        sync(handle)
+
+    def renamed(source, target):
+        done.append((threading.current_thread().name, "renamed", os.path.basename(target)))
+        rename(source, target)
+
+    monkeypatch.setattr(os, "fsync", synced)
+    monkeypatch.setattr(os, "replace", renamed)
+    assert not _clock_run(tmp_path, 5 * SECOND)[1]
+    kinds = [what for _rank, what, _name in done]
+    assert kinds == ["synced"] * 7 + ["renamed"] * 6           # the log and two files of three replicas
+    first = [name for rank, _what, name in done if rank == "rank 0"][:3]
+    if os.path.isdir("/proc/self/fd"):
+        assert first == ["exchange.log", "replica_0.chk.new", "replica_0.xml.new"]
+
+
+def test_a_run_without_files_writes_none_and_needs_none(tmp_path, clock):
+    def body(comm):
+        sim = _Saving()
+        remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3)
+        remd.runForClockTime(25 * SECOND, checkpointInterval=5 * SECOND)
+        return sim.ran, sim.saved
+
+    results, errors = _run_as_ranks(3, body)
+    assert not errors and set(map(str, results.values())) == {"([5, 10, 15], [])"}
+    assert not list(tmp_path.iterdir())
+
+
+def test_replicas_whose_files_are_of_two_steps_are_refused(tmp_path, clock):
+    # A job that is killed while the files take their places leaves some of them behind, here that of
+    # replica 0, which reads the log. The replicas are told before they run. The log is not changed
+    # by that, so that they go on from its last round when the file that was left has its name.
+    assert not _clock_run(tmp_path, 25 * SECOND, checkpointInterval=15 * SECOND)[1]     # saved at 20 and 30
+    path = str(tmp_path / "exchange.log")
+    before = open(path).read()
+
+    def body(steps):
+        def replica(comm):
+            sim = _Saving(step=steps[comm.rank])
+            remd = PHReplicaExchange(sim, _LADDER, comm=comm, seed=3, exchangeLog=path, exchangeInterval=10,
+                                     resume=True)
+            try:
+                remd.runForClockTime(5 * SECOND)
+            finally:
+                remd.close()                # as the end of a job does, with what is still to be written
+            return remd.pHIndex
+        return replica
+
+    with pytest.warns(UserWarning, match="continue from round 2 .MD step 20."):
+        errors = _run_as_ranks(3, body([20, 30, 30]))[1]
+    assert len(errors) == 3 and all("step counts [20, 30, 30]" in str(error) for error in errors)
+    assert open(path).read() == before
+    results, errors = _run_as_ranks(3, body([30, 30, 30]))
+    assert not errors, errors
+    log = loadExchangeLog(path)
+    assert log.steps.tolist() == [0, 10, 20, 30, 40] and log.pHIndex.tolist() == _PATTERN[:5]
+    assert open(path).read().startswith(before + "# resumed after round 3 at MD step 30, ")
+
+
+def test_a_job_that_is_killed_is_continued_from_its_last_files(tmp_path, clock):
+    # Real simulations: two are run for a clock time and saved on the way, go on, and are "killed".
+    # New ones load the files and continue at the pH of the round the files are of.
+    # OpenMM's XML serializer is not safe to call from the threads that stand in for the ranks here.
+    ladder, path, xml = [3.0, 4.0], str(tmp_path / "exchange.log"), threading.Lock()
+
+    def started(comm, **options):
+        sim = _replica()
+        save = sim.saveState
+
+        def saved(file):
+            with xml:
+                save(file)
+
+        sim.saveState = saved
+        return sim, lambda: PHReplicaExchange(sim, ladder, comm=comm, seed=7, exchangeInterval=4, exchangeLog=path,
+                                              **options)
+
+    def first(comm):
+        sim, remd = started(comm)
+        remd = remd()
+        remd.runForClockTime(35 * SECOND, tmp_path / f"replica_{comm.rank}.chk", tmp_path / f"replica_{comm.rank}.xml")
+        at = (sim.currentStep, sim.pH, sim.protonation.getStateVector(),
+              sim.context.getState(positions=True).getPositions(asNumpy=True).value_in_unit(unit.nanometer))
+        remd.run(20)                                           # and is killed: this is in no file
+        remd.close()
+        return at
+
+    results, errors = _run_as_ranks(2, first)
+    assert not errors, errors
+    assert loadExchangeLog(path).steps.tolist() == [4 * r for r in range(10)]
+
+    def second(kind):
+        def body(comm):
+            sim, remd = started(comm, resume=True)
+            with xml:
+                (sim.loadCheckpoint if kind == "chk" else sim.loadState)(str(tmp_path / f"replica_{comm.rank}.{kind}"))
+            remd = remd()
+            at = (sim.currentStep, sim.pH, sim.protonation.getStateVector(),
+                  sim.context.getState(positions=True).getPositions(asNumpy=True).value_in_unit(unit.nanometer))
+            remd.runForClockTime(15 * SECOND)
+            remd.close()
+            return at, sim.currentStep
+        return body
+
+    for kind in ("chk", "xml"):
+        with pytest.warns(UserWarning, match="continue from round 4 .MD step 16."):
+            continued, errors = _run_as_ranks(2, second(kind))
+        assert not errors, errors
+        for rank in range(2):
+            (step, pH, states, positions), end = continued[rank]
+            assert (step, pH, states, end) == (16, results[rank][1], results[rank][2], 24)
+            assert np.allclose(positions, results[rank][3], atol=1e-12 if kind == "chk" else 1e-9)
 
 
 def test_exchange_log_agrees_with_what_the_replicas_logged(tmp_path):

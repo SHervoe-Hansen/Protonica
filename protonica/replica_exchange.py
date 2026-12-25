@@ -78,7 +78,8 @@ import socket
 import sys
 import warnings
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple, Union
+from time import monotonic as _monotonic
+from typing import Any, Callable, Dict, List, Optional, Sequence, TextIO, Tuple, Union
 
 import numpy as np
 
@@ -334,10 +335,12 @@ class PHReplicaExchange:
         the alternation of the pairs), and the acceptance counts carry over. The log is appended
         to. This restores which replica is at which pH and nothing else: each replica's
         coordinates, velocities and protonation states must be restored on ``simulation`` by the
-        caller, from where that replica stopped. A simulation that is at an earlier MD step than
-        the log's last round (restored from an older point of the run, or without its step
-        counter) is continued all the same, with a warning, as long as every replica stands at
-        that step: :meth:`run` refuses replicas whose step counts differ.
+        caller, all of them from one step of the run (:meth:`run` refuses replicas whose step
+        counts differ). If the log goes on past that step, as it does when a job was killed some
+        time after it last saved its files, the run is continued from the last round at or before
+        it, and the later ones are made again; a warning names that round. Replicas that come
+        without their step counter, and so stand before the log's first round, continue from its
+        last one, with a warning.
     overwrite : bool, default=False
         Replace an existing ``exchangeLog`` instead of refusing to start.
 
@@ -420,6 +423,7 @@ class PHReplicaExchange:
         self.exchangeInterval = exchangeInterval
         self.exchangeLog = None if exchangeLog is None else os.fspath(exchangeLog)
         self._log: Optional[TextIO] = None
+        self._continued = ""                # what a continued log gets before its next round
         # Every rank sees every replica's seeds, so every rank refuses the same thing.
         gathered = comm.allgather(self._seedsOf(simulation))
         self._simulationSeeds = [own for own, _dynamics in gathered]
@@ -571,10 +575,139 @@ class PHReplicaExchange:
         then wait for it until the job is stopped. Launching the script through ``mpi4py``
         (``mpirun -n N python -m mpi4py script.py``) ends all of them instead.
         """
-        simulation = self.simulation
-        mine: Tuple[Any, ...]
-        try:                                    # said to every replica, not raised on this one alone
+        def ask() -> Tuple[Dict[str, int], int]:
             count = checkedCount(steps, "steps", of=" of MD steps")
+            return {"steps to run": count}, count
+
+        count = self._agree(ask)[self.comm.rank]
+        simulation, exchange = self.simulation, self.exchangeInterval
+        end = simulation.currentStep + count
+        while simulation.currentStep < end:
+            boundary = (simulation.currentStep // exchange + 1) * exchange
+            simulation.run(min(boundary, end) - simulation.currentStep)
+            if simulation.currentStep % exchange == 0:
+                self.exchange()
+
+    def runForClockTime(self, time: Any,
+                        checkpointFile: Optional[Union[str, "os.PathLike[str]"]] = None,
+                        stateFile: Optional[Union[str, "os.PathLike[str]"]] = None,
+                        checkpointInterval: Any = None) -> None:
+        """
+        Run constant-pH dynamics with pH swaps until an amount of clock time has passed.
+
+        It takes the arguments of a simulation's method of this name
+        (:meth:`~protonica.cphsimulation.CpHSimulation.runForClockTime`) and runs as :meth:`run`
+        does: dynamics and its sweeps to the next multiple of :attr:`exchangeInterval` and the round
+        of swaps of that step, block after block until ``time`` has gone by. It is what a job with a
+        limit on its wall time calls, to go as far as the limit allows and leave every replica's
+        files for the next job to continue from.
+
+        One clock decides, the one of replica 0. It starts when replica 0 calls the method and is
+        read after each round, and replica 0 tells the others whether to go on. (Replicas that each
+        went by a clock of their own would not all stop after the same round, and one that made
+        another would wait for the rest for ever.) The run goes past ``time`` by the block it is in
+        and its round of swaps, and by the writing of the files: once at the end, and once more if a
+        ``checkpointInterval`` was up just before it. Leave that much of the job's limit over.
+
+        Collective: every replica calls it at the same point. What one of them finds wrong before
+        the run is raised on all of them.
+
+        Parameters
+        ----------
+        time : openmm.unit.Quantity or float
+            The clock time to run for. A bare number is in hours, as in OpenMM. It is replica 0's
+            that counts, so a script may give what is left of its job, which every replica computes
+            a little differently.
+        checkpointFile : str or path-like, optional
+            Where this replica writes its checkpoint (``saveCheckpoint()``) when the run ends, and
+            before that at every ``checkpointInterval`` if one is given. Every replica names a file
+            of its own, ``f"replica_{comm.rank}.chk"`` say.
+        stateFile : str or path-like, optional
+            The same for a state (``saveState()``), which another version of OpenMM and another kind
+            of machine can read as well.
+        checkpointInterval : openmm.unit.Quantity or float, optional
+            The clock time between two writings of the files while the run goes on (a bare number
+            is in hours), replica 0's as well. They are written after a round of swaps, so at least
+            one block lies between two.
+
+        Raises
+        ------
+        ValueError
+            On every replica alike, with nothing run: for all that :meth:`run` refuses; if ``time``
+            is no clock time or a negative one, or ``checkpointInterval`` is not positive; if a file
+            cannot be written where it is named, or is given open and not by its name; if some
+            replicas name a file and others do not; or if two files of the replicas would be
+            written to one place.
+        OSError
+            On every replica alike, if one of them cannot write its files (a full disk). Those
+            that were written before are then still there, on all of them.
+
+        Notes
+        -----
+        The files on disk belong together: they are of one step, after the round of swaps that the
+        exchange log has for it. So that a full disk or a job that is killed leaves them so, every
+        replica writes ``<file>.new`` first, and the new files take their places when all of them
+        are complete. (A job that is killed in the very moment they do can leave replicas whose new
+        file is still called ``<file>.new``; rename it, and the files belong together again.)
+
+        The next job loads them and continues the exchange log::
+
+            simulation.loadCheckpoint(f"replica_{comm.rank}.chk")
+            remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log", resume=True)
+
+        With no time to run for, nothing runs and no file is written.
+        """
+        from .cphsimulation import _checkedClockTime, _directoryEntry     # only here: it needs OpenMM
+        began = _monotonic() if self.comm.rank == 0 else 0.0              # before any other is waited for
+
+        def ask() -> Tuple[Dict[str, int], Any]:
+            seconds, every, *files = _checkedClockTime(time, checkpointFile, stateFile, checkpointInterval)
+            for argument, file in zip(("checkpointFile", "stateFile"), files):
+                if not (file is None or isinstance(file, str)):
+                    raise TypeError(f"{argument} has to be the name of a file, not an open one ({file!r}): it is "
+                                    f"written as '<file>.new' first and takes its place when every replica's is "
+                                    f"complete.")
+            return {}, (seconds, every, files, [file and _directoryEntry(file) for file in files])
+
+        told = self._agree(ask)
+        self._checkFiles([places for _seconds, _every, _files, places in told])
+        seconds, every = told[0][:2]
+        files = told[self.comm.rank][2]
+        simulation, exchange = self.simulation, self.exchangeInterval
+        goOn, unsaved, nextSave = seconds > 0.0, False, every
+        while goOn:
+            simulation.run((simulation.currentStep // exchange + 1) * exchange - simulation.currentStep)
+            self.exchange()
+            unsaved, decision = True, None
+            if self.comm.rank == 0:
+                passed = _monotonic() - began                  # once a block: after its round
+                due = nextSave is not None and passed >= nextSave
+                if due:
+                    nextSave = passed + every
+                decision = (due, passed < seconds)
+            due, goOn = self.comm.bcast(decision, root=0)
+            if due:
+                self._saveTogether(*files)
+                unsaved = False
+        # The end, unless it has just been written.
+        if unsaved:
+            self._saveTogether(*files)
+
+    def _agree(self, ask: Callable[[], Tuple[Dict[str, int], Any]]) -> List[Any]:
+        """
+        Compare the replicas before a run, which every one of them then makes or refuses.
+
+        ``ask`` checks what the run was called with on this replica. It returns what has to be the
+        same on all of them, apart from the step they stand at and their intervals, each under the
+        name it has in the error, and what this replica tells the others. An error it raises is
+        said to every replica: raised here, it would stop this one alone.
+
+        Returns what each replica told, by rank.
+        """
+        simulation = self.simulation
+        mine: Tuple[Optional[str], Dict[str, int], Any]
+        try:
+            same, tells = ask()
             titration = checkedCount(simulation.titrationInterval, "titrationInterval", least=1)
             exchange = checkedCount(self.exchangeInterval, "exchangeInterval", least=1)
             self._checkIntervals(exchange, titration)
@@ -585,33 +718,101 @@ class PHReplicaExchange:
             # reporter that opens its file only when it writes is not found out by the question.)
             for reporter in getattr(simulation, "reporters", ()):
                 reporter.describeNextReport(simulation)
-            mine = (None, int(simulation.currentStep), titration, exchange, count)
+            mine = (None, {"step counts": int(simulation.currentStep), "titrationInterval": titration,
+                           "exchangeInterval": exchange, **same}, tells)
         except (TypeError, ValueError) as error:
-            mine = (str(error), None, None, None, None)
+            mine = (str(error), {}, None)
         except Exception as error:              # a file that cannot be opened, a pH not set
-            mine = (f"{type(error).__name__}: {error}", None, None, None, None)
-        standing = self.comm.allgather(mine)
-        refused = [(rank, said[0]) for rank, said in enumerate(standing) if said[0] is not None]
+            mine = (f"{type(error).__name__}: {error}", {}, None)
+        everyone = self.comm.allgather(mine)
+        refused = [(rank, reason) for rank, (reason, _same, _tells) in enumerate(everyone) if reason is not None]
         if refused:
             raise ValueError("The replicas cannot run: "
                              + "; ".join(f"replica {rank}: {reason}" for rank, reason in refused))
-        if len(set(standing)) != 1:
-            names = ("step counts", "titrationInterval", "exchangeInterval", "steps to run")
-            differing = [f"{name} {[said[index + 1] for said in standing]}"
-                         for index, name in enumerate(names)
-                         if len({said[index + 1] for said in standing}) != 1]
+        differing = []
+        for name in dict.fromkeys(name for _reason, same, _tells in everyone for name in same):
+            values = [same.get(name) for _reason, same, _tells in everyone]
+            if len(set(values)) != 1:
+                differing.append(f"{name} {values}")
+        if differing:
             raise ValueError(
                 f"The replicas do not agree on the run (by replica: {'; '.join(differing)}). The "
                 f"rounds of swaps fall on multiples of exchangeInterval in each replica's own step "
                 f"count, so replicas that differ would come to different numbers of rounds. Restore "
                 f"every replica from the same point of the run, and give all of them the same "
                 f"intervals and steps.")
-        end = simulation.currentStep + count
-        while simulation.currentStep < end:
-            boundary = (simulation.currentStep // exchange + 1) * exchange
-            simulation.run(min(boundary, end) - simulation.currentStep)
-            if simulation.currentStep % exchange == 0:
-                self.exchange()
+        return [tells for _reason, _same, tells in everyone]
+
+    @staticmethod
+    def _checkFiles(places: Sequence[Sequence[Optional[str]]]) -> None:
+        """Refuse files to continue from that would not make a set, on every rank alike: ``places``
+        has the checkpoint's and the state's of every replica, ``None`` for one it does not write."""
+        arguments = ("checkpointFile", "stateFile")
+        for argument, those in zip(arguments, zip(*places)):
+            without = [str(rank) for rank, place in enumerate(those) if place is None]
+            if 0 < len(without) < len(those):
+                raise ValueError(f"{argument} is given on some replicas and not on others (not on replica "
+                                 f"{', '.join(without)}). The run is continued from the files of all of them.")
+        taken: Dict[str, str] = {}
+        for rank, those in enumerate(places):
+            for argument, place in zip(arguments, those):
+                for written in () if place is None else (place, f"{place}.new"):
+                    this = f"the {argument} of replica {rank}"
+                    if written in taken:
+                        raise ValueError(f"{taken[written]} and {this} would both be written to '{written}' (a file "
+                                         f"is written as '<file>.new' and then renamed). Give every replica files "
+                                         f"of its own, f\"replica_{{comm.rank}}.chk\" say.")
+                    taken[written] = this
+
+    def _saveTogether(self, checkpointFile: Optional[str], stateFile: Optional[str]) -> None:
+        """
+        Write the files every replica continues from, so that those on disk are always of one step.
+
+        Each replica writes its own beside the ones that are there. Only when all of them are
+        complete do they take their places, so one replica that cannot write leaves the files of
+        the time before as they are, on all of them. Collective, and an error of one is raised on all.
+        """
+        if checkpointFile is None and stateFile is None:
+            return                              # the same on every replica: _checkFiles() has seen to it
+        new = []
+        problem = None
+        try:
+            if self._log is not None:
+                os.fsync(self._log.fileno())    # it has to have the round these files are of
+            for file, save, mode, encoding in ((checkpointFile, self.simulation.saveCheckpoint, "wb", None),
+                                               (stateFile, self.simulation.saveState, "w", "utf-8")):
+                if file is not None:
+                    new.append(file)
+                    with open(f"{file}.new", mode, encoding=encoding) as handle:
+                        save(handle)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+        except Exception as error:
+            problem = f"{type(error).__name__}: {error}"
+        try:
+            self._raiseTogether(problem, "The files to continue from could not be written", "Those written before "
+                              "them are as they were.")
+        except OSError:
+            for file in new:                    # half a set is of no use, and takes the room
+                try:
+                    os.remove(f"{file}.new")
+                except OSError:
+                    pass
+            raise
+        try:
+            for file in new:
+                os.replace(f"{file}.new", file)
+        except OSError as error:
+            problem = f"{type(error).__name__}: {error}"
+        self._raiseTogether(problem, "The files to continue from could not all take their places", "A file that did "
+                          "not is still called '<file>.new': rename it to continue from these files.")
+
+    def _raiseTogether(self, problem: Optional[str], what: str, then: str) -> None:
+        """Raise on every replica what one of them met; ``problem`` is None on one that met nothing."""
+        problems = [f"replica {rank}: {theirs}" for rank, theirs in enumerate(self.comm.allgather(problem))
+                    if theirs is not None]
+        if problems:
+            raise OSError(f"{what} ({'; '.join(problems)}). {then}")
 
     def close(self) -> None:
         """Close the exchange log. Its lines are on disk as they are written; this frees the file."""
@@ -629,9 +830,14 @@ class PHReplicaExchange:
 
     def _write_round(self, assignment: Sequence[int]) -> None:
         """One line: the round, when it took place, and every replica's ladder position after it."""
-        step, time = self._clock()
-        self._log.write(f"{self._round} {step} {time:.4f} {' '.join(str(int(k)) for k in assignment)}\n")
+        self._log.write(self._continued + self._roundLine(self._round, *self._clock(), assignment))
         self._log.flush()
+        self._continued = ""
+
+    @staticmethod
+    def _roundLine(round_: int, step: int, time: float, assignment: Sequence[int]) -> str:
+        """The line of the exchange log for a round."""
+        return f"{int(round_)} {int(step)} {time:.4f} {' '.join(str(int(k)) for k in assignment)}\n"
 
     @staticmethod
     def _seedsOf(simulation: Any) -> Tuple[Optional[int], Optional[int]]:
@@ -743,19 +949,42 @@ class PHReplicaExchange:
         with open(path, "r+b") as handle:           # drop a line the last run was killed in
             handle.truncate(valid_end)
         step, time = self._clock()
-        if step < int(log.steps[-1]):
-            warnings.warn(
-                f"{path} ends with round {int(log.rounds[-1])} at MD step {int(log.steps[-1])}, and "
-                f"this run starts at step {step}, before it. The replicas continue at the pH that "
-                f"round left them at, but the steps from {step} on are numbered a second time: files "
-                f"that are appended to will hold them twice, and a step no longer identifies a "
-                f"round. To continue with one clock, restore every replica from where it stopped "
-                f"(an OpenMM state or checkpoint holds the step counter).", stacklevel=3)
+        row, again = len(log) - 1, ""
+        if step < int(log.steps[row]):
+            # The log goes on past the files the replicas come from. It knows where each of them was
+            # at their step, which is after the last round at or before it. (The start is not taken
+            # for one: step 0 is also where a simulation stands that was given its coordinates and
+            # not its step counter.)
+            ends = (f"{path} ends with round {int(log.rounds[row])} at MD step {int(log.steps[row])}, and "
+                    f"this run starts at step {step}, before it. ")
+            before = np.flatnonzero(log.steps[1:] <= step)
+            if len(before):
+                row = int(before[-1]) + 1
+                again = self._roundLine(log.rounds[row], log.steps[row], log.times[row], log.pHIndex[row])
+                more = int(log.rounds[-1] - log.rounds[row])
+                message = (
+                    f"{ends}The replicas continue from round {int(log.rounds[row])} (MD step "
+                    f"{int(log.steps[row])}), at the pH it left them at, and the "
+                    f"{'round' if more == 1 else f'{more} rounds'} after it "
+                    f"{'is' if more == 1 else 'are'} made again. Let the replicas write new files: those of "
+                    f"the run before hold steps after {step} already. (If the replicas do stand where that "
+                    f"run stopped, and only their step counters are behind, set simulation.currentStep "
+                    f"before making the PHReplicaExchange.)")
+            else:
+                message = (
+                    f"{ends}The replicas continue at the pH that round left them at, but the steps from "
+                    f"{step} on are numbered a second time: files that are appended to will hold them "
+                    f"twice, and a step no longer identifies a round. To continue with one clock, restore "
+                    f"every replica from where it stopped (an OpenMM state or checkpoint holds the step "
+                    f"counter).")
+            warnings.warn(message, stacklevel=3)
         self._log = open(path, "a", encoding="utf-8")
-        self._log.write(f"# resumed after round {int(log.rounds[-1])} at MD step {step}, time "
-                        f"{time:.4f} ps; seed: {seed}\n{self._seedsLine()}")
-        self._log.flush()
-        return (log.pHIndex[-1].tolist(), int(log.rounds[-1]), attempted.tolist(), accepted.tolist())
+        # Written with the next round, not now. A start that makes none (the replicas turn out to be
+        # of two steps, and are refused) would leave the log ending with the round it went back to,
+        # and the next one, made with the right files, would take that for where the run stands.
+        self._continued = (f"# resumed after round {int(log.rounds[row])} at MD step {step}, time "
+                           f"{time:.4f} ps; seed: {seed}\n{self._seedsLine()}{again}")
+        return (log.pHIndex[row].tolist(), int(log.rounds[row]), attempted.tolist(), accepted.tolist())
 
 
 # ============================================================
@@ -767,7 +996,9 @@ class ExchangeLog:
     """
     The exchange log of a pH replica-exchange run: which replica was at which pH, round by round.
 
-    With ``m`` lines (the start and one per round of swaps) and ``n`` replicas:
+    With ``m`` lines (the start and one per round of swaps) and ``n`` replicas. A run that was
+    continued from before the log's last round has that round a second time at the point where it was,
+    and the ones after it as they were made again.
 
     Attributes
     ----------
@@ -840,7 +1071,8 @@ class ExchangeLog:
         A replica that diffuses freely over the ladder carries conformations from one end of the pH
         range to the other; one that stays within a few rungs does not, however high the swap
         acceptance. A round trip is counted each time a replica has gone from one end of the ladder
-        to the other and back to the end it started from.
+        to the other and back to the end it started from. Rounds that were made again later, when
+        the run was continued from before them, are left out: the replicas went on from there.
 
         Returns
         -------
@@ -849,10 +1081,13 @@ class ExchangeLog:
         """
         top = len(self.ladder) - 1
         trips = np.zeros(len(self.ladder), dtype=int)
-        if top < 1:
+        if top < 1 or len(self) == 0:
             return trips
+        # A line is of the run as it went on if every line after it is of a later round.
+        lowest = np.minimum.accumulate(self.rounds[::-1])[::-1]
+        kept = np.append(self.rounds[:-1] < lowest[1:], True)
         for r in range(len(self.ladder)):
-            position = self.pHIndex[:, r]
+            position = self.pHIndex[kept, r]
             ends = position[(position == 0) | (position == top)]
             trips[r] = np.count_nonzero(np.diff(ends)) // 2
         return trips
@@ -970,7 +1205,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.
         print(f"error: {error}", file=sys.stderr)
         return 1
 
-    rounds = max(len(log) - 1, 0)
+    rounds = int(np.count_nonzero(np.diff(log.rounds) == 1))        # a line that is there again is no round
     print(f"{len(log.ladder)} replicas · pH {', '.join(f'{pH:g}' for pH in log.ladder)} · "
           f"{rounds} round{'' if rounds == 1 else 's'} of swaps"
           + (f" · steps {int(log.steps[0])} to {int(log.steps[-1])}" if len(log) else ""))
