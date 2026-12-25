@@ -112,7 +112,8 @@ for key in ("HD1", "HE2"):
 
 {func}`~protonica.calibration.calibrateReferenceEnergies` does all of this for a set of structures and
 returns the table. With `validate=True` it also titrates every channel at `pH = pKa` and keeps the
-fraction of the run in which the compound was protonated:
+fraction of the samples in which the compound held the channel's proton, which is one half when the
+reference energy is right:
 
 ```python
 from protonica.calibration import calibrateReferenceEnergies, discoverModelCompounds
@@ -128,10 +129,15 @@ measured = table.getChannelCalibration("HIP", proton="HD1")
 print(measured.deltaG, measured.std, measured.fractionProtonated)
 ```
 
-Without `refineRounds=0` each value is also moved by what its titration finds, until half of the run is
-protonated. That is right for a residue with one channel and wrong for histidine: at the pKa of one of
-its protons the other one leaves as well, so with the right table the residue is protonated for 44 % of
-the run at pH 6.5 and for 17 % at pH 7.1, not for half of it. Keep the estimates of histidine.
+The fraction is taken of the samples in the channel's own two forms, which matters for histidine. At pH
+6.5, the p$K_\mathrm{a}$ of `HD1`, a histidine is doubly protonated for 44 % of the run only, because `HE2`
+leaves as well, but it is found in HIP as often as in HIE. At pH 7.1, that of `HE2`, it is doubly
+protonated for 17 % of the run, and in HIP as often as in HID.
+
+`refineRounds=0` keeps the estimates and lets the titration only say whether they are right. Without it
+(two rounds are the default) each value is moved by what its titration finds. A value that was refined
+has the noise of the titration, a few tenths of a kJ/mol for 2000 sweeps, which is more than the
+standard error of a converged estimate.
 
 The table comes back labelled, and the labels are read from what was built: the force field from the
 file the protonation states came from, the water model from the water in the box, the model from the

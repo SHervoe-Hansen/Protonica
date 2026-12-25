@@ -26,8 +26,9 @@ This module implements the two halves of that calibration:
   -- to the fully protonated form (e.g. HIP->HIE gives HD1, HIP->HID gives HE2).
 
 * **Validator + fine-tune (A)** -- :func:`titrationFraction` / :func:`refineReferenceEnergy`.
-  Run constant-pH MD on the model compound at ``pH = pKa`` and confirm it is ~50% protonated;
-  any residual bias is removed by a single self-consistent update.
+  Run constant-pH MD on the model compound at ``pH = pKa`` and confirm that it spends as long in the
+  protonated as in the deprotonated form of the channel; any residual bias is removed by a single
+  self-consistent update.
 
 Scope note: net charge changes by +-1 in every transformation, so the estimate carries the
 usual periodic-box finite-size dependence. That is handled by using a large enough box -- or
@@ -92,6 +93,7 @@ from ._quantities import inUnit
 from .cphforcefield import CpHForceField
 from .integrator import createCpHMDIntegrator
 from .modeller import CpHModeller
+from .moves import _macrostate_groups
 from .referenceenergies import ReferenceEnergies, forceFieldOf, waterModelOf
 from .titration_data import ProtonationState, TitrationSite
 
@@ -637,6 +639,22 @@ def _toggling_between(a: ProtonationState, b: ProtonationState) -> Tuple[str, ..
     ))
 
 
+def _checkKeys(site: TitrationSite, keys: Sequence[str]) -> None:
+    """Refuse a ``"default"`` that does not stand for one proton of the site, whose value could be
+    neither estimated nor validated: beside values by name, or for a site that loses several."""
+    if "default" not in keys:
+        return
+    counts = [state.protonCount for state in site.protonationStates]
+    named = [key for key in keys if key != "default"]
+    if named or max(counts) - min(counts) > 1:
+        raise ValueError(
+            f"One value for all the protons of a residue ('default') is calibrated for a residue that loses "
+            f"one proton; {site.residueName} "
+            + (f"has values by name beside it ({', '.join(map(repr, named))})" if named else
+               f"loses {max(counts) - min(counts)}")
+            + ". Give each of its protons a pKa of its own (setReferencePKa(residue, value, proton=...)).")
+
+
 def identifyTransformations(site: TitrationSite, keys: Sequence[str]) -> List[Transformation]:
     """
     Map each reference-energy key to the state pair whose charging free energy defines it.
@@ -667,11 +685,12 @@ def identifyTransformations(site: TitrationSite, keys: Sequence[str]) -> List[Tr
     Notes
     -----
     The ``"default"`` transformation keeps only a single representative protonated microstate and
-    is used for the titration validator (:func:`titrationFraction`), which discriminates by proton
-    count. The estimator does **not** use it for multi-microstate channels: :func:`calibrateSite`
-    combines the full microstate set via :func:`channelEdges` and
-    :func:`channelChargingFreeEnergy` to avoid a single-rotamer bias.
+    is used for the titration validator (:func:`titrationFraction`), which counts every microstate
+    of the form that each of the two states belongs to. The estimator does **not** use it for
+    multi-microstate channels: :func:`calibrateSite` combines the full microstate set via
+    :func:`channelEdges` and :func:`channelChargingFreeEnergy` to avoid a single-rotamer bias.
     """
+    _checkKeys(site, keys)
     states = site.protonationStates
     proton_counts = [s.protonCount for s in states]
     max_pc, min_pc = max(proton_counts), min(proton_counts)
@@ -718,7 +737,7 @@ def _state_with_proton_removed(site: TitrationSite, protonatedState: int,
     Raises
     ------
     ValueError
-        If no such state exists.
+        If no such state exists, or ``protonatedState`` does not hold the proton.
     """
     states = site.protonationStates
     titratable = set(site.getTitratableHydrogens())
@@ -726,6 +745,12 @@ def _state_with_proton_removed(site: TitrationSite, protonatedState: int,
         raise ValueError(
             f"{proton!r} is not a titratable proton of residue {site.residueName} "
             f"(titratable: {sorted(titratable)}); cannot calibrate this channel."
+        )
+    if not _proton_on(states[protonatedState], proton):
+        raise ValueError(
+            f"The fully protonated state of residue {site.residueName} (state {protonatedState}) does not hold "
+            f"{proton!r}, so there is nothing to remove: its protons are placements of one, a carboxylic "
+            f"acid's say, which are one channel ('default')."
         )
     others = titratable - {proton}
     reference_on = {name: _proton_on(states[protonatedState], name) for name in others}
@@ -1910,15 +1935,21 @@ def calibrateSite(simulation: "CpHSimulation", protocol: CalibrationProtocol, *,
     dict of {str: (float, float)}
         ``{key: (Delta G_ref_kJ_per_mol, std_kJ_per_mol)}`` -- the macrostate charging free
         energies (Boltzmann-combined over each channel's protonated microstates).
+
+    Raises
+    ------
+    ValueError
+        If a key stands for no channel of the site, before anything is sampled.
     """
     site = simulation.titrationSites[siteIndex]
     if keys is None:
         keys = list(simulation.getReferencePKas().get(site.referenceKey, {"default": None}))
 
     hybrid = _isHybrid(simulation)
+    _checkKeys(site, keys)
+    channels = {key: channelEdges(site, key) for key in keys}     # a wrong key stops before any is sampled
     results: Dict[str, Tuple[float, float]] = {}
-    for key in keys:
-        edges, side = channelEdges(site, key)
+    for key, (edges, side) in channels.items():
         if hybrid:
             protonatedStates, deprotonatedState = channelMicrostates(site, key)
             macro = hybridMacrostateFreeEnergy(
@@ -1939,20 +1970,26 @@ def titrationFraction(simulation: "CpHSimulation", transform: Transformation,
                        referenceEnergy: float, *, pH: float,
                        protocol: CalibrationProtocol, siteIndex: int = 0) -> float:
     """
-    Fraction of the run in which the model compound holds the transformation's proton.
+    How often the model compound holds the transformation's proton, among the samples in which it is
+    in one of the channel's two forms.
 
     Sets ``referenceEnergy`` for this channel on the simulation
     (:meth:`~protonica.cphsimulation.CpHSimulation.setReferenceEnergy`), sets the pH, and runs
-    constant-pH MD, sampling the site's protonation state once per
-    titration sweep. A correctly calibrated single-pKa channel gives ~0.5 at ``pH = pKa``.
+    constant-pH MD, sampling the site's protonation state once per titration sweep. A right
+    reference energy gives one half at ``pH = pKa``.
+
+    The two forms are those of the transformation's two states, each with every microstate of it (a
+    carboxylic acid with its four placements against the carboxylate; for ``"HD1"`` of a histidine
+    the doubly protonated form against HIE). A sample in which the site is in neither (HID, for
+    ``"HD1"``) says nothing of this channel and is not counted. So the fraction does not depend on
+    the reference energies of the site's other channels, only the number of samples does.
 
     Parameters
     ----------
     simulation : CpHSimulation
         The solvated model-compound simulation (positions/velocities set).
     transform : Transformation
-        The channel being validated (its key and protonated-state proton count define
-        "protonated").
+        The channel being validated: its key, and its two states, which name the two forms.
     referenceEnergy : float
         The ``Delta G_ref`` (kJ/mol) to test for this channel.
     pH : float
@@ -1965,21 +2002,18 @@ def titrationFraction(simulation: "CpHSimulation", transform: Transformation,
     Returns
     -------
     float
-        Fraction of samples in the protonated state of the channel, in ``[0, 1]``.
-
-    Notes
-    -----
-    Multi-proton sites (histidine) have coupled channels, so a single-channel fraction is only
-    an approximate diagnostic there; the estimator, which references each channel to the fully
-    protonated form, is the primary route for those.
+        The fraction, in ``[0, 1]``, or ``nan`` if the site was in neither form at any sample.
     """
     site = simulation.titrationSites[siteIndex]
     simulation.setReferenceEnergy(site.referenceKey, float(referenceEnergy), proton=transform.key)
 
     simulation.pH = pH
-    protonated_pc = site.protonationStates[transform.protonatedState].protonCount
+    # the forms as the moves tell them apart, so that a right reference energy is right here too
+    forms = list(_macrostate_groups(site).values())
+    protonated, = (form for form in forms if transform.protonatedState in form)
+    deprotonated, = (form for form in forms if transform.deprotonatedState in form)
 
-    protonated = 0
+    held = lost = 0
     # States set by hand since the last sweep reach the Context here, as at the start of any
     # run; step() below would run the first dynamics without them.
     simulation.run(0)
@@ -1987,9 +2021,9 @@ def titrationFraction(simulation: "CpHSimulation", transform: Transformation,
         # Its own cadence, whatever the simulation's titrationInterval is: dynamics, then a sweep.
         simulation.step(protocol.validationMDSteps)
         simulation.titrate()
-        if site.protonationStates[site.currentState].protonCount == protonated_pc:
-            protonated += 1
-    return protonated / protocol.validationIterations
+        held += site.currentState in protonated
+        lost += site.currentState in deprotonated
+    return held / (held + lost) if held + lost else math.nan
 
 
 def refineReferenceEnergy(referenceEnergy: float, fractionProtonated: float,
@@ -2010,7 +2044,8 @@ def refineReferenceEnergy(referenceEnergy: float, fractionProtonated: float,
     referenceEnergy : float
         Current ``Delta G_ref`` in kJ/mol.
     fractionProtonated : float
-        Observed protonated fraction at ``pH = pKa`` (strictly between 0 and 1).
+        Observed protonated fraction at ``pH = pKa`` (strictly between 0 and 1), of the samples in the
+        channel's two forms: what :func:`titrationFraction` returns.
     temperature : openmm.unit.Quantity or float
         Simulation temperature (for ``RT``); a bare number is in K.
     target : float, default=0.5
@@ -2086,13 +2121,15 @@ class ChannelCalibration:
     deltaG : float
         Estimator (B) macrostate charging free energy ``G(A-) - G(AH)``, in kJ/mol.
     std : float
-        Propagated bootstrap standard error of ``deltaG`` in kJ/mol (``nan`` if not bootstrapped).
+        Propagated bootstrap standard error of ``deltaG`` in kJ/mol (``nan`` if not bootstrapped). It
+        is the estimate's, not that of ``deltaGRefined``.
     fractionProtonated : float, optional
-        Validator (A) result: the fraction of the run protonated at ``pH = pKa`` in the last
-        validation round (target 0.5). ``None`` if not validated.
+        Validator (A) result: the protonated fraction of the channel's two forms at ``pH = pKa`` in
+        the last validation round (:func:`titrationFraction`; target 0.5, ``nan`` if the run was in
+        neither form). ``None`` if not validated.
     deltaGRefined : float, optional
         ``deltaG`` after the self-consistent refine toward 50/50, in kJ/mol; ``None`` if not
-        refined.
+        refined. It has the noise of the titration it comes from.
     pKa : float, optional
         The experimental pKa the channel was validated against.
     """
@@ -2126,7 +2163,9 @@ def _validate_and_refine(simulation: "CpHSimulation", transform: Transformation,
     Runs :func:`titrationFraction` at the experimental pKa and, over ``refineRounds`` rounds,
     nudges the reference energy toward a 50/50 macrostate with :func:`refineReferenceEnergy`.
     ``refineRounds == 0`` validates the estimator without refining. A round whose fraction is
-    exactly 0 or 1 (unconverged / far-off sampling) cannot be refined and is left as is.
+    exactly 0 or 1 (unconverged / far-off sampling), or ``nan``, cannot be refined and is left as
+    is. The simulation is left with the value that is returned in force, so that the site's other
+    channels are titrated beside it.
 
     Parameters
     ----------
@@ -2160,6 +2199,8 @@ def _validate_and_refine(simulation: "CpHSimulation", transform: Transformation,
                                       protocol=protocol, siteIndex=siteIndex)
         if refineRounds > 0 and 0.0 < fraction < 1.0:
             referenceEnergy = refineReferenceEnergy(referenceEnergy, fraction, temperature)
+    simulation.setReferenceEnergy(simulation.titrationSites[siteIndex].referenceKey, referenceEnergy,
+                                  proton=transform.key)
     refined = referenceEnergy if refineRounds > 0 else None
     return ChannelCalibration(deltaG, std, fraction, refined, pKa)
 
@@ -2240,10 +2281,6 @@ def calibrateReferenceEnergies(
     and the model from the engine. ``forcefield=``, ``waterModel=`` and ``model=`` give a label
     where the data has none, for a constant-pH force field of your own above all.
 
-    Histidine's two channels are coupled, so its per-channel validation fraction is only an
-    approximate diagnostic -- the estimator is the primary route there; use ``refineRounds=0``
-    to validate HIP without refining, or trust the estimator.
-
     The interface is deliberately a plain ``{name: structure}`` mapping and a per-site loop, so
     it generalizes beyond amino acids: a small molecule / ligand with one or more titratable
     groups slots in as another entry once the modeller can make its site(s). The free-energy
@@ -2268,7 +2305,9 @@ def calibrateReferenceEnergies(
     refineRounds : int, default=2
         Number of validate-then-refine rounds when ``validate`` is set; ``0`` validates the
         estimator (records the fraction) without changing it. Increase until the reported
-        ``fractionProtonated`` approaches 0.5.
+        ``fractionProtonated`` approaches 0.5. A refined value takes the place of the estimate, and
+        its noise is the titration's: a few tenths of a kJ/mol for 2000 sweeps, which is more than
+        the standard error of a converged estimate.
     neutralize : bool, default=False
         Passed to solvation: ``False`` = uniform-background scheme, ``True`` = explicit co-ion.
     temperature : openmm.unit.Quantity, default=298.15 K

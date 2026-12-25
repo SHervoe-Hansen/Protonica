@@ -24,7 +24,7 @@ from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
 from protonica.hybrid import HybridGBEngine
 from protonica.ncmc import NCMCEngine
-from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
+from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite, modelPKas
 from protonica.calibration import (
     CalibrationProtocol,
     ChannelCalibration,
@@ -50,12 +50,16 @@ from protonica.calibration import (
     mbarWeights,
     refineReferenceEnergy,
     titratableProtonName,
+    titrationFraction,
     _block_resample,
     _integrated_autocorr_time,
+    _validate_and_refine,
     _window_delta,
     _logmeanexp,
 )
+from protonica.moves import Proposal
 from protonica.referenceenergies import ReferenceEnergies
+from protonica.titration import assignMacrostates, protonationBias
 from ._amber_inputs import amber_input
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -180,6 +184,35 @@ def test_identify_transformations_unresolvable_channel_raises():
     site = _single_proton_site()
     with pytest.raises(ValueError):
         identifyTransformations(site, ["HZ9"])   # no state removes a proton named HZ9
+
+
+def test_a_key_that_stands_for_no_one_proton_is_refused_before_anything_is_sampled(monkeypatch):
+    import types
+    import protonica.calibration as calibration
+    for name in ("channelChargingFreeEnergy", "hybridMacrostateFreeEnergy"):
+        monkeypatch.setattr(calibration, name, lambda *_arguments, **_settings: pytest.fail("sampled"))
+    protons = ("HA1", "HA2")
+    diprotic = TitrationSite(residueIndex=0, residueName="DIP", currentState=0, protonationStates=[
+        ProtonationState(atoms=[_atom(n, i, 0.4 if n in on else 0.0) for i, n in enumerate(protons)],
+                         protonCount=len(on)) for on in (protons, protons[:1], protons[1:], ())])
+    for site, keys, message in (
+            # one placement of a carboxylic acid's proton, where the acid is counted in another: from
+            # that state to itself, which is a free energy of zero and a fraction of one half
+            (_carboxylate_site(), ["HD12"], r"The fully protonated state of residue AS4 \(state 1\) does not hold "
+                                            r"'HD12'.*one channel \('default'\)"),
+            # a value for the rest beside one by name: the rest is not what the states with the fewest
+            # protons lack
+            (_histidine_site(), ["HE2", "default"], r"HIP has values by name beside it \('HE2'\)\. Give each"),
+            # a good key before a wrong one
+            (_histidine_site(), ["HE2", "HZ9"], r"'HZ9' is not a titratable proton of residue HIP"),
+            # one value for two protons that leave one after the other
+            (diprotic, ["default"], r"residue that loses one proton; DIP loses 2\. Give each of its protons")):
+        with pytest.raises(ValueError, match=message):
+            identifyTransformations(site, keys)
+        with pytest.raises(ValueError, match=message):
+            calibrateSite(types.SimpleNamespace(titrationSites=[site], engine=None), CalibrationProtocol(), keys=keys)
+    assert [t.deprotonatedState for t in identifyTransformations(diprotic, protons)] == [2, 1]
+    assert identifyTransformations(_carboxylate_site(), ["HD11"])[0].deprotonatedState == 0
 
 
 # ---------------------------------------------------------------------------
@@ -417,7 +450,6 @@ def test_the_validation_run_is_dynamics_and_then_a_sweep_for_every_sample():
     # At a cadence of its own, whatever titrationInterval the simulation was built with: each
     # sample is validationMDSteps of dynamics and one sweep, and counts where the sweep left the
     # site.
-    from protonica.calibration import titrationFraction
     from protonica.tests.test_verbs import _simulation
     sim = _simulation(titrationInterval=7, pH=None)
     site = sim.titrationSites[0]
@@ -442,7 +474,6 @@ def test_the_validation_run_is_dynamics_and_then_a_sweep_for_every_sample():
 def test_the_validation_run_gives_the_context_a_state_set_by_hand_before_anything_runs():
     # Its loop is step() and titrate(), and step() alone would run the first dynamics in the state
     # the Context was left in. What every run does first is done here too, and before every sweep.
-    from protonica.calibration import titrationFraction
     from protonica.tests.test_verbs import _simulation
     sim = _simulation(titrationInterval=7, pH=None)
     site = sim.titrationSites[0]
@@ -465,6 +496,97 @@ def test_the_validation_run_gives_the_context_a_state_set_by_hand_before_anythin
     assert [what for what, _, _ in seen] == ["step", "sweep"] * 3
     assert seen[0] == ("step", [1], [1])                   # the first dynamics, in the state that was set
     assert all(context == book for _, context, book in seen), seen
+
+
+class _Titrated:
+    """What the validation asks of a simulation. The states that its sweeps leave the site in are those
+    that ``states(simulation)`` gives when the run begins."""
+
+    def __init__(self, residue, states):
+        forcefield = CpHForceField(_XML)
+        self.titrationSites = [TitrationSite(residueIndex=0, residueName=residue, currentState=0,
+                                             protonationStates=forcefield.getResidueStates(residue),
+                                             family=forcefield.getResidueFamily(residue))]
+        assignMacrostates(self.titrationSites, modelPKas())
+        self.inForce, self.pH, self._states = {}, None, states
+
+    def setReferenceEnergy(self, residue, value, proton=None):
+        assert residue == self.titrationSites[0].referenceKey
+        self.inForce[proton] = value
+
+    def run(self, steps):
+        assert steps == 0
+        self._left = iter(self._states(self))
+
+    def step(self, steps):
+        pass
+
+    def titrate(self):
+        self.titrationSites[0].currentState = int(next(self._left))
+
+
+#: what the reference energies of the histidine below are when they are right (kJ/mol)
+_RIGHT = {"HD1": -79.9, "HE2": -66.6}
+
+
+def _exact_histidine(samples):
+    """A histidine that is found in each of its three states for the share of the samples that the
+    acceptance of a move gives it: the bias with the values in force, and the work of a switch the
+    free energy that the right values are."""
+    rt = u.MOLAR_GAS_CONSTANT_R * (298.15 * u.kelvin)
+
+    def states(simulation):
+        logarithms = [0.0]                                                     # HIP, HID, HIE
+        for state, removed in ((1, "HE2"), (2, "HD1")):
+            move = Proposal(sites=[0], oldStates=[0], newStates=[state])
+            bias = protonationBias(move, simulation.titrationSites, modelPKas(),
+                                   {"residues": {"HIP": simulation.inForce}}, pH=simulation.pH, rtEnergy=rt)
+            logarithms.append(-(_RIGHT[removed] * u.kilojoule_per_mole + bias) / rt)
+        shares = np.exp(logarithms)
+        return np.searchsorted(np.cumsum(shares / shares.sum()), (np.arange(samples) + 0.5) / samples)
+    return _Titrated("HIP", states)
+
+
+@pytest.mark.parametrize("order", [("HD1", "HE2"), ("HE2", "HD1")])
+@pytest.mark.parametrize("off", [{"HD1": 0.0, "HE2": 0.0}, {"HD1": 3.0, "HE2": -2.0}], ids=["right", "off"])
+def test_each_channel_of_a_histidine_is_refined_to_its_right_value(off, order):
+    # At the pKa of one of its protons the other leaves as well: with the right values a histidine is
+    # doubly protonated for 44 % of a run at pH 6.5 and for 17 % at pH 7.1. The channel is right when
+    # its own two forms are found equally often, and a right value is not moved.
+    samples = 20000
+    simulation = _exact_histidine(samples)
+    simulation.inForce.update({key: _RIGHT[key] + off[key] for key in _RIGHT})
+    for key in order:
+        transform, = identifyTransformations(simulation.titrationSites[0], [key])
+        found = _validate_and_refine(
+            simulation, transform, _RIGHT[key] + off[key], 0.1, modelPKas()["residues"]["HIP"][key],
+            298.15 * u.kelvin, CalibrationProtocol(validationIterations=samples), 0, 2)
+        assert found.deltaG == _RIGHT[key] + off[key]
+        assert found.fractionProtonated == pytest.approx(0.5, abs=2e-3)
+        assert found.value == found.deltaGRefined == pytest.approx(_RIGHT[key], abs=0.02)
+        assert simulation.inForce[key] == found.value       # the other channel is titrated beside it
+    assert simulation.pH == modelPKas()["residues"]["HIP"][order[1]]
+
+
+@pytest.mark.parametrize("residue, key, states, fraction", [
+    ("AS4", "default", [0, 1, 2, 3, 4], 0.8),              # each placement of the acid's proton
+    ("HIP", "HD1", [0, 0, 0, 1, 1, 1, 1, 2], 3 / 4),       # HIP and HIE; HID is neither
+    ("HIP", "HE2", [0, 0, 0, 1, 1, 1, 1, 2], 3 / 7),       # HIP and HID; HIE is neither
+    ("HIP", "HD1", [1, 1, 1], math.nan),
+])
+def test_a_channel_is_judged_by_the_samples_in_its_own_two_forms(residue, key, states, fraction):
+    simulation = _Titrated(residue, lambda _simulation: states)
+    transform, = identifyTransformations(simulation.titrationSites[0], [key])
+    protocol = CalibrationProtocol(validationIterations=len(states))
+    assert titrationFraction(simulation, transform, 2.0, pH=5.0, protocol=protocol) == \
+        pytest.approx(fraction, nan_ok=True)
+    assert simulation.inForce == {key: 2.0} and simulation.pH == 5.0
+    # What was measured in neither form moves nothing, and what was is not moved when it is only asked for.
+    for rounds, moved in ((2, not math.isnan(fraction)), (0, False)):
+        found = _validate_and_refine(simulation, transform, 2.0, 0.1, 5.0, 298.15 * u.kelvin, protocol, 0, rounds)
+        assert found.fractionProtonated == pytest.approx(fraction, nan_ok=True)
+        assert (found.value != 2.0) == moved and simulation.inForce == {key: found.value}
+        assert (found.deltaGRefined is None) == (rounds == 0)
 
 
 _TINY = dict(numWindows=3, equilibrationSteps=2, productionSteps=4, sampleInterval=2, numBootstrap=0,

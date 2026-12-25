@@ -148,7 +148,10 @@ $$
 \Delta G_\text{ref}' \;=\; \Delta G_\text{ref} \;+\; k_\mathrm{B}T \,\ln\!\frac{f}{1-f},
 $$
 
-where $f$ is the observed protonated fraction at $\mathrm{pH} = \mathrm{p}K_a$.
+where $f$ is the observed protonated fraction at $\mathrm{pH} = \mathrm{p}K_a$. A residue with more than
+one channel is calibrated one channel at a time, each at its own $\mathrm{p}K_a$, and $f$ is taken of the
+samples in the channel's own two forms, HIP and HIE for `HD1` of a histidine: their ratio is one at the
+$\mathrm{p}K_a$ of the channel whatever the populations of the other forms are.
 
 Because $\Delta G_\text{ref}$ depends on the solvent model, it must be calibrated per force field and
 water model. Protonica ships values calibrated for amber10/TIP3P under the default Ewald-background
