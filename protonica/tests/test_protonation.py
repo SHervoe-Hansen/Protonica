@@ -27,6 +27,7 @@ from protonica.tests._offset_reads import (
     effective_exception_chargeprod as _effective_exception_chargeprod,
 )
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams, ExceptionParams
+from protonica.referenceenergies import ReferenceEnergies
 
 
 # =========================================================
@@ -106,7 +107,8 @@ def two_site_sites():
 def two_site_simulation(two_site_system, two_site_sites):
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
-    return CpHSimulation(None, two_site_system, integrator, two_site_sites, platform=platform)
+    return CpHSimulation(None, two_site_system, integrator, two_site_sites, platform=platform,
+                         referenceEnergies=ReferenceEnergies())
 
 
 @pytest.fixture
@@ -241,7 +243,7 @@ def test_setState_switches_scaled_14_exception_parameters():
     site = TitrationSite(residueIndex=0, residueName="ASP", currentState=0,
                          protonationStates=[_state(0.11, 0), _state(0.99, 1)])
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                        platform=Platform.getPlatformByName("Reference"))
+                        platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
 
     sim.protonation.setState(0, 1)                            # selects state 1 via its global parameter
     # Under offsets the base exception stays at the reference (0.11); state 1 is reached by the
@@ -311,7 +313,7 @@ def test_unbound_atom_index_rejected_at_build():
     system.addForce(nb)
     with pytest.raises(ValueError, match="no .*topology index"):
         CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                      platform=Platform.getPlatformByName("Reference"))
+                      platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
 
 
 # =========================================================

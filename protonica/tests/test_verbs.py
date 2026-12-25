@@ -19,6 +19,7 @@ from protonica.moves import MoveSet
 from protonica.ncmc import NCMCEngine
 from protonica.tests.test_cphsimulation import _LINE, _as4_pieces
 from protonica.titration import TitrationManager
+from protonica.referenceenergies import ReferenceEnergies
 
 REFERENCE = Platform.getPlatformByName("Reference")
 
@@ -27,6 +28,7 @@ def _simulation(titrationInterval=5, pH=7.0, seed=21, **settings):
     """The three-particle AS4 simulation (the site's two atoms and a water) with a short switch,
     single-site moves and a seed, positioned and given velocities."""
     system, top, site = _as4_pieces()
+    settings.setdefault("referenceEnergies", ReferenceEnergies())
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0), pH=pH, seed=seed,
                         engine=NCMCEngine(perturbationSteps=2, propagationSteps=2),
@@ -340,7 +342,7 @@ def test_run_for_clock_time_reads_the_clock_of_the_machine():
 def test_the_interval_is_five_hundred_steps_unless_given():
     system, top, site = _as4_pieces()
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=REFERENCE,
-                        moveSet=MoveSet(pairProbability=0.0))
+                        moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies())
     assert sim.titrationInterval == 500
     assert _simulation(titrationInterval=np.int64(250)).titrationInterval == 250
 

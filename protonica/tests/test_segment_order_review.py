@@ -574,7 +574,8 @@ def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4, seed=N
     sim = CpHSimulation(top, system, compound, [site], platform=_REFERENCE,
                         engine=NCMCEngine(perturbationSteps=perturbationSteps,
                                           propagationSteps=propagationSteps),
-                        moveSet=MoveSet(pairProbability=0.0), seed=seed)
+                        moveSet=MoveSet(pairProbability=0.0), seed=seed,
+                        referenceEnergies="amber10_tip3p/charge_accumulation.json")
     sim.context.setPositions(positions * _NM)
     sim.context.applyConstraints(_TOL)
     sim.minimizeEnergy(maxIterations=200)

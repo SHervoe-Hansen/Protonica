@@ -249,7 +249,7 @@ def _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3, currentState
         ],
     )
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                        platform=Platform.getPlatformByName("Reference"))
+                        platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(r, 0, 0)] * u.nanometer)
     return sim, nb
 
@@ -1071,7 +1071,7 @@ def _degenerate_microstate_sim(r=0.3):
         ],
     )
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                        platform=Platform.getPlatformByName("Reference"))
+                        platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(r, 0, 0)] * u.nanometer)
     return sim, nb
 
@@ -1164,7 +1164,7 @@ def _invertomer_sim(r=0.3, q_second=(0.05, -0.05)):
         ],
     )
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                        platform=Platform.getPlatformByName("Reference"))
+                        platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(r, 0, 0)] * u.nanometer)
     return sim, site
 

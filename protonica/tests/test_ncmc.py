@@ -1147,7 +1147,8 @@ def _live_simulation(pH):
     )
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         platform=mm.Platform.getPlatformByName("Reference"),
-                        moveSet=MoveSet(pairProbability=0.0))
+                        moveSet=MoveSet(pairProbability=0.0),
+                        referenceEnergies="amber10_tip3p/charge_accumulation.json")
     sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 7)

@@ -48,6 +48,7 @@ from protonica.integrator import createCpHMDIntegrator
 from protonica.reporters import ProtonationReporter
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 from protonica.moves import MoveSet
+from protonica.referenceenergies import ReferenceEnergies
 
 
 # ---------------------------------------------------------------------------
@@ -1592,7 +1593,8 @@ def _live_single_site(pH=7.0, seed=None):
     )
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         platform=mm.Platform.getPlatformByName("Reference"),
-                        moveSet=MoveSet(pairProbability=0.0), seed=seed)
+                        moveSet=MoveSet(pairProbability=0.0), seed=seed,
+                        referenceEnergies="amber10_tip3p/charge_accumulation.json")
     sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 7)
@@ -1641,7 +1643,7 @@ def _two_site_header_sim():
     )
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [as4_site, his_site],
                         platform=mm.Platform.getPlatformByName("Reference"),
-                        moveSet=MoveSet(pairProbability=0.0))
+                        moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies())
     sim.context.setPositions([mm.Vec3(i, 0, 0) for i in range(6)] * u.nanometer)
     return sim
 
@@ -1663,7 +1665,7 @@ def _topology_less_sim(pH=7.0):
     )
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
                         platform=mm.Platform.getPlatformByName("Reference"),
-                        moveSet=MoveSet(pairProbability=0.0))
+                        moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies())
     sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0)] * u.nanometer)
     return sim

@@ -143,26 +143,60 @@ def test_unsupported_residues_are_not_titratable():
         assert name not in TITRATABLE_NAME_MAP
 
 
-def test_every_reference_energy_file_declares_the_force_field_it_is_calibrated_for():
-    # CpHSimulation refuses a file declaring the shipped force field for states read from any other
-    # file; a shipped file without the label would switch that guard off for itself. The label and
-    # the water model also name the file's folder, <forcefield>_<water_model>, as the calibration
-    # driver writes it, and the shipped force field's files carry its label.
-    from protonica.titration_data import SHIPPED_REFERENCE_LABEL
+def test_every_reference_energy_file_says_of_itself_what_its_name_says():
+    # A simulation finds its table by the label of its sites' force field, by its water model and
+    # by the model of its engine, <forcefield>_<water_model>/<model>.json, and uses it only if the
+    # table says the same of itself. The label is that of a bundled constant-pH force field.
+    from protonica.titration_data import SHIPPED_REFERENCE_LABEL, bundledForceFieldLabel
+    from protonica.referenceenergies import WATER_MODELS
+    bundled = {bundledForceFieldLabel(path.name) for path in DATA_DIR.glob("*-constph.xml")}
     paths = list((DATA_DIR / "reference_energies").glob("*/*.json"))
     assert paths
     labels = set()
     for path in paths:
         meta = json.loads(path.read_text(encoding="utf-8"))["metadata"]
-        assert meta.get("forcefield"), f"{path} declares no force field"
+        assert meta.get("forcefield") in bundled, f"{path} declares no bundled force field"
+        assert meta.get("water_model") in WATER_MODELS, f"{path} declares no water model that is recognized"
         assert path.parent.name == f"{meta['forcefield']}_{meta['water_model']}", path
+        assert path.stem == meta.get("model"), path
         labels.add(meta["forcefield"])
     assert SHIPPED_REFERENCE_LABEL in labels
 
 
+#: The keys of each bundled force field that its tables hold no reference energy for: a
+#: simulation that titrates one of them is not made with a bundled table (the nucleic acid
+#: residues of Amber's constant-pH set, which are not calibrated).
+LEFT_OUT = {"amber10": {"AP", "CP", "DAP", "DCP", "DG", "DT", "G", "U"}}
+
+
+def test_every_bundled_table_covers_its_force_field_or_the_keys_it_leaves_out_are_named():
+    # What the simulation checks of the table it finds, for every site the file can make: each
+    # titratable proton has a value of its own or the default of its key.
+    from protonica.cphforcefield import CpHForceField
+    from protonica.referenceenergies import ReferenceEnergies, _bundledNames
+    from protonica.titration_data import TitrationSite, _toggling_names, bundledForceFieldLabel
+    files = {bundledForceFieldLabel(path.name): path for path in DATA_DIR.glob("*-constph.xml")}
+    assert _bundledNames()
+    for name in _bundledNames():
+        table = ReferenceEnergies.load(name)
+        forcefield = CpHForceField(str(files[table.forcefield]))
+        left = set()
+        for residue in forcefield.listTitratableResidues():
+            site = TitrationSite(residueIndex=0, residueName=residue,
+                                 protonationStates=forcefield.getResidueStates(residue),
+                                 family=forcefield.getResidueFamily(residue))
+            protons = _toggling_names(site)
+            assert protons, (name, residue)
+            held = table.getChannels(site.referenceKey) if site.referenceKey in table.getResidues() else []
+            if any(proton not in held and "default" not in held for proton in protons):
+                left.add(site.referenceKey)
+        assert left == LEFT_OUT.get(table.forcefield, set()), name
+        assert set(table.getResidues()).isdisjoint(left), name
+
+
 def test_no_reference_energy_file_ships_placeholders():
-    # An uncalibrated scheme is expressed in code (a NotImplementedError), not shipped as a data file
-    # of zeros. Every reference-energy file under data/reference_energies must therefore carry only
+    # A combination that is not calibrated has no table, and a simulation of it is not made; it is
+    # not shipped as a data file of zeros. Every file under data/reference_energies must carry only
     # real, finite, non-zero values and no PLACEHOLDER status marker.
     for path in (DATA_DIR / "reference_energies").glob("*/*.json"):
         data = json.loads(path.read_text(encoding="utf-8"))

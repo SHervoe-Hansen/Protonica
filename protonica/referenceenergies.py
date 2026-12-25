@@ -3,7 +3,10 @@ referenceenergies.py: the table of reference deprotonation free energies that a 
 simulation decides its titration moves with, as an object. A :class:`ReferenceEnergies` is made
 in memory or read from a JSON file in the schema of ``protonica/data/reference_energies``, is
 written back to such a file, and is what :class:`~protonica.cphsimulation.CpHSimulation` takes as
-``referenceEnergies=``. The module does not import OpenMM.
+``referenceEnergies=``. A simulation that is given none finds the bundled table that belongs to it
+(:func:`findReferenceEnergies`), from the force field of its titration sites (:func:`forceFieldOf`),
+its water (:func:`waterModelOf`) and its engine. The module does not import OpenMM until one of
+those is asked.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -47,11 +50,11 @@ import copy
 import json
 import math
 import os
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ._quantities import inUnit
 
-__all__ = ["ReferenceEnergies"]
+__all__ = ["ReferenceEnergies", "findReferenceEnergies", "forceFieldOf", "waterModelOf"]
 
 #: The unit of every value of a table, which a file has to declare.
 UNITS = "kJ/mol"
@@ -205,6 +208,219 @@ def waterModelOf(topology: Any, system: Any) -> Tuple[Optional[str], str]:
                   f"{' and '.join(f'{charge:.7g}' for charge in charges)} e and an oxygen of "
                   f"sigma = {sigma:.7g} nm and epsilon = {epsilon:.7g} kJ/mol in the "
                   f"NonbondedForce, which is none of {', '.join(WATER_MODELS)}")
+
+
+def forceFieldOf(titrationSites: Sequence[Any]) -> Tuple[Optional[str], str]:
+    """
+    The bundled constant-pH force field that titration sites were made from.
+
+    Every state records the file it was read from (:attr:`ProtonationState.source
+    <protonica.titration_data.ProtonationState.source>`), a bundled file by its name wherever it
+    lives. Where every state of every site names one and the same bundled file, its label is the
+    answer: the file's name before ``-constph.xml`` in lower case, which is what the tables of
+    reference energies declare (``"amber10"``, ``"ff19sb"``).
+
+    Parameters
+    ----------
+    titrationSites : sequence of TitrationSite
+        The sites.
+
+    Returns
+    -------
+    (str or None, str)
+        The label, or ``None`` where the sites are not those of one bundled file: there are
+        none, a state was made by hand, the states were read from another file or from two, or a
+        bundled file's states were given Lennard-Jones parameters of another file. And what was
+        found, in words, for a message.
+    """
+    from .titration_data import bundledForceFieldLabel
+    sources: List[str] = []
+    byHand: List[str] = []
+    for site in titrationSites:
+        for state in site.protonationStates:
+            if state.source is None:
+                if site.referenceKey not in byHand:
+                    byHand.append(site.referenceKey)
+            elif state.source not in sources:
+                sources.append(state.source)
+    if byHand:
+        return None, (f"states made by hand, which record no file they were read from (those of "
+                      f"{', '.join(byHand)})")
+    if not sources:
+        return None, "no titration site"
+    if len(sources) > 1:
+        return None, f"states read from {len(sources)} files ({', '.join(sorted(sources))})"
+    label = bundledForceFieldLabel(sources[0])
+    if label is not None:
+        return label, label
+    if bundledForceFieldLabel(sources[0].split(" (", 1)[0]) is not None:
+        return None, f"states read from {sources[0]}, which are not the states of that file alone"
+    return None, f"states read from {sources[0]}, which is not a bundled constant-pH force field"
+
+
+def _notFound(reason: str) -> ValueError:
+    """The error of a simulation whose table cannot be found: why, which tables there are, and
+    how one is given."""
+    return ValueError(
+        f"No table of reference energies was found for this simulation: {reason}. The bundled "
+        f"tables are {', '.join(_bundledNames()) or 'none'}, each for the force field, the water "
+        f"and the engine's model that its name holds. Any other table is passed as "
+        f"referenceEnergies=, a ReferenceEnergies or the path of its file.")
+
+
+def _hybridMismatches(table: "ReferenceEnergies", titrationSites: Sequence[Any],
+                      engine: Any, recordedOnly: bool) -> List[str]:
+    """
+    Where a table of the hybrid engine was calibrated with other GB settings than the engine's:
+    the salt, and the radius of the carboxylate oxygens where a carboxylate titrates. Nothing for
+    another engine. A table without the record of the radius was calibrated at the model's
+    standard radius (it predates the option), which is compared unless ``recordedOnly``.
+    """
+    from .hybrid import CARBOXYLATE_RESIDUES, HybridGBEngine
+    if not isinstance(engine, HybridGBEngine):
+        return []
+    found = []
+    # The GB salt is part of what a hybrid reference energy is, and a table's name does not carry
+    # it, so a table calibrated at another salt would be silently wrong.
+    salt = table.ionicStrength
+    if salt is not None and not math.isclose(salt, engine.saltConcentration, abs_tol=1e-9):
+        found.append(f"they were calibrated at a GB salt of {salt} M, and this run screens at "
+                     f"{engine.saltConcentration} M (HybridGBEngine.saltConcentration)")
+    # The carboxylate oxygens' GB radius is part of what an AS4/GL4 hybrid reference energy is,
+    # and nothing else depends on it.
+    gb = table._metadata.get("gb")
+    radius = gb.get("carboxylate_radius_nm") if isinstance(gb, Mapping) else None
+    wanted = engine.carboxylateRadius
+    same = (radius is None and wanted is None) or (
+        radius is not None and wanted is not None
+        and math.isclose(float(radius), wanted, abs_tol=1e-9))
+    if not same and not (recordedOnly and radius is None) and any(
+            site.residueName in CARBOXYLATE_RESIDUES for site in titrationSites):
+        found.append(
+            f"they were calibrated with the carboxylate-oxygen GB radius at "
+            f"{'the standard value' if radius is None else f'{radius} nm'}, and this run uses "
+            f"{'the standard value' if wanted is None else f'{wanted} nm'} "
+            f"(HybridGBEngine.carboxylateRadius) and titrates a carboxylate, whose reference "
+            f"energy depends on it")
+    return found
+
+
+def findReferenceEnergies(titrationSites: Sequence[Any], topology: Any, system: Any,
+                          engine: Any) -> "ReferenceEnergies":
+    """
+    The bundled table of reference energies that belongs to a simulation, found from its data.
+
+    Three things are asked: the force field of the titration sites (:func:`forceFieldOf`), the
+    water model (:func:`waterModelOf`), and the model of the engine (its ``referenceModel``). The
+    table is ``<force field>_<water>/<model>.json`` among the bundled ones, and it has to say of
+    itself what its name says. There is no table to fall back on: a table calibrated for another
+    force field, another water or another engine is not used in its place.
+
+    The table that is found has to hold a value for every titratable proton of every site, and,
+    for the hybrid engine, to have been calibrated with the engine's GB salt and, where a
+    carboxylate titrates, with its radius of the carboxylate oxygens.
+
+    This is what :class:`~protonica.cphsimulation.CpHSimulation` does when it is given no
+    ``referenceEnergies``. A simulation without titration sites gets an empty table.
+
+    Parameters
+    ----------
+    titrationSites : sequence of TitrationSite
+        The sites of the simulation.
+    topology : openmm.app.Topology
+        Its topology.
+    system : openmm.System
+        Its System.
+    engine : NCMCEngine or HybridGBEngine
+        Its engine.
+
+    Returns
+    -------
+    ReferenceEnergies
+        The table, a new object at every call.
+
+    Raises
+    ------
+    ValueError
+        If one of the three cannot be told, no table is bundled for them, or the table that is
+        cannot serve the simulation. The message says what was found, which tables are bundled
+        and how a table is given.
+    """
+    from .titration_data import _toggling_names
+    sites = list(titrationSites)
+    if not sites:
+        return ReferenceEnergies()
+    forcefield, found = forceFieldOf(sites)
+    if forcefield is None:
+        raise _notFound(f"the force field of its titration sites is not one that a table is "
+                        f"bundled for ({found})")
+    if topology is None:
+        raise _notFound("it has no topology, so its water model is not known")
+    water, found = waterModelOf(topology, system)
+    if water is None:
+        raise _notFound(f"its water model is not known ({found})")
+    model = engine.referenceModel
+    name = f"{forcefield}_{water}/{model}.json"
+    if name not in _bundledNames():
+        hybrid = ("; the reference energies of the hybrid engine are GB charging free energies of "
+                  "one GB model, which those of another model do not stand in for, and the "
+                  "hybrid-solvent guide has their calibration" if model.startswith("hybrid_") else "")
+        raise _notFound(f"none is bundled for the force field {forcefield}, the water {water} "
+                        f"and the model {model} of its engine (it would be {name}){hybrid}")
+    table = ReferenceEnergies.load(os.path.join(_bundledDirectory(), *name.split("/")))
+    said = (table.forcefield, table.waterModel, table.model)
+    if said != (forcefield, water, model):
+        raise ValueError(
+            f"The bundled table {name} says of itself that it is for the force field {said[0]!r}, "
+            f"the water {said[1]!r} and the model {said[2]!r}, which is not what its name says, so "
+            f"it is not used. Pass the table this simulation is to use as referenceEnergies=.")
+    mismatches = _hybridMismatches(table, sites, engine, recordedOnly=False)
+    if mismatches:
+        raise ValueError(
+            f"The reference energies of the bundled table {name} do not belong to this engine: "
+            f"{'; '.join(mismatches)}. Match the calibration, or calibrate for these settings and "
+            f"pass the result as referenceEnergies=.")
+    missing: List[str] = []
+    for site in sites:
+        for proton in _toggling_names(site):
+            channels = table._residues.get(site.referenceKey, {})
+            if proton not in channels and DEFAULT not in channels:
+                if f"{site.referenceKey}:{proton}" not in missing:
+                    missing.append(f"{site.referenceKey}:{proton}")
+    if missing:
+        raise ValueError(
+            f"The bundled table {name} holds no reference energy for {', '.join(missing)}, which "
+            f"titrate in this simulation (the table holds {', '.join(table.getResidues())}). "
+            f"Leave their residues out of the titration, or pass a table that holds them as "
+            f"referenceEnergies=.")
+    return table
+
+
+def _disagreements(table: "ReferenceEnergies", titrationSites: Sequence[Any], topology: Any,
+                   system: Any, engine: Any) -> List[str]:
+    """
+    Where a table that was passed in says of itself what the data of the run answers otherwise:
+    its force field, its water model, its model, and for the hybrid engine the GB salt and the
+    radius it records. One sentence for each; none for what the table does not name, and none
+    for a question the data cannot answer.
+    """
+    sites = list(titrationSites)
+    found = []
+    forcefield = forceFieldOf(sites)[0] if sites else None
+    if table.forcefield is not None and forcefield is not None and table.forcefield != forcefield:
+        found.append(f"it is for the force field {table.forcefield!r}, and the titration sites "
+                     f"are those of {forcefield!r}")
+    water = waterModelOf(topology, system)[0] if topology is not None else None
+    if table.waterModel is not None and water is not None and table.waterModel != water:
+        found.append(f"it is for the water model {table.waterModel!r}, and the water of this "
+                     f"system is {water!r}")
+    model = engine.referenceModel
+    if table.model is not None and table.model != model:
+        # (What a table of another model records is not this engine's salt or radius.)
+        return found + [f"it is of the model {table.model!r}, and the engine's is {model!r} "
+                        f"({type(engine).__name__}.referenceModel)"]
+    return found + [f"by its records, {sentence}"
+                    for sentence in _hybridMismatches(table, sites, engine, recordedOnly=True)]
 
 
 class ReferenceEnergies:

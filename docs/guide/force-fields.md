@@ -40,8 +40,8 @@ field has a template of that name, because it would describe an element OpenMM n
 file that cannot be loaded, whether for a `<Protons>` block that cannot be read or for something
 OpenMM refuses, leaves the force field as it was, templates included. And parameters count: if
 another file redefines the Lennard-Jones parameters of an atom type the states use, the states take
-the new values, as the `System` does, and they are then no longer the shipped force field's, so the
-shipped reference energies are refused for them.
+the new values, as the `System` does, and they are then no longer the shipped force field's, so no
+bundled table of reference energies is found for them.
 
 From there the usual path applies: {class}`~protonica.modeller.CpHModeller`
 renames the titratable residues, adds the protons and hands out the sites,
@@ -230,15 +230,17 @@ come from ff19SB's ASH and 15.6 kJ/mol from the dummy partner's torsions; the sh
 gives the same. The vertex identity holds at every geometry, but the dummy terms depend on where
 the real proton sits, so they do not drop out of the syn/anti populations.
 
-No reference free energies are calibrated for this parameter set, so `referenceEnergies` has
-to be passed explicitly. Before it touches the System, {class}`~protonica.cphsimulation.CpHSimulation`
-refuses reference energies whose file declares them calibrated for the shipped force field
-(`amber10` in its metadata, as the shipped files do) for any state read from another file, the
-charge-only tyrosine included; states built by hand, which record no file, are refused only when
-they switch more than their charges. It recognizes the shipped file by its content,
-wherever it lives, so a modified copy under the shipped name is refused; reference energies
-calibrated for ff19SB, once they exist, are selected with `forcefieldWater` and
-`referenceModel`. The hybrid engine decides its moves on the solute's nonbonded energy
+No reference free energies are bundled for this parameter set yet, so `referenceEnergies` has
+to be passed explicitly. A {class}`~protonica.cphsimulation.CpHSimulation` that is given none
+looks for the bundled table of its sites' force field, its water and its engine (see
+{doc}`titration-settings`), and, before it touches the System, raises a `ValueError` that names
+`ff19sb` and the tables there are: the table of another force field is not used in its place, for
+the charge-only tyrosine no more than for the rest. A bundled file is recognized by its content,
+wherever it lives, so a modified copy under a bundled name is the states of a file of your own. A
+table that is passed and names another force field than the sites' (`amber10` in its metadata, as
+the shipped files have it) is used, with a `UserWarning` that says so. Reference energies
+calibrated for ff19SB, once they are bundled, are found like the shipped ones, by `ff19sb` and the
+water model. The hybrid engine decides its moves on the solute's nonbonded energy
 alone and refuses sites that switch bonded terms or Lennard-Jones parameters. A bond or angle
 whose parameters change with the state must stay flexible. `constraints=HBonds` works for every
 residue here. `AllBonds`, and `HAngles`, which in OpenMM constrains every bond as well, constrain

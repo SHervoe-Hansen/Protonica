@@ -298,7 +298,8 @@ def test_a_real_site_with_many_states_and_exceptions_round_trips(tmp_path):
         system, topology, positions, sites = _vacuum_compound("AS4")
         simulation = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                                    engine=NCMCEngine(perturbationSteps=2, propagationSteps=2, freeze=None),
-                                   moveSet=MoveSet(pairProbability=0.0))
+                                   moveSet=MoveSet(pairProbability=0.0),
+                                   referenceEnergies="amber10_tip3p/charge_accumulation.json")
         simulation.pH = 4.0
         simulation.context.setPositions(positions)
         return simulation

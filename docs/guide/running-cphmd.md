@@ -82,8 +82,9 @@ of residue names (`["ASP", "GLU"]`) or of `Residue` objects of the structure's t
 set, and `termini=True` adds the chain termini where the force field titrates them (both as
 {meth}`~protonica.modeller.CpHModeller.addTitratableHydrogens` takes them). The call also exposes the box padding, the water model,
 the nonbonded cutoff, the constraints, and whether to neutralize the box with an explicit co-ion at
-build time. The reference-energy scheme itself is chosen separately through `referenceModel`, and only
-the uniform-background scheme is calibrated at present (see {doc}`titration-settings`).
+build time. The reference energies are found from what was built: the force field of the sites, the
+water model and the engine (see {doc}`titration-settings`). Tables are bundled for amber10 in TIP3P
+only, so another water model here needs a table of its own, passed as `referenceEnergies=`.
 
 ### A protein (long route)
 

@@ -586,3 +586,104 @@ def test_the_numbers_of_a_model_on_another_number_of_particles_are_none_of_them(
                                                            if atom.element.symbol == "O" else (charge, 1.0, 0.0)))
     name, found = waterModelOf(topology, system)
     assert name is None and found.startswith("a water of 4 particles with hydrogen charges of 0.417 and 0.417 e")
+
+
+# ---------------------------------------------------------------------------
+# The force field of titration sites, and the table that is found for a simulation
+# ---------------------------------------------------------------------------
+
+_AMBER10, _FF19SB = "amber10-constph.xml", "ff19SB-constph.xml"
+
+
+def _site(key, sources, proton="H", family=None):
+    """A site of two states read from ``sources``, whose ``proton`` has a charge in the first only."""
+    from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
+    states = [ProtonationState(atoms=[Atom(proton, 0, NonBondedParams(charge, 0.1, 0.0))], protonCount=count,
+                               source=source)
+              for (charge, count), source in zip(((0.4, 1), (0.0, 0)), sources)]
+    return TitrationSite(residueIndex=0, residueName=key, protonationStates=states, family=family)
+
+
+def test_the_functions_that_find_a_table_are_public():
+    import protonica.referenceenergies as module
+    assert module.__all__ == ["ReferenceEnergies", "findReferenceEnergies", "forceFieldOf", "waterModelOf"]
+
+
+def test_the_force_field_of_sites_is_the_bundled_file_all_their_states_were_read_from():
+    from protonica.referenceenergies import forceFieldOf
+    assert forceFieldOf([_site("CYS", [_AMBER10] * 2)]) == ("amber10", "amber10")
+    assert forceFieldOf([_site("CYS", [_FF19SB] * 2), _site("LYS", [_FF19SB] * 2)]) == ("ff19sb", "ff19sb")
+    assert forceFieldOf(iter([_site("CYS", [_AMBER10] * 2)])) == ("amber10", "amber10")       # any iterable
+
+
+@pytest.mark.parametrize("sites, found", [
+    (lambda: [], "no titration site"),
+    (lambda: [_site("CYS", [None, None]), _site("LYS", [_AMBER10, None]), _site("CYS", [None, None])],
+     "states made by hand, which record no file they were read from (those of CYS, LYS)"),
+    (lambda: [_site("CYS", [_AMBER10] * 2), _site("ONE", [None] * 2, family="MINE")],
+     "states made by hand, which record no file they were read from (those of MINE)"),
+    (lambda: [_site("CYS", ["/data/mine.xml"] * 2)],
+     "states read from /data/mine.xml, which is not a bundled constant-pH force field"),
+    (lambda: [_site("CYS", ["/data/amber10-constph.xml"] * 2)],                       # a path is no bundled name
+     "states read from /data/amber10-constph.xml, which is not a bundled constant-pH force field"),
+    (lambda: [_site("CYS", ["<open file>"] * 2)],
+     "states read from <open file>, which is not a bundled constant-pH force field"),
+    (lambda: [_site("CYS", [_FF19SB] * 2), _site("LYS", [_AMBER10] * 2)],
+     "states read from 2 files (amber10-constph.xml, ff19SB-constph.xml)"),
+    (lambda: [_site("CYS", [_AMBER10, "/data/mine.xml"])],
+     "states read from 2 files (/data/mine.xml, amber10-constph.xml)"),
+    (lambda: [_site("CYS", [_AMBER10 + " (Lennard-Jones parameters of SH from another file)"] * 2)],
+     "states read from amber10-constph.xml (Lennard-Jones parameters of SH from another file), which are not "
+     "the states of that file alone"),
+    (lambda: [_site("CYS", ["/data/mine.xml (Lennard-Jones parameters of SH from another file)"] * 2)],
+     "states read from /data/mine.xml (Lennard-Jones parameters of SH from another file), which is not a "
+     "bundled constant-pH force field"),
+])
+def test_sites_that_are_not_those_of_one_bundled_file_have_no_force_field_and_words_for_why(sites, found):
+    from protonica.referenceenergies import forceFieldOf
+    assert forceFieldOf(sites()) == (None, found)
+
+
+def test_the_table_of_a_simulation_is_found_from_its_sites_its_water_and_its_engine():
+    from protonica.hybrid import HybridGBEngine
+    from protonica.ncmc import NCMCEngine
+    from protonica.referenceenergies import findReferenceEnergies
+    topology, system = _waters(["tip3p.xml"])
+    sites = [_site("CYS", [_AMBER10] * 2, proton="HG"), _site("HIP", [_AMBER10] * 2, proton="HD1")]
+    found = findReferenceEnergies(sites, topology, system, NCMCEngine())
+    assert found == ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json")
+    again = findReferenceEnergies(iter(sites), topology, system, NCMCEngine())
+    assert again == found and again is not found                 # a table of the caller's own
+    hybrid = findReferenceEnergies(sites, topology, system, HybridGBEngine())
+    assert hybrid == ReferenceEnergies.load("amber10_tip3p/hybrid_obc1.json")
+    # without sites there is nothing to look up: an empty table, whatever the rest is
+    assert findReferenceEnergies([], None, None, None) == ReferenceEnergies()
+
+
+def test_a_table_is_found_only_if_it_holds_every_titratable_proton_of_the_sites():
+    # By the acceptance's own account of what a move reads: the value of the proton, or the
+    # default of its residue. Histidine has a value for each of its two protons and no default.
+    from protonica.ncmc import NCMCEngine
+    from protonica.referenceenergies import findReferenceEnergies
+    topology, system = _waters(["tip3p.xml"])
+
+    def find(*sites):
+        return findReferenceEnergies(list(sites), topology, system, NCMCEngine())
+    find(_site("CYS", [_AMBER10] * 2, proton="HX"))             # the default of CYS serves any proton
+    find(_site("HIP", [_AMBER10] * 2, proton="HE2"))
+    with pytest.raises(ValueError, match=r"^The bundled table amber10_tip3p/charge_accumulation\.json holds no "
+                                         r"reference energy for HIP:HX, DG:H1, which titrate in this simulation "
+                                         r"\(the table holds AS4, CYS, GL4, HIP, LYS, TYR\)\. Leave their "
+                                         r"residues out of the titration, or pass a table that holds them as "
+                                         r"referenceEnergies=\.$"):
+        find(_site("HIP", [_AMBER10] * 2, proton="HX"), _site("CYS", [_AMBER10] * 2, proton="HG"),
+             _site("DG", [_AMBER10] * 2, proton="H1"), _site("DG", [_AMBER10] * 2, proton="H1"))
+    # a site goes by its family where it has one, not by the name of its residue
+    with pytest.raises(ValueError, match=r"holds no reference energy for NTERM:H, which"):
+        find(_site("CYS", [_AMBER10] * 2, family="NTERM"))
+    find(_site("NCYS", [_AMBER10] * 2, family="CYS"))
+    # an atom that keeps its charge in every state is no titratable proton, and needs no value
+    site = _site("DG", [_AMBER10] * 2, proton="H1")
+    site.protonationStates[1].atoms[0].nonbondedParams.charge = 0.4
+    find(site)
+

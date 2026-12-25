@@ -37,6 +37,7 @@ from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
 from protonica.tests._amber_inputs import amber_input, TITRATABLE_PROTONS
 from protonica.tests._offset_reads import effective_charge, effective_exception_chargeprod
+from protonica.referenceenergies import ReferenceEnergies
 
 # AMBER's global 1-4 scale factors (coulomb14scale, lj14scale).
 SCEE = 1.0 / 1.2
@@ -361,7 +362,7 @@ def test_cphsimulation_switch_updates_live_14_exception():
     system, nb, k14 = _chain_force()
     site = _chain_site()
     sim = CpHSimulation(_chain_topology(), system, createCpHMDIntegrator(), [site],
-                        platform=mm.Platform.getPlatformByName("Reference"))
+                        platform=mm.Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
     nbf, ctx = sim.nonbondedForce, sim.context
 
     # State 0 (the reference) is protonated. The switch is driven by the exception's global
@@ -413,7 +414,8 @@ def _build_residue_sim(cph_name, amber_kwargs):
     positions = modeller.positions
     system = cphFF.createSystem(topology)
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites,
-                        platform=mm.Platform.getPlatformByName("Reference"))
+                        platform=mm.Platform.getPlatformByName("Reference"),
+                        referenceEnergies="amber10_tip3p/charge_accumulation.json")
     sim.context.setPositions(positions)
     return sim, sites[0], sim.nonbondedForce
 

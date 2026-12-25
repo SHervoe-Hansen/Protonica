@@ -177,6 +177,7 @@ def _as4(**settings):
     """The three-particle AS4 simulation of test_cphsimulation (the site's two atoms and a water),
     single-site moves, seeded."""
     system, top, site = _as4_pieces()
+    settings.setdefault("referenceEnergies", ReferenceEnergies())
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=_REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0), pH=7.0, seed=11, **settings)
     sim.setReferenceEnergy("AS4", 0.0)

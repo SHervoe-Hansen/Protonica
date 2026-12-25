@@ -1041,6 +1041,16 @@ class NCMCEngine:
         return self._rejectionVelocities
 
     @property
+    def referenceModel(self) -> str:
+        """
+        The model of the reference energies that belong to this engine, ``"charge_accumulation"``:
+        the charge a move adds or removes is taken up by the uniform background of the Ewald sum.
+        It is the name of the bundled table a simulation finds for itself,
+        ``protonica/data/reference_energies/<force field>_<water>/<referenceModel>.json``.
+        """
+        return "charge_accumulation"
+
+    @property
     def _propagationKernel(self) -> "PropagationKernel":
         return self._kernel if self._driver is None else self._driver.propagationKernel
 

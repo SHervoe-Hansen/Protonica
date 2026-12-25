@@ -49,7 +49,7 @@ import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from openmm import unit as u
-from .referenceenergies import ReferenceEnergies
+from .referenceenergies import ReferenceEnergies, findReferenceEnergies
 from .titration_data import TitrationSite, _toggling_names, _toggling_protons
 from .ncmc import cacheState, NCMCMove
 from .prescreen import InherentPKaPrescreen
@@ -207,36 +207,6 @@ def protonationBias(proposal: Proposal, titrationSites: List[TitrationSite],
     return bias
 
 
-# Reference-energy schemes that are known but not yet calibrated, so no reference-energy file is
-# shipped for them. Selecting one raises NotImplementedError with a clear "under construction"
-# message rather than a bare missing-file error; ship its file and drop it from this set once
-# calibrated (the dev calibration driver writes that file, see dev/README.md).
-_UNCALIBRATED_REFERENCE_MODELS = frozenset({"charge_neutralization_K+"})
-
-
-def referenceEnergyPath(referenceModel: Optional[str], forcefieldWater: str,
-                          hybrid: Optional[Any] = None) -> Path:
-    """
-    The reference-energy file that :class:`TitrationManager` reads for these settings when no
-    ``referenceEnergies`` map is passed, ``data/reference_energies/{forcefieldWater}/
-    {referenceModel}.json`` next to this module: ``referenceModel`` defaults to the hybrid
-    engine's model with ``hybrid``, else to ``"charge_accumulation"``.
-    """
-    if referenceModel is None:
-        referenceModel = hybrid.referenceModel if hybrid is not None else "charge_accumulation"
-    data_dir = Path(__file__).resolve().parent / "data"          # read at call time, like pKa.json
-    return data_dir / "reference_energies" / forcefieldWater / f"{referenceModel}.json"
-
-
-def referenceEnergyForceField(path: Path) -> Optional[str]:
-    """The force field a reference-energy file declares it is calibrated for (its metadata), if any."""
-    try:
-        with open(path, "r", encoding="utf-8") as file:
-            return json.load(file).get("metadata", {}).get("forcefield")
-    except (OSError, ValueError, AttributeError):
-        return None
-
-
 class TitrationManager:
     """
     Constant-pH Monte Carlo driver.
@@ -259,8 +229,6 @@ class TitrationManager:
     """
 
     def __init__(self, simulation: Any, moveSet: Optional[MoveSet] = None,
-                 referenceModel: Optional[str] = None,
-                 forcefieldWater: str = "amber10_tip3p",
                  referenceEnergies: Optional[ReferenceEnergies] = None,
                  prescreen: Optional[InherentPKaPrescreen] = None) -> None:
         """
@@ -282,25 +250,15 @@ class TitrationManager:
             the context positions). Pass a configured ``MoveSet`` to change the move base
             or its probability, e.g. ``MoveSet(pairProbability=0.0)`` for single-site
             only, or ``MoveSet(pairProbability=0.4, cutoff=0.25)``.
-        referenceModel : str, optional
-            Scheme selecting the reference-energy file
-            ``protonica/data/reference_energies/{forcefieldWater}/{referenceModel}.json``.
-            Defaults to ``"charge_accumulation"`` for the NCMC engine, which uses the uniform
-            Ewald neutralizing background (the calibrated default), and to
-            the hybrid engine's own ``referenceModel`` (e.g. ``"hybrid_obc1"``) for that engine, whose
-            reference energies are GB charging free energies. ``"charge_neutralization_K+"``
-            (explicit K+ co-ion) is under construction: it is not yet calibrated (no
-            reference-energy file is shipped) and currently raises :class:`NotImplementedError`
-            at construction, as does a hybrid scheme with no calibrated file.
-        forcefieldWater : str, default="amber10_tip3p"
-            Force-field + water-model combination naming the reference-energy folder.
         referenceEnergies : ReferenceEnergies, optional
-            The table of reference energies, used instead of the file named by
-            ``forcefieldWater`` / ``referenceModel``. The manager keeps a copy
-            (:attr:`referenceEnergies`). For a calibration of your own, or to build a simulation
-            whose reference energies are about to be fitted. (A path or a mapping is what
-            :class:`~protonica.cphsimulation.CpHSimulation` makes a table of; the manager takes
-            the table.)
+            The table of reference energies, used as it is; the manager keeps a copy
+            (:attr:`referenceEnergies`). ``None`` (the default) finds the bundled table that
+            belongs to the simulation, from the force field of its sites, its water and its
+            engine (:func:`~protonica.referenceenergies.findReferenceEnergies`), and raises that
+            function's :class:`ValueError` where there is none. (A path is what
+            :class:`~protonica.cphsimulation.CpHSimulation` makes a table of, and it is the
+            simulation that compares a table it is given with the run; the manager takes the
+            table.)
         prescreen : InherentPKaPrescreen, optional
             Pre-screen every non-null proposal on its inherent pKa before the switch is run (the
             two-step scheme of Chen and Roux, see :mod:`protonica.prescreen`): the switch runs with
@@ -329,81 +287,18 @@ class TitrationManager:
         with open(data_dir / "pKa.json", 'r', encoding='utf-8') as file:
             self.pKaMap = json.load(file)
 
-        # Reference deprotonation free energies (Delta G_ref), selected by force field +
-        # water model (folder) and charge-neutrality scheme (file); paired 1:1 with the pKa
-        # map by residue + titratable-proton name. The hybrid engine's reference energies are GB
-        # charging free energies, a different quantity, so its default file is its own.
-        if referenceModel is None:
-            referenceModel = (hybrid.referenceModel if hybrid is not None
-                               else "charge_accumulation")
-        self.referenceModel = referenceModel
-        self.forcefieldWater = forcefieldWater
-        gref_path = referenceEnergyPath(referenceModel, forcefieldWater, hybrid)
-        try:
-            if referenceEnergies is not None:
-                if not isinstance(referenceEnergies, ReferenceEnergies):
-                    raise TypeError(f"referenceEnergies must be a ReferenceEnergies or None, got "
-                                    f"{type(referenceEnergies).__name__}.")
-                #: The table of reference energies in force: the manager's own copy.
-                self.referenceEnergies = referenceEnergies.copy()
-            else:
-                self.referenceEnergies = ReferenceEnergies.load(gref_path)
-        except FileNotFoundError as exc:
-            if referenceModel.startswith("hybrid_"):
-                raise NotImplementedError(
-                    f"No reference energies are calibrated for the hybrid scheme "
-                    f"{referenceModel!r} with forcefieldWater={forcefieldWater!r} (looked for "
-                    f"{gref_path}). Hybrid reference energies are GB charging free energies and "
-                    f"cannot be borrowed from the explicit NCMC calibration; calibrate them with "
-                    f"protonica.calibration.calibrateSite on a hybrid model-compound simulation "
-                    f"(see the hybrid-solvent guide), and pass the result as referenceEnergies "
-                    f"or ship it as that file."
-                ) from exc
-            if referenceModel in _UNCALIBRATED_REFERENCE_MODELS:
-                raise NotImplementedError(
-                    f"The {referenceModel!r} reference-energy scheme (explicit K+ co-ion) is under "
-                    f"construction and not yet calibrated, so no reference-energy file is shipped for "
-                    f"it; a run would otherwise drop the reference-energy term from the acceptance "
-                    f"criterion. Use the default 'charge_accumulation' scheme (see the net-charge "
-                    f"treatment in the docs)."
-                ) from exc
-            raise FileNotFoundError(
-                f"No reference-energy file for forcefieldWater={forcefieldWater!r}, "
-                f"referenceModel={referenceModel!r} (looked for {gref_path})."
-            ) from exc
-        if hybrid is not None and referenceEnergies is None:
-            # The GB salt is part of what a hybrid reference energy is, and the file name does not
-            # carry it, so a file calibrated at another salt would be silently wrong.
-            calibrated = self.referenceEnergies.ionicStrength
-            if calibrated is not None and not math.isclose(
-                    float(calibrated), hybrid.saltConcentration, abs_tol=1e-9):
-                raise ValueError(
-                    f"The hybrid reference energies in {gref_path} were calibrated at a GB salt of "
-                    f"{calibrated} M, but this run screens at {hybrid.saltConcentration} M "
-                    f"(HybridGBEngine.saltConcentration). Match the calibration, or calibrate "
-                    f"for this salt and pass the result as referenceEnergies.")
-        if hybrid is not None and referenceEnergies is None:
-            # The carboxylate oxygens' GB radius is part of what an AS4/GL4 hybrid reference energy
-            # is, and nothing else depends on it. A file without the record predates the option and
-            # was calibrated at the model's standard radius.
-            from .hybrid import CARBOXYLATE_RESIDUES
-            titrates_carboxylates = any(site.residueName in CARBOXYLATE_RESIDUES
-                                        for site in self.titrationData.titrationSites)
-            calibrated = self.referenceEnergies.asDict()["metadata"].get("gb", {}).get(
-                "carboxylate_radius_nm")
-            wanted = hybrid.carboxylateRadius
-            same = (calibrated is None and wanted is None) or (
-                calibrated is not None and wanted is not None
-                and math.isclose(float(calibrated), wanted, abs_tol=1e-9))
-            if titrates_carboxylates and not same:
-                raise ValueError(
-                    f"The hybrid reference energies in {gref_path} were calibrated with the "
-                    f"carboxylate-oxygen GB radius at "
-                    f"{'the standard value' if calibrated is None else f'{calibrated} nm'}, but this "
-                    f"run uses {'the standard value' if wanted is None else f'{wanted} nm'} "
-                    f"(HybridGBEngine.carboxylateRadius), and it titrates AS4/GL4, whose "
-                    f"reference energies depend on it. Match the calibration, or calibrate for "
-                    f"this radius and pass the result as referenceEnergies.")
+        # Reference deprotonation free energies (Delta G_ref), paired 1:1 with the pKa map by
+        # residue + titratable-proton name. A table that is given is used as it is; without one,
+        # the bundled table of the sites' force field, the water and the engine's model is found
+        # (the simulation has done so before it touched its System, and hands the table over).
+        if referenceEnergies is None:
+            referenceEnergies = findReferenceEnergies(
+                self.titrationData.titrationSites, simulation.topology, simulation.system, engine)
+        elif not isinstance(referenceEnergies, ReferenceEnergies):
+            raise TypeError(f"referenceEnergies must be a ReferenceEnergies or None, got "
+                            f"{type(referenceEnergies).__name__}.")
+        #: The table of reference energies in force: the manager's own copy.
+        self.referenceEnergies = referenceEnergies.copy()
         # (The unit of the energies, kJ/mol, is the table's to refuse: ReferenceEnergies does.)
 
         # Label every microstate with its macrostate (channel signature) so SingleSiteMove

@@ -293,10 +293,11 @@ def buildSolvatedModelCompound(
         hydrogens -- pass ``MoveSet(pairProbability=0.0)`` for the single-site-only titration that
         ``freeze=None`` is legal with.
     referenceEnergies : ReferenceEnergies, str or os.PathLike, optional
-        The table of reference energies to use instead of the shipped file, or the path of its
-        file (for a calibration a blank table, ``ReferenceEnergies()``, as
-        :func:`calibrateReferenceEnergies` passes; the shipped file belongs to the shipped force
-        field only). Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
+        The table of reference energies, or the path of its file. Forwarded to
+        :class:`~protonica.cphsimulation.CpHSimulation`, which without one finds the bundled
+        table of the compound's force field, the water it was solvated in and the engine, and is
+        not made where there is none. For a calibration it is a blank table,
+        ``ReferenceEnergies()``, as :func:`calibrateReferenceEnergies` passes.
     platform : openmm.Platform, optional
         Compute platform (e.g. the CUDA platform) for hydrogen addition and the simulation.
     platformProperties : dict, optional
@@ -2320,8 +2321,8 @@ def calibrateReferenceEnergies(
     if hybridModel is not None and model == "charge_accumulation":
         model = hybridModel                              # label the file the hybrid engine reads
     # Calibrate from a blank table, with either engine: the settings being calibrated may have no
-    # file yet, or one the run's guards would refuse (the hybrid engine's salt and radius, or a
-    # force field other than the shipped one, whose states the shipped table does not belong to).
+    # bundled table yet (another force field, another water), or one that the simulation would
+    # refuse (the hybrid engine's salt and radius).
     # Each channel takes its fresh estimate; the validator injects the value under test.
     solvation.setdefault("referenceEnergies", ReferenceEnergies(model=model))
     results: Dict[str, Dict[str, ChannelCalibration]] = {}

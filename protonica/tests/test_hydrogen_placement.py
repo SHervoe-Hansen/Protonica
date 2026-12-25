@@ -518,7 +518,8 @@ def _count_basin_flips(temperature, n_blocks=2500, steps_per_block=100, seed=202
     integrator = createCpHMDIntegrator(langevinTemperature=temperature * kelvin)
     integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(seed)       # the thermostat's noise
     simulation = CpHSimulation(topology, system, integrator, sites,
-                               platform=mm.Platform.getPlatformByName("Reference"))
+                               platform=mm.Platform.getPlatformByName("Reference"),
+                               referenceEnergies="amber10_tip3p/charge_accumulation.json")   # in vacuum
     simulation.context.setPositions(modeller.positions)
     assert sites[0].currentState == 0
 

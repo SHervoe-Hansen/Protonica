@@ -66,7 +66,8 @@ def dummy_titration_sites():
 def dummy_simulation(dummy_system, dummy_titration_sites):
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
-    return CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform)
+    return CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
+                         referenceEnergies=ReferenceEnergies())
 
 
 def test_setProtonationStateVector(dummy_simulation):
@@ -124,7 +125,8 @@ def test_freeze_none_allowed_for_a_pure_single_site_titration(dummy_system,
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
-                        engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0))
+                        engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0),
+                        referenceEnergies=ReferenceEnergies())
     assert sim.engine.freeze is None
     assert not sim.frozenAtoms                            # nothing pinned
 
@@ -139,7 +141,8 @@ def test_freeze_none_rejects_a_transfer_proposed_at_run_time(dummy_system,
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
-                        engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0))
+                        engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0),
+                        referenceEnergies=ReferenceEnergies())
     sim.titration.moveSet.pairProbability = 0.25        # the hole a build-time check leaves
 
     single = Proposal(sites=[0], oldStates=[0], newStates=[0])
@@ -158,7 +161,8 @@ def test_freeze_titratable_still_allows_transfers(dummy_system, dummy_titration_
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
-                  engine=NCMCEngine(freeze="titratable"), moveSet=MoveSet(pairProbability=0.25))
+                  engine=NCMCEngine(freeze="titratable"), moveSet=MoveSet(pairProbability=0.25),
+                  referenceEnergies=ReferenceEnergies())
 
 
 def test_invalid_freeze_token_rejected_without_topology(dummy_system, dummy_titration_sites):
@@ -193,7 +197,8 @@ def test_freeze_solute_masks_non_water(dummy_system, dummy_titration_sites):
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
-                        dummy_titration_sites, platform=platform, engine=NCMCEngine(freeze="solute"))
+                        dummy_titration_sites, platform=platform, engine=NCMCEngine(freeze="solute"),
+                        referenceEnergies=ReferenceEnergies())
     assert sim.frozenAtoms == {0, 1, 2}       # ASP + ALA frozen; water (3) relaxes
 
 
@@ -201,7 +206,8 @@ def test_freeze_titratable_masks_only_titratable_residue(dummy_system, dummy_tit
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
-                        dummy_titration_sites, platform=platform, engine=NCMCEngine(freeze="titratable"))
+                        dummy_titration_sites, platform=platform, engine=NCMCEngine(freeze="titratable"),
+                        referenceEnergies=ReferenceEnergies())
     assert sim.frozenAtoms == {0, 1}          # only ASP; ALA (2) and water (3) relax
 
 
@@ -209,7 +215,7 @@ def test_freeze_defaults_to_solute(dummy_system, dummy_titration_sites):
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
-                        dummy_titration_sites, platform=platform)
+                        dummy_titration_sites, platform=platform, referenceEnergies=ReferenceEnergies())
     assert sim.engine.freeze == "solute"
     assert sim.frozenAtoms == {0, 1, 2}
 
@@ -221,7 +227,8 @@ def test_freeze_applies_mask_to_the_ncmc_integrator(dummy_system, dummy_titratio
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
-                        dummy_titration_sites, platform=platform, engine=NCMCEngine(freeze="solute"))
+                        dummy_titration_sites, platform=platform, engine=NCMCEngine(freeze="solute"),
+                        referenceEnergies=ReferenceEnergies())
     mask = sim.compoundIntegrator.getIntegrator(
         NCMC_INTEGRATOR_INDEX).getPerDofVariableByName("mobile")
     for i in range(dummy_system.getNumParticles()):
@@ -240,7 +247,8 @@ def test_reading_the_pH_before_it_is_set_raises(dummy_simulation):
 
 def test_the_pH_is_a_keyword_and_a_property(dummy_system, dummy_titration_sites):
     simulation = CpHSimulation(None, dummy_system, createCpHMDIntegrator(), dummy_titration_sites,
-                               platform=Platform.getPlatformByName("Reference"), pH=4)
+                               platform=Platform.getPlatformByName("Reference"), pH=4,
+                               referenceEnergies=ReferenceEnergies())
     assert simulation.pH == 4.0 and isinstance(simulation.pH, float)
     simulation.pH = 6.5
     assert simulation.pH == 6.5
@@ -261,9 +269,9 @@ def test_missing_nonbonded_force_raises(dummy_titration_sites):
     system = mm.System()
     for _ in range(4):
         system.addParticle(1.0)                             # particles but NO NonbondedForce
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="No NonbondedForce found in system"):
         CpHSimulation(None, system, createCpHMDIntegrator(), dummy_titration_sites,
-                      platform=Platform.getPlatformByName("Reference"))
+                      platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
 
 
 def test_md_integrator_without_temperature_raises(dummy_system, dummy_titration_sites):
@@ -272,7 +280,7 @@ def test_md_integrator_without_temperature_raises(dummy_system, dummy_titration_
     compound.addIntegrator(mm.VerletIntegrator(1 * unit.femtosecond))
     with pytest.raises(RuntimeError):
         CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
-                      platform=Platform.getPlatformByName("Reference"))
+                      platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
 
 
 def test_propagation_temperature_mismatch_raises(dummy_system, dummy_titration_sites):
@@ -281,15 +289,15 @@ def test_propagation_temperature_mismatch_raises(dummy_system, dummy_titration_s
         mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
     compound.addIntegrator(
         mm.LangevinMiddleIntegrator(310 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="temperature for the propagation integrator does not match"):
         CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
-                      platform=Platform.getPlatformByName("Reference"))
+                      platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
 
 
 def test_rejection_velocities_forwarded_to_ncmc_move(dummy_system, dummy_titration_sites):
     sim = CpHSimulation(None, dummy_system, createCpHMDIntegrator(), dummy_titration_sites,
                         platform=Platform.getPlatformByName("Reference"),
-                        engine=NCMCEngine(rejectionVelocities="reinitialize"))
+                        engine=NCMCEngine(rejectionVelocities="reinitialize"), referenceEnergies=ReferenceEnergies())
     assert sim.titration.ncmcMove.rejectionVelocities == "reinitialize"
     assert sim.titration.ncmcMove.temperature is not None      # temperature threaded for the MB draw
 
@@ -327,7 +335,8 @@ def _live_as4_sim(pH=7.0, seed=None):
     )
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         platform=Platform.getPlatformByName("Reference"),
-                        moveSet=MoveSet(pairProbability=0.0), seed=seed)
+                        moveSet=MoveSet(pairProbability=0.0), seed=seed,
+                        referenceEnergies="amber10_tip3p/charge_accumulation.json")
     sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * unit.nanometer)
     sim.context.setVelocitiesToTemperature(300 * unit.kelvin, 7)
@@ -378,7 +387,8 @@ def test_cphsimulation_gives_a_plain_integrator_the_on_device_switch():
     system, top, site = _as4_pieces()
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         platform=Platform.getPlatformByName("Reference"),
-                        engine=NCMCEngine(propagationSteps=4), moveSet=MoveSet(pairProbability=0.0))
+                        engine=NCMCEngine(propagationSteps=4), moveSet=MoveSet(pairProbability=0.0),
+                        referenceEnergies=ReferenceEnergies())
     switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert switch is not None
     assert switch.stepsPerSegment == 4
@@ -407,7 +417,7 @@ def test_cphsimulation_rebuild_preserves_the_integrator_settings():
                                        vvStepSize=0.5 * unit.femtosecond,
                                        vvConstraintTolerance=1e-8)
     sim = CpHSimulation(top, system, integrator, [site],
-                        platform=Platform.getPlatformByName("Reference"))
+                        platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
     md = sim.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX)
     ncmc = sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
     assert md.getTemperature() == 310.0 * unit.kelvin
@@ -432,7 +442,8 @@ def test_cphsimulation_takes_a_stock_langevin_integrator():
     stock.setIntegrationForceGroups({0, 3})
     sim = CpHSimulation(top, system, stock, [site], platform=Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0),
-                        engine=NCMCEngine(perturbationSteps=2, propagationSteps=2), pH=7.0)
+                        engine=NCMCEngine(perturbationSteps=2, propagationSteps=2), pH=7.0,
+                        referenceEnergies=ReferenceEnergies())
     assert isinstance(sim.integrator, mm.CompoundIntegrator) and sim.integrator is sim.compoundIntegrator
     md, ncmc = (sim.compoundIntegrator.getIntegrator(i) for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
     assert md.getTemperature() == 310.0 * unit.kelvin and md.getFriction() == 5.0 / unit.picosecond
@@ -454,7 +465,7 @@ def test_a_stock_integrator_runs_what_the_factorys_compound_runs():
     def trajectory(make):
         system, top, site = _as4_pieces()
         sim = CpHSimulation(top, system, make(), [site], platform=Platform.getPlatformByName("Reference"),
-                            moveSet=MoveSet(pairProbability=0.0))
+                            moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies())
         sim.context.setPositions(_LINE)
         sim.context.setVelocitiesToTemperature(300 * unit.kelvin, 7)
         sim.step(50)
@@ -482,7 +493,7 @@ def test_a_stock_integrator_runs_its_switches_at_its_own_step_and_the_factory_at
     def steps(integrator):
         system, top, site = _as4_pieces()
         sim = CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"),
-                            moveSet=MoveSet(pairProbability=0.0))
+                            moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies())
         return tuple(sim.integrator.getIntegrator(i).getStepSize().value_in_unit(unit.femtosecond)
                      for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
 
@@ -517,7 +528,8 @@ def test_a_simulation_on_a_stock_integrator_saves_and_loads_like_any_other(tmp_p
         system, top, site = _as4_pieces()
         sim = CpHSimulation(top, system, mm.LangevinMiddleIntegrator(
             300 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtosecond), [site],
-            platform=Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0), pH=7.0)
+            platform=Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0), pH=7.0,
+            referenceEnergies=ReferenceEnergies())
         sim.context.setPositions(_LINE)
         return sim
 
@@ -549,7 +561,7 @@ def test_a_ph_that_is_not_a_number_is_refused_before_the_system_is_touched(pH):
     assert mm.XmlSerializer.serialize(system) == untouched
     # ... so the same pieces still build, and the same refusal meets an assignment.
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=Platform.getPlatformByName("Reference"),
-                        moveSet=MoveSet(pairProbability=0.0), pH=7)
+                        moveSet=MoveSet(pairProbability=0.0), pH=7, referenceEnergies=ReferenceEnergies())
     with pytest.raises((TypeError, ValueError), match="pH has to be a (finite )?number"):
         sim.pH = pH
     assert sim.pH == 7.0
@@ -589,7 +601,7 @@ def test_a_subclass_may_give_a_spelling_of_ph_a_meaning_of_its_own():
 
     system, top, site = _as4_pieces()
     sim = Lower(top, system, createCpHMDIntegrator(), [site], platform=Platform.getPlatformByName("Reference"),
-                moveSet=MoveSet(pairProbability=0.0))
+                moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies())
     sim.ph = 5.0
     assert sim.pH == 5.0 and sim.ph == 5.0
     with pytest.raises(AttributeError, match="assigned as simulation.pH"):
@@ -619,8 +631,8 @@ def test_everything_after_the_titration_sites_is_passed_by_keyword():
     assert parameters[4:] and all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in parameters[4:])
     # In the order agreed for them: what a run is about first, the machine it runs on last.
     assert [p.name for p in parameters[4:]] == [
-        "pH", "titrationInterval", "engine", "moveSet", "prescreen", "referenceEnergies", "referenceModel",
-        "forcefieldWater", "seed", "platform", "platformProperties"]
+        "pH", "titrationInterval", "engine", "moveSet", "prescreen", "referenceEnergies", "seed", "platform",
+        "platformProperties"]
     # And each is described, in the order it is taken.
     import re
     section = inspect.getdoc(CpHSimulation.__init__).split("Parameters\n")[1].split("Raises\n")[0]
@@ -747,7 +759,7 @@ def test_the_sites_are_compared_with_a_topology_only_and_a_whole_number_of_numpy
         atom.index += 1
     # without a topology there is nothing to compare the sites with
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site], platform=Platform.getPlatformByName("Reference"),
-                        moveSet=MoveSet(pairProbability=0.0))
+                        moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies())
     assert [a.index for a in sim.titration.titrationData.titrationSites[0].protonationStates[0].atoms] == [1, 2]
     # the sites that fit are taken, also when a number of theirs is numpy's
     system, top, site = _as4_pieces()
@@ -779,6 +791,7 @@ def _seeded_as4_sim(seeds, platform="Reference", thermostat_seed=None, seed=None
     integrator = createCpHMDIntegrator()
     for index, integrator_seed in seeds.items():
         integrator.getIntegrator(index).setRandomNumberSeed(integrator_seed)
+    kwargs.setdefault("referenceEnergies", ReferenceEnergies())
     return CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName(platform),
                          platformProperties={"Threads": "1"} if platform == "CPU" else None,
                          moveSet=MoveSet(pairProbability=0.0), seed=seed, **kwargs)
@@ -908,7 +921,8 @@ def test_the_simulations_seed_reaches_the_integrators_a_thermostat_and_a_barosta
         system.addForce(barostat)
         sim = CpHSimulation(top, system, mm.LangevinMiddleIntegrator(
             300 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtoseconds), [site],
-            platform=Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0), seed=seed)
+            platform=Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0), seed=seed,
+            referenceEnergies=ReferenceEnergies())
         return [sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
                 for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)] + [
                     thermostat.getRandomNumberSeed(), barostat.getRandomNumberSeed()]
@@ -930,7 +944,7 @@ def test_a_seed_the_caller_set_is_kept_beside_the_simulations():
     integrator = mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtoseconds)
     integrator.setRandomNumberSeed(12345)
     sim = CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"),
-                        moveSet=MoveSet(pairProbability=0.0), seed=7)
+                        moveSet=MoveSet(pairProbability=0.0), seed=7, referenceEnergies=ReferenceEnergies())
     assert [sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
             for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)] == [12345, 12345]
     assert (unseeded.getRandomNumberSeed(), seeded.getRandomNumberSeed()) == (12345, 99)
@@ -1004,7 +1018,8 @@ def test_cphsimulation_puts_the_structural_force_groups_on_the_propagator():
         if propagator_groups is not None:
             ncmc.setIntegrationForceGroups(propagator_groups)
         ncmc.setKineticEnergyExpression("0.25*m*v*v")
-        sim = CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"))
+        sim = CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"),
+                            referenceEnergies=ReferenceEnergies())
         md, ncmc = (sim.compoundIntegrator.getIntegrator(i)
                     for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX))
         assert md.getIntegrationForceGroups() == ncmc.getIntegrationForceGroups() == 0b1001
@@ -1071,7 +1086,7 @@ def test_a_caller_assembled_compound_keeps_its_seeds_and_force_groups(dummy_syst
     barostat = mm.MonteCarloBarostat(1 * unit.bar, 300 * unit.kelvin)
     _periodic(dummy_system).addForce(barostat)
     sim = CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
-                        platform=Platform.getPlatformByName("Reference"), seed=7)
+                        platform=Platform.getPlatformByName("Reference"), seed=7, referenceEnergies=ReferenceEnergies())
     assert sim.compoundIntegrator is compound
     assert compound.getIntegrator(MD_INTEGRATOR_INDEX).getRandomNumberSeed() == 5
     assert thermostat.getRandomNumberSeed() == 6
@@ -1109,7 +1124,8 @@ def test_the_rebuild_carries_every_setting_of_the_two_integrators():
         for name, value in settings.items():
             assert getattr(integrator.getIntegrator(indices[cls]), "get" + name)() != value   # not a default
             getattr(integrator.getIntegrator(indices[cls]), "set" + name)(value)
-    sim = CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"))
+    sim = CpHSimulation(top, system, integrator, [site], platform=Platform.getPlatformByName("Reference"),
+                        referenceEnergies=ReferenceEnergies())
     assert sim.compoundIntegrator is not integrator                      # it was rebuilt
     for cls, settings in carried.items():
         for name, value in settings.items():
@@ -1124,7 +1140,7 @@ def test_cphsimulation_rebuilds_a_propagator_built_for_another_protocol():
     sim = CpHSimulation(top, system,
                         createCpHMDIntegrator(titrationSites=[site], stepsPerSegment=4),
                         [site], platform=Platform.getPlatformByName("Reference"),
-                        engine=NCMCEngine(propagationSteps=8))
+                        engine=NCMCEngine(propagationSteps=8), referenceEnergies=ReferenceEnergies())
     assert ncmcOnDeviceSwitch(
         sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)).stepsPerSegment == 8
 
@@ -1142,7 +1158,7 @@ def test_cphsimulation_rebuilds_a_propagator_built_from_other_sites():
                          protonCount=1))
     sim = CpHSimulation(top, system,
                         createCpHMDIntegrator(titrationSites=[two_state], stepsPerSegment=50),
-                        [site], platform=Platform.getPlatformByName("Reference"))
+                        [site], platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
     driveable = ncmcOnDeviceSwitch(
         sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)).driveable
     assert set(sim._lambdas.names()) <= driveable
@@ -1159,7 +1175,7 @@ def test_cphsimulation_leaves_a_caller_assembled_compound_alone(dummy_system,
         mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
     compound.addIntegrator(mm.VerletIntegrator(1 * unit.femtosecond))
     sim = CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
-                        platform=Platform.getPlatformByName("Reference"))
+                        platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
     assert sim.compoundIntegrator is compound
     assert ncmcOnDeviceSwitch(compound.getIntegrator(NCMC_INTEGRATOR_INDEX)) is None
 
@@ -1290,7 +1306,8 @@ def _npt_as4_sim(pH=7.0, ncmcDriver=None, barostat_frequency=25, box=2.5, n_solv
     sim = CpHSimulation(top, system, integrator, [site],
                         platform=Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0),
-                        engine=NCMCEngine(driver=ncmcDriver), seed=seed)
+                        engine=NCMCEngine(driver=ncmcDriver), seed=seed,
+                        referenceEnergies="amber10_tip3p/charge_accumulation.json")
     sim.pH = pH
     positions = np.empty((system.getNumParticles(), 3))
     positions[0] = [0.0, 0.0, 0.0]
@@ -1400,6 +1417,202 @@ def test_a_path_that_names_no_table_is_refused_before_the_system_is_touched(tmp_
             CpHSimulation(topology, system, createCpHMDIntegrator(), _sites(),
                           platform=Platform.getPlatformByName("Reference"), referenceEnergies=given)
         assert mm.XmlSerializer.serialize(system) == untouched
+
+
+def test_a_file_in_another_unit_is_refused_before_the_system_is_touched(tmp_path):
+    # The acceptance adds the energies in kJ/mol; a file that declares another unit is not a table.
+    import json
+    from protonica.tests.test_restart import _pieces, _sites
+    path = tmp_path / "kcal.json"
+    path.write_text(json.dumps({"metadata": {"units": "kcal/mol"}, "residues": {"AS4": {"default": 0.4}}}))
+    system, topology = _pieces()
+    untouched = mm.XmlSerializer.serialize(system)
+    with pytest.raises(ValueError, match="declared in 'kcal/mol'; the acceptance expects 'kJ/mol'"):
+        CpHSimulation(topology, system, createCpHMDIntegrator(), _sites(),
+                      platform=Platform.getPlatformByName("Reference"), referenceEnergies=path)
+    assert mm.XmlSerializer.serialize(system) == untouched
+
+
+# ---------------------------------------------------------------------------
+# The table a simulation finds for itself, and what it tells of one it is given
+# ---------------------------------------------------------------------------
+
+_BUNDLED = "amber10_tip3p/charge_accumulation.json"
+
+
+def _in_water(res="CYS", **water):
+    """A model compound of the shipped force field beside one water molecule (TIP3P unless
+    ``water`` says otherwise): the topology, the System and the sites of a simulation."""
+    from protonica.tests.test_hybrid import _vacuum_compound
+    from protonica.tests._one_water import addOneWater
+    system, topology, positions, sites = _vacuum_compound(res)
+    addOneWater(topology, system, positions, **water)
+    return topology, system, sites
+
+
+def _made(topology, system, sites, **settings):
+    return CpHSimulation(topology, system, createCpHMDIntegrator(), sites,
+                         platform=Platform.getPlatformByName("Reference"), **settings)
+
+
+def test_a_simulation_finds_the_table_of_its_force_field_its_water_and_its_engine(recwarn):
+    from protonica.hybrid import HybridGBEngine
+    sim = _made(*_in_water())
+    found = sim.getReferenceEnergies()
+    assert found == ReferenceEnergies.load(_BUNDLED)
+    assert (found.forcefield, found.waterModel, found.model) == ("amber10", "tip3p", "charge_accumulation")
+    assert NCMCEngine().referenceModel == "charge_accumulation" == sim.engine.referenceModel
+    # the engine names the model of its table: the hybrid engine's is another
+    engine = HybridGBEngine()
+    hybrid = _made(*_in_water(), engine=engine).getReferenceEnergies()
+    assert engine.referenceModel == "hybrid_obc1"
+    assert hybrid == ReferenceEnergies.load("amber10_tip3p/hybrid_obc1.json") and hybrid != found
+    # the water goes by what it is, not by what its residue is called
+    assert _made(*_in_water(name="WAT")).getReferenceEnergies() == found
+    assert not [w for w in recwarn.list if issubclass(w.category, UserWarning)]
+
+
+def test_the_engine_cannot_be_given_another_model():
+    with pytest.raises(AttributeError, match="cannot be changed once it is built"):
+        NCMCEngine().referenceModel = "charge_neutralization_K+"
+    with pytest.raises(TypeError):
+        NCMCEngine(referenceModel="charge_neutralization_K+")
+
+
+def _by_hand():
+    from protonica.tests.test_restart import _pieces, _sites
+    system, topology = _pieces()
+    return topology, system, _sites()
+
+
+def _with_sources(*sources):
+    """The compound in water with its states' sources replaced, in turn, by ``sources``."""
+    topology, system, sites = _in_water()
+    states = sites[0].protonationStates
+    for index, state in enumerate(states):
+        state.source = sources[index % len(sources)]
+    return topology, system, sites
+
+
+def _without_topology():
+    topology, system, sites = _in_water()
+    return None, system, sites
+
+
+def _without_water():
+    from protonica.tests.test_hybrid import _vacuum_compound
+    system, topology, _positions, sites = _vacuum_compound("CYS")
+    return topology, system, sites
+
+
+def _under_another_key():
+    topology, system, sites = _in_water()
+    sites[0].family = "NOVEL"                    # a residue of the shipped file that the table lacks
+    return topology, system, sites
+
+
+_WHERE = (r"\. The bundled tables are amber10_tip3p/charge_accumulation\.json, amber10_tip3p/hybrid_obc1\.json, "
+          r"each for the force field, the water and the engine's model that its name holds\. Any other table is "
+          r"passed as referenceEnergies=, a ReferenceEnergies or the path of its file\.$")
+
+
+@pytest.mark.parametrize("pieces, match", [
+    (_by_hand, r"the force field of its titration sites is not one that a table is bundled for \(states made by "
+               r"hand, which record no file they were read from \(those of AS4, HIP\)\)" + _WHERE),
+    (lambda: _with_sources("/somewhere/mine.xml"),
+     r"is bundled for \(states read from /somewhere/mine\.xml, which is not a bundled constant-pH force "
+     r"field\)" + _WHERE),
+    (lambda: _with_sources("<open file mine.xml>"),
+     r"is bundled for \(states read from <open file mine\.xml>, which is not a bundled constant-pH force "
+     r"field\)" + _WHERE),
+    (lambda: _with_sources("amber10-constph.xml", "ff19SB-constph.xml"),
+     r"is bundled for \(states read from 2 files \(amber10-constph\.xml, ff19SB-constph\.xml\)\)" + _WHERE),
+    (lambda: _with_sources("amber10-constph.xml", None),
+     r"is bundled for \(states made by hand, which record no file they were read from \(those of CYS\)\)"
+     + _WHERE),
+    (lambda: _with_sources("amber10-constph.xml (Lennard-Jones parameters of SH from another file)"),
+     r"is bundled for \(states read from amber10-constph\.xml \(Lennard-Jones parameters of SH from another "
+     r"file\), which are not the states of that file alone\)" + _WHERE),
+    (_without_topology, r"this simulation: it has no topology, so its water model is not known" + _WHERE),
+    (_without_water, r"this simulation: its water model is not known \(no water \(no residue of a water's name "
+                     r"in the topology\)\)" + _WHERE),
+    (lambda: _in_water(hydrogenCharge=0.5),
+     r"its water model is not known \(a water of 3 particles with hydrogen charges of 0\.5 and 0\.5 e and an "
+     r"oxygen of sigma = 0\.3150752 nm and epsilon = 0\.635968 kJ/mol in the NonbondedForce, which is none of "
+     r"tip3p, tip3pfb, spce, opc3, tip4pew, tip4pfb, opc, tip5p\)" + _WHERE),
+    (lambda: _in_water(model="spce"),
+     r"this simulation: none is bundled for the force field amber10, the water spce and the model "
+     r"charge_accumulation of its engine \(it would be amber10_spce/charge_accumulation\.json\)" + _WHERE),
+    (_under_another_key,
+     r"^The bundled table amber10_tip3p/charge_accumulation\.json holds no reference energy for NOVEL:HG, which "
+     r"titrate in this simulation \(the table holds AS4, CYS, GL4, HIP, LYS, TYR\)\. Leave their residues out "
+     r"of the titration, or pass a table that holds them as referenceEnergies=\.$"),
+], ids=["by hand", "another file", "an open file", "two files", "one state by hand", "another file's LJ",
+        "no topology", "no water", "another water", "no table for the three", "a proton without a value"])
+def test_a_simulation_whose_table_is_not_found_is_not_made_and_its_system_not_touched(pieces, match):
+    # There is no table to fall back on: the shipped one is the table of amber10 in TIP3P under
+    # the NCMC engine, and of nothing else.
+    topology, system, sites = pieces()
+    untouched = mm.XmlSerializer.serialize(system)
+    with pytest.raises(ValueError, match=match) as raised:
+        _made(topology, system, sites)
+    assert mm.XmlSerializer.serialize(system) == untouched
+    if "holds no reference energy" not in str(raised.value):
+        assert str(raised.value).startswith("No table of reference energies was found for this simulation: ")
+    # the same simulation with a table of its own is made, and is told nothing
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _made(topology, system, sites, referenceEnergies=ReferenceEnergies())
+
+
+def test_a_simulation_without_sites_has_an_empty_table():
+    topology, system, _sites = _by_hand()
+    sim = _made(topology, system, [])
+    assert sim.getReferenceEnergies() == ReferenceEnergies()
+
+
+@pytest.mark.parametrize("labels, told", [
+    ({}, None),                                                       # a table that names nothing
+    ({"forcefield": "amber10", "waterModel": "tip3p", "model": "charge_accumulation"}, None),
+    ({"forcefield": "ff19sb"},
+     "it is for the force field 'ff19sb', and the titration sites are those of 'amber10'"),
+    ({"waterModel": "opc"}, "it is for the water model 'opc', and the water of this system is 'tip3p'"),
+    ({"model": "hybrid_obc1"},
+     "it is of the model 'hybrid_obc1', and the engine's is 'charge_accumulation' (NCMCEngine.referenceModel)"),
+    ({"forcefield": "ff19sb", "waterModel": "opc", "model": "charge_neutralization_K+"},
+     "it is for the force field 'ff19sb', and the titration sites are those of 'amber10'; it is for the water "
+     "model 'opc', and the water of this system is 'tip3p'; it is of the model 'charge_neutralization_K+', and "
+     "the engine's is 'charge_accumulation' (NCMCEngine.referenceModel)"),
+], ids=["no label", "the run's labels", "force field", "water", "model", "all three"])
+def test_a_table_that_is_passed_is_used_and_told_where_the_run_differs(labels, told, recwarn):
+    table = ReferenceEnergies({"CYS": 4.0}, **labels)
+    sim = _made(*_in_water(), referenceEnergies=table)
+    assert sim.getReferenceEnergies() == table              # as it is, whatever it says of itself
+    warned = [w for w in recwarn.list if issubclass(w.category, UserWarning)]
+    if told is None:
+        assert not warned
+    else:
+        assert len(warned) == 1 and warned[0].filename == __file__          # the line that made the simulation
+        assert str(warned[0].message) == (
+            f"The table passed as referenceEnergies= says of itself what this simulation does not bear out: "
+            f"{told}. It is used as it is.")
+
+
+def test_a_question_the_data_cannot_answer_is_not_asked_of_a_table(recwarn):
+    # Sites made by hand have no force field to compare with, a system without water no water
+    # model; the model is the engine's, which is always known.
+    table = ReferenceEnergies({"AS4": 1.0, "HIP": 2.0}, forcefield="ff19sb", waterModel="opc")
+    _made(*_by_hand(), referenceEnergies=table)
+    _made(*_without_water(), referenceEnergies=ReferenceEnergies(waterModel="opc"))
+    _made(*_without_topology(), referenceEnergies=ReferenceEnergies(waterModel="opc"))
+    assert not [w for w in recwarn.list if issubclass(w.category, UserWarning)]
+    with pytest.warns(UserWarning, match="it is of the model 'mine', and the engine's is 'charge_accumulation'"):
+        _made(*_by_hand(), referenceEnergies=ReferenceEnergies(model="mine"))
+    # the bundled table by its name, for the shipped force field's states without water
+    _made(*_without_water(), referenceEnergies=_BUNDLED)
+    with pytest.warns(UserWarning, match="it is for the force field 'amber10', and the titration sites are "
+                                         "those of 'ff19sb'"):
+        _made(*_with_sources("ff19SB-constph.xml"), referenceEnergies=_BUNDLED)
 
 
 def test_the_simulation_keeps_a_copy_of_its_table_and_hands_out_copies():

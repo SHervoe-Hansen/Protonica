@@ -2582,7 +2582,8 @@ def test_a_simulation_refuses_the_sites_of_the_structure_as_it_was(amber10):
     def simulation(sites):
         system = amber10.createSystem(modeller.topology)
         integrator = mm.LangevinMiddleIntegrator(300 * u.kelvin, 1 / u.picosecond, 2 * u.femtosecond)
-        return CpHSimulation(modeller.topology, system, integrator, sites, platform=REFERENCE)
+        return CpHSimulation(modeller.topology, system, integrator, sites, platform=REFERENCE,
+                             referenceEnergies="amber10_tip3p/charge_accumulation.json")
 
     simulation(early)                                                    # the structure they were taken of
     modeller.delete(list(modeller.topology.chains())[:1])

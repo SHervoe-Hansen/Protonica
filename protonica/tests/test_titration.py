@@ -55,7 +55,7 @@ def dummy_simulation():
     )
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
-    sim = CpHSimulation(None, system, integrator, [site], platform=platform)
+    sim = CpHSimulation(None, system, integrator, [site], platform=platform, referenceEnergies=ReferenceEnergies())
     # runNCMCStage reads positions from the context (for geometry-based pairing), so the
     # context needs coordinates even though this fixture's default sweep ignores them.
     sim.context.setPositions([mm.Vec3(0.0, 0.0, 0.0), mm.Vec3(0.1, 0.0, 0.0),
@@ -94,7 +94,8 @@ def _stub_sim(n_sites):
         for k in range(n_sites)
     ]
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), sites,
-                        platform=Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0))
+                        platform=Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0),
+                        referenceEnergies=ReferenceEnergies())
     sim.context.setPositions([mm.Vec3(i, 0, 0) for i in range(2 * n_sites)] * u.nanometer)
     return sim
 
@@ -437,73 +438,25 @@ def test_the_manager_takes_a_table_and_nothing_else_for_one(dummy_simulation):
     assert manager.referenceEnergies == table and manager.referenceEnergies is not table
 
 
-def test_titration_manager_loads_the_reference_energies(dummy_simulation):
-    tm = dummy_simulation.titration
-    assert tm.referenceModel == "charge_accumulation"
-    assert isinstance(tm.referenceEnergies, ReferenceEnergies)
-    assert tm.referenceEnergies.model == "charge_accumulation"
-    assert "HIP" in tm.referenceEnergies.getResidues()
-
-
-def test_unknown_reference_model_raises():
-    system = mm.System()
-    nb = mm.NonbondedForce()
-    for _ in range(4):
-        system.addParticle(1.0)
-        nb.addParticle(0.0, 1.0, 0.0)
-    system.addForce(nb)
-    site = TitrationSite(residueIndex=0, residueName="ASP", currentState=0,
-                         protonationStates=[_pstate({"N": -0.5, "CA": 0.5}, 0),
-                                             _pstate({"N": 0.3, "CA": -0.3}, 1)])
-    with pytest.raises(FileNotFoundError):
-        CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                      platform=Platform.getPlatformByName("Reference"), referenceModel="does_not_exist")
-
-
-def test_reference_energy_units_guard_rejects_non_kjmol():
-    # The acceptance criterion adds Delta G_ref in kJ/mol; a reference-energy file declaring any
-    # other unit must be rejected at construction, not silently misinterpreted. Write a throwaway
-    # referenceModel whose metadata says kcal/mol and confirm the guard fires (then clean it up).
-    ref_dir = os.path.join(os.path.dirname(__file__), "..", "data",
-                           "reference_energies", "amber10_tip3p")
-    bad_path = os.path.join(ref_dir, "_pytest_bad_units.json")
-    with open(bad_path, "w", encoding="utf-8") as handle:
-        json.dump({"metadata": {"units": "kcal/mol"}, "residues": {}}, handle)
-    try:
-        system = mm.System()
-        nb = mm.NonbondedForce()
-        for _ in range(4):
-            system.addParticle(1.0)
-            nb.addParticle(0.0, 1.0, 0.0)
-        system.addForce(nb)
-        site = TitrationSite(residueIndex=0, residueName="ASP", currentState=0,
-                             protonationStates=[_pstate({"N": -0.5, "CA": 0.5}, 0),
-                                                 _pstate({"N": 0.3, "CA": -0.3}, 1)])
-        with pytest.raises(ValueError, match="kJ/mol"):
-            CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                          platform=Platform.getPlatformByName("Reference"), referenceModel="_pytest_bad_units")
-    finally:
-        os.remove(bad_path)
-
-
-def test_uncalibrated_reference_model_raises_not_implemented():
-    # An under-construction reference-energy scheme ships no calibrated file, so selecting it must be
-    # refused at construction with a clear NotImplementedError, rather than a bare missing-file error
-    # or silently dropping the Delta G_ref term from the acceptance criterion. The co-ion
-    # charge_neutralization_K+ scheme is exactly such a case.
-    system = mm.System()
-    nb = mm.NonbondedForce()
-    for _ in range(4):
-        system.addParticle(1.0)
-        nb.addParticle(0.0, 1.0, 0.0)
-    system.addForce(nb)
-    site = TitrationSite(residueIndex=0, residueName="ASP", currentState=0,
-                         protonationStates=[_pstate({"N": -0.5, "CA": 0.5}, 0),
-                                             _pstate({"N": 0.3, "CA": -0.3}, 1)])
-    with pytest.raises(NotImplementedError, match="not yet calibrated"):
-        CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                      platform=Platform.getPlatformByName("Reference"),
-                      referenceModel="charge_neutralization_K+")
+def test_the_manager_finds_the_table_of_a_simulation_that_gives_it_none(dummy_simulation):
+    # The simulation finds its table before it touches its System and hands it over. A manager
+    # that is made directly and given none finds it the same way, from the simulation's sites,
+    # its water and its engine, and there is none for sites made by hand.
+    from protonica.titration import TitrationManager
+    from protonica.tests.test_hybrid import _compound_beside_a_water
+    system, topology, _positions, sites = _compound_beside_a_water("CYS")
+    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites,
+                        platform=Platform.getPlatformByName("Reference"))
+    bundled = ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json")
+    assert sim.titration.referenceEnergies == bundled
+    manager = TitrationManager(sim)
+    assert manager.referenceEnergies == bundled
+    assert manager.referenceEnergies is not sim.titration.referenceEnergies
+    assert not hasattr(manager, "referenceModel") and not hasattr(manager, "forcefieldWater")
+    with pytest.raises(ValueError, match=r"No table of reference energies was found for this simulation: the "
+                                         r"force field of its titration sites is not one that a table is bundled "
+                                         r"for \(states made by hand"):
+        TitrationManager(dummy_simulation)
 
 
 def test_assign_macrostates_partial_resolution_leaves_none():
@@ -545,7 +498,7 @@ def _accept_sim(pH):
         _pstate({"OD1": -0.5, "HD11": 0.4}, 1),
     ])
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                        platform=Platform.getPlatformByName("Reference"))
+                        platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
     sim.pH = pH
     # Pin dG_ref = 0 for the site so these acceptance-mechanics tests isolate the work sign and the
     # log_q terms: the site's dG_ref is otherwise a constant bias, and the shipped calibrated default
@@ -638,7 +591,8 @@ def _live_sim(pH):
                                 Atom("HD11", 1, NonBondedParams(0.4, 0.3, 0.5))], protonCount=1),
     ])
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
-                        platform=Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0))
+                        platform=Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0),
+                        referenceEnergies=ReferenceEnergies())
     sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 3)
@@ -714,7 +668,8 @@ def test_ncmc_driver_threads_through_to_the_move():
             _pstate({"OD1": -0.5, "HD11": 0.4}, 1),
         ])
         return CpHSimulation(None, system, createCpHMDIntegrator(), [site],
-                             platform=Platform.getPlatformByName("Reference"), **kwargs)
+                             platform=Platform.getPlatformByName("Reference"),
+                             referenceEnergies=ReferenceEnergies(), **kwargs)
 
     # Default (no driver) uses NCMCDriver() defaults: 400 perturbation steps x 50 propagation steps.
     default_driver = _sim().titration.ncmcMove.driver

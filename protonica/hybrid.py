@@ -281,11 +281,12 @@ class HybridGBEngine:
     @property
     def referenceModel(self) -> str:
         """
-        The reference-energy file name that belongs to these settings, e.g. ``"hybrid_obc1"``.
+        The model of the reference energies that belong to these settings, e.g. ``"hybrid_obc1"``.
 
         The reference energies of a hybrid run are GB charging free energies, so they are
-        specific to the GB model; the file is looked up next to the explicit calibrations, in
-        ``protonica/data/reference_energies/<forcefieldWater>/<referenceModel>.json``.
+        specific to the GB model. It is the name of the bundled table a simulation finds for
+        itself, next to the explicit calibrations:
+        ``protonica/data/reference_energies/<force field>_<water>/<referenceModel>.json``.
         """
         return f"hybrid_{self.gbModel.lower()}"
 

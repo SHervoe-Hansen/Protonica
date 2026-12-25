@@ -233,9 +233,9 @@ class ProtonationState:
         (``"amber10-constph.xml"``, ``"ff19SB-constph.xml"``), recognized by its content
         wherever the file lives, otherwise the absolute path of the XML file; ``None`` for a
         state built otherwise. A table of reference free energies is calibrated for the states
-        of one force field, which :class:`~protonica.cphsimulation.CpHSimulation` checks before
-        it uses the shipped one (:func:`bundledForceFieldLabel` gives the label a table declares
-        for a bundled file).
+        of one force field, and this is how :class:`~protonica.cphsimulation.CpHSimulation`
+        finds the bundled table of its sites (:func:`bundledForceFieldLabel` gives the label a
+        table declares for a bundled file).
     """
 
     atoms: List[Atom] = field(default_factory=list)

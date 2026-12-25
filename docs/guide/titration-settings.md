@@ -10,32 +10,39 @@ the set of moves attempted each sweep, and the nonequilibrium switch that carrie
 protonation states. Most are passed to {class}`~protonica.cphsimulation.CpHSimulation` when it is
 constructed, and a few reside on the integrator.
 
-## The reference scheme
+## The reference energies
 
 The {doc}`acceptance criterion <../theory/acceptance-criterion>` combines the solution pH, each residue's
-experimental model-compound pKa, and a calibrated reference free energy $\Delta G_\text{ref}$. Two
-constructor arguments select where those reference energies come from. `forcefieldWater` names the
-force-field and water-model combination, and `referenceModel` names the charge-neutrality scheme:
+experimental model-compound pKa, and a calibrated reference free energy $\Delta G_\text{ref}$. The
+reference energies are a table that was calibrated for one force field, one water model and one engine,
+and a simulation that is given none finds its own among the bundled ones:
 
 ```python
-sim = CpHSimulation(topology, system, integrator, sites,
-                    forcefieldWater="amber10_tip3p",
-                    referenceModel="charge_accumulation")
+sim = CpHSimulation(topology, system, integrator, sites)
+print(sim.getReferenceEnergies())
+# ReferenceEnergies(forcefield='amber10', waterModel='tip3p', model='charge_accumulation', residues=[...])
 ```
 
-Together they point at `protonica/data/reference_energies/<forcefieldWater>/<referenceModel>.json`.
-The default `charge_accumulation` scheme leaves the box non-neutral and relies on the uniform Ewald
-background, and its shipped values are calibrated for amber10/TIP3P. Other force-field combinations must
-be calibrated first (see {doc}`calibration`). How the net-charge change from (de)protonation is handled,
-and the schemes that address it, are covered in {doc}`net-charge`.
+It asks three things of what it is made of, before it touches the `System`:
 
-```{warning}
-The alternative `charge_neutralization_K+` scheme, a co-ion neutralization with an explicit potassium
-ion (used with `neutralize=True` and `positiveIon="K+"` at build time), is under construction and not
-yet calibrated. No reference-energy file is shipped for it, and selecting it raises `NotImplementedError`
-at construction (see {doc}`net-charge`). Use the default `charge_accumulation` scheme for quantitative
-work.
-```
+- **The force field** is the bundled constant-pH file the titration sites were made from
+  (`amber10-constph.xml` gives `amber10`), which is recognized by its content wherever the file lives.
+- **The water model** is read from one water molecule of the `System`: the number of its particles, the
+  charge of its hydrogens and the Lennard-Jones parameters of its oxygen tell TIP3P, TIP3P-FB, SPC/E,
+  OPC3, TIP4P-Ew, TIP4P-FB, OPC and TIP5P apart.
+- **The model** is the engine's, `engine.referenceModel`: `charge_accumulation` for the NCMC engine,
+  whose moves leave the box non-neutral and rely on the uniform Ewald background (see {doc}`net-charge`),
+  and `hybrid_<gbModel>` for the {doc}`hybrid engine <hybrid-solvent>`.
+
+The table is then `protonica/data/reference_energies/<force field>_<water>/<model>.json`, and it has to
+hold a value for every titratable proton of the sites. Tables are bundled for amber10 in TIP3P, for the
+NCMC engine and for the hybrid engine with OBC1.
+
+No other table is used in the place of one that is not found. Where the sites are not those of one
+bundled force field (states of a file of your own, states made by hand, states that another file gave
+its Lennard-Jones parameters), where the water is none of the eight, or where no table is bundled for
+the three, the constructor raises a `ValueError` that says what it found and which tables are bundled.
+Such a simulation is given its table, as below, after it has been calibrated (see {doc}`calibration`).
 
 The simulation keeps a copy of the table as its own. A value of it is read with
 `sim.getReferenceEnergy(...)` and changed with `sim.setReferenceEnergy(...)`, as a number in kJ/mol or
@@ -49,8 +56,8 @@ sim.getReferenceEnergies().save("my_energies.json")    # the table in force, wri
 ```
 
 A table of your own is given whole when the simulation is built, as a
-{class}`~protonica.referenceenergies.ReferenceEnergies` or as the path of its file, and is then used in
-place of the shipped one:
+{class}`~protonica.referenceenergies.ReferenceEnergies` or as the path of its file, and is then used as
+it is, with nothing looked for:
 
 ```python
 from protonica.referenceenergies import ReferenceEnergies
@@ -58,7 +65,14 @@ from protonica.referenceenergies import ReferenceEnergies
 sim = CpHSimulation(..., referenceEnergies="my_energies.json")
 sim = CpHSimulation(..., referenceEnergies=ReferenceEnergies(
     {"AS4": -160.8, "HIP": {"HD1": -79.9, "HE2": -66.6}}))
+sim = CpHSimulation(..., referenceEnergies="amber10_tip3p/charge_accumulation.json")   # a bundled one, by name
 ```
+
+What such a table says of itself is compared with the run. A table that names its force field, its water
+model or its model (a file does, in its `metadata`) and is passed to a simulation whose data answer
+otherwise is used all the same, and a `UserWarning` says what differs. A table that names nothing claims
+nothing, and whether a table holds a value for every site is not asked before a move needs one, so that a
+calibration can start from an empty table (`ReferenceEnergies()`) and fill it.
 
 Neither a checkpoint nor a saved state holds the table, so a script that continues a run gives it
 again.

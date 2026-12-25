@@ -77,7 +77,10 @@ def _live_sim(site, pH, prescreen=None, referenceEnergies=None, rejectionVelocit
     run; ``seed`` is that of the starting velocities.
     ``fixed=True`` makes the particles massless, so nothing moves and the energy jump of the switch is
     a constant: the chain is then a two-state Markov chain with an analytically known occupancy.
+    Without ``referenceEnergies`` the table is empty (the site is made by hand, so none is found).
     """
+    if referenceEnergies is None:
+        referenceEnergies = ReferenceEnergies()
     system = mm.System()
     nb = mm.NonbondedForce()
     for _ in range(3):

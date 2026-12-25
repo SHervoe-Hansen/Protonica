@@ -37,6 +37,7 @@ from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
 from protonica.ncmc import NCMCDriver, NCMCMove, PropagationKernel, NCMCEngine
 from protonica.moves import Proposal, MoveSet
+from protonica.referenceenergies import ReferenceEnergies
 
 _REF = mm.Platform.getPlatformByName("Reference")
 _SIGMA, _EPS = 0.30, 0.5
@@ -370,9 +371,11 @@ def test_sharing_one_system_across_two_simulations_is_refused():
     # recovered from them. Either way, sharing a System across builds is rejected, not silently
     # double-registered.
     system, _ = _make_system(_SITE_STATES[0])
-    CpHSimulation(None, system, createCpHMDIntegrator(), [_site()], platform=_REF)
+    CpHSimulation(None, system, createCpHMDIntegrator(), [_site()], platform=_REF,
+                  referenceEnergies=ReferenceEnergies())
     with pytest.raises(ValueError, match="own System"):
-        CpHSimulation(None, system, createCpHMDIntegrator(), [_site()], platform=_REF)
+        CpHSimulation(None, system, createCpHMDIntegrator(), [_site()], platform=_REF,
+                      referenceEnergies=ReferenceEnergies())
 
 
 # ---------------------------------------------------------------------------
@@ -481,6 +484,7 @@ def _fresh_chain_energy(stateIndex):
 def _chain_sim(currentState=0, **kwargs):
     """An offsets-only CpHSimulation on the chain, positioned at _CHAIN_POS."""
     system, _ = _chain_system_for_sim()
+    kwargs.setdefault("referenceEnergies", ReferenceEnergies())
     sim = CpHSimulation(_chain_topology(), system, createCpHMDIntegrator(),
                         [_chain_site_2state(currentState)], platform=_REF, **kwargs)
     sim.context.setPositions(_CHAIN_POS)
@@ -530,7 +534,8 @@ def _live_sim(pH):
     sim = CpHSimulation(
         top, system, createCpHMDIntegrator(), [site], platform=_REF,
         moveSet=MoveSet(pairProbability=0.0),
-        engine=NCMCEngine(perturbationSteps=4, propagationSteps=0))
+        engine=NCMCEngine(perturbationSteps=4, propagationSteps=0),
+        referenceEnergies="amber10_tip3p/charge_accumulation.json")
     sim.pH = pH
     sim.context.setPositions(
         [mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)

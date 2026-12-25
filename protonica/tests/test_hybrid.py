@@ -29,6 +29,7 @@ from protonica.moves import Proposal, MoveSet
 from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.referenceenergies import ReferenceEnergies
 from protonica.tests._amber_inputs import AMBER_DIR, amber_input
+from protonica.tests._one_water import addOneWater
 from protonica.tests.test_charge_states import parse_cpin
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -51,6 +52,26 @@ def _vacuum_compound(res):
     nonbonded = [f for f in system.getForces() if isinstance(f, mm.NonbondedForce)][0]
     bindNonbondedExceptions(nonbonded, topology, sites)
     return system, topology, modeller.positions, sites
+
+
+def _compound_beside_a_water(res):
+    """The vacuum compound with one TIP3P water beside it, by which a simulation knows its water
+    model and so finds its table of reference energies."""
+    system, topology, positions, sites = _vacuum_compound(res)
+    return system, topology, addOneWater(topology, system, positions), sites
+
+
+def _bundle(monkeypatch, tmp_path, metadata, residues, name="amber10_tip3p/hybrid_obc1.json"):
+    """Make the bundled tables a folder that holds this one, which says of itself what its name
+    says and whatever ``metadata`` adds; its path is returned."""
+    import json
+    import protonica.referenceenergies as referenceenergies
+    path = tmp_path / "reference_energies" / name
+    path.parent.mkdir(parents=True)
+    labels = {"forcefield": "amber10", "water_model": "tip3p", "model": "hybrid_obc1", "units": "kJ/mol"}
+    path.write_text(json.dumps({"metadata": {**labels, **metadata}, "residues": residues}))
+    monkeypatch.setattr(referenceenergies, "_bundledDirectory", lambda: str(tmp_path / "reference_energies"))
+    return path
 
 
 def _cpinutil_radii(prmtop, gb_force, radius_nm):
@@ -200,7 +221,8 @@ def test_solute_nonbonded_energy_matches_explicit_parameters_in_every_state(res)
     system, topology, positions, sites = _vacuum_compound(res)
     for force in system.getForces():
         force.setForceGroup(1 if isinstance(force, mm.NonbondedForce) else 0)
-    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE)
+    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+                        referenceEnergies="amber10_tip3p/charge_accumulation.json")
     sim.context.setPositions(positions)
     gb = GBSoluteModel(sim.system, topology, sites, HybridGBEngine(), platform=REFERENCE)
     gb.setPositions(positions)
@@ -319,7 +341,7 @@ def test_hybrid_simulation_wires_the_hybrid_move(solvated_hybrid):
     assert move.driver.numSegments == 1
     n_solute = len(move.gbModel.soluteAtoms)
     assert 0 < n_solute < sim.system.getNumParticles()   # the water is stripped
-    assert sim.titration.referenceModel == "hybrid_obc1"
+    assert sim.getReferenceEnergies().model == "hybrid_obc1"      # found: amber10, TIP3P, the engine's model
 
 
 def test_hybrid_run_leaves_the_explicit_context_untouched(solvated_hybrid):
@@ -474,25 +496,35 @@ def test_the_hybrid_engine_has_no_switching_protocol_to_set():
             HybridGBEngine(**{argument: 10})
 
 
-def test_hybrid_defaults_load_the_shipped_obc1_calibration():
-    system, topology, _positions, sites = _vacuum_compound("CYS")       # no carboxylate radius
+def test_hybrid_defaults_find_the_shipped_obc1_calibration():
+    system, topology, _positions, sites = _compound_beside_a_water("CYS")       # no carboxylate radius
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         engine=HybridGBEngine())
     table = sim.getReferenceEnergies()
-    assert table.model == "hybrid_obc1"
+    assert table == ReferenceEnergies.load("amber10_tip3p/hybrid_obc1.json")
+    assert (table.forcefield, table.waterModel, table.model) == ("amber10", "tip3p", "hybrid_obc1")
     assert table.ionicStrength == pytest.approx(0.1)                        # saltcon of the default
     assert set(table.getResidues()) == {"AS4", "GL4", "HIP", "LYS", "TYR", "CYS"}
     assert table.asDict()["metadata"]["gb"]["carboxylate_radius_nm"] == pytest.approx(0.13)  # the default's
-    system, topology, _positions, sites = _vacuum_compound("AS4")      # so Asp titrates by default
+    system, topology, _positions, sites = _compound_beside_a_water("AS4")      # so Asp titrates by default
     CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                   engine=HybridGBEngine())
 
 
 def test_hybrid_without_calibrated_reference_energies_is_refused():
-    system, topology, _positions, sites = _vacuum_compound("AS4")
-    with pytest.raises(NotImplementedError, match="hybrid"):
+    # The table of another GB model, or of the NCMC engine, does not stand in for the one that
+    # is missing, and the System is as it was.
+    system, topology, _positions, sites = _compound_beside_a_water("AS4")
+    untouched = mm.XmlSerializer.serialize(system)
+    with pytest.raises(ValueError, match=r"none is bundled for the force field amber10, the water tip3p and "
+                                         r"the model hybrid_obc2 of its engine \(it would be "
+                                         r"amber10_tip3p/hybrid_obc2\.json\); the reference energies of the "
+                                         r"hybrid engine are GB charging free energies of one GB model.*"
+                                         r"The bundled tables are amber10_tip3p/charge_accumulation\.json, "
+                                         r"amber10_tip3p/hybrid_obc1\.json"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                       engine=HybridGBEngine(gbModel="OBC2"))         # no hybrid_obc2.json
+    assert mm.XmlSerializer.serialize(system) == untouched
 
 
 def test_in_memory_reference_energies_replace_the_file():
@@ -536,7 +568,8 @@ def test_relaxation_propagator_is_langevin_only_when_asked(thermostat):
             sim.compoundIntegrator.getIntegrator(0).getFriction().value_in_unit(u.picosecond ** -1))
     # The NCMC engine never gets one: its switch must stay deterministic.
     system, topology, _positions, sites = _vacuum_compound("AS4")
-    ncmc = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE)
+    ncmc = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+                         referenceEnergies="amber10_tip3p/charge_accumulation.json")
     propagator = ncmc.compoundIntegrator.getIntegrator(1)
     assert "ncmc_friction" not in {propagator.getGlobalVariableName(i)
                                    for i in range(propagator.getNumGlobalVariables())}
@@ -590,59 +623,121 @@ def test_a_velocity_verlet_relaxation_hands_back_half_step_velocities():
     assert np.allclose(u1[free], u0[free] + 0.5 * (k0[free] - k1[free]), rtol=0, atol=1e-10)
 
 
-def test_hybrid_refuses_a_reference_file_calibrated_at_another_salt(tmp_path, monkeypatch):
-    # The file name does not carry the GB salt, so the recorded ionic strength is checked.
-    import json
-    import protonica.titration as titration
-    folder = tmp_path / "data" / "reference_energies" / "amber10_tip3p"
-    folder.mkdir(parents=True)
-    table = {"metadata": {"units": "kJ/mol", "conditions": {"ionic_strength": 0.0}},
-             "residues": {"AS4": {"default": -120.0}}}
-    (folder / "hybrid_obc1.json").write_text(json.dumps(table))
-    real = os.path.join(_ROOT, "protonica", "data", "pKa.json")
-    (tmp_path / "data" / "pKa.json").write_text(open(real).read())
-    monkeypatch.setattr(titration, "__file__", str(tmp_path / "titration.py"))
-    system, topology, _positions, sites = _vacuum_compound("AS4")
-    with pytest.raises(ValueError, match="calibrated at a GB salt of 0.0 M"):
+def test_hybrid_refuses_a_bundled_table_calibrated_at_another_salt(tmp_path, monkeypatch):
+    # The name of a table does not carry the GB salt, so the recorded ionic strength is checked,
+    # before the System is touched.
+    _bundle(monkeypatch, tmp_path, {"conditions": {"ionic_strength": 0.0}}, {"AS4": {"default": -120.0}})
+    system, topology, _positions, sites = _compound_beside_a_water("AS4")
+    untouched = mm.XmlSerializer.serialize(system)
+    with pytest.raises(ValueError, match=r"The reference energies of the bundled table "
+                                         r"amber10_tip3p/hybrid_obc1\.json do not belong to this engine: they "
+                                         r"were calibrated at a GB salt of 0\.0 M, and this run screens at 0\.1 M"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                       engine=HybridGBEngine())
-    system, topology, _positions, sites = _vacuum_compound("AS4")
+    assert mm.XmlSerializer.serialize(system) == untouched
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         engine=HybridGBEngine(saltConcentration=0.0,
                                                carboxylateRadius=None))
     assert sim.getReferenceEnergy("AS4") == -120.0
 
 
-@pytest.mark.parametrize("recorded,wanted,res,refused", [
-    (None, 0.13, "AS4", True),        # a standard-radius file under Amber's radius
-    (0.13, None, "GL4", True),
-    (0.13, 0.13, "AS4", False),
-    (None, None, "AS4", False),
-    (None, 0.13, "CYS", False),       # no carboxylate titrates: the radius cannot matter
-])
-def test_hybrid_checks_the_carboxylate_radius_only_where_it_matters(tmp_path, monkeypatch,
-                                                                    recorded, wanted, res, refused):
-    import json
-    import protonica.titration as titration
-    folder = tmp_path / "data" / "reference_energies" / "amber10_tip3p"
-    folder.mkdir(parents=True)
-    metadata = {"units": "kJ/mol", "conditions": {"ionic_strength": 0.1}}
+def test_a_table_that_is_passed_is_told_of_another_salt_and_used(tmp_path, monkeypatch, recwarn):
+    # What is an error for the table a simulation finds is a warning for the one it is given.
+    path = _bundle(monkeypatch, tmp_path, {"conditions": {"ionic_strength": 0.0}}, {"AS4": {"default": -120.0}})
+    system, topology, _positions, sites = _compound_beside_a_water("AS4")
+    with pytest.warns(UserWarning, match=r"The table passed as referenceEnergies= says of itself what this "
+                                         r"simulation does not bear out: by its records, they were calibrated at "
+                                         r"a GB salt of 0\.0 M, and this run screens at 0\.1 M "
+                                         r"\(HybridGBEngine\.saltConcentration\)\. It is used as it is\."):
+        sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+                            engine=HybridGBEngine(carboxylateRadius=None), referenceEnergies=path)
+    assert sim.getReferenceEnergy("AS4") == -120.0
+    recwarn.clear()
+    system, topology, _positions, sites = _compound_beside_a_water("AS4")
+    CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+                  engine=HybridGBEngine(saltConcentration=0.0, carboxylateRadius=None), referenceEnergies=path)
+    assert not recwarn.list
+
+
+def test_a_table_is_compared_with_the_engine_it_is_of(recwarn):
+    # The ionic strength that the NCMC engine's table records is that of its explicit box, not a
+    # GB salt: a table of another model is told of its model, and of nothing it records.
+    system, topology, _positions, sites = _compound_beside_a_water("AS4")
+    CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+                  engine=HybridGBEngine(), referenceEnergies="amber10_tip3p/charge_accumulation.json")
+    told = [str(w.message) for w in recwarn.list if issubclass(w.category, UserWarning)]
+    assert told == ["The table passed as referenceEnergies= says of itself what this simulation does not bear "
+                    "out: it is of the model 'charge_accumulation', and the engine's is 'hybrid_obc1' "
+                    "(HybridGBEngine.referenceModel). It is used as it is."]
+    recwarn.clear()
+    # A table that names no model and records a salt is one of this engine's as far as it says.
+    system, topology, _positions, sites = _compound_beside_a_water("AS4")
+    CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+                  engine=HybridGBEngine(), referenceEnergies=ReferenceEnergies({"AS4": -120.0}, ionicStrength=0.0))
+    told = [str(w.message) for w in recwarn.list if issubclass(w.category, UserWarning)]
+    assert len(told) == 1 and "by its records, they were calibrated at a GB salt of 0.0 M, and this run " \
+        "screens at 0.1 M" in told[0]
+    recwarn.clear()
+    # The NCMC engine has no salt of its own to compare with.
+    system, topology, _positions, sites = _compound_beside_a_water("AS4")
+    CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+                  referenceEnergies=ReferenceEnergies({"AS4": -120.0}, ionicStrength=0.5))
+    assert not [w for w in recwarn.list if issubclass(w.category, UserWarning)]
+
+
+_RADII = [
+    # recorded, wanted, residue, the table that is found is refused, the table that is passed is warned of
+    (None, 0.13, "AS4", True, False),      # a standard-radius file under Amber's radius; it records none
+    (0.13, None, "GL4", True, True),
+    (0.13, 0.13, "AS4", False, False),
+    (None, None, "AS4", False, False),
+    (None, 0.13, "CYS", False, False),     # no carboxylate titrates: the radius cannot matter
+    (0.13, None, "CYS", False, False),
+]
+
+
+def _radius_table(monkeypatch, tmp_path, recorded):
+    metadata = {"conditions": {"ionic_strength": 0.1}}
     if recorded is not None:
         metadata["gb"] = {"carboxylate_radius_nm": recorded}
-    table = {"metadata": metadata, "residues": {r: {"default": 0.0} for r in ("AS4", "GL4", "CYS")}}
-    (folder / "hybrid_obc1.json").write_text(json.dumps(table))
-    real = os.path.join(_ROOT, "protonica", "data", "pKa.json")
-    (tmp_path / "data" / "pKa.json").write_text(open(real).read())
-    monkeypatch.setattr(titration, "__file__", str(tmp_path / "titration.py"))
-    system, topology, _positions, sites = _vacuum_compound(res)
+    return _bundle(monkeypatch, tmp_path, metadata, {r: {"default": 0.0} for r in ("AS4", "GL4", "CYS")})
+
+
+@pytest.mark.parametrize("recorded,wanted,res,refused,warned", _RADII)
+def test_hybrid_checks_the_carboxylate_radius_only_where_it_matters(tmp_path, monkeypatch,
+                                                                    recorded, wanted, res, refused, warned):
+    _radius_table(monkeypatch, tmp_path, recorded)
+    system, topology, _positions, sites = _compound_beside_a_water(res)
+    untouched = mm.XmlSerializer.serialize(system)
     build = lambda: CpHSimulation(topology, system, createCpHMDIntegrator(), sites,  # noqa: E731
                                   platform=REFERENCE,
                                   engine=HybridGBEngine(carboxylateRadius=wanted))
     if refused:
-        with pytest.raises(ValueError, match="carboxylate-oxygen GB radius"):
+        said = "the standard value" if recorded is None else f"{recorded} nm"
+        runs = "the standard value" if wanted is None else f"{wanted} nm"
+        with pytest.raises(ValueError, match=f"calibrated with the carboxylate-oxygen GB radius at {said}, and "
+                                             f"this run uses {runs} "):
             build()
+        assert mm.XmlSerializer.serialize(system) == untouched
     else:
         build()
+
+
+@pytest.mark.parametrize("recorded,wanted,res,refused,warned", _RADII)
+def test_a_table_that_is_passed_is_told_of_the_radius_it_records(tmp_path, monkeypatch, recwarn,
+                                                                 recorded, wanted, res, refused, warned):
+    # A table that records no radius claims none: the simulation it is passed to says nothing.
+    path = _radius_table(monkeypatch, tmp_path, recorded)
+    system, topology, _positions, sites = _compound_beside_a_water(res)
+    CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+                  engine=HybridGBEngine(carboxylateRadius=wanted), referenceEnergies=path)
+    told = [str(w.message) for w in recwarn.list if issubclass(w.category, UserWarning)]
+    if warned:
+        assert len(told) == 1 and "by its records, they were calibrated with the carboxylate-oxygen GB radius " \
+            "at 0.13 nm, and this run uses the standard value (HybridGBEngine.carboxylateRadius) and titrates a " \
+            "carboxylate" in told[0]
+    else:
+        assert not told
 
 
 def test_hybrid_model_compound_titrates_with_the_shipped_reference_energies():

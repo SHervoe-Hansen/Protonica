@@ -63,6 +63,7 @@ from protonica.offsets import ProtonationLambdas
 from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.referenceenergies import ReferenceEnergies
 from protonica.stateterms import attachStateDependentTerms
+from protonica.tests._one_water import addOneWater
 from protonica.titration_data import TitrationSite, hasStateDependentTerms, stateDependentTerms
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
@@ -620,30 +621,39 @@ def test_the_constant_ph_charges_freeze_every_atom_with_a_1_4_partner_in_a_neigh
 
 def test_states_read_from_a_titration_file_need_their_own_reference_energies(ff):
     # a charge-only switch from ff19SB-constph.xml must not fall back on the reference energies
-    # calibrated for the shipped force field
+    # calibrated for the shipped force field: no table is bundled for ff19SB, and none is used
     topology, positions, system, sites = _build(ff, "TYR")
+    addOneWater(topology, system, positions)                   # so that the water is not what is missing
     assert not hasStateDependentTerms(sites)
     n_forces = system.getNumForces()
-    with pytest.raises(ValueError, match="ff19SB-constph.xml"):
+    with pytest.raises(ValueError, match=r"none is bundled for the force field ff19sb, the water tip3p and the "
+                                         r"model charge_accumulation of its engine \(it would be "
+                                         r"ff19sb_tip3p/charge_accumulation\.json\)\. The bundled tables are "
+                                         r"amber10_tip3p/charge_accumulation\.json"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                       moveSet=MoveSet(pairProbability=0.0))
     nb = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
     assert nb.getNumGlobalParameters() == 0 and system.getNumForces() == n_forces     # refused before any change
     CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                   moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_gref("TYR"))
-    # the shipped force field's tyrosine takes the shipped reference energies
-    _shipped_tyrosine_simulation(CONSTPH_XML)
+    # the shipped force field's tyrosine finds the shipped reference energies
+    found = _shipped_tyrosine_simulation(CONSTPH_XML).getReferenceEnergies()
+    assert found == ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json")
 
 
 def _shipped_tyrosine_simulation(xmlFile, **kwargs):
+    """The shipped PDB's tyrosine from ``xmlFile``, beside one TIP3P water (by which a simulation
+    that is given no table knows its water model)."""
     constph = CpHForceField(xmlFile)
     pdb = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", "ACE-TYR-NME.pdb"))
     modeller = CpHModeller(pdb.topology, pdb.positions)
     modeller._addTitratableHydrogens(constph, [1], addHydrogens=True, fixOrientation=False, relax=False)
     sites = modeller.getTitrationSites()
-    return CpHSimulation(modeller.topology, constph.createSystem(modeller.topology, **SYSTEM_KWARGS),
-                         createCpHMDIntegrator(), sites, platform=REFERENCE, moveSet=MoveSet(pairProbability=0.0),
-                         **kwargs)
+    topology = modeller.topology
+    system = constph.createSystem(topology, **SYSTEM_KWARGS)
+    addOneWater(topology, system, modeller.positions)
+    return CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+                         moveSet=MoveSet(pairProbability=0.0), **kwargs)
 
 
 def test_the_shipped_force_field_is_recognized_by_its_content(tmp_path):
@@ -662,7 +672,9 @@ def test_the_shipped_force_field_is_recognized_by_its_content(tmp_path):
     assert text.count(marker) == 1
     modified.write_text(text.replace(marker, '<Atom name="OH" type="OH" charge="-0.914"/>'))
     assert {s.source for s in CpHForceField(str(modified)).getResidueStates("TYR")} == {str(modified)}
-    with pytest.raises(ValueError, match="modified"):
+    with pytest.raises(ValueError, match=r"the force field of its titration sites is not one that a table is "
+                                         r"bundled for \(states read from \S*modified\S*amber10-constph\.xml, "
+                                         r"which is not a bundled constant-pH force field\)"):
         _shipped_tyrosine_simulation(str(modified))
 
 
@@ -697,48 +709,57 @@ def test_only_the_name_of_a_bundled_file_has_a_label(source):
     assert bundledForceFieldLabel(source) is None
 
 
-@pytest.mark.parametrize("label, folder", [("ff19SB", "ff19sb_tip3p"), ("ff19SB", "amber10_tip3p"),
-                                           ("amber10", "amber10_tip3p")])
-def test_the_guard_reads_the_reference_file_the_simulation_will_load(ff, tmp_path, monkeypatch, label, folder):
-    # the guard decides on the file TitrationManager loads, by the force field its metadata declares:
-    # one calibrated for another force field than the shipped one is taken, under any folder name
-    # (including the default one, so that a guard reading another file than the one loaded fails
-    # here), and one declaring the shipped force field is refused for ff19SB states
+@pytest.mark.parametrize("labels, used", [
+    ({}, True),
+    ({"forcefield": "amber10"}, False),            # a copy of the shipped table under the name of another
+    ({"forcefield": "ff19SB"}, False),             # the label is the file's name in lower case
+    ({"water_model": "opc"}, False),
+    ({"model": "hybrid_obc1"}, False),
+    ({"forcefield": None}, False),                 # a table that does not say what it is for
+])
+def test_a_bundled_table_is_found_by_its_name_and_has_to_say_what_the_name_says(ff, tmp_path, monkeypatch,
+                                                                                labels, used):
+    # a table for ff19SB placed among the bundled ones is found by the states of ff19SB-constph.xml,
+    # the water and the engine; the folder is only how it is found, and a table whose own labels
+    # are not those of its name is not used
     import json
-    import protonica.titration as titration
-
-    def write(folder_, label_):
-        path = tmp_path / "data" / "reference_energies" / folder_ / "charge_accumulation.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"metadata": {"forcefield": label_, "units": "kJ/mol"},
-                                    "residues": {"TYR": {"default": 1.5}}}))
-    # where another folder is selected, the default one holds a file declaring the shipped force
-    # field, so that a guard that ignored forcefieldWater and read the default folder would refuse
-    # the run below
-    write("amber10_tip3p", "amber10")
-    write(folder, label)
-    (tmp_path / "data" / "pKa.json").write_text(open(os.path.join(str(DATA_DIR), "pKa.json")).read())
-    monkeypatch.setattr(titration, "__file__", str(tmp_path / "titration.py"))   # as test_hybrid.py does
+    import protonica.referenceenergies as referenceenergies
+    path = tmp_path / "reference_energies" / "ff19sb_tip3p" / "charge_accumulation.json"
+    path.parent.mkdir(parents=True)
+    metadata = {"forcefield": "ff19sb", "water_model": "tip3p", "model": "charge_accumulation",
+                "units": "kJ/mol", **labels}
+    path.write_text(json.dumps({"metadata": {k: v for k, v in metadata.items() if v is not None},
+                                "residues": {"TYR": {"default": 1.5}}}))
+    monkeypatch.setattr(referenceenergies, "_bundledDirectory", lambda: str(tmp_path / "reference_energies"))
     topology, positions, system, sites = _build(ff, "TYR")
+    addOneWater(topology, system, positions)
+    untouched = mm.XmlSerializer.serialize(system)
 
     def build():
         return CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                             moveSet=MoveSet(pairProbability=0.0), forcefieldWater=folder)
-    if label == "amber10":
-        with pytest.raises(ValueError, match="calibrated for the shipped"):
-            build()
+                             moveSet=MoveSet(pairProbability=0.0))
+    if used:
+        table = build().getReferenceEnergies()
+        assert table.forcefield == "ff19sb" and table.getReferenceEnergy("TYR") == 1.5
     else:
-        assert build().getReferenceEnergies().forcefield == label
+        with pytest.raises(ValueError, match=r"The bundled table ff19sb_tip3p/charge_accumulation\.json says of "
+                                             r"itself that it is for .* which is not what its name says, so it "
+                                             r"is not used"):
+            build()
+        assert mm.XmlSerializer.serialize(system) == untouched
 
 
-def test_states_that_switch_more_than_charges_need_reference_energies_even_without_a_source(ff):
-    # states built by hand carry no source; switching bonded terms is reason enough
-    topology, positions, system, sites = _build(ff, "HIP")
-    for state in sites[0].protonationStates:
-        state.source = None
-    with pytest.raises(ValueError, match="switch bonded terms"):
-        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
-                      moveSet=MoveSet(pairProbability=0.0))
+def test_states_without_a_source_find_no_table(ff):
+    # states built by hand carry no source, and no table is theirs, whatever they switch
+    for kind in ("HIP", "TYR"):
+        topology, positions, system, sites = _build(ff, kind)
+        addOneWater(topology, system, positions)
+        for state in sites[0].protonationStates:
+            state.source = None
+        with pytest.raises(ValueError, match=rf"states made by hand, which record no file they were read from "
+                                             rf"\(those of {kind}\)"):
+            CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+                          moveSet=MoveSet(pairProbability=0.0))
 
 
 def test_states_whose_types_do_not_change_stay_charge_only(tmp_path):
@@ -1544,6 +1565,7 @@ def test_binding_again_after_registration_reproduces_the_exceptions(ff, source, 
 
 def test_reference_energies_are_required_for_these_states(ff):
     topology, positions, system, sites = _build(ff, "HIP")
-    with pytest.raises(ValueError, match="referenceEnergies"):
+    addOneWater(topology, system, positions)
+    with pytest.raises(ValueError, match="none is bundled for the force field ff19sb.*passed as referenceEnergies="):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                       moveSet=MoveSet(pairProbability=0.0))

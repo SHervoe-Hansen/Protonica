@@ -45,7 +45,7 @@ rejected hybrid move leaves positions and velocities untouched.
 | Option | Default | Amber | Meaning |
 | --- | --- | --- | --- |
 | `gbModel` | `"OBC1"` | `igb=2` | GB model: `"HCT"` (igb=1), `"OBC1"` (igb=2), `"OBC2"` (igb=5), `"GBn"` (igb=7), `"GBn2"` (igb=8). |
-| `saltConcentration` | `0.1` mol/L | `saltcon` | Debye screening in the GB evaluation only. The default matches the reference pKa's and the shipped reference energies; a file calibrated at another salt is refused. |
+| `saltConcentration` | `0.1` mol/L | `saltcon` | Debye screening in the GB evaluation only. The default matches the reference pKa's and the shipped reference energies; the shipped table is refused for another salt. |
 | `carboxylateRadius` | `0.13` nm | `cpinutil.py -op` | GB radius of the AS4/GL4 carboxylate oxygens; `None` keeps the standard 1.5 Å. |
 | `soluteDielectric` | `1.0` | `intdiel` | Interior dielectric. |
 | `solventDielectric` | `78.5` | `extdiel` | Solvent dielectric. |
@@ -95,17 +95,19 @@ image and should not be titrated this way.
 ## Reference energies
 
 The hybrid engine's reference energies are GB charging free energies, a different quantity from the
-explicit NCMC calibration, so they are never borrowed from it. They are looked up in
-`protonica/data/reference_energies/<forcefieldWater>/hybrid_<gbModel>.json`, for example
-`amber10_tip3p/hybrid_obc1.json`, which is shipped for OBC1 at 0.1 M GB salt, 298.15 K,
+explicit NCMC calibration, so they are never borrowed from it. A simulation finds them as it finds
+those of the NCMC engine (see {doc}`titration-settings`), under the engine's own model,
+`engine.referenceModel`: `protonica/data/reference_energies/<force field>_<water>/hybrid_<gbModel>.json`,
+for example `amber10_tip3p/hybrid_obc1.json`, which is shipped for OBC1 at 0.1 M GB salt, 298.15 K,
 calibrated by the procedure below with 44 h of sampling per compound (95 % confidence intervals of
 0.03 pKa or better). The file records the GB salt and carboxylate radius it was calibrated with, and a
 run with another salt, or another radius while titrating AS4/GL4, is refused rather than given a
 mismatched reference. It is calibrated at the default 1.3 Å carboxylate radius, and validated by
 titrating each model compound at its half-point for 2 M sweeps: every protonated fraction lies within
 0.013 of 50 % (0.02 pKa). Any other GB model has no file, and
-constructing a hybrid simulation with it raises `NotImplementedError`; calibrate one, or pass a table as
-`referenceEnergies`:
+constructing a hybrid simulation with it raises a `ValueError` that says so; calibrate one, or pass a
+table as `referenceEnergies`, which is used as it is (a table that records another GB salt or radius
+than the engine's is a `UserWarning` then, not an error):
 
 ```python
 from protonica.referenceenergies import ReferenceEnergies
@@ -138,7 +140,7 @@ estimates = calibrateSite(sim, CalibrationProtocol(equilibrationSteps=25_000,
                                                     sampleInterval=500, numBootstrap=200))
 ```
 
-`buildSolvatedModelCompound(..., engine=HybridGBEngine())` loads the shipped hybrid reference table
+`buildSolvatedModelCompound(..., engine=HybridGBEngine())` finds the shipped hybrid reference table
 unless `referenceEnergies=` is given; to calibrate, pass an empty one, as the top-level
 {func}`~protonica.calibration.calibrateReferenceEnergies` does. It takes
 `solvation={"engine": HybridGBEngine()}` and writes the file under the hybrid name.

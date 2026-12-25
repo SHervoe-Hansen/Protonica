@@ -40,6 +40,7 @@ from protonica.moves import Proposal
 from protonica.ncmc import NCMCDriver, NCMCMove, PropagationKernel, NCMCEngine
 from protonica.offsets import ProtonationLambdas
 from protonica.tests.test_segment_order import _phase_point, _reverse, _reversed_velocities, _three_state_site
+from protonica.referenceenergies import ReferenceEnergies
 
 _REFERENCE = mm.Platform.getPlatformByName("Reference")
 #: four-site water: O-H 0.09572 nm, H-O-H 104.52 deg, M on the bisector (TIP4P-Ew's weights)
@@ -198,7 +199,8 @@ def test_cphsimulation_writes_the_stepped_program_exactly_when_there_are_virtual
     from protonica.moves import MoveSet
     system, _positions, _nb = _system(four_site)
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [_three_state_site()], platform=_REFERENCE,
-                        engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0))
+                        engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0),
+                        referenceEnergies=ReferenceEnergies())
     switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert switch.stepped is four_site
 

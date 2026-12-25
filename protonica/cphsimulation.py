@@ -60,11 +60,9 @@ from .titration import TitrationManager
 from .moves import MoveSet
 from .ncmc import NCMCEngine
 from .prescreen import InherentPKaPrescreen
-from .referenceenergies import ReferenceEnergies
+from .referenceenergies import ReferenceEnergies, _disagreements, findReferenceEnergies
 from .stateterms import attachStateDependentTerms
-from .titration_data import (SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL, foreignStateSources,
-                             hasStateDependentTerms)
-from .titration import referenceEnergyForceField, referenceEnergyPath
+from .titration_data import hasStateDependentTerms
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch, steppedSwitchNeeded,
                          compoundRandomSeed, compoundForceGroups, seedAndersenThermostats,
                          seedBarostats,
@@ -486,8 +484,6 @@ class CpHSimulation(Simulation):
                  moveSet: Optional[MoveSet] = None,
                  prescreen: Optional[InherentPKaPrescreen] = None,
                  referenceEnergies: Union[ReferenceEnergies, str, os.PathLike, None] = None,
-                 referenceModel: Optional[str] = None,
-                 forcefieldWater: str = "amber10_tip3p",
                  seed: Optional[int] = None,
                  platform=None,
                  platformProperties=None) -> None:
@@ -564,22 +560,28 @@ class CpHSimulation(Simulation):
             default) runs every switch. Exact for any inherent pKa and leniency; it only changes
             how many switches are run. Forwarded to :class:`TitrationManager`.
         referenceEnergies : ReferenceEnergies, str or os.PathLike, optional
-            The table of reference energies the moves are decided with: a
+            The table of reference energies the moves are decided with. ``None`` (the default)
+            finds the bundled table that belongs to the simulation
+            (:func:`~protonica.referenceenergies.findReferenceEnergies`): the one calibrated for
+            the force field its titration sites were made from, for its water model, and for the
+            model of its engine (the engine's ``referenceModel``). Where one of the three cannot
+            be told from the data, where no table is bundled for them, or where the table does not
+            hold every titratable proton of the sites, the simulation is not made, and the error
+            says what was found and which tables there are: no other table is used in its place.
+
+            A table that is passed is used as it is: a
             :class:`~protonica.referenceenergies.ReferenceEnergies`, or the path of a file in its
             schema, which is read with :meth:`ReferenceEnergies.load
             <protonica.referenceenergies.ReferenceEnergies.load>` (a bundled table goes by its
-            name there, ``"amber10_tip3p/charge_accumulation.json"``). The simulation keeps a
-            copy of its own, which is read with :meth:`getReferenceEnergies` and
-            :meth:`getReferenceEnergy` and changed with :meth:`setReferenceEnergy`. ``None`` (the
-            default) reads the bundled file that ``forcefieldWater`` and ``referenceModel`` name.
-        referenceModel : str, optional
-            Scheme selecting the reference-energy (Delta G_ref) file:
-            ``"charge_accumulation"`` (Ewald background) is the calibrated default of the NCMC
-            engine; ``"charge_neutralization_K+"`` (explicit K+ co-ion) is under construction and
-            raises :class:`NotImplementedError`. The hybrid engine defaults to its own GB scheme,
-            its ``referenceModel`` (e.g. ``"hybrid_obc1"``). Forwarded to :class:`TitrationManager`.
-        forcefieldWater : str, default="amber10_tip3p"
-            Force-field + water-model combination naming the reference-energy folder.
+            name there, ``"amber10_tip3p/charge_accumulation.json"``). Where it names a force
+            field, a water model or a model and the simulation's data answer otherwise, a
+            :class:`UserWarning` says so, and so it does for a table of the hybrid engine that
+            records another GB salt or carboxylate radius than the engine's; whether it holds a
+            value for every site is not asked before a move needs one.
+
+            The simulation keeps a copy of its own, which is read with
+            :meth:`getReferenceEnergies` and :meth:`getReferenceEnergy` and changed with
+            :meth:`setReferenceEnergy`.
         seed : int, optional
             The seed of every random number the simulation draws (:attr:`seed`): the Monte Carlo
             side from its own generator (:attr:`random`), and the dynamics from a random number
@@ -607,7 +609,9 @@ class CpHSimulation(Simulation):
             If ``referenceEnergies`` is a path that names no file, here or among the bundled
             tables.
         ValueError
-            If ``seed`` is negative or ``titrationInterval`` is less than one; if a titration site
+            If no ``referenceEnergies`` are given and the bundled table of the simulation cannot
+            be found or cannot serve it (see ``referenceEnergies``);
+            if ``seed`` is negative or ``titrationInterval`` is less than one; if a titration site
             does not fit ``topology``: its residue index is no residue of the topology, an atom of
             one of its states is not the atom of that name in that residue (the sites were taken
             before the structure was last changed), the residue holds an atom that the states
@@ -689,20 +693,18 @@ class CpHSimulation(Simulation):
                     f"{type(prescreen).__name__}.")
             prescreen.validate(titrationSites)
         if referenceEnergies is None:
-            # Refused here, before the System is mutated below: reference energies whose file
-            # declares them calibrated for the shipped force field belong to its states only.
-            path = referenceEnergyPath(referenceModel, forcefieldWater, hybrid)
-            if referenceEnergyForceField(path) == SHIPPED_REFERENCE_LABEL:
-                foreign = foreignStateSources(titrationSites)
-                if foreign or hasStateDependentTerms(titrationSites):
-                    reason = (f"take their states from {', '.join(foreign)}" if foreign else
-                              "switch bonded terms or Lennard-Jones parameters with their state")
-                    raise ValueError(
-                        f"The reference energies selected ({forcefieldWater}/{path.name}) are "
-                        f"calibrated for the shipped constant-pH force field ({SHIPPED_FORCE_FIELD}) "
-                        f"only, and the titration sites {reason}; pass referenceEnergies=, or select "
-                        f"reference energies calibrated for their force field with forcefieldWater= "
-                        f"and referenceModel=.")
+            # Found here, before the System is mutated below: the bundled table of the sites'
+            # force field, the water and the engine's model, or an error that says what was found.
+            referenceEnergies = findReferenceEnergies(titrationSites, topology, system, engine)
+        else:
+            # A table that is passed is used as it is; what it says of itself is compared with
+            # the run, and a difference is told, not refused.
+            differing = _disagreements(referenceEnergies, titrationSites, topology, system, engine)
+            if differing:
+                warnings.warn(
+                    f"The table passed as referenceEnergies= says of itself what this simulation "
+                    f"does not bear out: {'; '.join(differing)}. It is used as it is.",
+                    UserWarning, stacklevel=2)
 
         # Locate the NonbondedForce up front: the per-state scaled 1-4 exceptions must be
         # reconstructed and the parameter offsets registered BEFORE the Context freezes.
@@ -840,13 +842,10 @@ class CpHSimulation(Simulation):
         self._titration_data = TitrationData(titrationSites)
 
         # store titration control (the move set builds each NCMC stage's proposal sweep;
-        # defaults to the two-move base -- single-site + 25% neighbor pair transfers;
-        # referenceModel/forcefieldWater select the Delta G_ref reference-energy file)
+        # defaults to the two-move base -- single-site + 25% neighbor pair transfers)
         self._engine = engine
         self._driver = driver
         self.titration = TitrationManager(self, moveSet=moveSet,
-                                          referenceModel=referenceModel,
-                                          forcefieldWater=forcefieldWater,
                                           referenceEnergies=referenceEnergies,
                                           prescreen=prescreen)
 

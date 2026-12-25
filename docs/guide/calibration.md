@@ -151,11 +151,13 @@ Pass the file to the simulation when you build it, as `referenceEnergies=` of
 The file is read into a {class}`~protonica.referenceenergies.ReferenceEnergies`, which can be made
 beforehand as well (`ReferenceEnergies.load("my_reference_energies.json")`) and passed in its place.
 
-Without it a simulation loads the shipped table, which `CpHSimulation` refuses, before it touches
-the System, for the states of any force field but the shipped one: the file's `forcefield` label
-says which force field its numbers belong to. A file placed in
-`protonica/data/reference_energies/<forcefield>_<water>/<model>.json` with its own label can also be
-selected with the `forcefieldWater=` and `referenceModel=` arguments of `CpHSimulation`.
+Without it a simulation looks for the bundled table of its own force field, water model and engine
+(see {doc}`titration-settings`), and is not made where there is none: the table of another force
+field or another water is not used in its place. The file's `forcefield`, `water_model` and `model`
+labels say what its numbers belong to. A file placed in
+`protonica/data/reference_energies/<forcefield>_<water>/<model>.json` with those three labels is found
+like the shipped ones. The label of a constant-pH force field is the name of its file in
+`protonica/data` before `-constph.xml`, in lower case: `ff19sb` for `ff19SB-constph.xml`.
 
 Then confirm it by titrating the same compound at `pH = pKa`, where a correct $\Delta G_\text{ref}$
 gives approximately 50% protonated (see {doc}`running-cphmd`, and

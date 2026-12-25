@@ -42,6 +42,7 @@ from protonica.integrator import createCpHMDIntegrator
 from protonica.modeller import CpHModeller
 from protonica.ncmc import LinearPerturbation, NCMCDriver, PropagationKernel, NCMCEngine
 from protonica.moves import Proposal
+from protonica.referenceenergies import ReferenceEnergies
 from protonica.calibration import (
     CalibrationProtocol,
     buildSolvatedModelCompound,
@@ -427,7 +428,7 @@ def test_cuda_takes_one_seed_for_the_integrators_and_an_andersen_thermostat():
     integrator = createCpHMDIntegrator()
     integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(12345)
     sim = CpHSimulation(topology, system, integrator, [site], platform=CUDA,
-                        moveSet=MoveSet(pairProbability=0.0))
+                        moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies())
     assert [sim.compoundIntegrator.getIntegrator(i).getRandomNumberSeed()
             for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)] == [12345, 12345]
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * u.nanometer)
