@@ -377,7 +377,8 @@ class PHReplicaExchange:
     What is known of a pH is put together from every replica that held it, so the replicas have to
     share everything but the pH: the titration sites, the temperature, and the reference energies and
     pKa values their moves are decided with. They are compared here, and every replica refuses the run
-    where two of them differ. (A structure that each replica solvates by itself gets its ions, and perhaps
+    where two of them differ. The temperature, which a script may change on its integrator, is compared at
+    every round of swaps as well. (A structure that each replica solvates by itself gets its ions, and perhaps
     its number of waters, at random. Let one of them build it and hand it to the others:
     ``modeller = comm.bcast(modeller, root=0)``.)
 
@@ -517,8 +518,22 @@ class PHReplicaExchange:
         Attempt one round of neighbour swaps; returns whether this replica's pH changed.
 
         Collective: every replica must call it at the same point.
+
+        Raises
+        ------
+        ValueError
+            On every replica alike, if they are not at one temperature. They were when they were compared, and a
+            script may have set another since (``simulation.integrator.setTemperature()``).
         """
-        gathered = self.comm.allgather((self.pHIndex, self.simulation.protonation.getTotalProtons()))
+        gathered = self.comm.allgather((self.pHIndex, self.simulation.protonation.getTotalProtons(),
+                                        self._kelvin(self.simulation)))
+        first = gathered[0][2]
+        for rank, (_index, _protons, kelvin) in enumerate(gathered):
+            if kelvin != first:
+                raise ValueError(
+                    f"Replicas 0 and {rank} are at different temperatures ({first} and {kelvin} K). The swap of two pH "
+                    f"values is decided as for replicas at one temperature, so set the same on every replica before "
+                    f"the next round.")
         pHIndex = [g[0] for g in gathered]
         protons = [g[1] for g in gathered]
         new_index, outcomes = attemptExchanges(pHIndex, protons, self.ladder, self._round % 2,
@@ -859,6 +874,16 @@ class PHReplicaExchange:
         return getattr(simulation, "seed", None), dynamics
 
     @staticmethod
+    def _kelvin(simulation: Any) -> Optional[float]:
+        """The temperature of a replica in K, without the last digits, which a computed one is off in; ``None``
+        for a stand-in that has none."""
+        temperature = getattr(simulation, "temperature", None)
+        if temperature is None:
+            return None
+        from openmm import unit
+        return round(temperature.value_in_unit(unit.kelvin), 6)
+
+    @staticmethod
     def _describe(simulation: Any) -> Dict[str, Dict[str, Any]]:
         """What a replica samples apart from its pH, each quantity under the name it has in an error. What
         a stand-in does not have is left out, and not compared."""
@@ -880,9 +905,9 @@ class PHReplicaExchange:
                             values[f"{site.referenceKey} {proton}"] = ask(site.referenceKey, proton)
                         except KeyError:        # a residue of the user's own that has none yet
                             pass
-        if getattr(simulation, "temperature", None) is not None:
-            from openmm import unit
-            described["temperature"] = {"in K": round(simulation.temperature.value_in_unit(unit.kelvin), 6)}
+        kelvin = PHReplicaExchange._kelvin(simulation)
+        if kelvin is not None:
+            described["temperature"] = {"in K": kelvin}
         if getattr(simulation, "system", None) is not None:
             described["number of particles"] = {"in all": simulation.system.getNumParticles()}
         return described

@@ -69,7 +69,7 @@ from .titration_data import hasStateDependentTerms
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch, steppedSwitchNeeded,
                          compoundRandomSeed, compoundForceGroups, seedAndersenThermostats,
                          seedBarostats,
-                         compoundFromLangevin, followStructuralIntegrator, isOwnCompound,
+                         compoundFromLangevin, followStructuralIntegrator, hasFreezeMask, isOwnCompound,
                          refuseIntegratorInUse,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX,
                          NCMC_MOBILE_VARIABLE)
@@ -325,6 +325,39 @@ def _checkedReferenceEnergies(value: Any) -> Optional[ReferenceEnergies]:
             "residue.")
     raise TypeError(f"referenceEnergies must be a ReferenceEnergies, the path of a file or None, "
                     f"got {type(value).__name__}.")
+
+
+def _checkCompound(compound: mm.CompoundIntegrator, holdsAtoms: bool) -> None:
+    """
+    Refuse a compound integrator that cannot run a simulation, before anything is touched.
+
+    Parameters
+    ----------
+    compound : openmm.CompoundIntegrator
+        The compound integrator that was passed.
+    holdsAtoms : bool
+        Whether the switches hold atoms fixed: the engine's ``freeze`` names some, and there is a topology to
+        find them in.
+
+    Raises
+    ------
+    ValueError
+        If it does not hold two integrators, or if its propagator cannot hold atoms fixed where it has to.
+    """
+    count = compound.getNumIntegrators()
+    if count != 2:
+        raise ValueError(
+            f"integrator is a CompoundIntegrator that holds {count} integrator{'s' if count != 1 else ''}, and "
+            f"CpHSimulation takes one that holds two: the integrator of the dynamics (index 0) and the propagator "
+            f"of the titration switches (index 1), as createCpHMDIntegrator() makes it. The "
+            f"LangevinMiddleIntegrator of the dynamics alone is enough, too.")
+    propagator = compound.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    if holdsAtoms and not hasFreezeMask(propagator):
+        raise ValueError(
+            f"The propagator of the titration switches (index 1 of the CompoundIntegrator that was passed, a "
+            f"{type(propagator).__name__}) cannot hold atoms fixed, as the engine's freeze= asks: it has no "
+            f"per-atom variable {NCMC_MOBILE_VARIABLE!r}. createCpHMDIntegrator() makes one that has it, and "
+            f"NCMCEngine(freeze=None) holds nothing fixed.")
 
 
 def _checkFreezeAgainstMoveSet(freeze, moveSet):
@@ -697,8 +730,8 @@ def _resolveSeed(seed: Optional[int]) -> int:
 
 def _seedStreams(seed: int) -> Tuple[random.Random, int]:
     """Derive what a simulation draws from, from its seed: the generator of its Monte Carlo
-    decisions, and the random number seed of its dynamics. That one is negative, which tells it from a
-    seed that a script set (:func:`~protonica.integrator.compoundRandomSeed`); to OpenMM it is a seed
+    decisions, and the random number seed of its dynamics. That one lies below -2**30, which tells it
+    from a seed that a script set (:func:`~protonica.integrator.isDerivedSeed`); to OpenMM it is a seed
     like any other but 0, which it reads as "draw one".
 
     The two come from separate children of one ``numpy.random.SeedSequence``, so that neither
@@ -707,7 +740,7 @@ def _seedStreams(seed: int) -> Tuple[random.Random, int]:
     decisions, dynamics = np.random.SeedSequence(seed).spawn(2)
     words = decisions.generate_state(4)                       # 128 bits, as 32-bit words
     generator = random.Random(sum(int(word) << (32 * i) for i, word in enumerate(words)))
-    return generator, -1 - int(dynamics.generate_state(1)[0]) % (2**31 - 1)
+    return generator, -2**30 - 1 - int(dynamics.generate_state(1)[0]) % (2**30 - 1)
 
 
 class CpHSimulation(Simulation):
@@ -797,6 +830,8 @@ class CpHSimulation(Simulation):
             :attr:`compoundIntegrator` holds, so a reference kept to the integrator passed in is
             not the integrator in use. A compound assembled by the caller is used as it is, seeds
             and force groups included, and its switches are driven segment by segment from Python.
+            To hold atoms fixed (the engine's ``freeze``), its propagator needs the per-atom variable
+            ``mobile``, which multiplies what moves an atom.
         titrationSites : list of TitrationSite
             The titration sites, as :meth:`~protonica.modeller.CpHModeller.getTitrationSites` hands
             them out. They have to be those of ``topology``: a site holds the indices of its atoms,
@@ -876,8 +911,8 @@ class CpHSimulation(Simulation):
             and on a barostat. ``None`` (the default) draws a seed afresh and keeps it in
             :attr:`seed`, so that the run can be repeated by passing that number. Zero is a seed
             like any other. A random number seed the caller set on the integrator
-            (``setRandomNumberSeed``, a number above zero: the derived ones are negative, to tell
-            the two apart) is kept for the dynamics, and so is one set on a barostat; a
+            (``setRandomNumberSeed``, any number but 0 and those below -2**30, where the derived
+            ones lie) is kept for the dynamics, and so is one set on a barostat; a
             compound integrator the caller assembled is left as it is, and ``seed`` then covers
             the Monte Carlo side only. Python's ``random.seed`` does not reach the simulation.
         platform : openmm.Platform, optional
@@ -915,7 +950,9 @@ class CpHSimulation(Simulation):
         ValueError
             If no ``referenceEnergies`` are given and the bundled table of the simulation cannot
             be found or cannot serve it (see ``referenceEnergies``); if ``integrator`` is that of
-            another simulation; if ``seed`` is negative or ``titrationInterval`` is less than one;
+            another simulation, or a ``CompoundIntegrator`` that does not hold two integrators or whose
+            propagator cannot hold atoms fixed where the engine's ``freeze`` names some;
+            if ``seed`` is negative or ``titrationInterval`` is less than one;
             if a titration site does not fit ``topology``: its residue index is no residue of the
             topology, an atom of one of its states is not the atom of that name in that residue (the
             sites were taken before the structure was last changed), the residue holds an atom that
@@ -941,6 +978,7 @@ class CpHSimulation(Simulation):
             refuseIntegratorInUse(integrator)
             compoundIntegrator = compoundFromLangevin(integrator)
         elif isinstance(integrator, mm.CompoundIntegrator):
+            _checkCompound(integrator, holdsAtoms=topology is not None and freeze is not None)
             compoundIntegrator = integrator
         else:
             raise TypeError(
@@ -1104,7 +1142,16 @@ class CpHSimulation(Simulation):
         seedAndersenThermostats(system, integratorSeed)
         seedBarostats(system, integratorSeed)
 
-        super().__init__(topology, system, compoundIntegrator, platform, platformProperties)
+        try:
+            super().__init__(topology, system, compoundIntegrator, platform, platformProperties)
+        except mm.OpenMMException as error:
+            if "already bound to a context" not in str(error):
+                raise
+            # (Nothing tells before that an integrator had a Context which is gone: refuseIntegratorInUse.)
+            raise ValueError(
+                "The integrator was that of a simulation that is gone, and an OpenMM integrator serves one simulation. "
+                "This shows only as the Context is made, when the System has been prepared for this simulation: make "
+                "both anew, the integrator and the System.") from error
         # The script's integrator is the simulation's, as in OpenMM: it is the one of the compound
         # that propagates the dynamics, so step() calls it, and what is set on it is in force.
         if wrapped:
@@ -1161,11 +1208,9 @@ class CpHSimulation(Simulation):
             # (Without a topology there is nothing to resolve the selection against, and nothing is
             # frozen; the engine has checked the selection itself when it was built.)
             self.frozenAtoms = selectFrozenAtoms(topology, freeze, titrationSites=titrationSites)
-            setFrozenAtoms(
-                self.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX),
-                self.frozenAtoms,
-                system.getNumParticles(),
-            )
+            propagator = self.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+            if hasFreezeMask(propagator):
+                setFrozenAtoms(propagator, self.frozenAtoms, system.getNumParticles())
 
         # store protonation control in a dedicated object
         self.protonation  = ProtonationController(self, titrationSites)
@@ -1190,10 +1235,7 @@ class CpHSimulation(Simulation):
         # mask). Its program variables and its mask are this simulation's, and a saved state or a
         # checkpoint carries them next to the coordinates, so loadState and loadCheckpoint keep
         # them across a load. A caller's own propagator takes whatever a load gives it.
-        propagator = self.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
-        self._owns_propagator = isinstance(propagator, mm.CustomIntegrator) and any(
-            propagator.getPerDofVariableName(i) == NCMC_MOBILE_VARIABLE
-            for i in range(propagator.getNumPerDofVariables()))
+        self._owns_propagator = hasFreezeMask(self.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
 
         if saved is not None:
             self._setState(*saved)

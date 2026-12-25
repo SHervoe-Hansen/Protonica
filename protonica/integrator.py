@@ -277,7 +277,8 @@ def createCpHMDIntegrator(
         ``None`` (the default) keeps the velocity-Verlet propagator an NCMC switch needs. Only the
         hybrid engine's post-acceptance solvent relaxation asks for it, as Amber relaxes under its
         thermostat; :class:`~protonica.cphsimulation.CpHSimulation` supplies it through
-        :func:`rebuildWithNCMCSwitch`.
+        :func:`rebuildWithNCMCSwitch`. A friction given here does not reach a simulation: the
+        propagator is rebuilt as the engine has it.
     segmentOrder : str, optional
         Where in a segment the perturbation sits: :data:`SEGMENT_ORDER_SYMMETRIC` (the default)
         propagates half the steps, perturbs, and propagates the other half, which makes the switch
@@ -862,7 +863,7 @@ def refuseIntegratorInUse(integrator: LangevinMiddleIntegrator) -> None:
     ValueError
         If the integrator is part of a compound integrator, whether or not its simulation is still
         there, or bound to a ``Context``. (A copy of it is free. One that was bound to a ``Context``
-        which is gone looks free too, and OpenMM refuses it when the next ``Context`` is made.)
+        which is gone looks free too, and is refused when the next ``Context`` is made.)
     """
     # (In this order: an integrator whose compound is gone must not be asked for anything else.)
     if integrator.thisown:
@@ -949,6 +950,13 @@ def _thermostatVariables(friction: u.Quantity, temperature: u.Quantity) -> Dict[
             'kT': (u.MOLAR_GAS_CONSTANT_R * temperature).value_in_unit(u.kilojoule_per_mole)}
 
 
+def hasFreezeMask(integrator: Any) -> bool:
+    """Whether an integrator has the per-atom variable that :func:`setFrozenAtoms` writes, as the propagator of
+    :func:`createCpHMDIntegrator` has. It is this module's signature too."""
+    return isinstance(integrator, CustomIntegrator) and any(
+        integrator.getPerDofVariableName(i) == NCMC_MOBILE_VARIABLE for i in range(integrator.getNumPerDofVariables()))
+
+
 def _factorySettings(compoundIntegrator: Any) -> Optional[Dict[str, Any]]:
     """
     Return the arguments :func:`createCpHMDIntegrator` gave the two integrators of a compound it
@@ -967,22 +975,16 @@ def _factorySettings(compoundIntegrator: Any) -> Optional[Dict[str, Any]]:
         return None
     md_integrator = compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX)
     ncmcIntegrator = compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
-    if not isinstance(md_integrator, LangevinMiddleIntegrator):
-        return None                              # not the structural integrator this module builds
-    try:
-        if not any(ncmcIntegrator.getPerDofVariableName(i) == NCMC_MOBILE_VARIABLE
-                   for i in range(ncmcIntegrator.getNumPerDofVariables())):
-            return None
-        return dict(
-            langevinTemperature=md_integrator.getTemperature(),
-            langevinFrictionCoefficient=md_integrator.getFriction(),
-            langevinStepSize=md_integrator.getStepSize(),
-            langevinConstraintTolerance=md_integrator.getConstraintTolerance(),
-            vvStepSize=ncmcIntegrator.getStepSize(),
-            vvConstraintTolerance=ncmcIntegrator.getConstraintTolerance(),
-        )
-    except AttributeError:                       # not the pair createCpHMDIntegrator builds
-        return None
+    if not isinstance(md_integrator, LangevinMiddleIntegrator) or not hasFreezeMask(ncmcIntegrator):
+        return None                              # not the pair createCpHMDIntegrator builds
+    return dict(
+        langevinTemperature=md_integrator.getTemperature(),
+        langevinFrictionCoefficient=md_integrator.getFriction(),
+        langevinStepSize=md_integrator.getStepSize(),
+        langevinConstraintTolerance=md_integrator.getConstraintTolerance(),
+        vvStepSize=ncmcIntegrator.getStepSize(),
+        vvConstraintTolerance=ncmcIntegrator.getConstraintTolerance(),
+    )
 
 
 def isOwnCompound(compoundIntegrator: Any) -> bool:
@@ -991,6 +993,17 @@ def isOwnCompound(compoundIntegrator: Any) -> bool:
     :func:`rebuildWithNCMCSwitch` from one of those, and not one that a caller assembled.
     """
     return _factorySettings(compoundIntegrator) is not None
+
+
+def isDerivedSeed(seed: int) -> bool:
+    """
+    Whether a random number seed is one that a simulation has derived from its own.
+
+    An integrator, an Andersen thermostat and a barostat that no seed was set on get such a one. A copy of
+    one that was in a run does not hand it on to the next simulation, which derives its own. So that they can
+    be told from the seeds that a script sets, the derived ones all lie below -2**30.
+    """
+    return seed < -2**30
 
 
 def compoundRandomSeed(compoundIntegrator: Any, system: Any = None) -> int:
@@ -1009,9 +1022,7 @@ def compoundRandomSeed(compoundIntegrator: Any, system: Any = None) -> int:
     :class:`~protonica.cphsimulation.CpHSimulation` puts it on every piece: a seed set on either
     integrator, or on the thermostat, seeds them all.
 
-    A negative seed is not one that is set here. The simulation derives such a seed from its own
-    where the caller set none, and a copy of an integrator or of a barostat that was in a run does not
-    hand it on to the next simulation, which derives its own.
+    A seed that another simulation derived (:func:`isDerivedSeed`) is not one that is set here.
 
     The rule is for the compound this module builds and rebuilds. A compound a caller assembled is
     not rebuilt, its seeds are OpenMM's to interpret, and it gives 0 here.
@@ -1026,7 +1037,7 @@ def compoundRandomSeed(compoundIntegrator: Any, system: Any = None) -> int:
     Returns
     -------
     int
-        The seed, a positive number, or 0 (a fresh seed for every Context) if none is set.
+        The seed, or 0 (a fresh seed for every Context) if none is set.
 
     Raises
     ------
@@ -1038,11 +1049,13 @@ def compoundRandomSeed(compoundIntegrator: Any, system: Any = None) -> int:
     seeds = {}
     for index in range(compoundIntegrator.getNumIntegrators()):
         seed = compoundIntegrator.getIntegrator(index).getRandomNumberSeed()
-        if seed > 0:
+        if seed != 0 and not isDerivedSeed(seed):
             seeds[f"integrator {index}"] = seed
     for index, force in enumerate(system.getForces() if system is not None else ()):
-        if isinstance(force, AndersenThermostat) and force.getRandomNumberSeed() > 0:
-            seeds[f"the Andersen thermostat (force {index})"] = force.getRandomNumberSeed()
+        if isinstance(force, AndersenThermostat):
+            seed = force.getRandomNumberSeed()
+            if seed != 0 and not isDerivedSeed(seed):
+                seeds[f"the Andersen thermostat (force {index})"] = seed
     if len(set(seeds.values())) > 1:
         raise ValueError(
             "Different random number seeds are set ("
@@ -1086,7 +1099,7 @@ def seedBarostats(system: Any, seed: int) -> None:
     moves whatever the barostat's is (see :func:`compoundRandomSeed`). Where nothing does, the
     barostat's seed decides them, and a barostat left at 0 draws a fresh one for every Context: a
     run that is seeded everywhere else would still not repeat. A seed the caller set on a barostat
-    is kept, unless it is negative, as those are that a simulation derived.
+    is kept, and one that another simulation derived (:func:`isDerivedSeed`) is not.
 
     Parameters
     ----------
@@ -1098,9 +1111,10 @@ def seedBarostats(system: Any, seed: int) -> None:
     if seed == 0:
         return
     for force in system.getForces():
-        if (not isinstance(force, AndersenThermostat) and hasattr(force, "setRandomNumberSeed")
-                and force.getRandomNumberSeed() <= 0):
-            force.setRandomNumberSeed(seed)
+        if not isinstance(force, AndersenThermostat) and hasattr(force, "setRandomNumberSeed"):
+            own = force.getRandomNumberSeed()
+            if own == 0 or isDerivedSeed(own):
+                force.setRandomNumberSeed(seed)
 
 
 def compoundForceGroups(compoundIntegrator: Any) -> Optional[int]:

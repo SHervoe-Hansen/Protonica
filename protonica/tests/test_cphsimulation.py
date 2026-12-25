@@ -607,13 +607,13 @@ def test_the_relaxation_of_the_hybrid_engine_follows_the_thermostat():
     from protonica.integrator import NCMC_FRICTION_VARIABLE
     from protonica.tests.test_hybrid import _vacuum_compound
 
-    def build(salt):
+    def build(salt, **known):
         system, topology, positions, sites = _vacuum_compound("CYS")
         sim = CpHSimulation(topology, system, mm.LangevinMiddleIntegrator(
             300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond), sites,
             platform=Platform.getPlatformByName("Reference"), pH=8.0, seed=5,
             engine=HybridGBEngine(relaxationSteps=2, saltConcentration=salt),
-            referenceEnergies=ReferenceEnergies({"CYS": 0.0}))
+            referenceEnergies=ReferenceEnergies({"CYS": 0.0}, **known))
         sim.context.setPositions(positions)
         return sim, sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
 
@@ -633,6 +633,9 @@ def test_the_relaxation_of_the_hybrid_engine_follows_the_thermostat():
     sim.integrator.setTemperature(302.1 * unit.kelvin)
     with pytest.raises(RuntimeError, match=r"The integrator is at 302\.1 K, and the salt of the hybrid engine's "
                                            r"Generalized Born model screens as at 300 K"):
+        sim.titrate()
+    sim, propagator = build(salt=0.1, temperature=290 * unit.kelvin)       # the table's temperature is not asked
+    with pytest.warns(UserWarning, match="The reference energies of this simulation were"):
         sim.titrate()
     sim, propagator = build(salt=0.0)                        # nothing is written into it without salt
     sim.integrator.setTemperature(350 * unit.kelvin)
@@ -655,7 +658,12 @@ def test_changed_force_groups_are_refused_when_the_simulation_titrates():
     with changed:
         sim.titrate()
     sim.compoundIntegrator.setIntegrationForceGroups(-1)
-    sim.titrate()
+    for _ in range(8):
+        sim.titrate()
+    assert sim.titration.numAttempts > 0                     # and so after moves were made
+    sim.integrator.setIntegrationForceGroups({0})
+    with changed:
+        sim.titrate()
 
 
 def test_an_integrator_serves_one_simulation():
@@ -689,6 +697,12 @@ def test_an_integrator_serves_one_simulation():
     with pytest.raises(Exception, match="(?i)property"):
         _on_a_stock_integrator(integrator=failed, platformProperties={"NoSuchProperty": "1"})
     refuses(failed)
+    # One whose plain Simulation is gone looks free, until OpenMM is to make the Context.
+    used = plain.integrator
+    del plain
+    gc.collect()
+    with pytest.raises(ValueError, match=r"The integrator was that of a simulation that is gone, .* anew, the integrator and the System"):
+        _on_a_stock_integrator(integrator=used)
 
 
 def test_the_scripts_integrator_outlives_its_simulation():
@@ -746,8 +760,8 @@ tell()
 
 
 def test_a_copy_of_an_integrator_does_not_hand_the_seed_of_its_run_on():
-    # A seed that was derived is told by its sign from one that the script set: two runs from one seed
-    # of the dynamics would add the same noise.
+    # A seed that was derived is told from one that the script set: two runs from one seed of the
+    # dynamics would add the same noise.
     import copy
     import pickle
 
@@ -756,25 +770,28 @@ def test_a_copy_of_an_integrator_does_not_hand_the_seed_of_its_run_on():
                 for i in (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)]
 
     first = _on_a_stock_integrator(seed=1)
-    assert first.integrator.getRandomNumberSeed() < 0
+    assert first.integrator.getRandomNumberSeed() < -2**30
     for copied in (copy.deepcopy(first.integrator), pickle.loads(pickle.dumps(first.integrator))):
         assert copied.getRandomNumberSeed() == first.integrator.getRandomNumberSeed()
         second = _on_a_stock_integrator(integrator=copied, seed=2)
         assert seeds(second) == seeds(_on_a_stock_integrator(seed=2)) and seeds(second) != seeds(first)
-    # One that the script set is the script's to repeat.
-    integrator = mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtosecond)
-    integrator.setRandomNumberSeed(5)
-    assert seeds(_on_a_stock_integrator(integrator=copy.deepcopy(integrator))) == [5, 5]
-    # So for a thermostat and a barostat that were in a run.
+    # One that the script set is the script's to repeat, whatever its sign.
+    for seed in (5, -5, -2**30):
+        integrator = mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 2 * unit.femtosecond)
+        integrator.setRandomNumberSeed(seed)
+        assert seeds(_on_a_stock_integrator(integrator=copy.deepcopy(integrator))) == [seed, seed]
+    # So for a thermostat and a barostat that were in a run, and for those that a script set a seed on.
     from protonica.integrator import compoundRandomSeed, seedBarostats
-    system = mm.System()
-    barostat, thermostat = mm.MonteCarloBarostat(1, 300), mm.AndersenThermostat(300, 1)
-    for force in (barostat, thermostat):
-        force.setRandomNumberSeed(-7)
-        system.addForce(force)
-    assert compoundRandomSeed(createCpHMDIntegrator(), system) == 0
-    seedBarostats(system, 11)
-    assert barostat.getRandomNumberSeed() == 11
+    derived = first.integrator.getRandomNumberSeed()
+    for seed, ofTheThermostat, ofTheBarostat in ((derived, 0, 11), (-2**30 - 1, 0, 11), (-7, -7, -7), (7, 7, 7), (0, 0, 11)):
+        system = mm.System()
+        barostat, thermostat = mm.MonteCarloBarostat(1, 300), mm.AndersenThermostat(300, 1)
+        for force in (barostat, thermostat):
+            force.setRandomNumberSeed(seed)
+            system.addForce(force)
+        assert compoundRandomSeed(createCpHMDIntegrator(), system) == ofTheThermostat
+        seedBarostats(system, 11)
+        assert barostat.getRandomNumberSeed() == ofTheBarostat
 
 
 def test_titration_sites_serve_one_simulation():
@@ -890,9 +907,9 @@ def test_what_a_seed_leads_to_does_not_change_from_one_version_to_the_next():
     # A seed written down with a result has to mean the same run later: the generator's numbers
     # and the dynamics' seed derived from it are pinned here, for a small seed and a very large one.
     from protonica.cphsimulation import _seedStreams
-    for seed, first, second, dynamics in ((0, 0.34677533022523543, 89564001, -673228720),
-                                          (12345, 0.4975890142922851, 1669557520, -1457248423),
-                                          (2**200, 0.2119904277509731, 1217564949, -1195789693)):
+    for seed, first, second, dynamics in ((0, 0.34677533022523543, 89564001, -1746970544),
+                                          (12345, 0.4975890142922851, 1669557520, -1457248424),
+                                          (2**200, 0.2119904277509731, 1217564949, -1195789694)):
         generator, dynamicsSeed = _seedStreams(seed)
         assert (generator.random(), generator.randrange(1, 2**31), dynamicsSeed) == (first, second, dynamics)
 
@@ -920,6 +937,29 @@ def test_a_ph_assigned_under_a_misspelt_name_is_refused(name):
     assert sim.pH == 7.0 and not hasattr(sim, name)
     sim.pH = 4.0
     assert sim.pH == 4.0
+
+
+def test_a_simulation_that_cannot_take_its_state_over_leaves_the_sites_free(tmp_path, monkeypatch):
+    saved = str(tmp_path / "run.xml")
+    _on_a_stock_integrator().saveState(saved)
+    _system, _top, site = _as4_pieces()
+
+    def build():
+        system, top, _site = _as4_pieces()
+        return CpHSimulation(top, system, mm.LangevinMiddleIntegrator(300, 1, 0.002), [site], state=saved,
+                             platform=Platform.getPlatformByName("Reference"), moveSet=MoveSet(pairProbability=0.0),
+                             referenceEnergies=ReferenceEnergies({"AS4": 0.0}))
+
+    def outOfMemory(self, *state):
+        raise mm.OpenMMException("no memory")
+
+    with monkeypatch.context() as patch, pytest.raises(mm.OpenMMException, match="no memory"):
+        patch.setattr(CpHSimulation, "_setState", outOfMemory)
+        build()
+    sim = build()
+    with pytest.raises(ValueError, match="is one of a simulation that was made before"):
+        build()
+    assert sim.titrationSites == [site]
 
 
 def test_everything_after_the_titration_sites_is_passed_by_keyword():
@@ -1480,6 +1520,56 @@ def test_cphsimulation_leaves_a_caller_assembled_compound_alone(dummy_system,
                         platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
     assert sim.compoundIntegrator is compound
     assert ncmcOnDeviceSwitch(compound.getIntegrator(NCMC_INTEGRATOR_INDEX)) is None
+
+
+def _compound_of(*integrators):
+    compound = mm.CompoundIntegrator()
+    for integrator in integrators:
+        compound.addIntegrator(integrator)
+    return compound
+
+
+def _langevin():
+    return mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond)
+
+
+def _another_propagator():
+    """A propagator with a variable for each atom that is not the mask of the atoms held fixed."""
+    propagator = mm.CustomIntegrator(0.001)
+    propagator.addPerDofVariable("x1", 0.0)
+    propagator.addComputePerDof("x", "x+dt*v")
+    return propagator
+
+
+@pytest.mark.parametrize("make, reason", [
+    (lambda: _compound_of(), "holds 0 integrators, and CpHSimulation takes one that holds two"),
+    (lambda: _compound_of(_langevin()), "holds 1 integrator, and CpHSimulation"),
+    (lambda: _compound_of(_langevin(), _langevin(), _langevin()), "holds 3 integrators, and CpHSimulation"),
+    (lambda: _compound_of(_langevin(), mm.VerletIntegrator(0.001)), r"a VerletIntegrator\) cannot hold atoms fixed"),
+    (lambda: _compound_of(_langevin(), _another_propagator()), r"a CustomIntegrator\) cannot hold atoms fixed")])
+def test_a_compound_that_cannot_run_is_refused_before_the_system_is_touched(make, reason):
+    system, topology, site = _as4_pieces()
+    untouched = mm.XmlSerializer.serialize(system)
+
+    def simulation(integrator):
+        return CpHSimulation(topology, system, integrator, [site], pH=7.0, moveSet=MoveSet(pairProbability=0.0),
+                             platform=Platform.getPlatformByName("Reference"),
+                             referenceEnergies=ReferenceEnergies({"AS4": 0.0}))
+
+    with pytest.raises(ValueError, match=reason):
+        simulation(make())
+    assert mm.XmlSerializer.serialize(system) == untouched
+    simulation(_langevin())                                  # so the call can be made again
+
+
+def test_a_callers_propagator_runs_where_nothing_is_held_fixed():
+    # freeze=None asks for no mask, with a topology too.
+    sim = _on_a_stock_integrator(
+        integrator=_compound_of(_langevin(), mm.VerletIntegrator(0.001)),
+        engine=NCMCEngine(perturbationSteps=2, propagationSteps=2, freeze=None, rejectionVelocities="reinitialize"))
+    for _ in range(8):                                       # (a sweep may leave the site as it is)
+        sim.titrate()
+    assert sim.frozenAtoms == set() and sim.titration.numAttempts > 0
 
 
 def test_run_syncs_current_state_into_context(dummy_simulation):

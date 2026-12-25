@@ -12,7 +12,7 @@ import warnings
 import numpy as np
 import pytest
 
-from protonica.analysis import (CurvePoint, SiteCurve, TitrationCurves, blockAverage, fitHill, hill,
+from protonica.analysis import (CurvePoint, SiteCurve, TitrationCurves, _readRuns, blockAverage, fitHill, hill,
                                 main, protonatedFlags, seriesByPH)
 from protonica.io import FRAME_LOG_FORMAT, CpHMDLogWriter
 
@@ -76,6 +76,17 @@ def test_an_equilibrated_series_is_not_said_to_drift():
     assert drifts(lambda x: x) >= 270                                 # on its way all the time
 
 
+def test_a_series_drifts_where_its_halves_differ_by_three_times_the_error_of_that():
+    def verdict(shift):
+        """Of ten blocks of 200 records whose fractions go to and fro, the last five with fewer ones by a shift."""
+        ones = [60, 70, 60, 70, 60] + [count - shift for count in (60, 70, 60, 70, 60)]
+        flags = [flag for count in ones for flag in [1, 0] * count + [0] * (200 - 2 * count)]
+        return blockAverage(flags, burnin=0.0)["verdict"]
+
+    assert verdict(14) == "equilibrated within error"                 # 2.98 errors
+    assert verdict(15) == "STILL DRIFTING"                            # 3.14
+
+
 def test_hill_fit_recovers_an_exact_curve():
     pH = np.arange(0.0, 9.0)
     pka, sd, n, note = fitHill(pH, hill(pH, 4.3, 0.8), [0.01] * len(pH))
@@ -129,12 +140,17 @@ def _acid(flags, first=1, every=1):
     return [(every * (first + k), 4.0, {"3": flag, "7": 0}) for k, flag in enumerate(flags)]
 
 
+def _order(folder, pH=4.0):
+    """The acid's states at a pH, one run after the other."""
+    return [states["3"] for states in seriesByPH(str(folder / "*.pro"))[1][pH]]
+
+
 def _acidAt4(tmp_path, **options):
     return next(site for site in TitrationCurves.fromLogs(str(tmp_path / "*.pro"), **options).sites
                 if site.residueId == "3").points[0]
 
 
-def test_replicates_are_runs_of_their_own(tmp_path):
+def test_replicates_are_runs_of_their_own(tmp_path, recwarn):
     # Two runs at one pH, stuck in one state each. Their records mixed by step would change state at every
     # step: many transitions, a tiny error and a clean verdict, where nothing was sampled at all.
     _write(tmp_path / "one.pro", _acid([1] * 100))
@@ -144,6 +160,10 @@ def test_replicates_are_runs_of_their_own(tmp_path):
     point = _acidAt4(tmp_path, burnin=0.0)
     assert (point.fraction, point.numTransitions, point.numSamples) == (0.5, 0, 200)
     assert point.sem > 0.1 and point.verdict == "UNDER-SAMPLED (0 transitions)"
+    # The same at a second pH. Which log goes with which of the first pH makes no difference, and nothing is said.
+    for name, flag in (("x_6", 1), ("y_6", 0)):
+        _write(tmp_path / f"{name}.pro", [(step, 6.0, {"3": flag, "7": 0}) for step in range(1, 101)])
+    assert _order(tmp_path) == _order(tmp_path, pH=6.0) == [1] * 100 + [0] * 100 and not recwarn
 
 
 def test_the_burn_in_is_taken_from_the_start_of_every_run(tmp_path):
@@ -167,10 +187,10 @@ def test_the_burn_in_is_taken_from_the_start_of_every_run(tmp_path):
     # Two replicates of two jobs each: the second job of each goes with its first, though the one of the first
     # replicate was killed so soon that the other's would pass for a continuation of it.
     (tmp_path / "both").mkdir()
-    for job, first, replicate, records in ((1, 1, 0, 10), (1, 1, 1, 10), (2, 11, 0, 3), (2, 11, 1, 10)):
-        _write(tmp_path / "both" / f"job{job}_{replicate}.pro", _acid([replicate] * records, first=first))
-    residues, series = seriesByPH(str(tmp_path / "both" / "*.pro"))
-    assert [states["3"] for states in series[4.0]] == [0] * 13 + [1] * 20
+    for name, first, state, records in (("1_a", 1, 0, 10), ("1_b", 1, 2, 10), ("2_a", 11, 1, 3), ("2_b", 11, 3, 10)):
+        _write(tmp_path / "both" / f"job{name}.pro", _acid([state] * records, first=first))
+    with pytest.warns(UserWarning, match="which of several replicates the job continued"):
+        assert _order(tmp_path / "both") == [0] * 10 + [1] * 3 + [2] * 10 + [3] * 10
 
 
 @pytest.mark.parametrize("files", ["one", "each"])
@@ -192,6 +212,69 @@ def test_a_job_that_repeats_the_end_of_the_one_before_continues_its_run(tmp_path
     assert _acidAt4(tmp_path, burnin=0.0).numTransitions == 1
 
 
+@pytest.mark.parametrize("files", ["one", "each"])
+def test_a_job_that_dies_at_once_is_no_run_of_its_own(tmp_path, files, recwarn):
+    # The second job made three records, and the third began where it had. The run leaves its start after a third.
+    whole = [1] * 70 + [0] * 120
+    jobs = [_acid(whole[:100]), _acid(whole[90:93], first=91), _acid(whole[90:], first=91)]
+    if files == "one":
+        _write(tmp_path / "run.pro", [record for job in jobs for record in job])
+    else:
+        for number, job in enumerate(jobs):
+            _write(tmp_path / f"job{number}.pro", job)
+    point = _acidAt4(tmp_path)
+    assert (point.fraction, point.numTransitions, point.numSamples) == (0.0, 0, 203)
+    assert _order(tmp_path) == whole[:100] + whole[90:93] + whole[90:] and not recwarn
+
+
+def test_the_next_job_goes_on_in_the_run_that_stands_closest_before_it(tmp_path, recwarn):
+    # The first replicate has stopped at step 100 of this pH, so what begins at 201 is the second one's.
+    _write(tmp_path / "a.pro", _acid([0] * 100))
+    _write(tmp_path / "a_6.pro", [(step, 6.0, {"3": 0, "7": 0}) for step in range(1, 201)])
+    _write(tmp_path / "b1.pro", _acid([1] * 200))
+    _write(tmp_path / "b2.pro", _acid([2] * 100, first=201))
+    assert _order(tmp_path) == [0] * 100 + [1] * 200 + [2] * 100 and not recwarn
+
+
+def test_what_a_log_holds_is_one_run(tmp_path, recwarn):
+    # The second replicate went back to step 30, where the first one has stopped, but wrote on in its own log.
+    (tmp_path / "one").mkdir()
+    _write(tmp_path / "one" / "a.pro", _acid([0] * 30))
+    _write(tmp_path / "one" / "b.pro", _acid([1] * 50) + _acid([2] * 60, first=31))
+    assert _order(tmp_path / "one") == [0] * 30 + [1] * 50 + [2] * 60
+    # Steps that begin anew are a replicate's, and what follows on it goes on in that.
+    started, ran = [1] * 40, [0] * 60
+    (tmp_path / "anew").mkdir()
+    _write(tmp_path / "anew" / "a.pro", _acid(started + ran) + _acid(started + ran) + _acid([0] * 5, first=96))
+    assert _acidAt4(tmp_path / "anew").fraction == 0.0 and _acidAt4(tmp_path / "anew").numSamples == 205
+    _write(tmp_path / "anew" / "a.pro", _acid([0] * 100) + _acid([1] * 100) + _acid([2] * 100, first=91))
+    assert _order(tmp_path / "anew") == [0] * 100 + [1] * 100 + [2] * 100
+    assert not recwarn
+    # In a log of its own, nothing says which of the two the job continued.
+    (tmp_path / "each").mkdir()
+    for name, records in (("a", _acid([0] * 30)), ("b1", _acid([1] * 50)), ("b2", _acid([2] * 60, first=31))):
+        _write(tmp_path / "each" / f"{name}.pro", records)
+    with pytest.warns(UserWarning, match=r"The steps in \S*b2\.pro do not tell which of several replicates") as said:
+        order = _order(tmp_path / "each")
+    assert sorted(order) == [0] * 30 + [1] * 50 + [2] * 60 and len(said) == 1
+    assert said[0].filename == __file__                                     # the line that gave the logs
+    # Of three such logs, two are guesses. The third has one run left to go on in.
+    for name, records in (("a2", _acid([0] * 60, first=31)), ("c1", _acid([0] * 50)), ("c2", _acid([0] * 60, first=31))):
+        _write(tmp_path / "each" / f"{name}.pro", records)
+    with pytest.warns(UserWarning, match=r"The steps in \S*a2\.pro and 1 more do not tell") as said:
+        TitrationCurves.fromLogs(str(tmp_path / "each" / "*.pro"))
+    assert len(said) == 1 and said[0].filename == __file__
+
+
+def test_a_replicate_that_starts_late_is_no_continuation(tmp_path, recwarn):
+    # By the step it starts at, the run at the other pH has gone on in a second job. Its own pH has been run once.
+    started, ran = [1] * 40, [0] * 60
+    _write(tmp_path / "a_4.pro", _acid(started + ran))
+    _write(tmp_path / "a_6.pro", [(step, 6.0, {"3": 0, "7": 0}) for step in (*range(1, 11), *range(8, 101))])
+    _write(tmp_path / "b_4.pro", _acid(started + ran, first=9))
+    assert _acidAt4(tmp_path).fraction == 0.0 and not recwarn
+
+
 def test_where_the_steps_go_back_no_transition_is_counted(tmp_path):
     _write(tmp_path / "one.pro", _acid([1] * 10) + _acid([0] * 10, first=8))
     point = _acidAt4(tmp_path, burnin=0.0)
@@ -204,6 +287,7 @@ def test_sweeps_of_one_step_are_records_of_one_run(tmp_path):
     residues, series = seriesByPH(tmp_path / "one.pro")
     assert [states["3"] for states in series[4.0]] == [k % 2 for k in range(100)]
     assert _acidAt4(tmp_path).numTransitions == 59
+    assert TitrationCurves.fromLogs(tmp_path / "one.pro").sites[0].numChanges == 99       # from the first record on
 
 
 def test_the_runs_of_a_replica_exchange_are_kept_apart(tmp_path):
@@ -224,11 +308,29 @@ def test_the_runs_of_a_replica_exchange_are_kept_apart(tmp_path):
     residues, series = seriesByPH(str(tmp_path / "*.pro"))
     for pH in ladder:
         assert [states["3"] for states in series[pH]] == [0] * 10 + [1] * 7 + [2] * 10
+    # The same, had each job written logs of its own, and the second one been longer than the first.
+    tail = replicas(1, range(8, 31), lambda step: (step + (step != 9)) % 2)
+    for replica in (0, 1):
+        _write(tmp_path / f"f1_{replica}.pro", first[replica])
+        _write(tmp_path / f"f2_{replica}.pro", tail[replica])
+    residues, series = seriesByPH(str(tmp_path / "f*.pro"))
+    for pH in ladder:
+        assert [states["3"] for states in series[pH]] == [0] * 10 + [1] * 23
+        assert len(_readRuns([str(tmp_path / f"f{job}_{replica}.pro") for job in (1, 2) for replica in (0, 1)])[2][pH]) == 1
+    # Of a job that died at once, both replicas come before the next one's, though each log holds both jobs.
+    for replica in (0, 1):
+        jobs = [[(step, ladder[(replica + swap) % 2], {"3": job, "7": 0}) for step in steps] for job, steps, swap in
+                ((0, range(1, 11), 0), (1, range(8, 10), 0), (2, range(8, 15), 1))]
+        _write(tmp_path / f"e_{replica}.pro", [record for job in jobs for record in job])
+    residues, series = seriesByPH(str(tmp_path / "e_*.pro"))
+    for pH in ladder:
+        assert [states["3"] for states in series[pH]] == [0] * 10 + [1] * 2 + [2] * 7
     # One replica of each of two runs, which meet at the second pH only.
     _write(tmp_path / "c_0.pro", [(step, 3.0 if step < 6 else 6.0, {"3": 3, "7": 0}) for step in range(1, 11)])
     _write(tmp_path / "d_0.pro", [(step, 3.0 if step < 8 else 6.0, {"3": 4, "7": 0}) for step in range(6, 15)])
     residues, series = seriesByPH(str(tmp_path / "[cd]_0.pro"))
     assert [states["3"] for states in series[6.0]] == [3] * 5 + [4] * 7
+    assert len(_readRuns([str(tmp_path / "c_0.pro"), str(tmp_path / "d_0.pro")])[2][6.0]) == 2
 
 
 def test_frame_logs_among_protonation_logs_are_left_out(tmp_path, capsys):
@@ -328,6 +430,8 @@ def test_a_pka_that_no_point_decides_is_said_to_lie_between_two(tmp_path, capsys
     # The two points next to it are named where they have few transitions; those outside are not asked.
     site = _curve((3.0, 0.99, 12), (4.0, 0.985, 40), (5.0, 0.01, 8), (6.0, 0.0, 0))
     assert site.note == "all or nothing at every pH: the pKa is between 4 and 5; under-sampled at pH 5"
+    # Three records of a hundred in the other state are not nothing.
+    assert _curve((3.0, 1.0, 40), (4.0, 0.97, 40), (5.0, 0.0, 40), (6.0, 0.0, 40)).note == "Hill n at its bound"
     # Stuck runs need not be in order.
     site = _curve((3.0, 1.0, 40), (4.0, 0.0, 40), (5.0, 1.0, 40), (6.0, 0.0, 40))
     assert site.note == "all or nothing at every pH: the pKa is between 3 and 6"

@@ -43,6 +43,7 @@ from protonica.titration_data import (
 )
 from protonica.moves import Proposal, MoveSet
 from protonica.tests._one_water import bundledEnergies
+from protonica.tests._seeds import seedIntegrators
 
 # A never-driven ProtonationLambdas, for constructor-guard tests that never run a switch.
 _LAMBDAS_STUB = ProtonationLambdas([])
@@ -119,7 +120,7 @@ def _barostat_context(kind="isotropic", ncmcIntegrator=None, box=2.5, n=64):
         compound.addIntegrator(mm.LangevinMiddleIntegrator(
             298.15 * u.kelvin, 1.0 / u.picosecond, 2.0 * u.femtosecond))
         compound.addIntegrator(ncmcIntegrator)
-    compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
+    seedIntegrators(compound, 17)
 
     ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions(positions * u.nanometer)
@@ -156,7 +157,7 @@ def _thermostat_context(ncmcIntegrator=None, collision_frequency=1000.0, n=32):
         compound.addIntegrator(mm.LangevinMiddleIntegrator(
             298.15 * u.kelvin, 1.0 / u.picosecond, 2.0 * u.femtosecond))
         compound.addIntegrator(ncmcIntegrator)
-    compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
+    seedIntegrators(compound, 17)
 
     ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions(np.zeros((n, 3)) * u.nanometer)

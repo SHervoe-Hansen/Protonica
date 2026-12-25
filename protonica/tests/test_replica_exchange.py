@@ -1437,6 +1437,25 @@ def test_replicas_that_sample_other_ensembles_are_refused_on_every_rank(tmp_path
     assert not path.exists()                                     # no run was begun
 
 
+def test_replicas_that_were_heated_apart_do_not_swap():
+    # The temperature is the integrator's, so a script may change it after the replicas were compared.
+    def body(comm):
+        remd = PHReplicaExchange(_single(), [3.0, 4.0], comm=comm)
+        integrator = remd.simulation.compoundIntegrator.getIntegrator(0)
+        remd.exchange()                                          # (an even round has a pair to try, an odd one none)
+        remd.exchange()
+        integrator.setTemperature((300 + 10 * comm.rank) * unit.kelvin)
+        with pytest.raises(ValueError, match=r"^Replicas 0 and 1 are at different temperatures \(300\.0 and 310\.0 K\)"):
+            remd.exchange()
+        refused = int(remd.numAttempted.sum())                   # nothing was tried
+        integrator.setTemperature(310 * unit.kelvin)             # the same on both, whatever it is
+        remd.exchange()
+        return refused, int(remd.numAttempted.sum())
+
+    results, errors = _run_as_ranks(2, body)
+    assert not errors and results == {0: (1, 2), 1: (1, 2)}, errors
+
+
 def test_the_pka_is_compared_for_each_proton():
     # A histidine has two. Asked for without the proton, a site with two values has no one answer.
     def body(comm):

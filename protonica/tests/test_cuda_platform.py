@@ -27,7 +27,6 @@ What they check, and why it matters
   direct build to platform precision) and accumulate protocol work that telescopes to Delta U with
   no propagation. Those two tests are the offset-path analogs of the direct-write PME check.
 """
-import io
 import math
 import os
 import warnings
@@ -39,7 +38,7 @@ from openmm import unit as u
 
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
-from protonica.integrator import createCpHMDIntegrator
+from protonica.integrator import NCMC_INTEGRATOR_INDEX, createCpHMDIntegrator, ncmcOnDeviceSwitch
 from protonica.modeller import CpHModeller
 from protonica.ncmc import LinearPerturbation, NCMCDriver, PropagationKernel, NCMCEngine
 from protonica.moves import Proposal
@@ -333,33 +332,17 @@ def test_cuda_offset_switch_work_telescopes_to_delta_U():
 # ---------------------------------------------------------------------------
 
 _HEWL_PDB = os.path.join(_ROOT, "examples", "anniversary_hewl", "4LYT_cphmd.pdb")
-_CPH_TO_STANDARD = {"AS4": "ASP", "GL4": "GLU"}
-
-
-def _load_hewl_pdb():
-    """Load the anniversary HEWL structure, renaming AS4/GL4 to ASP/GLU so PDBFile can bond them."""
-    lines = []
-    with open(_HEWL_PDB, encoding="utf-8") as handle:
-        for line in handle:
-            if line.startswith(("ATOM", "HETATM")):
-                standard = _CPH_TO_STANDARD.get(line[17:20].strip())
-                if standard is not None:
-                    line = line[:17] + f"{standard:>3}" + line[20:]
-            lines.append(line)
-    return app.PDBFile(io.StringIO("".join(lines)))
 
 
 @pytest.mark.skipif(not os.path.exists(_HEWL_PDB), reason="HEWL structure not available")
-@pytest.mark.parametrize("on_device,tol", [(False, 2.0), (True, 1e-2)])
-def test_cuda_offset_switch_on_solvated_hewl_telescopes(on_device, tol):
-    # Run once with the switch driven segment by segment from Python and once with it carried by
-    # the propagator (createCpHMDIntegrator(titrationSites=..., stepsPerSegment=...)). Both must
-    # telescope, but not equally well: the on-device path reuses each segment's final energy as the
-    # next one's starting energy, so the sum cancels term by term instead of accumulating
-    # mixed-precision round-off twice per segment, and it holds a ~100x tighter tolerance here.
+def test_cuda_offset_switch_on_solvated_hewl_telescopes():
+    # The propagator carries the switch, and reuses each segment's final energy as the next one's
+    # starting energy. So the sum cancels term by term and does not collect the round-off of mixed
+    # precision, and the tolerance is a tight one.
+    tol = 1e-2
     cphFF = CpHForceField(_XML)
     cphFF.loadFile("tip3p.xml")
-    pdb = _load_hewl_pdb()
+    pdb = app.PDBFile(_HEWL_PDB)
     modeller = CpHModeller(pdb.topology, pdb.positions)
     modeller.addTitratableHydrogens(cphFF)                 # every side chain that can titrate
     sites = modeller.getTitrationSites()                   # the protein's, which stays first in the solvent
@@ -369,13 +352,12 @@ def test_cuda_offset_switch_on_solvated_hewl_telescopes(on_device, tol):
                                  nonbondedCutoff=1.0 * u.nanometer,
                                  constraints=app.HBonds, rigidWater=True)
 
-    switch_kwargs = dict(titrationSites=sites, stepsPerSegment=0) if on_device else {}
     sim = CpHSimulation(
-        modeller.topology, system,
-        createCpHMDIntegrator(langevinTemperature=298.15 * u.kelvin, **switch_kwargs),
+        modeller.topology, system, createCpHMDIntegrator(langevinTemperature=298.15 * u.kelvin),
         sites, platform=CUDA, platformProperties={"Precision": "mixed"},
         engine=NCMCEngine(perturbationSteps=50, propagationSteps=0, freeze="solute"))
     sim.context.setPositions(modeller.positions)
+    assert ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)) is not None
 
     assert len(sim.titrationSites) > 1, "expected HEWL to carry several titratable sites"
     # Many sites, and the carboxylates are multi-state, so the map owns well more than one global.
@@ -400,9 +382,8 @@ def test_cuda_offset_switch_on_solvated_hewl_telescopes(on_device, tol):
         Proposal(sites=[0], oldStates=[old], newStates=[new]))[0]
     work_kJ = work.value_in_unit(u.kilojoule_per_mole)
 
-    print(f"\n[CUDA mixed] solvated HEWL ({'on-device' if on_device else 'host-driven'} switch): "
-          f"{system.getNumParticles()} atoms, {len(sim.titrationSites)} sites, "
-          f"{len(sim._lambdas.names())} globals\n"
+    print(f"\n[CUDA mixed] solvated HEWL: {system.getNumParticles()} atoms, "
+          f"{len(sim.titrationSites)} sites, {len(sim._lambdas.names())} globals\n"
           f"  switch work = {work_kJ:.6f} kJ/mol, Delta U = {delta_u:.6f} kJ/mol "
           f"(|diff| = {abs(work_kJ - delta_u):.3e}, tol {tol})")
 
@@ -412,9 +393,8 @@ def test_cuda_offset_switch_on_solvated_hewl_telescopes(on_device, tol):
     assert abs(work_kJ - delta_u) < tol
     # The sites that were not proposed must be untouched by the switch.
     assert sim.protonation.getStateVector()[1:] == before[1:]
-    if on_device:
-        # lambda = ncmc_index/ncmc_nseg lands on the target vertex exactly, not a few ulp short.
-        assert sim.context.getParameter(sim._lambdas.globalName(0, new)) == 1.0
+    # lambda = ncmc_index/ncmc_nseg lands on the target vertex exactly, not a few ulp short.
+    assert sim.context.getParameter(sim._lambdas.globalName(0, new)) == 1.0
 
 
 def test_cuda_takes_one_seed_for_the_integrators_and_an_andersen_thermostat():

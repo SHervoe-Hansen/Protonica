@@ -55,8 +55,8 @@ import openmm as mm
 from openmm import unit as u
 
 from ._quantities import checkedCount
-from .integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_FRICTION_VARIABLE, NCMC_MOBILE_VARIABLE,
-                         FREEZE_SELECTIONS, LATE_VIRTUAL_SITE_PLATFORMS, hasVirtualSites,
+from .integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_FRICTION_VARIABLE,
+                         FREEZE_SELECTIONS, LATE_VIRTUAL_SITE_PLATFORMS, hasFreezeMask, hasVirtualSites,
                          SEGMENT_ORDER_PERTURB_FIRST, SEGMENT_ORDER_SYMMETRIC,
                          armNCMCSwitch, ncmcOnDeviceSwitch, readNCMCWork, splitPropagation)
 from .titration_data import Atom, ExceptionParams
@@ -631,10 +631,9 @@ def _refuseStaleVirtualSites(context: mm.Context, propagator, propagationSteps: 
     there, the GPU platforms place virtual sites as they apply constraints, and a stock OpenMM
     integrator places its own; none of those is refused, nor is a switch that does not propagate.
     """
-    if propagationSteps <= 0 or stepped or not isinstance(propagator, mm.CustomIntegrator):
+    if propagationSteps <= 0 or stepped:
         return
-    if not any(propagator.getPerDofVariableName(i) == NCMC_MOBILE_VARIABLE
-               for i in range(propagator.getNumPerDofVariables())):
+    if not hasFreezeMask(propagator):
         return                                   # a caller's own propagator: its business
     if context.getPlatform().getName() not in LATE_VIRTUAL_SITE_PLATFORMS:
         return

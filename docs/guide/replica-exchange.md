@@ -77,7 +77,8 @@ GPUs than ranks, which is what a wrong launch line does, and says so where sever
 The replicas have to be copies of one system. What is known of a pH is put together from every replica that
 held it, so {class}`~protonica.replica_exchange.PHReplicaExchange` compares them when it is made, and refuses,
 on every rank, replicas with other titration sites, another temperature, or other reference energies or pKa
-values. It does not compare their forces: a restraint on one replica only is not noticed. Solvating is random: let
+values. The temperature is compared at every round of swaps as well, because a script may change it on the
+integrator. The forces are not compared: a restraint on one replica only is not noticed. Solvating is random: let
 one rank prepare the structure and hand it to the others, or they may differ in
 their number of waters, which is a warning (the frames of one pH then cannot make one trajectory):
 
@@ -299,8 +300,8 @@ again, and a file that is appended to would hold them twice. (Replicas restored 
 0, before every round. They continue at the pH of the log's last round, and a warning says that the steps are
 numbered a second time; set `sim.currentStep` to go on counting.)
 
-The analysis takes the logs of all jobs at once, as every record holds its pH. The trajectories are sorted one job
-at a time, since frames are matched by their step:
+The analysis takes the logs of all jobs at once, as every record holds its pH (of a second, independent exchange, in a
+call of its own). The trajectories are sorted one job at a time, since frames are matched by their step:
 
 ```bash
 protonica analyze "job*_replica_*.pro"

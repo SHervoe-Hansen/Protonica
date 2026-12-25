@@ -34,6 +34,7 @@ from protonica.integrator import (
 )
 from protonica.offsets import ProtonationLambdas
 from protonica.titration_data import Atom, NonBondedParams, TitrationSite, ProtonationState
+from protonica.tests._seeds import seedIntegrators
 
 
 # ---------------------------------------------------------------------------
@@ -120,11 +121,20 @@ def _barostatted_lj_context(compound, box=2.5, n=64):
     barostat.setRandomNumberSeed(31)
     system.addForce(barostat)
 
-    compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
+    seedIntegrators(compound, 17)
     ctx = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
     ctx.setPositions(positions * u.nanometer)
     ctx.setVelocitiesToTemperature(298.15 * u.kelvin, 5)
     return system, barostat, ctx
+
+
+def test_the_gas_of_these_tests_is_the_same_every_time():
+    volumes = []
+    for _ in range(2):
+        *_, ctx = _barostatted_lj_context(createCpHMDIntegrator())
+        ctx.getIntegrator().step(50)
+        volumes.append(_volume(ctx))
+    assert volumes[0] == volumes[1] != 2.5 ** 3
 
 
 def _volume(ctx):

@@ -184,9 +184,10 @@ for the duration of every switch, which runs at constant volume and with momenta
 **What a sweep costs.** Plan a run by its number of sweeps, because nearly all of the computing goes into them. A move
 is a switch of `perturbationSteps` times `propagationSteps` MD steps ({doc}`titration-settings`), 20 000 by default, or
 40 ps. A sweep visits every site once, and a visit becomes a move if it draws another state than the one the site has:
-half of the visits to a lysine, a cysteine or a tyrosine do, two thirds of those to a histidine, and almost nine in ten
-of those to an aspartate or a glutamate. For lysozyme, with 18 sites, that is about ten switches a sweep, or 200 000 MD
-steps, beside the 1000 steps of dynamics from one sweep to the next. The 2000 sweeps of the run above are then 0.8 µs of
+half of the visits to a lysine, a cysteine or a tyrosine do, and two thirds of those to a histidine. An aspartate or a
+glutamate moves at half of the visits while it is deprotonated, and at seven in eight while it is protonated, because its
+proton can also change its place. For lysozyme, with 18 sites, that is about ten switches a sweep, or 200 000 MD steps,
+beside the 1000 steps of dynamics from one sweep to the next. The 2000 sweeps of the run above are then 0.8 µs of
 dynamics, which takes more than a day on one GH200 GPU. A longer `titrationInterval` lets the structure move more
 between two attempts and costs little. Fewer sites (`residues=`) and a {ref}`pre-screen <inherent-pka-prescreen>`, which
 leaves out the switches that have no chance, make a sweep cheaper.
@@ -338,7 +339,9 @@ protonated macrostate, after a burn-in (`burnin=0.4`, the first 40 % of each pH'
 block-averaged standard error and a convergence verdict. The curves are fitted to the Hill equation
 $f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$. The logs of replicates may be given together: runs
 that count the same steps at the same pH are taken one after the other, and each loses its own burn-in. A job
-that went on from the files of a killed one is part of the same run, though it made the last steps again.
+that went on from the files of a killed one is part of the same run, though it made the last steps again. Where
+every job of a replicate wrote a log of its own, give the logs of one replicate at a time: their steps do not always
+tell which replicate a job went on with, and a warning says when that was guessed.
 
 The same analysis runs from the command line ({ref}`the-protonica-command`):
 
@@ -401,8 +404,9 @@ for res_id, meta in residues.items():
 Each record carries the MD step, the simulation time, the pH, and the protonation-state index of every
 site at that step. The indices are small integers whose meaning is specific to each residue. That
 mapping, and how to read or preset it, is the subject of {doc}`protonation-states`. The header
-additionally records the system name, the temperature, the ionic strength, and, for each site, the
-residue name, chain, sequence number, and the list of possible state indices.
+additionally records the system name, the ionic strength, the temperature at the first record (so append the
+reporter after the system has been heated, not before), and, for each site, the residue name, chain, sequence
+number, and the list of possible state indices.
 
 ### The protonation states of saved frames
 
