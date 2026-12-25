@@ -224,39 +224,42 @@ sim.runForClockTime(23.5 * u.hour, checkpointFile="run.chk", checkpointInterval=
 
 ## Saving and continuing a run
 
-A run is saved and continued with OpenMM's own calls, `saveState` and `loadState`, or `saveCheckpoint`
-and `loadCheckpoint`, or a `CheckpointReporter` among the reporters:
+A run is saved and continued as in OpenMM, with `saveState` and the constructor's `state=`:
 
 ```python
-sim.saveState("run.xml")                 # at the end of a job
+sim.saveState("run.xml")                                      # at the end of a job
 
-sim = ...                                # in the next job: build as before, with the same
-sim.pH = 7.0                             # pH and titrationInterval
-sim.loadState("run.xml")                 # coordinates, velocities, box, step, time, protonation states
+sim = CpHSimulation(topology, system, integrator, sites,      # in the next one: built as before,
+                    pH=7.0, titrationInterval=1000,
+                    state="run.xml")                          # and started from the file
 sim.reporters.append(ProtonationReporter("states.pro", 1000, append=True))
 sim.run(2_000_000)
 ```
 
-The protonation state of every site is part of what OpenMM saves, and
-{meth}`~protonica.cphsimulation.CpHSimulation.loadState` and
-{meth}`~protonica.cphsimulation.CpHSimulation.loadCheckpoint` take it over, so the run continues from the
+`loadState("run.xml")` does the same for a simulation that is built already, `saveCheckpoint` and
+`loadCheckpoint` are there for a restart on the same machine, and a `CheckpointReporter` among the reporters
+saves on the way. The protonation state of every site is part of what OpenMM saves, next to the coordinates,
+the velocities, the box, the step and the time, and all three take it over, so the run continues from the
 states it stopped in. The step count is saved too, so the sweeps go on at the same multiples of the
 titration interval. The solution pH and the interval are not saved; set them as for a new run. Neither
-are the acceptance counters, which start from zero. The switch the simulation
+are the statistics of the moves, which start from zero, nor, in a state, the random numbers: a run that is
+given the `seed=` of the one it continues would repeat its random numbers. The switch the simulation
 runs stays the one it ran before the load, whatever the file was written under: its engine's `freeze`
 selection and switch length, the temperature of its integrators. The temperature and pressure of a barostat, and
 the temperature of an Andersen thermostat, are parameters of the Context and come from the file, as
 they do in any OpenMM simulation.
 
-`loadState` also takes a state that a plain OpenMM `Simulation` of the same system saved, so a system can be
-equilibrated without titration first. Such a file holds no protonation states: the sites keep the ones
-they have, and a warning says so.
+`state=` and `loadState` also take a state that a plain OpenMM `Simulation` of the same system saved, so a
+system can be equilibrated without titration first. Such a file holds no protonation states: the sites keep
+the ones they have, and a warning says so.
 
 A file the run cannot be continued from is refused before anything is loaded, and the simulation is
-left as it was: one written for other titration sites (other residues, or the same ones listed in
-another order; build the simulation with the sites, in the order, the file was saved with), and one in
-which a site sits between two states, as in a lambda window of a calibration. The error says how to
-load such a file as it is.
+left as it was (`state=` refuses it before the `System` is touched, so the call can be made again): one of
+another number of particles, one that holds the parameter of a force that the `System` does not have (the
+barostat or the restraints of the equilibration), one written for other titration sites (other
+residues, or the same ones listed in another order; build the simulation with the sites, in the order, the
+file was saved with), and one in which a site sits between two states, as in a lambda window of a
+calibration. The error says what to do, and how to load a file of the last kind as it is.
 
 Two ways of loading bypass all this, because they act on the Context alone: `sim.context.setState(...)`
 and `sim.context.loadCheckpoint(...)`. After either, `sim.protonation.pullCurrentState()` takes the

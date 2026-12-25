@@ -51,7 +51,7 @@ import warnings
 import xml.etree.ElementTree as ElementTree
 from collections import Counter
 from time import monotonic as _monotonic
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 import numpy as np
 from openmm.app import Simulation
 import openmm as mm
@@ -109,6 +109,136 @@ def _deserializedState(xml: str) -> mm.State:
             root.remove(node)
         xml = ElementTree.tostring(root, encoding="unicode")
     return mm.XmlSerializer.deserialize(xml)
+
+
+def _readState(file: Any) -> mm.State:
+    """The State in a file that ``saveState()`` wrote, given by its name, as a path object or opened."""
+    if isinstance(file, (str, os.PathLike)):
+        shown = f"'{os.fspath(file)}'"
+        with open(file, "rb") as handle:
+            data = handle.read()
+    elif callable(getattr(file, "read", None)):
+        shown = repr(file)
+        data = file.read()
+    else:
+        raise TypeError(f"A saved state is given by the name of its file, as a path object or as an open file, not "
+                        f"by {file!r}.")
+    if isinstance(data, bytes):
+        if data.startswith(_CHECKPOINT_MAGIC):
+            raise ValueError(f"{shown} is a checkpoint and not a state: loadCheckpoint() loads it.")
+        data = data.decode("utf-8", errors="replace")
+    try:
+        state = _deserializedState(data)
+    except Exception as error:
+        raise ValueError(f"{shown} holds no state that saveState() wrote ({error}).") from None
+    if not isinstance(state, mm.State):
+        raise ValueError(f"{shown} holds a serialized {type(state).__name__}, and not a state that saveState() wrote.")
+    return state
+
+
+def _contextParameters(system: mm.System) -> Optional[Set[str]]:
+    """
+    The names of the parameters that a Context of ``system`` has, or None where they cannot be told.
+
+    Asked of a Context made for the purpose, since a force names its own (a barostat's pressure, what a
+    ``CustomCVForce`` has inside). The Reference platform makes one of a large system in a fraction of
+    a second; one that it cannot make is left for the simulation's own Context to report.
+    """
+    try:
+        context = mm.Context(system, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName("Reference"))
+    except Exception:
+        return None
+    return set(context.getParameters())
+
+
+def _carriesStates(parameters: Mapping[str, float], what: str, lambdas: ProtonationLambdas, stacklevel: int) -> bool:
+    """
+    Whether the global parameters of a saved state or checkpoint hold the protonation states of the
+    sites of ``lambdas``.
+
+    ``False`` means that they hold none, which is said in a warning. Raises if they were written for
+    other sites, or with a site between two states. ``what`` is what the messages call the file, and
+    ``stacklevel`` the warning's, counted from the caller.
+    """
+    sites = lambdas.titrationSites
+    own = lambdas.names()
+    found = {name: value for name, value in parameters.items() if name.startswith(GLOBAL_PREFIX)}
+    advice = "Build the simulation with the sites, in the order, it was saved with."
+    if not found:
+        if own:
+            warnings.warn(
+                f"The {what} holds no protonation states (it was not saved by a constant-pH "
+                f"simulation of these sites): the coordinates are loaded and every site keeps "
+                f"the state it has, {[int(site.currentState) for site in sites]}.",
+                UserWarning, stacklevel=stacklevel + 1)
+        return False
+    if set(found) != set(own):
+        only_file = sorted(set(found) - set(own))
+        missing = sorted(set(own) - set(found))
+        raise ValueError(
+            f"The {what} was written for other titration sites than this simulation's: "
+            + "; ".join(part for part in (
+                f"it holds {', '.join(only_file)}, which this simulation does not have"
+                if only_file else "",
+                f"it lacks {', '.join(missing)}" if missing else "") if part)
+            + ". " + advice)
+    saved_sites = parameters.get(SITES_PARAMETER)
+    if saved_sites is not None and saved_sites != lambdas.identity():
+        raise ValueError(
+            f"The {what} was written for other titration sites than this simulation's: its "
+            f"protonation states go by the same names, but they are those of other residues, or "
+            f"of the same ones in another order, and would land on the wrong sites. " + advice)
+    states = lambdas.decode(found)
+    between = [index for index, state in enumerate(states) if state is None]
+    if between:
+        raise ValueError(
+            f"In the {what}, "
+            + "; ".join(
+                f"site {index} ({sites[index].residueName}, residue {sites[index].residueIndex}) "
+                f"sits between two protonation states ("
+                + ", ".join(f"{name} = {found[name]:g}" for name in lambdas.siteNames(index))
+                + ")" for index in between)
+            + ". It was written in a lambda window of a calibration or while a switch was under "
+              "way, so it holds no protonation state to continue from. To load it as it is, "
+              "without touching the sites' states, use the base class's method, "
+              f"openmm.app.Simulation.{'loadState' if what == 'state file' else 'loadCheckpoint'}"
+              "(simulation, file).")
+    return True
+
+
+def _checkedState(file: Any, system: mm.System, lambdas: ProtonationLambdas,
+                  parametersOfContext: Callable[[], Optional[Set[str]]], stacklevel: int) -> Tuple[mm.State, bool]:
+    """
+    Read a file that ``saveState()`` wrote and check it against a simulation of ``system`` whose sites
+    are those of ``lambdas``, without loading anything.
+
+    Returns the State, and whether it holds the protonation states of the sites (:func:`_carriesStates`,
+    with its warning and its errors). What ``Context.setState()`` would refuse part way is refused here:
+    another number of particles, and a parameter that nothing in the System has.
+    ``parametersOfContext`` gives the names of those that there are.
+    """
+    state = _readState(file)
+    try:
+        particles = len(state.getPositions(asNumpy=True))
+    except Exception:                                   # serialized without its positions
+        particles = system.getNumParticles()
+    if particles != system.getNumParticles():
+        raise ValueError(f"The state file holds {particles} particles, and the System has {system.getNumParticles()}: "
+                         f"it is the state of another system.")
+    try:
+        parameters = dict(state.getParameters())
+    except Exception:                                   # serialized without its parameters
+        parameters = {}
+    foreign = {name for name in parameters if name != SITES_PARAMETER and not name.startswith(GLOBAL_PREFIX)}
+    if foreign:
+        there = parametersOfContext()
+        unknown = sorted(foreign - there) if there is not None else []
+        if unknown:
+            raise ValueError(
+                f"The state file holds {', '.join(unknown)}, which no force of the System has (MonteCarloPressure is "
+                f"a barostat's; that of a restraint has the name it was given). Add the force to the System or, if it "
+                f"was there for the equilibration only, delete the name from the <Parameters> of the file.")
+    return state, _carriesStates(parameters, "state file", lambdas, stacklevel + 1)
 
 
 def _checkpointParameters(data: bytes) -> Optional[Dict[str, float]]:
@@ -352,8 +482,8 @@ def _checkedInterval(value: Any, name: str = "titrationInterval") -> int:
 def _checkedSaveTarget(file: Any, name: str, nothing: Any) -> Any:
     """
     Return what ``saveCheckpoint()`` and ``saveState()`` take for a file, a name or an object with
-    ``write()``, or refuse what they could not write to. A path object is turned into its name,
-    which they do not take as it is. ``nothing`` is what the method writes, of length zero:
+    ``write()``, or refuse what they could not write to. A path object is turned into its name.
+    ``nothing`` is what the method writes, of length zero:
     ``b""`` for a checkpoint, which is bytes, and ``""`` for a state, which is text.
 
     Checked before a run that writes only at its end, because the base methods would find out
@@ -539,7 +669,8 @@ class CpHSimulation(Simulation):
                  referenceEnergies: Union[ReferenceEnergies, str, os.PathLike, None] = None,
                  seed: Optional[int] = None,
                  platform=None,
-                 platformProperties=None) -> None:
+                 platformProperties=None,
+                 state: Any = None) -> None:
         """
         Construct a CpH simulation object.
 
@@ -653,6 +784,15 @@ class CpHSimulation(Simulation):
             Compute platform (CUDA, OpenCL, CPU).
         platformProperties : dict, optional
             Platform-specific configuration.
+        state : str, os.PathLike or file, optional
+            A file that :meth:`saveState` wrote. The simulation starts from it as after
+            :meth:`loadState`: with its positions, velocities, box, step count and time, and with
+            the protonation states that it holds for the sites. A plain
+            :class:`openmm.app.Simulation` of the same system writes one as well, after an
+            equilibration without titration say; it holds no protonation states, the sites keep
+            the ones they have, and a warning says so. The temperature and the pressure of a
+            barostat come from the file. The pH does not, and the random numbers do not go on
+            from it: a run that is given the ``seed`` of the one before repeats its random numbers.
 
         Raises
         ------
@@ -664,7 +804,7 @@ class CpHSimulation(Simulation):
             anything else that is neither a table nor a path.
         FileNotFoundError
             If ``referenceEnergies`` is a path that names no file, here or among the bundled
-            tables.
+            tables, or if there is no file ``state``.
         ValueError
             If no ``referenceEnergies`` are given and the bundled table of the simulation cannot
             be found or cannot serve it (see ``referenceEnergies``);
@@ -672,7 +812,8 @@ class CpHSimulation(Simulation):
             does not fit ``topology``: its residue index is no residue of the topology, an atom of
             one of its states is not the atom of that name in that residue (the sites were taken
             before the structure was last changed), the residue holds an atom that the states
-            do not name, or one name for two atoms, or a state names an atom twice.
+            do not name, or one name for two atoms, or a state names an atom twice; if the
+            simulation cannot start from ``state`` (see :meth:`loadState`).
         """
         seed = _resolveSeed(seed)
         decisions, dynamicsSeed = _seedStreams(seed)
@@ -771,6 +912,12 @@ class CpHSimulation(Simulation):
                     f"The table passed as referenceEnergies= says of itself what this simulation "
                     f"does not bear out: {'; '.join(differing)}. It is used as it is.",
                     UserWarning, stacklevel=2)
+
+        saved = None
+        if state is not None:
+            # Read and checked here, against the System as it was handed in; loaded at the end.
+            saved = _checkedState(state, system, ProtonationLambdas(titrationSites),
+                                  lambda: _contextParameters(system), stacklevel=2)
 
         # Locate the NonbondedForce up front: the per-state scaled 1-4 exceptions must be
         # reconstructed and the parameter offsets registered BEFORE the Context freezes.
@@ -913,6 +1060,9 @@ class CpHSimulation(Simulation):
             propagator.getPerDofVariableName(i) == NCMC_MOBILE_VARIABLE
             for i in range(propagator.getNumPerDofVariables()))
 
+        if saved is not None:
+            self._setState(*saved)
+
     @property
     def titrationSites(self) -> List[TitrationSite]:
         """The titration sites, in the order they were given. Every list with an entry for each
@@ -972,13 +1122,15 @@ class CpHSimulation(Simulation):
 
         Parameters
         ----------
-        file : str or file
-            The state file, or an open file-like object, as for the base method.
+        file : str, os.PathLike or file
+            The state file: its name, a path object, or the open file.
 
         Raises
         ------
         ValueError
-            If the file was written for other titration sites than this simulation's (other
+            If the file holds no state, or that of another number of particles, or a parameter of a
+            force that the System does not have (a barostat, a restraint);
+            if it was written for other titration sites than this simulation's (other
             residues, or the same ones in another order), or if a site sits between two states in it
             (it was written inside a lambda window of a calibration, or while a switch was under
             way).
@@ -1000,22 +1152,16 @@ class CpHSimulation(Simulation):
         <protonica.protonation.ProtonationController.pullCurrentState>` takes the protonation states
         over and nothing else: the freeze mask and the switch program are then the file's.
         """
-        if isinstance(file, str):
-            with open(file, "r") as handle:
-                xml = handle.read()
-        else:
-            xml = file.read()
-        state = _deserializedState(xml)
-        try:
-            parameters = dict(state.getParameters())
-        except Exception:                               # serialized without its parameters
-            parameters = {}
-        carried = self._checkSavedGlobals(parameters, "state file")     # nothing is loaded yet
+        self._setState(*_checkedState(file, self.system, self._lambdas,
+                                      lambda: set(self.context.getParameters()), stacklevel=2))
+
+    def _setState(self, state: mm.State, carried: bool) -> None:
+        """Load a State that :func:`_checkedState` has read, or leave the simulation as it was."""
         kept = self._switchSettings()
         backup = self.context.createCheckpoint()
         try:
             # OpenMM applies the coordinates and the step count first and may still refuse what
-            # follows (a parameter this System does not have), hence the way back.
+            # follows (the parameters of the integrators), hence the way back.
             self.context.setState(state)
             self._afterLoad(carried, kept)
         except BaseException:
@@ -1034,8 +1180,8 @@ class CpHSimulation(Simulation):
 
         Parameters
         ----------
-        file : str or file
-            The checkpoint file, or an open binary file-like object, as for the base method.
+        file : str, os.PathLike or file
+            The checkpoint file: its name, a path object, or the file opened for reading bytes.
 
         Raises
         ------
@@ -1053,14 +1199,14 @@ class CpHSimulation(Simulation):
         ``openmm.app.Simulation.loadCheckpoint(simulation, file)`` loads a checkpoint as it is,
         without the checks and without touching the sites' states.
         """
-        if isinstance(file, str):
+        if isinstance(file, (str, os.PathLike)):
             with open(file, "rb") as handle:
                 data = handle.read()
         else:
             data = file.read()
         held = _checkpointParameters(data)
         if held is not None:
-            carried = self._checkSavedGlobals(held, "checkpoint")       # nothing is loaded yet
+            carried = _carriesStates(held, "checkpoint", self._lambdas, stacklevel=2)     # nothing is loaded yet
         kept = self._switchSettings()
         backup = self.context.createCheckpoint()
         try:
@@ -1077,9 +1223,9 @@ class CpHSimulation(Simulation):
                     self.context.setParameter(name, _NOT_IN_CHECKPOINT)
                 self.context.loadCheckpoint(data)
                 loaded = self.context.getParameters()
-                carried = self._checkSavedGlobals(
+                carried = _carriesStates(
                     {name: loaded[name] for name in loaded.keys() if loaded[name] != _NOT_IN_CHECKPOINT},
-                    "checkpoint")
+                    "checkpoint", self._lambdas, stacklevel=2)
                 for name in marked:                                  # the marks go
                     if loaded[name] == _NOT_IN_CHECKPOINT:
                         self.context.setParameter(
@@ -1089,58 +1235,24 @@ class CpHSimulation(Simulation):
             self.context.loadCheckpoint(backup)
             raise
 
-    def _checkSavedGlobals(self, parameters: Dict[str, float], what: str) -> bool:
+    def saveState(self, file) -> None:
         """
-        Check the global parameters a saved state or checkpoint carries against this simulation.
+        Save the state of the simulation, protonation states included, for :meth:`loadState` or
+        ``state=`` to go on from.
 
-        Returns whether the file carries this simulation's protonation states. ``False`` means it
-        carries none, which is reported with a warning here, before anything is loaded. Raises if
-        the file was written for other sites, or with a site between two states.
+        As :meth:`openmm.app.Simulation.saveState`, to a file given by its name, as a path object or
+        opened for writing text.
         """
-        own = self._lambdas.names()
-        found = {name: value for name, value in parameters.items() if name.startswith(GLOBAL_PREFIX)}
-        advice = "Build the simulation with the sites, in the order, it was saved with."
-        if not found:
-            if own:
-                warnings.warn(
-                    f"The {what} holds no protonation states (it was not saved by a constant-pH "
-                    f"simulation of these sites): the coordinates are loaded and every site keeps "
-                    f"the state it has, {self.protonation.getStateVector()}.",
-                    UserWarning, stacklevel=3)
-            return False
-        if set(found) != set(own):
-            only_file = sorted(set(found) - set(own))
-            missing = sorted(set(own) - set(found))
-            raise ValueError(
-                f"The {what} was written for other titration sites than this simulation's: "
-                + "; ".join(part for part in (
-                    f"it holds {', '.join(only_file)}, which this simulation does not have"
-                    if only_file else "",
-                    f"it lacks {', '.join(missing)}" if missing else "") if part)
-                + ". " + advice)
-        saved_sites = parameters.get(SITES_PARAMETER)
-        if saved_sites is not None and saved_sites != self._lambdas.identity():
-            raise ValueError(
-                f"The {what} was written for other titration sites than this simulation's: its "
-                f"protonation states go by the same names, but they are those of other residues, or "
-                f"of the same ones in another order, and would land on the wrong sites. " + advice)
-        states = self._lambdas.decode(found)
-        between = [index for index, state in enumerate(states) if state is None]
-        if between:
-            sites = self.protonation.titrationSites
-            raise ValueError(
-                f"In the {what}, "
-                + "; ".join(
-                    f"site {index} ({sites[index].residueName}, residue {sites[index].residueIndex}) "
-                    f"sits between two protonation states ("
-                    + ", ".join(f"{name} = {found[name]:g}" for name in self._lambdas.siteNames(index))
-                    + ")" for index in between)
-                + ". It was written in a lambda window of a calibration or while a switch was under "
-                  "way, so it holds no protonation state to continue from. To load it as it is, "
-                  "without touching the sites' states, use the base class's method, "
-                  f"openmm.app.Simulation.{'loadState' if what == 'state file' else 'loadCheckpoint'}"
-                  "(simulation, file).")
-        return True
+        super().saveState(os.fspath(file) if isinstance(file, os.PathLike) else file)
+
+    def saveCheckpoint(self, file) -> None:
+        """
+        Save a checkpoint of the simulation, protonation states included, for :meth:`loadCheckpoint`.
+
+        As :meth:`openmm.app.Simulation.saveCheckpoint`, to a file given by its name, as a path object
+        or opened for writing bytes. It is read on the same kind of machine, by the same OpenMM.
+        """
+        super().saveCheckpoint(os.fspath(file) if isinstance(file, os.PathLike) else file)
 
     def _switchSettings(self):
         """

@@ -5,14 +5,17 @@ A saved state holds every site's protonation state, in the global parameters the
 next to the coordinates. ``CpHSimulation.loadState`` and ``loadCheckpoint`` read those states back
 into the sites' bookkeeping, keep what belongs to the simulation and not to the file (the freeze
 mask, the switching program, the structural integrator as the current one), and refuse a file they
-cannot continue from without changing anything. The base methods restore the Context alone, after
+cannot continue from without changing anything. ``state=`` of the constructor starts a simulation
+from such a file, and refuses one before the System is touched. The base methods restore the Context alone, after
 which the next ``run`` or ``titrate`` puts every site back into the state the simulation was built in.
 
 Because a load makes the Context's states the simulation's, a switch must never leave an undecided
 move in the Context: the last tests interrupt one and check that it is rolled back.
 """
+import io
 import itertools
 import os
+import pathlib
 import re
 import struct
 import warnings
@@ -422,24 +425,29 @@ def test_a_refused_file_leaves_a_context_without_positions_without_them(tmp_path
         target.context.getState(getEnergy=True)
 
 
+def _rewritten(path, old, new):
+    """Change one place of a state file."""
+    with open(path) as handle:
+        xml = handle.read()
+    assert xml.count(old) == 1
+    with open(path, "w") as handle:
+        handle.write(xml.replace(old, new))
+    return path
+
+
 def test_a_state_file_openmm_refuses_part_way_is_taken_back(tmp_path):
-    """OpenMM sets the coordinates and the step count before it reaches a parameter this System
-    does not have; the simulation is put back as it was."""
+    """OpenMM sets the coordinates and the step count before it reaches the parameters of the
+    integrators, here those of one integrator too few; the simulation is put back as it was."""
     saved = _simulation()
     saved.protonation.setStateVector([1, 2])
     saved.step(4)
-    path = _save(saved, "state", tmp_path)
-    with open(path) as handle:
-        xml, found = re.subn("<Parameters ", '<Parameters not_in_this_system="1" ', handle.read())
-    assert found == 1
-    with open(path, "w") as handle:
-        handle.write(xml)
+    path = _rewritten(_save(saved, "state", tmp_path), "<IntegratorParameters/>", "")
 
     target = _simulation()
     target.protonation.setStateVector([0, 1])
     target.step(2)
     before = _fingerprint(target)
-    with pytest.raises(mm.OpenMMException, match="not_in_this_system"):
+    with pytest.raises(mm.OpenMMException, match="wrong number of integrators"):
         target.loadState(path)
     assert _fingerprint(target) == before
 
@@ -549,6 +557,182 @@ def test_a_state_that_a_plain_simulation_saved_is_loaded(tmp_path, integrator, o
     assert simulation.compoundIntegrator.getCurrentIntegrator() == MD_INTEGRATOR_INDEX
     simulation.run(2)
     simulation.titrate()
+
+
+# ---------------------------------------------------------------------------
+# A simulation that starts from a saved state (state= of the constructor)
+# ---------------------------------------------------------------------------
+
+def _started(state, system=None, **settings):
+    """The simulation of these tests, built to start from ``state``."""
+    pieces = _pieces()
+    return _built(pieces[1], system or pieces[0], _sites(), positions=False, state=state, **settings)
+
+
+def _plain(system=None, steps=5):
+    """A plain OpenMM simulation of the same system, a few steps after its start."""
+    pieces = _pieces()
+    simulation = app.Simulation(pieces[1], system or pieces[0], mm.LangevinMiddleIntegrator(
+        300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond), REFERENCE)
+    simulation.context.setPositions(_POSITIONS)
+    simulation.context.setVelocitiesToTemperature(300 * unit.kelvin, 3)
+    simulation.step(steps)
+    return simulation
+
+
+@pytest.mark.parametrize("given", ["name", "path", "opened"])
+def test_a_simulation_starts_from_a_saved_state(tmp_path, given):
+    saved = _simulation(propagationSteps=4, freeze=None)
+    saved.setProtonationStates([1, 2])
+    saved.step(7)
+    name = _save(saved, "state", tmp_path)
+    with open(name) as handle:
+        started = _started({"name": name, "path": pathlib.Path(name), "opened": handle}[given])
+    # As after loadState(), which is tested above: the file's coordinates, step and states, and the
+    # freeze mask and the program of this simulation.
+    loaded = _simulation()
+    loaded.loadState(name)
+    assert _fingerprint(started) == _fingerprint(loaded)
+    assert started.currentStep == 7 and started.getProtonationStates() == [1, 2]
+    assert started.context.getState().getTime() == saved.context.getState().getTime()
+    assert _energy(started) == pytest.approx(_energy(saved), rel=1e-12)
+    started.run(2)
+    started.titrate()
+
+
+def test_a_simulation_starts_from_the_state_of_a_plain_one(tmp_path):
+    plain = _plain()
+    path = str(tmp_path / "equilibrated.xml")
+    plain.saveState(path)
+    system, topology = _pieces()
+    sites = _sites()
+    sites[1].currentState = 2
+    with pytest.warns(UserWarning, match=r"holds no protonation states .* every site keeps the state it has, \[0, 2\]"):
+        started = _built(topology, system, sites, positions=False, state=path)
+    states = [one.context.getState(getPositions=True, getVelocities=True) for one in (plain, started)]
+    assert np.array_equal(*(state.getPositions(asNumpy=True)._value for state in states))
+    assert np.array_equal(*(state.getVelocities(asNumpy=True)._value for state in states))
+    assert started.currentStep == 5
+    assert started.getProtonationStates() == started.protonation.getContextStateVector() == [0, 2]
+
+
+def _of_another_system(directory):
+    system = mm.System()
+    system.addParticle(1.0)
+    simulation = app.Simulation(app.Topology(), system, mm.VerletIntegrator(0.001), REFERENCE)
+    simulation.context.setPositions([mm.Vec3(0, 0, 0)])
+    path = str(directory / "another.xml")
+    simulation.saveState(path)
+    return path
+
+
+def _with_a_restraint(directory):
+    system = _pieces()[0]
+    restraint = mm.CustomExternalForce("k_restraint*x^2")
+    restraint.addGlobalParameter("k_restraint", 5.0)
+    restraint.addParticle(0)
+    system.addForce(restraint)
+    path = str(directory / "restrained.xml")
+    _plain(system).saveState(path)
+    return path
+
+
+def _written(directory, content):
+    path = directory / "file"
+    path.write_bytes(content)
+    return str(path)
+
+
+#: What a simulation cannot start from, how it is made, and what the error says.
+UNFIT = {
+    "missing": (lambda d: str(d / "nothing.xml"), FileNotFoundError, "nothing.xml"),
+    "no state": (lambda d: _written(d, b"positions"), ValueError, r"file' holds no state that saveState\(\) wrote"),
+    "no text": (lambda d: _written(d, b"\xff\x00\x80"), ValueError, r"file' holds no state that saveState\(\) wrote"),
+    "a System": (lambda d: _written(d, mm.XmlSerializer.serialize(_pieces()[0]).encode()), ValueError,
+                 "holds a serialized System, and not a state"),
+    "a checkpoint": (lambda d: _save(_simulation(), "checkpoint", d), ValueError,
+                     r"saved\.chk' is a checkpoint and not a state: loadCheckpoint\(\) loads it"),
+    "a State": (lambda d: _simulation().context.getState(getPositions=True), TypeError, "by the name of its file"),
+    "another system": (_of_another_system, ValueError, "holds 1 particles, and the System has 6"),
+    "other sites": (lambda d: _save(_simulation(only_first=True), "state", d), ValueError, "other titration sites"),
+    "a restraint": (_with_a_restraint, ValueError, r"holds k_restraint, which no force of the System has"),
+}
+
+
+@pytest.mark.parametrize("unfit", UNFIT)
+def test_what_a_simulation_cannot_start_from_is_refused_before_the_system_is_touched(tmp_path, unfit):
+    made, error, message = UNFIT[unfit]
+    state = made(tmp_path)
+    system, topology = _pieces()
+    untouched = mm.XmlSerializer.serialize(system)
+    with pytest.raises(error, match=message):
+        _started(state, system)
+    assert mm.XmlSerializer.serialize(system) == untouched
+    _built(topology, system, _sites())                      # so that the call can be made again
+    # ... and loadState() refuses the same, and leaves the simulation as it was.
+    simulation = _simulation(states=[1, 1])
+    before = _fingerprint(simulation)
+    with pytest.raises(error, match=message):
+        simulation.loadState(state)
+    assert _fingerprint(simulation) == before
+
+
+def test_the_parameters_that_the_system_has_come_from_the_file(tmp_path):
+    """A barostat names its own, and so does what a CustomCVForce has inside: no list of the forces'
+    parameters has them."""
+    def pieces(pressure, strength):
+        system, _ = _pieces()
+        system.setDefaultPeriodicBoxVectors([5, 0, 0], [0, 5, 0], [0, 0, 5])
+        system.getForce(0).setNonbondedMethod(mm.NonbondedForce.CutoffPeriodic)
+        system.addForce(mm.MonteCarloBarostat(pressure, 300.0))
+        inner = mm.CustomBondForce("k_inner*r")
+        inner.addGlobalParameter("k_inner", strength)
+        inner.addBond(0, 5)
+        collective = mm.CustomCVForce("q")
+        collective.addCollectiveVariable("q", inner)
+        system.addForce(collective)
+        return system
+    path = str(tmp_path / "npt.xml")
+    _plain(pieces(2.0, 0.5)).saveState(path)
+    with pytest.warns(UserWarning, match="holds no protonation states"):
+        started = _started(path, pieces(1.0, 0.25))
+    assert started.context.getParameter("MonteCarloPressure") == 2.0
+    assert started.context.getParameter("k_inner") == 0.5
+
+
+def test_a_system_that_the_probe_cannot_take_is_left_to_openmm(tmp_path):
+    from protonica.cphsimulation import _contextParameters
+    system, _ = _pieces()
+    system.addParticle(1.0)                                  # that the NonbondedForce does not have
+    assert _contextParameters(system) is None
+    path = _rewritten(_save(_simulation(), "state", tmp_path), "<Parameters ", '<Parameters another="1" ')
+    with pytest.raises(mm.OpenMMException, match="NonbondedForce must have exactly as many particles"):
+        xml = pathlib.Path(path).read_text().replace("<Positions>", '<Positions><Position x="0" y="0" z="0"/>', 1)
+        _started(io.StringIO(xml.replace("<Velocities>", '<Velocities><Velocity x="0" y="0" z="0"/>', 1)), system)
+
+
+def test_the_warning_of_a_state_without_states_names_the_line_that_loads_it(tmp_path):
+    state = str(tmp_path / "plain.xml")
+    _plain().saveState(state)
+    simulation = _simulation()
+    checkpoint = _without(_save(simulation, "checkpoint", tmp_path), "checkpoint",
+                          simulation._lambdas.names() + [SITES_PARAMETER])
+    for load in (lambda: simulation.loadState(state), lambda: simulation.loadCheckpoint(checkpoint),
+                 lambda: CpHSimulation(None, _pieces()[0], createCpHMDIntegrator(), _sites(), platform=REFERENCE,
+                                       moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_GREF, state=state)):
+        with pytest.warns(UserWarning, match="holds no protonation states") as caught:
+            load()
+        assert [warning.filename for warning in caught] == [__file__]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_path_object_does_for_the_name_of_a_file(tmp_path, kind):
+    simulation = _simulation(states=[1, 2])
+    path = tmp_path / "saved"
+    (simulation.saveState if kind == "state" else simulation.saveCheckpoint)(path)
+    simulation.setProtonationStates([0, 0])
+    _load(simulation, kind, path)
+    assert simulation.getProtonationStates() == [1, 2]
 
 
 @pytest.mark.parametrize("kind, readable", [("state", True), ("checkpoint", True), ("checkpoint", False)])
