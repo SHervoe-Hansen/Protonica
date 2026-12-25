@@ -31,7 +31,7 @@ def _simulation(titrationInterval=5, pH=7.0, seed=21, **settings):
                         moveSet=MoveSet(pairProbability=0.0), pH=pH, seed=seed,
                         engine=NCMCEngine(perturbationSteps=2, propagationSteps=2),
                         titrationInterval=titrationInterval, **settings)
-    sim.titration.grefMap["residues"]["AS4"] = {"default": 0.0}
+    sim.setReferenceEnergy("AS4", 0.0)
     sim.context.setPositions(_LINE)
     sim.context.setVelocitiesToTemperature(300 * unit.kelvin, sim.random.randrange(1, 2**31))
     return sim

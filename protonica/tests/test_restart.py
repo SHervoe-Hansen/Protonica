@@ -31,13 +31,13 @@ from protonica.offsets import SITES_PARAMETER
 from protonica.reporters import ProtonationReporter
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 from protonica.ncmc import NCMCEngine
+from protonica.referenceenergies import ReferenceEnergies
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
 KINDS = ("state", "checkpoint")
 
 # Reference energies for the hand-built sites below, so that no test depends on the shipped tables.
-_GREF = {"metadata": {"units": "kJ/mol"},
-         "residues": {"AS4": {"default": 0.0}, "HIP": {"HD1": 0.0, "HE2": 0.0}}}
+_GREF = ReferenceEnergies({"AS4": 0.0, "HIP": {"HD1": 0.0, "HE2": 0.0}})
 
 # Six particles on a line, 0.4 nm apart: far enough for the Lennard-Jones spheres not to overlap.
 _POSITIONS = [mm.Vec3(0.4 * i, 0.0, 0.0) for i in range(6)] * unit.nanometer

@@ -18,6 +18,7 @@ from openmm import unit as u
 
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
+from protonica.referenceenergies import ReferenceEnergies
 from protonica.tests._offset_reads import effective_charge
 from protonica.titration import assignMacrostates, protonationBias, _toggling_protons
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
@@ -425,11 +426,23 @@ def test_protonation_bias_raises_without_pka():
                          [site], pka, gref, pH=7.0, rtEnergy=_RT)
 
 
-def test_titration_manager_loads_gref_map(dummy_simulation):
+def test_the_manager_takes_a_table_and_nothing_else_for_one(dummy_simulation):
+    # CpHSimulation makes a table of a path; the manager, constructed directly, takes the table.
+    from protonica.titration import TitrationManager
+    with pytest.raises(TypeError, match="referenceEnergies must be a ReferenceEnergies or None, got dict"):
+        TitrationManager(dummy_simulation,
+                         referenceEnergies={"metadata": {"units": "kJ/mol"}, "residues": {}})
+    table = ReferenceEnergies({"ASP": 2.5})
+    manager = TitrationManager(dummy_simulation, referenceEnergies=table)
+    assert manager.referenceEnergies == table and manager.referenceEnergies is not table
+
+
+def test_titration_manager_loads_the_reference_energies(dummy_simulation):
     tm = dummy_simulation.titration
     assert tm.referenceModel == "charge_accumulation"
-    assert tm.grefMap["metadata"]["units"] == "kJ/mol"
-    assert "HIP" in tm.grefMap["residues"]
+    assert isinstance(tm.referenceEnergies, ReferenceEnergies)
+    assert tm.referenceEnergies.model == "charge_accumulation"
+    assert "HIP" in tm.referenceEnergies.getResidues()
 
 
 def test_unknown_reference_model_raises():
@@ -538,7 +551,7 @@ def _accept_sim(pH):
     # log_q terms: the site's dG_ref is otherwise a constant bias, and the shipped calibrated default
     # (AS4 ~ -155 kJ/mol) would swamp the terms under test. (protonationBias itself is exercised
     # against real dG_ref elsewhere.)
-    sim.titration.grefMap["residues"]["AS4"] = {"default": 0.0}
+    sim.setReferenceEnergy("AS4", 0.0)
     return sim
 
 
@@ -563,7 +576,7 @@ def test_acceptMove_matches_independent_log_accept():
     work = 8.0 * u.kilojoule_per_mole
     rt = sim._RT()
     bias = protonationBias(proposal, sim._titration_data.titrationSites,
-                            sim.titration.pKaMap, sim.titration.grefMap, 5.0, rt)
+                            sim.titration.pKaMap, sim.getReferenceEnergies().asDict(), 5.0, rt)
     expected = float(-(work / rt) - (bias / rt))         # log_q = 0
     sim.random.seed(777)                                  # the simulation's own generator decides
     draw = math.log(sim.random.random())

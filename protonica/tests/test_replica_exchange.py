@@ -21,6 +21,7 @@ from protonica.cphsimulation import CpHSimulation
 from protonica.hybrid import HybridGBEngine
 from protonica.integrator import createCpHMDIntegrator
 from protonica.io import loadLog
+from protonica.referenceenergies import ReferenceEnergies
 from protonica.reporters import ProtonationReporter
 from protonica.replica_exchange import (LN10, ExchangeLog, PHReplicaExchange, attemptExchanges,
                                         exchangeLogProbability, loadExchangeLog, main)
@@ -127,7 +128,7 @@ class _ThreadComm:
 
 
 def test_replicas_swap_ph_consistently_and_log_it(tmp_path):
-    table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": -141.0}}}
+    table = ReferenceEnergies({"AS4": -141.0})
     ladder = [2.0, 3.0, 4.0]
     shared = _ThreadComm._Shared(len(ladder))
     results, errors = {}, []
@@ -652,7 +653,7 @@ def test_command_line_prints_acceptance_and_round_trips(tmp_path, capsys):
 
 
 def test_exchange_log_agrees_with_what_the_replicas_logged(tmp_path):
-    table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": -141.0}}}
+    table = ReferenceEnergies({"AS4": -141.0})
     path = str(tmp_path / "exchange.log")
 
     def body(comm):
@@ -693,7 +694,7 @@ def test_exchange_log_agrees_with_what_the_replicas_logged(tmp_path):
 
 def _replica():
     """One aspartate in vacuum on the hybrid engine, with a sweep every two steps, ready to run."""
-    table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": -141.0}}}
+    table = ReferenceEnergies({"AS4": -141.0})
     system, topology, positions, sites = _vacuum_compound("AS4")
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         engine=HybridGBEngine(relaxationSteps=2), referenceEnergies=table,

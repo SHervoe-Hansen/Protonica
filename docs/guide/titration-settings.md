@@ -37,21 +37,40 @@ at construction (see {doc}`net-charge`). Use the default `charge_accumulation` s
 work.
 ```
 
-The loaded energies reside in `sim.titration.grefMap` as a nested dictionary in kJ/mol, and can be
-overridden in place before a run. This is convenient for trying a fresh calibration without editing the
-shipped file:
+The simulation keeps a copy of the table as its own. A value of it is read with
+`sim.getReferenceEnergy(...)` and changed with `sim.setReferenceEnergy(...)`, as a number in kJ/mol or
+an `openmm.unit` quantity, at any time between sweeps. This is convenient for trying a fresh
+calibration without editing the shipped file:
 
 ```python
-sim.titration.grefMap["residues"]["AS4"]["default"] = -154.7   # kJ/mol
+sim.setReferenceEnergy("AS4", -154.7)                  # kJ/mol; a residue goes by the key of its site
+sim.setReferenceEnergy("HIP", -66.6, proton="HE2")     # histidine has a value for each of its protons
+sim.getReferenceEnergies().save("my_energies.json")    # the table in force, written as a file
 ```
+
+A table of your own is given whole when the simulation is built, as a
+{class}`~protonica.referenceenergies.ReferenceEnergies` or as the path of its file, and is then used in
+place of the shipped one:
+
+```python
+from protonica.referenceenergies import ReferenceEnergies
+
+sim = CpHSimulation(..., referenceEnergies="my_energies.json")
+sim = CpHSimulation(..., referenceEnergies=ReferenceEnergies(
+    {"AS4": -160.8, "HIP": {"HD1": -79.9, "HE2": -66.6}}))
+```
+
+Neither a checkpoint nor a saved state holds the table, so a script that continues a run gives it
+again.
 
 ## pKa values
 
-The experimental model-compound pKa values are read from `protonica/data/pKa.json` and held in
-`sim.titration.pKaMap`. They can be overridden in the same way:
+The experimental model-compound pKa values are read from `protonica/data/pKa.json`. The simulation
+hands them out with `sim.getReferencePKas()` and `sim.getReferencePKa(...)`, and they are changed like
+the energies:
 
 ```python
-sim.titration.pKaMap["residues"]["CYS"]["default"] = 9.0
+sim.setReferencePKa("CYS", 9.0)
 ```
 
 Each value is keyed by the proton its deprotonation removes, with `"default"` standing for every
@@ -61,15 +80,21 @@ HD1 to become HIE (6.5), and `"HE2"` that of HIP losing HE2 to become HID (7.1).
 experimental assignment, in which HIE, the Nε2-H tautomer, is the favoured neutral form (Tanokura,
 *Biochim. Biophys. Acta* 742, 576, 1983). Amber's constant-pH implementation has the two values the
 other way round, 6.5 for HIP to HID and 7.1 for HIP to HIE, so exchange them when a histidine is to be
-compared with an Amber run.
+compared with an Amber run:
+
+```python
+sim.setReferencePKa("HIP", 7.1, proton="HD1")
+sim.setReferencePKa("HIP", 6.5, proton="HE2")
+```
 
 One caveat is worth stating. Which microstates are grouped into one macrostate follows the entries of
 this table and not the values they hold: the protons that share an entry, such as the four placements
 of a carboxylate's proton under `"default"`, are one form, and protons that have an entry each, such as
-histidine's two, are forms of their own, also where the two values are equal. The grouping is computed
-once, when the simulation is constructed. Overriding a value afterwards shifts the acceptance bias
-immediately, because it is read live, and leaves the grouping as it should be; an entry added for a
-proton that had none of its own does not regroup the states.
+histidine's two, are forms of their own, also where the two values are equal. Changing a value
+shifts the acceptance bias from the next move on, because it is read live, and leaves the grouping as
+it is. Giving a proton its first value of its own, where the residue's `"default"` served it, makes an
+entry: the states that carry that proton are a form of their own from then on, and `setReferencePKa`
+says so in a warning.
 
 ## The move set
 

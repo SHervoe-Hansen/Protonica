@@ -55,6 +55,7 @@ from protonica.calibration import (
     _window_delta,
     _logmeanexp,
 )
+from protonica.referenceenergies import ReferenceEnergies
 from ._amber_inputs import amber_input
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -449,7 +450,7 @@ def test_the_validation_run_is_dynamics_and_then_a_sweep_for_every_sample():
     assert sweeps == [3, 6, 9, 12, 15, 18, 21, 24] and sim.currentStep == 24
     assert fraction == sum(held) / 8
     assert sim.pH == 4.0 and sim.titrationInterval == 7
-    assert sim.titration.grefMap["residues"]["AS4"]["default"] == 1.5
+    assert sim.getReferenceEnergy("AS4") == 1.5
 
 
 def test_the_validation_run_gives_the_context_a_state_set_by_hand_before_anything_runs():
@@ -540,6 +541,50 @@ def test_the_shipped_label_is_refused_for_states_another_file_brings(tmp_path, m
     assert not out.exists()
 
 
+@pytest.mark.parametrize("supplied", [None, 7.0])
+def test_a_calibration_gives_a_channel_its_estimate_unless_the_caller_supplied_a_value(monkeypatch, supplied):
+    # A validation run proposes moves on every site of a structure, so each has a value by then:
+    # its fresh estimate, or the value the caller's own table holds for the channel, which is left
+    # alone. The table a calibration starts from is blank and carries the label of its model.
+    import protonica.calibration as calibration
+    pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
+    seen = []
+
+    def estimate(simulation, protocol, siteIndex=0, **_settings):
+        seen.append(simulation)
+        return {"default": (2.0, 0.1)}
+
+    monkeypatch.setattr(calibration, "calibrateSite", estimate)
+    solvation = dict(_CHEAP_SOLVATION, minimize=False)
+    if supplied is not None:
+        solvation["referenceEnergies"] = ReferenceEnergies({"CYS": supplied})
+    result = calibrateReferenceEnergies(
+        {"CYS": pdbs["CYS"]}, forcefieldFiles=[_XML, "tip3p.xml"],
+        protocol=CalibrationProtocol(**_TINY), validate=False, solvation=solvation,
+        platform=Platform.getPlatformByName("Reference"), verbose=False)
+    assert result["CYS"]["default"].deltaG == 2.0
+    (simulation,) = seen
+    table = simulation.getReferenceEnergies()
+    if supplied is None:
+        assert table == ReferenceEnergies({"CYS": 2.0}, model="charge_accumulation")
+    else:
+        assert table == ReferenceEnergies({"CYS": 7.0})
+
+
+def test_a_calibration_stops_at_an_estimate_that_is_no_number(monkeypatch):
+    # Before anything is validated with it, and with the compound and the channel in the message.
+    import protonica.calibration as calibration
+    pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
+    monkeypatch.setattr(calibration, "calibrateSite",
+                        lambda *_arguments, **_settings: {"default": (float("nan"), 0.1)})
+    with pytest.raises(ValueError, match="CYS: the estimator gave nan for CYS:default"):
+        calibrateReferenceEnergies(
+            {"CYS": pdbs["CYS"]}, forcefieldFiles=[_XML, "tip3p.xml"],
+            protocol=CalibrationProtocol(**_TINY), validate=False,
+            solvation=dict(_CHEAP_SOLVATION, minimize=False),
+            platform=Platform.getPlatformByName("Reference"), verbose=False)
+
+
 def test_a_calibration_of_the_hybrid_engine_is_labelled_with_its_reference_model(monkeypatch):
     # The hybrid engine reads its reference energies from a file named after its GB model, so that
     # is the label a calibration of it carries unless the caller names one. Only the hybrid engine
@@ -551,7 +596,7 @@ def test_a_calibration_of_the_hybrid_engine_is_labelled_with_its_reference_model
         """Raised in place of building the box, once the label is in the keywords."""
 
     def build(*_arguments, **settings):
-        raise Built(settings["referenceEnergies"]["metadata"]["model"])
+        raise Built(settings["referenceEnergies"].model)
 
     monkeypatch.setattr(calibration, "buildSolvatedModelCompound", build)
     pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
@@ -601,7 +646,7 @@ def _sites_of(source, forcefield=_XML, **selection):
     simulation = buildSolvatedModelCompound(
         source, CpHForceField(forcefield), extraForcefieldFiles=["tip3p.xml"], padding=0.8,
         nonbondedCutoff=0.7, minimize=False, platform=Platform.getPlatformByName("Reference"),
-        referenceEnergies={"metadata": {"units": "kJ/mol"}, "residues": {}}, **selection)
+        referenceEnergies=ReferenceEnergies(), **selection)
     return [(site.residueIndex, site.residueName, site.referenceKey) for site in simulation.titrationSites]
 
 

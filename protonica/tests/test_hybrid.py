@@ -27,6 +27,7 @@ from protonica.integrator import createCpHMDIntegrator
 from protonica.modeller import CpHModeller
 from protonica.moves import Proposal, MoveSet
 from protonica.nonbondedexceptions import bindNonbondedExceptions
+from protonica.referenceenergies import ReferenceEnergies
 from protonica.tests._amber_inputs import AMBER_DIR, amber_input
 from protonica.tests.test_charge_states import parse_cpin
 
@@ -385,7 +386,7 @@ def test_hybrid_sweeps_follow_the_reference_energy(solvated_hybrid):
     # dG_ref enters as +nu*dG_ref, the correction that cancels the force field's own protonation
     # energy, so a large negative value favors protonation and a large positive one disfavors it.
     for dg_ref, protons in ((-1.0e4, 1), (1.0e4, 0)):
-        sim.titration.grefMap["residues"]["AS4"] = {"default": dg_ref}
+        sim.setReferenceEnergy("AS4", dg_ref)
         sim.resetAcceptanceCounts()
         for _ in range(60):
             sim.step(1)
@@ -477,11 +478,11 @@ def test_hybrid_defaults_load_the_shipped_obc1_calibration():
     system, topology, _positions, sites = _vacuum_compound("CYS")       # no carboxylate radius
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         engine=HybridGBEngine())
-    metadata = sim.titration.grefMap["metadata"]
-    assert metadata["model"] == "hybrid_obc1"
-    assert metadata["conditions"]["ionic_strength"] == pytest.approx(0.1)   # saltcon of the default
-    assert set(sim.titration.grefMap["residues"]) == {"AS4", "GL4", "HIP", "LYS", "TYR", "CYS"}
-    assert metadata["gb"]["carboxylate_radius_nm"] == pytest.approx(0.13)  # matches the default
+    table = sim.getReferenceEnergies()
+    assert table.model == "hybrid_obc1"
+    assert table.ionicStrength == pytest.approx(0.1)                        # saltcon of the default
+    assert set(table.getResidues()) == {"AS4", "GL4", "HIP", "LYS", "TYR", "CYS"}
+    assert table.asDict()["metadata"]["gb"]["carboxylate_radius_nm"] == pytest.approx(0.13)  # the default's
     system, topology, _positions, sites = _vacuum_compound("AS4")      # so Asp titrates by default
     CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                   engine=HybridGBEngine())
@@ -496,12 +497,12 @@ def test_hybrid_without_calibrated_reference_energies_is_refused():
 
 def test_in_memory_reference_energies_replace_the_file():
     system, topology, _positions, sites = _vacuum_compound("AS4")
-    table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": 1.5}}}
+    table = ReferenceEnergies({"AS4": 1.5})
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         referenceEnergies=table)
-    assert sim.titration.grefMap["residues"]["AS4"]["default"] == 1.5
-    table["residues"]["AS4"]["default"] = 9.9
-    assert sim.titration.grefMap["residues"]["AS4"]["default"] == 1.5   # copied, not aliased
+    assert sim.getReferenceEnergy("AS4") == 1.5
+    table.setReferenceEnergy("AS4", 9.9)
+    assert sim.getReferenceEnergy("AS4") == 1.5   # copied, not aliased
 
 
 # ---------------------------------------------------------------------------
@@ -523,7 +524,7 @@ def _mobile_temperature(sim):
 @pytest.mark.parametrize("thermostat", [True, False])
 def test_relaxation_propagator_is_langevin_only_when_asked(thermostat):
     system, topology, _positions, sites = _vacuum_compound("AS4")
-    table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": -120.0}}}
+    table = ReferenceEnergies({"AS4": -120.0})
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         engine=HybridGBEngine(relaxationThermostat=thermostat),
                         referenceEnergies=table)
@@ -609,7 +610,7 @@ def test_hybrid_refuses_a_reference_file_calibrated_at_another_salt(tmp_path, mo
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         engine=HybridGBEngine(saltConcentration=0.0,
                                                carboxylateRadius=None))
-    assert sim.titration.grefMap["residues"]["AS4"]["default"] == -120.0
+    assert sim.getReferenceEnergy("AS4") == -120.0
 
 
 @pytest.mark.parametrize("recorded,wanted,res,refused", [
@@ -652,8 +653,8 @@ def test_hybrid_model_compound_titrates_with_the_shipped_reference_energies():
         extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
         minimizeIterations=20, engine=HybridGBEngine(relaxationSteps=2), platform=REFERENCE,
     )
-    assert sim.titration.grefMap["metadata"]["model"] == "hybrid_obc1"
-    assert set(sim.titration.grefMap["residues"]["HIP"]) == {"HD1", "HE2"}
+    assert sim.getReferenceEnergies().model == "hybrid_obc1"
+    assert set(sim.getReferenceEnergies().getChannels("HIP")) == {"HD1", "HE2"}
     sim.pH = 6.4
     for _ in range(3):
         sim.step(2)

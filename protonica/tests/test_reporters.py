@@ -22,6 +22,7 @@ from protonica.hybrid import HybridGBEngine
 from protonica.integrator import createCpHMDIntegrator
 from protonica.io import (FRAME_LOG_FORMAT, PROTONATION_LOG_FORMAT, isFrameLog, isVoidRecord, loadLog,
                           readHeader)
+from protonica.referenceenergies import ReferenceEnergies
 from protonica.reporters import FrameLogReporter, ProtonationReporter
 from protonica.tests.test_hybrid import _vacuum_compound
 from protonica.tests.test_verbs import _simulation as _verbs_simulation
@@ -33,7 +34,7 @@ def _simulation(res="AS4", seed=None):
     """ACE-<res>-NME in vacuum with the hybrid engine; AS4 titrates within a few sweeps around pH 4.
     With a ``seed`` the run repeats: the simulation's own random numbers and its starting velocities."""
     system, topology, positions, sites = _vacuum_compound(res)
-    table = {"metadata": {"units": "kJ/mol"}, "residues": {res: {"default": -141.0}}}
+    table = ReferenceEnergies({res: -141.0})
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         engine=HybridGBEngine(relaxationSteps=2), referenceEnergies=table, seed=seed)
     sim.context.setPositions(positions)

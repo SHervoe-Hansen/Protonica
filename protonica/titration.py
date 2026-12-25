@@ -43,15 +43,17 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-import copy
 import json
 import math
+import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from openmm import unit as u
-from .titration_data import TitrationSite, _toggling_protons
+from .referenceenergies import ReferenceEnergies
+from .titration_data import TitrationSite, _toggling_names, _toggling_protons
 from .ncmc import cacheState, NCMCMove
 from .prescreen import InherentPKaPrescreen
+from ._quantities import checkedPH
 from .hybrid import GBSoluteModel, HybridGBMove, HybridGBEngine, defaultGBPlatform
 from .moves import MoveSet, Proposal
 
@@ -190,10 +192,15 @@ def protonationBias(proposal: Proposal, titrationSites: List[TitrationSite],
         for name, nu in toggling:
             pka = pka_res.get(name, pka_res.get("default"))
             if pka is None:
-                raise ValueError(f"No pKa defined for {key}:{name}.")
+                raise ValueError(
+                    f"No pKa defined for {key}:{name}. "
+                    f"simulation.setReferencePKa({key!r}, pKa, proton={name!r}) gives it one.")
             dg_ref = gref_res.get(name, gref_res.get("default"))
             if dg_ref is None:
-                raise ValueError(f"No reference energy defined for {key}:{name}.")
+                raise ValueError(
+                    f"No reference energy defined for {key}:{name}. A table that holds one is "
+                    f"passed as referenceEnergies=, or the value is set with "
+                    f"simulation.setReferenceEnergy({key!r}, energy, proton={name!r}).")
 
             bias += nu * (ln10 * rtEnergy * (pH - pka) + dg_ref * u.kilojoule_per_mole)
 
@@ -254,7 +261,7 @@ class TitrationManager:
     def __init__(self, simulation: Any, moveSet: Optional[MoveSet] = None,
                  referenceModel: Optional[str] = None,
                  forcefieldWater: str = "amber10_tip3p",
-                 referenceEnergies: Optional[Dict[str, Any]] = None,
+                 referenceEnergies: Optional[ReferenceEnergies] = None,
                  prescreen: Optional[InherentPKaPrescreen] = None) -> None:
         """
         Initializes the TitrationManager with a given simulation context.
@@ -287,11 +294,13 @@ class TitrationManager:
             at construction, as does a hybrid scheme with no calibrated file.
         forcefieldWater : str, default="amber10_tip3p"
             Force-field + water-model combination naming the reference-energy folder.
-        referenceEnergies : dict, optional
-            An in-memory reference-energy map in the file schema (``{"metadata": {"units":
-            "kJ/mol", ...}, "residues": {...}}``), used instead of the file named by
-            ``forcefieldWater`` / ``referenceModel``. It is deep-copied. For a calibration of
-            your own, or to build a simulation whose reference energies are about to be fitted.
+        referenceEnergies : ReferenceEnergies, optional
+            The table of reference energies, used instead of the file named by
+            ``forcefieldWater`` / ``referenceModel``. The manager keeps a copy
+            (:attr:`referenceEnergies`). For a calibration of your own, or to build a simulation
+            whose reference energies are about to be fitted. (A path or a mapping is what
+            :class:`~protonica.cphsimulation.CpHSimulation` makes a table of; the manager takes
+            the table.)
         prescreen : InherentPKaPrescreen, optional
             Pre-screen every non-null proposal on its inherent pKa before the switch is run (the
             two-step scheme of Chen and Roux, see :mod:`protonica.prescreen`): the switch runs with
@@ -332,11 +341,13 @@ class TitrationManager:
         gref_path = referenceEnergyPath(referenceModel, forcefieldWater, hybrid)
         try:
             if referenceEnergies is not None:
-                self.grefMap = copy.deepcopy(referenceEnergies)
-                gref_path = "the referenceEnergies map passed in"
+                if not isinstance(referenceEnergies, ReferenceEnergies):
+                    raise TypeError(f"referenceEnergies must be a ReferenceEnergies or None, got "
+                                    f"{type(referenceEnergies).__name__}.")
+                #: The table of reference energies in force: the manager's own copy.
+                self.referenceEnergies = referenceEnergies.copy()
             else:
-                with open(gref_path, 'r', encoding='utf-8') as file:
-                    self.grefMap = json.load(file)
+                self.referenceEnergies = ReferenceEnergies.load(gref_path)
         except FileNotFoundError as exc:
             if referenceModel.startswith("hybrid_"):
                 raise NotImplementedError(
@@ -363,8 +374,7 @@ class TitrationManager:
         if hybrid is not None and referenceEnergies is None:
             # The GB salt is part of what a hybrid reference energy is, and the file name does not
             # carry it, so a file calibrated at another salt would be silently wrong.
-            calibrated = (self.grefMap.get("metadata", {}).get("conditions", {})
-                          .get("ionic_strength"))
+            calibrated = self.referenceEnergies.ionicStrength
             if calibrated is not None and not math.isclose(
                     float(calibrated), hybrid.saltConcentration, abs_tol=1e-9):
                 raise ValueError(
@@ -379,7 +389,7 @@ class TitrationManager:
             from .hybrid import CARBOXYLATE_RESIDUES
             titrates_carboxylates = any(site.residueName in CARBOXYLATE_RESIDUES
                                         for site in self.titrationData.titrationSites)
-            calibrated = self.grefMap.get("metadata", {}).get("gb", {}).get(
+            calibrated = self.referenceEnergies.asDict()["metadata"].get("gb", {}).get(
                 "carboxylate_radius_nm")
             wanted = hybrid.carboxylateRadius
             same = (calibrated is None and wanted is None) or (
@@ -394,12 +404,7 @@ class TitrationManager:
                     f"(HybridGBEngine.carboxylateRadius), and it titrates AS4/GL4, whose "
                     f"reference energies depend on it. Match the calibration, or calibrate for "
                     f"this radius and pass the result as referenceEnergies.")
-        gref_units = self.grefMap.get("metadata", {}).get("units")
-        if gref_units != "kJ/mol":
-            raise ValueError(
-                f"Reference energies in {gref_path} are declared in {gref_units!r}; "
-                f"the acceptance expects 'kJ/mol'."
-            )
+        # (The unit of the energies, kJ/mol, is the table's to refuse: ReferenceEnergies does.)
 
         # Label every microstate with its macrostate (channel signature) so SingleSiteMove
         # collapses representationally degenerate microstates but keeps distinct tautomers
@@ -460,6 +465,94 @@ class TitrationManager:
         self.numAttempts = 0
         self.numAccepted = 0
         self.numSwitches = 0
+
+    # ------------------------------------------------------------------
+    # Reference energies and model pKa values
+    # ------------------------------------------------------------------
+
+    def _channel(self, residue: Any, proton: Optional[str], entry: Any, what: str) -> str:
+        """
+        The key a setter's value goes under, after its residue and its proton were checked
+        against the sites: ``"default"`` for ``proton=None``. ``entry`` is what the residue has
+        of the quantity ``what`` so far, by key.
+        """
+        sites = [site for site in self.titrationData.titrationSites if site.referenceKey == residue]
+        if not sites:
+            keys = sorted({site.referenceKey for site in self.titrationData.titrationSites})
+            raise ValueError(
+                f"No titration site of this simulation goes by {residue!r}; its sites go by "
+                f"{', '.join(keys) or 'none'}. (A residue is named by the key of its site: 'AS4', "
+                f"not 'ASP'.)")
+        # Every name the acceptance can ask a value for (see protonationBias).
+        titratable = sorted({name for site in sites for name in _toggling_names(site)})
+        if proton is None or proton == "default":
+            if titratable and all(entry.get(name) is not None for name in titratable):
+                raise ValueError(
+                    f"Every titratable proton of {residue} ({', '.join(titratable)}) has a {what} "
+                    f"of its own, so a default would serve none of them: name the proton "
+                    f"(proton=).")
+            return "default"
+        if proton not in titratable:
+            raise ValueError(
+                f"{proton!r} is no titratable proton of {residue}; its titratable protons are "
+                f"{', '.join(titratable) or 'none'}.")
+        return proton
+
+    def setReferenceEnergy(self, residue: str, energy: Any, proton: Optional[str] = None) -> None:
+        """Set a reference energy of the table in force; see
+        :meth:`CpHSimulation.setReferenceEnergy
+        <protonica.cphsimulation.CpHSimulation.setReferenceEnergy>`."""
+        table = self.referenceEnergies
+        entry = table._residueTable()["residues"].get(residue, {})
+        key = self._channel(residue, proton, entry, "reference energy")
+        table.setReferenceEnergy(residue, energy, proton=None if key == "default" else key)
+
+    def getReferencePKas(self) -> Dict[str, Dict[str, float]]:
+        """The model pKa values in force, as a copy; see :meth:`CpHSimulation.getReferencePKas
+        <protonica.cphsimulation.CpHSimulation.getReferencePKas>`."""
+        return {residue: {key: float(value) for key, value in entry.items() if value is not None}
+                for residue, entry in self.pKaMap.get("residues", {}).items()}
+
+    def getReferencePKa(self, residue: str, proton: Optional[str] = None) -> float:
+        """A model pKa in force, as the acceptance looks it up; see
+        :meth:`CpHSimulation.getReferencePKa
+        <protonica.cphsimulation.CpHSimulation.getReferencePKa>`."""
+        residues = self.getReferencePKas()
+        entry = residues.get(residue)
+        if entry is None:
+            raise KeyError(f"there is no pKa for residue {residue!r} (there is one for "
+                           f"{', '.join(residues) or 'none'})")
+        if proton is not None and proton in entry:
+            return entry[proton]
+        if "default" in entry:
+            return entry["default"]
+        if proton is None:
+            raise KeyError(f"residue {residue!r} has no default pKa, only one for each of "
+                           f"{', '.join(entry) or 'no proton'}: name the proton")
+        raise KeyError(f"residue {residue!r} has no pKa for proton {proton!r} and no default (it "
+                       f"has {', '.join(entry) or 'none'})")
+
+    def setReferencePKa(self, residue: str, pKa: float, proton: Optional[str] = None) -> None:
+        """Set a model pKa; see :meth:`CpHSimulation.setReferencePKa
+        <protonica.cphsimulation.CpHSimulation.setReferencePKa>`."""
+        if pKa is None:
+            raise TypeError("The pKa has to be a number, not None.")
+        value = checkedPH(pKa, "The pKa")
+        residues = self.pKaMap.setdefault("residues", {})
+        key = self._channel(residue, proton, residues.get(residue, {}), "pKa")
+        entry = residues.setdefault(residue, {})
+        makes = entry.get(key) is None                      # the call makes a channel
+        leaves = makes and key != "default" and entry.get("default") is not None
+        entry[key] = value
+        if makes:
+            # Which states are one macrostate follows the entries, so it is worked out again.
+            assignMacrostates(self.titrationData.titrationSites, self.pKaMap)
+        if leaves:
+            warnings.warn(
+                f"The proton {key} of {residue} had the pKa of the residue's default and has one of "
+                f"its own now. The states that carry it are a macrostate of their own from here "
+                f"on: which states are one form follows the entries of a residue's pKa, not the "
+                f"values they hold.", UserWarning, stacklevel=3)
 
     # ------------------------------------------------------------------
     # Move statistics
@@ -777,7 +870,7 @@ class TitrationManager:
             proposal,
             self.titrationData.titrationSites,
             self.pKaMap,
-            self.grefMap,
+            self.referenceEnergies._residueTable(),
             pH,
             rtEnergy,
         )

@@ -26,7 +26,6 @@ md_steps_per_sweep = 1000      # MD steps between titration attempts  (2 fs x 10
 
 # Imports
 import io
-import json
 import os
 import sys
 
@@ -120,6 +119,19 @@ try:
 except Exception:
     platform, properties = None, None
 
+# ---- Reference energies (dG_ref) ----------------------------------------
+# The dG_ref that anchor each residue's intrinsic pKa ship with Protonica, already calibrated for the
+# amber10 / TIP3P combination used here, so the pKa are quantitative out of the box. To run on your
+# own calibration instead (dev/run_calibration.py, or a different force field / water model), drop
+# its reference_energies.json next to this script: the simulation then takes that table in place of
+# the shipped one.
+reference = os.path.join(_HERE, "reference_energies.json")
+if os.path.exists(reference):
+    print(f"Using dG_ref from {os.path.basename(reference)} (in place of the shipped calibration)")
+else:
+    reference = None                                 # the shipped table
+    print("Using Protonica's shipped dG_ref (calibrated for amber10 / TIP3P)")
+
 # The constant-pH simulation ties topology, system, integrator and titratable sites together.
 # freeze=None lets the WHOLE system relax during each NCMC switch -- the narrowest work
 # distributions and the highest acceptance -- and is legal exactly because the move set
@@ -132,24 +144,12 @@ except Exception:
 sim = CpHSimulation(modeller.topology, system, integrator, sites,
                     titrationInterval=md_steps_per_sweep,
                     platform=platform, platformProperties=properties, engine=NCMCEngine(freeze=None),
-                    moveSet=MoveSet(pairProbability=0.0))
+                    moveSet=MoveSet(pairProbability=0.0), referenceEnergies=reference)
 sim.context.setPositions(modeller.positions)
 # The simulation drew a seed for its random numbers (none was passed); with seed= that number, a
 # simulation built on the same structure draws them again.
 print(f"Seed of this run's random numbers: {sim.seed}")
 
-# ---- Reference energies (dG_ref) ----------------------------------------
-# The dG_ref that anchor each residue's intrinsic pKa ship with Protonica, already calibrated for the
-# amber10 / TIP3P combination used here, so the pKa are quantitative out of the box. To swap in your
-# own calibration instead (dev/run_calibration.py, or a different force field / water model), drop
-# its reference_energies.json next to this script and it overrides the shipped defaults.
-reference = os.path.join(_HERE, "reference_energies.json")
-if os.path.exists(reference):
-    with open(reference, encoding="utf-8") as handle:
-        sim.titration.grefMap["residues"].update(json.load(handle)["residues"])
-    print(f"Using dG_ref from {os.path.basename(reference)} (overrides the shipped calibration)")
-else:
-    print("Using Protonica's shipped dG_ref (calibrated for amber10 / TIP3P)")
 
 sim.pH = pH
 

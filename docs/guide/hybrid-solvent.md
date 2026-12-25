@@ -108,9 +108,10 @@ constructing a hybrid simulation with it raises `NotImplementedError`; calibrate
 `referenceEnergies`:
 
 ```python
+from protonica.referenceenergies import ReferenceEnergies
+
 sim = CpHSimulation(..., engine=HybridGBEngine(),
-                    referenceEnergies={"metadata": {"units": "kJ/mol"},
-                                        "residues": {"AS4": {"default": -120.0}}})
+                    referenceEnergies=ReferenceEnergies({"AS4": -120.0}))
 ```
 
 The calibration is the same two steps as for NCMC (see {doc}`calibration`), and the same functions carry
@@ -125,13 +126,13 @@ titrating at $\text{pH} = \text{p}K_\text{a}$ and refined, which measures the ch
 ```python
 from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompound,
                                    calibrateSite)
+from protonica.referenceenergies import ReferenceEnergies
 
 sim = buildSolvatedModelCompound(pdb, forcefield, extraForcefieldFiles=["tip3p.xml"],
                                     pressure=1.0 * u.bar, equilibrationSteps=50_000,
                                     engine=HybridGBEngine(), platform=platform,
                                     # blank: the table under calibration is the one being filled
-                                    referenceEnergies={"metadata": {"units": "kJ/mol"},
-                                                        "residues": {}})
+                                    referenceEnergies=ReferenceEnergies())
 estimates = calibrateSite(sim, CalibrationProtocol(equilibrationSteps=25_000,
                                                     productionSteps=1_000_000,
                                                     sampleInterval=500, numBootstrap=200))

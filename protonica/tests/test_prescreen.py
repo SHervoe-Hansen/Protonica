@@ -34,6 +34,7 @@ from protonica.integrator import createCpHMDIntegrator
 from protonica.moves import Proposal, MoveSet
 from protonica.ncmc import leapfrogReversedVelocities, NCMCEngine
 from protonica.prescreen import InherentPKaPrescreen
+from protonica.referenceenergies import ReferenceEnergies
 from protonica.titration import protonationBias
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 
@@ -116,14 +117,14 @@ def _energy_jump_kT(sim):
     return float((u_p - u_d) / sim._RT())
 
 
-ZERO_GREF = {"metadata": {"units": "kJ/mol"},
-             "residues": {"AS4": {"default": 0.0}, "HIP": {"default": 0.0}}}
+ZERO_GREF = ReferenceEnergies({"AS4": 0.0, "HIP": 0.0})
 
 
 def _bias_kT(sim, proposal):
     rt = sim._RT()
     tm = sim.titration
-    return float(protonationBias(proposal, tm.titrationData.titrationSites, tm.pKaMap, tm.grefMap,
+    return float(protonationBias(proposal, tm.titrationData.titrationSites, tm.pKaMap,
+                                  tm.referenceEnergies.asDict(),
                                   float(sim.pH), rt) / rt)
 
 
@@ -143,8 +144,7 @@ def test_inherent_term_is_the_pH_part_of_the_bias_by_default():
     rev = Proposal(sites=[0], oldStates=[1], newStates=[0])
     assert screen.inherentBiasKT(rev, sites, sim.titration.pKaMap, 5.3) == pytest.approx(-b)
     # the reference free energy is NOT part of the inherent term
-    sim2 = _live_sim(_as4_site(), pH=5.3, referenceEnergies={"metadata": {"units": "kJ/mol"},
-                                                              "residues": {"AS4": {"default": 10.0}}})
+    sim2 = _live_sim(_as4_site(), pH=5.3, referenceEnergies=ReferenceEnergies({"AS4": 10.0}))
     assert screen.inherentBiasKT(prop, sites, sim2.titration.pKaMap, 5.3) == pytest.approx(b)
     assert _bias_kT(sim2, prop) != pytest.approx(b)
 
@@ -441,7 +441,7 @@ def test_hybrid_engine_runs_stage1_before_its_gb_move(monkeypatch):
     from protonica.hybrid import HybridGBEngine
     from protonica.tests.test_hybrid import _vacuum_compound
     system, topology, positions, sites = _vacuum_compound("AS4")
-    table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": 1.5}}}
+    table = ReferenceEnergies({"AS4": 1.5})
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         engine=HybridGBEngine(), referenceEnergies=table,
                         prescreen=InherentPKaPrescreen(leniencyKT=0.5), seed=SIMULATION_SEED)

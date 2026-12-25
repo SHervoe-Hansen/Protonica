@@ -38,6 +38,7 @@ from protonica.calibration import (
     CalibrationProtocol, buildSolvatedModelCompound, channelChargingFreeEnergy, channelEdges,
     channelMicrostates, macrostateChargingFreeEnergy, writeReferenceEnergies,
 )
+from protonica.referenceenergies import ReferenceEnergies
 
 residue = "CYS"          # ASP  CYS  GLU  HIS  LYS  TYR
 
@@ -53,7 +54,7 @@ sim = buildSolvatedModelCompound(
     pressure=1.0 * u.bar, equilibrationSteps=50000,
     # Start from a blank table: the estimator never reads it, and the shipped one belongs to the
     # shipped force field, so CpHSimulation refuses it for the states of any other.
-    referenceEnergies={"metadata": {"units": "kJ/mol"}, "residues": {}})
+    referenceEnergies=ReferenceEnergies())
 
 # 2. Resolve the reference channel: which protonated microstates against which deprotonated state.
 site = sim.titrationSites[0]
@@ -144,12 +145,11 @@ Pass the file to the simulation when you build it, as `referenceEnergies=` of
 {func}`~protonica.calibration.buildSolvatedModelCompound`:
 
 ```python
-import json
-
-with open("my_reference_energies.json", encoding="utf-8") as fh:
-    referenceEnergies = json.load(fh)
-# ... CpHSimulation(..., referenceEnergies=referenceEnergies)
+# ... CpHSimulation(..., referenceEnergies="my_reference_energies.json")
 ```
+
+The file is read into a {class}`~protonica.referenceenergies.ReferenceEnergies`, which can be made
+beforehand as well (`ReferenceEnergies.load("my_reference_energies.json")`) and passed in its place.
 
 Without it a simulation loads the shipped table, which `CpHSimulation` refuses, before it touches
 the System, for the states of any force field but the shipped one: the file's `forcefield` label

@@ -368,6 +368,11 @@ class ReferenceEnergies:
                 "residues": {residue: dict(channels)
                              for residue, channels in self._residues.items()}}
 
+    def _residueTable(self) -> Dict[str, Any]:
+        """``{"residues": ...}`` over the table's own values, not a copy: what the acceptance
+        reads at every move (:func:`protonica.titration.protonationBias`). Not to be changed."""
+        return {"residues": self._residues}
+
     @classmethod
     def fromDict(cls, table: Mapping[str, Any]) -> "ReferenceEnergies":
         """

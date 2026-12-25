@@ -25,6 +25,7 @@ from protonica.demux import (demuxLogs, demuxXTC, frameLogPath, indexXTC, main, 
 from protonica.hybrid import HybridGBEngine
 from protonica.integrator import createCpHMDIntegrator
 from protonica.io import FRAME_LOG_FORMAT, PROTONATION_LOG_FORMAT, CpHMDLogWriter, loadLog
+from protonica.referenceenergies import ReferenceEnergies
 from protonica.replica_exchange import PHReplicaExchange, loadExchangeLog
 from protonica.reporters import FrameLogReporter, ProtonationReporter
 from protonica.tests.test_hybrid import _vacuum_compound
@@ -469,7 +470,7 @@ def test_frame_logs_may_be_named_otherwise(tmp_path, capsys):
 
 def _as4_replica():
     """One aspartate in vacuum on the hybrid engine, ready to run."""
-    table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": -141.0}}}
+    table = ReferenceEnergies({"AS4": -141.0})
     system, topology, positions, sites = _vacuum_compound("AS4")
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         engine=HybridGBEngine(relaxationSteps=2), referenceEnergies=table,

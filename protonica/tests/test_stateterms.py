@@ -61,6 +61,7 @@ from protonica.moves import Proposal, MoveSet
 from protonica.ncmc import leapfrogReversedVelocities, NCMCEngine
 from protonica.offsets import ProtonationLambdas
 from protonica.nonbondedexceptions import bindNonbondedExceptions
+from protonica.referenceenergies import ReferenceEnergies
 from protonica.stateterms import attachStateDependentTerms
 from protonica.titration_data import TitrationSite, hasStateDependentTerms, stateDependentTerms
 
@@ -211,7 +212,7 @@ def schemes(tmp_path_factory, ff, plain):
 
 
 def _gref(kind):
-    return {"metadata": {"units": "kJ/mol"}, "residues": {kind: {"default": 0.0}}}
+    return ReferenceEnergies({kind: 0.0})
 
 
 def _plain_form(kind, state):
@@ -696,7 +697,7 @@ def test_the_guard_reads_the_reference_file_the_simulation_will_load(ff, tmp_pat
         with pytest.raises(ValueError, match="calibrated for the shipped"):
             build()
     else:
-        assert build().titration.grefMap["metadata"]["forcefield"] == label
+        assert build().getReferenceEnergies().forcefield == label
 
 
 def test_states_that_switch_more_than_charges_need_reference_energies_even_without_a_source(ff):

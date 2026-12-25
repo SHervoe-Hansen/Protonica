@@ -23,10 +23,11 @@ from protonica.io import loadLog
 from protonica.moves import MoveSet
 from protonica.reporters import FrameLogReporter, ProtonationReporter
 from protonica.ncmc import NCMCEngine
+from protonica.referenceenergies import ReferenceEnergies
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
 _DATA = str(DATA_DIR)
-_BLANK = {"metadata": {"units": "kJ/mol"}, "residues": {}}
+_BLANK = ReferenceEnergies()
 
 
 # ---------------------------------------------------------------------------
@@ -101,7 +102,7 @@ def _cysteine(**settings):
     return buildSolvatedModelCompound(
         app.PDBFile(pdbs["CYS"]), CpHForceField(os.path.join(_DATA, "amber10-constph.xml")),
         extraForcefieldFiles=["tip3p.xml"],
-        minimize=False, platform=REFERENCE, referenceEnergies=dict(_BLANK),
+        minimize=False, platform=REFERENCE, referenceEnergies=_BLANK,
         engine=NCMCEngine(perturbationSteps=4, propagationSteps=2),
         **{"seed": 7, **settings})                                        # the seed a barostat is given
 

@@ -42,6 +42,7 @@ from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.stateterms import attachStateDependentTerms
 from protonica.titration import protonationBias
 from protonica.ncmc import NCMCEngine
+from protonica.referenceenergies import ReferenceEnergies
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
 FF19SB = "amber19/protein.ff19SB.xml"
@@ -772,7 +773,7 @@ def _two_termini(ff):
 
 
 def _gref(values):
-    return {"metadata": {"units": "kJ/mol"}, "residues": {k: {"default": v} for k, v in values.items()}}
+    return ReferenceEnergies(values)
 
 
 def test_the_pka_and_the_reference_energy_are_the_familys(ff):
@@ -788,16 +789,16 @@ def test_the_pka_and_the_reference_energy_are_the_familys(ff):
     # a map keyed by the residue templates has nothing for the family
     with pytest.raises(ValueError, match="No reference energy defined for NTERM"):
         protonationBias(Proposal([0], [0], [1]), [n_site, c_site], sim.titration.pKaMap,
-                         _gref({"NALA": 0.0, "CGLY4": 0.0}), 7.0, rt)
+                         _gref({"NALA": 0.0, "CGLY4": 0.0}).asDict(), 7.0, rt)
     # deprotonating the amine: nu = -1 for H3, so -(ln10 RT (pH - 8.0) + 11.0)
     bias = protonationBias(Proposal([0], [0], [1]), [n_site, c_site], sim.titration.pKaMap,
-                            sim.titration.grefMap, 9.0, rt)
+                            sim.getReferenceEnergies().asDict(), 9.0, rt)
     assert bias.value_in_unit(u.kilojoule_per_mole) == pytest.approx(
         -(np.log(10) * rt.value_in_unit(u.kilojoule_per_mole) * (9.0 - 8.0) + 11.0))
     # protonating the carboxylate on any placement: nu = +1, so ln10 RT (pH - 3.67) - 7.0
     for k in range(1, 5):
         bias = protonationBias(Proposal([1], [0], [k]), [n_site, c_site], sim.titration.pKaMap,
-                                sim.titration.grefMap, 3.0, rt)
+                                sim.getReferenceEnergies().asDict(), 3.0, rt)
         assert bias.value_in_unit(u.kilojoule_per_mole) == pytest.approx(
             np.log(10) * rt.value_in_unit(u.kilojoule_per_mole) * (3.0 - 3.67) - 7.0)
 
@@ -817,10 +818,10 @@ def test_the_neutral_n_terminal_proline_is_one_macrostate_of_two_invertomers(ff)
     rt = (u.MOLAR_GAS_CONSTANT_R * 300 * u.kelvin).in_units_of(u.kilojoule_per_mole)
     with open(os.path.join(str(DATA_DIR), "pKa.json")) as fh:
         pka = json.load(fh)
-    biases = [protonationBias(Proposal([0], [0], [k]), sites, pka, _gref({"NTERM_PRO": 5.0}), 9.0, rt)
+    biases = [protonationBias(Proposal([0], [0], [k]), sites, pka, _gref({"NTERM_PRO": 5.0}).asDict(), 9.0, rt)
               .value_in_unit(u.kilojoule_per_mole) for k in (1, 2)]
     assert biases[0] == pytest.approx(biases[1])
-    assert protonationBias(Proposal([0], [1], [2]), sites, pka, _gref({"NTERM_PRO": 5.0}), 9.0, rt) \
+    assert protonationBias(Proposal([0], [1], [2]), sites, pka, _gref({"NTERM_PRO": 5.0}).asDict(), 9.0, rt) \
         .value_in_unit(u.kilojoule_per_mole) == pytest.approx(0.0)
     # channelMicrostates' (protonated states, deprotonated state) form cannot hold two deprotonated
     # microstates: it points to channelEdges, which can
@@ -856,7 +857,7 @@ def test_the_deprotonated_side_reference_titrates_the_proline_amine_at_its_pka(f
     assignMacrostates([site], pKaMap)
     pka = pKaMap["residues"][site.referenceKey]["default"]
     reference, _std, weights = combineChannel(list(dg), [0.0, 0.0], temperature, "deprotonated")
-    gref = _gref({site.referenceKey: reference})
+    gref = _gref({site.referenceKey: reference}).asDict()
     free_energy = [0.0, dg[0], dg[1]]                  # G(protonated) = 0; dg = G(invertomer) - G(protonated)
     rt = kt * u.kilojoule_per_mole
     data = TitrationData([site])
@@ -895,7 +896,7 @@ def test_the_sampler_reaches_the_proline_invertomers_in_their_proportions(ff):
     e = np.array([energy(k) for k in range(3)])
     ph = 8.0
     g_ref = (e[1] - e[0]) - 0.3 * rt                 # the first invertomer 0.3 kT above the charged amine
-    sim.titration.grefMap["residues"]["NTERM_PRO"]["default"] = g_ref
+    sim.setReferenceEnergy("NTERM_PRO", g_ref)
     bias = np.array([0.0, -g_ref, -g_ref])
     weights = np.exp(-(e + bias - (e + bias).min()) / rt) / np.array([1, 2, 2])
     expected = weights / weights.sum()
@@ -930,10 +931,11 @@ def test_bookkeeping_stays_consistent_through_the_moves(ff):
         sim.protonation.setStateVector(vector)
         return sim.context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
     e = {v: energy(list(v)) for v in ((0, 1), (1, 1), (0, 0))}
-    gref = sim.titration.grefMap["residues"]
     # the bias of a deprotonation is -(RT ln10 (pH - pKa) + G): G = work - RT ln10 (pH - pKa) - RT ln 2
-    gref["NTERM"]["default"] = (e[(1, 1)] - e[(0, 1)]) - np.log(10) * rt * (ph - 8.0) - rt * np.log(2)
-    gref["CTERM_GLY"]["default"] = (e[(0, 0)] - e[(0, 1)]) - np.log(10) * rt * (ph - 3.67) - rt * np.log(2)
+    sim.setReferenceEnergy(
+        "NTERM", (e[(1, 1)] - e[(0, 1)]) - np.log(10) * rt * (ph - 8.0) - rt * np.log(2))
+    sim.setReferenceEnergy(
+        "CTERM_GLY", (e[(0, 0)] - e[(0, 1)]) - np.log(10) * rt * (ph - 3.67) - rt * np.log(2))
     sim.protonation.setStateVector([0, 1])
     sim.pH = ph
     seen = [set(), set()]
@@ -969,8 +971,8 @@ def test_the_pre_screen_and_the_validator_use_the_family(ff):
     transform = identifyTransformations(sim.titrationSites[1], ["default"])[0]
     protocol = CalibrationProtocol(validationIterations=1, validationMDSteps=1)
     titrationFraction(sim, transform, 12.5, pH=3.67, protocol=protocol, siteIndex=1)
-    assert sim.titration.grefMap["residues"]["CTERM_GLY"]["default"] == 12.5
-    assert "CGLY4" not in sim.titration.grefMap["residues"]
+    assert sim.getReferenceEnergy("CTERM_GLY") == 12.5
+    assert "CGLY4" not in sim.getReferenceEnergies().getResidues()
 
 
 def test_titration_curves_read_the_termini_with_their_force_field(tmp_path):

@@ -122,9 +122,10 @@ def checkedCount(value: Any, name: str, least: int = 0, of: str = "", hint: str 
     return value
 
 
-def checkedPH(pH: Any) -> Optional[float]:
+def checkedPH(pH: Any, what: str = "The pH") -> Optional[float]:
     """
     Return a pH as a float (``None`` stays ``None``, the pH not being set), or refuse it.
+    ``what`` names the number in a refusal (a model pKa is checked here too).
 
     ``float()`` alone would take ``"7"``, and ``True`` as 1.0, and let through a pH that is not a
     number at all, under which every comparison of the acceptance is false: a run that accepts
@@ -139,7 +140,7 @@ def checkedPH(pH: Any) -> Optional[float]:
     """
     if pH is None:
         return None
-    refusal = TypeError(f"The pH has to be a number, not {pH!r}.")
+    refusal = TypeError(f"{what} has to be a number, not {pH!r}.")
     if isinstance(pH, (bool, np.bool_, str, bytes, bytearray, memoryview)):
         raise refusal
     try:
@@ -147,5 +148,5 @@ def checkedPH(pH: Any) -> Optional[float]:
     except (TypeError, ValueError, OverflowError):
         raise refusal from None
     if not math.isfinite(value):
-        raise ValueError(f"The pH has to be a finite number, not {pH!r}.")
+        raise ValueError(f"{what} has to be a finite number, not {pH!r}.")
     return value

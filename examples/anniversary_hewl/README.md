@@ -47,8 +47,8 @@ experimental reference.
   (`protonica/data/reference_energies/amber10_tip3p/charge_accumulation.json`), so the recovered pKa are
   quantitative with no additional setup. To substitute your own, whether from a longer calibration or
   for a different force field or water model, generate a `reference_energies.json` with
-  `dev/run_calibration.py` and place it next to `run_hewl.py`, where it overrides the shipped values
-  (the script reports which set it used).
+  `dev/run_calibration.py` and place it next to `run_hewl.py`, which then runs on that table in place
+  of the shipped one (the script reports which set it used).
 - The 18 titratable sites (7 Asp, 2 Glu, 1 His, 5 Lys, 3 Tyr) are located automatically; the eight
   disulfide-bonded cysteines are excluded, and so is Lys1, at the N-terminus, whose side chain Protonica
   has no states for (it stays charged, as do the termini, which are not treated as titratable). The

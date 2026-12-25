@@ -596,7 +596,7 @@ def test_live_cphsimulation_titrates_with_the_default_order_and_constraints():
     proposal = Proposal(sites=[0], oldStates=[0], newStates=[1])
     rt = sim._RT()
     bias_at_zero = protonationBias(proposal, manager.titrationData.titrationSites, manager.pKaMap,
-                                    manager.grefMap, 0.0, rt).value_in_unit(_KJ)
+                                    manager.referenceEnergies.asDict(), 0.0, rt).value_in_unit(_KJ)
     u0 = sim.context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(_KJ)
     sim._lambdas.setState(sim.context, 0, 1)
     u1 = sim.context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(_KJ)

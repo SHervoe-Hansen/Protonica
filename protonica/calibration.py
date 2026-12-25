@@ -92,6 +92,7 @@ from ._quantities import inUnit
 from .cphforcefield import CpHForceField
 from .integrator import createCpHMDIntegrator
 from .modeller import CpHModeller
+from .referenceenergies import ReferenceEnergies
 from .titration_data import ProtonationState, TitrationSite
 
 if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
@@ -200,7 +201,7 @@ def buildSolvatedModelCompound(
     equilibrationSteps: int = 0,
     pinBoxAfterEquilibration: bool = False,
     moveSet=None,
-    referenceEnergies: Optional[Dict[str, Any]] = None,
+    referenceEnergies: Any = None,
     platform=None,
     platformProperties=None,
     seed: Optional[int] = None,
@@ -291,10 +292,11 @@ def buildSolvatedModelCompound(
         move set pairs sites (``pairProbability=0.25``), which the constructor rejects with mobile
         hydrogens -- pass ``MoveSet(pairProbability=0.0)`` for the single-site-only titration that
         ``freeze=None`` is legal with.
-    referenceEnergies : dict, optional
-        An in-memory reference-energy map to use instead of the shipped file (for a calibration, an
-        empty map, as :func:`calibrateReferenceEnergies` passes; the shipped file belongs to the
-        shipped force field only). Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
+    referenceEnergies : ReferenceEnergies, str or os.PathLike, optional
+        The table of reference energies to use instead of the shipped file, or the path of its
+        file (for a calibration a blank table, ``ReferenceEnergies()``, as
+        :func:`calibrateReferenceEnergies` passes; the shipped file belongs to the shipped force
+        field only). Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
     platform : openmm.Platform, optional
         Compute platform (e.g. the CUDA platform) for hydrogen addition and the simulation.
     platformProperties : dict, optional
@@ -1910,8 +1912,7 @@ def calibrateSite(simulation: "CpHSimulation", protocol: CalibrationProtocol, *,
     """
     site = simulation.titrationSites[siteIndex]
     if keys is None:
-        residues = simulation.titration.pKaMap.get("residues", {})
-        keys = list(residues.get(site.referenceKey, {"default": None}).keys())
+        keys = list(simulation.getReferencePKas().get(site.referenceKey, {"default": None}))
 
     hybrid = _isHybrid(simulation)
     results: Dict[str, Tuple[float, float]] = {}
@@ -1939,8 +1940,9 @@ def titrationFraction(simulation: "CpHSimulation", transform: Transformation,
     """
     Fraction of the run in which the model compound holds the transformation's proton.
 
-    Injects ``referenceEnergy`` for this channel into the simulation's reference-energy map,
-    sets the pH, and runs constant-pH MD, sampling the site's protonation state once per
+    Sets ``referenceEnergy`` for this channel on the simulation
+    (:meth:`~protonica.cphsimulation.CpHSimulation.setReferenceEnergy`), sets the pH, and runs
+    constant-pH MD, sampling the site's protonation state once per
     titration sweep. A correctly calibrated single-pKa channel gives ~0.5 at ``pH = pKa``.
 
     Parameters
@@ -1971,8 +1973,7 @@ def titrationFraction(simulation: "CpHSimulation", transform: Transformation,
     protonated form, is the primary route for those.
     """
     site = simulation.titrationSites[siteIndex]
-    residues = simulation.titration.grefMap.setdefault("residues", {})
-    residues.setdefault(site.referenceKey, {})[transform.key] = float(referenceEnergy)
+    simulation.setReferenceEnergy(site.referenceKey, float(referenceEnergy), proton=transform.key)
 
     simulation.pH = pH
     protonated_pc = site.protonationStates[transform.protonatedState].protonCount
@@ -2066,7 +2067,6 @@ def writeReferenceEnergies(path: str, residues: Dict[str, Dict[str, float]], *,
     modelDescription : str, optional
         Free-form description of the neutralization scheme.
     """
-    from .referenceenergies import ReferenceEnergies
     ReferenceEnergies(residues, forcefield=forcefield, waterModel=waterModel, model=model,
                       temperature=temperature, ionicStrength=ionicStrength,
                       description=modelDescription).save(path)
@@ -2292,6 +2292,13 @@ def calibrateReferenceEnergies(
     dict of {str: dict of {str: ChannelCalibration}}
         ``{residueName: {channel_key: ChannelCalibration}}`` -- each carrying the estimator
         value, its uncertainty, and (when validated) the titration fraction and refined value.
+
+    Raises
+    ------
+    ValueError
+        If the estimate of a channel is not a finite number (the calibration stops there, before
+        anything is validated with it); if a channel that is to be validated has no pKa; if the
+        reference energies to be written cannot carry a force-field label (see ``forcefield``).
     """
     from openmm.app import PDBFile
 
@@ -2316,9 +2323,7 @@ def calibrateReferenceEnergies(
     # file yet, or one the run's guards would refuse (the hybrid engine's salt and radius, or a
     # force field other than the shipped one, whose states the shipped table does not belong to).
     # Each channel takes its fresh estimate; the validator injects the value under test.
-    solvation.setdefault("referenceEnergies", {
-        "metadata": {"units": "kJ/mol", "model": model, "note": "empty: under calibration"},
-        "residues": {}})
+    solvation.setdefault("referenceEnergies", ReferenceEnergies(model=model))
     results: Dict[str, Dict[str, ChannelCalibration]] = {}
 
     for name, path in structures.items():
@@ -2344,7 +2349,7 @@ def calibrateReferenceEnergies(
                     f"from {', '.join(foreign)}), so the reference energies written to "
                     f"{outputPath} cannot carry its label; name the force field they belong to "
                     f"with forcefield=.")
-        pka_residues = simulation.titration.pKaMap.get("residues", {})
+        pka_residues = simulation.getReferencePKas()
         # Step B for every site first: a validation run (step A) proposes moves on every site of
         # the structure, so each must have a value by then. The table starts blank; each channel
         # takes its fresh estimate, and only a value the caller supplied is left alone. The
@@ -2352,10 +2357,16 @@ def calibrateReferenceEnergies(
         site_estimates = []
         for siteIndex, site in enumerate(simulation.titrationSites):
             estimates = calibrateSite(simulation, protocol, siteIndex=siteIndex)  # step B
-            channel_values = (simulation.titration.grefMap.setdefault("residues", {})
-                              .setdefault(site.referenceKey, {}))
+            table = simulation.getReferenceEnergies()
+            supplied = (table.getChannels(site.referenceKey)
+                        if site.referenceKey in table.getResidues() else [])
             for key, (deltaG, _std) in estimates.items():
-                channel_values.setdefault(key, deltaG)
+                if not math.isfinite(deltaG):
+                    raise ValueError(
+                        f"{name}: the estimator gave {deltaG} for {site.referenceKey}:{key}, which "
+                        f"is no reference energy, so the table has nothing to hold for it.")
+                if key not in supplied:
+                    simulation.setReferenceEnergy(site.referenceKey, deltaG, proton=key)
             site_estimates.append(estimates)
         for siteIndex, (site, estimates) in enumerate(zip(simulation.titrationSites, site_estimates)):
             transforms = {t.key: t for t in

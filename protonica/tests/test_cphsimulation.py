@@ -1,4 +1,5 @@
 import math
+import warnings
 from io import StringIO
 
 import numpy as np
@@ -14,6 +15,7 @@ from protonica.ncmc import NCMCDriver, PropagationKernel, NCMCEngine
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 from protonica.moves import MoveSet
 from protonica.prescreen import InherentPKaPrescreen
+from protonica.referenceenergies import ReferenceEnergies
 
 
 from protonica.tests._offset_reads import effective_charge as _effective_charge
@@ -440,7 +442,7 @@ def test_cphsimulation_takes_a_stock_langevin_integrator():
     assert md.getIntegrationForceGroups() == ncmc.getIntegrationForceGroups() == 0b1001
     assert sim.temperature == 310.0 * unit.kelvin
     assert ncmcOnDeviceSwitch(ncmc) is not None              # the switch runs on the device
-    sim.titration.grefMap["residues"]["AS4"] = {"default": 0.0}
+    sim.setReferenceEnergy("AS4", 0.0)
     sim.context.setPositions(_LINE)
     sim.context.setVelocitiesToTemperature(310.0 * unit.kelvin, 3)
     sim.titrationInterval = 2
@@ -494,7 +496,7 @@ def test_a_stock_integrator_is_taken_by_keyword_and_by_the_hybrid_engine():
     from protonica.hybrid import HybridGBEngine
     from protonica.tests.test_hybrid import _vacuum_compound
     system, topology, positions, sites = _vacuum_compound("AS4")
-    table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": 0.0}}}
+    table = ReferenceEnergies({"AS4": 0.0})
     sim = CpHSimulation(topology, system, titrationSites=sites,
                         integrator=mm.LangevinMiddleIntegrator(310 * unit.kelvin, 7.5 / unit.picosecond,
                                                                1 * unit.femtosecond),
@@ -837,7 +839,7 @@ def _protocol(seed, platform="Reference", scramble=None, **kwargs):
     pH = kwargs.pop("pH", 7.0)
     sim = _seeded_as4_sim({}, platform, seed=seed, **kwargs)
     sim.pH = pH
-    sim.titration.grefMap["residues"]["AS4"] = {"default": 0.0}
+    sim.setReferenceEnergy("AS4", 0.0)
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * unit.nanometer)
     # The starting velocities are the script's to draw; from the simulation's generator they repeat.
     sim.context.setVelocitiesToTemperature(300 * unit.kelvin, sim.random.randrange(1, 2**31))
@@ -1338,3 +1340,258 @@ def test_acceptance_counts_accumulate_over_a_run_and_reset():
     assert sim.titration.numAttempts == 0
     assert math.isnan(sim.acceptanceRate)
 
+
+# ---------------------------------------------------------------------------
+# The table of reference energies and the model pKa values of a simulation
+# ---------------------------------------------------------------------------
+
+def _acid_and_histidine(table=None, **settings):
+    """A two-state acid (key AS4, proton HD11) and a three-state histidine (key HIP, protons HD1
+    and HE2) on six particles, built by hand; ``table`` is its ``referenceEnergies=``."""
+    from protonica.tests.test_restart import _built, _pieces, _sites
+    system, topology = _pieces()
+    if table is not None:
+        settings["referenceEnergies"] = table
+    return _built(topology, system, settings.pop("sites", None) or _sites(), **settings)
+
+
+_TABLE = {"AS4": 1.5, "HIP": {"HD1": -2.0, "HE2": 3.0}}
+
+
+def test_reference_energies_are_given_as_a_table_or_as_the_path_of_its_file(tmp_path):
+    table = ReferenceEnergies(_TABLE, forcefield="mine", waterModel="tip3p", model="charge_accumulation")
+    path = tmp_path / "mine.json"
+    table.save(path)
+    for given in (table, str(path), path):
+        sim = _acid_and_histidine(given)
+        assert sim.getReferenceEnergies() == table
+        assert isinstance(sim.titration.referenceEnergies, ReferenceEnergies)
+        assert sim.getReferenceEnergy("AS4") == 1.5
+        assert sim.getReferenceEnergy("HIP", proton="HE2") == 3.0
+    # a bundled table goes by its name, as ReferenceEnergies.load takes it
+    bundled = "amber10_tip3p/charge_accumulation.json"
+    assert _acid_and_histidine(bundled).getReferenceEnergies() == ReferenceEnergies.load(bundled)
+
+
+@pytest.mark.parametrize("given, match", [
+    ({"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": 0.0}}},
+     r"not a mapping: ReferenceEnergies\.fromDict\(\) makes a table of a mapping"),
+    ({"AS4": 0.0}, r"ReferenceEnergies\(\{\.\.\.\}\) one of energies by residue"),
+    (1.5, "must be a ReferenceEnergies, the path of a file or None, got float"),
+    ([("AS4", 0.0)], "must be a ReferenceEnergies, the path of a file or None, got list"),
+])
+def test_reference_energies_in_another_form_are_refused_before_the_system_is_touched(given, match):
+    from protonica.tests.test_restart import _pieces, _sites
+    system, topology = _pieces()
+    untouched = mm.XmlSerializer.serialize(system)
+    with pytest.raises(TypeError, match=match):
+        CpHSimulation(topology, system, createCpHMDIntegrator(), _sites(),
+                      platform=Platform.getPlatformByName("Reference"), referenceEnergies=given)
+    assert mm.XmlSerializer.serialize(system) == untouched
+
+
+def test_a_path_that_names_no_table_is_refused_before_the_system_is_touched(tmp_path):
+    from protonica.tests.test_restart import _pieces, _sites
+    system, topology = _pieces()
+    untouched = mm.XmlSerializer.serialize(system)
+    for given, match in ((tmp_path / "none.json", "none.json"),
+                         ("no_such_folder/none.json", "No reference-energy file 'no_such_folder/none.json'")):
+        with pytest.raises(FileNotFoundError, match=match):
+            CpHSimulation(topology, system, createCpHMDIntegrator(), _sites(),
+                          platform=Platform.getPlatformByName("Reference"), referenceEnergies=given)
+        assert mm.XmlSerializer.serialize(system) == untouched
+
+
+def test_the_simulation_keeps_a_copy_of_its_table_and_hands_out_copies():
+    table = ReferenceEnergies(_TABLE)
+    sim = _acid_and_histidine(table)
+    table.setReferenceEnergy("AS4", 9.9)                     # the caller's table, afterwards
+    assert sim.getReferenceEnergy("AS4") == 1.5
+    handed = sim.getReferenceEnergies()
+    assert handed == ReferenceEnergies(_TABLE) and handed is not sim.getReferenceEnergies()
+    handed.setReferenceEnergy("AS4", -7.0)                   # the copy handed out
+    assert sim.getReferenceEnergy("AS4") == 1.5
+    assert sim.getReferenceEnergies() == ReferenceEnergies(_TABLE)
+
+
+def _bias(sim, site, old, new, pH=7.0):
+    """The bias of one site's change of state as the manager's own table and pKa values give it."""
+    from protonica.moves import Proposal
+    from protonica.titration import protonationBias
+    manager = sim.titration
+    return protonationBias(Proposal(sites=[site], oldStates=[old], newStates=[new]),
+                           manager.titrationData.titrationSites, manager.pKaMap,
+                           manager.referenceEnergies._residueTable(), pH,
+                           sim._RT()).value_in_unit(unit.kilojoule_per_mole)
+
+
+def test_set_reference_energy_changes_the_value_the_acceptance_reads():
+    sim = _acid_and_histidine(ReferenceEnergies(_TABLE))
+    before = _bias(sim, 0, 0, 1)                             # the acid takes its proton: nu = +1
+    sim.setReferenceEnergy("AS4", 11.5)
+    assert sim.getReferenceEnergy("AS4") == 11.5
+    assert _bias(sim, 0, 0, 1) == pytest.approx(before + 10.0)
+    sim.setReferenceEnergy("AS4", 1.0 * unit.kilocalorie_per_mole)   # a quantity, in its own unit
+    assert sim.getReferenceEnergy("AS4") == pytest.approx(4.184)
+    sim.setReferenceEnergy("HIP", -5.0, proton="HD1")        # one proton of two
+    assert sim.getReferenceEnergies() == ReferenceEnergies(
+        {"AS4": 4.184, "HIP": {"HD1": -5.0, "HE2": 3.0}})
+    # the default by its name, as a file spells it, and a proton's own value beside the default
+    sim.setReferenceEnergy("AS4", 2.0, proton="default")
+    sim.setReferenceEnergy("AS4", 6.0, proton="HD11")
+    assert sim.getReferenceEnergy("AS4") == 2.0 and sim.getReferenceEnergy("AS4", proton="HD11") == 6.0
+    assert _bias(sim, 0, 0, 1) == pytest.approx(before + 6.0 - 1.5)   # the proton's own is read
+
+
+@pytest.mark.parametrize("arguments, error, match", [
+    (("ASP", 1.0), ValueError, "No titration site of this simulation goes by 'ASP'; its sites go by AS4, HIP"),
+    (("AS4", 1.0, "HD2"), ValueError, "'HD2' is no titratable proton of AS4; its titratable protons are HD11"),
+    (("AS4", 1.0, "OD1"), ValueError, "'OD1' is no titratable proton of AS4"),
+    (("HIP", 1.0), ValueError, r"Every titratable proton of HIP \(HD1, HE2\) has a reference energy of its own"),
+    (("HIP", 1.0, "default"), ValueError, "has a reference energy of its own"),
+    (("AS4", float("nan")), ValueError, "must be finite"),
+    (("AS4", "1.0"), TypeError, "energy"),
+    (("AS4", 300 * unit.kelvin), TypeError, "energy"),
+])
+def test_set_reference_energy_refuses_what_no_move_would_read(arguments, error, match):
+    sim = _acid_and_histidine(ReferenceEnergies(_TABLE))
+    residue, energy, *proton = arguments
+    with pytest.raises(error, match=match):
+        sim.setReferenceEnergy(residue, energy, *proton)
+    assert sim.getReferenceEnergies() == ReferenceEnergies(_TABLE)      # and nothing was changed
+
+
+def test_a_default_is_set_while_a_proton_of_the_residue_is_still_without_a_value():
+    # A calibration starts from a blank table: histidine's default is refused only once each of
+    # its protons has a value of its own.
+    sim = _acid_and_histidine(ReferenceEnergies({"AS4": 0.0, "HIP": {"HD1": 1.0}}))
+    sim.setReferenceEnergy("HIP", 4.0)
+    assert sim.getReferenceEnergy("HIP", proton="HE2") == 4.0 and sim.getReferenceEnergy("HIP", proton="HD1") == 1.0
+    blank = _acid_and_histidine(ReferenceEnergies())
+    blank.setReferenceEnergy("HIP", 2.5)
+    assert blank.getReferenceEnergies() == ReferenceEnergies({"HIP": 2.5})
+
+
+def test_the_model_pka_values_are_read_as_the_acceptance_reads_them():
+    sim = _acid_and_histidine(ReferenceEnergies(_TABLE))
+    values = sim.getReferencePKas()
+    assert values["AS4"] == {"default": 4.0} and values["HIP"] == {"HD1": 6.5, "HE2": 7.1}
+    assert set(values) >= {"AS4", "GL4", "HIP", "LYS", "TYR", "CYS", "NTERM", "CTERM"}
+    assert sim.getReferencePKa("AS4") == 4.0
+    assert sim.getReferencePKa("AS4", proton="HD11") == 4.0          # a proton without one: the default
+    assert sim.getReferencePKa("HIP", proton="HE2") == 7.1
+    with pytest.raises(KeyError, match="no pKa for residue 'ASP'"):
+        sim.getReferencePKa("ASP")
+    with pytest.raises(KeyError, match="no default pKa, only one for each of HD1, HE2: name the proton"):
+        sim.getReferencePKa("HIP")
+    with pytest.raises(KeyError, match="no pKa for proton 'HZ1' and no default"):
+        sim.getReferencePKa("HIP", proton="HZ1")
+    values["AS4"]["default"] = 12.0                                  # a copy: the simulation's stay
+    del values["HIP"]
+    assert sim.getReferencePKa("AS4") == 4.0 and sim.getReferencePKas()["HIP"] == {"HD1": 6.5, "HE2": 7.1}
+
+
+def test_set_reference_pka_changes_the_value_the_acceptance_reads():
+    sim = _acid_and_histidine(ReferenceEnergies(_TABLE))
+    rt = sim._RT().value_in_unit(unit.kilojoule_per_mole)
+    before = _bias(sim, 0, 0, 1)
+    sim.setReferencePKa("AS4", 5.0)                                  # was 4.0: nu ln10 RT (pH - pKa)
+    assert sim.getReferencePKa("AS4") == 5.0 and sim.getReferencePKas()["AS4"] == {"default": 5.0}
+    assert _bias(sim, 0, 0, 1) == pytest.approx(before - math.log(10) * rt)
+    assert sim.titration.pKaMap["residues"]["AS4"] == {"default": 5.0}   # the manager's own dict
+    other = _acid_and_histidine(ReferenceEnergies(_TABLE))
+    assert other.getReferencePKa("AS4") == 4.0                       # each simulation has its own
+
+
+def _macrostates(sim, site):
+    return [state.macrostate for state in sim.titrationSites[site].protonationStates]
+
+
+def test_changing_a_pka_leaves_the_grouping_and_says_nothing(recwarn):
+    # The histidine exchange of the guide (Amber has the two values the other way round), and the
+    # two made equal: the three forms stay three.
+    sim = _acid_and_histidine(ReferenceEnergies(_TABLE))
+    grouping = [("HD1", "HE2"), ("HD1",), ("HE2",)]
+    assert _macrostates(sim, 1) == grouping
+    sim.setReferencePKa("HIP", 7.1, proton="HD1")
+    sim.setReferencePKa("HIP", 6.5, proton="HE2")
+    assert sim.getReferencePKas()["HIP"] == {"HD1": 7.1, "HE2": 6.5} and _macrostates(sim, 1) == grouping
+    sim.setReferencePKa("HIP", 6.5, proton="HD1")
+    assert _macrostates(sim, 1) == grouping
+    assert not recwarn.list
+
+
+def test_a_first_pka_makes_a_channel_and_the_states_are_grouped_again():
+    from protonica.tests.test_restart import _sites
+    sites = _sites()
+    sites[1].family = "TWO"                                  # a residue of one's own: no pKa for it
+    sim = _acid_and_histidine(ReferenceEnergies({"AS4": 0.0}), sites=sites)
+    assert "TWO" not in sim.getReferencePKas() and _macrostates(sim, 1) == [None, None, None]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                       # a residue's first pKa is silent
+        sim.setReferencePKa("TWO", 6.0)
+    # one channel for both protons: the two singly protonated states are one form
+    assert _macrostates(sim, 1) == [("default", "default"), ("default",), ("default",)]
+    with pytest.warns(UserWarning, match="proton HD1 of TWO had the pKa of the residue's default "
+                                         "and has one of its own now") as caught:
+        sim.setReferencePKa("TWO", 6.5, proton="HD1")
+    assert caught[0].filename == __file__                    # the warning is the caller's line
+    assert _macrostates(sim, 1) == [("HD1", "default"), ("HD1",), ("default",)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                       # a value changed: nothing to say
+        sim.setReferencePKa("TWO", 6.7, proton="HD1")
+    assert _macrostates(sim, 1) == [("HD1", "default"), ("HD1",), ("default",)]
+    with pytest.warns(UserWarning, match="proton HE2 of TWO"):
+        sim.setReferencePKa("TWO", 7.1, proton="HE2")
+    assert _macrostates(sim, 1) == [("HD1", "HE2"), ("HD1",), ("HE2",)]
+    assert sim.getReferencePKas()["TWO"] == {"default": 6.0, "HD1": 6.7, "HE2": 7.1}
+    assert _macrostates(sim, 0) == [(), ("default",)]         # the other site's is as it was
+
+
+def test_a_first_pka_of_a_proton_without_a_default_is_silent():
+    from protonica.tests.test_restart import _sites
+    sites = _sites()
+    sites[0].family = "MINE"
+    sim = _acid_and_histidine(ReferenceEnergies({"HIP": {"HD1": 0.0, "HE2": 0.0}}), sites=sites)
+    assert _macrostates(sim, 0) == [None, None]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                       # no default that it could leave
+        sim.setReferencePKa("MINE", 4.2, proton="HD11")
+    assert sim.getReferencePKas()["MINE"] == {"HD11": 4.2}
+    assert _macrostates(sim, 0) == [(), ("HD11",)]
+
+
+@pytest.mark.parametrize("arguments, error, match", [
+    (("ASP", 4.0), ValueError, "No titration site of this simulation goes by 'ASP'"),
+    (("AS4", 4.0, "HD2"), ValueError, "'HD2' is no titratable proton of AS4"),
+    (("HIP", 6.8), ValueError, r"Every titratable proton of HIP \(HD1, HE2\) has a pKa of its own"),
+    (("AS4", float("inf")), ValueError, "The pKa has to be a finite number"),
+    (("AS4", "4.0"), TypeError, "The pKa has to be a number, not '4.0'"),
+    (("AS4", True), TypeError, "The pKa has to be a number, not True"),
+    (("AS4", None), TypeError, "The pKa has to be a number, not None"),
+])
+def test_set_reference_pka_refuses_what_no_move_would_read(arguments, error, match):
+    sim = _acid_and_histidine(ReferenceEnergies(_TABLE))
+    before = sim.getReferencePKas()
+    residue, pKa, *proton = arguments
+    with pytest.raises(error, match=match):
+        sim.setReferencePKa(residue, pKa, *proton)
+    assert sim.getReferencePKas() == before
+    assert _macrostates(sim, 1) == [("HD1", "HE2"), ("HD1",), ("HE2",)]
+
+
+def test_a_missing_value_names_the_call_that_gives_it():
+    from protonica.tests.test_restart import _sites
+    sites = _sites()
+    sites[0].family = "MINE"
+    sim = _acid_and_histidine(ReferenceEnergies({"HIP": {"HD1": 0.0, "HE2": 0.0}}), sites=sites)
+    with pytest.raises(ValueError, match=r"No pKa defined for MINE:HD11\. "
+                                         r"simulation\.setReferencePKa\('MINE', pKa, proton='HD11'\)"):
+        _bias(sim, 0, 0, 1)
+    sim.setReferencePKa("MINE", 4.2)
+    with pytest.raises(ValueError, match=r"No reference energy defined for MINE:HD11\. .*"
+                                         r"simulation\.setReferenceEnergy\('MINE', energy, proton='HD11'\)"):
+        _bias(sim, 0, 0, 1)
+    sim.setReferenceEnergy("MINE", 3.0)
+    rt = sim._RT().value_in_unit(unit.kilojoule_per_mole)
+    assert _bias(sim, 0, 0, 1) == pytest.approx(math.log(10) * rt * (7.0 - 4.2) + 3.0)

@@ -167,6 +167,7 @@ from protonica.cphsimulation import CpHSimulation
 from protonica.hybrid import HybridGBEngine
 from protonica.integrator import NCMC_INTEGRATOR_INDEX, createCpHMDIntegrator, ncmcOnDeviceSwitch
 from protonica.moves import MoveSet
+from protonica.referenceenergies import ReferenceEnergies
 from protonica.tests.test_cphsimulation import _LINE, _as4_pieces
 
 _REFERENCE = Platform.getPlatformByName("Reference")
@@ -178,7 +179,7 @@ def _as4(**settings):
     system, top, site = _as4_pieces()
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=_REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0), pH=7.0, seed=11, **settings)
-    sim.titration.grefMap["residues"]["AS4"] = {"default": 0.0}
+    sim.setReferenceEnergy("AS4", 0.0)
     return sim
 
 
@@ -289,7 +290,7 @@ def test_what_is_not_an_engine_is_refused_before_the_system_is_touched(engine):
 
 def test_the_hybrid_engine_holds_fixed_what_its_own_freeze_says():
     from protonica.tests.test_hybrid import _vacuum_compound
-    table = {"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": 0.0}}}
+    table = ReferenceEnergies({"AS4": 0.0})
 
     def hybrid(engine):
         system, topology, positions, sites = _vacuum_compound("AS4")
@@ -394,7 +395,7 @@ def test_the_model_compound_builder_takes_an_engine():
             CpHForceField(os.path.join(data, "amber10-constph.xml")),
             extraForcefieldFiles=["tip3p.xml"],
             padding=0.8, nonbondedCutoff=0.7, minimize=False, platform=_REFERENCE, seed=7,
-            referenceEnergies={"metadata": {"units": "kJ/mol"}, "residues": {}}, **settings)
+            referenceEnergies=ReferenceEnergies(), **settings)
 
     engine = NCMCEngine(perturbationSteps=4, propagationSteps=2, freeze=None)
     sim = cysteine(engine=engine, moveSet=MoveSet(pairProbability=0.0))

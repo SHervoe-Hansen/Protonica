@@ -291,6 +291,20 @@ def _toggling_protons(old_state: ProtonationState,
     return toggling
 
 
+def _toggling_names(site: Any) -> List[str]:
+    """
+    The names of the atoms that toggle between some two states of a site, sorted: every name
+    :func:`_toggling_protons` can report for it, and so every name the acceptance can ask a pKa
+    and a reference energy for (an atom that is without charge in one state and charged in
+    another).
+    """
+    without, charged = set(), set()
+    for state in site.protonationStates:
+        for atom in state.atoms:
+            (without if atom.nonbondedParams.charge == 0 else charged).add(atom.name)
+    return sorted(without & charged)
+
+
 @dataclass
 class TitrationSite:
     """

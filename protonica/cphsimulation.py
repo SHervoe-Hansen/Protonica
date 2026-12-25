@@ -49,7 +49,7 @@ import secrets
 import warnings
 from collections import Counter
 from time import monotonic as _monotonic
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple, Union
 import numpy as np
 from openmm.app import Simulation
 import openmm as mm
@@ -60,6 +60,7 @@ from .titration import TitrationManager
 from .moves import MoveSet
 from .ncmc import NCMCEngine
 from .prescreen import InherentPKaPrescreen
+from .referenceenergies import ReferenceEnergies
 from .stateterms import attachStateDependentTerms
 from .titration_data import (SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL, foreignStateSources,
                              hasStateDependentTerms)
@@ -133,6 +134,26 @@ def _checkedEngine(engine: Any) -> Any:
     if not isinstance(engine, (NCMCEngine, HybridGBEngine)):
         raise TypeError(f"engine has to be an NCMCEngine or a HybridGBEngine, not {engine!r}.")
     return engine
+
+
+def _checkedReferenceEnergies(value: Any) -> Optional[ReferenceEnergies]:
+    """
+    What ``referenceEnergies=`` was given, as a table: the table itself, the one a path names, or
+    ``None``. A mapping is refused: taken as energies by residue, the two blocks of a file would
+    be two residues, and taken as a file, energies by residue would be no table at all.
+    """
+    if value is None or isinstance(value, ReferenceEnergies):
+        return value
+    if isinstance(value, (str, os.PathLike)):
+        return ReferenceEnergies.load(value)
+    if isinstance(value, Mapping):
+        raise TypeError(
+            "referenceEnergies takes a ReferenceEnergies or the path of a file, not a mapping: "
+            "ReferenceEnergies.fromDict() makes a table of a mapping with the \"metadata\" and "
+            "\"residues\" blocks of a file, and ReferenceEnergies({...}) one of energies by "
+            "residue.")
+    raise TypeError(f"referenceEnergies must be a ReferenceEnergies, the path of a file or None, "
+                    f"got {type(value).__name__}.")
 
 
 def _checkFreezeAgainstMoveSet(freeze, moveSet):
@@ -464,7 +485,7 @@ class CpHSimulation(Simulation):
                  engine: Any = None,
                  moveSet: Optional[MoveSet] = None,
                  prescreen: Optional[InherentPKaPrescreen] = None,
-                 referenceEnergies: Optional[Dict[str, Any]] = None,
+                 referenceEnergies: Union[ReferenceEnergies, str, os.PathLike, None] = None,
                  referenceModel: Optional[str] = None,
                  forcefieldWater: str = "amber10_tip3p",
                  seed: Optional[int] = None,
@@ -542,10 +563,15 @@ class CpHSimulation(Simulation):
             two-step scheme of Chen and Roux (see :mod:`protonica.prescreen`). ``None`` (the
             default) runs every switch. Exact for any inherent pKa and leniency; it only changes
             how many switches are run. Forwarded to :class:`TitrationManager`.
-        referenceEnergies : dict, optional
-            An in-memory reference-energy map, in the schema of the shipped files, used instead
-            of the file ``forcefieldWater`` / ``referenceModel`` name. Forwarded to
-            :class:`TitrationManager`.
+        referenceEnergies : ReferenceEnergies, str or os.PathLike, optional
+            The table of reference energies the moves are decided with: a
+            :class:`~protonica.referenceenergies.ReferenceEnergies`, or the path of a file in its
+            schema, which is read with :meth:`ReferenceEnergies.load
+            <protonica.referenceenergies.ReferenceEnergies.load>` (a bundled table goes by its
+            name there, ``"amber10_tip3p/charge_accumulation.json"``). The simulation keeps a
+            copy of its own, which is read with :meth:`getReferenceEnergies` and
+            :meth:`getReferenceEnergy` and changed with :meth:`setReferenceEnergy`. ``None`` (the
+            default) reads the bundled file that ``forcefieldWater`` and ``referenceModel`` name.
         referenceModel : str, optional
             Scheme selecting the reference-energy (Delta G_ref) file:
             ``"charge_accumulation"`` (Ewald background) is the calibrated default of the NCMC
@@ -573,7 +599,13 @@ class CpHSimulation(Simulation):
         ------
         TypeError
             If ``integrator`` is neither a ``LangevinMiddleIntegrator`` nor a ``CompoundIntegrator``,
-            ``seed`` or ``titrationInterval`` is not a whole number, or ``engine`` is not an engine.
+            ``seed`` or ``titrationInterval`` is not a whole number, or ``engine`` is not an engine;
+            if ``referenceEnergies`` is a mapping (:meth:`ReferenceEnergies.fromDict
+            <protonica.referenceenergies.ReferenceEnergies.fromDict>` makes a table of one) or
+            anything else that is neither a table nor a path.
+        FileNotFoundError
+            If ``referenceEnergies`` is a path that names no file, here or among the bundled
+            tables.
         ValueError
             If ``seed`` is negative or ``titrationInterval`` is less than one; if a titration site
             does not fit ``topology``: its residue index is no residue of the topology, an atom of
@@ -586,6 +618,7 @@ class CpHSimulation(Simulation):
         pH = _checkedPH(pH)
         titrationInterval = _checkedInterval(titrationInterval)
         engine = _checkedEngine(engine)
+        referenceEnergies = _checkedReferenceEnergies(referenceEnergies)
         # What the body reads of it: the selection held fixed, and the hybrid engine's settings if
         # it is that engine (the NCMC engine otherwise).
         freeze = engine.freeze
@@ -1124,6 +1157,177 @@ class CpHSimulation(Simulation):
     @pH.setter
     def pH(self, value: Optional[float]) -> None:
         self._pH = _checkedPH(value)
+
+    # ----------------------------------------------------------------------
+    # Reference energies and model pKa values
+    # ----------------------------------------------------------------------
+    def getReferenceEnergies(self) -> ReferenceEnergies:
+        """
+        The table of reference energies the moves are decided with, as a copy.
+
+        The copy is the caller's: it is read in full, saved (:meth:`ReferenceEnergies.save
+        <protonica.referenceenergies.ReferenceEnergies.save>`) or given to another simulation,
+        and changing it does not change this simulation. A value of the simulation's own table
+        is changed with :meth:`setReferenceEnergy`.
+
+        Returns
+        -------
+        ReferenceEnergies
+            A copy of the table in force.
+        """
+        return self.titration.referenceEnergies.copy()
+
+    def getReferenceEnergy(self, residue: str, proton: Optional[str] = None) -> float:
+        """
+        A reference energy in force, as the acceptance of a move looks it up.
+
+        Parameters
+        ----------
+        residue : str
+            The residue, by the key of its titration site
+            (:attr:`~protonica.titration_data.TitrationSite.referenceKey`): ``"AS4"``,
+            ``"HIP"``, ``"NTERM_GLY"``, not ``"ASP"``.
+        proton : str, optional
+            The titratable proton. Its own value is returned where it has one, the residue's
+            default otherwise; ``None`` (the default) asks for the residue's default.
+
+        Returns
+        -------
+        float
+            The energy in kJ/mol.
+
+        Raises
+        ------
+        KeyError
+            If the table holds no value for the residue, or neither one for the proton nor a
+            default.
+        """
+        return self.titration.referenceEnergies.getReferenceEnergy(residue, proton=proton)
+
+    def setReferenceEnergy(self, residue: str, energy: Any, proton: Optional[str] = None) -> None:
+        """
+        Set a reference energy of this simulation, for every move from here on.
+
+        Parameters
+        ----------
+        residue : str
+            The residue, by the key of one of this simulation's titration sites (``"AS4"``, not
+            ``"ASP"``).
+        energy : openmm.unit.Quantity or float
+            The energy; a bare number is in kJ/mol.
+        proton : str, optional
+            The titratable proton the value is for. ``None`` (the default) sets the residue's
+            default, which serves every titratable proton without a value of its own.
+
+        Raises
+        ------
+        ValueError
+            If no titration site of this simulation goes by ``residue``, or ``proton`` is no
+            titratable proton of it; if ``proton`` is ``None`` and every titratable proton of
+            the residue has a value of its own, so that a default would serve none of them
+            (histidine: name ``"HD1"`` or ``"HE2"``); if the energy is not finite.
+        TypeError
+            If the energy is neither a number nor an energy.
+
+        Notes
+        -----
+        The value belongs to this simulation as it stands: no checkpoint and no saved state
+        holds it, so a script that continues a run sets it again, as it passes
+        ``referenceEnergies=`` again. What the table says about itself (its force field, its
+        water, its conditions) stays as it was.
+        """
+        self.titration.setReferenceEnergy(residue, energy, proton=proton)
+
+    def getReferencePKas(self) -> Dict[str, Dict[str, float]]:
+        """
+        The model pKa values in force, as a copy: ``{residue: {"default" or proton: pKa}}``.
+
+        A residue goes by the key of its titration site. ``"default"`` is the pKa of every
+        titratable proton that has none of its own, and a proton's name the pKa of the
+        deprotonation that removes that proton (histidine has ``"HD1"`` and ``"HE2"``). The
+        values are those of ``protonica/data/pKa.json`` where :meth:`setReferencePKa` has not
+        changed them. The keys of a residue are its channels, by which the states of its sites
+        are grouped into macrostates (:func:`protonica.titration.assignMacrostates`).
+
+        Returns
+        -------
+        dict
+            The values by residue and channel. Changing it does not change the simulation.
+        """
+        return self.titration.getReferencePKas()
+
+    def getReferencePKa(self, residue: str, proton: Optional[str] = None) -> float:
+        """
+        A model pKa in force, as the acceptance of a move looks it up.
+
+        Parameters
+        ----------
+        residue : str
+            The residue, by the key of its titration site (``"AS4"``, ``"HIP"``).
+        proton : str, optional
+            The titratable proton. Its own value is returned where it has one, the residue's
+            default otherwise; ``None`` (the default) asks for the residue's default.
+
+        Returns
+        -------
+        float
+            The pKa.
+
+        Raises
+        ------
+        KeyError
+            If there is no pKa for the residue, or neither one for the proton nor a default.
+        """
+        return self.titration.getReferencePKa(residue, proton=proton)
+
+    def setReferencePKa(self, residue: str, pKa: float, proton: Optional[str] = None) -> None:
+        """
+        Set a model pKa of this simulation, for every move from here on.
+
+        The model pKa is the experimental pKa of the model compound, which the reference energy
+        of the same proton was calibrated to reproduce: the two are changed together when a
+        residue is calibrated against another value.
+
+        Parameters
+        ----------
+        residue : str
+            The residue, by the key of one of this simulation's titration sites.
+        pKa : float
+            The pKa, a number without a unit.
+        proton : str, optional
+            The titratable proton whose deprotonation the value belongs to. ``None`` (the
+            default) sets the residue's default, the pKa of every titratable proton without one
+            of its own.
+
+        Raises
+        ------
+        ValueError
+            If no titration site of this simulation goes by ``residue``, or ``proton`` is no
+            titratable proton of it; if ``proton`` is ``None`` and every titratable proton of
+            the residue has a pKa of its own (histidine: name ``"HD1"`` or ``"HE2"``); if the
+            pKa is not finite.
+        TypeError
+            If the pKa is not a number.
+
+        Warns
+        -----
+        UserWarning
+            If the proton had the pKa of its residue's default and has one of its own now: the
+            states that carry it are a macrostate of their own from then on.
+
+        Notes
+        -----
+        Which states of a site are one macrostate follows the entries of its residue's pKa and
+        not the values they hold (:func:`protonica.titration.assignMacrostates`). Changing a
+        value therefore leaves the grouping as it is: the two of histidine can be exchanged, or
+        made equal. A call that gives a proton, or a residue, its first pKa makes an entry, and
+        the grouping is worked out again: a residue of a force field of your own is given its
+        channels this way, one call for each.
+
+        Like a reference energy, the value belongs to this simulation as it stands: no
+        checkpoint and no saved state holds it.
+        """
+        self.titration.setReferencePKa(residue, pKa, proton=proton)
 
     @property
     def engine(self) -> Any:
