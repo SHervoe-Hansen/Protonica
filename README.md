@@ -99,10 +99,8 @@ A minimal constant-pH run on a capped aspartate model compound:
 
 ```python
 from openmm import app, unit as u
-from protonica import DATA_DIR
-from protonica.cphforcefield import CpHForceField
+from protonica import DATA_DIR, CpHForceField, ProtonationReporter
 from protonica.calibration import buildSolvatedModelCompound
-from protonica.reporters import ProtonationReporter
 
 ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
 sim = buildSolvatedModelCompound(
@@ -117,7 +115,7 @@ sim.reporters.append(ProtonationReporter("asp_states.pro", 1000, systemName="ACE
 sim.run(500_000)                                         # 1 ns of MD, 500 sweeps
 print(sim.getTitrationStatistics())                      # how many of the moves were accepted
 
-from protonica.analysis import TitrationCurves
+from protonica import TitrationCurves
 point = TitrationCurves.fromLogs("asp_states.pro").sites[0].points[0]
 print(f"protonated at pH 4.0: {point.fraction:.2f}")     # ~0.5: pH 4.0 is aspartate's pKa
 ```

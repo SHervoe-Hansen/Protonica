@@ -68,7 +68,7 @@ A table of your own is given whole when the simulation is built, as a
 it is, with nothing looked for:
 
 ```python
-from protonica.referenceenergies import ReferenceEnergies
+from protonica import ReferenceEnergies
 
 sim = CpHSimulation(..., referenceEnergies="my_energies.json")
 sim = CpHSimulation(..., referenceEnergies=ReferenceEnergies(
@@ -137,7 +137,7 @@ The mixture is controlled by a {class}`~protonica.moves.MoveSet` passed to the s
 
 ```python
 from openmm import unit as u
-from protonica.moves import MoveSet
+from protonica import MoveSet
 
 sim = CpHSimulation(topology, system, integrator, sites,
                     moveSet=MoveSet(pairProbability=0.25, cutoff=0.2 * u.nanometer))
@@ -183,7 +183,7 @@ the forward and reverse moves only if the neighbour graph is the same at both en
 `freeze=None` pins nothing at all, and is accepted only for a move set that cannot propose a transfer:
 
 ```python
-from protonica.ncmc import NCMCEngine
+from protonica import NCMCEngine
 
 sim = CpHSimulation(topology, system, integrator, sites,
                     engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0))
@@ -215,7 +215,8 @@ itself, a driver of your own (a {class}`~protonica.ncmc.NCMCDriver` or a subclas
 `driver=`, in place of the two counts and the order, which it carries itself:
 
 ```python
-from protonica.ncmc import NCMCDriver, NCMCEngine, PropagationKernel
+from protonica import NCMCEngine
+from protonica.ncmc import NCMCDriver, PropagationKernel
 
 driver = NCMCDriver(numSegments=400, propagationKernel=PropagationKernel(stepsPerSegment=50))
 sim = CpHSimulation(topology, system, integrator, sites, engine=NCMCEngine(driver=driver))
@@ -274,7 +275,7 @@ switches that are run so that the sampled ensemble is unchanged. Protonica offer
 {class}`~protonica.prescreen.InherentPKaPrescreen`:
 
 ```python
-from protonica.prescreen import InherentPKaPrescreen
+from protonica import InherentPKaPrescreen
 
 sim = CpHSimulation(topology, system, integrator, sites,
                     prescreen=InherentPKaPrescreen())

@@ -21,7 +21,7 @@ Each sampler has a verb of its own, and a third alternates them:
 | {meth}`sim.run(n) <protonica.cphsimulation.CpHSimulation.run>` | `n` steps of dynamics, with a sweep whenever the step count reaches a multiple of `titrationInterval`. |
 
 ```python
-from protonica.reporters import ProtonationReporter
+from protonica import ProtonationReporter
 
 sim = CpHSimulation(topology, system, integrator, sites, pH=7.0, titrationInterval=1000)
 sim.reporters.append(ProtonationReporter("states.pro", 1000, systemName="my_system"))
@@ -66,8 +66,7 @@ and returns a minimized simulation. It is the quickest way to exercise the machi
 
 ```python
 from openmm import app, unit as u
-from protonica import DATA_DIR
-from protonica.cphforcefield import CpHForceField
+from protonica import DATA_DIR, CpHForceField
 from protonica.calibration import buildSolvatedModelCompound
 
 ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
@@ -96,10 +95,7 @@ titration sites, build the `System`, construct the integrator, and hand everythi
 ```python
 import openmm as mm
 from openmm import app, unit as u
-from protonica import DATA_DIR
-from protonica.cphforcefield import CpHForceField
-from protonica.modeller import CpHModeller
-from protonica.cphsimulation import CpHSimulation
+from protonica import DATA_DIR, CpHForceField, CpHModeller, CpHSimulation
 
 pdb = app.PDBFile("protein.pdb")
 
@@ -279,7 +275,7 @@ runs at several pH values, one log each, or the replica logs of a {doc}`pH repli
 same way:
 
 ```python
-from protonica.analysis import TitrationCurves
+from protonica import TitrationCurves
 
 curves = TitrationCurves.fromLogs("results/*.pro")   # paths or glob patterns
 curves.printTable()                                  # fitted pKa and Hill n per site
@@ -333,7 +329,7 @@ together. To tie the states to the frames themselves, write the trajectory throu
 
 ```python
 from openmm import app
-from protonica.reporters import FrameLogReporter
+from protonica import FrameLogReporter
 
 sim.reporters.append(FrameLogReporter(app.XTCReporter("traj.xtc", 5000), "traj.frames.pro"))
 ```

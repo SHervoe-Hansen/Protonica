@@ -32,13 +32,12 @@ import os
 from openmm import app
 from openmm import unit as u
 
-from protonica import DATA_DIR
-from protonica.cphforcefield import CpHForceField
+from protonica import DATA_DIR, CpHForceField
 from protonica.calibration import (
     CalibrationProtocol, buildSolvatedModelCompound, channelChargingFreeEnergy, channelEdges,
     channelMicrostates, macrostateChargingFreeEnergy,
 )
-from protonica.referenceenergies import ReferenceEnergies
+from protonica import ReferenceEnergies
 
 residue = "CYS"          # ASP  CYS  GLU  HIS  LYS  TYR
 

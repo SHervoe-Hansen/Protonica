@@ -7,7 +7,7 @@ one this page means by "the shipped force field", and `ff19SB-constph.xml`, whic
 Amber ff19SB with the protonation states added. Each is loaded with a water model:
 
 ```python
-from protonica.cphforcefield import CpHForceField
+from protonica import CpHForceField
 
 ff = CpHForceField("ff19SB-constph.xml", "amber14/tip3p.xml")
 ```

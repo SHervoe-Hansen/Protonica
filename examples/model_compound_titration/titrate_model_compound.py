@@ -32,14 +32,10 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(os.path.dirname(_HERE))      # examples/model_compound_titration/ -> repo root
 sys.path.insert(0, _ROOT)
 
-from protonica import DATA_DIR                                    # noqa: E402
-from protonica.analysis import TitrationCurves                    # noqa: E402
+from protonica import DATA_DIR, CpHForceField, NCMCEngine, ProtonationReporter, TitrationCurves  # noqa: E402
 from protonica.calibration import buildSolvatedModelCompound   # noqa: E402
-from protonica.cphforcefield import CpHForceField                 # noqa: E402
 from protonica.hybrid import HybridGBEngine                      # noqa: E402
 from protonica.modeller import TITRATABLE_NAME_MAP                # noqa: E402
-from protonica.ncmc import NCMCEngine                             # noqa: E402
-from protonica.reporters import ProtonationReporter               # noqa: E402
 
 _DATA = str(DATA_DIR)                                             # bundled force field, model PDBs, pKa
 

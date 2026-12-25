@@ -22,7 +22,7 @@ import argparse
 import os
 import sys
 
-from protonica.analysis import TitrationCurves
+from protonica import TitrationCurves
 
 # Experimental HEWL pKa -- APPROXIMATE literature values from NMR titration studies, keyed by
 # residue sequence number. They are a convenience reference for the comparison table/plot ONLY;

@@ -38,14 +38,9 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(os.path.dirname(_HERE))      # examples/anniversary_hewl/ -> repo root
 sys.path.insert(0, _ROOT)
 
-from protonica import DATA_DIR
-from protonica.cphforcefield import CpHForceField
-from protonica.modeller import CpHModeller
+from protonica import (DATA_DIR, CpHForceField, CpHModeller, CpHSimulation, NCMCEngine, MoveSet,
+                       ProtonationReporter)
 from protonica.integrator import createCpHMDIntegrator
-from protonica.cphsimulation import CpHSimulation
-from protonica.moves import MoveSet
-from protonica.ncmc import NCMCEngine
-from protonica.reporters import ProtonationReporter
 
 _DATA = DATA_DIR                                      # bundled inputs: the force field
 

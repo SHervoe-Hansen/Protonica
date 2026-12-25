@@ -32,8 +32,7 @@ decisions without a coordinator.
 
 ```python
 from mpi4py import MPI
-from protonica.replica_exchange import PHReplicaExchange
-from protonica.reporters import ProtonationReporter
+from protonica import ProtonationReporter, PHReplicaExchange
 
 ladder = [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8]          # one pH per rank
 sim = ...                           # built with titrationInterval=250, and equilibrated as usual
@@ -103,7 +102,7 @@ log describes frame $i$ of the trajectory.
 
 ```python
 from openmm import app
-from protonica.reporters import FrameLogReporter, ProtonationReporter
+from protonica import ProtonationReporter, FrameLogReporter
 
 rank = MPI.COMM_WORLD.rank
 remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log")

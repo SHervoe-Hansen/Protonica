@@ -1,7 +1,16 @@
 # protonica/__init__.py
-"""Protonica: constant-pH molecular dynamics for OpenMM."""
+"""
+Protonica: constant-pH molecular dynamics for OpenMM.
 
+What a script needs is imported from here, by name (``from protonica import CpHSimulation``) or all at
+once (``from protonica import *``, as ``from openmm.app import *``). The names are those of ``__all__``;
+everything else is imported from its module. A name is loaded when it is first asked for, so that
+``import protonica`` alone needs no OpenMM.
+"""
+
+from importlib import import_module
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 #: Protonica version.
 __version__ = "0.1.0"
@@ -12,4 +21,57 @@ __version__ = "0.1.0"
 #: installed distribution.
 DATA_DIR = Path(__file__).resolve().parent / "data"
 
-__all__ = ["DATA_DIR", "__version__"]
+# What ``from protonica import *`` gives. (Not __version__, which would replace a script's own.)
+__all__ = [
+    "DATA_DIR",
+    "CpHForceField",
+    "CpHModeller",
+    "CpHSimulation",
+    "NCMCEngine",
+    "MoveSet",
+    "InherentPKaPrescreen",
+    "ReferenceEnergies",
+    "ProtonationReporter",
+    "FrameLogReporter",
+    "PHReplicaExchange",
+    "TitrationCurves",
+]
+
+# The module each of them is in.
+_MODULES = {
+    "CpHForceField": "cphforcefield",
+    "CpHModeller": "modeller",
+    "CpHSimulation": "cphsimulation",
+    "NCMCEngine": "ncmc",
+    "MoveSet": "moves",
+    "InherentPKaPrescreen": "prescreen",
+    "ReferenceEnergies": "referenceenergies",
+    "ProtonationReporter": "reporters",
+    "FrameLogReporter": "reporters",
+    "PHReplicaExchange": "replica_exchange",
+    "TitrationCurves": "analysis",
+}
+
+if TYPE_CHECKING:                            # the same, for an editor, which does not run what follows
+    from .analysis import TitrationCurves
+    from .cphforcefield import CpHForceField
+    from .cphsimulation import CpHSimulation
+    from .modeller import CpHModeller
+    from .moves import MoveSet
+    from .ncmc import NCMCEngine
+    from .prescreen import InherentPKaPrescreen
+    from .referenceenergies import ReferenceEnergies
+    from .replica_exchange import PHReplicaExchange
+    from .reporters import FrameLogReporter, ProtonationReporter
+
+
+def __getattr__(name):
+    if name not in _MODULES:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(f".{_MODULES[name]}", __name__), name)
+    globals()[name] = value                  # asked for once
+    return value
+
+
+def __dir__():
+    return sorted({*globals(), *__all__})

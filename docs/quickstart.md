@@ -6,10 +6,8 @@ through `DATA_DIR`, so the snippet runs from any working directory.
 
 ```python
 from openmm import app, unit as u
-from protonica import DATA_DIR
-from protonica.cphforcefield import CpHForceField
+from protonica import DATA_DIR, CpHForceField, ProtonationReporter
 from protonica.calibration import buildSolvatedModelCompound
-from protonica.reporters import ProtonationReporter
 
 # 1. A constant-pH force field: amber10 plus the carboxyl dummy-proton definitions.
 ff = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
@@ -38,11 +36,15 @@ print(sim.getTitrationStatistics())                      # how many of the moves
 print(sim.getProtonationStates(asNames=True))            # ["ASH"] or ["ASP"]
 ```
 
+The classes a script is written with are imported from `protonica` itself, by name as here or all at
+once (`from protonica import *`, as `from openmm.app import *`); {doc}`api/protonica` lists them. A helper
+such as `buildSolvatedModelCompound` is imported from its module.
+
 Read the sampled protonation states back from the crash-safe log. At pH 4.0, the model-compound pKa
 of aspartate, the protonated fraction should come out near one half:
 
 ```python
-from protonica.analysis import TitrationCurves
+from protonica import TitrationCurves
 
 point = TitrationCurves.fromLogs("asp_states.pro").sites[0].points[0]
 print(f"protonated fraction at pH {point.pH:g}: {point.fraction:.2f} +/- {point.sem:.2f}")

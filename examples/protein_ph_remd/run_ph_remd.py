@@ -50,16 +50,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(_HERE)))
 
 from mpi4py import MPI                                            # noqa: E402
 
-from protonica import DATA_DIR                                    # noqa: E402
-from protonica.cphforcefield import CpHForceField                 # noqa: E402
-from protonica.cphsimulation import CpHSimulation                 # noqa: E402
+from protonica import (DATA_DIR, CpHForceField, CpHModeller, CpHSimulation, NCMCEngine, MoveSet,  # noqa: E402
+                       ProtonationReporter, FrameLogReporter, PHReplicaExchange)
 from protonica.hybrid import HybridGBEngine                      # noqa: E402
 from protonica.integrator import createCpHMDIntegrator            # noqa: E402
-from protonica.modeller import CpHModeller                        # noqa: E402
-from protonica.moves import MoveSet                             # noqa: E402
-from protonica.ncmc import NCMCEngine                             # noqa: E402
-from protonica.replica_exchange import PHReplicaExchange          # noqa: E402
-from protonica.reporters import FrameLogReporter, ProtonationReporter  # noqa: E402
 
 comm = MPI.COMM_WORLD
 if comm.size != len(PH_LADDER):

@@ -33,12 +33,9 @@ protonated half of the time; this is the quickest check that everything is set u
 
 ```python
 from openmm import app, unit as u
-from protonica import DATA_DIR
-from protonica.cphforcefield import CpHForceField
+from protonica import DATA_DIR, CpHForceField, ProtonationReporter, TitrationCurves
 from protonica.calibration import buildSolvatedModelCompound
 from protonica.hybrid import HybridGBEngine
-from protonica.reporters import ProtonationReporter
-from protonica.analysis import TitrationCurves
 
 sim = buildSolvatedModelCompound(
     app.PDBFile(str(DATA_DIR / "pdbs" / "ACE-ASP-NME.pdb")),
@@ -79,13 +76,9 @@ histidine at pH 4.
 ```python
 import openmm as mm
 from openmm import app, unit as u
-from protonica import DATA_DIR
-from protonica.cphforcefield import CpHForceField
-from protonica.cphsimulation import CpHSimulation
+from protonica import DATA_DIR, CpHForceField, CpHModeller, CpHSimulation, ProtonationReporter
 from protonica.hybrid import HybridGBEngine
 from protonica.integrator import createCpHMDIntegrator
-from protonica.modeller import CpHModeller
-from protonica.reporters import ProtonationReporter
 
 temperature = 298.15 * u.kelvin
 

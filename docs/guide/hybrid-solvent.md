@@ -110,7 +110,7 @@ table as `referenceEnergies`, which is used as it is (a table that records anoth
 constant or radius than the engine's is a `UserWarning` then, not an error):
 
 ```python
-from protonica.referenceenergies import ReferenceEnergies
+from protonica import ReferenceEnergies
 
 sim = CpHSimulation(..., engine=HybridGBEngine(),
                     referenceEnergies=ReferenceEnergies({"AS4": -120.0}))
@@ -128,7 +128,7 @@ titrating at $\text{pH} = \text{p}K_\text{a}$ and refined, which measures the ch
 ```python
 from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompound,
                                    calibrateSite)
-from protonica.referenceenergies import ReferenceEnergies
+from protonica import ReferenceEnergies
 
 sim = buildSolvatedModelCompound(pdb, forcefield, extraForcefieldFiles=["tip3p.xml"],
                                     pressure=1.0 * u.bar, equilibrationSteps=50_000,
