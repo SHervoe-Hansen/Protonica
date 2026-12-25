@@ -76,7 +76,6 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 import glob
-import json
 import math
 import os
 import time
@@ -2067,35 +2066,10 @@ def writeReferenceEnergies(path: str, residues: Dict[str, Dict[str, float]], *,
     modelDescription : str, optional
         Free-form description of the neutralization scheme.
     """
-    temperature = inUnit(temperature, "kelvin", "temperature")
-    ionicStrength = inUnit(ionicStrength, "molar", "ionicStrength")
-    payload = {
-        "metadata": {
-            "model": model,
-            "model_description": modelDescription,
-            "forcefield": forcefield,
-            "water_model": waterModel,
-            "units": "kJ/mol",
-            "quantity": {
-                "symbol": "Delta G_ref(A-,i)",
-                "name": "reference deprotonation free energy (per titratable proton)",
-                "definition": "G_ref(A-) - G_ref(AH): free energy of the deprotonated model "
-                              "compound relative to the protonated form.",
-                "sign_convention": "Positive => deprotonation disfavored (AH more stable "
-                                   "than A-).",
-            },
-            "conditions": {
-                "temperature": temperature,
-                "ionic_strength": ionicStrength,
-                "units": {"temperature": "K", "ionic_strength": "mol/L"},
-            },
-        },
-        "residues": {res: {k: float(v) for k, v in channels.items()}
-                     for res, channels in residues.items()},
-    }
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2)
-        handle.write("\n")
+    from .referenceenergies import ReferenceEnergies
+    ReferenceEnergies(residues, forcefield=forcefield, waterModel=waterModel, model=model,
+                      temperature=temperature, ionicStrength=ionicStrength,
+                      description=modelDescription).save(path)
 
 
 # ---------------------------------------------------------------------------

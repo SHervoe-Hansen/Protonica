@@ -11,6 +11,7 @@ cphsimulation
 cphforcefield
 modeller
 titration
+referenceenergies
 prescreen
 titration_data
 protonation
