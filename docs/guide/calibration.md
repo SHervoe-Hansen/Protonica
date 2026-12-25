@@ -210,7 +210,8 @@ interval rather than treating as a pass or a failure.
 Judge the estimate itself by the reported uncertainty and by `result.overlapMin`, the worst overlap
 between adjacent $\lambda$ windows. A low overlap means neighboring windows barely sample the same
 configurations, so the estimate rests on a poorly determined link in the chain. Add windows or lengthen
-the sampling rather than trusting the error bar.
+the sampling rather than trusting the error bar: below an overlap of 0.03 a `RuntimeWarning` says so, and
+windows without any overlap give 0.00 ± 0.00.
 
 ## The maintainer route
 

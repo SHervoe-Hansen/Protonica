@@ -24,7 +24,9 @@
       "saltcon_M": 0.1,
       "carboxylate_radius_nm": 0.13,
       "relaxation_steps": 200,
-      "relaxation_thermostat": true
+      "relaxation_thermostat": true,
+      "solute_dielectric": 1.0,
+      "solvent_dielectric": 78.5
     }
   },
   "residues": {

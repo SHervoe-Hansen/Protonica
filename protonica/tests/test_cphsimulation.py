@@ -278,9 +278,11 @@ def test_md_integrator_without_temperature_raises(dummy_system, dummy_titration_
     compound = mm.CompoundIntegrator()
     compound.addIntegrator(mm.VerletIntegrator(1 * unit.femtosecond))   # index 0: NVE, no getTemperature
     compound.addIntegrator(mm.VerletIntegrator(1 * unit.femtosecond))
-    with pytest.raises(RuntimeError):
+    untouched = mm.XmlSerializer.serialize(dummy_system)
+    with pytest.raises(RuntimeError, match=r"must expose getTemperature\(\)"):
         CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
                       platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
+    assert mm.XmlSerializer.serialize(dummy_system) == untouched
 
 
 def test_propagation_temperature_mismatch_raises(dummy_system, dummy_titration_sites):
@@ -289,9 +291,11 @@ def test_propagation_temperature_mismatch_raises(dummy_system, dummy_titration_s
         mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
     compound.addIntegrator(
         mm.LangevinMiddleIntegrator(310 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
+    untouched = mm.XmlSerializer.serialize(dummy_system)
     with pytest.raises(ValueError, match="temperature for the propagation integrator does not match"):
         CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
                       platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
+    assert mm.XmlSerializer.serialize(dummy_system) == untouched
 
 
 def test_rejection_velocities_forwarded_to_ncmc_move(dummy_system, dummy_titration_sites):
@@ -1450,8 +1454,8 @@ def _in_water(res="CYS", **water):
     return topology, system, sites
 
 
-def _made(topology, system, sites, **settings):
-    return CpHSimulation(topology, system, createCpHMDIntegrator(), sites,
+def _made(topology, system, sites, kelvin=298.15, **settings):
+    return CpHSimulation(topology, system, createCpHMDIntegrator(langevinTemperature=kelvin * unit.kelvin), sites,
                          platform=Platform.getPlatformByName("Reference"), **settings)
 
 
@@ -1469,6 +1473,30 @@ def test_a_simulation_finds_the_table_of_its_force_field_its_water_and_its_engin
     assert hybrid == ReferenceEnergies.load("amber10_tip3p/hybrid_obc1.json") and hybrid != found
     # the water goes by what it is, not by what its residue is called
     assert _made(*_in_water(name="WAT")).getReferenceEnergies() == found
+    assert not [w for w in recwarn.list if issubclass(w.category, UserWarning)]
+
+
+@pytest.mark.parametrize("kelvin, told", [
+    (298.15, False), (300.0, False), (296.2, False), (296.1, True), (300.2, True), (310.0, True)])
+def test_a_table_that_is_found_is_used_at_another_temperature_and_the_simulation_says_so(kelvin, told, recwarn):
+    # The bundled tables were calibrated at 298.15 K, and there is none for another temperature.
+    sim = _made(*_in_water(), kelvin=kelvin)
+    assert sim.getReferenceEnergies() == ReferenceEnergies.load(_BUNDLED)
+    assert sim.temperature == kelvin * unit.kelvin
+    warned = [w for w in recwarn.list if issubclass(w.category, UserWarning)]
+    if not told:
+        assert not warned
+        return
+    assert len(warned) == 1 and warned[0].filename == __file__
+    assert str(warned[0].message).startswith(
+        f"The bundled table of reference energies of this simulation was calibrated at 298.15 K, and this "
+        f"simulation is at {kelvin:g} K. The energies depend on the temperature.")
+
+
+def test_no_temperature_is_compared_where_there_is_none(recwarn):
+    topology, system, _sites = _by_hand()
+    _made(topology, system, [], kelvin=350.0)                # no sites: the empty table
+    _made(*_in_water(), kelvin=350.0, referenceEnergies=ReferenceEnergies({"CYS": 4.0}))
     assert not [w for w in recwarn.list if issubclass(w.category, UserWarning)]
 
 
@@ -1579,11 +1607,14 @@ def test_a_simulation_without_sites_has_an_empty_table():
     ({"waterModel": "opc"}, "it is for the water model 'opc', and the water of this system is 'tip3p'"),
     ({"model": "hybrid_obc1"},
      "it is of the model 'hybrid_obc1', and the engine's is 'charge_accumulation' (NCMCEngine.referenceModel)"),
-    ({"forcefield": "ff19sb", "waterModel": "opc", "model": "charge_neutralization_K+"},
+    ({"temperature": 350.0}, "it was calibrated at 350 K, and this simulation is at 298.15 K"),
+    ({"temperature": 300.0 * unit.kelvin}, None),
+    ({"forcefield": "ff19sb", "waterModel": "opc", "model": "charge_neutralization_K+", "temperature": 277.0},
      "it is for the force field 'ff19sb', and the titration sites are those of 'amber10'; it is for the water "
-     "model 'opc', and the water of this system is 'tip3p'; it is of the model 'charge_neutralization_K+', and "
-     "the engine's is 'charge_accumulation' (NCMCEngine.referenceModel)"),
-], ids=["no label", "the run's labels", "force field", "water", "model", "all three"])
+     "model 'opc', and the water of this system is 'tip3p'; it was calibrated at 277 K, and this simulation is at "
+     "298.15 K; it is of the model 'charge_neutralization_K+', and the engine's is 'charge_accumulation' "
+     "(NCMCEngine.referenceModel)"),
+], ids=["no label", "the run's labels", "force field", "water", "model", "temperature", "2 K apart", "all four"])
 def test_a_table_that_is_passed_is_used_and_told_where_the_run_differs(labels, told, recwarn):
     table = ReferenceEnergies({"CYS": 4.0}, **labels)
     sim = _made(*_in_water(), referenceEnergies=table)
@@ -1685,6 +1716,20 @@ def test_a_default_is_set_while_a_proton_of_the_residue_is_still_without_a_value
     assert blank.getReferenceEnergies() == ReferenceEnergies({"HIP": 2.5})
 
 
+def test_sites_that_go_by_one_key_may_titrate_different_protons():
+    # A value serves every site of its key, so the proton of any of them can be named.
+    from protonica.tests.test_restart import _sites
+    sites = _sites()
+    for site in sites:
+        site.family = "MINE"
+    sim = _acid_and_histidine(ReferenceEnergies(), sites=sites)
+    for proton, energy in (("HD11", 1.0), ("HD1", 2.0), ("HE2", 3.0)):
+        sim.setReferenceEnergy("MINE", energy, proton=proton)
+    assert sim.getReferenceEnergies() == ReferenceEnergies({"MINE": {"HD11": 1.0, "HD1": 2.0, "HE2": 3.0}})
+    with pytest.raises(ValueError, match=r"Every titratable proton of MINE \(HD1, HD11, HE2\) has a reference energy"):
+        sim.setReferenceEnergy("MINE", 4.0)
+
+
 def test_the_model_pka_values_are_read_as_the_acceptance_reads_them():
     sim = _acid_and_histidine(ReferenceEnergies(_TABLE))
     values = sim.getReferencePKas()
@@ -1714,6 +1759,25 @@ def test_set_reference_pka_changes_the_value_the_acceptance_reads():
     assert sim.titration.pKaMap["residues"]["AS4"] == {"default": 5.0}   # the manager's own dict
     other = _acid_and_histidine(ReferenceEnergies(_TABLE))
     assert other.getReferencePKa("AS4") == 4.0                       # each simulation has its own
+
+
+def test_what_is_set_decides_the_moves_from_then_on():
+    # Not the values that the simulation was made with. Each of the two is set so far to one side
+    # that a move to the other form is never accepted and one to this form always is.
+    sim = _live_as4_sim(pH=7.0, seed=11)
+    site, = sim.titrationSites
+
+    def protons():
+        for _ in range(40):
+            sim.titrate()
+        return site.protonationStates[site.currentState].protonCount
+    for pKa, held in ((90.0, 1), (-90.0, 0), (90.0, 1)):
+        sim.setReferencePKa("AS4", pKa)
+        assert protons() == held, pKa
+    sim.setReferencePKa("AS4", 7.0)
+    for energy, held in ((900.0, 0), (-900.0, 1), (900.0, 0)):       # + nu dG_ref: a high value costs the proton
+        sim.setReferenceEnergy("AS4", energy)
+        assert protons() == held, energy
 
 
 def _macrostates(sim, site):
@@ -1753,12 +1817,57 @@ def test_a_first_pka_makes_a_channel_and_the_states_are_grouped_again():
     with warnings.catch_warnings():
         warnings.simplefilter("error")                       # a value changed: nothing to say
         sim.setReferencePKa("TWO", 6.7, proton="HD1")
-    assert _macrostates(sim, 1) == [("HD1", "default"), ("HD1",), ("default",)]
-    with pytest.warns(UserWarning, match="proton HE2 of TWO"):
-        sim.setReferencePKa("TWO", 7.1, proton="HE2")
+        assert _macrostates(sim, 1) == [("HD1", "default"), ("HD1",), ("default",)]
+        sim.setReferencePKa("TWO", 7.1, proton="HE2")        # nor of an entry that parts no form in two
     assert _macrostates(sim, 1) == [("HD1", "HE2"), ("HD1",), ("HE2",)]
     assert sim.getReferencePKas()["TWO"] == {"default": 6.0, "HD1": 6.7, "HE2": 7.1}
     assert _macrostates(sim, 0) == [(), ("default",)]         # the other site's is as it was
+
+
+def _held_at_the_pKa(sim, site=0):
+    """How often a residue whose forms all have one energy at pH = pKa holds its proton: the share of
+    its forms that do, each being weighed by itself."""
+    from protonica.moves import _macrostate_groups
+    states = sim.titrationSites[site].protonationStates
+    forms = [states[group[0]].protonCount for group in _macrostate_groups(sim.titrationSites[site]).values()]
+    return sum(forms) / len(forms)
+
+
+def test_the_places_of_one_proton_are_one_form_until_one_of_them_is_given_a_pka_of_its_own():
+    # A carboxylic acid of a force field of one's own, whose pKa is not in the package. The error of
+    # its first move says how it is given one, and followed for each of the four placements that
+    # advice used to make four forms of the acid, which held the proton 4/5 of the time at pH = pKa.
+    topology, system, sites = _in_water("AS4")
+    sites[0].family = "MINE"
+    sim = _made(topology, system, sites, referenceEnergies=ReferenceEnergies({"MINE": 0.0}))
+    protonated = next(k for k, state in enumerate(sites[0].protonationStates) if state.protonCount == 1)
+    deprotonated = next(k for k, state in enumerate(sites[0].protonationStates) if state.protonCount == 0)
+    with pytest.raises(ValueError, match=r"^No pKa defined for MINE:HD\d\d\. simulation\.setReferencePKa\('MINE', "
+                                         r"pKa\) gives the residue one, for every titratable proton without a pKa "
+                                         r"of its own\. \(With proton='HD\d\d' it is this proton's alone, and the "
+                                         r"states that carry it are a form of their own: right for .* histidine's "
+                                         r"two do, and wrong for the places of one proton, as on a carboxylic "
+                                         r"acid\.\)$"):
+        _bias(sim, 0, deprotonated, protonated)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sim.setReferencePKa("MINE", 4.0)
+    _bias(sim, 0, deprotonated, protonated)
+    assert _held_at_the_pKa(sim) == 1 / 2
+    with pytest.warns(UserWarning, match=r"a form of their own from here on, .* So the titration curve of MINE "
+                                         r"changes even where the value is that of the default .* holds its proton "
+                                         r"2/3 of the time at pH = pKa, not 1/2\)\."):
+        sim.setReferencePKa("MINE", 4.0, proton="HD21")      # the same value
+    assert _held_at_the_pKa(sim) == 2 / 3
+
+
+def test_a_pka_of_its_own_for_the_one_proton_of_a_residue_is_silent():
+    # It has two forms before and after, so nothing changes but the value.
+    sim = _made(*_in_water("CYS"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sim.setReferencePKa("CYS", 8.0, proton="HG")
+    assert sim.getReferencePKa("CYS", proton="HG") == 8.0 and _held_at_the_pKa(sim) == 1 / 2
 
 
 def test_a_first_pka_of_a_proton_without_a_default_is_silent():
@@ -1798,12 +1907,14 @@ def test_a_missing_value_names_the_call_that_gives_it():
     sites = _sites()
     sites[0].family = "MINE"
     sim = _acid_and_histidine(ReferenceEnergies({"HIP": {"HD1": 0.0, "HE2": 0.0}}), sites=sites)
-    with pytest.raises(ValueError, match=r"No pKa defined for MINE:HD11\. "
-                                         r"simulation\.setReferencePKa\('MINE', pKa, proton='HD11'\)"):
+    with pytest.raises(ValueError, match=r"No pKa defined for MINE:HD11\. simulation\.setReferencePKa\('MINE', "
+                                         r"pKa\) gives the residue one"):
         _bias(sim, 0, 0, 1)
     sim.setReferencePKa("MINE", 4.2)
-    with pytest.raises(ValueError, match=r"No reference energy defined for MINE:HD11\. .*"
-                                         r"simulation\.setReferenceEnergy\('MINE', energy, proton='HD11'\)"):
+    with pytest.raises(ValueError, match=r"^No reference energy defined for MINE:HD11\. A table that holds one is "
+                                         r"passed as referenceEnergies=, or the value is set with "
+                                         r"simulation\.setReferenceEnergy\('MINE', energy\), for every titratable "
+                                         r"proton without one of its own, or with proton='HD11' for this one\.$"):
         _bias(sim, 0, 0, 1)
     sim.setReferenceEnergy("MINE", 3.0)
     rt = sim._RT().value_in_unit(unit.kilojoule_per_mole)

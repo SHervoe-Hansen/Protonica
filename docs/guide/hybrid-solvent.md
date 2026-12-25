@@ -100,14 +100,14 @@ those of the NCMC engine (see {doc}`titration-settings`), under the engine's own
 `engine.referenceModel`: `protonica/data/reference_energies/<force field>_<water>/hybrid_<gbModel>.json`,
 for example `amber10_tip3p/hybrid_obc1.json`, which is shipped for OBC1 at 0.1 M GB salt, 298.15 K,
 calibrated by the procedure below with 44 h of sampling per compound (95 % confidence intervals of
-0.03 pKa or better). The file records the GB salt and carboxylate radius it was calibrated with, and a
-run with another salt, or another radius while titrating AS4/GL4, is refused rather than given a
-mismatched reference. It is calibrated at the default 1.3 Å carboxylate radius, and validated by
+0.03 pKa or better). The file records the GB salt, the dielectric constants and the carboxylate radius
+it was calibrated with, and a run with another salt or another dielectric constant, or with another
+radius while titrating AS4/GL4, is refused rather than given a mismatched reference. It is calibrated at the default 1.3 Å carboxylate radius, and validated by
 titrating each model compound at its half-point for 2 M sweeps: every protonated fraction lies within
 0.013 of 50 % (0.02 pKa). Any other GB model has no file, and
 constructing a hybrid simulation with it raises a `ValueError` that says so; calibrate one, or pass a
-table as `referenceEnergies`, which is used as it is (a table that records another GB salt or radius
-than the engine's is a `UserWarning` then, not an error):
+table as `referenceEnergies`, which is used as it is (a table that records another GB salt, dielectric
+constant or radius than the engine's is a `UserWarning` then, not an error):
 
 ```python
 from protonica.referenceenergies import ReferenceEnergies
@@ -145,7 +145,8 @@ unless `referenceEnergies=` is given; to calibrate, pass an empty one, as the to
 {func}`~protonica.calibration.calibrateReferenceEnergies` does. With
 `solvation={"engine": HybridGBEngine()}` that function returns the table of this engine, labelled with
 its `referenceModel`; the ionic strength it records is the GB salt, and its `gb` record holds the other
-settings of the engine, among them the carboxylate radius that a simulation compares.
+settings of the engine, among them the dielectric constants and the carboxylate radius that a simulation
+compares.
 
 ## What it is and is not
 

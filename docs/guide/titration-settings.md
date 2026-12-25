@@ -38,6 +38,14 @@ The table is then `protonica/data/reference_energies/<force field>_<water>/<mode
 hold a value for every titratable proton of the sites. Tables are bundled for amber10 in TIP3P, for the
 NCMC engine and for the hybrid engine with OBC1.
 
+A reference energy depends on the temperature too, and the bundled tables were calibrated at 298.15 K.
+A simulation at another temperature uses its table all the same, and a `UserWarning` says so if the two
+are more than 2 K apart (300 K passes for 298.15 K). For accurate values at 310 K, calibrate there
+(`calibrateReferenceEnergies(..., temperature=310 * unit.kelvin)`, see {doc}`calibration`) and pass the
+table; the model p$K_\mathrm{a}$ values, which are those of 25 °C, move with the temperature as well. What
+is not compared is the salt in the box with the ionic strength that a table records (none, for the
+bundled table of the NCMC engine).
+
 No other table is used in the place of one that is not found. Where the sites are not those of one
 bundled force field (states of a file of your own, states made by hand, states that another file gave
 its Lennard-Jones parameters), where the water is none of the eight, or where no table is bundled for
@@ -69,8 +77,8 @@ sim = CpHSimulation(..., referenceEnergies="amber10_tip3p/charge_accumulation.js
 ```
 
 What such a table says of itself is compared with the run. A table that names its force field, its water
-model or its model (a file does, in its `metadata`) and is passed to a simulation whose data answer
-otherwise is used all the same, and a `UserWarning` says what differs. A table that names nothing claims
+model, its model or its temperature (a file does, in its `metadata`) and is passed to a simulation whose
+data answer otherwise is used all the same, and a `UserWarning` says what differs. A table that names nothing claims
 nothing, and whether a table holds a value for every site is not asked before a move needs one, so that a
 calibration can start from an empty table (`ReferenceEnergies()`) and fill it.
 
@@ -108,7 +116,14 @@ histidine's two, are forms of their own, also where the two values are equal. Ch
 shifts the acceptance bias from the next move on, because it is read live, and leaves the grouping as
 it is. Giving a proton its first value of its own, where the residue's `"default"` served it, makes an
 entry: the states that carry that proton are a form of their own from then on, and `setReferencePKa`
-says so in a warning.
+says so in a warning. That moves the titration curve even where the value is the one the proton had. Each
+form is weighed by itself, so a carboxylate with one of its four placements set apart holds its proton
+two thirds of the time at pH = p$K_\mathrm{a}$, and one with an entry for each placement four fifths,
+as if its p$K_\mathrm{a}$ were 0.6 higher. A residue that loses one proton is given one value, whatever
+the number of places its states have for it.
+
+The reference energy of a residue stays as it is when its p$K_\mathrm{a}$ is changed: it is the free energy of
+the deprotonation in the force field, which knows no p$K_\mathrm{a}$.
 
 ## The move set
 
@@ -306,7 +321,8 @@ dynamics and `vvStepSize` for the switch, and each has its own default of 2 fs: 
 where the stock integrator at 4 fs runs both at 4 fs. Pass `vvStepSize` as well to have the two
 routes agree at a step other than 2 fs. The Langevin temperature also fixes the temperature that
 enters the acceptance criterion. Because there is no separate runtime temperature setter, changing
-the temperature requires rebuilding the integrator and the simulation.
+the temperature requires rebuilding the integrator and the simulation. The reference energies do not
+follow it: they are those of the temperature they were calibrated at (see above).
 
 One thing happens to the integrator on the way in. The switch itself runs inside the switching
 propagator, which advances the charges and accumulates the work in its own program rather than from

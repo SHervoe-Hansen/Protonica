@@ -163,6 +163,24 @@ def test_every_reference_energy_file_says_of_itself_what_its_name_says():
     assert bundledForceFieldLabel(SHIPPED_FORCE_FIELD) in labels
 
 
+def test_every_bundled_hybrid_table_records_the_settings_a_simulation_compares():
+    # A simulation says nothing of a setting that the table it finds does not record, and the GB
+    # energies depend on all of these.
+    from protonica.hybrid import HybridGBEngine
+    tables = [json.loads(path.read_text(encoding="utf-8"))["metadata"]
+              for path in (DATA_DIR / "reference_energies").glob("*/hybrid_*.json")]
+    assert tables
+    for meta in tables:
+        gb = meta["gb"]
+        assert {"model", "saltcon_M", "carboxylate_radius_nm", "solute_dielectric", "solvent_dielectric"} <= set(gb)
+        assert meta["conditions"]["ionic_strength"] == gb["saltcon_M"]        # the one that is compared
+        engine = HybridGBEngine(gbModel=gb["model"])
+        assert engine.referenceModel == meta["model"]
+        # ...and each is what the engine has by default, so that its table is found for it
+        assert (gb["saltcon_M"], gb["carboxylate_radius_nm"], gb["solute_dielectric"], gb["solvent_dielectric"]) == (
+            engine.saltConcentration, engine.carboxylateRadius, engine.soluteDielectric, engine.solventDielectric)
+
+
 #: The keys of each bundled force field that its tables hold no reference energy for: a
 #: simulation that titrates one of them is not made with a bundled table (the nucleic acid
 #: residues of Amber's constant-pH set, which are not calibrated).

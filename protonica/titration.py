@@ -53,7 +53,7 @@ from .ncmc import cacheState, NCMCMove
 from .prescreen import InherentPKaPrescreen
 from ._quantities import checkedPH
 from .hybrid import GBSoluteModel, HybridGBMove, HybridGBEngine, defaultGBPlatform
-from .moves import MoveSet, Proposal
+from .moves import MoveSet, Proposal, _macrostate_groups
 
 
 def assignMacrostates(sites: List[TitrationSite], pKaMap: Dict[str, Any]) -> None:
@@ -191,14 +191,19 @@ def protonationBias(proposal: Proposal, titrationSites: List[TitrationSite],
             pka = pka_res.get(name, pka_res.get("default"))
             if pka is None:
                 raise ValueError(
-                    f"No pKa defined for {key}:{name}. "
-                    f"simulation.setReferencePKa({key!r}, pKa, proton={name!r}) gives it one.")
+                    f"No pKa defined for {key}:{name}. simulation.setReferencePKa({key!r}, pKa) gives "
+                    f"the residue one, for every titratable proton without a pKa of its own. (With "
+                    f"proton={name!r} it is this proton's alone, and the states that carry it are a "
+                    f"form of their own: right for protons that leave at different pKa values, as "
+                    f"histidine's two do, and wrong for the places of one proton, as on a carboxylic "
+                    f"acid.)")
             dg_ref = gref_res.get(name, gref_res.get("default"))
             if dg_ref is None:
                 raise ValueError(
                     f"No reference energy defined for {key}:{name}. A table that holds one is "
                     f"passed as referenceEnergies=, or the value is set with "
-                    f"simulation.setReferenceEnergy({key!r}, energy, proton={name!r}).")
+                    f"simulation.setReferenceEnergy({key!r}, energy), for every titratable proton "
+                    f"without one of its own, or with proton={name!r} for this one.")
 
             bias += nu * (ln10 * rtEnergy * (pH - pka) + dg_ref * u.kilojoule_per_mole)
 
@@ -437,13 +442,18 @@ class TitrationManager:
         entry[key] = value
         if makes:
             # Which states are one macrostate follows the entries, so it is worked out again.
+            sites = [site for site in self.titrationData.titrationSites if site.referenceKey == residue]
+            before = [list(_macrostate_groups(site).values()) for site in sites]
             assignMacrostates(self.titrationData.titrationSites, self.pKaMap)
-        if leaves:
-            warnings.warn(
-                f"The proton {key} of {residue} had the pKa of the residue's default and has one of "
-                f"its own now. The states that carry it are a macrostate of their own from here "
-                f"on: which states are one form follows the entries of a residue's pKa, not the "
-                f"values they hold.", UserWarning, stacklevel=3)
+            if leaves and before != [list(_macrostate_groups(site).values()) for site in sites]:
+                warnings.warn(
+                    f"The proton {key} of {residue} had the pKa of the residue's default and has one of "
+                    f"its own now. The states that carry it are a form of their own from here on, "
+                    f"which the moves weigh by itself: which states are one form follows the entries "
+                    f"of a residue's pKa, not the values they hold. So the titration curve of "
+                    f"{residue} changes even where the value is that of the default (a carboxylic acid "
+                    f"with one of its four places set apart holds its proton 2/3 of the time at "
+                    f"pH = pKa, not 1/2).", UserWarning, stacklevel=3)
 
     # ------------------------------------------------------------------
     # Move statistics

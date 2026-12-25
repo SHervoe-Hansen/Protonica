@@ -91,6 +91,9 @@ WATER_MODELS: Dict[str, Tuple[int, float, float, float]] = {
 # the charge of the hydrogen.
 _WATER_TOLERANCE = 1e-4
 
+# The units of a table's temperature and ionic strength, as every file written here states them.
+_CONDITION_UNITS = {"temperature": "K", "ionic_strength": "mol/L"}
+
 # The records of a file's metadata that the keywords of the constructor write.
 _OWN_RECORDS = ("model", "model_description", "forcefield", "water_model", "units", "conditions")
 
@@ -126,6 +129,25 @@ def _name(value: Any, what: str) -> str:
         raise TypeError(f"{what} must be given by name (a string that is not empty), got "
                         f"{value!r}.")
     return value
+
+
+def _checkRecords(metadata: Mapping[str, Any]) -> None:
+    """Refuse a record of a table's metadata that JSON cannot write, by its name: when the table is
+    made, not when it is saved."""
+    for key, record in metadata.items():
+        try:
+            json.dumps({key: record})
+        except (TypeError, ValueError) as error:
+            raise TypeError(f"The metadata of a table cannot hold this {key!r}: a table is written "
+                            f"as JSON, and {error}.") from None
+
+
+def _parsed(handle: Any, shown: str) -> Any:
+    """What an open JSON file holds; ``shown`` names it in a refusal."""
+    try:
+        return json.load(handle)
+    except ValueError as error:
+        raise ValueError(f"Not a reference-energy table: {shown} is not a JSON file ({error}).") from None
 
 
 def _channel(proton: Optional[str]) -> str:
@@ -272,9 +294,10 @@ def _hybridMismatches(table: "ReferenceEnergies", titrationSites: Sequence[Any],
                       engine: Any, recordedOnly: bool) -> List[str]:
     """
     Where a table of the hybrid engine was calibrated with other GB settings than the engine's:
-    the salt, and the radius of the carboxylate oxygens where a carboxylate titrates. Nothing for
-    another engine. A table without the record of the radius was calibrated at the model's
-    standard radius (it predates the option), which is compared unless ``recordedOnly``.
+    the salt, the two dielectric constants, and the radius of the carboxylate oxygens where a
+    carboxylate titrates. Nothing for another engine. A table without the record of the radius was
+    calibrated at the model's standard radius (it predates the option), which is compared unless
+    ``recordedOnly``. One without a record of a dielectric constant says nothing of it.
     """
     from .hybrid import CARBOXYLATE_RESIDUES, HybridGBEngine
     if not isinstance(engine, HybridGBEngine):
@@ -286,10 +309,20 @@ def _hybridMismatches(table: "ReferenceEnergies", titrationSites: Sequence[Any],
     if salt is not None and not math.isclose(salt, engine.saltConcentration, abs_tol=1e-9):
         found.append(f"they were calibrated at a GB salt of {salt} M, and this run screens at "
                      f"{engine.saltConcentration} M (HybridGBEngine.saltConcentration)")
+    gb = table._metadata.get("gb")
+    if not isinstance(gb, Mapping):
+        gb = {}
+    # Every GB energy scales with the dielectric constants: with the inside at 2 for 1, the energy
+    # of deprotonating an aspartate moves by more than 100 kJ/mol.
+    for record, setting, medium in (("solute_dielectric", "soluteDielectric", "solute"),
+                                    ("solvent_dielectric", "solventDielectric", "solvent")):
+        calibrated, wanted = gb.get(record), getattr(engine, setting)
+        if calibrated is not None and not math.isclose(float(calibrated), wanted, rel_tol=1e-9):
+            found.append(f"they were calibrated with a dielectric constant of {calibrated} for the "
+                         f"{medium}, and this run uses {wanted} (HybridGBEngine.{setting})")
     # The carboxylate oxygens' GB radius is part of what an AS4/GL4 hybrid reference energy is,
     # and nothing else depends on it.
-    gb = table._metadata.get("gb")
-    recorded = isinstance(gb, Mapping) and "carboxylate_radius_nm" in gb     # (None is the standard radius)
+    recorded = "carboxylate_radius_nm" in gb                                 # (None is the standard radius)
     radius = gb["carboxylate_radius_nm"] if recorded else None
     wanted = engine.carboxylateRadius
     same = (radius is None and wanted is None) or (
@@ -306,6 +339,21 @@ def _hybridMismatches(table: "ReferenceEnergies", titrationSites: Sequence[Any],
     return found
 
 
+# A table is taken to be for the temperature of a simulation up to this difference, in K, so that a
+# run at 300 K uses one of 298.15 K without a word. (A reference energy changes with the
+# temperature by the entropy of deprotonation.)
+_SAME_TEMPERATURE = 2.0
+
+
+def _temperatureMismatch(table: "ReferenceEnergies", temperature: Optional[float]) -> Optional[str]:
+    """That a table was calibrated at another temperature than ``temperature``, in K, in words;
+    ``None`` where the two are the same (within :data:`_SAME_TEMPERATURE`) or one of them is not known."""
+    calibrated = table.temperature
+    if calibrated is None or temperature is None or abs(calibrated - temperature) <= _SAME_TEMPERATURE:
+        return None
+    return f"calibrated at {calibrated:g} K, and this simulation is at {temperature:g} K"
+
+
 def findReferenceEnergies(titrationSites: Sequence[Any], topology: Any, system: Any,
                           engine: Any) -> "ReferenceEnergies":
     """
@@ -318,11 +366,14 @@ def findReferenceEnergies(titrationSites: Sequence[Any], topology: Any, system: 
     force field, another water or another engine is not used in its place.
 
     The table that is found has to hold a value for every titratable proton of every site, and,
-    for the hybrid engine, to have been calibrated with the engine's GB salt and, where a
-    carboxylate titrates, with its radius of the carboxylate oxygens.
+    for the hybrid engine, to have been calibrated with the engine's GB salt, its dielectric
+    constants and, where a carboxylate titrates, its radius of the carboxylate oxygens. Its
+    temperature (:attr:`ReferenceEnergies.temperature`) is not asked for here, and nothing is said
+    of the salt in the box.
 
     This is what :class:`~protonica.cphsimulation.CpHSimulation` does when it is given no
-    ``referenceEnergies``. A simulation without titration sites gets an empty table.
+    ``referenceEnergies``; it warns if the table that is found was calibrated at another
+    temperature than its own. A simulation without titration sites gets an empty table.
 
     Parameters
     ----------
@@ -398,12 +449,12 @@ def findReferenceEnergies(titrationSites: Sequence[Any], topology: Any, system: 
 
 
 def _disagreements(table: "ReferenceEnergies", titrationSites: Sequence[Any], topology: Any,
-                   system: Any, engine: Any) -> List[str]:
+                   system: Any, engine: Any, temperature: Optional[float]) -> List[str]:
     """
     Where a table that was passed in says of itself what the data of the run answers otherwise:
-    its force field, its water model, its model, and for the hybrid engine the GB salt and the
-    radius it records. One sentence for each; none for what the table does not name, and none
-    for a question the data cannot answer.
+    its force field, its water model, its temperature (``temperature`` is the run's, in K), its
+    model, and for the hybrid engine the GB settings it records. One sentence for each; none for
+    what the table does not name, and none for a question the data cannot answer.
     """
     sites = list(titrationSites)
     found = []
@@ -415,9 +466,12 @@ def _disagreements(table: "ReferenceEnergies", titrationSites: Sequence[Any], to
     if table.waterModel is not None and water is not None and table.waterModel != water:
         found.append(f"it is for the water model {table.waterModel!r}, and the water of this "
                      f"system is {water!r}")
+    otherTemperature = _temperatureMismatch(table, temperature)
+    if otherTemperature is not None:
+        found.append(f"it was {otherTemperature}")
     model = engine.referenceModel
     if table.model is not None and table.model != model:
-        # (What a table of another model records is not this engine's salt or radius.)
+        # (What a table of another model records are not this engine's settings.)
         return found + [f"it is of the model {table.model!r}, and the engine's is {model!r} "
                         f"({type(engine).__name__}.referenceModel)"]
     return found + [f"by its records, {sentence}"
@@ -470,8 +524,9 @@ class ReferenceEnergies:
         A sentence on how the energies were obtained.
     metadata : mapping, optional
         Further records for the metadata block of the file, kept as they are (the ``"gb"``
-        record of a hybrid table, a record of the protocol). The records that the keywords
-        above write cannot be given here.
+        record of a hybrid table, a record of the protocol): what JSON can hold, strings, numbers,
+        lists and mappings of Python's own. The records that the keywords above write cannot be
+        given here.
 
     Examples
     --------
@@ -502,7 +557,7 @@ class ReferenceEnergies:
             "conditions": {
                 "temperature": inUnit(temperature, "kelvin", "temperature", optional=True),
                 "ionic_strength": inUnit(ionicStrength, "molar", "ionicStrength", optional=True),
-                "units": {"temperature": "K", "ionic_strength": "mol/L"},
+                "units": dict(_CONDITION_UNITS),
             },
         }
         if metadata is not None:
@@ -513,6 +568,7 @@ class ReferenceEnergies:
             if own:
                 raise ValueError(f"metadata cannot hold {', '.join(map(repr, own))}: the keywords "
                                  f"of ReferenceEnergies write those records.")
+            _checkRecords(metadata)
             self._metadata.update(copy.deepcopy(dict(metadata)))
         self._residues: Dict[str, Dict[str, float]] = {}
         self._calibrations: Dict[str, Dict[str, Any]] = {}      # see getChannelCalibration
@@ -751,6 +807,9 @@ class ReferenceEnergies:
         (:meth:`getChannelCalibration`)."""
         return copy.deepcopy(self)
 
+    def __copy__(self) -> "ReferenceEnergies":
+        return self.copy()                           # copy.copy() would share the energies
+
     def __eq__(self, other: Any) -> bool:
         """Two tables are equal when they hold the same energies under the same residues and
         protons, and the same metadata. (What a calibration measured beside them,
@@ -779,20 +838,21 @@ class ReferenceEnergies:
         Returns
         -------
         ReferenceEnergies
-            The table, with the file's metadata block kept as it was read, so that
-            :meth:`save` writes the file back unchanged.
+            The table, with every record of the file's metadata block kept as it was read, for
+            :meth:`save` to write.
 
         Raises
         ------
         FileNotFoundError
             If there is no such file, here or among the bundled tables.
         ValueError
-            If the file is not in the schema, or declares its energies in another unit than
-            kJ/mol.
+            If the file is not JSON or not in the schema, or declares its energies in another unit
+            than kJ/mol, its temperature in another than K or its ionic strength in another than
+            mol/L.
         """
         if hasattr(file, "read"):
             shown = getattr(file, "name", None) or "the file"
-            payload = json.load(file)
+            payload = _parsed(file, shown)
         else:
             try:
                 path = os.fspath(file)
@@ -812,7 +872,7 @@ class ReferenceEnergies:
                         f"none of that name among the bundled tables "
                         f"({', '.join(_bundledNames()) or 'none'}).")
             with open(path, "r", encoding="utf-8") as handle:
-                payload = json.load(handle)
+                payload = _parsed(handle, shown)
         return cls._fromFile(payload, shown)
 
     @classmethod
@@ -832,6 +892,19 @@ class ReferenceEnergies:
         if units != UNITS:
             raise ValueError(f"Reference energies in {shown} are declared in {units!r}; "
                              f"the acceptance expects {UNITS!r}.")
+        conditions = payload["metadata"].get("conditions")
+        if isinstance(conditions, Mapping):
+            declared = conditions.get("units")
+            for name, unit in _CONDITION_UNITS.items():
+                words, value = name.replace("_", " "), conditions.get(name)
+                if isinstance(declared, Mapping) and declared.get(name, unit) != unit:
+                    raise ValueError(f"The {words} in {shown} is declared in {declared[name]!r}; it "
+                                     f"is read in {unit!r}.")
+                if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                          or not math.isfinite(value)):
+                    raise ValueError(f"The {words} in {shown} has to be a finite number, and is "
+                                     f"{value!r}.")
+        _checkRecords(payload["metadata"])
         table = cls.__new__(cls)
         table._metadata = copy.deepcopy(payload["metadata"])
         table._residues = {}
@@ -858,10 +931,10 @@ class ReferenceEnergies:
         file : str, os.PathLike or file object
             Where to write. An existing file is replaced.
         """
-        payload = self.asDict()
+        # Written out in full before the file is opened, which empties one that exists.
+        text = json.dumps(self.asDict(), indent=2) + "\n"
         if hasattr(file, "write"):
-            json.dump(payload, file, indent=2)
-            file.write("\n")
+            file.write(text)
             return
         try:
             path = os.fspath(file)
@@ -869,8 +942,7 @@ class ReferenceEnergies:
             raise TypeError(f"A table is written to a path or an open file, not to a "
                             f"{type(file).__name__}.") from None
         with open(path, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2)
-            handle.write("\n")
+            handle.write(text)
 
     def __repr__(self) -> str:
         labels = ", ".join(f"{name}={getattr(self, name)!r}"

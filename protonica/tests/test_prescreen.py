@@ -278,6 +278,18 @@ def test_stage1_rejection_flips_the_momenta_and_runs_no_switch(monkeypatch):
     assert sim.titration.prescreenRate == 1.0 and sim.protonation.getStateVector() == [0]
 
 
+def test_the_first_stage_reads_the_pka_that_is_in_force():
+    # pH 10: with the pKa of an aspartate its protonation is stopped before the switch, and with one
+    # of 16, set on the simulation afterwards, it is favourable and runs.
+    sim = _live_sim(_as4_site(), pH=10.0, prescreen=InherentPKaPrescreen(), referenceEnergies=ZERO_GREF)
+    protonation = Proposal(sites=[0], oldStates=[0], newStates=[1])
+    sim.titration._run_proposal(protonation)
+    assert (sim.titration.numAttempts, sim.titration.numSwitches) == (1, 0)
+    sim.setReferencePKa("AS4", 16.0)
+    sim.titration._run_proposal(protonation)
+    assert (sim.titration.numAttempts, sim.titration.numSwitches) == (2, 1)
+
+
 def test_stage1_rejection_reinitializes_velocities_when_asked():
     sim = _live_sim(_as4_site(), pH=10.0, prescreen=InherentPKaPrescreen(), referenceEnergies=ZERO_GREF,
                     rejectionVelocities="reinitialize")

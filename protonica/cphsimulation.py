@@ -60,7 +60,8 @@ from .titration import TitrationManager
 from .moves import MoveSet
 from .ncmc import NCMCEngine
 from .prescreen import InherentPKaPrescreen
-from .referenceenergies import ReferenceEnergies, _disagreements, findReferenceEnergies
+from .referenceenergies import (ReferenceEnergies, _disagreements, _temperatureMismatch,
+                                findReferenceEnergies)
 from .stateterms import attachStateDependentTerms
 from .titration_data import hasStateDependentTerms
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch, steppedSwitchNeeded,
@@ -288,6 +289,33 @@ def _switchOnDevice(compoundIntegrator, titrationSites, driver, thermostat=False
                                     segmentOrder=driver.propagationKernel.segmentOrder,
                                     virtualSites=virtualSites, system=system)
     return compoundIntegrator if rebuilt is None else rebuilt
+
+
+def _compoundTemperature(compoundIntegrator: mm.CompoundIntegrator) -> u.Quantity:
+    """
+    The temperature of a simulation: that of the integrator of its dynamics.
+
+    Raises
+    ------
+    RuntimeError
+        If that integrator has none (``VerletIntegrator``): the acceptance of a move needs it.
+    ValueError
+        If the integrator of the switches has one too, and another. (The one of a constant-pH
+        compound conserves the energy and has none.)
+    """
+    try:
+        temperature = compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX).getTemperature()
+    except AttributeError:
+        raise RuntimeError("Molecular dynamics integrator for structural sampling must expose "
+                           "getTemperature().") from None
+    try:
+        switching = compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX).getTemperature()
+    except AttributeError:
+        return temperature
+    if switching != temperature:
+        raise ValueError("The temperature for the propagation integrator does not match the "
+                         "temperature for the structural sampling integrator.")
+    return temperature
 
 
 def _checkedInterval(value: Any, name: str = "titrationInterval") -> int:
@@ -576,8 +604,12 @@ class CpHSimulation(Simulation):
             name there, ``"amber10_tip3p/charge_accumulation.json"``). Where it names a force
             field, a water model or a model and the simulation's data answer otherwise, a
             :class:`UserWarning` says so, and so it does for a table of the hybrid engine that
-            records another GB salt or carboxylate radius than the engine's; whether it holds a
-            value for every site is not asked before a move needs one.
+            records another GB salt, dielectric constant or carboxylate radius than the engine's;
+            whether it holds a value for every site is not asked before a move needs one.
+
+            Of either table, a :class:`UserWarning` says if it was calibrated at a temperature that
+            is more than 2 K from that of the simulation: the energies depend on it. The salt in the
+            box is not compared with the ionic strength that a table records.
 
             The simulation keeps a copy of its own, which is read with
             :meth:`getReferenceEnergies` and :meth:`getReferenceEnergy` and changed with
@@ -649,6 +681,7 @@ class CpHSimulation(Simulation):
         # thermostat, and one set of force groups for the dynamics and the switch.
         integratorSeed = compoundRandomSeed(compoundIntegrator, system)
         compoundForceGroups(compoundIntegrator)
+        temperature = _compoundTemperature(compoundIntegrator)
         if hybrid is not None:
             if topology is None:
                 raise ValueError(
@@ -696,10 +729,18 @@ class CpHSimulation(Simulation):
             # Found here, before the System is mutated below: the bundled table of the sites'
             # force field, the water and the engine's model, or an error that says what was found.
             referenceEnergies = findReferenceEnergies(titrationSites, topology, system, engine)
+            differing = _temperatureMismatch(referenceEnergies, temperature.value_in_unit(u.kelvin))
+            if differing is not None:
+                warnings.warn(
+                    f"The bundled table of reference energies of this simulation was {differing}. The "
+                    f"energies depend on the temperature. It is used as it is; a table for this "
+                    f"temperature comes of protonica.calibration.calibrateReferenceEnergies"
+                    f"(temperature=) and is passed as referenceEnergies=.", UserWarning, stacklevel=2)
         else:
             # A table that is passed is used as it is; what it says of itself is compared with
             # the run, and a difference is told, not refused.
-            differing = _disagreements(referenceEnergies, titrationSites, topology, system, engine)
+            differing = _disagreements(referenceEnergies, titrationSites, topology, system, engine,
+                                       temperature.value_in_unit(u.kelvin))
             if differing:
                 warnings.warn(
                     f"The table passed as referenceEnergies= says of itself what this simulation "
@@ -800,23 +841,7 @@ class CpHSimulation(Simulation):
         constructor, so read the integrator in use from here.
         """
 
-        # Search for temperature
-        try:
-            self.temperature = self.compoundIntegrator.getIntegrator(
-                MD_INTEGRATOR_INDEX).getTemperature()
-        except AttributeError:
-            raise RuntimeError('Molecular dynamics integrator for structural sampling must expose getTemperature().')
-
-        # Check if propagation integrator expose temperature and if so it must be equal to the structural sampling one
-        try:
-            propagation_integrator_temperature = self.compoundIntegrator.getIntegrator(
-                NCMC_INTEGRATOR_INDEX).getTemperature()
-        except AttributeError:  # We are expecting the integrator to be NVE when getTemperature() is missing.
-            pass
-        else:
-            if propagation_integrator_temperature != self.temperature:
-                raise ValueError(
-                    "The temperature for the propagation integrator does not match the temperature for the structural sampling integrator.")
+        self.temperature = temperature
 
         # Freeze the chosen selection during each NCMC switch so only the complement (by default
         # the solvent water) relaxes. The mask lives on the NCMC integrator (index 1) alone, so
@@ -1283,9 +1308,9 @@ class CpHSimulation(Simulation):
         """
         Set a model pKa of this simulation, for every move from here on.
 
-        The model pKa is the experimental pKa of the model compound, which the reference energy
-        of the same proton was calibrated to reproduce: the two are changed together when a
-        residue is calibrated against another value.
+        The model pKa is the experimental pKa of the model compound. The reference energy of the
+        same proton is the free energy of removing it in the force field, which does not contain
+        the pKa: with another pKa it stays as it is.
 
         Parameters
         ----------
@@ -1311,8 +1336,9 @@ class CpHSimulation(Simulation):
         Warns
         -----
         UserWarning
-            If the proton had the pKa of its residue's default and has one of its own now: the
-            states that carry it are a macrostate of their own from then on.
+            If the proton had the pKa of its residue's default and the states that carry it become a
+            form of their own by the one it has now: the residue then titrates differently even
+            where the two values are the same.
 
         Notes
         -----
@@ -1320,8 +1346,12 @@ class CpHSimulation(Simulation):
         not the values they hold (:func:`protonica.titration.assignMacrostates`). Changing a
         value therefore leaves the grouping as it is: the two of histidine can be exchanged, or
         made equal. A call that gives a proton, or a residue, its first pKa makes an entry, and
-        the grouping is worked out again: a residue of a force field of your own is given its
-        channels this way, one call for each.
+        the grouping is worked out again. A residue of a force field of your own is given its pKa
+        this way: one call without ``proton`` for a residue that loses one proton, in however many
+        places its states carry it (a carboxylic acid), and one call for each proton where several
+        leave at pKa values of their own (histidine). An entry for each place of one proton would
+        make as many forms of the acid, and with four of them the residue titrates 0.6 pKa units
+        higher.
 
         Like a reference energy, the value belongs to this simulation as it stands: no
         checkpoint and no saved state holds it.

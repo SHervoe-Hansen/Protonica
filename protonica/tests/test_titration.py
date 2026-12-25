@@ -375,6 +375,20 @@ def test_protonation_bias_reference_energy_isolated_at_pH_equals_pKa():
     assert bias.value_in_unit(u.kilojoule_per_mole) == pytest.approx(-5.0)
 
 
+def test_protonation_bias_takes_the_protons_own_value_before_the_default_of_its_residue():
+    site = TitrationSite(residueIndex=0, residueName="AS4", currentState=0, protonationStates=[
+        _pstate({"HD11": 0.0, "HD21": 0.0}, 0), _pstate({"HD11": 0.4, "HD21": 0.0}, 1),
+        _pstate({"HD11": 0.0, "HD21": 0.4}, 1)])
+    pka = {"residues": {"AS4": {"default": 3.9, "HD21": 5.2}}}
+    gref = {"residues": {"AS4": {"default": 5.0, "HD21": -2.0}}}         # kJ/mol
+    rt = _RT.value_in_unit(u.kilojoule_per_mole)
+    for state, own_pka, energy in ((1, 3.9, 5.0), (2, 5.2, -2.0)):
+        bias = protonationBias(Proposal(sites=[0], oldStates=[0], newStates=[state]),
+                                [site], pka, gref, pH=7.0, rtEnergy=_RT)
+        assert bias.value_in_unit(u.kilojoule_per_mole) == pytest.approx(
+            math.log(10) * rt * (7.0 - own_pka) + energy)
+
+
 def test_protonation_bias_raises_without_reference_energy():
     site = TitrationSite(residueIndex=0, residueName="AS4", currentState=0,
                          protonationStates=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.0}, 0)])

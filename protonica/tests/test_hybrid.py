@@ -153,6 +153,17 @@ def test_options_reject_invalid_settings(kwargs):
         HybridGBEngine(**kwargs)
 
 
+def test_the_dielectric_constants_are_plain_numbers_and_nothing_else_is_taken():
+    # They go into the record of a table of reference energies, which is written as JSON.
+    opts = HybridGBEngine(soluteDielectric=np.int64(2), solventDielectric=np.float32(80.0))
+    assert (opts.soluteDielectric, opts.solventDielectric) == (2.0, 80.0)
+    assert type(opts.soluteDielectric) is type(opts.solventDielectric) is float
+    for name in ("soluteDielectric", "solventDielectric"):
+        for given, error in (("2", TypeError), (True, TypeError), (None, TypeError), (float("nan"), ValueError)):
+            with pytest.raises(error, match=f"^{name} has to be a "):
+                HybridGBEngine(**{name: given})
+
+
 def test_debye_kappa_matches_openmm_prmtop_convention():
     # AmberPrmtopFile: 50.33355 sqrt(I/(eps T)) per angstrom, x 0.73 ion exclusion, x 10 -> 1/nm.
     kappa = debyeKappa(0.15, 78.5, 300.0 * u.kelvin)
@@ -641,6 +652,64 @@ def test_hybrid_refuses_a_bundled_table_calibrated_at_another_salt(tmp_path, mon
     assert sim.getReferenceEnergy("AS4") == -120.0
 
 
+_SOLUTE = ("they were calibrated with a dielectric constant of 1.0 for the solute, and this run uses 2.0 "
+           "(HybridGBEngine.soluteDielectric)")
+_SOLVENT = ("they were calibrated with a dielectric constant of 78.5 for the solvent, and this run uses 80.0 "
+            "(HybridGBEngine.solventDielectric)")
+
+
+@pytest.mark.parametrize("recorded, settings, differs", [
+    ({"solute_dielectric": 1.0, "solvent_dielectric": 78.5}, {}, []),
+    ({"solute_dielectric": 1.0, "solvent_dielectric": 78.5}, {"soluteDielectric": 2.0}, [_SOLUTE]),
+    ({"solute_dielectric": 1.0, "solvent_dielectric": 78.5}, {"solventDielectric": 80.0}, [_SOLVENT]),
+    ({"solute_dielectric": 1.0, "solvent_dielectric": 78.5}, {"soluteDielectric": 2.0, "solventDielectric": 80.0},
+     [_SOLUTE, _SOLVENT]),
+    ({}, {"soluteDielectric": 2.0}, []),                    # a table without a record says nothing of it
+])
+def test_a_hybrid_table_is_compared_in_its_dielectric_constants(tmp_path, monkeypatch, recwarn, recorded, settings,
+                                                               differs):
+    path = _bundle(monkeypatch, tmp_path, {"conditions": {"ionic_strength": 0.1}, "gb": recorded},
+                   {"CYS": {"default": -120.0}})
+    system, topology, _positions, sites = _compound_beside_a_water("CYS")
+    untouched = mm.XmlSerializer.serialize(system)
+    engine = HybridGBEngine(**settings)
+    # the table that is found is refused, before the System is touched
+    if differs:
+        with pytest.raises(ValueError) as refusal:
+            CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE, engine=engine)
+        assert f"do not belong to this engine: {'; '.join(differs)}. Match the calibration" in str(refusal.value)
+        assert mm.XmlSerializer.serialize(system) == untouched
+    else:
+        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE, engine=engine)
+        assert not recwarn.list
+        system, topology, _positions, sites = _compound_beside_a_water("CYS")
+    # and the one that is passed is used, with a warning
+    CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE, engine=engine,
+                  referenceEnergies=path)
+    assert [str(w.message) for w in recwarn.list] == [
+        f"The table passed as referenceEnergies= says of itself what this simulation does not bear out: "
+        f"{'; '.join('by its records, ' + sentence for sentence in differs)}. It is used as it is."] * bool(differs)
+
+
+def test_the_shipped_table_is_refused_under_another_dielectric_constant():
+    # With 2 inside the solute for 1, the energy of deprotonating an aspartate is another by more
+    # than 100 kJ/mol, and the shipped table was used without a word.
+    system, topology, _positions, sites = _compound_beside_a_water("AS4")
+    with pytest.raises(ValueError, match=r"bundled table amber10_tip3p/hybrid_obc1\.json do not belong to this "
+                                         r"engine: they were calibrated with a dielectric constant of 1\.0 for "
+                                         r"the solute, and this run uses 2\.0"):
+        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+                      engine=HybridGBEngine(soluteDielectric=2.0))
+
+
+def test_a_small_difference_of_the_salt_is_a_difference(tmp_path, monkeypatch):
+    _bundle(monkeypatch, tmp_path, {"conditions": {"ionic_strength": 0.1}}, {"CYS": {"default": -120.0}})
+    system, topology, _positions, sites = _compound_beside_a_water("CYS")
+    with pytest.raises(ValueError, match=r"at a GB salt of 0\.1 M, and this run screens at 0\.101 M"):
+        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
+                      engine=HybridGBEngine(saltConcentration=0.101))
+
+
 def test_a_table_that_is_passed_is_told_of_another_salt_and_used(tmp_path, monkeypatch, recwarn):
     # What is an error for the table a simulation finds is a warning for the one it is given.
     path = _bundle(monkeypatch, tmp_path, {"conditions": {"ionic_strength": 0.0}}, {"AS4": {"default": -120.0}})
@@ -691,6 +760,7 @@ _RADII = [
     ("no record", 0.13, "AS4", True, False),   # a table from before the option: calibrated at the standard radius
     (None, 0.13, "AS4", True, True),
     (0.13, None, "GL4", True, True),
+    (0.13, 0.131, "AS4", True, True),
     (0.13, 0.13, "AS4", False, False),
     ("no record", None, "AS4", False, False),
     (None, None, "AS4", False, False),

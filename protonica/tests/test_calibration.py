@@ -582,10 +582,13 @@ def test_a_channel_is_judged_by_the_samples_in_its_own_two_forms(residue, key, s
         pytest.approx(fraction, nan_ok=True)
     assert simulation.inForce == {key: 2.0} and simulation.pH == 5.0
     # What was measured in neither form moves nothing, and what was is not moved when it is only asked for.
-    for rounds, moved in ((2, not math.isnan(fraction)), (0, False)):
-        found = _validate_and_refine(simulation, transform, 2.0, 0.1, 5.0, 298.15 * u.kelvin, protocol, 0, rounds)
+    # Each round goes on from the value of the one before it, at the temperature it is given.
+    for rounds, kelvin in ((2, 298.15), (3, 350.0), (0, 298.15)):
+        found = _validate_and_refine(simulation, transform, 2.0, 0.1, 5.0, kelvin * u.kelvin, protocol, 0, rounds)
         assert found.fractionProtonated == pytest.approx(fraction, nan_ok=True)
-        assert (found.value != 2.0) == moved and simulation.inForce == {key: found.value}
+        rt = (u.MOLAR_GAS_CONSTANT_R * kelvin * u.kelvin).value_in_unit(u.kilojoule_per_mole)
+        step = 0.0 if math.isnan(fraction) else rt * math.log(fraction / (1.0 - fraction))
+        assert found.value == pytest.approx(2.0 + rounds * step) and simulation.inForce == {key: found.value}
         assert (found.deltaGRefined is None) == (rounds == 0)
 
 
@@ -687,21 +690,29 @@ _MINE = "/somewhere/my-constph.xml"
 def _calibrated(monkeypatch, compounds=({},), estimates=None, **settings):
     """
     ``calibrateReferenceEnergies`` without its two expensive steps. Each of ``compounds`` is built
-    as a cysteine (``res`` for another) beside one water molecule instead of in a box of it
-    (``test_cphsimulation._in_water`` takes the other arguments; ``source`` is the file its states
-    say they were read from), and every channel is estimated at 2.0 +/- 0.1 kJ/mol. Returns the
-    table, the warnings, and those of them that had come when each compound was sampled.
+    as a cysteine, the next as a lysine and so on (``res`` for another), beside one water molecule
+    instead of in a box of it (``test_cphsimulation._in_water`` takes the other arguments;
+    ``source`` is the file its states say they were read from, ``family`` the key its site goes
+    by), and every channel is estimated at 2.0 +/- 0.1 kJ/mol. A function among ``compounds`` makes
+    its simulation itself. Returns the table, the warnings, and those of them that had come when
+    each compound was sampled.
     """
     import protonica.calibration as calibration
     from protonica.tests.test_cphsimulation import _in_water, _made
-    waiting, before = [dict(compound) for compound in compounds], []
+    waiting = [compound if callable(compound) else {"res": res, **compound}
+               for compound, res in zip(compounds, ("CYS", "LYS", "TYR", "HIP"))]
+    assert len(waiting) == len(compounds)
+    before = []
 
     def build(_source, _forcefield, *, referenceEnergies, engine=None, **_settings):
         compound = waiting.pop(0)
-        source = compound.pop("source", None)
+        if callable(compound):
+            return compound(referenceEnergies=referenceEnergies, engine=engine)
+        source, family = compound.pop("source", None), compound.pop("family", None)
         topology, system, sites = _in_water(**compound)
         for state in (state for site in sites for state in site.protonationStates if source is not None):
             state.source = source
+        sites[0].family = sites[0].family if family is None else family
         return _made(topology, system, sites, referenceEnergies=referenceEnergies, engine=engine)
 
     with warnings.catch_warnings(record=True) as caught:
@@ -710,7 +721,7 @@ def _calibrated(monkeypatch, compounds=({},), estimates=None, **settings):
         def estimate(simulation, _protocol, siteIndex=0, **_settings):
             before.append([str(warning.message) for warning in caught])
             residue = simulation.titrationSites[siteIndex].referenceKey
-            return {key: (2.0, 0.1) for key in simulation.getReferencePKas()[residue]}
+            return {key: (2.0, 0.1) for key in simulation.getReferencePKas().get(residue, {"default": None})}
 
         monkeypatch.setattr(calibration, "buildSolvatedModelCompound", build)
         monkeypatch.setattr(calibration, "calibrateSite", estimates or estimate)
@@ -747,11 +758,111 @@ def test_the_table_holds_the_refined_value_of_a_channel_that_was_validated(monke
     assert table.getReferenceEnergy("CYS") == 3.0 and table.getChannelCalibration("CYS") is refined
 
 
+def _two_sites(**settings):
+    """A simulation of an acid (AS4) and a histidine (HIP) in one structure, both made by hand."""
+    from protonica.tests.test_cphsimulation import _acid_and_histidine
+    return _acid_and_histidine(settings.pop("referenceEnergies"), **settings)
+
+
+#: labels for a structure whose data has none, so that nothing is said of them
+_LABELLED = {"forcefield": "mine", "waterModel": "mine"}
+_ESTIMATES = {"AS4": {"default": (1.0, 0.1)}, "HIP": {"HD1": (2.0, 0.2), "HE2": (3.0, 0.3)}}
+
+
+def _estimates(simulation, _protocol, siteIndex=0, **_settings):
+    return dict(_ESTIMATES[simulation.titrationSites[siteIndex].referenceKey])
+
+
+@pytest.mark.parametrize("supplied", [None, -79.0])
+def test_a_channel_is_validated_at_its_own_pka_beside_the_values_of_the_others(monkeypatch, supplied):
+    # Of every site of the structure, each under its own key, at the temperature of the calibration.
+    # Beside the channel under test are the estimates, the values that validated channels ended
+    # with, and a value of the caller's, which is in force again after its own channel's validation.
+    import protonica.calibration as calibration
+    seen = []
+
+    def validate(simulation, transform, deltaG, std, pKa, temperature, _protocol, siteIndex, refineRounds):
+        residue = simulation.titrationSites[siteIndex].referenceKey
+        seen.append((residue, transform.key, deltaG, std, pKa, temperature, refineRounds,
+                     simulation.getReferenceEnergies().asDict()["residues"]))
+        simulation.setReferenceEnergy(residue, deltaG + 10.0, proton=transform.key)    # (as the real one leaves it)
+        return ChannelCalibration(deltaG, std, 0.5, deltaG + 10.0, pKa)
+
+    monkeypatch.setattr(calibration, "_validate_and_refine", validate)
+    solvation = {} if supplied is None else {"referenceEnergies": ReferenceEnergies({"HIP": {"HD1": supplied}})}
+    table, said, _ = _calibrated(monkeypatch, [_two_sites], estimates=_estimates, validate=True, refineRounds=1,
+                                 temperature=350.0 * u.kelvin, solvation=solvation, **_LABELLED)
+    assert said == []
+    first, after = (2.0, 12.0) if supplied is None else (supplied, supplied)
+    assert [one[:7] for one in seen] == [
+        ("AS4", "default", 1.0, 0.1, 4.0, 350.0 * u.kelvin, 1),
+        ("HIP", "HD1", 2.0, 0.2, 6.5, 350.0 * u.kelvin, 1), ("HIP", "HE2", 3.0, 0.3, 7.1, 350.0 * u.kelvin, 1)]
+    assert [one[7] for one in seen] == [
+        {"AS4": {"default": 1.0}, "HIP": {"HD1": first, "HE2": 3.0}},
+        {"AS4": {"default": 11.0}, "HIP": {"HD1": first, "HE2": 3.0}},
+        {"AS4": {"default": 11.0}, "HIP": {"HD1": after, "HE2": 3.0}}]
+    assert table.asDict()["residues"] == {"AS4": {"default": 11.0}, "HIP": {"HD1": 12.0, "HE2": 13.0}}
+
+
+def test_a_result_goes_by_the_key_of_its_site(monkeypatch):
+    # Not by the name of its residue, which for a terminus is that of the residue it is on.
+    table, said, _ = _calibrated(monkeypatch, [{"res": "CYS"}, {"res": "LYS", "family": "NTERM"}])
+    assert said == [] and table.asDict()["residues"] == {"CYS": {"default": 2.0}, "NTERM": {"default": 2.0}}
+    assert table.getChannelCalibration("NTERM") == ChannelCalibration(2.0, 0.1)
+
+
+def test_two_sites_of_one_key_are_told_of_before_the_later_is_sampled(monkeypatch):
+    # A table holds one value for a key, so the earlier result would go without a word.
+    values = iter((-300.0, 7.0, -310.0))
+    seen = []
+
+    def estimates(_simulation, _protocol, siteIndex=0, **_settings):
+        seen.append(siteIndex)
+        return {"default": (next(values), 0.1)}
+    compounds = [{"res": "CYS"}, {"res": "LYS"}, {"res": "CYS"}]
+    table, said, _ = _calibrated(monkeypatch, compounds, estimates=estimates)
+    assert said == ["compound 2: its site goes by CYS, as one of compound 0 does. The table holds one value for CYS: "
+                    "that of the site which is calibrated last. Calibrate them apart to have both."]
+    assert table.asDict()["residues"] == {"CYS": {"default": -310.0}, "LYS": {"default": 7.0}} and seen == [0, 0, 0]
+    _, said, before = _calibrated(monkeypatch, compounds)
+    assert len(said) == 1 and before == [[], [], said]
+
+
+@pytest.mark.parametrize("compound, settings, message", [
+    ({"res": "AS4"}, {"solvation": {"referenceEnergies": ReferenceEnergies(
+        {"AS4": {"HD11": -140.0, "HD12": -140.0, "HD21": -140.0, "HD22": -140.0}})}},
+     r"compound 0: the referenceEnergies in solvation= hold values for single protons of AS4 \(HD11, HD12, HD21, "
+     r"HD22\), which is calibrated as one channel for all of them\. Give AS4 one value there, or none\."),
+    ({"res": "AS4"}, {"validate": True, "solvation": {"referenceEnergies": ReferenceEnergies(
+        {"AS4": {"default": -140.0, "HD21": -141.0}})}}, r"for single protons of AS4 \(HD21\), which"),
+    ({"family": "NOVEL"}, {"validate": True},
+     r"compound 0: no pKa for NOVEL:default, so its reference energy cannot be validated \(validate=True\)\."),
+], ids=["a value for each placement", "a value for one", "no pKa"])
+def test_what_would_stop_the_calibration_after_the_sampling_stops_it_before(monkeypatch, compound, settings, message):
+    def sampled(*_arguments, **_settings):
+        pytest.fail("sampled")
+    with pytest.raises(ValueError, match=message):
+        _calibrated(monkeypatch, [compound], estimates=sampled, **settings)
+
+
+@pytest.mark.parametrize("compound, supplied, settings, residue", [
+    ({"res": "HIP"}, {"HIP": {"HD1": -79.0}}, {}, "HIP"),            # a channel of the residue
+    ({"res": "HIP"}, {"HIP": -70.0}, {}, "HIP"),                     # one value for both
+    ({"res": "AS4"}, {"AS4": -140.0}, {}, "AS4"),
+    ({"res": "AS4"}, {"GL4": {"HE21": -60.0}}, {}, "AS4"),           # of a residue that is not calibrated
+    ({"family": "NOVEL"}, {}, {"validate": False}, "NOVEL"),         # an estimate needs no pKa
+])
+def test_a_calibration_starts_from_any_value_that_a_channel_can_have(monkeypatch, compound, supplied, settings, residue):
+    table, _, before = _calibrated(monkeypatch, [compound], **settings,
+                                   solvation={"referenceEnergies": ReferenceEnergies(supplied)})
+    assert len(before) == 1 and table.getResidues() == [residue]
+
+
 def test_a_table_of_the_hybrid_engine_records_the_settings_its_energies_hold_for(monkeypatch):
-    # The simulation compares the GB salt and the radius of the carboxylate oxygens with what the
-    # table records (the ionic strength of a hybrid table is its GB salt), so a table has to record
-    # its engine's: with the salt of the box in that place, the engine it was made for was told of
-    # another salt.
+    # The simulation compares the GB salt, the dielectric constants and the radius of the
+    # carboxylate oxygens with what the table records (the ionic strength of a hybrid table is its
+    # GB salt), so a table has to record its engine's: with the salt of the box in that place, the
+    # engine it was made for was told of another salt.
     from protonica.tests.test_cphsimulation import _in_water, _made
     engine = HybridGBEngine(saltConcentration=0.15, carboxylateRadius=None, soluteDielectric=2.0,
                             relaxationSteps=30, relaxationThermostat=False)
@@ -767,7 +878,8 @@ def test_a_table_of_the_hybrid_engine_records_the_settings_its_energies_hold_for
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         _made(*_in_water("AS4"), engine=engine, referenceEnergies=table)
-    with pytest.warns(UserWarning, match=r"GB salt of 0\.15 M, and this run screens at 0\.1 M.*radius"):
+    with pytest.warns(UserWarning, match=r"GB salt of 0\.15 M, and this run screens at 0\.1 M.*constant of 2\.0 for "
+                                         r"the solute, and this run uses 1\.0.*radius"):
         _made(*_in_water("AS4"), engine=HybridGBEngine(), referenceEnergies=table)
     # The NCMC engine's energies depend on the salt of the box, and that is what is recorded.
     table, said, _ = _calibrated(monkeypatch, ionicStrength=50.0 * u.millimolar)
@@ -1252,6 +1364,35 @@ def test_charging_free_energy_mbar_uncertainty_path_populates_diagnostics():
     assert res.nEffMin > 0.0
     assert 0.0 < res.overlapMin < 1.0                       # a genuine cosine overlap, not the 1.0 default
     assert res.barDeltaG == pytest.approx(res.deltaG, abs=5.0)   # BAR cross-check tracks MBAR
+
+
+def test_windows_without_overlap_leave_the_free_energy_undetermined():
+    # Two states, 40 frames each, every frame 60 to 80 kT higher in the other state. The equations
+    # are solved by any small difference, and the iteration that starts at zero ends there, for the
+    # data and for every resample of it: 0.00 +/- 0.00. Only the overlap shows it.
+    rng = np.random.default_rng(5)
+    u_kn = np.zeros((2, 80))
+    u_kn[1, :40], u_kn[0, 40:] = rng.uniform(60.0, 80.0, 40), rng.uniform(60.0, 80.0, 40)
+    f = mbar(u_kn, [40, 40])
+    assert f == pytest.approx([0.0, 0.0], abs=1e-20)
+    assert mbarOverlaps(mbarWeights(u_kn, [40, 40], f)) == pytest.approx([0.0], abs=1e-20)
+
+
+@pytest.mark.parametrize("overlaps, told", [
+    ((0.5, 0.012, 0.4), "The windows at lambda = 0.333333 and 0.666667 hardly overlap (overlapMin is 0.012, on a scale "
+                        "from 0 to 1): the samples do not tell the free energy between them, and the standard error "
+                        "does not show it. Take more windows (CalibrationProtocol.numWindows)."),
+    ((0.03, 0.5, 0.4), None)])
+def test_a_link_of_the_chain_that_hardly_overlaps_is_told_of(monkeypatch, recwarn, overlaps, told):
+    import protonica.calibration as calibration
+    monkeypatch.setattr(calibration, "mbarOverlaps", lambda _weights: np.asarray(overlaps))
+    sim, _nb = _toy_charge_sim(q_prot=(0.3, 0.3), q_deprot=(0.0, 0.0), r=0.4)
+    protocol = CalibrationProtocol(numWindows=4, equilibrationSteps=0, productionSteps=4, sampleInterval=1,
+                                   numBootstrap=0, seed=1)
+    result = chargingFreeEnergyMBAR(sim, 0, 1, protocol)
+    assert result.overlapMin == min(overlaps)
+    said = [(w.category, w.filename, str(w.message)) for w in recwarn.list if "overlap" in str(w.message)]
+    assert said == ([] if told is None else [(RuntimeWarning, __file__, told)])
 
 
 def test_charging_free_energy_mbar_progress_hook_reports_cumulative_steps():

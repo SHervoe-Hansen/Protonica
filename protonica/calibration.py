@@ -1129,6 +1129,10 @@ def mbarOverlaps(weights: np.ndarray) -> np.ndarray:
     return np.asarray(out)
 
 
+# Below this overlap of two neighbouring windows the samples do not tell the free energy between them.
+_LOW_OVERLAP = 0.03
+
+
 def _integrated_autocorr_time(series: np.ndarray) -> float:
     """Integrated autocorrelation time via the initial-positive-sequence estimator."""
     x = np.asarray(series, dtype=float)
@@ -1315,6 +1319,16 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
 
     weights = mbarWeights(u_kn, N_k, f)
     overlaps = mbarOverlaps(weights)
+    overlapMin = float(np.min(overlaps)) if len(overlaps) else 1.0
+    if overlapMin < _LOW_OVERLAP:
+        # Without any overlap the equations are solved by zero for every window, and so is every
+        # resample of the bootstrap: 0.00 +/- 0.00.
+        k = int(np.argmin(overlaps))
+        warnings.warn(
+            f"The windows at lambda = {lambdas[k]:g} and {lambdas[k + 1]:g} hardly overlap (overlapMin "
+            f"is {overlapMin:.2g}, on a scale from 0 to 1): the samples do not tell the free energy "
+            f"between them, and the standard error does not show it. Take more windows "
+            f"(CalibrationProtocol.numWindows).", RuntimeWarning, stacklevel=2)
     n_eff = 1.0 / np.sum(weights ** 2, axis=1)           # Kish effective size per state
 
     # Sequential-BAR cross-check on the retained frames.
@@ -1363,7 +1377,7 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
         std = float(np.std(boot))
 
     return MbarChargingResult(
-        deltaG=deltaG, std=std, overlapMin=float(np.min(overlaps)) if len(overlaps) else 1.0,
+        deltaG=deltaG, std=std, overlapMin=overlapMin,
         nEffMin=float(np.min(n_eff)), framesPerWindow=int(min(N_k)) if N_k else 0,
         blockLength=blockLength, barDeltaG=barDeltaG,
         stride=int(stride),
@@ -1898,6 +1912,12 @@ def hybridMacrostateFreeEnergy(
     return HybridMacrostateReference(dg, std, [float(w) for w in weights], micro)
 
 
+def _channelKeys(simulation: "CpHSimulation", site: TitrationSite) -> List[str]:
+    """The keys a site's reference energies are calibrated under: the entries of its residue's pKa,
+    and ``"default"`` for a residue without a pKa."""
+    return list(simulation.getReferencePKas().get(site.referenceKey, {"default": None}))
+
+
 def calibrateSite(simulation: "CpHSimulation", protocol: CalibrationProtocol, *,
                    siteIndex: int = 0,
                    keys: Optional[Sequence[str]] = None) -> Dict[str, Tuple[float, float]]:
@@ -1943,7 +1963,7 @@ def calibrateSite(simulation: "CpHSimulation", protocol: CalibrationProtocol, *,
     """
     site = simulation.titrationSites[siteIndex]
     if keys is None:
-        keys = list(simulation.getReferencePKas().get(site.referenceKey, {"default": None}))
+        keys = _channelKeys(simulation, site)
 
     hybrid = _isHybrid(simulation)
     _checkKeys(site, keys)
@@ -2327,8 +2347,9 @@ def calibrateReferenceEnergies(
         include ``neutralize`` / ``temperature`` / ``ionicStrength`` (set via the dedicated
         arguments above). Passing ``"engine": HybridGBEngine(...)`` here calibrates the hybrid
         engine's GB reference energies instead. A ``referenceEnergies`` here is what the
-        simulations start from in place of a blank table: a value it holds for a channel is left
-        in force while the other channels are validated.
+        simulations start from in place of a blank table: a value it holds for a channel is in
+        force while the other channels are validated. It may not hold a value for a single proton
+        of a residue whose protons are calibrated as one channel (``"default"``).
     forcefield : str, optional
         The label of the force field. ``None`` (the default) takes the one of the bundled file
         that the states of every compound were read from (``"amber10"``, ``"ff19sb"``). The states
@@ -2355,8 +2376,10 @@ def calibrateReferenceEnergies(
     Raises
     ------
     ValueError
-        If the estimate of a channel is not a finite number (the calibration stops there, before
-        anything is validated with it), or a channel that is to be validated has no pKa.
+        If a channel that is to be validated has no pKa, or a ``referenceEnergies`` of ``solvation``
+        holds a value for a single proton of a residue that is calibrated as a whole (either stops
+        the calibration when the compound has been built, before it is sampled); if the estimate of
+        a channel is not a finite number (it stops there, before anything is validated with it).
     TypeError
         If the ``"engine"`` of ``solvation`` is not an engine.
 
@@ -2364,9 +2387,12 @@ def calibrateReferenceEnergies(
     -----
     UserWarning
         If the table will lack a label because the data has none for it, or the compounds give
-        different ones, or if a label that was given is not what the data says. It comes when the
-        compound has been built and before it is sampled, so that a long calibration can be
-        stopped for it.
+        different ones; if a label that was given is not what the data says; or if two sites go by
+        one key, of which the table holds the later. It comes when the compound has been built and
+        before it is sampled, so that a long calibration can be stopped for it.
+    RuntimeWarning
+        If two neighbouring lambda windows hardly overlap (:func:`chargingFreeEnergyMBAR`): the
+        estimate is then not to be trusted, whatever its standard error.
     """
     from openmm.app import PDBFile
     from .cphsimulation import _checkedEngine                 # local: no top-level cphsimulation cycle
@@ -2376,9 +2402,11 @@ def calibrateReferenceEnergies(
     solvation = dict(solvation or {})
     engine = _checkedEngine(solvation.get("engine"))
     hybrid = isinstance(engine, HybridGBEngine)
+    metadata = ({"gb": _gbRecord(engine, inUnit(ionicStrength, "molar", "ionicStrength"))}
+                if hybrid else None)
     # What a table cannot be labelled with is refused here, not when the sampling is done.
     ReferenceEnergies(forcefield=forcefield, waterModel=waterModel, model=model,
-                      temperature=temperature, ionicStrength=ionicStrength)
+                      temperature=temperature, ionicStrength=ionicStrength, metadata=metadata)
     # The scheme is the engine's, but for a box that is neutralized with ions, which the energies of
     # the NCMC engine depend on (those of the hybrid engine are the solute's alone).
     ownModel = None if neutralize and not hybrid else engine.referenceModel
@@ -2402,6 +2430,7 @@ def calibrateReferenceEnergies(
     # value under test.
     solvation.setdefault("referenceEnergies", ReferenceEnergies())
     results: Dict[str, Dict[str, ChannelCalibration]] = {}
+    compounds: Dict[str, str] = {}                            # the compound each key was calibrated on
 
     for name, path in structures.items():
         if verbose:
@@ -2421,7 +2450,30 @@ def calibrateReferenceEnergies(
                 ("waterModel", waterModelOf(simulation.topology, simulation.system))):
             _tellLabel(keyword, labels[keyword], answers[keyword], name, answer, words)
             answers[keyword].append(answer)
-        pka_residues = simulation.getReferencePKas()
+        given = simulation.getReferenceEnergies()              # what the caller supplied, if anything
+        supplied = {residue: given.getChannels(residue) for residue in given.getResidues()}
+        # And what would stop the calibration after them.
+        for site in simulation.titrationSites:
+            residue, keys = site.referenceKey, _channelKeys(simulation, site)
+            single = [channel for channel in supplied.get(residue, []) if channel != "default"]
+            if single and "default" in keys:
+                raise ValueError(
+                    f"{name}: the referenceEnergies in solvation= hold values for single protons of "
+                    f"{residue} ({', '.join(single)}), which is calibrated as one channel for all of "
+                    f"them. Give {residue} one value there, or none.")
+            if validate:
+                for key in keys:
+                    try:
+                        simulation.getReferencePKa(residue, proton=key)
+                    except KeyError:
+                        raise ValueError(f"{name}: no pKa for {residue}:{key}, so its reference energy "
+                                         f"cannot be validated (validate=True).") from None
+            if residue in compounds:
+                warnings.warn(
+                    f"{name}: its site goes by {residue}, as one of {compounds[residue]} does. The table "
+                    f"holds one value for {residue}: that of the site which is calibrated last. "
+                    f"Calibrate them apart to have both.", UserWarning, stacklevel=2)
+            compounds[residue] = name
         # Step B for every site first: a validation run (step A) proposes moves on every site of
         # the structure, so each must have a value by then. The table starts blank; each channel
         # takes its fresh estimate, and only a value the caller supplied is left alone. The
@@ -2429,34 +2481,30 @@ def calibrateReferenceEnergies(
         site_estimates = []
         for siteIndex, site in enumerate(simulation.titrationSites):
             estimates = calibrateSite(simulation, protocol, siteIndex=siteIndex)  # step B
-            inForce = simulation.getReferenceEnergies()
-            supplied = (inForce.getChannels(site.referenceKey)
-                        if site.referenceKey in inForce.getResidues() else [])
             for key, (deltaG, _std) in estimates.items():
                 if not math.isfinite(deltaG):
                     raise ValueError(
                         f"{name}: the estimator gave {deltaG} for {site.referenceKey}:{key}, which "
                         f"is no reference energy, so the table has nothing to hold for it.")
-                if key not in supplied:
+                if key not in supplied.get(site.referenceKey, []):
                     simulation.setReferenceEnergy(site.referenceKey, deltaG, proton=key)
             site_estimates.append(estimates)
         for siteIndex, (site, estimates) in enumerate(zip(simulation.titrationSites, site_estimates)):
             transforms = {t.key: t for t in
                           identifyTransformations(site, list(estimates.keys()))}
-            pka_res = pka_residues.get(site.referenceKey, {})
 
             channels: Dict[str, ChannelCalibration] = {}
             for key, (deltaG, std) in estimates.items():
                 if validate:                                                          # step A
-                    pKa = pka_res.get(key, pka_res.get("default"))
-                    if pKa is None:
-                        raise ValueError(
-                            f"No pKa for {site.referenceKey}:{key!r}; cannot validate."
-                        )
                     channels[key] = _validate_and_refine(
-                        simulation, transforms[key], deltaG, std, float(pKa),
+                        simulation, transforms[key], deltaG, std,
+                        simulation.getReferencePKa(site.referenceKey, proton=key),
                         temperature, protocol, siteIndex, refineRounds,
                     )
+                    if key in supplied.get(site.referenceKey, []):
+                        simulation.setReferenceEnergy(                       # the caller's value again
+                            site.referenceKey, given.getReferenceEnergy(site.referenceKey, proton=key),
+                            proton=key)
                 else:
                     channels[key] = ChannelCalibration(deltaG, std)
                 if verbose:
@@ -2479,8 +2527,7 @@ def calibrateReferenceEnergies(
         forcefield=labels["forcefield"], waterModel=labels["waterModel"], model=model,
         temperature=temperature,
         ionicStrength=engine.saltConcentration if hybrid else ionicStrength,
-        metadata={"gb": _gbRecord(engine, inUnit(ionicStrength, "molar", "ionicStrength"))}
-        if hybrid else None)
+        metadata=metadata)
     table._calibrations = results
     if verbose:
         print(f"[calibrate] {table!r}")

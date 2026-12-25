@@ -77,7 +77,7 @@ import openmm.app as app
 from openmm import unit as u
 from openmm.app.internal import customgbforces
 
-from ._quantities import checkedCount, inUnit
+from ._quantities import checkedCount, checkedNumber, inUnit
 from .integrator import FREEZE_SELECTIONS, WATER_RESIDUE_NAMES
 from .ncmc import NCMCDriver, NCMCMove, PropagationKernel, SEGMENT_ORDER_PERTURB_FIRST
 from .offsets import GLOBAL_PREFIX, ProtonationLambdas
@@ -198,10 +198,13 @@ class HybridGBEngine:
         Monovalent salt concentration of the GB Debye screening (Amber ``saltcon``), applied to
         the GB evaluation only. The default is the ionic strength of the reference pKa values
         (``protonica/data/pKa.json``) and of the shipped hybrid reference energies, which were
-        calibrated at it; a reference-energy file recording another ionic strength is refused.
+        calibrated at it; a table of reference energies that a simulation finds and that records
+        another is refused.
         Explicit ions in the box are stripped from the GB solute along with the water.
     soluteDielectric : float, default=1.0
-        Interior dielectric (Amber ``intdiel``).
+        Interior dielectric (Amber ``intdiel``). Every GB energy scales with it, and with the next,
+        so the reference energies hold for one value of each: a table that a simulation finds and
+        that records another is refused.
     solventDielectric : float, default=78.5
         Solvent dielectric (Amber ``extdiel``).
     relaxationSteps : int, default=200
@@ -275,6 +278,10 @@ class HybridGBEngine:
             raise ValueError(
                 f"carboxylateRadius is in nm (Amber's 1.3 A is 0.13); got "
                 f"{self.carboxylateRadius}.")
+        # Plain numbers too, whatever kind of number was given: a table of reference energies
+        # records both, and is written as JSON.
+        put(self, "soluteDielectric", checkedNumber(self.soluteDielectric, "soluteDielectric"))
+        put(self, "solventDielectric", checkedNumber(self.solventDielectric, "solventDielectric"))
         if self.soluteDielectric <= 0.0 or self.solventDielectric <= 0.0:
             raise ValueError("soluteDielectric and solventDielectric must be positive.")
 

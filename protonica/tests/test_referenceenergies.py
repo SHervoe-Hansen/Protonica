@@ -13,7 +13,9 @@ import os
 import subprocess
 import sys
 
+import numpy as np
 import pytest
+from openmm import unit as u
 
 from protonica import DATA_DIR
 from protonica.referenceenergies import ReferenceEnergies
@@ -193,6 +195,47 @@ def test_a_file_that_is_not_in_the_schema_is_refused(payload, message):
         assert message in str(refusal.value) and "the mapping" in str(refusal.value)
 
 
+@pytest.mark.parametrize("conditions, message", [
+    ({"temperature": 25.0, "units": {"temperature": "C"}}, "The temperature in {} is declared in 'C'; it is read in 'K'."),
+    ({"ionic_strength": 100.0, "units": {"ionic_strength": "mmol/L"}},
+     "The ionic strength in {} is declared in 'mmol/L'; it is read in 'mol/L'."),
+    ({"temperature": "298.15"}, "The temperature in {} has to be a finite number, and is '298.15'."),
+    ({"ionic_strength": True}, "The ionic strength in {} has to be a finite number, and is True."),
+    ({"temperature": float("nan")}, "The temperature in {} has to be a finite number, and is nan."),
+])
+def test_the_conditions_of_a_file_are_numbers_in_the_units_they_are_read_in(conditions, message, tmp_path):
+    # A simulation compares the temperature with its own: 25 "C" was read as 25 K.
+    payload = {"metadata": {"units": "kJ/mol", "conditions": conditions}, "residues": {"AS4": {"default": 1.5}}}
+    path = tmp_path / "mine.json"
+    path.write_text(json.dumps(payload))
+    for made, shown in ((lambda: ReferenceEnergies.load(path), str(path)),
+                        (lambda: ReferenceEnergies.fromDict(payload), "the mapping")):
+        with pytest.raises(ValueError) as refusal:
+            made()
+        assert str(refusal.value) == message.format(shown)
+
+
+@pytest.mark.parametrize("conditions", [
+    None, {}, {"temperature": None, "ionic_strength": None}, {"temperature": 310, "units": "K"},
+    {"temperature": 310.0, "ionic_strength": 0, "units": {"temperature": "K", "ionic_strength": "mol/L"}}])
+def test_a_file_need_not_say_its_conditions_or_their_units(conditions):
+    payload = {"metadata": {"units": "kJ/mol", "conditions": conditions}, "residues": {}}
+    table = ReferenceEnergies.load(io.StringIO(json.dumps(payload)))
+    assert table.temperature == (conditions or {}).get("temperature")
+    assert table.ionicStrength == (conditions or {}).get("ionic_strength")
+
+
+def test_a_file_that_is_no_json_is_refused_by_its_name(tmp_path):
+    path = tmp_path / "broken.json"
+    path.write_text('{"metadata": {"units": "kJ/mol"')
+    source = io.StringIO("")
+    source.name = "empty.json"
+    for given, shown in ((path, str(path)), (source, "empty.json"), (io.StringIO("AS4 1.5"), "the file")):
+        with pytest.raises(ValueError) as refusal:
+            ReferenceEnergies.load(given)
+        assert str(refusal.value).startswith(f"Not a reference-energy table: {shown} is not a JSON file (")
+
+
 def test_a_file_keeps_the_records_and_the_order_it_came_with():
     payload = {"metadata": {"units": "kJ/mol", "note": "mine", "gb": {"saltcon_M": 0.1}, "forcefield": "x"},
                "residues": {"TYR": {"default": 1}, "AS4": {"HD21": 2.5, "default": 3.5}}}
@@ -343,6 +386,34 @@ def test_further_records_are_kept_as_they_are_and_those_of_the_keywords_are_refu
         ReferenceEnergies(metadata="gb")
 
 
+@pytest.mark.parametrize("record", [np.float32(1.0), {"solvent_dielectric": np.int64(80)}, {1.0, 2.0},
+                                    [298.15 * u.kelvin], {("a", "b"): 1.0}])
+def test_a_record_that_a_file_cannot_hold_is_refused_when_the_table_is_made(record):
+    # Not when it is saved, which can be the end of a calibration.
+    for made in (lambda: ReferenceEnergies({"AS4": 1.0}, metadata={"note": "x", "mine": record}),
+                 lambda: ReferenceEnergies.fromDict({"metadata": {"units": "kJ/mol", "mine": record},
+                                                     "residues": {}})):
+        with pytest.raises(TypeError, match="The metadata of a table cannot hold this 'mine': a table is written "
+                                            "as JSON, and "):
+            made()
+
+
+def test_a_table_that_cannot_be_written_leaves_the_file_that_was_there(tmp_path):
+    # Opening a file for writing empties it, so everything is written out before it is opened.
+    path = tmp_path / "mine.json"
+    _table().save(path)
+    before = path.read_text(encoding="utf-8")
+    broken = _table()
+    broken._metadata["mine"] = {1.0, 2.0}                                 # past the constructor's check
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        broken.save(path)
+    assert path.read_text(encoding="utf-8") == before
+    handle = io.StringIO()
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        broken.save(handle)
+    assert handle.getvalue() == ""
+
+
 def test_what_is_handed_out_and_a_copy_are_not_the_table():
     table = _table()
     handed = table.asDict()
@@ -352,9 +423,10 @@ def test_what_is_handed_out_and_a_copy_are_not_the_table():
     handed["metadata"]["forcefield"] = "changed"
     assert table.getReferenceEnergy("AS4") == -160.8 and "NEW" not in table.asDict()["residues"]
     assert table.temperature is None and table.forcefield == "amber10"
-    twin = copy.deepcopy(table)
-    twin.setReferenceEnergy("AS4", 5.0)
-    assert table.getReferenceEnergy("AS4") == -160.8 and twin.getReferenceEnergy("AS4") == 5.0
+    for twin in (copy.deepcopy(table), copy.copy(table), table.copy()):
+        assert twin == table
+        twin.setReferenceEnergy("AS4", 5.0)
+        assert table.getReferenceEnergy("AS4") == -160.8 and twin.getReferenceEnergy("AS4") == 5.0
     # the mapping a table is made from is not kept either
     given = {"AS4": {"default": 1.0}}
     made = ReferenceEnergies(given)

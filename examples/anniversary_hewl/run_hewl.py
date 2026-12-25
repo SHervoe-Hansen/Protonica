@@ -122,7 +122,7 @@ except Exception:
 # ---- Reference energies (dG_ref) ----------------------------------------
 # The dG_ref that anchor each residue's intrinsic pKa ship with Protonica, already calibrated for the
 # amber10 / TIP3P combination used here, so the pKa are quantitative out of the box. To run on your
-# own calibration instead (dev/run_calibration.py, or a different force field / water model), drop
+# own calibration instead (dev/calibration/run_calibration.py, or a different force field / water model), drop
 # its reference_energies.json next to this script: the simulation then takes that table in place of
 # the shipped one.
 reference = os.path.join(_HERE, "reference_energies.json")

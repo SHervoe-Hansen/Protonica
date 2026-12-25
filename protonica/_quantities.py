@@ -122,31 +122,36 @@ def checkedCount(value: Any, name: str, least: int = 0, of: str = "", hint: str 
     return value
 
 
-def checkedPH(pH: Any, what: str = "The pH") -> Optional[float]:
+def checkedNumber(value: Any, what: str) -> float:
     """
-    Return a pH as a float (``None`` stays ``None``, the pH not being set), or refuse it.
-    ``what`` names the number in a refusal (a model pKa is checked here too).
+    Return a number without a unit as a ``float``, or refuse it. ``what`` names it in a refusal.
 
-    ``float()`` alone would take ``"7"``, and ``True`` as 1.0, and let through a pH that is not a
-    number at all, under which every comparison of the acceptance is false: a run that accepts
-    nothing and says nothing.
+    ``float()`` alone would take ``"7"``, and ``True`` as 1.0, and let through what is no number at
+    all (``nan``), under which every comparison is false.
 
     Raises
     ------
     TypeError
-        If ``pH`` is not a number (a string, bytes or a bool included).
+        If ``value`` is not a number (a string, bytes, a bool or ``None`` included).
     ValueError
         If it is not finite.
     """
-    if pH is None:
-        return None
-    refusal = TypeError(f"{what} has to be a number, not {pH!r}.")
-    if isinstance(pH, (bool, np.bool_, str, bytes, bytearray, memoryview)):
+    refusal = TypeError(f"{what} has to be a number, not {value!r}.")
+    if isinstance(value, (bool, np.bool_, str, bytes, bytearray, memoryview)):
         raise refusal
     try:
-        value = float(pH)
+        number = float(value)
     except (TypeError, ValueError, OverflowError):
         raise refusal from None
-    if not math.isfinite(value):
-        raise ValueError(f"{what} has to be a finite number, not {pH!r}.")
-    return value
+    if not math.isfinite(number):
+        raise ValueError(f"{what} has to be a finite number, not {value!r}.")
+    return number
+
+
+def checkedPH(pH: Any, what: str = "The pH") -> Optional[float]:
+    """
+    Return a pH as a float (``None`` stays ``None``, the pH not being set), or refuse it as
+    :func:`checkedNumber` does: under a pH that is not a number a run accepts nothing and says
+    nothing. ``what`` names the number in a refusal (a model pKa is checked here too).
+    """
+    return None if pH is None else checkedNumber(pH, what)
