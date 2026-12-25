@@ -25,7 +25,8 @@ def test_a_star_gives_what_a_script_needs():
     # (Not the version, and not the hybrid engine, which is legacy.)
     assert sorted(names) == [
         "CpHForceField", "CpHModeller", "CpHSimulation", "DATA_DIR", "FrameLogReporter", "InherentPKaPrescreen",
-        "MoveSet", "NCMCEngine", "PHReplicaExchange", "ProtonationReporter", "ReferenceEnergies", "TitrationCurves"]
+        "MoveSet", "NCMCEngine", "PHReplicaExchange", "ProtonationReporter", "ReferenceEnergies", "TitrationCurves",
+        "replicaPlatform"]
 
 
 @pytest.mark.parametrize("name", [name for name in protonica.__all__ if name != "DATA_DIR"])

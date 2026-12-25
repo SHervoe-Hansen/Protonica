@@ -58,27 +58,22 @@ the one `mpi4py` above was built against.
 
 OpenMM runs on GPU 0 unless told otherwise. Eight ranks on a node then share one A100 and run at an
 eighth of the speed each while seven GPUs idle, and nothing reports it; the first runs on SQUID did
-exactly this, with 29 replicas on one GPU. Intel MPI does not set `CUDA_VISIBLE_DEVICES`, so the driver
-picks the GPU itself: the ranks sharing a node, numbered 0–7 by `Split_type`, each take the GPU with
-their number, and the run stops if the count is not eight. The example driver
-`examples/protein_ph_remd/run_ph_remd.py` does this once `GPUS_PER_NODE = 8` is set in its `EDIT ME`
-block; the lines that matter are
+exactly this, with 29 replicas on one GPU. Intel MPI does not set `CUDA_VISIBLE_DEVICES`, so the script
+picks the GPU itself:
 
 ```python
-from mpi4py import MPI
-import openmm as mm
+from protonica import CpHSimulation, replicaPlatform
 
-comm = MPI.COMM_WORLD
-node = comm.Split_type(MPI.COMM_TYPE_SHARED)         # the ranks on this node, numbered 0..7
-if node.size != GPUS_PER_NODE:                       # 8 on SQUID
-    sys.exit(f"{node.size} ranks on this node, but GPUS_PER_NODE = {GPUS_PER_NODE}")
-platform = mm.Platform.getPlatformByName("CUDA")
-properties = {"Precision": "mixed", "DeviceIndex": str(node.rank)}
+platform, properties = replicaPlatform()             # the ranks on a node take its GPUs in turn
 sim = CpHSimulation(..., platform=platform, platformProperties=properties)
 ```
 
-The check is worth its three lines: it is what turned the wrong launch line below into an error after
-two seconds instead of a week on one GPU. The driver's pH ladder needs one value per rank, so its length
+{func}`~protonica.replica_exchange.replicaPlatform` stops a run with more ranks than GPUs on a node. The example
+driver `examples/protein_ph_remd/run_ph_remd.py` uses it, and with `GPUS_PER_NODE = 8` set in its `EDIT ME`
+block it refuses fewer than eight as well.
+
+Such a check is what turned the wrong launch line below into an error after two seconds instead of a week
+on one GPU. The driver's pH ladder needs one value per rank, so its length
 is a multiple of eight; for the example's range of −3 to 8, two nodes take
 `PH_LADDER = [-3 + 11 * i / 15 for i in range(16)]` (0.73 pH units apart) and four nodes the same with
 `/ 31` and `range(32)` (0.35 apart). The driver refuses to start when the count does not match.
@@ -93,13 +88,14 @@ with its 76 cores (`gpu0705:76`), and with a machinefile Intel MPI ignores `-ppn
 FAQ recommends for this case, passes the node list instead:
 
 ```bash
-mpirun -hostfile "$PBS_NODEFILE" -np $((NODES * 8)) -ppn 8 python run_ph_remd.py
+mpirun -hostfile "$PBS_NODEFILE" -np $((NODES * 8)) -ppn 8 python -m mpi4py run_ph_remd.py
 ```
 
 `$PBS_NODEFILE` names each node once, `-ppn 8` is honoured, and NQSV's launcher is still used (NQSV
 sets it through `I_MPI_HYDRA_BOOTSTRAP_EXEC`, not through `NQSV_MPIOPTS`). Verified on two nodes: the
 first form put 16 of 16 ranks on one node, this one 8 and 8. A one-node test cannot tell the two
-apart, which is why the test job below takes two.
+apart, which is why the test job below takes two. `-m mpi4py` runs the script through `mpi4py`, which ends every rank when one of them fails. Without it the
+others would wait for that rank until the job's limit.
 
 ### The test job
 
@@ -143,7 +139,7 @@ sed -e 's/^EQUILIBRATION_NS = .*/EQUILIBRATION_NS = 0.1/' \
 # different "GPU k of <node>" lines, 8 per node (each replica reports its GPU and node when it starts).
 ( sleep 60; echo "=== compute apps at 60 s ==="; nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv ) &
 SECONDS=0
-mpirun -hostfile "$PBS_NODEFILE" -np $NP -ppn 8 python run_ph_remd_test.py | tee mpirun.out   # same line as production
+mpirun -hostfile "$PBS_NODEFILE" -np $NP -ppn 8 python -m mpi4py run_ph_remd_test.py | tee mpirun.out   # same line as production
 wait
 echo "=== replica -> GPU/node (must be $NP different lines, 8 per node); the run took $SECONDS s ==="
 grep -o 'GPU [0-9] of [^ ]*' mpirun.out | sort | uniq -c
@@ -188,7 +184,7 @@ nvidia-smi --query-gpu=index,name,driver_version,compute_mode --format=csv
 # node all the ranks land on the first node. SQUID's FAQ: pass $PBS_NODEFILE (one line per node) as
 # -hostfile instead, then -ppn 8 is honoured; NQSV's launcher is still used (it is set through
 # I_MPI_HYDRA_BOOTSTRAP*). The driver stops if it finds anything but 8 ranks on a node.
-mpirun -hostfile "$PBS_NODEFILE" -np $NP -ppn 8 python run_ph_remd.py
+mpirun -hostfile "$PBS_NODEFILE" -np $NP -ppn 8 python -m mpi4py run_ph_remd.py
 ```
 
 ## Good to know
@@ -228,7 +224,7 @@ Every replica reports the same pH, or `comm.size` is 1
   `module load BaseCPU/2026` in the script.
 
 `nvidia-smi` shows every `python` process on one GPU, and the run is eight times too slow
-: The driver does not set `DeviceIndex`; see {ref}`One replica per GPU <squid-one-replica-per-gpu>`.
+: The script does not ask for a GPU of its own; see {ref}`One replica per GPU <squid-one-replica-per-gpu>`.
 
 `CUDA` is missing from OpenMM's platform list
 : The conda OpenMM is built for a CUDA the driver does not support; pin `cuda-version` as above.

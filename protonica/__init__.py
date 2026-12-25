@@ -34,6 +34,7 @@ __all__ = [
     "ProtonationReporter",
     "FrameLogReporter",
     "PHReplicaExchange",
+    "replicaPlatform",
     "TitrationCurves",
 ]
 
@@ -49,6 +50,7 @@ _MODULES = {
     "ProtonationReporter": "reporters",
     "FrameLogReporter": "reporters",
     "PHReplicaExchange": "replica_exchange",
+    "replicaPlatform": "replica_exchange",
     "TitrationCurves": "analysis",
 }
 
@@ -61,7 +63,7 @@ if TYPE_CHECKING:                            # the same, for an editor, which do
     from .ncmc import NCMCEngine
     from .prescreen import InherentPKaPrescreen
     from .referenceenergies import ReferenceEnergies
-    from .replica_exchange import PHReplicaExchange
+    from .replica_exchange import PHReplicaExchange, replicaPlatform
     from .reporters import FrameLogReporter, ProtonationReporter
 
 

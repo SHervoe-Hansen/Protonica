@@ -23,8 +23,9 @@ from protonica.integrator import createCpHMDIntegrator
 from protonica.io import loadLog
 from protonica.referenceenergies import ReferenceEnergies
 from protonica.reporters import ProtonationReporter
+from protonica import replica_exchange
 from protonica.replica_exchange import (LN10, ExchangeLog, PHReplicaExchange, attemptExchanges,
-                                        exchangeLogProbability, loadExchangeLog, main)
+                                        exchangeLogProbability, loadExchangeLog, main, replicaPlatform)
 from protonica.tests.test_hybrid import _vacuum_compound
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
@@ -779,3 +780,218 @@ def test_a_reporter_that_cannot_open_its_log_stops_every_replica_before_the_run(
     name = "replica_{}.pro" if kind == "protonation" else "replica_{}.frames.pro"
     for rank in range(3):
         assert [r["step"] for r in loadLog(str(tmp_path / "there" / name.format(rank)))["records"]] == [2, 4]
+
+
+# ---------------------------------------------------------------------------
+# What the replicas have to share: everything but the pH
+# ---------------------------------------------------------------------------
+
+def _single(res="AS4", temperature=300.0, waters=0, energy=-141.0, pKa=None):
+    """One residue in vacuum on the hybrid engine, with what the replicas are compared in."""
+    system, topology, positions, sites = _vacuum_compound(res)
+    for _ in range(waters):                                     # a particle more, which nothing acts on
+        system.addParticle(0.0)
+        [force for force in system.getForces() if isinstance(force, mm.NonbondedForce)][0].addParticle(0.0, 0.1, 0.0)
+        topology.addAtom("X", None, topology.addResidue("X", topology.addChain()))
+    sim = CpHSimulation(topology, system, createCpHMDIntegrator(langevinTemperature=temperature * unit.kelvin), sites,
+                        platform=REFERENCE, engine=HybridGBEngine(relaxationSteps=2),
+                        referenceEnergies=ReferenceEnergies({"AS4": energy, "GL4": -140.0, "LYS": 7.0}))
+    if pKa is not None:
+        sim.setReferencePKa(res, pKa)
+    return sim
+
+
+@pytest.mark.parametrize("other, said", [
+    ({"res": "GL4"}, "titration sites, site 0: AS4 of residue index 1 and GL4 of residue index 1"),
+    ({"temperature": 310.0}, "temperature, in K: 300.0 and 310.0"),
+    ({"energy": -140.5}, "reference energies (kJ/mol), AS4 HD11: -141.0 and -140.5"),
+    ({"pKa": 4.5}, "pKa values, AS4 HD11: 4.0 and 4.5"),
+], ids=["sites", "temperature", "energy", "pKa"])
+def test_replicas_that_sample_other_ensembles_are_refused_on_every_rank(tmp_path, other, said):
+    path = tmp_path / "exchange.log"
+    results, errors = _run_as_ranks(3, lambda comm: PHReplicaExchange(
+        _single(**(other if comm.rank == 2 else {})), _LADDER, comm=comm, exchangeLog=str(path)))
+    assert not results and len(errors) == 3 and all(isinstance(error, ValueError) for error in errors)
+    assert {str(error).partition(". What is known")[0] for error in errors} == {
+        f"Replicas 0 and 2 do not sample the same ensemble ({said})"}
+    assert not path.exists()                                     # no run was begun
+
+
+def test_sites_that_differ_in_their_atoms_only_are_other_sites():
+    # The residues are the same, and a state of one replica would be put on other atoms of the next.
+    def body(comm):
+        sim = _single()
+        if comm.rank == 1:
+            for state in sim.titrationSites[0].protonationStates:
+                state.atoms[0].index += 1
+        return PHReplicaExchange(sim, [3.0, 4.0], comm=comm)
+
+    results, errors = _run_as_ranks(2, body)
+    assert not results and all("the atoms and the states of the sites, as a number" in str(e) for e in errors), errors
+
+
+def test_another_number_of_particles_is_said_once_and_runs(tmp_path):
+    # Each replica that solvates its own structure may end with another number of waters. The exchange is
+    # right all the same; it is the trajectory of one pH that cannot be put together from them.
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        results, errors = _run_as_ranks(3, lambda comm: PHReplicaExchange(
+            _single(waters=1 if comm.rank == 1 else 0), _LADDER, comm=comm).pH)
+    assert not errors and results == {0: 2.0, 1: 3.0, 2: 4.0}
+    said = [str(warning.message) for warning in caught if "not the same system" in str(warning.message)]
+    assert len(said) == 1 and said[0].startswith("Replicas 0 and 1 are not the same system (number of particles, in all: ")
+
+
+def test_a_value_that_no_site_asks_for_is_not_compared():
+    # The table of one replica has another energy for a residue that is not titrated here.
+    def body(comm):
+        sim = _single()
+        if comm.rank == 1:
+            sim.titration.referenceEnergies.setReferenceEnergy("GL4", 0.0)
+            sim.titration.pKaMap["residues"]["LYS"]["default"] = 1.0
+        return PHReplicaExchange(sim, [3.0, 4.0], comm=comm).pH
+
+    results, errors = _run_as_ranks(2, body)
+    assert not errors and results == {0: 3.0, 1: 4.0}, errors
+
+
+# ---------------------------------------------------------------------------
+# A GPU for every replica
+# ---------------------------------------------------------------------------
+
+def _gpus(count, name="CUDA"):
+    return [(name, [{"DeviceIndex": str(place)} for place in range(count)])]
+
+
+def _indices(everyone):
+    name, devices, _remark = replica_exchange._assignDevices(everyone)
+    assert name == "CUDA" and all(set(device) == {"DeviceIndex"} for device in devices)
+    return [int(device["DeviceIndex"]) for device in devices]
+
+
+def test_the_replicas_on_a_node_take_its_gpus_in_turn():
+    # Node after node, or a rank on each in turn, as launchers do it.
+    assert _indices([(node, "", _gpus(4)) for node in "aaaabbbb"]) == [0, 1, 2, 3, 0, 1, 2, 3]
+    assert _indices([(node, "", _gpus(4)) for node in "abababab"]) == [0, 0, 1, 1, 2, 2, 3, 3]
+    assert _indices([(node, "", _gpus(8)) for node in "aaab"]) == [0, 1, 2, 0]         # some stay free
+    # The launcher shows all of them the same part of the node.
+    assert _indices([("a", "CUDA_VISIBLE_DEVICES=4,5", _gpus(2))] * 2) == [0, 1]
+    # It shows each its own, one or two, of which a replica takes the first.
+    assert _indices([("a", f"CUDA_VISIBLE_DEVICES={place}", _gpus(1)) for place in range(4)]) == [0, 0, 0, 0]
+    assert _indices([("a", f"CUDA_VISIBLE_DEVICES={place},{place + 1}", _gpus(2)) for place in (0, 2, 4)]) == [0, 0, 0]
+    # An OpenMM that does not say how many there are: in turn, as if there were enough.
+    assert _indices([(node, "", [("CUDA", None)]) for node in "aabb"]) == [0, 1, 0, 1]
+
+
+def test_what_picks_a_device_is_handed_on_as_openmm_gives_it():
+    device = {"OpenCLPlatformIndex": "1", "DeviceIndex": "0"}
+    assert replica_exchange._assignDevices([("a", "", [("OpenCL", [device]), ("CUDA", None)])]) == ("OpenCL", [device], "")
+
+
+@pytest.mark.parametrize("everyone, said", [
+    ([(node, "", _gpus(2)) for node in "abbb"], "3 replicas were started on node b, which shows them 2 GPUs"),
+    ([("a", "", _gpus(1)), ("b", "", [])], "replica 0, on node a, on CUDA, and replica 1, on node b, on the CPU"),
+    ([("a", "", []), ("b", "", _gpus(1))], "replica 0, on node a, on the CPU, and replica 1, on node b, on CUDA"),
+    ([("a", "", _gpus(1)), ("b", "", _gpus(1, "OpenCL"))], "on CUDA, and replica 1, on node b, on OpenCL"),
+    ([("a", "", _gpus(1)), ("b", "", "OpenMMException: no driver")], "Replica 1, on node b, cannot ask OpenMM for its GPUs: "
+                                                                    "OpenMMException: no driver"),
+], ids=["too few", "none on the second", "none on the first", "another platform", "an error"])
+def test_replicas_that_cannot_each_have_a_gpu_are_refused(everyone, said):
+    with pytest.raises(RuntimeError) as refused:
+        replica_exchange._assignDevices(everyone)
+    assert said in str(refused.value)
+
+
+def test_replicas_that_share_the_one_gpu_of_a_node_are_told():
+    everyone = [(node, "", _gpus(1)) for node in "abbb"]
+    assert replica_exchange._assignDevices(everyone)[1:] == ([{"DeviceIndex": "0"}] * 4,
+                                                             "The 3 replicas on node b share its one GPU")
+    # One to a node, or shown one GPU each by the launcher, which may be its own: nothing to say.
+    assert replica_exchange._assignDevices([(node, "", _gpus(1)) for node in "abcd"])[2] == ""
+    assert replica_exchange._assignDevices([("a", "CUDA_VISIBLE_DEVICES=0", _gpus(1))] * 4)[2] == ""
+
+
+class _Platform:
+    """A platform of OpenMM as far as it is asked for its devices; ``devices=None``: an OpenMM before getDevices()."""
+
+    def __init__(self, name, speed, devices=(), properties=("DeviceIndex", "DeviceName", "Precision")):
+        self.getName, self.getSpeed, self.getPropertyNames = lambda: name, lambda: speed, lambda: properties
+        self.asked = []
+        if devices is not None:
+            self.getDevices = lambda filters: self.asked.append(filters) or devices
+
+
+@pytest.fixture
+def platforms(monkeypatch):
+    """Make OpenMM's platforms these."""
+    def have(*those):
+        monkeypatch.setattr(mm.Platform, "getNumPlatforms", staticmethod(lambda: len(those)))
+        monkeypatch.setattr(mm.Platform, "getPlatform", staticmethod(lambda index: those[index]))
+        monkeypatch.setattr(mm.Platform, "getPlatformByName",
+                            staticmethod(lambda name: next(one for one in those if one.getName() == name)))
+        return those
+    for name in replica_exchange._VISIBLE:
+        monkeypatch.delenv(name, raising=False)
+    return have
+
+
+def test_the_gpus_are_those_that_openmm_lists_for_the_precision(platforms, monkeypatch):
+    opencl = _Platform("OpenCL", 50, [{"OpenCLPlatformIndex": "0", "DeviceIndex": "0", "DeviceName": "some GPU"}])
+    cuda = _Platform("CUDA", 100, [{"DeviceIndex": "0", "DeviceName": "some GPU"}, {"DeviceIndex": "1", "DeviceName": "it"}])
+    platforms(_Platform("Reference", 1, [{}], ()), _Platform("CPU", 10, [{}], ("Threads",)), opencl, cuda,
+              _Platform("HIP", 200, []))                         # loaded, and no device for it here
+    assert replica_exchange._gpuPlatforms("mixed") == [
+        ("CUDA", [{"DeviceIndex": "0"}, {"DeviceIndex": "1"}]), ("OpenCL", [{"OpenCLPlatformIndex": "0", "DeviceIndex": "0"}])]
+    assert cuda.asked == [{"Precision": "mixed"}]
+    # Before OpenMM listed them, what the launcher set is all there is to go by.
+    platforms(_Platform("CUDA", 100, None))
+    assert replica_exchange._gpuPlatforms("mixed") == [("CUDA", None)]
+    for visible, count in (("3,5", 2), ("0", 1)):
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+        assert replica_exchange._gpuPlatforms("mixed") == _gpus(count)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    assert replica_exchange._gpuPlatforms("mixed") == []
+
+
+def test_each_replica_gets_its_platform_and_properties(platforms, monkeypatch):
+    cuda = platforms(_Platform("CPU", 10, [{}], ("Threads",)),
+                     _Platform("CUDA", 100, [{"DeviceIndex": str(place)} for place in range(3)]))[1]
+    results, errors = _run_as_ranks(3, lambda comm: replicaPlatform(comm))
+    assert not errors and results == {rank: (cuda, {"Precision": "mixed", "DeviceIndex": str(rank)}) for rank in range(3)}
+    results, errors = _run_as_ranks(1, lambda comm: replicaPlatform(comm, precision="double"))
+    assert results == {0: (cuda, {"Precision": "double", "DeviceIndex": "0"})}
+    # More replicas than GPUs: refused on all of them, so that none is left waiting for the others.
+    results, errors = _run_as_ranks(4, lambda comm: replicaPlatform(comm))
+    assert not results and len(errors) == 4 and all(isinstance(error, RuntimeError) for error in errors)
+    # An error that one meets while it asks reaches all of them.
+    monkeypatch.setattr(replica_exchange, "_gpuPlatforms", lambda precision: 1 / 0)
+    results, errors = _run_as_ranks(2, lambda comm: replicaPlatform(comm))
+    assert {str(error) for error in errors} == {
+        f"Replica 0, on node {replica_exchange.socket.gethostname()}, cannot ask OpenMM for its GPUs: "
+        f"ZeroDivisionError: division by zero"} and len(errors) == 2
+
+
+def test_without_a_gpu_the_replicas_run_on_the_cpu_and_one_says_so(platforms):
+    cpu = platforms(_Platform("Reference", 1, [{}], ()), _Platform("CPU", 10, [{}], ("Threads",)))[1]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        results, errors = _run_as_ranks(3, lambda comm: replicaPlatform(comm))
+    assert not errors and results == {rank: (cpu, {}) for rank in range(3)}
+    said = [str(warning.message) for warning in caught if "finds no GPU" in str(warning.message)]
+    assert len(said) == 1, caught
+
+
+def test_a_gpu_that_is_shared_is_said_once(platforms):
+    platforms(_Platform("CUDA", 100, [{"DeviceIndex": "0"}]))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        results, errors = _run_as_ranks(3, lambda comm: replicaPlatform(comm)[1]["DeviceIndex"])
+    assert not errors and results == {0: "0", 1: "0", 2: "0"}
+    said = [str(warning.message) for warning in caught if "share its one GPU" in str(warning.message)]
+    assert len(said) == 1 and said[0].startswith("The 3 replicas on node "), caught
+
+
+@pytest.mark.parametrize("precision", ["Mixed", "half", None])
+def test_a_precision_that_openmm_does_not_have_is_refused_first(precision):
+    with pytest.raises(ValueError, match="precision is 'single', 'mixed' or 'double', not"):
+        replicaPlatform(None, precision=precision)               # (before mpi4py is imported)

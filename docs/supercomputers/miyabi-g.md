@@ -102,11 +102,14 @@ driver stops at once when the count does not match.
 ### The launch line
 
 ```bash
-mpirun -n "$NODES" python run_ph_remd.py
+mpirun -n "$NODES" python -m mpi4py run_ph_remd.py
 ```
 
 with `NODES=$(wc -l < "$PBS_NODEFILE")`, which has one line per node under `mpiprocs=1` (and two
-per node under `mpiprocs=2`, which is how the first symptom below arises). Two things about the
+per node under `mpiprocs=2`, which is how the first symptom below arises). `-m mpi4py` runs the script through `mpi4py`, which ends every rank when one of them fails. Without it the
+others would wait for that rank until the job's limit.
+
+Two things about the
 environment of the ranks: the job script activates the conda environment before `mpirun`, and what
 it exports reaches every rank on every node (the `UCX_WARN_UNUSED_ENV_VARS=n` below silenced the
 warning on both nodes of the test). What must not be done is to pass a variable with
@@ -158,7 +161,7 @@ sed -e 's/^PH_LADDER = .*/PH_LADDER = [2, 6]/' \
 # line per node, all different (each replica reports its GPU and node when it starts).
 ( sleep 45; echo "=== compute apps on $(hostname) at 45 s ==="; nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv ) &
 SECONDS=0
-mpirun -n "$NODES" python run_ph_remd_test.py | tee mpirun.out     # same line as production
+mpirun -n "$NODES" python -m mpi4py run_ph_remd_test.py | tee mpirun.out     # same line as production
 wait
 echo "=== replica -> GPU/node (must be $NODES different lines, one per node); the run took $SECONDS s ==="
 grep -o 'GPU 0 of [^ ,]*' mpirun.out | sort | uniq -c
@@ -167,8 +170,8 @@ grep -o 'GPU 0 of [^ ,]*' mpirun.out | sort | uniq -c
 In its `.o` file, `$PBS_NODEFILE` must list two different nodes, the `nvidia-smi` line must name the
 `GH200` and its driver, the platform list must contain `CUDA`, the `compute apps` block must show one
 `python` process, and the last block two lines, `GPU 0 of mgNNNN` for two different nodes, each with
-a count of 1; the run takes about a minute. The file must not contain `ranks on this node` or `CUDA is
-not available`.
+a count of 1; the run takes about a minute. The file must not contain `ranks on this node` or `finds no
+GPU`.
 
 ### The production job
 
@@ -198,7 +201,7 @@ nvidia-smi --query-gpu=index,name,driver_version --format=csv
 # mpiprocs=1 maps one rank per node, so -n $NODES puts one on each. Never add "-x VAR" to this
 # line: PBS exports OMPI_MCA_mca_base_env_list into every job, and mpirun aborts when the two are
 # mixed; export the variable in this script instead.
-mpirun -n "$NODES" python run_ph_remd.py
+mpirun -n "$NODES" python -m mpi4py run_ph_remd.py
 ```
 
 This script was checked by submitting it unchanged into the debug queue with the queue and limit
@@ -268,11 +271,11 @@ Every replica reports the same pH, or `comm.size` is 1
 : The job asked for `mpiprocs=2`: `$PBS_NODEFILE` then lists each node twice, `NODES` is doubled,
   and PBS maps two ranks per node. With one GPU per node it must be `select=N:mpiprocs=1`.
 
-`Launch one MPI rank per pH value: mpirun -n 12 python run_ph_remd.py`
+`Launch one MPI rank per pH value: mpirun -n 12 python -m mpi4py run_ph_remd.py`
 : `select=N` and the length of `PH_LADDER` differ; `NODES` is read from the allocation, so change the
   ladder or `select`.
 
-`CUDA is not available; running on the CPU platform`, or `CUDA` is missing from the platform list
+`OpenMM finds no GPU, so the replicas run on the CPU`, or `CUDA` is missing from the platform list
 : On the login node that is normal (no GPU). In a job, the conda OpenMM is built for a CUDA the
   driver does not support; pin `cuda-version` as above.
 

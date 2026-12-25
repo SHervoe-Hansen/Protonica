@@ -15,10 +15,11 @@ conformation they started in.
 ## Running it
 
 [`run_ph_remd.py`](run_ph_remd.py) needs `mpi4py` built against your cluster's MPI (see the
-installation notes in the top-level README). Launch one rank per pH value:
+installation notes in the top-level README). Launch one rank per pH value, through `mpi4py`, so that an
+error on one rank ends all of them:
 
 ```bash
-mpirun -n 12 python run_ph_remd.py
+mpirun -n 12 python -m mpi4py run_ph_remd.py
 ```
 
 For example, in a PBS job on twelve single-GPU nodes:
@@ -27,12 +28,12 @@ For example, in a PBS job on twelve single-GPU nodes:
 #PBS -l select=12:mpiprocs=1
 #PBS -l walltime=24:00:00
 cd $PBS_O_WORKDIR
-mpirun -n 12 python run_ph_remd.py
+mpirun -n 12 python -m mpi4py run_ph_remd.py
 ```
 
-On nodes with several GPUs, the ranks on a node take its GPUs in order (node-local rank →
-`DeviceIndex`), unless the launcher confines each rank to one GPU through `CUDA_VISIBLE_DEVICES`; set
-`GPUS_PER_NODE` to the node's GPU count and the run refuses any other number of ranks per node. The
+On nodes with several GPUs, the ranks on a node take its GPUs in turn (`replicaPlatform()`), unless the
+launcher shows each rank a GPU of its own through `CUDA_VISIBLE_DEVICES`, and a run with more ranks than
+GPUs on a node stops. Set `GPUS_PER_NODE` to the node's GPU count and it refuses fewer as well. The
 documentation's *Supercomputers* pages (`docs/supercomputers/`) hold job scripts tested on specific
 machines.
 

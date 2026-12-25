@@ -32,10 +32,13 @@ decisions without a coordinator.
 
 ```python
 from mpi4py import MPI
-from protonica import ProtonationReporter, PHReplicaExchange
+from protonica import CpHSimulation, PHReplicaExchange, ProtonationReporter, replicaPlatform
 
 ladder = [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8]          # one pH per rank
-sim = ...                           # built with titrationInterval=250, and equilibrated as usual
+platform, properties = replicaPlatform()                  # a GPU for each rank
+sim = CpHSimulation(topology, system, integrator, sites, titrationInterval=250,
+                    platform=platform, platformProperties=properties)
+...                                                       # minimized and equilibrated as usual
 remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log")   # rank r starts at ladder[r]
 sim.reporters.append(ProtonationReporter(f"replica_{MPI.COMM_WORLD.rank}.pro", 250))
 remd.run(75_000_000)                # 150 ns: every 250 steps a sweep, then a round of swaps
@@ -55,9 +58,31 @@ cannot (a directory that is not there, a log of another system to continue), eve
 run and names that replica and its error. A reporter that opens its file only when it writes, as
 OpenMM's `CheckpointReporter` does, is not found out here.
 
-Launch it with one rank per GPU, e.g. `mpirun -n 12 python run.py`; `mpi4py` must be built against
-the MPI that launches it, and on nodes with several GPUs each rank must pick its own (the
-{doc}`../supercomputers/index` pages have the launch lines and job scripts tested on each machine).
+Launch it with one rank per GPU, and through `mpi4py`: `mpirun -n 12 python -m mpi4py run.py`. An error on
+one rank then ends all of them. Under a plain `python run.py` the others would wait for that rank, at the next
+round or for what it was to hand them, until the queue ends the job. `mpi4py` must be built against the MPI
+that launches it (the {doc}`../supercomputers/index` pages have a launch line and job scripts for each machine).
+
+A simulation that is told nothing runs on the first GPU of its node, in single
+precision, and so would every rank on that node. {func}`~protonica.replica_exchange.replicaPlatform` gives the
+ranks on a node its GPUs in turn, in mixed precision. It stops the run, on every rank, where a node has fewer
+GPUs than ranks, which is what a wrong launch line does, and says so where several share the one GPU of a node.
+
+The replicas have to be copies of one system. What is known of a pH is put together from every replica that
+held it, so {class}`~protonica.replica_exchange.PHReplicaExchange` compares them when it is made, and refuses,
+on every rank, replicas with other titration sites, another temperature, or other reference energies or pKa
+values. Solvating is random: let one rank prepare the structure and hand it to the others, or they may differ in
+their number of waters, which is a warning (the frames of one pH then cannot make one trajectory):
+
+```python
+modeller = None
+if comm.rank == 0:
+    modeller = CpHModeller(pdb.topology, pdb.positions)
+    modeller.addTitratableHydrogens(forcefield, residues=["ASP", "GLU", "HIS"])
+    modeller.addSolvent(forcefield, padding=1.0 * unit.nanometers, ionicStrength=0.1 * unit.molar)
+modeller = comm.bcast(modeller, root=0)                   # comm = MPI.COMM_WORLD
+```
+
 Each replica's log records, every 250 steps here, the pH the replica ran at and its protonation
 states, and {mod}`protonica.analysis` regroups the records by pH, ordered by MD step, into one time
 series per pH before fitting the titration curves:
@@ -65,11 +90,6 @@ series per pH before fitting the titration curves:
 ```bash
 protonica analyze "replica_*.pro" --out-prefix my_protein
 ```
-
-An error that one replica meets later, in the middle of the run (its dynamics blow up, its disk is
-full), ends that process alone, and the others then wait for it at the next round until the queue
-ends the job. Launched through `mpi4py`'s own runner, `mpirun -n 12 python -m mpi4py run.py`, an error
-on any rank ends all of them. (The job scripts of the machine pages were tested with the plain form.)
 
 The example `examples/protein_ph_remd/` runs lysozyme this way, after Swails, York and Roitberg
 (*J. Chem. Theory Comput.* 2014, **10**, 1341), and reaches an RMSE of about 1.1 pKa against

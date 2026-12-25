@@ -17,6 +17,7 @@
 | {class}`~protonica.reporters.ProtonationReporter` | writes the protonation states to a log |
 | {class}`~protonica.reporters.FrameLogReporter` | writes them beside a trajectory, frame by frame |
 | {class}`~protonica.replica_exchange.PHReplicaExchange` | replica exchange in pH |
+| {func}`~protonica.replica_exchange.replicaPlatform` | a GPU for each of its replicas |
 | {class}`~protonica.analysis.TitrationCurves` | titration curves and p*K*ₐ values from the logs |
 | {data}`~protonica.DATA_DIR` | the bundled data: the force fields, the model compounds, the experimental p*K*ₐ values, the reference energies |
 

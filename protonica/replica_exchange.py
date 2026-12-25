@@ -74,10 +74,11 @@ __author__ = "Stefan Hervø-Hansen"
 import argparse
 import math
 import os
+import socket
 import sys
 import warnings
 from dataclasses import dataclass
-from typing import Any, List, Optional, Sequence, TextIO, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple, Union
 
 import numpy as np
 
@@ -152,6 +153,156 @@ def attemptExchanges(pHIndex: Sequence[int], protons: Sequence[int], ladder: Seq
     return new_index, outcomes
 
 
+# ============================================================
+# A GPU for every replica
+# ============================================================
+
+# A device is the properties that pick it: {"DeviceIndex": "0"}. The devices of a platform are a list of
+# them, or None where OpenMM does not say how many there are.
+_Devices = Optional[List[Dict[str, str]]]
+
+# What a launcher sets to show a rank some of the GPUs of its node.
+_VISIBLE = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+
+
+def _gpuPlatforms(precision: str) -> List[Tuple[str, _Devices]]:
+    """The platforms of this process that run on a GPU, the fastest first, each with its devices."""
+    from openmm import Platform
+    found = []
+    for index in range(Platform.getNumPlatforms()):
+        platform = Platform.getPlatform(index)
+        if "DeviceIndex" not in platform.getPropertyNames():
+            continue
+        devices: _Devices
+        if hasattr(platform, "getDevices"):
+            devices = [{name: value for name, value in dict(device).items() if name.endswith("Index")}
+                       for device in platform.getDevices({"Precision": precision})]
+        else:                                   # an older OpenMM: all there is to go by is what the launcher set
+            visible = os.environ.get(_VISIBLE[0])
+            devices = None if visible is None else [
+                {"DeviceIndex": str(place)} for place, name in enumerate(visible.split(",")) if name.strip()]
+        if devices is None or devices:
+            found.append((platform.getSpeed(), platform.getName(), devices))
+    return [(name, devices) for _speed, name, devices in sorted(found, key=lambda entry: -entry[0])]
+
+
+def _assignDevices(everyone: Sequence[Tuple[str, str, Union[str, List[Tuple[str, _Devices]]]]]
+                   ) -> Tuple[str, List[Dict[str, str]], str]:
+    """
+    Which platform the replicas run on, the device of each, and what there is to warn of.
+
+    ``everyone`` holds for each replica the name of its node, what its launcher set to show it some of the
+    node's GPUs (empty where it set nothing), and :func:`_gpuPlatforms` of it, or the error it met. Every
+    replica works this out from the same list, so all of them come to the same answer or raise the same error.
+    """
+    for rank, (node, _visible, platforms) in enumerate(everyone):
+        if isinstance(platforms, str):
+            raise RuntimeError(f"Replica {rank}, on node {node}, cannot ask OpenMM for its GPUs: {platforms}")
+    fastest = [platforms[0][0] if platforms else None for _node, _visible, platforms in everyone]
+    for rank, name in enumerate(fastest):
+        if name != fastest[0]:
+            raise RuntimeError(
+                f"The replicas would not all run on the same platform: replica 0, on node {everyone[0][0]}, on "
+                f"{fastest[0] or 'the CPU'}, and replica {rank}, on node {everyone[rank][0]}, on {name or 'the CPU'}. "
+                f"(OpenMM lists what it could not load, and why, in Platform.getPluginLoadFailures().)")
+    if fastest[0] is None:
+        return "CPU", [{} for _ in everyone], ""
+    shown = [(node, visible) for node, visible, _platforms in everyone]
+    assigned, shared = [], ""
+    for rank, (node, visible, platforms) in enumerate(everyone):
+        # Those that are shown the same GPUs take them in turn; one that is shown its own takes the first.
+        beside, place = shown.count(shown[rank]), shown[:rank].count(shown[rank])
+        devices = platforms[0][1]
+        if devices is None:
+            assigned.append({"DeviceIndex": str(place)})
+        elif len(devices) == 1:                 # each its own under one name, or one for all of them
+            assigned.append(devices[0])
+            if beside > 1 and not visible and not shared:
+                shared = f"The {beside} replicas on node {node} share its one GPU"
+        elif len(devices) >= beside:
+            assigned.append(devices[place])
+        else:
+            raise RuntimeError(
+                f"{beside} replicas were started on node {node}, which shows them {len(devices)} GPUs. Start one for "
+                f"each GPU (mpirun has an option for the number of processes per node), or give every simulation "
+                f"its platform yourself.")
+    return fastest[0], assigned, shared
+
+
+def replicaPlatform(comm: Optional[Any] = None, precision: str = "mixed") -> Tuple[Any, Dict[str, str]]:
+    """
+    A GPU for this replica: the platform and the platform properties for its simulation.
+
+    A simulation that is given none takes the first GPU of its node, and then all the replicas on a node share
+    that one. Here the replicas on a node take its GPUs in turn::
+
+        platform, properties = replicaPlatform()
+        simulation = CpHSimulation(..., platform=platform, platformProperties=properties)
+
+    Collective: every replica calls it at the same point.
+
+    Parameters
+    ----------
+    comm : communicator, optional
+        As for :class:`PHReplicaExchange`; ``mpi4py.MPI.COMM_WORLD`` by default.
+    precision : str, default="mixed"
+        ``"mixed"`` or ``"double"``. (OpenMM has ``"single"`` as well, in which the work of a switch is
+        mostly round-off.)
+
+    Returns
+    -------
+    platform : openmm.Platform
+        The fastest platform that runs on a GPU, or the CPU platform where no replica has a GPU.
+    properties : dict
+        The device and the precision, for ``platformProperties=``; empty on the CPU.
+
+    Raises
+    ------
+    RuntimeError
+        On every replica alike: if a node has more than one GPU and fewer than replicas, or if some replicas
+        have a GPU, or another platform, and others have not.
+    ValueError
+        If ``precision`` is none of OpenMM's.
+
+    Warns
+    -----
+    UserWarning
+        On replica 0: if there is no GPU, or if several replicas share the one GPU of a node.
+
+    Notes
+    -----
+    Where the launcher shows each process GPUs of its own (as Slurm does with ``--gpus-per-task``, through
+    ``CUDA_VISIBLE_DEVICES``), it has chosen already, and a replica takes the first that it sees.
+    """
+    from openmm import Platform
+    if precision not in ("single", "mixed", "double"):
+        raise ValueError(f"precision is 'single', 'mixed' or 'double', not {precision!r}.")
+    if comm is None:
+        from mpi4py import MPI
+        comm = MPI.COMM_WORLD
+    try:                                        # said to every replica, not raised on this one alone
+        platforms: Union[str, List[Tuple[str, _Devices]]] = _gpuPlatforms(precision)
+    except Exception as error:
+        platforms = f"{type(error).__name__}: {error}"
+    visible = " ".join(f"{name}={os.environ[name]}" for name in _VISIBLE if name in os.environ)
+    everyone = comm.allgather((socket.gethostname(), visible, platforms))
+    name, assigned, remark = _assignDevices(everyone)
+    if name == "CPU":
+        if comm.rank == 0:
+            failures = Platform.getPluginLoadFailures()
+            warnings.warn("OpenMM finds no GPU, so the replicas run on the CPU, which is right and far too slow for "
+                          "a protein." + (f" ({failures[0]})" if failures else ""), stacklevel=2)
+        return Platform.getPlatformByName("CPU"), {}
+    if remark and comm.rank == 0:
+        warnings.warn(f"{remark}, and each of them runs at a fraction of its speed. If that is not what was meant, "
+                      f"start one replica per GPU.", stacklevel=2)
+    return Platform.getPlatformByName(name), {"Precision": precision, **assigned[comm.rank]}
+
+
+# ============================================================
+# The replica exchange
+# ============================================================
+
 class PHReplicaExchange:
     """
     Drive one replica of a pH replica-exchange run.
@@ -209,11 +360,24 @@ class PHReplicaExchange:
         If a value of the ladder is no number, or ``exchangeInterval`` no whole number.
     ValueError
         If the ladder does not match the number of replicas or, on ``resume``, the log's, if
-        ``exchangeInterval`` is below one, or if two replicas were built with the same seed or run
-        their dynamics from the same one.
+        ``exchangeInterval`` is below one, if two replicas were built with the same seed or run
+        their dynamics from the same one, or if two replicas do not sample the same ensemble.
+
+    Warns
+    -----
+    UserWarning
+        On replica 0, if the replicas do not have the same number of particles: the exchange is right, but
+        the frames of one pH then come from different systems and cannot be put into one trajectory.
 
     Notes
     -----
+    What is known of a pH is put together from every replica that held it, so the replicas have to
+    share everything but the pH: the titration sites, the temperature, and the reference energies and
+    pKa values their moves are decided with. They are compared here, and every replica refuses the run
+    where two of them differ. (A structure that each replica solvates by itself gets its ions, and perhaps
+    its number of waters, at random. Let one of them build it and hand it to the others:
+    ``modeller = comm.bcast(modeller, root=0)``.)
+
     The exchange log is opened by rank 0. If that fails, the error is raised on every rank, so a
     run that cannot start stops instead of waiting on a rank that is gone.
 
@@ -276,6 +440,7 @@ class PHReplicaExchange:
                     f"random number seed ({theirs}), so their thermostats would add the same noise. "
                     f"Leave the integrators unseeded, and each simulation derives a seed from its "
                     f"own, or give each replica's integrator another one.")
+        self._compare(comm.allgather(self._describe(simulation)))
         seed = comm.bcast(seed if seed is not None else int(np.random.SeedSequence().entropy % 2**63),
                           root=0)
 
@@ -479,6 +644,58 @@ class PHReplicaExchange:
         except Exception:                                # no such integrator, or one that has no seed
             pass
         return getattr(simulation, "seed", None), dynamics
+
+    @staticmethod
+    def _describe(simulation: Any) -> Dict[str, Dict[str, Any]]:
+        """What a replica samples apart from its pH, each quantity under the name it has in an error. What
+        a stand-in does not have is left out, and not compared."""
+        described: Dict[str, Dict[str, Any]] = {}
+        sites = getattr(simulation, "titrationSites", None)
+        if sites is not None:
+            from .titration_data import _toggling_names
+            of_sites: Dict[str, Any] = {f"site {place}": f"{site.residueName} of residue index {site.residueIndex}"
+                                        for place, site in enumerate(sites)}
+            # The number that tells a checkpoint of other sites apart: it knows the atoms and the states too.
+            of_sites["the atoms and the states of the sites, as a number"] = int(simulation._lambdas.identity())
+            described["titration sites"] = of_sites
+            for name, ask in (("reference energies (kJ/mol)", simulation.getReferenceEnergy),
+                              ("pKa values", simulation.getReferencePKa)):
+                values = described[name] = {}
+                for site in sites:
+                    for proton in sorted(_toggling_names(site)):
+                        try:
+                            values[f"{site.referenceKey} {proton}"] = ask(site.referenceKey, proton)
+                        except KeyError:        # a residue of the user's own that has none yet
+                            pass
+        if getattr(simulation, "temperature", None) is not None:
+            from openmm import unit
+            described["temperature"] = {"in K": round(simulation.temperature.value_in_unit(unit.kelvin), 6)}
+        if getattr(simulation, "system", None) is not None:
+            described["number of particles"] = {"in all": simulation.system.getNumParticles()}
+        return described
+
+    def _compare(self, everyone: Sequence[Dict[str, Dict[str, Any]]]) -> None:
+        """Refuse replicas that do not sample the same ensemble, on every rank alike."""
+        for name in ("titration sites", "temperature", "reference energies (kJ/mol)", "pKa values",
+                     "number of particles"):
+            having = [(rank, said[name]) for rank, said in enumerate(everyone) if name in said]
+            for rank, theirs in having[1:]:
+                first, ours = having[0]
+                if theirs == ours:
+                    continue
+                where = next(key for key in [*ours, *theirs] if ours.get(key) != theirs.get(key))
+                differ = f"{name}, {where}: {ours.get(where, 'none')} and {theirs.get(where, 'none')}"
+                if name != "number of particles":
+                    raise ValueError(
+                        f"Replicas {first} and {rank} do not sample the same ensemble ({differ}). What is known of a "
+                        f"pH is put together from every replica that held it, so they have to share everything but "
+                        f"the pH.")
+                if self.comm.rank == 0:
+                    warnings.warn(
+                        f"Replicas {first} and {rank} are not the same system ({differ}). The exchange is right all "
+                        f"the same, but the frames of one pH cannot be put into one trajectory. Build the structure "
+                        f"on one replica and hand it to the others (comm.bcast).", stacklevel=3)
+                break
 
     def _seedsLine(self) -> str:
         """The comment line of the exchange log that holds each replica's own seed, in the order

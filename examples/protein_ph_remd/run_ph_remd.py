@@ -5,9 +5,10 @@ Hen egg-white lysozyme (PDB 3LZT), set up as Swails, York and Roitberg did for A
 (J. Chem. Theory Comput. 2014, 10, 1341): its seven Asp, two Glu and His 15 titrate, in TIP3P with
 Na+/Cl-, at twelve pH values from -3 to 8. One replica runs per MPI rank, one rank per GPU; between
 titration sweeps, replicas at neighbouring pH try to swap their pH, so a conformation reached at one
-pH carries its sampling to the others. Launch it with one rank per pH value:
+pH carries its sampling to the others. Launch it with one rank per pH value (through mpi4py, so that
+an error on one rank ends all of them):
 
-    mpirun -n 12 python run_ph_remd.py
+    mpirun -n 12 python -m mpi4py run_ph_remd.py
 
 and afterwards turn the replica logs into titration curves and pKa:
 
@@ -50,78 +51,67 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(_HERE)))
 
 from mpi4py import MPI                                            # noqa: E402
 
-from protonica import (DATA_DIR, CpHForceField, CpHModeller, CpHSimulation, NCMCEngine, MoveSet,  # noqa: E402
-                       ProtonationReporter, FrameLogReporter, PHReplicaExchange)
+from protonica import (CpHForceField, CpHModeller, CpHSimulation, NCMCEngine, MoveSet,  # noqa: E402
+                       ProtonationReporter, FrameLogReporter, PHReplicaExchange, replicaPlatform)
 from protonica.hybrid import HybridGBEngine                      # noqa: E402
 from protonica.integrator import createCpHMDIntegrator            # noqa: E402
 
 comm = MPI.COMM_WORLD
 if comm.size != len(PH_LADDER):
-    sys.exit(f"Launch one MPI rank per pH value: mpirun -n {len(PH_LADDER)} python run_ph_remd.py")
+    sys.exit(f"Launch one MPI rank per pH value: mpirun -n {len(PH_LADDER)} python -m mpi4py run_ph_remd.py")
 rank = comm.rank
-# One GPU per replica: the ranks sharing a node take its GPUs in the order of their node-local rank
-# (without this every rank would run on GPU 0). If the launcher already confined each rank to one GPU
-# through CUDA_VISIBLE_DEVICES, as Slurm's --gpus-per-task does, that GPU is device 0 as the rank sees it.
-node = comm.Split_type(MPI.COMM_TYPE_SHARED)
-if GPUS_PER_NODE is not None and node.size != GPUS_PER_NODE:
-    sys.exit(f"{node.size} ranks on this node ({MPI.Get_processor_name()}), but GPUS_PER_NODE = "
-             f"{GPUS_PER_NODE}: start {GPUS_PER_NODE} ranks per node")
-visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-device = "0" if visible is not None and "," not in visible else str(node.rank)
+if GPUS_PER_NODE is not None:
+    node = comm.Split_type(MPI.COMM_TYPE_SHARED)                  # the ranks on this node
+    if node.size != GPUS_PER_NODE:
+        sys.exit(f"{node.size} ranks on this node ({MPI.Get_processor_name()}), but GPUS_PER_NODE = "
+                 f"{GPUS_PER_NODE}: start {GPUS_PER_NODE} ranks per node")
+# One GPU per replica: the ranks on a node take its GPUs in turn (without this, all of them would run on
+# the first). Without any GPU the run is on the CPU, with a warning: right, but far too slow for production.
+platform, properties = replicaPlatform()
 temperature = 298.15 * u.kelvin
-_DATA = str(DATA_DIR)
 
 
 def log(message):
     print(f"[replica {rank:2d}] {message}", flush=True)
 
 
-# ---- The protein and its titratable sites ---------------------------------
-# Strip the crystallographic waters and ions; each alternate location keeps its first conformer.
-pdb = app.PDBFile(os.path.join(_HERE, "3LZT.pdb"))
-modeller = CpHModeller(pdb.topology, pdb.positions)
-modeller.delete([r for r in modeller.topology.residues() if r.name in ("HOH", "NO3", "ACT")])
+# ---- The protein, its titratable sites and the solvent ---------------------
+# Joung-Cheatham ions, as Amber.
+forcefield = CpHForceField("amber10-constph.xml", "tip3p.xml", "ions_jc_tip3p.xml")
 
-forcefield = CpHForceField(os.path.join(_DATA, "amber10-constph.xml"))
-forcefield.loadFile("tip3p.xml")
-forcefield.loadFile(os.path.join(_DATA, "ions_jc_tip3p.xml"))   # Joung-Cheatham ions, as Amber
+# Rank 0 prepares the structure and hands it to the others. The ions are placed at random, and the
+# replicas have to be copies of one system for the frames of a pH to make one trajectory.
+modeller = None
+if rank == 0:
+    # Strip the crystallographic waters and ions; each alternate location keeps its first conformer.
+    pdb = app.PDBFile(os.path.join(_HERE, "3LZT.pdb"))
+    modeller = CpHModeller(pdb.topology, pdb.positions)
+    modeller.delete([r for r in modeller.topology.residues() if r.name in ("HOH", "NO3", "ACT")])
+    # residues= takes the names of the residue types to titrate. Each residue of those types is renamed
+    # to its constant-pH form (ASP -> AS4, GLU -> GL4, HIS -> HIP) and given its titratable protons; every
+    # other residue gets the hydrogens of pH 7.
+    modeller.addTitratableHydrogens(forcefield, residues=sorted(TITRATE))
+    # A 1 nm water buffer in a truncated octahedron, neutralized, plus SALT_M of NaCl.
+    modeller.addSolvent(forcefield, model="tip3p", padding=1.0 * u.nanometers, boxShape="octahedron",
+                        ionicStrength=SALT_M * u.molar, neutralize=True)
+    if FRAME_EVERY_PS:                              # the structure to load the trajectories with
+        app.PDBFile.writeFile(modeller.topology, modeller.positions, "solvated.pdb")
+modeller = comm.bcast(modeller, root=0)
 
-# residues= takes the names of the residue types to titrate. Each residue of those types is renamed
-# to its constant-pH form (ASP -> AS4, GLU -> GL4, HIS -> HIP) and given its titratable protons; every
-# other residue gets the hydrogens of pH 7.
-modeller.addTitratableHydrogens(forcefield, residues=sorted(TITRATE))
-
-# ---- Solvate and build the System -----------------------------------------
-# A 1 nm water buffer in a truncated octahedron, neutralized, plus SALT_M of NaCl. PME electrostatics
-# with a 1 nm cutoff and a barostat at 1 bar: the conditions the shipped reference energies were
-# calibrated in, which a production run has to share for them to hold. The titration sites are asked
-# for once the solvent is in: a site holds the indices of its atoms in the structure as it is then.
-modeller.addSolvent(forcefield, model="tip3p", padding=1.0 * u.nanometers, boxShape="octahedron",
-                    ionicStrength=SALT_M * u.molar, neutralize=True)
+# ---- The System -----------------------------------------------------------
+# PME electrostatics with a 1 nm cutoff and a barostat at 1 bar: the conditions the shipped reference
+# energies were calibrated in, which a production run has to share for them to hold. The titration sites
+# are asked for once the solvent is in: a site holds the indices of its atoms in the structure as it is then.
 sites = modeller.getTitrationSites()
 system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME,
                                  nonbondedCutoff=1.0 * u.nanometers,
                                  constraints=app.HBonds, rigidWater=True)
 system.addForce(mm.MonteCarloBarostat(1.0 * u.bar, temperature, 25))
-if FRAME_EVERY_PS:
-    # The frames of all replicas are later sorted into one trajectory per pH, so the copies of the
-    # system the ranks built must have the same atoms. Where the ions start differs between them;
-    # their number, and that of the waters, should not.
-    if len(set(comm.allgather(modeller.topology.getNumAtoms()))) != 1:
-        sys.exit("The replicas were built with different numbers of atoms; start the run again.")
-    if rank == 0:                                   # the structure to load the trajectories with
-        app.PDBFile.writeFile(modeller.topology, modeller.positions, "solvated.pdb")
 
 # ---- The constant-pH simulation, one per replica ---------------------------
 integrator = createCpHMDIntegrator(langevinTemperature=temperature,
                                    langevinFrictionCoefficient=1.0 / u.picoseconds,
                                    langevinStepSize=2.0 * u.femtoseconds)
-try:
-    platform = mm.Platform.getPlatformByName("CUDA")
-    properties, where = {"Precision": "mixed", "DeviceIndex": device}, f"GPU {device}"
-except Exception:                                   # no GPU: correct, but far too slow for production
-    platform, properties, where = mm.Platform.getPlatformByName("CPU"), {}, "the CPU"
-    log("CUDA is not available; running on the CPU platform")
 if ENGINE == "hybrid":
     # Each move decided in Generalized Born (Amber's igb=2, saltcon 0.1 M), applied instantly, then
     # 200 steps of solvent relaxation around the fixed protein.
@@ -132,6 +122,7 @@ else:
 sim = CpHSimulation(modeller.topology, system, integrator, sites, platform=platform,
                     platformProperties=properties, titrationInterval=MD_STEPS_PER_SWEEP, **engine_options)
 sim.context.setPositions(modeller.positions)
+where = f"GPU {properties['DeviceIndex']}" if properties else "the CPU"
 log(f"{system.getNumParticles()} atoms, {len(sites)} titratable sites, engine {ENGINE}, "
     f"seed {sim.seed}, {where} of {MPI.Get_processor_name()}")
 
