@@ -26,6 +26,7 @@ Verify the installation by importing the package and running the test suite:
 
 ```bash
 python -c "import protonica, openmm; print('OpenMM', openmm.version.version)"
+protonica --help                      # the command for the files of a run: analyze, demux, exchanges
 pytest -q                             # full suite; add -m 'not slow' to skip the long MD tests
 ```
 

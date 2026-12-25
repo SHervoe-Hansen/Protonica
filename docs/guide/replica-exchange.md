@@ -63,7 +63,7 @@ states, and {mod}`protonica.analysis` regroups the records by pH, ordered by MD 
 series per pH before fitting the titration curves:
 
 ```bash
-python -m protonica.analysis "replica_*.pro" --out-prefix my_protein
+protonica analyze "replica_*.pro" --out-prefix my_protein
 ```
 
 An error that one replica meets later, in the middle of the run (its dynamics blow up, its disk is
@@ -118,7 +118,7 @@ instance, belong to no pH of the ladder and cannot be sorted. The report interva
 every replica uses the same one. After the run, one command sorts the files of the replicas by pH:
 
 ```bash
-python -m protonica.demux "replica_*.xtc" "replica_*.pro"
+protonica demux "replica_*.xtc" "replica_*.pro"
 ```
 
 For every pH of the ladder it writes three files, named after the pH as in `pH_4.0.xtc` or
@@ -186,7 +186,7 @@ Each `.pro` log is the record of one replica; the exchange log is the record of 
 Its summary is printed by
 
 ```bash
-python -m protonica.replica_exchange exchange.log
+protonica exchanges exchange.log
 ```
 
 ```text

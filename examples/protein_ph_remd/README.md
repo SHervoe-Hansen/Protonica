@@ -58,7 +58,7 @@ sampled at, and the steps below sort by it.
 ## Analysing it
 
 ```bash
-python -m protonica.analysis "protonation_data_replica_*.pro" --out-prefix hewl
+protonica analyze "protonation_data_replica_*.pro" --out-prefix hewl
 ```
 
 This regroups the records by pH into one time series per pH, fits a Hill curve to every site, prints the
@@ -68,7 +68,7 @@ pKa table, and writes `hewl_titration.csv`, `hewl_pka.json` and, with matplotlib
 To look at the structures sampled at one pH, sort the frames of the twelve trajectories by pH:
 
 ```bash
-python -m protonica.demux "trajectory_replica_*.xtc"
+protonica demux "trajectory_replica_*.xtc"
 ```
 
 This writes one trajectory for each pH, `pH_-3.0.xtc` to `pH_8.0.xtc`, each with a frame log
@@ -78,7 +78,7 @@ are, so nothing is lost to a second compression. Load them with `solvated.pdb` a
 How well the replicas moved along the ladder is in the exchange log:
 
 ```bash
-python -m protonica.replica_exchange exchange.log
+protonica exchanges exchange.log
 ```
 
 It prints the swap acceptance of every neighbour pair and the number of round trips each replica made

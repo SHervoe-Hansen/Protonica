@@ -47,6 +47,8 @@ setup(
         "data/reference_energies/*/*.json",
     ]},
     include_package_data=True,
+    # What `python -m protonica` runs: protonica analyze, demux and exchanges.
+    entry_points={"console_scripts": ["protonica = protonica.__main__:main"]},
     python_requires=">=3.12",
     install_requires=["numpy"],
     # pH replica exchange (protonica.replica_exchange) talks over MPI. On a cluster, build mpi4py

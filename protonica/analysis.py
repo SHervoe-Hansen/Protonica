@@ -16,7 +16,7 @@ fitted pKa values::
 
 or, from the command line::
 
-    python -m protonica.analysis "results/*.pro" --out-prefix hewl
+    protonica analyze "results/*.pro" --out-prefix hewl
 
 Records are grouped by the pH stored in each record, across all logs, and ordered by MD step within
 a pH. For independent runs (one log per pH) that is simply each file; for pH replica exchange, whose
@@ -77,7 +77,6 @@ __author__ = "Stefan Hervø-Hansen"
 
 import argparse
 import csv
-import glob
 import json
 import math
 import os
@@ -89,7 +88,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .io import isFrameLog, isVoidRecord, loadLog, readHeader
+from .io import _expand, isFrameLog, isVoidRecord, loadLog, readHeader
 
 PathOrPattern = Union[str, os.PathLike]
 
@@ -107,7 +106,7 @@ def blockAverage(sequence: Sequence[int], *, burnin: float = 0.4, blocks: int = 
     sequence : sequence of int
         One 0/1 flag per record (1 = protonated).
     burnin : float, default=0.4
-        Fraction of the series discarded from the start.
+        Fraction of the series discarded from the start, from 0 to below 1.
     blocks : int, default=10
         Number of blocks for the standard error.
 
@@ -120,6 +119,8 @@ def blockAverage(sequence: Sequence[int], *, burnin: float = 0.4, blocks: int = 
         ``"STILL DRIFTING"`` when the two halves differ by more than three standard errors, else
         ``"equilibrated within error"``.
     """
+    if not 0 <= burnin < 1:
+        raise ValueError(f"burnin is the fraction of a series that is discarded, from 0 to below 1, not {burnin:g}.")
     n = len(sequence)
     kept = list(sequence[int(burnin * n):])
     if not kept:
@@ -143,18 +144,6 @@ def blockAverage(sequence: Sequence[int], *, burnin: float = 0.4, blocks: int = 
         verdict = "equilibrated within error"
     return {"f": f, "sem": sem, "n_kept": len(kept), "n_transitions": transitions,
             "drift": drift, "verdict": verdict}
-
-
-def _expand(paths: Union[PathOrPattern, Iterable[PathOrPattern]]) -> List[str]:
-    """Paths and glob patterns -> sorted, de-duplicated list of files."""
-    if isinstance(paths, (str, os.PathLike)):
-        paths = [paths]
-    files = set()
-    for item in paths:
-        item = os.fspath(item)
-        matches = glob.glob(item)
-        files.update(matches if matches else ([item] if os.path.exists(item) else []))
-    return sorted(files)
 
 
 def _protonation_logs(files: List[str]) -> Tuple[List[str], str]:
@@ -194,13 +183,13 @@ def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
     Raises
     ------
     FileNotFoundError
-        If nothing matches.
+        If one of them matches no file.
     ValueError
         If the logs describe different residues.
     """
     files = _expand(paths)
     if not files:
-        raise FileNotFoundError(f"No protonation logs match {paths!r}.")
+        raise ValueError("No protonation logs were given.")
     files, left_out = _protonation_logs(files)
     if left_out:
         warnings.warn(left_out, stacklevel=2)
@@ -400,9 +389,9 @@ class TitrationCurves:
         Parameters
         ----------
         paths : str or path-like, glob pattern, or iterable of them
-            The logs.
+            The logs. One that matches no file is an error.
         burnin : float, default=0.4
-            Fraction of each pH's time series discarded as equilibration.
+            Fraction of each pH's time series discarded as equilibration, from 0 to below 1.
         forcefieldXML : str, optional
             Constant-pH force field defining the states (the shipped one by default). A logged
             residue it has no states for (an ff19SB terminus, NALA or CALA4, read with the shipped
@@ -417,8 +406,8 @@ class TitrationCurves:
         if unknown:
             warnings.warn(
                 f"The force field {forcefieldXML or 'shipped with Protonica'} has no protonation states for "
-                f"the logged residues {unknown}; they are left out. Pass forcefieldXML= the force field "
-                f"the run used.", stacklevel=2)
+                f"the logged residues {unknown}; they are left out. Pass the force field the run used "
+                f"(forcefieldXML=, or --forcefield of the protonica analyze command).", stacklevel=2)
         sites: Dict[str, SiteCurve] = {}
         for pH, records in series.items():
             for residueId, meta in residues.items():
@@ -577,10 +566,20 @@ class TitrationCurves:
 # Command line
 # ============================================================
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
-    """``python -m protonica.analysis LOGS... [--out-prefix P] [--burnin B] [--reference JSON]``."""
+def _read_reference(path: str) -> Dict[int, Optional[float]]:
+    """The reference pKa values of a JSON file, by residue number."""
+    with open(path, encoding="utf-8") as handle:
+        try:
+            return {int(number): None if pKa is None else float(pKa) for number, pKa in json.load(handle).items()}
+        except (ValueError, TypeError, AttributeError) as error:
+            raise ValueError(f"{path}: not a JSON object of pKa values by residue number, as "
+                             f'{{"35": 6.2, "52": 3.7}} ({error}).') from None
+
+
+def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.analysis") -> int:
+    """``protonica analyze LOGS... [--out-prefix P] [--burnin B] [--reference JSON] [--forcefield XML]``."""
     parser = argparse.ArgumentParser(
-        prog="python -m protonica.analysis",
+        prog=prog,
         description="Titration curves and Hill-fit pKa from Protonica protonation logs "
                     "(one log per pH, or pH replica-exchange replicas).")
     parser.add_argument("logs", nargs="+", help="log files or glob patterns (quote the patterns)")
@@ -590,27 +589,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                              "matplotlib, <prefix>_titration_curves.png")
     parser.add_argument("--reference", default=None,
                         help="JSON {residue number: reference pKa} to compare against")
+    parser.add_argument("--forcefield", default=None, metavar="XML",
+                        help="the constant-pH force field of the run, a file or the name of a bundled "
+                             "one (default: amber10-constph.xml)")
     args = parser.parse_args(argv)
 
-    reference = None
-    if args.reference:
-        with open(args.reference, encoding="utf-8") as handle:
-            reference = {int(k): v for k, v in json.load(handle).items()}
-    # A pattern such as "replica_*.pro" also matches the frame logs beside the trajectories.
-    logs, left_out = _protonation_logs(_expand(args.logs))
-    if left_out:
-        print(left_out)
-    curves = TitrationCurves.fromLogs(logs or args.logs, burnin=args.burnin)
-    print(f"{curves.numLogs} logs · pH {', '.join(f'{v:g}' for v in curves.pHValues)} · "
-          f"{len(curves.sites)} sites")
-    curves.printTable(reference)
-    if args.out_prefix:
-        curves.writeCSV(f"{args.out_prefix}_titration.csv")
-        curves.writeJSON(f"{args.out_prefix}_pka.json", reference)
-        wrote = ["_titration.csv", "_pka.json"]
-        if curves.plot(f"{args.out_prefix}_titration_curves.png", reference):
-            wrote.append("_titration_curves.png")
-        print("\nwrote " + ", ".join(args.out_prefix + w for w in wrote))
+    try:
+        reference = _read_reference(args.reference) if args.reference else None
+        # A pattern such as "replica_*.pro" also matches the frame logs beside the trajectories.
+        logs, left_out = _protonation_logs(_expand(args.logs))
+        if left_out:
+            print(left_out)
+        curves = TitrationCurves.fromLogs(logs, burnin=args.burnin, forcefieldXML=args.forcefield)
+        if not curves.pHValues:
+            raise ValueError(f"no record in {', '.join(logs)}")
+        print(f"{curves.numLogs} logs · pH {', '.join(f'{v:g}' for v in curves.pHValues)} · "
+              f"{len(curves.sites)} sites")
+        curves.printTable(reference)
+        if args.out_prefix:
+            curves.writeCSV(f"{args.out_prefix}_titration.csv")
+            curves.writeJSON(f"{args.out_prefix}_pka.json", reference)
+            wrote = ["_titration.csv", "_pka.json"]
+            if curves.plot(f"{args.out_prefix}_titration_curves.png", reference):
+                wrote.append("_titration_curves.png")
+            print("\nwrote " + ", ".join(args.out_prefix + w for w in wrote))
+    except (ValueError, OSError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
     return 0
 
 

@@ -290,11 +290,16 @@ for site in curves.sites:
 For each site and pH the protonated fraction is the share of records spent in the site's most
 protonated macrostate, after a burn-in (`burnin=0.4` of each pH's series by default), with a
 block-averaged standard error and a convergence verdict. The curves are fitted to the Hill equation
-$f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$. The same analysis runs from the command line:
+$f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$. The same analysis runs from the command line
+({ref}`the-protonica-command`):
 
 ```bash
-python -m protonica.analysis "results/*.pro" --out-prefix my_protein
+protonica analyze "results/*.pro" --out-prefix my_protein
 ```
+
+It prints the table, and writes the fractions (`my_protein_titration.csv`), the fits (`my_protein_pka.json`)
+and, with matplotlib, the curves. A run with another force field than the shipped amber10 one names it
+(`--forcefield ff19SB-constph.xml`).
 
 ### The raw log
 

@@ -149,6 +149,27 @@ def test_logs_of_different_systems_are_refused(tmp_path):
         seriesByPH(str(tmp_path / "nothing_*.pro"))
 
 
+def test_a_log_that_is_not_there_is_not_passed_over(tmp_path):
+    # One of several, which used to give the curves without its pH and say nothing.
+    for pH in (3.0, 4.0):
+        _write(tmp_path / f"pH_{pH:g}.pro", [(k, pH, {"3": k % 2, "7": 0}) for k in range(20)])
+    there = [str(tmp_path / "pH_3.pro"), tmp_path / "pH_4.pro"]
+    assert TitrationCurves.fromLogs(there).pHValues == [3.0, 4.0]
+    for missing in (str(tmp_path / "pH_5.pro"), tmp_path / "pH_5*.pro"):
+        for read in (seriesByPH, TitrationCurves.fromLogs):
+            with pytest.raises(FileNotFoundError, match="No file matches '.*pH_5"):
+                read([*there, missing])
+    with pytest.raises(ValueError, match="No protonation logs were given"):
+        TitrationCurves.fromLogs([])
+
+
+@pytest.mark.parametrize("burnin", [1.0, 40, -0.1, float("nan")])
+def test_a_burn_in_is_a_fraction(tmp_path, burnin):
+    _write(tmp_path / "pH_4.pro", [(k, 4.0, {"3": k % 2, "7": 0}) for k in range(20)])
+    with pytest.raises(ValueError, match=f"burnin is the fraction .* not {burnin:g}"):
+        TitrationCurves.fromLogs(str(tmp_path / "pH_4.pro"), burnin=burnin)
+
+
 def test_command_line_writes_the_tables(tmp_path, capsys):
     rng = np.random.default_rng(2)
     for pH in np.arange(1.0, 12.0, 2.0):
@@ -164,6 +185,46 @@ def test_command_line_writes_the_tables(tmp_path, capsys):
     assert {s["resname"] for s in data["sites"]} == {"AS4", "CYS"}
     assert (tmp_path / "out_titration.csv").read_text().count("\n") == 1 + 2 * 6
 
+
+def test_command_line_says_what_it_cannot_use(tmp_path, capsys):
+    log = tmp_path / "pH_4.pro"
+    _write(log, [(k, 4.0, {"3": k % 2, "7": 0}) for k in range(20)])
+    _write(tmp_path / "begun.pro", [])
+
+    def fails_with(argv, *messages):
+        assert main([str(item) for item in argv]) == 1
+        printed = capsys.readouterr()
+        assert printed.err.startswith("error: ") and printed.err.count("\n") == 1 and printed.out == ""
+        assert all(message in printed.err for message in messages), printed.err
+
+    reference = tmp_path / "reference.json"
+    for text, why in (("[3.9, 8.5]", "'list'"), ('{"ASP52": 3.7}', "'ASP52'"), ('{"3": "acid"}', "'acid'"),
+                      ('{"3": [3.9]}', "'list'"), ("no JSON", "Expecting value")):
+        reference.write_text(text)
+        fails_with([log, "--reference", reference],
+                   "reference.json: not a JSON object of pKa values by residue number", why)
+    fails_with([log, "--reference", tmp_path / "none.json"], "none.json")
+    fails_with([log, tmp_path / "pH_5.pro"], "No file matches")
+    fails_with([tmp_path / "begun.pro"], "no record in ")
+    fails_with([log, "--burnin", "40"], "burnin is the fraction")
+    fails_with([log, "--forcefield", "none.xml"], "none.xml")
+    # A residue without a reference value is given as null; the table has no deviation for it.
+    reference.write_text('{"4": null, "8": 8.5}')
+    assert main([str(log), "--reference", str(reference)]) == 0
+
+
+def test_command_line_reads_the_logs_of_another_force_field(tmp_path, capsys):
+    header = dict(_HEADER, residues={"1": {"name": "NALA", "chain": "A", "resSeq": 1, "possible_states": [0, 1]}})
+    path = str(tmp_path / "pH_8.pro")
+    with CpHMDLogWriter.create(path, header, sync=False) as log:
+        for step in range(20):
+            log.append(step=step, time=0.0, pH=8.0, states={"1": step % 2})
+    with pytest.warns(UserWarning, match=r"no protonation states for the logged residues \['NALA'\].*--forcefield"):
+        assert main([path]) == 0
+    assert "0 sites" in capsys.readouterr().out
+    assert main([path, "--forcefield", "ff19SB-constph.xml"]) == 0
+    printed = capsys.readouterr().out
+    assert "1 sites" in printed and "NALA 1 (A)" in printed
 
 
 def test_from_logs_checks_the_logged_states_against_the_force_field(tmp_path):

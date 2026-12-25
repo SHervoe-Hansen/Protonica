@@ -16,7 +16,7 @@ and reports the fitted pKa against the experimental values below. Writes to --re
 
     python analyze_hewl.py            # run in the directory that holds the .pro logs
 
-The same analysis, without the HEWL reference, is ``python -m protonica.analysis "logs/*.pro"``.
+The same analysis, without the HEWL reference, is ``protonica analyze "logs/*.pro"``.
 """
 import argparse
 import os

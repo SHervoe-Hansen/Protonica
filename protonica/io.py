@@ -61,12 +61,13 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Yuming Sun"
 
 import errno
+import glob
 import io
 import os
 import stat
 import struct
 import zlib
-from typing import Any, BinaryIO, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Any, BinaryIO, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
 
 # ============================================================
@@ -107,6 +108,20 @@ CHUNK_ITEMS = 65536
 # ============================================================
 # Low-level helpers
 # ============================================================
+
+def _expand(paths: Union[str, "os.PathLike[str]", Iterable[Union[str, "os.PathLike[str]"]]]) -> List[str]:
+    """Paths and glob patterns -> sorted, de-duplicated list of files; each of them must match something."""
+    if isinstance(paths, (str, os.PathLike)):
+        paths = [paths]
+    files = set()
+    for item in paths:
+        item = os.fspath(item)
+        matches = glob.glob(item) or ([item] if os.path.exists(item) else [])
+        if not matches:
+            raise FileNotFoundError(f"No file matches {item!r}.")
+        files.update(matches)
+    return sorted(files)
+
 
 def _sync_file(f: BinaryIO) -> None:
     """
@@ -946,6 +961,14 @@ def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]
     return data, residueIds, f.tell()
 
 
+def _read_header_of(f: BinaryIO, path: Union[str, "os.PathLike[str]"]) -> Tuple[Dict[str, Any], List[str], int]:
+    """The header of an open log, for a reader of the whole file: an error names the file."""
+    try:
+        return _read_header_from_file(f)
+    except (EOFError, ValueError) as error:
+        raise ValueError(f"'{os.fspath(path)}' is not a protonation or frame log, or is damaged: {error}") from None
+
+
 # ============================================================
 # Recovery scanning
 # ============================================================
@@ -1669,9 +1692,14 @@ def readHeader(path: str) -> Dict[str, Any]:
     -------
     dict
         The decoded header (metadata and the ``residues`` table), without records.
+
+    Raises
+    ------
+    ValueError
+        If the file is no log, or its header is damaged or was cut short.
     """
     with open(path, "rb") as f:
-        header, _, _ = _read_header_from_file(f)
+        header, _, _ = _read_header_of(f, path)
 
     return header
 
@@ -1740,7 +1768,7 @@ def iterRecords(
         Each record ``{"step", "time", "pH", "states"}`` in file order.
     """
     with open(path, "rb") as f:
-        _, residueIds, _ = _read_header_from_file(f)
+        _, residueIds, _ = _read_header_of(f, path)
 
         while True:
             record = _read_one_record(
@@ -1781,7 +1809,7 @@ def loadLog(
         The header with an added ``"records"`` list of all decoded records.
     """
     with open(path, "rb") as f:
-        data, residueIds, _ = _read_header_from_file(f)
+        data, residueIds, _ = _read_header_of(f, path)
         records = []
 
         while True:

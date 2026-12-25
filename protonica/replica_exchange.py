@@ -31,7 +31,7 @@ of the pairs stood and the acceptance counts (``resume=True``). :func:`loadExcha
 back as an :class:`ExchangeLog`, which gives the swap acceptance per pair and the round trips of every
 replica between the ends of the ladder, the measure of whether the replicas mix. And
 :meth:`ExchangeLog.indexAt` tells the pH of every replica at any step, independently of the replicas'
-own logs. ``python -m protonica.replica_exchange exchange.log`` prints the summary.
+own logs. ``protonica exchanges exchange.log`` prints the summary.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -739,10 +739,10 @@ def loadExchangeLog(path: Union[str, "os.PathLike[str]"]) -> ExchangeLog:
     return _read_exchange_log(path)[0]
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
-    """``python -m protonica.replica_exchange EXCHANGE_LOG``: swap acceptance and round trips."""
+def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.replica_exchange") -> int:
+    """``protonica exchanges EXCHANGE_LOG``: swap acceptance and round trips."""
     parser = argparse.ArgumentParser(
-        prog="python -m protonica.replica_exchange",
+        prog=prog,
         description="Summarize the exchange log of a pH replica-exchange run: the swap acceptance "
                     "of every neighbour pair and how often each replica crossed the ladder.")
     parser.add_argument("log", help="the exchange log (PHReplicaExchange's exchangeLog=)")

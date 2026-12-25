@@ -6,7 +6,7 @@ writes a trajectory that wanders over the pH ladder, while most analysis wants t
 pH: every frame sampled at pH 4, whichever replica held that pH at the time. This module turns one
 file per replica into one file per pH::
 
-    python -m protonica.demux "replica_*.xtc"
+    protonica demux "replica_*.xtc"
 
 writes ``pH_<value>.xtc`` for every pH of the ladder, each with a frame log ``pH_<value>.frames.pro``
 that holds the step, time and protonation states of its frames.
@@ -73,7 +73,6 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 import argparse
-import glob
 import os
 import struct
 import sys
@@ -82,7 +81,7 @@ from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from .io import CpHMDLogWriter, isFrameLog, iterRecords, readHeader
+from .io import CpHMDLogWriter, _expand, isFrameLog, iterRecords, readHeader
 
 PathOrPattern = Union[str, "os.PathLike[str]"]
 
@@ -580,18 +579,6 @@ def demuxXTC(trajectories: Sequence[PathOrPattern], outPrefix: str = "pH_", *,
 # Command line
 # ============================================================
 
-def _expand(patterns: Iterable[PathOrPattern]) -> List[str]:
-    """Paths and glob patterns -> sorted, de-duplicated list of files; each must match something."""
-    files = set()
-    for item in patterns:
-        item = os.fspath(item)
-        matches = glob.glob(item) or ([item] if os.path.exists(item) else [])
-        if not matches:
-            raise FileNotFoundError(f"No file matches {item!r}.")
-        files.update(matches)
-    return sorted(files)
-
-
 def _report(what: str, plan: DemuxPlan, outputs: Sequence[str], also: str = "") -> None:
     """Print what one group of files was sorted into."""
     for note in plan.notes:
@@ -602,10 +589,10 @@ def _report(what: str, plan: DemuxPlan, outputs: Sequence[str], also: str = "") 
           f"wrote {', '.join(outputs)}{also}")
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
-    """``python -m protonica.demux FILES... [--out-prefix P] [--frame-log-suffix S] [--overwrite]``."""
+def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.demux") -> int:
+    """``protonica demux FILES... [--out-prefix P] [--frame-log-suffix S] [--overwrite]``."""
     parser = argparse.ArgumentParser(
-        prog="python -m protonica.demux",
+        prog=prog,
         description="Sort the files of a pH replica-exchange run, one per replica, into one per pH. "
                     "XTC trajectories are sorted by the frame logs written beside them "
                     "(protonica.reporters.FrameLogReporter); logs given without a trajectory by "

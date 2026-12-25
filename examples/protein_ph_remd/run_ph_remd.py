@@ -11,14 +11,14 @@ pH carries its sampling to the others. Launch it with one rank per pH value:
 
 and afterwards turn the replica logs into titration curves and pKa:
 
-    python -m protonica.analysis "protonation_data_replica_*.pro" --out-prefix hewl
+    protonica analyze "protonation_data_replica_*.pro" --out-prefix hewl
 
 Each replica also writes a trajectory, in which the pH changes with every accepted swap. Sort the
 frames into one trajectory for each pH (to be loaded with solvated.pdb, which the run writes), and see
 how well the replicas moved along the ladder, with:
 
-    python -m protonica.demux "trajectory_replica_*.xtc"
-    python -m protonica.replica_exchange exchange.log
+    protonica demux "trajectory_replica_*.xtc"
+    protonica exchanges exchange.log
 
 On one GH200 per replica, the defaults below (116 ns of equilibration, 150 ns of exchange) take about
 20 hours, and give an RMSE of about 1.1 pKa against experiment, close to the paper's 0.9 with Amber.

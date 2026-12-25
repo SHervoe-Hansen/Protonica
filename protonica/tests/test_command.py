@@ -1,0 +1,108 @@
+"""
+The ``protonica`` command: its first word picks the module whose ``main()`` is run, and a file that cannot be
+used is an error in one line. (What the commands do with good files is in the tests of their modules.)
+"""
+import importlib
+import pathlib
+import re
+import subprocess
+import sys
+
+import pytest
+
+import protonica
+from protonica.__main__ import _COMMANDS, main
+
+ROOT = pathlib.Path(protonica.__file__).resolve().parent.parent
+_EXCHANGE_LOG = ("# Protonica pH replica exchange log, version 1\n# ladder: 3.0 4.0\n# seed: 3\n"
+                 "0 0 0.0000 0 1\n1 5 0.0100 1 0\n")
+
+
+def _run(*argv):
+    return subprocess.run([sys.executable, *argv], cwd=ROOT, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("name, module", [("analyze", "analysis"), ("demux", "demux"), ("exchanges", "replica_exchange")])
+def test_the_first_word_picks_the_command(monkeypatch, name, module):
+    calls = []
+    monkeypatch.setattr(importlib.import_module(f"protonica.{module}"), "main",
+                        lambda argv, prog: calls.append((argv, prog)) or 7)
+    assert main([name, "--help", "a.pro", name]) == 7                     # the exit code is handed on
+    monkeypatch.setattr(sys, "argv", ["protonica", name, "b.pro"])
+    assert main() == 7
+    assert calls == [(["--help", "a.pro", name], f"protonica {name}"), (["b.pro"], f"protonica {name}")]
+
+
+def test_the_commands_are_listed_without_loading_openmm():
+    run = _run("-c", "import sys\n"
+                     "from protonica.__main__ import main\n"
+                     "try:\n"
+                     "    main(['--help'])\n"
+                     "except SystemExit as stop:\n"
+                     "    assert not stop.code and not {'openmm', 'numpy'} & set(sys.modules)\n"
+                     "else:\n"
+                     "    raise AssertionError\n")
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.startswith("usage: protonica ")
+    for name in _COMMANDS:
+        assert re.search(rf"^    {name} +\w", run.stdout, re.M), run.stdout
+
+
+def test_no_command_and_no_such_command_are_errors(capsys):
+    assert main([]) == 2
+    printed = capsys.readouterr()
+    assert printed.out == "" and "protonica <command> --help" in printed.err and "exchanges" in printed.err
+    for argv, message in ((["analyse", "a.pro"], "invalid choice: 'analyse' (choose from"),
+                          (["--", "analyze"], "the command comes first")):
+        with pytest.raises(SystemExit) as stop:
+            main(argv)
+        assert stop.value.code == 2 and message in capsys.readouterr().err
+    with pytest.raises(SystemExit) as stop:
+        main(["--version"])
+    assert not stop.value.code and capsys.readouterr().out == f"protonica {protonica.__version__}\n"
+
+
+def test_it_is_also_the_package_run_as_a_module(tmp_path):
+    log = tmp_path / "exchange.log"
+    log.write_text(_EXCHANGE_LOG)
+    run = _run("-m", "protonica", "exchanges", str(log))
+    assert run.returncode == 0 and "2 replicas · pH 3, 4 · 1 round of swaps" in run.stdout, run.stderr
+    run = _run("-m", "protonica", "exchanges", str(tmp_path / "none.log"))
+    assert run.returncode == 1 and run.stderr.startswith("error: ") and run.stderr.count("\n") == 1
+    # The usage is a line that can be typed: the script may not be on the path.
+    assert _run("-m", "protonica", "exchanges", "--help").stdout.startswith("usage: python -m protonica exchanges ")
+    # The modules go on being commands by themselves.
+    for name, (module, _) in _COMMANDS.items():
+        assert _run("-m", f"protonica.{module}", "--help").stdout.startswith(f"usage: python -m protonica.{module} ")
+
+
+@pytest.mark.parametrize("name", list(_COMMANDS))
+@pytest.mark.parametrize("what", ["missing", "empty", "text", "directory"])
+def test_a_file_that_cannot_be_used_is_an_error_in_one_line(tmp_path, capsys, name, what):
+    path = tmp_path / "replica_0.pro"
+    if what == "directory":
+        path.mkdir()
+    elif what != "missing":
+        path.write_text("" if what == "empty" else "no log at all\n")
+    assert main([name, str(path)]) == 1
+    printed = capsys.readouterr()
+    assert printed.err.startswith("error: ") and printed.err.count("\n") == 1 and "replica_0.pro" in printed.err
+    assert printed.out == ""
+
+
+def test_the_installed_script_is_this_command():
+    (module, function), = re.findall(r'"protonica = ([\w.]+):(\w+)"', (ROOT / "setup.py").read_text())
+    assert getattr(importlib.import_module(module), function) is main
+
+
+def test_the_documentation_runs_commands_that_there_are():
+    """In its shell blocks, and in the docstrings of the examples and of the package."""
+    pages = [ROOT / "README.md", *(ROOT / "docs").rglob("*.md"), *(ROOT / "examples").rglob("*.md"),
+             *(ROOT / "examples").rglob("*.py"), *(ROOT / "protonica").glob("*.py")]
+    named = set()
+    for page in pages:
+        text = page.read_text(encoding="utf-8")
+        named.update(re.findall(r"^ *protonica ([a-z]+) ", text, re.M))
+        if page.parent != ROOT / "protonica":
+            assert "python -m protonica." not in text, page
+    assert named == set(_COMMANDS)

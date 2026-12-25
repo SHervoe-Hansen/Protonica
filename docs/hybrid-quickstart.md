@@ -150,7 +150,7 @@ Either way, the analysis is one command. It reads all the logs, groups the recor
 titration curve to every residue:
 
 ```bash
-python -m protonica.analysis "hewl_pH*.pro" --out-prefix hewl
+protonica analyze "hewl_pH*.pro" --out-prefix hewl
 ```
 
 It prints the fitted pKa of every site and writes `hewl_titration.csv` (the fraction per site and pH),

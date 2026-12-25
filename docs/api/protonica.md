@@ -22,6 +22,16 @@
 
 The modules are documented on the pages that follow.
 
+(the-protonica-command)=
+## The `protonica` command
+
+```{eval-rst}
+.. automodule:: protonica.__main__
+   :no-members:
+```
+
+## Constants
+
 ```{eval-rst}
 .. autodata:: protonica.DATA_DIR
    :no-value:

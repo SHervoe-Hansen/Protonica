@@ -849,8 +849,19 @@ def test_a_header_cut_short_says_where_the_file_ends(tmp_path):
         readHeader(str(path))
     for kept in (fixed + length, fixed + length + 2, len(whole) - 1):
         path.write_bytes(whole[:kept])
-        with pytest.raises(EOFError):
+        with pytest.raises(ValueError, match="is damaged: Expected 4 bytes, got"):
             readHeader(str(path))
+
+
+@pytest.mark.parametrize("read", [readHeader, loadLog, lambda path: list(iterRecords(path))],
+                         ids=["readHeader", "loadLog", "iterRecords"])
+@pytest.mark.parametrize("content", [b"", b"a text file, and no log at all\n"], ids=["empty", "text"])
+def test_what_is_no_log_is_named(tmp_path, read, content):
+    path = tmp_path / "notes.txt"
+    path.write_bytes(content)
+    for name in (str(path), path):
+        with pytest.raises(ValueError, match=r"notes\.txt' is not a protonation or frame log, or is damaged: "):
+            read(name)
 
 
 def test_a_log_that_could_not_be_started_is_not_left_in_the_way(tmp_path, monkeypatch):
