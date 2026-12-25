@@ -1,0 +1,1072 @@
+{
+  "metadata": {
+    "model": "charge_accumulation",
+    "model_description": "Net-charge change from (de)protonation is absorbed by the uniform Ewald neutralizing background (no explicit counter-ion).",
+    "forcefield": "ff19sb",
+    "water_model": "opc",
+    "units": "kJ/mol",
+    "quantity": {
+      "symbol": "Delta G_ref(A-,i)",
+      "name": "reference deprotonation free energy (per titratable proton)",
+      "definition": "G_ref(A-) - G_ref(AH): free energy of the deprotonated model compound relative to the protonated form.",
+      "sign_convention": "Positive => deprotonation disfavored (AH more stable than A-).",
+      "standard_state": "The zero of each value is the PROTONATED model compound (AH) of that proton's reference system in bulk solution. Sites with more than one titratable proton reference every channel to the fully protonated form -- e.g. both HIP->HID (removing HE2) and HIP->HIE (removing HD1) are measured from HIP.",
+      "role": "Configurational/environmental term only; the proton standard chemical potential mu_H+^o is carried by the separate experimental pKa term. Enters the acceptance criterion as sum_i nu_i * ( kT ln10 (pH - pKa_ref_i) + Delta G_ref(A-,i) ), with nu_i = n'_i - n_i, paired 1:1 with data/pKa.json."
+    },
+    "conditions": {
+      "temperature": 298.15,
+      "ionic_strength": 0.0,
+      "units": {
+        "temperature": "K",
+        "ionic_strength": "mol/L"
+      }
+    },
+    "calibration": {
+      "method": "lambda-window MBAR charging free energy (estimator); degenerate microstates Boltzmann-combined into the macrostate reference energy",
+      "software": "Protonica dev/calibration/run_calibration.py",
+      "forcefield": "ff19sb / opc",
+      "platform": "CUDA",
+      "precision": "mixed",
+      "gpu": "default",
+      "build": {
+        "box_padding_nm": 1.2,
+        "nonbonded_cutoff_nm": 1.0,
+        "temperature_K": 298.15,
+        "ionic_strength_M": 0.0,
+        "pressure_bar": 1.0,
+        "barostat_interval": 25,
+        "npt_equil_steps": 50000,
+        "box_edge_nm": {
+          "ASP": 2.3092,
+          "CYS": 2.3282,
+          "GLU": 2.3234,
+          "HIS": 2.3222,
+          "LYS": 2.3283,
+          "TYR": 2.3265,
+          "CTERM": 2.9526,
+          "CTERM_GLY": 2.9468,
+          "CTERM_PRO": 2.9445,
+          "NTERM": 2.9372,
+          "NTERM_GLY": 2.873,
+          "NTERM_PRO": 2.9436
+        },
+        "box_edge_npt_nm": {
+          "ASP": 2.3277,
+          "CYS": 2.3272,
+          "GLU": 2.3313,
+          "HIS": 2.3376,
+          "LYS": 2.3311,
+          "TYR": 2.3277,
+          "CTERM": 2.9477,
+          "CTERM_GLY": 2.9535,
+          "CTERM_PRO": 2.9455,
+          "NTERM": 2.9339,
+          "NTERM_GLY": 2.8817,
+          "NTERM_PRO": 2.9524
+        }
+      },
+      "forcefield_file": {
+        "name": "ff19SB-constph.xml",
+        "sha256": "ddc420be128b990ecd1e0dc4914258308892acbeb76082978e2ea2af7dfe73f9"
+      },
+      "compounds": [
+        "AS4",
+        "CTERM",
+        "CTERM_GLY",
+        "CTERM_PRO",
+        "CYS",
+        "GL4",
+        "HIP",
+        "LYS",
+        "NTERM",
+        "NTERM_GLY",
+        "NTERM_PRO",
+        "TYR"
+      ],
+      "bootstrap_std_kJ_per_mol": {
+        "AS4": {
+          "default": 0.0237
+        },
+        "CYS": {
+          "default": 0.0379
+        },
+        "GL4": {
+          "default": 0.0227
+        },
+        "HIP": {
+          "HD1": 0.0396,
+          "HE2": 0.0263
+        },
+        "LYS": {
+          "default": 0.0298
+        },
+        "TYR": {
+          "default": 0.0271
+        },
+        "CTERM": {
+          "default": 0.0327
+        },
+        "CTERM_GLY": {
+          "default": 0.0302
+        },
+        "CTERM_PRO": {
+          "default": 0.0354
+        },
+        "NTERM": {
+          "default": 0.0503
+        },
+        "NTERM_GLY": {
+          "default": 0.0402
+        },
+        "NTERM_PRO": {
+          "default": 0.0321
+        }
+      },
+      "min_adjacent_overlap": {
+        "AS4": {
+          "default": 0.7608
+        },
+        "CYS": {
+          "default": 0.7524
+        },
+        "GL4": {
+          "default": 0.7493
+        },
+        "HIP": {
+          "HD1": 0.7993,
+          "HE2": 0.7952
+        },
+        "LYS": {
+          "default": 0.7308
+        },
+        "TYR": {
+          "default": 0.8222
+        },
+        "CTERM": {
+          "default": 0.7531
+        },
+        "CTERM_GLY": {
+          "default": 0.7473
+        },
+        "CTERM_PRO": {
+          "default": 0.7521
+        },
+        "NTERM": {
+          "default": 0.7599
+        },
+        "NTERM_GLY": {
+          "default": 0.7606
+        },
+        "NTERM_PRO": {
+          "default": 0.7751
+        }
+      },
+      "microstates": {
+        "AS4": {
+          "default": {
+            "combination": "degeneracy-free Boltzmann average: dG_ref = kT ln mean_i exp(dG_ref_i / kT) (pairs with the uniform-macrostate proposal kernel; physical macrostate dG = this + kT ln N), delta-method error propagation",
+            "side": "protonated",
+            "microstates": [
+              {
+                "state_index": 1,
+                "dG_ref_kJ_per_mol": -101.0169,
+                "bootstrap_std_kJ_per_mol": 0.0338,
+                "weight": 0.5063,
+                "min_adjacent_overlap": 0.7608,
+                "mbar_frames_per_window": 68662,
+                "block_bootstrap_frames": 4,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0491,
+                "n_eff_min": 138529.4,
+                "bar_cross_check_kJ_per_mol": -101.0136,
+                "volume_mean_nm3": 12.614,
+                "volume_sd_nm3": 0.1532
+              },
+              {
+                "state_index": 2,
+                "dG_ref_kJ_per_mol": -112.5816,
+                "bootstrap_std_kJ_per_mol": 0.0441,
+                "weight": 0.0048,
+                "min_adjacent_overlap": 0.7677,
+                "mbar_frames_per_window": 68662,
+                "block_bootstrap_frames": 129,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0489,
+                "n_eff_min": 140708.8,
+                "bar_cross_check_kJ_per_mol": -112.5804,
+                "volume_mean_nm3": 12.61,
+                "volume_sd_nm3": 0.1527
+              },
+              {
+                "state_index": 3,
+                "dG_ref_kJ_per_mol": -101.1289,
+                "bootstrap_std_kJ_per_mol": 0.034,
+                "weight": 0.484,
+                "min_adjacent_overlap": 0.7618,
+                "mbar_frames_per_window": 68662,
+                "block_bootstrap_frames": 5,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0497,
+                "n_eff_min": 138636.7,
+                "bar_cross_check_kJ_per_mol": -101.1293,
+                "volume_mean_nm3": 12.614,
+                "volume_sd_nm3": 0.1529
+              },
+              {
+                "state_index": 4,
+                "dG_ref_kJ_per_mol": -112.4914,
+                "bootstrap_std_kJ_per_mol": 0.0412,
+                "weight": 0.0049,
+                "min_adjacent_overlap": 0.7696,
+                "mbar_frames_per_window": 68662,
+                "block_bootstrap_frames": 69,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0493,
+                "n_eff_min": 140868.3,
+                "bar_cross_check_kJ_per_mol": -112.4961,
+                "volume_mean_nm3": 12.611,
+                "volume_sd_nm3": 0.1528
+              }
+            ]
+          }
+        },
+        "CYS": {
+          "default": {
+            "combination": "single microstate",
+            "side": "protonated",
+            "microstates": [
+              {
+                "state_index": 0,
+                "dG_ref_kJ_per_mol": -418.9251,
+                "bootstrap_std_kJ_per_mol": 0.0379,
+                "weight": 1.0,
+                "min_adjacent_overlap": 0.7524,
+                "mbar_frames_per_window": 68662,
+                "block_bootstrap_frames": 16,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0497,
+                "n_eff_min": 145419.8,
+                "bar_cross_check_kJ_per_mol": -418.9206,
+                "volume_mean_nm3": 12.603,
+                "volume_sd_nm3": 0.1535
+              }
+            ]
+          }
+        },
+        "GL4": {
+          "default": {
+            "combination": "degeneracy-free Boltzmann average: dG_ref = kT ln mean_i exp(dG_ref_i / kT) (pairs with the uniform-macrostate proposal kernel; physical macrostate dG = this + kT ln N), delta-method error propagation",
+            "side": "protonated",
+            "microstates": [
+              {
+                "state_index": 1,
+                "dG_ref_kJ_per_mol": -101.2585,
+                "bootstrap_std_kJ_per_mol": 0.0325,
+                "weight": 0.4968,
+                "min_adjacent_overlap": 0.7493,
+                "mbar_frames_per_window": 68662,
+                "block_bootstrap_frames": 6,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0496,
+                "n_eff_min": 135857.2,
+                "bar_cross_check_kJ_per_mol": -101.2575,
+                "volume_mean_nm3": 12.672,
+                "volume_sd_nm3": 0.1531
+              },
+              {
+                "state_index": 2,
+                "dG_ref_kJ_per_mol": -111.0916,
+                "bootstrap_std_kJ_per_mol": 0.0365,
+                "weight": 0.0094,
+                "min_adjacent_overlap": 0.7582,
+                "mbar_frames_per_window": 68662,
+                "block_bootstrap_frames": 10,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0496,
+                "n_eff_min": 137605.3,
+                "bar_cross_check_kJ_per_mol": -111.0851,
+                "volume_mean_nm3": 12.668,
+                "volume_sd_nm3": 0.153
+              },
+              {
+                "state_index": 3,
+                "dG_ref_kJ_per_mol": -101.3185,
+                "bootstrap_std_kJ_per_mol": 0.0329,
+                "weight": 0.4849,
+                "min_adjacent_overlap": 0.7505,
+                "mbar_frames_per_window": 68662,
+                "block_bootstrap_frames": 5,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0494,
+                "n_eff_min": 136082.3,
+                "bar_cross_check_kJ_per_mol": -101.3151,
+                "volume_mean_nm3": 12.672,
+                "volume_sd_nm3": 0.1532
+              },
+              {
+                "state_index": 4,
+                "dG_ref_kJ_per_mol": -111.2478,
+                "bootstrap_std_kJ_per_mol": 0.0385,
+                "weight": 0.0088,
+                "min_adjacent_overlap": 0.7586,
+                "mbar_frames_per_window": 68662,
+                "block_bootstrap_frames": 10,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0498,
+                "n_eff_min": 137732.3,
+                "bar_cross_check_kJ_per_mol": -111.2459,
+                "volume_mean_nm3": 12.668,
+                "volume_sd_nm3": 0.1529
+              }
+            ]
+          }
+        },
+        "HIP": {
+          "HD1": {
+            "combination": "single microstate",
+            "side": "protonated",
+            "microstates": [
+              {
+                "state_index": 0,
+                "dG_ref_kJ_per_mol": -64.8831,
+                "bootstrap_std_kJ_per_mol": 0.0396,
+                "weight": 1.0,
+                "min_adjacent_overlap": 0.7993,
+                "mbar_frames_per_window": 68662,
+                "block_bootstrap_frames": 88,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0491,
+                "n_eff_min": 151179.6,
+                "bar_cross_check_kJ_per_mol": -64.9125,
+                "volume_mean_nm3": 12.773,
+                "volume_sd_nm3": 0.1532
+              }
+            ]
+          },
+          "HE2": {
+            "combination": "single microstate",
+            "side": "protonated",
+            "microstates": [
+              {
+                "state_index": 0,
+                "dG_ref_kJ_per_mol": -69.3128,
+                "bootstrap_std_kJ_per_mol": 0.0263,
+                "weight": 1.0,
+                "min_adjacent_overlap": 0.7952,
+                "mbar_frames_per_window": 68662,
+                "block_bootstrap_frames": 3,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0491,
+                "n_eff_min": 148167.7,
+                "bar_cross_check_kJ_per_mol": -69.3133,
+                "volume_mean_nm3": 12.773,
+                "volume_sd_nm3": 0.1531
+              }
+            ]
+          }
+        },
+        "LYS": {
+          "default": {
+            "combination": "single microstate",
+            "side": "protonated",
+            "microstates": [
+              {
+                "state_index": 0,
+                "dG_ref_kJ_per_mol": 9.6623,
+                "bootstrap_std_kJ_per_mol": 0.0298,
+                "weight": 1.0,
+                "min_adjacent_overlap": 0.7308,
+                "mbar_frames_per_window": 68662,
+                "block_bootstrap_frames": 4,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0485,
+                "n_eff_min": 133208.1,
+                "bar_cross_check_kJ_per_mol": 9.664,
+                "volume_mean_nm3": 12.667,
+                "volume_sd_nm3": 0.1522
+              }
+            ]
+          }
+        },
+        "TYR": {
+          "default": {
+            "combination": "single microstate",
+            "side": "protonated",
+            "microstates": [
+              {
+                "state_index": 0,
+                "dG_ref_kJ_per_mol": -339.5661,
+                "bootstrap_std_kJ_per_mol": 0.0271,
+                "weight": 1.0,
+                "min_adjacent_overlap": 0.8222,
+                "mbar_frames_per_window": 68662,
+                "block_bootstrap_frames": 4,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0494,
+                "n_eff_min": 154289.2,
+                "bar_cross_check_kJ_per_mol": -339.567,
+                "volume_mean_nm3": 12.611,
+                "volume_sd_nm3": 0.1526
+              }
+            ]
+          }
+        },
+        "CTERM": {
+          "default": {
+            "combination": "degeneracy-free Boltzmann average: dG_ref = kT ln mean_i exp(dG_ref_i / kT) (pairs with the uniform-macrostate proposal kernel; physical macrostate dG = this + kT ln N), delta-method error propagation",
+            "side": "protonated",
+            "microstates": [
+              {
+                "state_index": 1,
+                "dG_ref_kJ_per_mol": -123.0175,
+                "bootstrap_std_kJ_per_mol": 0.045,
+                "weight": 0.4734,
+                "min_adjacent_overlap": 0.7577,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 10,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0366,
+                "n_eff_min": 83040.0,
+                "bar_cross_check_kJ_per_mol": -123.0097,
+                "volume_mean_nm3": 25.613,
+                "volume_sd_nm3": 0.2179
+              },
+              {
+                "state_index": 2,
+                "dG_ref_kJ_per_mol": -132.9473,
+                "bootstrap_std_kJ_per_mol": 0.0459,
+                "weight": 0.0086,
+                "min_adjacent_overlap": 0.7545,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 8,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0361,
+                "n_eff_min": 82335.1,
+                "bar_cross_check_kJ_per_mol": -132.9594,
+                "volume_mean_nm3": 25.612,
+                "volume_sd_nm3": 0.218
+              },
+              {
+                "state_index": 3,
+                "dG_ref_kJ_per_mol": -122.8401,
+                "bootstrap_std_kJ_per_mol": 0.0487,
+                "weight": 0.5086,
+                "min_adjacent_overlap": 0.7601,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 11,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.037,
+                "n_eff_min": 83287.8,
+                "bar_cross_check_kJ_per_mol": -122.8518,
+                "volume_mean_nm3": 25.613,
+                "volume_sd_nm3": 0.2178
+              },
+              {
+                "state_index": 4,
+                "dG_ref_kJ_per_mol": -132.7359,
+                "bootstrap_std_kJ_per_mol": 0.0475,
+                "weight": 0.0094,
+                "min_adjacent_overlap": 0.7531,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 12,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0363,
+                "n_eff_min": 82234.7,
+                "bar_cross_check_kJ_per_mol": -132.7367,
+                "volume_mean_nm3": 25.609,
+                "volume_sd_nm3": 0.218
+              }
+            ]
+          }
+        },
+        "CTERM_GLY": {
+          "default": {
+            "combination": "degeneracy-free Boltzmann average: dG_ref = kT ln mean_i exp(dG_ref_i / kT) (pairs with the uniform-macrostate proposal kernel; physical macrostate dG = this + kT ln N), delta-method error propagation",
+            "side": "protonated",
+            "microstates": [
+              {
+                "state_index": 1,
+                "dG_ref_kJ_per_mol": -187.5895,
+                "bootstrap_std_kJ_per_mol": 0.0464,
+                "weight": 0.4711,
+                "min_adjacent_overlap": 0.755,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 4,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0364,
+                "n_eff_min": 82496.0,
+                "bar_cross_check_kJ_per_mol": -187.5788,
+                "volume_mean_nm3": 25.763,
+                "volume_sd_nm3": 0.2186
+              },
+              {
+                "state_index": 2,
+                "dG_ref_kJ_per_mol": -196.789,
+                "bootstrap_std_kJ_per_mol": 0.0466,
+                "weight": 0.0115,
+                "min_adjacent_overlap": 0.7473,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 6,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0364,
+                "n_eff_min": 81263.1,
+                "bar_cross_check_kJ_per_mol": -196.7832,
+                "volume_mean_nm3": 25.762,
+                "volume_sd_nm3": 0.2187
+              },
+              {
+                "state_index": 3,
+                "dG_ref_kJ_per_mol": -187.4178,
+                "bootstrap_std_kJ_per_mol": 0.0412,
+                "weight": 0.5049,
+                "min_adjacent_overlap": 0.7557,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 4,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0367,
+                "n_eff_min": 82558.0,
+                "bar_cross_check_kJ_per_mol": -187.4206,
+                "volume_mean_nm3": 25.764,
+                "volume_sd_nm3": 0.2186
+              },
+              {
+                "state_index": 4,
+                "dG_ref_kJ_per_mol": -196.5762,
+                "bootstrap_std_kJ_per_mol": 0.0428,
+                "weight": 0.0126,
+                "min_adjacent_overlap": 0.7473,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 5,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0368,
+                "n_eff_min": 81327.7,
+                "bar_cross_check_kJ_per_mol": -196.5885,
+                "volume_mean_nm3": 25.762,
+                "volume_sd_nm3": 0.2188
+              }
+            ]
+          }
+        },
+        "CTERM_PRO": {
+          "default": {
+            "combination": "degeneracy-free Boltzmann average: dG_ref = kT ln mean_i exp(dG_ref_i / kT) (pairs with the uniform-macrostate proposal kernel; physical macrostate dG = this + kT ln N), delta-method error propagation",
+            "side": "protonated",
+            "microstates": [
+              {
+                "state_index": 1,
+                "dG_ref_kJ_per_mol": -162.3832,
+                "bootstrap_std_kJ_per_mol": 0.0482,
+                "weight": 0.4385,
+                "min_adjacent_overlap": 0.7609,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 45,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0365,
+                "n_eff_min": 84147.8,
+                "bar_cross_check_kJ_per_mol": -162.3806,
+                "volume_mean_nm3": 25.555,
+                "volume_sd_nm3": 0.2176
+              },
+              {
+                "state_index": 2,
+                "dG_ref_kJ_per_mol": -171.3641,
+                "bootstrap_std_kJ_per_mol": 0.0543,
+                "weight": 0.0117,
+                "min_adjacent_overlap": 0.7521,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 54,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0364,
+                "n_eff_min": 82798.5,
+                "bar_cross_check_kJ_per_mol": -171.3664,
+                "volume_mean_nm3": 25.554,
+                "volume_sd_nm3": 0.2177
+              },
+              {
+                "state_index": 3,
+                "dG_ref_kJ_per_mol": -161.8897,
+                "bootstrap_std_kJ_per_mol": 0.0529,
+                "weight": 0.5351,
+                "min_adjacent_overlap": 0.7578,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 60,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0367,
+                "n_eff_min": 83608.3,
+                "bar_cross_check_kJ_per_mol": -161.8705,
+                "volume_mean_nm3": 25.555,
+                "volume_sd_nm3": 0.2178
+              },
+              {
+                "state_index": 4,
+                "dG_ref_kJ_per_mol": -170.7988,
+                "bootstrap_std_kJ_per_mol": 0.0674,
+                "weight": 0.0147,
+                "min_adjacent_overlap": 0.7631,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 127,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0367,
+                "n_eff_min": 84182.9,
+                "bar_cross_check_kJ_per_mol": -170.7874,
+                "volume_mean_nm3": 25.553,
+                "volume_sd_nm3": 0.2174
+              }
+            ]
+          }
+        },
+        "NTERM": {
+          "default": {
+            "combination": "single microstate",
+            "side": "protonated",
+            "microstates": [
+              {
+                "state_index": 0,
+                "dG_ref_kJ_per_mol": 291.5648,
+                "bootstrap_std_kJ_per_mol": 0.0503,
+                "weight": 1.0,
+                "min_adjacent_overlap": 0.7599,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 22,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0363,
+                "n_eff_min": 82519.2,
+                "bar_cross_check_kJ_per_mol": 291.5553,
+                "volume_mean_nm3": 25.254,
+                "volume_sd_nm3": 0.2164
+              }
+            ]
+          }
+        },
+        "NTERM_GLY": {
+          "default": {
+            "combination": "single microstate",
+            "side": "protonated",
+            "microstates": [
+              {
+                "state_index": 0,
+                "dG_ref_kJ_per_mol": 386.4418,
+                "bootstrap_std_kJ_per_mol": 0.0402,
+                "weight": 1.0,
+                "min_adjacent_overlap": 0.7606,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 5,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0369,
+                "n_eff_min": 82453.4,
+                "bar_cross_check_kJ_per_mol": 386.4413,
+                "volume_mean_nm3": 23.93,
+                "volume_sd_nm3": 0.2101
+              }
+            ]
+          }
+        },
+        "NTERM_PRO": {
+          "default": {
+            "combination": "degeneracy-free Boltzmann average over the DEPROTONATED microstates: dG_ref = -kT ln mean_j exp(-dG_ref_j / kT) (pairs with the uniform-macrostate proposal kernel; physical macrostate dG = this - kT ln N), delta-method error propagation",
+            "side": "deprotonated",
+            "microstates": [
+              {
+                "state_index": 1,
+                "dG_ref_kJ_per_mol": 77.0037,
+                "bootstrap_std_kJ_per_mol": 0.0484,
+                "weight": 0.374,
+                "min_adjacent_overlap": 0.7751,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 23,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0361,
+                "n_eff_min": 84368.6,
+                "bar_cross_check_kJ_per_mol": 77.0037,
+                "volume_mean_nm3": 25.735,
+                "volume_sd_nm3": 0.2184
+              },
+              {
+                "state_index": 2,
+                "dG_ref_kJ_per_mol": 75.7269,
+                "bootstrap_std_kJ_per_mol": 0.0424,
+                "weight": 0.626,
+                "min_adjacent_overlap": 0.7904,
+                "mbar_frames_per_window": 41626,
+                "block_bootstrap_frames": 6,
+                "mbar_stride_used": 1,
+                "reweight_fraction_of_runtime": 0.0358,
+                "n_eff_min": 87612.6,
+                "bar_cross_check_kJ_per_mol": 75.7099,
+                "volume_mean_nm3": 25.735,
+                "volume_sd_nm3": 0.2179
+              }
+            ]
+          }
+        }
+      },
+      "microstate_symmetry_check": {
+        "AS4": {
+          "default": {
+            "consistent": true,
+            "threshold_sigma": 2.5,
+            "syn": {
+              "states": [
+                1,
+                3
+              ],
+              "diff_kJ_per_mol": 0.112,
+              "sem_kJ_per_mol": 0.0479,
+              "within_tolerance": true
+            },
+            "anti": {
+              "states": [
+                2,
+                4
+              ],
+              "diff_kJ_per_mol": -0.0902,
+              "sem_kJ_per_mol": 0.0604,
+              "within_tolerance": true
+            }
+          }
+        },
+        "GL4": {
+          "default": {
+            "consistent": false,
+            "threshold_sigma": 2.5,
+            "syn": {
+              "states": [
+                1,
+                3
+              ],
+              "diff_kJ_per_mol": 0.06,
+              "sem_kJ_per_mol": 0.0462,
+              "within_tolerance": true
+            },
+            "anti": {
+              "states": [
+                2,
+                4
+              ],
+              "diff_kJ_per_mol": 0.1561,
+              "sem_kJ_per_mol": 0.053,
+              "within_tolerance": false
+            }
+          }
+        },
+        "CTERM": {
+          "default": {
+            "consistent": false,
+            "threshold_sigma": 2.5,
+            "syn": {
+              "states": [
+                1,
+                3
+              ],
+              "diff_kJ_per_mol": -0.1774,
+              "sem_kJ_per_mol": 0.0663,
+              "within_tolerance": false
+            },
+            "anti": {
+              "states": [
+                2,
+                4
+              ],
+              "diff_kJ_per_mol": -0.2113,
+              "sem_kJ_per_mol": 0.0661,
+              "within_tolerance": false
+            }
+          }
+        },
+        "CTERM_GLY": {
+          "default": {
+            "consistent": false,
+            "threshold_sigma": 2.5,
+            "syn": {
+              "states": [
+                1,
+                3
+              ],
+              "diff_kJ_per_mol": -0.1716,
+              "sem_kJ_per_mol": 0.062,
+              "within_tolerance": false
+            },
+            "anti": {
+              "states": [
+                2,
+                4
+              ],
+              "diff_kJ_per_mol": -0.2129,
+              "sem_kJ_per_mol": 0.0633,
+              "within_tolerance": false
+            }
+          }
+        },
+        "CTERM_PRO": {
+          "default": {
+            "consistent": false,
+            "threshold_sigma": 2.5,
+            "syn": {
+              "states": [
+                1,
+                3
+              ],
+              "diff_kJ_per_mol": -0.4935,
+              "sem_kJ_per_mol": 0.0716,
+              "within_tolerance": false
+            },
+            "anti": {
+              "states": [
+                2,
+                4
+              ],
+              "diff_kJ_per_mol": -0.5652,
+              "sem_kJ_per_mol": 0.0866,
+              "within_tolerance": false
+            }
+          }
+        }
+      }
+    },
+    "calibration_parts": {
+      "sidechains": {
+        "compounds": [
+          "AS4",
+          "CYS",
+          "GL4",
+          "HIP",
+          "LYS",
+          "TYR"
+        ],
+        "date_utc": "2026-12-24T05:41:13+00:00",
+        "execution": "microstate job-array: 13 independent 1-GPU tasks, --combine gathered",
+        "estimator": {
+          "multistate": "MBAR",
+          "lambda_windows": 24,
+          "equilibration_steps_per_window": 20000,
+          "production_steps_per_window": 34331000,
+          "sample_interval_steps": 500,
+          "mbar_stride": 1,
+          "uncertainty": "moving-block bootstrap (autocorrelation-aware)",
+          "bootstrap_resamples": 200,
+          "timestep_fs": 2.0,
+          "microstate_combination": "Boltzmann macrostate"
+        },
+        "performance": {
+          "n_microstate_tasks": 13,
+          "wall_gpu_hours": 438.36,
+          "ns_per_day_per_task": {
+            "min": 1133.76,
+            "max": 1243.79,
+            "mean": 1174.78,
+            "median": 1161.52
+          },
+          "md_seconds_per_task": {
+            "min": 114537.3,
+            "max": 125653.4,
+            "mean": 121382.31,
+            "median": 122650.1
+          }
+        },
+        "versions": {
+          "python": "3.14.6",
+          "numpy": "2.5.1",
+          "openmm": "8.5.2.dev-36a30cb",
+          "protonica_git": "95f4eb2"
+        },
+        "sampling": {
+          "first_task_finished_utc": "2026-12-21T05:40:09+00:00",
+          "last_task_finished_utc": "2026-12-21T08:45:26+00:00",
+          "code": "frozen copy of d8e76fb with the changes later committed as a674c08 and 5146fb9"
+        }
+      },
+      "termini": {
+        "compounds": [
+          "CTERM",
+          "CTERM_GLY",
+          "CTERM_PRO",
+          "NTERM",
+          "NTERM_GLY",
+          "NTERM_PRO"
+        ],
+        "date_utc": "2026-12-24T05:41:14+00:00",
+        "execution": "microstate job-array: 16 independent 1-GPU tasks, --combine gathered",
+        "estimator": {
+          "multistate": "MBAR",
+          "lambda_windows": 24,
+          "equilibration_steps_per_window": 20000,
+          "production_steps_per_window": 20813000,
+          "sample_interval_steps": 500,
+          "mbar_stride": 1,
+          "uncertainty": "moving-block bootstrap (autocorrelation-aware)",
+          "bootstrap_resamples": 200,
+          "timestep_fs": 2.0,
+          "microstate_combination": "Boltzmann macrostate"
+        },
+        "performance": {
+          "n_microstate_tasks": 16,
+          "wall_gpu_hours": 521.162,
+          "ns_per_day_per_task": {
+            "min": 717.94,
+            "max": 756.18,
+            "mean": 737.1,
+            "median": 737.36
+          },
+          "md_seconds_per_task": {
+            "min": 114256.8,
+            "max": 120343.2,
+            "mean": 117247.9,
+            "median": 117172.85
+          }
+        },
+        "versions": {
+          "python": "3.14.6",
+          "numpy": "2.5.1",
+          "openmm": "8.5.2.dev-36a30cb",
+          "protonica_git": "95f4eb2"
+        },
+        "sampling": {
+          "first_task_finished_utc": "2026-12-21T05:35:32+00:00",
+          "last_task_finished_utc": "2026-12-21T07:17:01+00:00",
+          "code": "frozen copy of d8e76fb with the changes later committed as a674c08 and 5146fb9"
+        }
+      }
+    },
+    "validation": {
+      "method": "titration of every calibrated model compound at pH = pKa (explicit-solvent NCMC, 400 x 50 steps), replicas pooled, errors from blocks of about 950 sweeps",
+      "software": "Protonica dev/validation/run_validation.py, dev/ff19sb/calibration/validation_table.py",
+      "compounds": {
+        "AS4": {
+          "fraction": 0.5353,
+          "sem": 0.0228,
+          "dpka": 0.0614,
+          "ci95_pka": 0.0834,
+          "replicas": 2,
+          "sweeps": 20000
+        },
+        "CTERM": {
+          "fraction": 0.471,
+          "sem": 0.0157,
+          "dpka": -0.0504,
+          "ci95_pka": 0.0572,
+          "replicas": 2,
+          "sweeps": 20000
+        },
+        "CTERM_GLY": {
+          "fraction": 0.5182,
+          "sem": 0.0136,
+          "dpka": 0.0316,
+          "ci95_pka": 0.0495,
+          "replicas": 2,
+          "sweeps": 20000
+        },
+        "CTERM_PRO": {
+          "fraction": 0.4858,
+          "sem": 0.0136,
+          "dpka": -0.0247,
+          "ci95_pka": 0.0496,
+          "replicas": 2,
+          "sweeps": 20000
+        },
+        "CYS": {
+          "fraction": 0.5086,
+          "sem": 0.0311,
+          "dpka": 0.0149,
+          "ci95_pka": 0.1132,
+          "replicas": 2,
+          "sweeps": 20000
+        },
+        "GL4": {
+          "fraction": 0.5042,
+          "sem": 0.0172,
+          "dpka": 0.0073,
+          "ci95_pka": 0.0624,
+          "replicas": 2,
+          "sweeps": 20000
+        },
+        "HIP": {
+          "fraction": 0.5172,
+          "sem": 0.013,
+          "dpka": 0.0298,
+          "ci95_pka": 0.0473,
+          "replicas": 2,
+          "sweeps": 20000
+        },
+        "LYS": {
+          "fraction": 0.4958,
+          "sem": 0.0086,
+          "dpka": -0.0073,
+          "ci95_pka": 0.0313,
+          "replicas": 2,
+          "sweeps": 20000
+        },
+        "NTERM": {
+          "fraction": 0.5038,
+          "sem": 0.0196,
+          "dpka": 0.0066,
+          "ci95_pka": 0.0714,
+          "replicas": 2,
+          "sweeps": 20000
+        },
+        "NTERM_GLY": {
+          "fraction": 0.5344,
+          "sem": 0.0121,
+          "dpka": 0.0599,
+          "ci95_pka": 0.0444,
+          "replicas": 2,
+          "sweeps": 20000
+        },
+        "NTERM_PRO": {
+          "fraction": 0.4957,
+          "sem": 0.0177,
+          "dpka": -0.0074,
+          "ci95_pka": 0.0642,
+          "replicas": 2,
+          "sweeps": 20000
+        },
+        "TYR": {
+          "fraction": 0.5048,
+          "sem": 0.0167,
+          "dpka": 0.0083,
+          "ci95_pka": 0.0608,
+          "replicas": 2,
+          "sweeps": 20000
+        }
+      }
+    }
+  },
+  "residues": {
+    "AS4": {
+      "default": -102.76637799151298
+    },
+    "CYS": {
+      "default": -418.9251438933543
+    },
+    "GL4": {
+      "default": -102.96091387644374
+    },
+    "HIP": {
+      "HD1": -64.88308189313754,
+      "HE2": -69.31278727174109
+    },
+    "LYS": {
+      "default": 9.662269454760448
+    },
+    "TYR": {
+      "default": -339.56610372646384
+    },
+    "CTERM": {
+      "default": -124.60046932691444
+    },
+    "CTERM_GLY": {
+      "default": -189.16005884447347
+    },
+    "CTERM_PRO": {
+      "default": -163.7761334695671
+    },
+    "NTERM": {
+      "default": 291.5648155145309
+    },
+    "NTERM_GLY": {
+      "default": 386.44177762602334
+    },
+    "NTERM_PRO": {
+      "default": 76.28396412596638
+    }
+  }
+}

@@ -694,6 +694,17 @@ def test_the_guard_reads_the_reference_file_the_simulation_will_load(ff, tmp_pat
         assert build().titration.gref_map["metadata"]["forcefield"] == label
 
 
+@pytest.mark.parametrize("kind", ["HIP", "AS4"])
+def test_the_released_ff19sb_reference_energies_are_selected_by_name(ff, kind):
+    import json
+    topology, positions, system, sites = _build(ff, kind)
+    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, REFERENCE,
+                        scheduler=Scheduler(pair_probability=0.0), forcefield_water="ff19sb_opc")
+    path = os.path.join(str(DATA_DIR), "reference_energies", "ff19sb_opc", "charge_accumulation.json")
+    with open(path, encoding="utf-8") as fh:
+        assert sim.titration.gref_map["residues"][kind] == json.load(fh)["residues"][kind]
+
+
 def test_states_that_switch_more_than_charges_need_reference_energies_even_without_a_source(ff):
     # states built by hand carry no source; switching bonded terms is reason enough
     topology, positions, system, sites = _build(ff, "HIP")

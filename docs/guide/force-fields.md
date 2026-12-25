@@ -143,7 +143,7 @@ harmonically toward the ff19SB charge of its own form rather than toward zero, a
 it. The fitted charges therefore stay within 0.02 to 0.06 e (root mean square per residue) of ff19SB's,
 where the potentials do not ask for more, and the shared atoms take the compromise the forms'
 potentials call for; the largest single changes, up to 0.11 e, fall on main-chain atoms of the forms
-whose own main chain differs most from the compromise (the carbonyl carbon of HIP and LYN, HA of CYM).
+whose own main chain differs most from the compromise (the carbonyl carbon of HIP and LYS, HA of CYM).
 Even the dominant form's main chain is therefore not exactly ff19SB's, which matters for ff19SB's
 residue-specific CMAP maps, fitted with ff19SB's own charges. Holding one form's main chain and CB group
 at its own charges instead, with the main chain neutralized (st-AMBER 14SB's construction; Amber's
@@ -209,15 +209,35 @@ come from ff19SB's ASH and 15.6 kJ/mol from the dummy partner's torsions; the sh
 gives the same. The vertex identity holds at every geometry, but the dummy terms depend on where
 the real proton sits, so they do not drop out of the syn/anti populations.
 
-No reference free energies are calibrated for this parameter set, so `reference_energies` has
-to be passed explicitly. Before it touches the System, {class}`~protonica.cphsimulation.CpHSimulation`
+Reference free energies for this parameter set ship for OPC water, for the six side chains and the
+six terminal families, and are selected by name:
+
+```python
+ff = CpHForceField(str(DATA_DIR / "ff19SB-constph.xml"), "amber19/opc.xml")
+# ... build the topology, the System and the sites with ff ...
+sim = CpHSimulation(topology, system, integrator, sites, forcefield_water="ff19sb_opc")
+```
+
+They belong to these charges, OPC, 298.15 K, 1 bar, no salt and a 1.0 nm cutoff. The side chains were
+calibrated as ACE-X-NME and the termini as alanine pentapeptides, and every one of these compounds then
+titrates within 0.06 pKa units of its pKa (the 95 % intervals of that check are 0.03 to 0.11). In
+Ac-AAXAA-NH2 and Ac-GGXGG-NH2 the reference free energies of cysteine, aspartate, lysine and histidine's HE2
+differ by at most 0.06 pKa units between the two sequences, those of histidine's HD1 by 0.18. Against the
+released values, those of ACE-X-NME in a smaller box, Ac-AAXAA-NH2's differ by +0.04 (Cys), +0.09 (Asp), -0.14 (Lys and
+HE2) and -0.31 (HD1). Three things have
+not been measured: how much the termini's values depend on the neighbouring residue (see below), how
+much the net-charge and solvent-density terms of a periodic box change between a model compound's box and
+a protein's, and how far the switching CMAP map ties aspartate, glutamate and cysteine to the
+conformation of their own backbone. With another water model, or other charges, calibrate again
+({doc}`calibration`).
+
+Before it touches the System, {class}`~protonica.cphsimulation.CpHSimulation`
 refuses reference energies whose file declares them calibrated for the shipped force field
-(`amber10` in its metadata, as the shipped files do) for any state read from another file, the
+(`amber10` in its metadata, as the default files do) for any state read from another file, the
 charge-only tyrosine included; states built by hand, which record no file, are refused only when
 they switch more than their charges. It recognizes the shipped file by its content,
-wherever it lives, so a modified copy under the shipped name is refused; reference energies
-calibrated for ff19SB, once they exist, are selected with `forcefield_water` and
-`reference_model`. The hybrid engine decides its moves on the solute's nonbonded energy
+wherever it lives, so a modified copy under the shipped name is refused. The reverse is not
+checked: `ff19sb_opc` is for the states of `ff19SB-constph.xml` only. The hybrid engine decides its moves on the solute's nonbonded energy
 alone and refuses sites that switch bonded terms or Lennard-Jones parameters. A bond or angle
 whose parameters change with the state must stay flexible. `constraints=HBonds` works for every
 residue here. `AllBonds`, and `HAngles`, which in OpenMM constrains every bond as well, constrain

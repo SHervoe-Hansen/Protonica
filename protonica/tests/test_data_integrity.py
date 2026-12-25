@@ -13,6 +13,7 @@ They also pin which of histidine's two channels holds which pKa. The table is ke
 channel removes, while a tautomer is named after the proton it keeps, so the two values are easy to
 attach to the wrong tautomer, as Amber's reference set does.
 """
+import hashlib
 import json
 import math
 
@@ -57,6 +58,49 @@ def test_pka_and_reference_energies_share_identical_keys():
     pka = _load("pKa.json")["residues"]
     acc = _load("reference_energies", "amber10_tip3p", "charge_accumulation.json")["residues"]
     assert _channels({k: v for k, v in pka.items() if k in SUPPORTED}) == _channels(acc)
+
+
+def test_the_ff19sb_reference_energies_cover_every_channel_it_titrates():
+    # ff19SB-constph.xml titrates the side chains and the termini, so its set covers the whole pKa table
+    acc = _load("reference_energies", "ff19sb_opc", "charge_accumulation.json")["residues"]
+    assert _channels(acc) == _channels(_load("pKa.json")["residues"])
+
+
+def test_the_ff19sb_reference_energies_belong_to_the_shipped_force_field_file():
+    # A reference energy belongs to the parameters it was sampled with. Changing ff19SB-constph.xml
+    # (a charge, a CMAP map) invalidates the set: calibrate and validate again, then release anew.
+    meta = _load("reference_energies", "ff19sb_opc", "charge_accumulation.json")["metadata"]
+    record = meta["calibration"]["forcefield_file"]
+    assert hashlib.sha256((DATA_DIR / record["name"]).read_bytes()).hexdigest() == record["sha256"]
+
+
+@pytest.mark.parametrize("folder", ["amber10_tip3p", "ff19sb_opc"])
+def test_every_reference_energy_is_the_combination_of_its_recorded_microstates(folder):
+    # The file keeps every microstate's own free energy, so a value edited, exchanged with another
+    # channel's or given the wrong sign no longer follows from them.
+    data = _load("reference_energies", folder, "charge_accumulation.json")
+    rt = 8.31446261815324e-3 * data["metadata"]["conditions"]["temperature"]
+    recorded = data["metadata"]["calibration"]["microstates"]
+    checked = 0
+    for name, channels in data["residues"].items():
+        for channel, value in channels.items():
+            record = recorded[name][channel]
+            sign = -1.0 if record.get("side") == "deprotonated" else 1.0
+            energies = [sign * m["dG_ref_kJ_per_mol"] / rt for m in record["microstates"]]
+            top = max(energies)
+            mean = sum(math.exp(e - top) for e in energies) / len(energies)
+            assert sign * rt * (top + math.log(mean)) == pytest.approx(value, abs=1e-3), f"{name}:{channel}"
+            checked += 1
+    assert checked == sum(map(len, data["residues"].values()))
+
+
+def test_every_released_ff19sb_compound_was_validated():
+    data = _load("reference_energies", "ff19sb_opc", "charge_accumulation.json")
+    validated = data["metadata"]["validation"]["compounds"]
+    assert set(validated) == set(data["residues"])
+    for name, result in validated.items():
+        assert result["replicas"] == 2
+        assert abs(result["dpka"]) <= 0.1 and result["ci95_pka"] <= 0.15, name
 
 
 def test_every_calibrated_reference_energy_is_finite_and_nonzero():
