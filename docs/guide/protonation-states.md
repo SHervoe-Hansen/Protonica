@@ -58,9 +58,20 @@ log at every report (see {doc}`running-cphmd`).
 
 ## Setting the initial state
 
-The starting protonation of each site can be chosen rather than left at the default. Setting
-`currentState` on the site objects before the simulation is constructed is honored, since the
-simulation is built in the states its sites hold:
+A site starts in the first state of its list (the table above) unless it is told otherwise. The usual
+way is to prepare the structure for a pH: each site then starts in the state that its model p$K_\mathrm{a}$
+favours at it, a histidine as HIE at pH 7, and the residues that do not titrate get the hydrogens of that
+pH. The ions of `addSolvent(neutralize=True)` then neutralize the box in those states (see
+{doc}`net-charge`):
+
+```python
+modeller.addTitratableHydrogens(forcefield, pH=7.0)
+```
+
+This is only where the run starts. The pH it runs at is the simulation's (`pH=` of
+{class}`~protonica.cphsimulation.CpHSimulation`), and what the environment does to a site is for the run to
+find. The state of a single site is chosen on the site object before the simulation is constructed, since
+the simulation is built in the states its sites hold:
 
 ```python
 sites[0].currentState = 1        # index into this site's own state list (see the table above)

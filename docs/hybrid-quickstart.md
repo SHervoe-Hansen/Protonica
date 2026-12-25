@@ -100,8 +100,9 @@ forcefield.loadFile("tip3p.xml")
 forcefield.loadFile(str(DATA_DIR / "ions_jc_tip3p.xml"))
 
 # 3. Choose the residues to titrate. The modeller renames them to their constant-pH forms
-#    (ASP -> AS4, GLU -> GL4, HIS -> HIP) and adds the titratable protons.
-modeller.addTitratableHydrogens(forcefield, residues=["ASP", "GLU", "HIS"])
+#    (ASP -> AS4, GLU -> GL4, HIS -> HIP) and adds the titratable protons; each site starts in the
+#    state that its model pKa favours at the pH.
+modeller.addTitratableHydrogens(forcefield, residues=["ASP", "GLU", "HIS"], pH=4.0)
 
 # 4. Solvate, take the titration sites, and build the System with the settings the reference
 #    energies were calibrated at: PME with a 1.0 nm cutoff, and a barostat at 1 bar.

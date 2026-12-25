@@ -41,6 +41,8 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+import json
+import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
@@ -675,6 +677,56 @@ def stateDependentTerms(site: "TitrationSite") -> Dict[str, List[Tuple[str, ...]
         if any(c.size != cmaps[0].size or list(c.energies) != list(cmaps[0].energies) for c in cmaps[1:]):
             out["cmap"] = [cmaps[0].atoms]
     return out
+
+
+def modelPKas() -> Dict[str, Any]:
+    """
+    The experimental pKa values of the model compounds, as ``protonica/data/pKa.json`` holds them:
+    ``{"residues": {residue: {proton or "default": pKa}}, ...}``. The file is read at each call, so
+    the dictionary is the caller's own.
+    """
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "pKa.json")
+    with open(path, encoding="utf-8") as file:
+        return json.load(file)
+
+
+def favouredState(site: TitrationSite, pKaMap: Dict[str, Any], pH: float) -> int:
+    """
+    The protonation state that a model compound with these pKa values is found in most at a pH.
+
+    A state weighs the product of ``10**(pKa - pH)`` over the titratable protons it holds, which is
+    how the pH enters the acceptance of a move (:func:`~protonica.titration.protonationBias`). The
+    states of one form weigh the same (the four placements of a carboxylate's proton), and so do two
+    forms at the pKa between them; the first of the heaviest states is the one returned.
+
+    Parameters
+    ----------
+    site : TitrationSite
+        The site; only its states and its key are read.
+    pKaMap : dict
+        As :func:`modelPKas` returns it.
+    pH : float
+        The pH.
+
+    Raises
+    ------
+    ValueError
+        If a titratable proton of the site has no pKa.
+    """
+    entry = pKaMap["residues"].get(site.referenceKey, {})
+    titratable = set(site.getTitratableHydrogens())
+    weights = []
+    for state in site.protonationStates:
+        weight = 0.0                                     # its decadic logarithm
+        for atom in state.atoms:
+            if atom.name in titratable and atom.nonbondedParams.charge != 0:
+                pKa = entry.get(atom.name, entry.get("default"))
+                if pKa is None:
+                    raise ValueError(f"No model pKa is known for the proton {atom.name} of {site.referenceKey}, so "
+                                     f"the state that a pH favours is not known either.")
+                weight += pKa - pH
+        weights.append(weight)
+    return weights.index(max(weights))
 
 
 #: The shipped constant-pH force field (the name of its XML file), which the shipped reference free

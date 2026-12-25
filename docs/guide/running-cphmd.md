@@ -107,7 +107,7 @@ forcefield = CpHForceField(str(DATA_DIR / "amber10-constph.xml"))
 forcefield.loadFile("tip3p.xml")                     # water and ion templates (shipped with OpenMM)
 
 modeller = CpHModeller(pdb.topology, pdb.positions)
-modeller.addTitratableHydrogens(forcefield)          # every side chain the force field titrates
+modeller.addTitratableHydrogens(forcefield, pH=7.0)  # every side chain the force field titrates
 modeller.addSolvent(forcefield, model="tip3p", padding=1.2 * u.nanometers, neutralize=False)
 sites = modeller.getTitrationSites()                 # after the last change to the structure
 
@@ -140,7 +140,10 @@ a list of residue names (`residues=["ASP", "GLU"]`) or of `Residue` objects titr
 modeller accepts either standard residue names (`ASP`, `GLU`, `HIS`, and so on) or the AMBER constant-pH
 names (`AS4`, `GL4`, `HIP`) and reconciles them internally. It adds the hydrogens of the whole
 structure, the titratable protons among them, and rotates the carboxyl dummy protons into the AMBER
-convention; no other atom that the structure came with is moved.
+convention; no other atom that the structure came with is moved. `pH=` says which hydrogens the residues
+that do not titrate get, and in which protonation state each site starts, the one its model
+p$K_\mathrm{a}$ favours (see {doc}`protonation-states`); it is not the pH of the simulation, which has a
+`pH=` of its own.
 {meth}`~protonica.modeller.CpHModeller.getTitrationSites` returns the sites in the order of the
 residues, each with the atom indices of the structure as it is at the call, which is why it comes after
 the last change to the structure, here after `addSolvent`. The simulation

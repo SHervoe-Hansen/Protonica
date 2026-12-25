@@ -43,14 +43,12 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-import json
 import math
 import warnings
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from openmm import unit as u
 from .referenceenergies import ReferenceEnergies, findReferenceEnergies
-from .titration_data import TitrationSite, _toggling_names, _toggling_protons
+from .titration_data import TitrationSite, _toggling_names, _toggling_protons, modelPKas
 from .ncmc import cacheState, NCMCMove
 from .prescreen import InherentPKaPrescreen
 from ._quantities import checkedPH
@@ -282,10 +280,8 @@ class TitrationManager:
         # noinspection PyProtectedMember
         self.titrationData = simulation._titration_data
 
-        # Build pKa map for future reference
-        data_dir = Path(__file__).resolve().parent / "data"
-        with open(data_dir / "pKa.json", 'r', encoding='utf-8') as file:
-            self.pKaMap = json.load(file)
+        #: The pKa values in force: the model compounds', and what setReferencePKa has changed.
+        self.pKaMap = modelPKas()
 
         # Reference deprotonation free energies (Delta G_ref), paired 1:1 with the pKa map by
         # residue + titratable-proton name. A table that is given is used as it is; without one,

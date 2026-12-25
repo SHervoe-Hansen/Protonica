@@ -11,6 +11,14 @@ background. The net charge is left in place and the Ewald sum supplies a compens
 background, with no explicit ion added. This is the `charge_accumulation` scheme, and it is the
 calibrated default (see {doc}`calibration` and {doc}`titration-settings`).
 
+The net charge that the box has when the run starts is set when it is built. With `neutralize=True`
+(OpenMM's default) {meth}`~protonica.modeller.CpHModeller.addSolvent` adds the ions that make it zero, and
+it counts each titration site in the protonation state that it starts in: that of the pH the structure was
+prepared for (`pH=` of {meth}`~protonica.modeller.CpHModeller.addTitratableHydrogens`, see
+{doc}`protonation-states`), or the first state of its list without one. Lysozyme is given eighteen chloride
+ions at pH 2, where its nine side-chain carboxylates start protonated, and nine without a `pH=`. With
+`neutralize=False` no such ions are added, and the background takes up the whole charge.
+
 A co-ion neutralization scheme, which keeps the box neutral with an explicit potassium ion that
 co-titrates as the proton is added or removed, is planned for a future version. Each approach has its
 own advantages and disadvantages, and both will be implemented and documented more fully in an upcoming

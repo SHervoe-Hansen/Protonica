@@ -13,6 +13,8 @@ They check that
   topology), and no atom that was there moves, on a platform that works in single precision too;
 - a residue that arrives protonated, or with part of its hydrogens, or with a hydrogen its states
   do not name, is completed or refused before OpenMM fails on it;
+- ``pH=`` gives the residues that do not titrate the hydrogens of that pH and has each site start in
+  the state that the acceptance of a move favours at it, with every proton of its states there;
 - the sites are those of the structure as it is, through every method of the modeller that changes
   it, and are forgotten when a topology is put in by hand.
 """
@@ -31,9 +33,9 @@ from protonica import DATA_DIR
 from protonica import modeller as modeller_module
 from protonica.cphforcefield import CpHForceField
 from protonica.modeller import (
-    CpHModeller, TITRATABLE_NAME_MAP, CARBOXYL_GEOMETRY, _FORCED_VARIANTS, _REPAIR_BONDS,
-    _TERMINAL_REPAIR_BONDS, _WATER_BOXES, _chainEnds, _dihedral_deg, _inNanometers, _missingStateAtoms, _rebuilt,
-    _relaxHydrogens, _rotate_about_axis,
+    CpHModeller, TITRATABLE_NAME_MAP, CARBOXYL_GEOMETRY, _FORCED_VARIANTS, _FORMS_BY_PH, _REPAIR_BONDS,
+    _TERMINAL_REPAIR_BONDS, _WATER_BOXES, _chainEnds, _dihedral_deg, _formsWithoutTemplate, _inNanometers,
+    _missingStateAtoms, _rebuilt, _relaxHydrogens, _rotate_about_axis,
 )
 from protonica.tests._amber_inputs import AMBER_DIR, amber_input, TITRATABLE_PROTONS, STANDARD_NAME_CASES
 from protonica.tests.test_termini import _terminal_peptide, _with_acid_proton
@@ -120,6 +122,18 @@ def _disulfide_pair():
     return one
 
 
+def _terminal_cystine():
+    """Two C-terminal cysteines without their HG, bonded through their SG."""
+    first, second = _terminal_peptide("CYS", "C"), _terminal_peptide("CYS", "C")
+    for structure in (first, second):
+        structure.delete([a for a in structure.topology.atoms() if a.name == "HG"])
+    shifted = [mm.Vec3(p.x + 0.4, p.y, p.z) for p in second.positions.value_in_unit(u.nanometer)] * u.nanometer
+    first.add(second.topology, shifted)
+    sulfurs = [a for a in first.topology.atoms() if a.name == "SG"]
+    first.topology.addBond(sulfurs[0], sulfurs[1])
+    return first
+
+
 # ---------------------------------------------------------------------------
 # A side chain under each of its names, and the order of the sites
 # ---------------------------------------------------------------------------
@@ -157,6 +171,285 @@ def test_the_sites_of_a_peptide_with_termini_come_in_the_order_of_the_residues(f
     ids = [atom.id for atom in modeller.topology.atoms()]
     assert len(set(ids)) == len(ids)
     assert C_DUMMIES <= {a.name for a in list(modeller.topology.residues())[3].atoms()}
+
+
+# ---------------------------------------------------------------------------
+# The pH the structure is prepared for
+# ---------------------------------------------------------------------------
+
+def _all_kinds():
+    """The six side chains that titrate and one terminus of each kind, side by side."""
+    return _side_by_side(_pdb("ALA-NME.pdb"), *(_capped(name) for name in ("ASP", "GLU", "HIS", "LYS", "CYS", "TYR")),
+                         _pdb("ACE-ALA.pdb"))
+
+
+@pytest.mark.parametrize("pH, states", [
+    # ALA's amine, ASP, GLU, HIS, LYS, CYS, TYR, ALA's carboxyl
+    (None, [0, 0, 0, 0, 0, 0, 0, 0]),
+    (2.0, [0, 1, 1, 0, 0, 0, 0, 1]),
+    (7, [0, 0, 0, 2, 0, 0, 0, 0]),                       # the histidine as HIE, its favoured tautomer
+    (12.0, [1, 0, 0, 2, 1, 1, 1, 0]),
+])
+def test_each_site_starts_in_the_state_its_model_pka_favours(ff, pH, states):
+    given = _all_kinds()
+    modeller = CpHModeller(given.topology, given.positions)
+    modeller.addTitratableHydrogens(ff, termini=True, pH=pH, platform=REFERENCE)
+    sites = modeller.getTitrationSites()
+    assert [s.referenceKey for s in sites] == ["NTERM", "AS4", "GL4", "HIP", "LYS", "CYS", "TYR", "CTERM"]
+    assert [s.currentState for s in sites] == states
+    # Every proton of every state is in the structure whatever the pH is, also those that OpenMM's
+    # rules would leave out: HZ3 of a lysine above pH 10, HG of a cysteine above 8.5.
+    assert _fit(modeller, sites)
+    names = {residue.name: {a.name for a in residue.atoms()} for residue in modeller.topology.residues()}
+    assert "HZ3" in names["LYS"] and "HG" in names["CYS"] and {"HD1", "HE2"} <= names["HIP"]
+    # and the state stays with its residue through what is done to the structure afterwards
+    modeller.delete([next(modeller.topology.chains())])
+    assert [s.currentState for s in modeller.getTitrationSites()] == states[1:]
+
+
+def test_the_state_a_ph_favours_is_the_one_the_acceptance_favours(ff):
+    # The bias of a move, without reference energies, is the free energy of a model compound's form
+    # over another's: no move away from the state chosen lowers it, at any pH.
+    from protonica.moves import Proposal
+    from protonica.titration import protonationBias
+    from protonica.titration_data import favouredState, modelPKas
+    given = _all_kinds()
+    modeller = CpHModeller(given.topology, given.positions)
+    modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE)
+    sites, pKas = modeller.getTitrationSites(), modelPKas()
+    blank = {"residues": {site.referenceKey: {"default": 0.0} for site in sites}}
+    rt = u.MOLAR_GAS_CONSTANT_R * (298.15 * u.kelvin)
+    seen = set()
+    for pH in np.arange(0.0, 14.01, 0.25):
+        for k, site in enumerate(sites):
+            chosen = favouredState(site, pKas, pH)
+            seen.add((site.referenceKey, chosen))
+            for other in range(len(site.protonationStates)):
+                if other == chosen:
+                    continue
+                move = Proposal(sites=[k], oldStates=[chosen], newStates=[other])
+                bias = float(protonationBias(move, sites, pKas, blank, pH=pH, rtEnergy=rt) / rt)
+                assert bias > -1e-9, (site.referenceKey, pH, chosen, other)
+                assert bias > 1e-9 or other > chosen      # the first of those that weigh the same
+    assert len(seen) == 16                               # two forms of each: a histidine is never HID
+    pKas["residues"]["HIP"] = {"HD1": 7.1, "HE2": 6.5}   # AMBER's assignment has HID in its place
+    assert favouredState(sites[3], pKas, 9.0) == 1
+    del pKas["residues"]["HIP"]["HE2"]
+    with pytest.raises(ValueError, match="No model pKa is known for the proton HE2 of HIP"):
+        favouredState(sites[3], pKas, 9.0)
+    assert modelPKas()["residues"]["HIP"] == {"HD1": 6.5, "HE2": 7.1}          # a copy of the caller's own
+
+
+def test_a_residue_that_does_not_titrate_gets_the_hydrogens_of_the_ph(ff):
+    def prepared(pH, variants=None):
+        given = _side_by_side(*(_capped(name) for name in ("ASP", "HIS", "LYS", "CYS", "TYR")))
+        given.delete([a for a in given.topology.atoms() if a.element == app.element.hydrogen])
+        modeller = CpHModeller(given.topology, given.positions)
+        modeller.addTitratableHydrogens(ff, residues=["TYR"], pH=pH, variants=variants, platform=REFERENCE)
+        assert [s.residueName for s in modeller.getTitrationSites()] == ["TYR"]
+        held = {residue.name: {a.name for a in residue.atoms()} for residue in modeller.topology.residues()}
+        return [name for name, proton in (("ASP", "HD2"), ("LYS", "HZ3"), ("CYS", "HG")) if proton in held[name]] \
+            + sorted({"HD1", "HE2"} & held["HIS"])
+
+    assert prepared(3.0) == ["ASP", "LYS", "CYS", "HD1", "HE2"]
+    at_seven = prepared(7.0)
+    assert at_seven[:2] == ["LYS", "CYS"] and len(at_seven) == 3        # one tautomer of the histidine
+    assert prepared(None)[:2] == ["LYS", "CYS"]
+    assert "LYS" not in prepared(11.0)
+    # a variant says it whatever the pH is
+    variants = [None] * 15
+    variants[7] = "LYS"
+    assert "LYS" in prepared(11.0, variants)
+
+
+def _without_hydrogens(structure):
+    given = app.Modeller(structure.topology, structure.positions)
+    given.delete([a for a in given.topology.atoms() if a.element == app.element.hydrogen])
+    return given
+
+
+@pytest.mark.parametrize("end", ["N", "C"])
+@pytest.mark.parametrize("residue, proton, pH, charge", [
+    ("ASP", "HD2", 4.0, -1), ("GLU", "HE2", 4.0, -1), ("CYS", "HG", 9.0, 0), ("LYS", "HZ3", 10.5, 1),
+])
+def test_a_residue_at_a_chain_end_gets_a_form_that_the_force_field_has_there(ff, amber10, residue, proton, pH,
+                                                                             charge, end):
+    # The force fields have residue templates of ASH, GLH, CYM and LYN inside a chain only, and OpenMM
+    # gives those forms at a chain end as well: "No template found".
+    def prepared(forcefield, pH, structure=None, **selection):
+        given = _without_hydrogens(_terminal_peptide(residue, end)) if structure is None else structure
+        modeller = CpHModeller(given.topology, given.positions)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            modeller.addTitratableHydrogens(forcefield, residues=[], pH=pH, platform=REFERENCE, **selection)
+        return modeller, [str(w.message) for w in caught]
+
+    def held(modeller):
+        return {a.name for a in _residue_named(modeller.topology, residue).atoms()}
+
+    for forcefield, termini in ((ff, False), (ff, True), (amber10, False)):
+        ordinary, warned = prepared(forcefield, 7.0, termini=termini)
+        assert not warned
+        modeller, warned = prepared(forcefield, pH, termini=termini)
+        assert len(warned) == 1 and f"for the form that pH {pH:g} gives them" in warned[0]
+        assert f"['{residue} {1 if end == 'N' else 2} " in warned[0] and warned[0].endswith(f"of pH 7 ({residue}).")
+        assert held(modeller) == held(ordinary)
+        assert len(modeller.getTitrationSites()) == termini
+        system = forcefield.createSystem(modeller.topology)
+        nonbonded = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
+        total = sum(nonbonded.getParticleParameters(i)[0].value_in_unit(u.elementary_charge)
+                    for i in range(system.getNumParticles()))
+        assert total == pytest.approx(charge + (1 if end == "N" else -1), abs=1e-4)
+    # A form that is asked for is the caller's to answer for, ...
+    given = _without_hydrogens(_terminal_peptide(residue, end))
+    other = {"ASP": "ASH", "GLU": "GLH", "CYS": "CYX", "LYS": "LYN"}[residue]
+    with pytest.raises(ValueError, match="No template found"):
+        prepared(ff, pH, given, variants=[other if r.name == residue else None for r in given.topology.residues()])
+    # ... and a hydrogen that the structure came with is kept, so the pH has nothing to choose.
+    if residue in ("CYS", "LYS"):
+        modeller, warned = prepared(ff, pH, _terminal_peptide(residue, end))
+        assert not warned and proton in held(modeller)
+
+
+def test_the_forms_that_openmm_chooses_by_the_ph_are_those_of_its_hydrogen_definitions(ff):
+    given = _capped("ASP")
+    app.Modeller(given.topology, given.positions).addHydrogens()               # which reads them
+    chosen = {}
+    for name, definition in app.Modeller._residueHydrogens.items():
+        for hydrogen in definition.hydrogens:
+            if hydrogen.maxph != float("inf"):
+                assert name not in chosen
+                chosen[name] = (hydrogen.name, hydrogen.maxph)
+                assert (name in hydrogen.variants) == (7.0 <= hydrogen.maxph)  # the plain name is the form of pH 7
+    assert chosen == {name: (hydrogen, highest) for name, (hydrogen, highest, _) in _FORMS_BY_PH.items()}
+    # and the force field has the other form inside a chain, under the name it is looked for by
+    for name, (_, _, form) in _FORMS_BY_PH.items():
+        assert {form, "N" + name, "C" + name} <= set(ff._templates)
+
+
+def test_a_chain_end_is_left_to_the_ph_where_the_force_field_has_the_form_or_none_is_chosen(ff, monkeypatch):
+    lysine = _without_hydrogens(_terminal_peptide("LYS", "N"))
+    assert [r.name for r in _formsWithoutTemplate(lysine.topology, lysine.positions, ff, 11.0)] == ["LYS"]
+    assert _formsWithoutTemplate(lysine.topology, lysine.positions, ff, 7.0) == []
+    inside = _without_hydrogens(_capped("LYS"))
+    assert _formsWithoutTemplate(inside.topology, inside.positions, ff, 11.0) == []
+    monkeypatch.setitem(ff._templates, "CLYN", None)                           # of the other end
+    assert [r.name for r in _formsWithoutTemplate(lysine.topology, lysine.positions, ff, 11.0)] == ["LYS"]
+    monkeypatch.setitem(ff._templates, "NLYN", None)
+    assert _formsWithoutTemplate(lysine.topology, lysine.positions, ff, 11.0) == []
+    # a sulfur that is bonded to another residue has no hydrogen at any pH
+    cystine = _without_hydrogens(_terminal_cystine())
+    assert _formsWithoutTemplate(cystine.topology, cystine.positions, ff, 9.0) == []
+    modeller = CpHModeller(cystine.topology, cystine.positions)
+    modeller.addTitratableHydrogens(ff, residues=[], pH=9.0, platform=REFERENCE)
+    assert not [a for a in modeller.topology.atoms() if a.name == "HG"]
+
+
+@pytest.mark.parametrize("pH, error, message", [
+    ("7", TypeError, "pH"), (True, TypeError, "pH"), (float("nan"), ValueError, "pH"),
+    (float("inf"), ValueError, "pH"),
+])
+def test_a_ph_that_is_none_is_refused_and_nothing_is_changed(ff, pH, error, message):
+    given = _capped("HIS")
+    modeller = CpHModeller(given.topology, given.positions)
+    before = _described(modeller.topology)
+    with pytest.raises(error, match=message):
+        modeller.addTitratableHydrogens(ff, pH=pH, platform=REFERENCE)
+    assert _described(modeller.topology) == before
+    modeller.addTitratableHydrogens(ff, pH=7.0, platform=REFERENCE)
+    assert [s.currentState for s in modeller.getTitrationSites()] == [2]
+
+
+def test_a_proton_without_a_model_pka_leaves_the_modeller_as_it_was(ff, monkeypatch):
+    given = _capped("HIS")
+    modeller = CpHModeller(given.topology, given.positions)
+    before = _described(modeller.topology)
+    monkeypatch.setattr(modeller_module, "modelPKas", lambda: {"residues": {"HIP": {"HD1": 6.5}}})
+    with pytest.raises(ValueError, match="No model pKa is known for the proton HE2 of HIP"):
+        modeller.addTitratableHydrogens(ff, pH=7.0, platform=REFERENCE)
+    assert _described(modeller.topology) == before
+    modeller.addTitratableHydrogens(ff, platform=REFERENCE)              # without a pH none is asked for
+    assert [s.currentState for s in modeller.getTitrationSites()] == [0]
+
+
+def test_a_simulation_starts_in_the_states_of_the_ph(amber10):
+    from protonica.cphsimulation import CpHSimulation
+    given = _side_by_side(_capped("HIS"), _capped("ASP"))
+    modeller = CpHModeller(given.topology, given.positions)
+    modeller.addTitratableHydrogens(amber10, pH=7.0, platform=REFERENCE)
+    sites = modeller.getTitrationSites()
+    integrator = mm.LangevinMiddleIntegrator(300 * u.kelvin, 1 / u.picosecond, 2 * u.femtosecond)
+    simulation = CpHSimulation(modeller.topology, amber10.createSystem(modeller.topology), integrator, sites,
+                               pH=7.0, platform=REFERENCE,
+                               referenceEnergies="amber10_tip3p/charge_accumulation.json")
+    simulation.context.setPositions(modeller.positions)
+    # the states that the Context holds, read back from it, and the charges of a neutral histidine
+    assert simulation.protonation.pullCurrentState() == [2, 0]
+    held = {name: charge for name, charge in zip(sites[0].getAtomNames(), simulation.protonation.getCharges(0))}
+    assert held["HD1"] == 0.0 and held["HE2"] != 0.0
+    assert sum(held.values()) == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("pH, ions", [
+    # ASP, GLU, HIS and LYS: the charge of the residue templates is -1 -1 +1 +1
+    (None, {}),
+    (2.0, {"CL": 2}),                                     # both acids start protonated
+    (7.0, {"NA": 1}),                                     # the histidine starts as HIE
+])
+def test_the_ions_neutralize_the_states_that_the_sites_start_in(pH, ions):
+    forcefield = CpHForceField(FF19SB_CONSTPH, "amber19/opc3.xml")
+    given = _side_by_side(*(_capped(name) for name in ("ASP", "GLU", "HIS", "LYS")), spacing=1.2)
+    modeller = CpHModeller(given.topology, given.positions)
+    modeller.addTitratableHydrogens(forcefield, pH=pH, platform=REFERENCE)
+    states = [s.currentState for s in modeller.getTitrationSites()]
+    modeller.addSolvent(forcefield, model="opc3", padding=0.3 * u.nanometer)
+    names = [r.name for r in modeller.topology.residues()]
+    assert {name: names.count(name) for name in ("CL", "NA") if name in names} == ions
+    sites = modeller.getTitrationSites()
+    assert [s.currentState for s in sites] == states
+    solute = sum(atom.nonbondedParams.charge for site in sites for atom in site.getCurrentState().atoms)
+    assert solute + ions.get("NA", 0) - ions.get("CL", 0) == pytest.approx(0.0, abs=1e-4)
+    # What the count rests on where nothing is said: a residue template has its first state's charge.
+    system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME, nonbondedCutoff=0.6 * u.nanometer)
+    nonbonded = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
+    for site in sites:
+        first = [(atom.index, atom.nonbondedParams.charge) for atom in site.protonationStates[0].atoms]
+        assert sum(nonbonded.getParticleParameters(i)[0].value_in_unit(u.elementary_charge) for i, _ in first) == \
+            pytest.approx(sum(charge for _, charge in first), abs=1e-5)
+
+
+def test_the_force_field_is_handed_on_as_it_is_where_every_site_starts_in_its_first_state(ff, monkeypatch):
+    # To the methods that count a charge to neutralize it: addSolvent and addMembrane.
+    handed = []
+    for name in ("addSolvent", "addMembrane"):
+        monkeypatch.setattr(app.Modeller, name, lambda self, forcefield, *args, **kwargs: handed.append(forcefield))
+
+    def asked(modeller):
+        handed.clear()
+        modeller.addSolvent(ff)
+        modeller.addSolvent(forcefield=ff, padding=1.0)
+        modeller.addMembrane(ff, "POPC")
+        modeller.addMembrane(forcefield=ff)
+        return list(handed)
+
+    given = _side_by_side(_capped("ASP"), _capped("HIS"))
+    modeller = CpHModeller(given.topology, given.positions)
+    assert asked(modeller) == [ff] * 4                     # nothing titrates yet
+    modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+    assert asked(modeller) == [ff] * 4
+    modeller = CpHModeller(given.topology, given.positions)
+    modeller.addTitratableHydrogens(ff, pH=7.0, platform=REFERENCE)            # the histidine as HIE
+    for counting in asked(modeller):
+        assert counting is not ff and counting.protonationStates is ff.protonationStates
+        for topology, charge in ((modeller.topology, -1.0), (_capped("LYS").topology, 1.0)):
+            system = counting.createSystem(topology, nonbondedMethod=app.NoCutoff, constraints=app.HBonds)
+            assert system.getNumConstraints() > 0
+            nonbonded = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
+            parameters = [nonbonded.getParticleParameters(i) for i in range(system.getNumParticles())]
+            assert sum(p[0].value_in_unit(u.elementary_charge) for p in parameters) == pytest.approx(charge, abs=1e-4)
+            ordinary = ff.createSystem(topology)
+            plain = next(f for f in ordinary.getForces() if isinstance(f, mm.NonbondedForce))
+            assert [p[1:] for p in parameters] == [plain.getParticleParameters(i)[1:] for i in range(len(parameters))]
 
 
 # ---------------------------------------------------------------------------
@@ -534,16 +827,10 @@ def test_a_cysteine_in_a_disulfide_bond_is_left_out_of_a_name_and_refused_as_an_
 
 
 def test_a_cystine_at_a_chain_end_titrates_neither_way(ff):
-    # two C-terminal cysteines bonded through their SG: the side chains are at chain ends, and the
-    # termini are cystine's, for which the force field has no four-placement template
-    first, second = _terminal_peptide("CYS", "C"), _terminal_peptide("CYS", "C")
-    for structure in (first, second):
-        structure.delete([a for a in structure.topology.atoms() if a.name == "HG"])
-    shifted = [mm.Vec3(p.x + 0.4, p.y, p.z) for p in second.positions.value_in_unit(u.nanometer)] * u.nanometer
-    first.add(second.topology, shifted)
-    sulfurs = [a for a in first.topology.atoms() if a.name == "SG"]
-    first.topology.addBond(sulfurs[0], sulfurs[1])
-    modeller = CpHModeller(first.topology, first.positions)
+    # the side chains are at chain ends, and the termini are cystine's, for which the force field has
+    # no four-placement template
+    given = _terminal_cystine()
+    modeller = CpHModeller(given.topology, given.positions)
     with pytest.warns(UserWarning, match="at chain ends") as caught:
         modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE)
     assert len(caught) == 1 and modeller.getTitrationSites() == []

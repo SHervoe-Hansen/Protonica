@@ -52,13 +52,14 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 import numpy as np
 import openmm
-from openmm import Context, LocalEnergyMinimizer, Platform, Vec3, VerletIntegrator, app
+from openmm import Context, LocalEnergyMinimizer, NonbondedForce, Platform, Vec3, VerletIntegrator, app
 # openmm.unit defines its units dynamically, so static analysis cannot see these names
 # noinspection PyUnresolvedReferences
 from openmm.unit import Quantity, nanometer
 
+from ._quantities import checkedPH
 from .cphforcefield import CpHForceField
-from .titration_data import ProtonationState, TitrationSite
+from .titration_data import ProtonationState, TitrationSite, favouredState, modelPKas
 
 __all__ = ["CpHModeller", "TITRATABLE_NAME_MAP"]
 
@@ -117,6 +118,14 @@ HISTIDINE_CPH_NAME = "HIP"
 #: 8.5 no HG), and a site needs every proton its states name. Tyrosine has no variants, and AS4 and
 #: GL4 have definitions of their own (``data/carboxylprotons.xml``).
 _FORCED_VARIANTS: Dict[str, str] = {HISTIDINE_CPH_NAME: "HIP", "LYS": "LYS", "CYS": "CYS"}
+
+#: The residues whose form ``Modeller.addHydrogens`` chooses by its pH alone: the hydrogen that
+#: decides it, the highest pH at which it is added, and AMBER's name of the form that is not the one
+#: of pH 7. AMBER's force fields have residue templates of those four forms inside a chain and none
+#: at a chain end (see :func:`_formsWithoutTemplate`).
+_FORMS_BY_PH: Dict[str, Tuple[str, float, str]] = {
+    "ASP": ("HD2", 4.4, "ASH"), "GLU": ("HE2", 4.4, "GLH"), "CYS": ("HG", 8.5, "CYM"), "LYS": ("HZ3", 10.0, "LYN"),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -582,7 +591,7 @@ def _missingStateAtoms(forcefield: CpHForceField, residue: app.Residue, template
 
 
 def _buildTitrationSite(forcefield: CpHForceField, residue: app.Residue,
-                        template: Optional[str] = None) -> TitrationSite:
+                        template: Optional[str] = None, currentState: int = 0) -> TitrationSite:
     """
     Construct a single :class:`~protonica.titration_data.TitrationSite` from a residue of a topology.
 
@@ -600,6 +609,8 @@ def _buildTitrationSite(forcefield: CpHForceField, residue: app.Residue,
     template : str, optional
         The residue template whose states the site takes, if not the residue's name (a
         terminus: ``"NALA"``, ``"CALA4"``, ...). The site is named after it and takes its family.
+    currentState : int, default=0
+        The index of the state that the site starts in.
 
     Raises
     ------
@@ -626,7 +637,7 @@ def _buildTitrationSite(forcefield: CpHForceField, residue: app.Residue,
         residueIndex=residue.index,
         residueName=name,
         protonationStates=states,
-        currentState=0,
+        currentState=currentState,
         family=forcefield.getResidueFamily(name),
     )
 
@@ -1102,6 +1113,33 @@ def _plainChainEnds(topology: app.Topology, positions: List[Vec3]
     return topology, positions, renamed
 
 
+def _formsWithoutTemplate(topology: app.Topology, positions: Sequence[Vec3], forcefield: CpHForceField,
+                          pH: float) -> List[app.Residue]:
+    """
+    The residues at chain ends that ``Modeller.addHydrogens`` gives a form at this pH which the force
+    field has no residue template of there, so that it stops at them ("No template found"): with
+    AMBER's force fields an aspartate and a glutamate up to pH 4.4, a cysteine above 8.5 and a
+    lysine above 10.
+
+    A residue that has the hydrogen already keeps it at every pH and is not among them, nor is a
+    cysteine whose sulfur is bonded to another residue, which has no form to choose.
+    """
+    graph = _bondGraph(topology)
+    ends = _chainEnds(topology, positions, graph)
+    templates = getattr(forcefield, "_templates", {})
+    found = []
+    for residue in topology.residues():
+        if residue.index not in ends or residue.name not in _FORMS_BY_PH:
+            continue
+        hydrogen, highest, form = _FORMS_BY_PH[residue.name]
+        if (pH <= highest) == (7.0 <= highest) or any(end + form in templates for end in ends[residue.index]):
+            continue
+        atoms = {a.name: a.index for a in residue.atoms()}
+        if hydrogen not in atoms and atoms.get("SG") not in graph[1]:
+            found.append(residue)
+    return found
+
+
 class _Prepared(NamedTuple):
     """A residue that was made titratable."""
     #: the residue, in the modeller's topology as it is now
@@ -1112,6 +1150,8 @@ class _Prepared(NamedTuple):
     template: Optional[str]
     #: the names of the atoms it was left with
     atoms: frozenset
+    #: the index of the protonation state its site starts in
+    state: int = 0
 
 
 def _key(residue: app.Residue) -> Tuple[Any, Any, Any]:
@@ -1255,7 +1295,7 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
               indices: Sequence[int], termini: Sequence[Tuple[int, str]], *,
               platform: Optional[Platform] = None, addHydrogens: bool = True, fixOrientation: bool = True,
               relax: bool = True, variants: Optional[Sequence[Optional[str]]] = None,
-              residueTemplates: Optional[Dict[int, str]] = None
+              residueTemplates: Optional[Dict[int, str]] = None, pH: float = 7.0
               ) -> Tuple[app.Topology, List[Vec3], List[_Prepared]]:
     """
     A structure with the selected residues and termini made titratable.
@@ -1269,7 +1309,8 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
     ``variants`` holds one entry for each residue, as ``Modeller.addHydrogens`` takes it: the
     variant of a residue that is not selected as a side chain, or ``None``. ``residueTemplates`` is
     ``{residue index: template name}`` for residues that are not selected. Both are taken as
-    checked (:meth:`CpHModeller._given`).
+    checked (:meth:`CpHModeller._given`). ``pH`` is the one that ``Modeller.addHydrogens`` chooses
+    by where no variant is given: every selected side chain is given one, or has none to choose.
     """
     indices, termini = _checkedSelection(topology, positions, forcefield, indices, termini)
     _checkedAtoms(topology, forcefield, indices, termini)
@@ -1333,7 +1374,7 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
     if addHydrogens:
         before = topology
         named = {"residueTemplates": {residues[i]: name for i, name in given.items()}} if given else {}
-        used = scratch.addHydrogens(forcefield, variants=variants, platform=platform, **named)
+        used = scratch.addHydrogens(forcefield, pH=pH, variants=variants, platform=platform, **named)
         # Modeller.addHydrogens passes over a residue that it has no hydrogen definitions for, and
         # with it over the residue's variant, without a word: it reports no variant for it.
         unused = [i for i, variant in enumerate(variants) if variant is not None and used[i] is None]
@@ -1415,7 +1456,7 @@ class CpHModeller(app.Modeller):
         pdb = PDBFile("protein.pdb")
         forcefield = CpHForceField("ff19SB-constph.xml", "amber19/opc.xml")
         modeller = CpHModeller(pdb.topology, pdb.positions)
-        modeller.addTitratableHydrogens(forcefield, residues=["ASP", "GLU", "HIS"], termini=True)
+        modeller.addTitratableHydrogens(forcefield, residues=["ASP", "GLU", "HIS"], termini=True, pH=7.0)
         modeller.addSolvent(forcefield, model="opc", padding=1.0*nanometer, ionicStrength=0.15*molar)
         system = forcefield.createSystem(modeller.topology, nonbondedMethod=PME, constraints=HBonds)
         sites = modeller.getTitrationSites()
@@ -1551,7 +1592,8 @@ class CpHModeller(app.Modeller):
 
     # ------------------------------------------------------------------ making it titratable
     def addTitratableHydrogens(self, forcefield: CpHForceField, residues=None, termini=False,
-                               platform: Optional[Platform] = None, variants=None, residueTemplates=None) -> None:
+                               pH: Optional[float] = None, platform: Optional[Platform] = None, variants=None,
+                               residueTemplates=None) -> None:
         """
         Make residues and chain termini titratable, and add the hydrogens of the whole structure.
 
@@ -1559,7 +1601,7 @@ class CpHModeller(app.Modeller):
         histidine HIP) and all the protons that their protonation states name: an aspartate its
         four dummy carboxyl protons, a histidine both ring protons, a C terminus two dummies on each
         carboxyl oxygen. Every other residue gets the hydrogens that ``Modeller.addHydrogens`` gives
-        it at pH 7. Afterwards :meth:`getTitrationSites` hands out the sites.
+        it at ``pH``. Afterwards :meth:`getTitrationSites` hands out the sites.
 
         It may be called once on a modeller. A call that raises leaves the modeller as it was, and
         may be made again.
@@ -1595,6 +1637,17 @@ class CpHModeller(app.Modeller):
             C terminus needs its second carboxyl oxygen (OXT). A residue carries one site, so the
             two termini of a one-residue chain cannot both titrate: ``True`` leaves them out with a
             warning.
+        pH : float, optional
+            The pH that the structure is prepared for. The residues that do not titrate get the
+            hydrogens that ``Modeller.addHydrogens`` gives them at it, and each titration site
+            starts in the protonation state that its model pKa favours at it
+            (``protonica/data/pKa.json``): at pH 7 an aspartate and a glutamate deprotonated, a
+            lysine, a cysteine and a tyrosine protonated, a histidine as HIE. The structure holds
+            every proton of a site's states whatever the pH is. With ``None`` (the default) the
+            residues that do not titrate get the hydrogens of pH 7, and each site starts in the
+            first state the force field lists for it: as at pH 7, but a histidine doubly
+            protonated. This is where a run starts and not the pH it runs at, which is the ``pH=``
+            of :class:`~protonica.cphsimulation.CpHSimulation`.
         platform : openmm.Platform, optional
             The platform on which the hydrogens are placed. ``Modeller.addHydrogens`` makes a
             Context on it (on the fastest one there is, if none is given) and the relaxation of the
@@ -1610,7 +1663,7 @@ class CpHModeller(app.Modeller):
             The forms of the residues that do not titrate, as ``Modeller.addHydrogens`` takes them:
             one entry for each residue of ``modeller.topology``, the name of a variant (``"HID"``,
             ``"HIE"``, ``"HIP"``, ``"ASH"``, ``"GLH"``, ``"LYN"``, ``"CYX"``) or ``None`` where the
-            rules of pH 7 are to choose. A residue whose side chain is selected is given all its
+            pH is to choose. A residue whose side chain is selected is given all its
             protons: its entry has to be ``None``, or the variant that says the same (``"HIP"``,
             ``"LYS"``, ``"CYS"``). The entry of a residue whose terminus is selected chooses the
             form of its side chain and with it the residue template of the site: an N-terminal
@@ -1627,8 +1680,8 @@ class CpHModeller(app.Modeller):
         ------
         TypeError
             If ``forcefield`` is no :class:`~protonica.cphforcefield.CpHForceField`, or ``residues``,
-            ``termini``, ``variants`` or ``residueTemplates`` is not of the forms above (a single
-            name or residue is not a list; a residue index is not a residue).
+            ``termini``, ``pH``, ``variants`` or ``residueTemplates`` is not of the forms above (a
+            single name or residue is not a list; a residue index is not a residue).
         ValueError
             If a name is none that titrates, or the force field has no states for it; if a residue
             is not of this modeller's topology, does not titrate, is at a chain end or in a
@@ -1669,10 +1722,14 @@ class CpHModeller(app.Modeller):
         therefore passes through unchanged.
 
         A residue that is not selected takes the form of its entry in ``variants``. Without one it
-        keeps the hydrogens it has and gets those of pH 7 that it lacks: a histidine that arrives
-        as HID or HIE is kept, and so is a protonated aspartate or glutamate, but a form that lacks
-        a proton of pH 7 is not (a neutral lysine gets its third proton, a thiolate its HG: give
-        ``"LYN"`` or ``"CYX"`` for it).
+        keeps the hydrogens it has and gets those of the pH that it lacks. So at pH 7 a histidine
+        that arrives as HID or HIE is kept, and so is a protonated aspartate or glutamate, but a
+        form that lacks a proton of that pH is not (a neutral lysine gets its third proton, a
+        thiolate its HG: give ``"LYN"`` or ``"CYX"`` for it). OpenMM's rules are: an aspartate and a
+        glutamate are protonated up to pH 4.4, a histidine doubly up to 6.5, a cysteine up to 8.5 and
+        a lysine up to 10. The force field needs a residue template for each form that comes of it. At a
+        chain end the bundled ones have none of a protonated aspartate or glutamate, a thiolate or a
+        neutral lysine: such a residue gets its form of pH 7 there, and a warning names it.
 
         A variant is a form of the residue it is given for, under that residue's plain name:
         ``"HID"``, ``"HIE"`` and ``"HIP"`` of a residue named HIS. A residue that is itself named
@@ -1702,17 +1759,30 @@ class CpHModeller(app.Modeller):
         call, ``modeller.addHydrogens()`` and ``modeller.addExtraParticles(forcefield)``, or take
         them out (``modeller.deleteWater()``).
 
-        ``Modeller.addSolvent(neutralize=True)`` counts the charges of the force field's residue
-        templates, which for a titratable residue are those of its first protonation state.
+        :meth:`addSolvent` and ``addMembrane`` afterwards count each site in the state it starts in
+        when they neutralize the structure: at pH 2 an aspartate that starts protonated is given no
+        counterion.
         """
         if not isinstance(forcefield, CpHForceField):
             raise TypeError(
                 f"forcefield has to be a protonica CpHForceField, which holds the protonation states; "
                 f"got {type(forcefield).__name__}.")
+        pH = checkedPH(pH)
         self._refuseIfCalled()
         topology, positions, plain = self._workingCopy()
         indices, ends, notes = self._selection(topology, positions, forcefield, residues, termini, plain)
         variants, templates = self._given(topology, forcefield, indices, ends, variants, residueTemplates)
+        prepared_for = 7.0 if pH is None else pH
+        without = [r for r in _formsWithoutTemplate(topology, positions, forcefield, prepared_for)
+                   if variants is None or variants[r.index] is None]
+        if without:
+            variants = [None] * topology.getNumResidues() if variants is None else variants
+            for residue in without:
+                variants[residue.index] = residue.name
+            notes.append(
+                f"The residues {[_label(r) for r in without]} are at chain ends, where the force field has no "
+                f"residue template for the form that pH {prepared_for:g} gives them: they are prepared in the "
+                f"form of pH 7 ({' and '.join(sorted({r.name for r in without}))}).")
         gaps = _gaps(topology, positions)
         if gaps:
             notes.append(
@@ -1724,7 +1794,8 @@ class CpHModeller(app.Modeller):
         for note in notes:                               # a call that is refused above has warned of nothing
             _warn(note)
         self._commit(*_prepared(topology, positions, forcefield, indices, ends, platform=platform,
-                                variants=variants, residueTemplates=templates), forcefield)
+                                variants=variants, residueTemplates=templates, pH=prepared_for),
+                     forcefield, pH)
 
     def _addTitratableHydrogens(self, forcefield: CpHForceField, indices: Sequence[int],
                                 termini: Sequence[Tuple[int, str]] = (), *,
@@ -1857,11 +1928,14 @@ class CpHModeller(app.Modeller):
         return variants, templates
 
     def _commit(self, topology: app.Topology, positions: List[Vec3], entries: List[_Prepared],
-                forcefield: CpHForceField) -> None:
+                forcefield: CpHForceField, pH: Optional[float] = None) -> None:
         """Take over a prepared structure. The sites are built once here, so a call that returns has
-        them; nothing of the modeller is changed before they are."""
-        for entry in entries:
-            _buildTitrationSite(forcefield, entry.residue, entry.template)
+        them; nothing of the modeller is changed before they are. With a pH, each starts in the state
+        that its model pKa favours at it."""
+        sites = [_buildTitrationSite(forcefield, entry.residue, entry.template) for entry in entries]
+        if pH is not None:
+            pKas = modelPKas()
+            entries = [entry._replace(state=favouredState(site, pKas, pH)) for entry, site in zip(entries, sites)]
         self._inside += 1
         try:
             self.topology = topology
@@ -2040,7 +2114,8 @@ class CpHModeller(app.Modeller):
         -------
         list of TitrationSite
             One per selected residue, in the order of the residues in the topology, each holding
-            the indices that its atoms have in ``modeller.topology`` now. The side chain of a
+            the indices that its atoms have in ``modeller.topology`` now and the state it starts in
+            (``currentState``; see ``pH`` of :meth:`addTitratableHydrogens`). The side chain of a
             residue is named by the residue (``"AS4"``, ``"HIP"``), a terminus by its residue
             template (``"NALA"``, ``"CALA4"``). The list is built anew at each call, so the sites of
             one call are not those of another.
@@ -2105,7 +2180,8 @@ class CpHModeller(app.Modeller):
                     f"given the hydrogens of one; a histidine that was given its second ring proton; a "
                     f"proton that was taken off and added again under another name). Prepare the structure "
                     f"again, in a new one: CpHModeller(modeller.topology, modeller.positions).")
-        sites = [_buildTitrationSite(self._forcefield, entry.residue, entry.template) for entry in self._entries]
+        sites = [_buildTitrationSite(self._forcefield, entry.residue, entry.template, entry.state)
+                 for entry in self._entries]
         return sorted(sites, key=lambda site: site.residueIndex)
 
     # ------------------------------------------------------------------ Modeller's methods
@@ -2137,11 +2213,17 @@ class CpHModeller(app.Modeller):
             self._inside -= 1
             self._kept = None
 
+    def _counting(self, forcefield):
+        """The force field for a method that counts the structure's charge to neutralize it: the one
+        given, unless a site starts in another state than its first, whose charge its residue template
+        has (:class:`_StartStates`)."""
+        return _StartStates(forcefield, self) if any(entry.state for entry in self._entries or ()) else forcefield
+
     @functools.wraps(app.Modeller.addSolvent)
     def addSolvent(self, forcefield, model="tip3p", *args, **kwargs):
         self._inside += 1
         try:
-            return super().addSolvent(forcefield, _WATER_BOXES.get(model, model), *args, **kwargs)
+            return super().addSolvent(self._counting(forcefield), _WATER_BOXES.get(model, model), *args, **kwargs)
         finally:
             self._inside -= 1
 
@@ -2154,15 +2236,48 @@ class CpHModeller(app.Modeller):
         ``'tip4pew'`` (with its virtual site) and as ``'tip3p'``, and its molecules take the model's
         own geometry when the simulation applies the constraints of the force field (rigid water,
         which is the default of ``createSystem``). The titration sites of a structure that was made
-        titratable are kept (see :meth:`getTitrationSites`).
+        titratable are kept (see :meth:`getTitrationSites`), and ``neutralize=True`` counts each of
+        them in the protonation state it starts in (``pH`` of :meth:`addTitratableHydrogens`).
         """) + "\n"
 
 
-def _followed(name: str):
+class _StartStates:
+    """
+    A force field for the methods of ``Modeller`` that count the charge of the structure: a System
+    that it makes of the modeller's topology holds each titration site in the state it starts in,
+    where a residue template has the charge of the first. All else is the force field's own.
+    """
+
+    def __init__(self, forcefield, modeller: CpHModeller) -> None:
+        self._forcefield = forcefield
+        self._modeller = modeller
+
+    def __getattr__(self, name: str):
+        return getattr(self._forcefield, name)
+
+    def createSystem(self, topology: app.Topology, *args, **kwargs):
+        system = self._forcefield.createSystem(topology, *args, **kwargs)
+        if topology is self._modeller.topology:
+            for force in system.getForces():
+                if not isinstance(force, NonbondedForce):
+                    continue
+                for site in self._modeller.getTitrationSites():
+                    for atom in site.getCurrentState().atoms:
+                        _, sigma, epsilon = force.getParticleParameters(atom.index)
+                        force.setParticleParameters(atom.index, atom.nonbondedParams.charge, sigma, epsilon)
+        return system
+
+
+def _followed(name: str, neutralizes: bool = False):
     """A method of ``Modeller`` that builds a new topology, wrapped so that the modeller knows the
-    topology it assigns is its own and keeps what it prepared."""
+    topology it assigns is its own and keeps what it prepared. One that ``neutralizes`` takes the
+    force field first, and is given one that counts the charge of the sites as they start."""
     @functools.wraps(getattr(app.Modeller, name))
     def method(self, *args, **kwargs):
+        if neutralizes and args:
+            args = (self._counting(args[0]),) + args[1:]
+        elif neutralizes and "forcefield" in kwargs:
+            kwargs["forcefield"] = self._counting(kwargs["forcefield"])
         self._inside += 1
         try:
             return getattr(super(CpHModeller, self), name)(*args, **kwargs)
@@ -2174,5 +2289,5 @@ def _followed(name: str):
 # (convertWater is deprecated in OpenMM: a later version without it still imports this module)
 for _name in ("add", "deleteWater", "convertWater", "addHydrogens", "addExtraParticles", "addMembrane"):
     if hasattr(app.Modeller, _name):
-        setattr(CpHModeller, _name, _followed(_name))
+        setattr(CpHModeller, _name, _followed(_name, neutralizes=_name == "addMembrane"))
 del _name
