@@ -57,7 +57,7 @@ sim.reporters.append(ProtonationReporter("asp_hybrid.pro", 250, systemName="ACE-
 sim.run(5_000_000)                                  # production: 10 ns, a record every 0.5 ps
 
 point = TitrationCurves.fromLogs("asp_hybrid.pro").sites[0].points[0]
-print(f"acceptance {sim.acceptanceRate:.2f}")
+print(sim.getTitrationStatistics())
 print(f"protonated fraction {point.fraction:.2f} +/- {point.sem:.2f}  ({point.verdict})")
 ```
 
@@ -132,7 +132,7 @@ sim.step(500_000)                                   # 1 ns of plain MD first: st
 sim.run(2_500_000)                                  # 5 ns of constant-pH equilibration
 sim.reporters.append(ProtonationReporter("hewl_pH4.pro", 250, systemName="HEWL"))
 sim.run(25_000_000)                                 # 50 ns of production
-print(f"acceptance {sim.acceptanceRate:.3f}")
+print(sim.getTitrationStatistics())
 ```
 
 Two things differ from a model compound. First, you choose which residues titrate; leaving out Lys,

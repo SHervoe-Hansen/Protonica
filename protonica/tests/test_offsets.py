@@ -561,7 +561,7 @@ def test_titration_sweeps_run_end_to_end():
 @pytest.mark.parametrize("target", [0, 1])
 def test_controller_setState_puts_state_into_context(target):
     sim = _chain_sim(currentState=0)
-    sim.protonation.setState(0, target, strict=False)
+    sim.protonation.setState(0, target)
     assert _energy_of(sim) == pytest.approx(_fresh_chain_energy(target), abs=1e-4)
     assert sim.protonation.getState(0) == target          # bookkeeping advances
 
@@ -594,7 +594,7 @@ def test_controller_never_calls_updateParametersInContext():
             return getattr(object.__getattribute__(self, "_real"), name)
 
     sim.protonation.nonbondedForce = _Guard(sim.nonbondedForce)
-    sim.protonation.setState(0, 1, strict=False)          # a switch
+    sim.protonation.setState(0, 1)                        # a switch
     sim.protonation.setStateVector([0])                   # an authoritative revert
     sim.protonation.pushCurrentState()                    # a re-assert
     assert sim.protonation.getState(0) == 0               # ended where setStateVector left it

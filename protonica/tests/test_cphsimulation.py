@@ -1,3 +1,4 @@
+import dataclasses
 import math
 import warnings
 from io import StringIO
@@ -12,6 +13,7 @@ from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import (createCpHMDIntegrator, ncmcOnDeviceSwitch,
                                   MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from protonica.ncmc import NCMCDriver, PropagationKernel, NCMCEngine
+from protonica.titration import TitrationStatistics
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 from protonica.moves import MoveSet
 from protonica.prescreen import InherentPKaPrescreen
@@ -1343,23 +1345,25 @@ def test_a_run_under_a_barostat_switches_at_fixed_volume():
     assert barostat.getFrequency() == 25                               # left as the caller set it
 
 
-def test_acceptance_rate_is_nan_before_any_move():
-    sim = _live_as4_sim(pH=7.0)
-    assert math.isnan(sim.acceptanceRate)
-
-
-def test_acceptance_counts_accumulate_over_a_run_and_reset():
+def test_the_statistics_of_the_moves_are_those_of_the_run_so_far():
     sim = _live_as4_sim(pH=7.0, seed=1234)                # deterministic attempt count
+    before = sim.getTitrationStatistics()
+    assert before == TitrationStatistics() and math.isnan(before.acceptanceRate)
     sim.titrationInterval = 2
     sim.run(60)
 
-    assert sim.titration.numAttempts > 0                   # non-null moves did occur
-    assert sim.titration.numAccepted <= sim.titration.numAttempts
-    assert 0.0 <= sim.acceptanceRate <= 1.0
+    statistics = sim.getTitrationStatistics()
+    assert statistics.numAttempts > 0                      # non-null moves did occur
+    assert statistics.numAccepted <= statistics.numAttempts == statistics.numSwitches     # (no pre-screen)
+    assert statistics == TitrationStatistics(sim.titration.numAttempts, sim.titration.numSwitches,
+                                             sim.titration.numAccepted)
+    assert before == TitrationStatistics()                 # what was returned does not follow the run
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        statistics.numAttempts = 0                         # ... and nothing is reset by writing into it
 
-    sim.resetAcceptanceCounts()
-    assert sim.titration.numAttempts == 0
-    assert math.isnan(sim.acceptanceRate)
+    sim.resetTitrationStatistics()
+    assert sim.getTitrationStatistics() == TitrationStatistics()
+    assert statistics.numAttempts > 0
 
 
 # ---------------------------------------------------------------------------

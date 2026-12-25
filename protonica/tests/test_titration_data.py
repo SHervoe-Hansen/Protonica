@@ -140,12 +140,6 @@ def test_get_random_state_never_returns_current_with_many_states():
     assert drawn == {0, 1, 3}             # every other state is reachable
 
 
-def test_repr_contains_identity(site: TitrationSite):
-    text = repr(site)
-    assert "residueName='TEST'" in text          # string values are now quoted (repr-correct)
-    assert "residueIndex=0" in text
-
-
 # =========================================================
 # TitrationData indexed accessors
 # =========================================================

@@ -20,7 +20,7 @@ from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
 from protonica.referenceenergies import ReferenceEnergies
 from protonica.tests._offset_reads import effective_charge
-from protonica.titration import assignMacrostates, protonationBias, _toggling_protons
+from protonica.titration import TitrationStatistics, assignMacrostates, protonationBias, _toggling_protons
 from protonica.titration_data import ProtonationState, TitrationSite, Atom, NonBondedParams
 from protonica.moves import Proposal, MoveSet
 from protonica.ncmc import NCMCEngine
@@ -109,7 +109,7 @@ def test_run_ncmc_stage_sweeps_every_site_once_and_returns_result(monkeypatch):
 
     def stub(proposal):
         for si in proposal.sites:
-            sim.protonation.setState(si, 1, strict=False)
+            sim.protonation.setState(si, 1)
         ran.append(proposal.sites[0])
 
     monkeypatch.setattr(tm, "_run_proposal", stub)
@@ -120,7 +120,7 @@ def test_run_ncmc_stage_sweeps_every_site_once_and_returns_result(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Move statistics: numAttempts / numAccepted / acceptanceRate
+# What became of the moves: the counts, and TitrationStatistics
 # ---------------------------------------------------------------------------
 
 def test_null_proposal_is_not_counted_as_an_attempt(dummy_simulation):
@@ -144,11 +144,33 @@ def test_attempt_counters_track_accept_and_reject_and_reset(dummy_simulation, mo
     monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work, log_correction=0.0: False)
     tm._run_proposal(Proposal(sites=[0], oldStates=[1], newStates=[0]))   # reject 1 -> 0
     assert (tm.numAttempts, tm.numAccepted) == (2, 1)
-    assert tm.acceptanceRate == pytest.approx(0.5)
+    assert tm.getTitrationStatistics() == TitrationStatistics(numAttempts=2, numSwitches=2, numAccepted=1)
 
-    tm.resetCounts()
-    assert (tm.numAttempts, tm.numAccepted) == (0, 0)
-    assert math.isnan(tm.acceptanceRate)           # nan again once no moves are on record
+    tm.resetTitrationStatistics()
+    assert tm.getTitrationStatistics() == TitrationStatistics()
+
+
+def test_the_rates_of_the_moves():
+    statistics = TitrationStatistics(numAttempts=40, numSwitches=10, numAccepted=4)
+    assert statistics.acceptanceRate == pytest.approx(0.1)
+    assert statistics.switchAcceptanceRate == pytest.approx(0.4)
+    assert statistics.prescreenRate == pytest.approx(0.75)
+    # A pre-screen that stopped every move: no switch was run whose acceptance could be told.
+    stopped = TitrationStatistics(numAttempts=3)
+    assert (stopped.acceptanceRate, stopped.prescreenRate) == (0.0, 1.0)
+    assert math.isnan(stopped.switchAcceptanceRate)
+    none = TitrationStatistics()
+    assert all(math.isnan(rate) for rate in (none.acceptanceRate, none.switchAcceptanceRate, none.prescreenRate))
+
+
+@pytest.mark.parametrize("counts, line", [
+    ((0, 0, 0), "no titration move attempted"),
+    ((2000, 2000, 412), "412 of 2000 titration moves accepted (20.6 %)"),
+    ((2000, 500, 412), "412 of 2000 titration moves accepted (20.6 %); 500 switches run, 82.4 % of them accepted"),
+    ((20, 0, 0), "0 of 20 titration moves accepted (0.0 %); 0 switches run"),
+])
+def test_the_statistics_print_as_one_line(counts, line):
+    assert str(TitrationStatistics(*counts)) == line
 
 
 # ---------------------------------------------------------------------------

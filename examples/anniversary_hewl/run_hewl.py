@@ -174,10 +174,10 @@ sim.run(equilibration_sweeps * md_steps_per_sweep)
 # as a trajectory frame written at that step).
 output = f"protonation_data_pH_{pH:g}.pro"           # written to the current directory
 print(f"Running constant-pH MD at pH {pH:g}  ({production_sweeps} logged sweeps -> {output})")
-sim.resetAcceptanceCounts()
+sim.resetTitrationStatistics()
 sim.reporters.append(ProtonationReporter(output, md_steps_per_sweep, systemName="HEWL_4LYT"))
 sim.run(production_sweeps * md_steps_per_sweep)
-print(f"Done. Acceptance rate {sim.acceptanceRate:.2f} over {sim.titration.numAttempts} attempts.")
+print(f"Done, {sim.getTitrationStatistics()}.")
 
 # Particle-mesh-Ewald parameters actually used (as in a standard OpenMM script).
 forces = {sim.system.getForce(i).__class__.__name__: sim.system.getForce(i)

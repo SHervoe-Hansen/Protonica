@@ -8,7 +8,7 @@ Pinned here:
 - validation of the settings, of the keys against the sites of the simulation, and the read-only
   mapping,
 - the rejected-move velocity protocol on a stage-1 rejection (flip or redraw, no switch run),
-- the counters numSwitches / prescreenRate / switchAcceptanceRate and the CpHSimulation plumbing,
+- the counts and rates of getTitrationStatistics() and the CpHSimulation plumbing,
 - exactness on a system with an analytically known protonated fraction: massless particles never
   move, so the instantaneous switch does a constant work dU and the fraction is
   1/(1 + e^{(dU + b)/kT}) exactly; the pre-screened chains (zero leniency, with leniency, with an
@@ -35,7 +35,7 @@ from protonica.moves import Proposal, MoveSet
 from protonica.ncmc import leapfrogReversedVelocities, NCMCEngine
 from protonica.prescreen import InherentPKaPrescreen
 from protonica.referenceenergies import ReferenceEnergies
-from protonica.titration import protonationBias
+from protonica.titration import TitrationStatistics, protonationBias
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
@@ -275,7 +275,7 @@ def test_stage1_rejection_flips_the_momenta_and_runs_no_switch(monkeypatch):
     assert not accepted and ran == []
     assert np.allclose(_velocities(sim), reversal, rtol=0, atol=1e-12)          # the momentum flip (leapfrog)
     assert sim.titration.numAttempts == 1 and sim.titration.numSwitches == 0
-    assert sim.titration.prescreenRate == 1.0 and sim.protonation.getStateVector() == [0]
+    assert sim.getTitrationStatistics().prescreenRate == 1.0 and sim.getProtonationStates() == [0]
 
 
 def test_the_first_stage_reads_the_pka_that_is_in_force():
@@ -305,7 +305,8 @@ def test_favorable_moves_always_run_their_switch():
     for _ in range(5):
         sim.protonation.setStateVector([0])
         sim.titration._run_proposal(Proposal(sites=[0], oldStates=[0], newStates=[1]))
-    assert sim.titration.numSwitches == 5 and sim.titration.prescreenRate == 0.0
+    moves = sim.getTitrationStatistics()
+    assert moves.numSwitches == 5 and moves.prescreenRate == 0.0
 
 
 def test_counters_and_plumbing():
@@ -314,23 +315,17 @@ def test_counters_and_plumbing():
     sim = _live_sim(_as4_site(), pH=5.0, prescreen=InherentPKaPrescreen(leniencyKT=0.5),
                     referenceEnergies=ZERO_GREF)
     assert sim.titration.prescreen is not None and sim.titration.prescreen.leniencyKT == 0.5
-    assert math.isnan(sim.titration.prescreenRate) and math.isnan(sim.titration.switchAcceptanceRate)
     sim.run(60)                                         # sixty steps, a sweep after each
-    tm = sim.titration
-    assert 1 <= tm.numSwitches < tm.numAttempts and tm.numAccepted <= tm.numSwitches
-    assert 0.0 < tm.prescreenRate < 1.0
-    assert tm.prescreenRate == pytest.approx(1 - tm.numSwitches / tm.numAttempts)
-    assert tm.switchAcceptanceRate == pytest.approx(tm.numAccepted / tm.numSwitches)
-    assert sim.prescreenRate == tm.prescreenRate
-    assert sim.switchAcceptanceRate == tm.switchAcceptanceRate
-    assert sim.acceptanceRate == tm.acceptanceRate
-    sim.resetAcceptanceCounts()
-    assert tm.numSwitches == 0 and math.isnan(tm.prescreenRate) and math.isnan(tm.switchAcceptanceRate)
-    assert math.isnan(sim.prescreenRate) and math.isnan(sim.switchAcceptanceRate)
+    moves = sim.getTitrationStatistics()
+    assert 1 <= moves.numSwitches < moves.numAttempts and moves.numAccepted <= moves.numSwitches
+    assert 0.0 < moves.prescreenRate < 1.0
+    sim.resetTitrationStatistics()
+    assert sim.getTitrationStatistics() == TitrationStatistics()
     plain = _live_sim(_as4_site(), pH=4.0, referenceEnergies=ZERO_GREF)
     plain.run(10)
-    assert plain.titration.prescreen is None and plain.titration.prescreenRate == 0.0
-    assert plain.titration.switchAcceptanceRate == plain.titration.acceptanceRate
+    moves = plain.getTitrationStatistics()
+    assert plain.titration.prescreen is None and moves.prescreenRate == 0.0
+    assert moves.numSwitches == moves.numAttempts and moves.switchAcceptanceRate == moves.acceptanceRate
 
 
 # ---------------------------------------------------------------------------
@@ -400,7 +395,7 @@ def test_prescreened_chains_reproduce_the_analytic_fraction(prescreen):
         # deprotonated, a fraction 1 - exact of the time) pass with probability exp(-b), the
         # deprotonation attempts always run.
         expected_skip = (1 - exact) * (1 - math.exp(-b))
-        assert abs(sim.titration.prescreenRate - expected_skip) < 0.05
+        assert abs(sim.getTitrationStatistics().prescreenRate - expected_skip) < 0.05
 
 
 @pytest.mark.parametrize("wrong", ["negated", "dropped"])
@@ -471,6 +466,6 @@ def test_hybrid_engine_runs_stage1_before_its_gb_move(monkeypatch):
     accepted = sim.titration._run_proposal(Proposal(sites=[0], oldStates=[0], newStates=[1]))
     assert not accepted and ran == []
     assert sim.titration.numAttempts == 1 and sim.titration.numSwitches == 0
-    assert sim.titration.prescreenRate == 1.0
+    assert sim.getTitrationStatistics().prescreenRate == 1.0
     assert np.array_equal(_velocities(sim), v0)
     assert list(sim.protonation.getStateVector()) == state0

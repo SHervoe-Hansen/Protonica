@@ -42,9 +42,10 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 import json
+import numbers
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 
 
@@ -309,6 +310,14 @@ def _toggling_names(site: Any) -> List[str]:
     return sorted(without & charged)
 
 
+#: What AMBER calls a side chain with its titratable proton and without it, by the name of its template.
+_FORM_NAMES = {
+    "AS4": ("ASH", "ASP"), "GL4": ("GLH", "GLU"), "CYS": ("CYS", "CYM"), "LYS": ("LYS", "LYN"), "TYR": ("TYR", "TYM"),
+}
+#: What it calls a histidine (the template "HIP"), by the ring protons it holds.
+_HISTIDINE_NAMES = {("HD1", "HE2"): "HIP", ("HD1",): "HID", ("HE2",): "HIE"}
+
+
 @dataclass
 class TitrationSite:
     """
@@ -347,13 +356,10 @@ class TitrationSite:
         return self.family if self.family is not None else self.residueName
 
     def __repr__(self) -> str:
-        family = "" if self.family is None else f", family={self.family!r}"
-        return (
-            f"TitrationSite(residueName={self.residueName!r}, "
-            f"residueIndex={self.residueIndex}, "
-            f"protonationStates={self.protonationStates}, "
-            f"currentState={self.currentState}{family})"
-        )
+        names = self.getStateNames()
+        name = f" ({names[self.currentState]})" if self.currentState in range(len(names)) else ""
+        return (f"<TitrationSite of residue {self.residueIndex} ({self.residueName}): "
+                f"state {self.currentState}{name} of {len(names)}>")
 
     def getTitratableHydrogens(self) -> List[str]:
         """
@@ -504,6 +510,84 @@ class TitrationSite:
             ``len(self.protonationStates)``.
         """
         return len(self.protonationStates)
+
+    def getStateNames(self) -> List[str]:
+        """
+        Return the name of every protonation state, in their order.
+
+        A name says which protons the residue holds, so states that differ only in where one proton
+        sits share it: the four placements on an aspartic acid are all ``"ASH"``. The side chains have
+        the names that AMBER gives them (``"ASP"`` and ``"ASH"``, ``"GLU"`` and ``"GLH"``, ``"HIP"``,
+        ``"HID"`` and ``"HIE"``, ``"CYS"`` and ``"CYM"``, ``"LYS"`` and ``"LYN"``, ``"TYR"`` and
+        ``"TYM"``). Any other site, a chain end say, is ``"protonated"`` or ``"deprotonated"``, and one
+        whose states have more than two numbers of protons is named by the titratable protons that a
+        state holds (``"HA1+HA2"``).
+
+        Returns
+        -------
+        list of str
+            One name for each of :attr:`protonationStates`.
+        """
+        titratable = set(self.getTitratableHydrogens())
+        held = [tuple(sorted(atom.name for atom in state.atoms
+                             if atom.name in titratable and atom.nonbondedParams.charge != 0))
+                for state in self.protonationStates]
+        if self.residueName == "HIP" and all(protons in _HISTIDINE_NAMES for protons in held):
+            return [_HISTIDINE_NAMES[protons] for protons in held]
+        counts = [state.protonCount for state in self.protonationStates]
+        if len(set(counts)) == 2:
+            names = _FORM_NAMES.get(self.residueName, ("protonated", "deprotonated"))
+            return [names[count == min(counts)] for count in counts]
+        return ["+".join(protons) or "deprotonated" for protons in held]
+
+    def getStateIndex(self, state: Union[int, str]) -> int:
+        """
+        Return the index of a protonation state that is given by its index or by a name.
+
+        Several states can have one name (:meth:`getStateNames`). It gives the one the site is in, if
+        that has the name, and otherwise the first. Every site takes ``"protonated"`` and
+        ``"deprotonated"`` as well, for its states with the most protons and those with the fewest,
+        unless these have more than one name: a deprotonated histidine is ``"HID"`` or ``"HIE"``.
+
+        Parameters
+        ----------
+        state : int or str
+            The index of a state in :attr:`protonationStates`, or a name.
+
+        Returns
+        -------
+        int
+            The index.
+
+        Raises
+        ------
+        TypeError
+            If ``state`` is neither a whole number nor a string.
+        ValueError
+            If the site has no state of that index or name, or ``"protonated"`` or ``"deprotonated"``
+            could be more than one of its names.
+        """
+        where = f"{self.residueName} (residue {self.residueIndex})"
+        if isinstance(state, str):
+            names = self.getStateNames()
+            found = [index for index, name in enumerate(names) if name == state]
+            if not found and state in ("protonated", "deprotonated") and names:
+                counts = [one.protonCount for one in self.protonationStates]
+                wanted = max(counts) if state == "protonated" else min(counts)
+                found = [index for index, count in enumerate(counts) if count == wanted]
+                several = list(dict.fromkeys(names[index] for index in found))
+                if len(several) > 1:
+                    raise ValueError(f"{where} is {state} as {' and as '.join(several)}. Give one of these names.")
+            if not found:
+                raise ValueError(f"{where} has no protonation state named {state!r}; its states are named "
+                                 f"{', '.join(dict.fromkeys(names)) or 'nothing'}.")
+            return self.currentState if self.currentState in found else found[0]
+        if isinstance(state, (bool, np.bool_)) or not isinstance(state, numbers.Integral):
+            raise TypeError(f"A protonation state is given by its index or by its name, not by {state!r}.")
+        if not 0 <= state < len(self.protonationStates):
+            raise ValueError(f"{where} has no protonation state {state}; it has {len(self.protonationStates)}, "
+                             f"counted from 0.")
+        return int(state)
 
 
 class TitrationData:

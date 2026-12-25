@@ -102,17 +102,17 @@ def test_cuda_build_and_run_is_finite_and_sane():
     assert math.isfinite(energy)
 
     site = sim.titrationSites[0]
-    sim.resetAcceptanceCounts()
+    sim.resetTitrationStatistics()
     for _ in range(30):                                     # 30 sweeps, 50 MD steps before each
         sim.step(50)
         sim.titrate()
-    final = sim.protonation.getStateVector()
+    final = sim.getProtonationStates()
 
     # A valid protonation trajectory and a sane acceptance rate (moves were attempted, and the
     # rate is a real fraction -- not nan, which is what noisy/NaN work would produce).
     assert all(0 <= s < site.getNumStates() for s in final)
-    assert sim.titration.numAttempts > 0
-    assert 0.0 <= sim.acceptanceRate <= 1.0
+    assert sim.getTitrationStatistics().numAttempts > 0
+    assert 0.0 <= sim.getTitrationStatistics().acceptanceRate <= 1.0
     # Energy is still finite after the run (no NaN blow-up from the switching).
     post = (sim.context.getState(getEnergy=True).getPotentialEnergy()
             .value_in_unit(u.kilojoule_per_mole))

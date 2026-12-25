@@ -254,8 +254,9 @@ is low, lengthening the switch is therefore the lever, and it was still strongly
 current default. The gain flattens once acceptance is high: on the model compound, at about 16%
 acceptance, a doubling bought only about twofold.
 
-The health of a run is read from {attr}`~protonica.cphsimulation.CpHSimulation.acceptanceRate`, and it
-is the first diagnostic to consult. A low rate usually means the switch dissipates too much work for the
+The health of a run is read from the acceptance rate of
+{meth}`~protonica.cphsimulation.CpHSimulation.getTitrationStatistics`, and it is the first diagnostic to
+consult. A low rate usually means the switch dissipates too much work for the
 compute spent, and lengthening the switch is the lever to raise it. A rate that remains low even for a
 generous switch is more often a sign that the reference energy is incorrect for the force field in use,
 which is a calibration question (see {doc}`calibration`). When a rejected move restores the previous
@@ -300,10 +301,10 @@ velocity protocol. Two settings tune it:
 prescreen = InherentPKaPrescreen(leniencyKT=1.0, inherentPKa={3: 6.2, 10: {"HD1": 6.0, "HE2": 6.8}})
 ```
 
-The pre-screen never changes what is sampled; it changes how many switches are run, which
-`sim.prescreenRate` reports next to `sim.acceptanceRate` (the counts themselves are
-`sim.titration.numAttempts`, `numSwitches` and `numAccepted`); `sim.switchAcceptanceRate`, the
-acceptance per switch actually run, is then the number that diagnoses the switch protocol. It
+The pre-screen never changes what is sampled; it changes how many switches are run. Of
+`sim.getTitrationStatistics()`, `prescreenRate` is then the share of the moves that it stopped, and
+`switchAcceptanceRate`, the acceptance per switch actually run, is the number that diagnoses the switch
+protocol (the counts are `numAttempts`, `numSwitches` and `numAccepted`). It
 applies to single-site changes and proton transfers alike and to both engines, and it pays off where
 the switch is expensive and the sites sit away from their p$K_\mathrm{a}$: in a sweep over a protein
 at neutral pH it removes most of the switches at almost no loss of acceptance. The construction and

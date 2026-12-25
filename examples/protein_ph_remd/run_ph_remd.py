@@ -143,11 +143,7 @@ log(f"{system.getNumParticles()} atoms, {len(sites)} titratable sites, engine {E
 
 # ---- Equilibrate in Amber's default states ---------------------------------
 # Carboxylates deprotonated, histidine doubly protonated, as the paper started.
-default_states = []
-for site in sites:
-    counts = [state.protonCount for state in site.protonationStates]
-    default_states.append(counts.index(max(counts) if site.residueName == "HIP" else min(counts)))
-sim.protonation.setStateVector(default_states)
+sim.setProtonationStates(["HIP" if site.residueName == "HIP" else "deprotonated" for site in sites])
 sim.minimizeEnergy()
 sim.context.setVelocitiesToTemperature(temperature, sim.random.randrange(1, 2**31))
 steps_per_ns = 500_000
@@ -180,7 +176,7 @@ if frame_log is not None:
     frame_log.close()
 remd.close()
 
-log(f"done; ends at pH {remd.pH:g}; titration acceptance {sim.acceptanceRate:.3f}")
+log(f"done; ends at pH {remd.pH:g}; {sim.getTitrationStatistics()}")
 if rank == 0:
     pairs = ", ".join(f"{a:g}/{b:g}: {acc:.2f}"
                       for a, b, acc in zip(remd.ladder, remd.ladder[1:], remd.acceptance))

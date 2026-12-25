@@ -42,8 +42,7 @@ __author__ = "Stefan Hervø-Hansen"
 
 from openmm import NonbondedForce
 import numbers
-import warnings
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, List, Optional, Sequence, Tuple
 
 from .offsets import SITES_PARAMETER
 
@@ -85,16 +84,10 @@ class ProtonationController:
     ``NonbondedForce`` base parameters are never touched. A site's ``currentState`` is advanced only
     after the write.
 
-    Two families of state-setting methods, distinguished by how they treat a site
-    already in its target state:
-
-    * *Incremental* -- :meth:`setState`, :meth:`setStates` -- skip such sites.
-      Use when this controller's bookkeeping is the source of truth.
-    * *Authoritative* -- :meth:`setStateVector`, :meth:`pushCurrentState` -- write
-      every site unconditionally. Use to (re)assert control over the Context when
-      an external writer (the NCMC switching protocol) may have moved the globals
-      without going through this controller. The controller is **not** the only writer
-      of those globals, so restores must force.
+    The controller is **not** the only writer of those globals: the NCMC switching protocol moves
+    them, and a state can be loaded straight into the Context. So every method that sets states
+    (:meth:`setState`, :meth:`setStateVector`, :meth:`pushCurrentState`) writes the sites it is given,
+    also those that the bookkeeping has in that state already, and no others.
     """
 
     def __init__(self, simulation, titrationSites):
@@ -335,7 +328,7 @@ class ProtonationController:
 
         Sets the site's parameter-offset globals (:meth:`ProtonationLambdas.setState`), which needs
         no ``updateParametersInContext`` and does not touch the force's base parameters. The caller
-        advances ``currentState`` afterwards (see :meth:`_commitPending`).
+        advances ``currentState`` afterwards (see :meth:`_setStates`).
 
         Parameters
         ----------
@@ -347,44 +340,44 @@ class ProtonationController:
         self._lambdas.setState(self.context, siteIndex, stateIndex)
         self._written[siteIndex] = int(stateIndex)
 
-    def _commitPending(self, pending):
+    def _setStates(self, targets: Sequence[Tuple[int, int]]) -> None:
         """
-        Advance the bookkeeping for a batch of already-written sites.
-
-        The writes (:meth:`_writeStateParams` via ``setState``) already took effect on the Context,
-        so this only advances each site's ``currentState`` (done last, so it always reflects what
-        the Context holds).
-
-        Parameters
-        ----------
-        pending : list of tuple of (int, int)
-            ``(siteIndex, newStateIndex)`` for each site written via
-            :meth:`_writeStateParams` in this batch.
+        Put sites into states, given as ``(siteIndex, newStateIndex)``: every one is checked before
+        the first is written, so that a wrong index leaves the Context and the bookkeeping as they
+        were. Each site's ``currentState`` is advanced after its write.
         """
-        for siteIndex, newStateIndex in pending:
+        for siteIndex, newStateIndex in targets:
+            self._checkStateIndex(self._site(siteIndex), newStateIndex)
+        for siteIndex, newStateIndex in targets:
+            self._writeStateParams(siteIndex, newStateIndex)
+        for siteIndex, newStateIndex in targets:
             self.titrationSites[siteIndex].currentState = int(newStateIndex)
-        if pending:
-            self._ownStates()
+        self._ownStates()
 
     def _ownStates(self) -> None:
         """
-        Say in the Context that the protonation states it holds are this simulation's.
+        Say in the Context that the protonation states it holds are this simulation's, once every
+        site in it is.
 
-        Whoever writes states through this controller makes them so. The number may be another
-        simulation's: a file written for other sites of the same shape, loaded as it is with the
-        base class's method. Left there, it would go into the next file this simulation saves,
-        which this simulation would then refuse.
+        The number that says so may be another simulation's: a file written for other sites of the
+        same shape, loaded as it is with the base class's method. Left there when the states have
+        been written, it would go into the next file this simulation saves, which this simulation
+        would then refuse. Replaced while a site still holds a state of that file, it would pass
+        that state off as this simulation's.
         """
-        if self._identified:
-            self.context.setParameter(SITES_PARAMETER, self._lambdas.identity())
+        if not self._identified:
+            return
+        own = self._lambdas.identity()
+        if self.context.getParameter(SITES_PARAMETER) != own and self.getContextStateVector() == self._written:
+            self.context.setParameter(SITES_PARAMETER, own)
 
     # ------------------------------------------------------------------
     # State modification
     # ------------------------------------------------------------------
 
-    def setState(self, siteIndex: int, newStateIndex: int, strict: bool = True) -> None:
+    def setState(self, siteIndex: int, newStateIndex: int) -> None:
         """
-        Switch a single site to ``newStateIndex`` and sync the Context.
+        Put a single site into ``newStateIndex``, in the bookkeeping and in the Context.
 
         Parameters
         ----------
@@ -392,66 +385,16 @@ class ProtonationController:
             Index of the titration site to change.
         newStateIndex : int
             Target protonation-state index.
-        strict : bool, default=True
-            If ``True``, warn when the target equals the current state. The no-op
-            is silent when ``False``.
-
-        Notes
-        -----
-        Incremental: a no-op when the site is already in ``newStateIndex``. To
-        force the Context to match this controller's bookkeeping regardless, use
-        :meth:`setStateVector` or :meth:`pushCurrentState`.
         """
-        site = self._site(siteIndex)
-        self._checkStateIndex(site, newStateIndex)
-
-        if site.currentState == newStateIndex:
-            if strict:
-                warnings.warn("Current state and new state are the same.", UserWarning)
-            return
-
-        self._writeStateParams(siteIndex, newStateIndex)
-        self._commitPending([(siteIndex, newStateIndex)])
-
-    def setStates(self, mapping: Dict[int, int]) -> None:
-        """
-        Switch a subset of sites in a single Context update.
-
-        Incremental: sites already in their requested state are skipped.
-
-        Parameters
-        ----------
-        mapping : dict of {int: int}
-            ``{siteIndex: newStateIndex}`` for the sites to change.
-        """
-        # Validate every (site, state) pair before writing any, so a bad index raises without having
-        # mutated the NonbondedForce. Otherwise earlier sites' parameters would be written but never
-        # committed, and the next successful write on any site would flush those stale charges.
-        targets = []
-        for siteIndex, newStateIndex in mapping.items():
-            site = self._site(siteIndex)
-            self._checkStateIndex(site, newStateIndex)
-            targets.append((siteIndex, newStateIndex))
-
-        pending = []
-        for siteIndex, newStateIndex in targets:
-            if self.titrationSites[siteIndex].currentState != newStateIndex:
-                self._writeStateParams(siteIndex, newStateIndex)
-                pending.append((siteIndex, newStateIndex))
-        self._commitPending(pending)
+        self._setStates([(siteIndex, newStateIndex)])
 
     def setStateVector(self, stateVector: Sequence[int]) -> None:
         """
-        Set every site to the state given by ``stateVector`` in a single Context
-        update.
+        Put every site into the state given for it by ``stateVector``.
 
-        Authoritative restore. Always writes and syncs every site -- it does not
-        skip sites already in their target state, the way the incremental
-        :meth:`setState`/:meth:`setStates` do.
-
-        This makes it the correct way to restore a snapshot (e.g. to revert a
-        rejected move): it reverts the Context even when an external writer such as
-        the NCMC protocol moved the globals without updating ``currentState``.
+        This is how a snapshot is restored (to revert a rejected move, say): it reverts the
+        Context also where an external writer such as the NCMC protocol moved the globals
+        without updating ``currentState``.
 
         Parameters
         ----------
@@ -469,19 +412,7 @@ class ProtonationController:
                 "Length of stateVector must match number of titration sites."
             )
 
-        # Validate every state index before writing any (atomic restore): a bad index must not leave
-        # earlier sites' parameters written into the force but uncommitted.
-        targets = []
-        for siteIndex, newStateIndex in enumerate(stateVector):
-            site = self.titrationSites[siteIndex]
-            self._checkStateIndex(site, newStateIndex)
-            targets.append((siteIndex, newStateIndex))
-
-        pending = []
-        for siteIndex, newStateIndex in targets:
-            self._writeStateParams(siteIndex, newStateIndex)
-            pending.append((siteIndex, newStateIndex))
-        self._commitPending(pending)
+        self._setStates(list(enumerate(stateVector)))
 
     def pushCurrentState(self) -> None:
         """
@@ -493,8 +424,8 @@ class ProtonationController:
         """
         states = [int(site.currentState) for site in self.titrationSites]
         self._lambdas.setStateVector(self.context, states)
-        self._ownStates()
         self._written = states
+        self._ownStates()
 
     # ------------------------------------------------------------------
     # Reading the Context back

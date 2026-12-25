@@ -167,22 +167,30 @@ sim.context.setVelocitiesToTemperature(298.15 * u.kelvin)
 sim.titrationInterval = 1000
 sim.run(20_000)                                      # equilibration: 20 sweeps, nothing recorded
 
-sim.resetAcceptanceCounts()
+sim.resetTitrationStatistics()
 sim.reporters.append(ProtonationReporter("states.pro", 1000, systemName="protein"))
 sim.run(2_000_000)                                   # production: 2000 sweeps, 2000 records
-print(f"acceptance rate: {sim.acceptanceRate:.2f}")
+print(sim.getTitrationStatistics())
 ```
 
 The argument of `run` is a number of MD steps, and `titrationInterval` sets how much dynamics separates
 one sweep from the next. With a 2 fs step, 1000 steps corresponds to 2 ps. A barostat added to the
 `System` in the usual way (`system.addForce(MonteCarloBarostat(...))`) needs no further attention, and
 neither does an `AndersenThermostat`: both act during the dynamics and are held inactive for the
-duration of every switch, which runs at constant volume and with momenta of its own. The acceptance
-rate over the run is available from {attr}`~protonica.cphsimulation.CpHSimulation.acceptanceRate` and
-is the first quantity to check, since a low value points to a poorly tuned switch rather than to the
-physics (see {doc}`titration-settings`).
-{meth}`~protonica.cphsimulation.CpHSimulation.resetAcceptanceCounts` zeroes the counters, which is
-useful after equilibration so that the reported rate reflects production alone.
+duration of every switch, which runs at constant volume and with momenta of its own.
+
+{meth}`~protonica.cphsimulation.CpHSimulation.getTitrationStatistics` says how many moves the run
+attempted and how many it accepted. The acceptance rate is the first quantity to check, since a low value
+points to a poorly tuned switch rather than to the physics (see {doc}`titration-settings`). Printed, the
+statistics are one line; the numbers are its attributes:
+
+```python
+statistics = sim.getTitrationStatistics()
+statistics.numAttempts, statistics.numAccepted, statistics.acceptanceRate
+```
+
+{meth}`~protonica.cphsimulation.CpHSimulation.resetTitrationStatistics` starts the counts again, after the
+equilibration above, so that they describe the production alone.
 
 The protonation log is written by a {class}`~protonica.reporters.ProtonationReporter` among
 `sim.reporters`, like a trajectory. Every `reportInterval` steps (its second argument) it appends one

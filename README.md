@@ -115,7 +115,7 @@ sim.pH = 4.0
 sim.titrationInterval = 1000                             # a titration sweep every 2 ps of MD
 sim.reporters.append(ProtonationReporter("asp_states.pro", 1000, systemName="ACE-ASP-NME"))
 sim.run(500_000)                                         # 1 ns of MD, 500 sweeps
-print(f"acceptance: {sim.acceptanceRate:.2f}")
+print(sim.getTitrationStatistics())                      # how many of the moves were accepted
 
 from protonica.analysis import TitrationCurves
 point = TitrationCurves.fromLogs("asp_states.pro").sites[0].points[0]

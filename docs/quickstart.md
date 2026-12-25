@@ -34,9 +34,8 @@ sim.titrationInterval = 1000                             # a sweep every 2 ps of
 sim.reporters.append(ProtonationReporter("asp_states.pro", 1000, systemName="ACE-ASP-NME"))
 sim.run(500_000)                                         # 1 ns of MD, 500 sweeps
 
-print(f"acceptance rate: {sim.acceptanceRate:.2f}")
-for site in sim.titrationSites:
-    print(site.residueName, "current state index:", site.currentState)
+print(sim.getTitrationStatistics())                      # how many of the moves were accepted
+print(sim.getProtonationStates(asNames=True))            # ["ASH"] or ["ASP"]
 ```
 
 Read the sampled protonation states back from the crash-safe log. At pH 4.0, the model-compound pKa

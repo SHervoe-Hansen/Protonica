@@ -744,6 +744,11 @@ def test_pulling_refuses_the_states_of_other_sites():
     assert swapped.protonation.getContextStateVector() == [0, 0]
     # ... and the Context says again whose states it holds, so that what is saved now loads back.
     assert swapped.context.getParameter(SITES_PARAMETER) == swapped._lambdas.identity()
+    # Also where a state was changed by hand, so that what is pushed is not what was written last.
+    swapped.context.setState(state)
+    swapped.titrationSites[1].currentState = 1
+    swapped.protonation.pushCurrentState()
+    assert swapped.context.getParameter(SITES_PARAMETER) == swapped._lambdas.identity()
 
 
 def test_states_written_after_a_foreign_file_make_the_context_this_simulations_again(tmp_path):
@@ -765,6 +770,22 @@ def test_states_written_after_a_foreign_file_make_the_context_this_simulations_a
         fresh = _two_acids(order=(1, 0))
         _load(fresh, kind, again)
         assert fresh.protonation.getStateVector() == [0, 1]
+
+
+def test_one_site_that_is_set_leaves_a_foreign_file_foreign_until_the_others_are():
+    """The other site still holds a state that was another residue's: nothing may read it back as this
+    simulation's, and nothing may save it as such."""
+    saved = _two_acids()
+    saved.setProtonationStates([1, 0])                                # the proton on residue 0
+    swapped = _two_acids(order=(1, 0))
+    swapped.context.setState(saved.context.getState(getPositions=True, getVelocities=True, getParameters=True))
+    swapped.setProtonationState(1, 0)                                 # as the Context has it already
+    with pytest.raises(ValueError, match="other titration sites"):
+        swapped.protonation.pullCurrentState()
+    assert swapped.context.getParameter(SITES_PARAMETER) == saved._lambdas.identity()
+    swapped.setProtonationState(0, 1)
+    assert swapped.context.getParameter(SITES_PARAMETER) == swapped._lambdas.identity()
+    assert swapped.protonation.pullCurrentState() == [1, 0]
 
 
 def test_a_push_makes_the_pushed_states_the_ones_the_controller_wrote():

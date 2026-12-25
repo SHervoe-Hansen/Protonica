@@ -204,15 +204,14 @@ def test_setState_rejects_bool_index(controller):
         controller.setState(0, True)
 
 
-def test_setStates_atomic_on_bad_index(controller):
-    # setStates validates every (site, state) before writing any global: a bad index in the batch
-    # must not leave an earlier site switched (which a later commit would then treat as stale).
-    # Site B has 3 states, so state 99 is invalid; site A -> state 1 is valid.
+def test_setStateVector_atomic_on_bad_index(controller):
+    # Every state is checked before any global is written: a bad index in the vector must not leave
+    # an earlier site switched. Site B has 3 states, so state 99 is invalid; site A -> state 1 is valid.
     nb, ctx = controller.nonbondedForce, controller.context
     q_before = _effective_charge(nb, ctx, 0)          # site A's first atom, currently state 0 (-0.8)
 
     with pytest.raises(ValueError):
-        controller.setStates({0: 1, 1: 99})           # site A valid, site B index 99 invalid
+        controller.setStateVector([1, 99])            # site A valid, site B index 99 invalid
 
     assert _effective_charge(nb, ctx, 0) == pytest.approx(q_before)   # site A was NOT switched
     assert controller.getStateVector() == [0, 0]       # and no bookkeeping advanced
@@ -268,17 +267,17 @@ def test_setState_writes_charges_and_advances(controller):
     assert controller.getStateVector() == [1, 0]
 
 
-def test_setState_same_state_warns_when_strict(controller):
-    with pytest.warns(UserWarning, match="Current state and new state are the same"):
-        controller.setState(0, 0, strict=True)
-    assert controller.getState(0) == 0
-
-
-def test_setState_same_state_silent_when_not_strict(controller):
+def test_setState_writes_a_site_that_is_in_the_state_already_and_no_other(controller, monkeypatch):
+    # The bookkeeping has site A in state 0, and the Context, moved by something else, in state 1.
+    ctx = controller.context
+    for site in (0, 1):
+        ctx.setParameter(controller._lambdas.globalName(site, 1), 1.0)
+    writes = _spy_lambda_writes(monkeypatch)
     with warnings.catch_warnings():
-        warnings.simplefilter("error")  # any warning would fail the test
-        controller.setState(0, 0, strict=False)
-    assert controller.getState(0) == 0
+        warnings.simplefilter("error")
+        controller.setState(0, 0)
+    assert writes == [(0, 0)]
+    assert controller.getStateVector() == [0, 0] and controller.getContextStateVector() == [0, 1]
 
 
 def test_setState_invalid_site_index_raises(controller):
@@ -317,7 +316,7 @@ def test_unbound_atom_index_rejected_at_build():
 
 
 # =========================================================
-# setStateVector / setStates -- batching
+# setStateVector -- batching
 # =========================================================
 
 def test_setStateVector_length_mismatch_raises(controller):
@@ -350,25 +349,16 @@ def test_setStateVector_is_authoritative_and_always_writes(controller, monkeypat
     assert controller.getStateVector() == [0, 0]
 
 
-def test_setStates_subset_writes_changed_sites(controller, monkeypatch):
+def test_setStateVector_writes_each_site_once(controller, monkeypatch):
     writes = _spy_lambda_writes(monkeypatch)
 
-    controller.setStates({0: 1, 1: 2})
+    controller.setStateVector([1, 2])
 
-    assert len(writes) == 2  # both requested sites changed -> one setState each
+    assert writes == [(0, 1), (1, 2)]
     assert controller.getStateVector() == [1, 2]
     # Site B moved to its tautomer state 2: OE1 back to -0.8, OE2 to -0.3.
     assert _effective_charge(controller.nonbondedForce, controller.context, 2) == pytest.approx(-0.8)
     assert _effective_charge(controller.nonbondedForce, controller.context, 3) == pytest.approx(-0.3)
-
-
-def test_setStates_all_noop_skips_write(controller, monkeypatch):
-    writes = _spy_lambda_writes(monkeypatch)
-
-    controller.setStates({0: 0})  # already in state 0
-
-    assert len(writes) == 0  # incremental: a site already in its target state is not written
-    assert controller.getStateVector() == [0, 0]
 
 
 # =========================================================
@@ -385,7 +375,7 @@ def test_proton_counts(controller):
     assert controller.getProtonCount(0) == 0
     assert controller.getTotalProtons() == 0
 
-    controller.setStates({0: 1, 1: 1})
+    controller.setStateVector([1, 1])
 
     assert controller.getProtonCount(0) == 1
     assert controller.getProtonCount(1) == 1
@@ -396,7 +386,7 @@ def test_titratable_charge(controller):
     # Both sites in state 0: (-0.8 - 0.8) + (-0.8 - 0.8) = -3.2
     assert controller.getTitratableCharge() == pytest.approx(-3.2)
 
-    controller.setStates({0: 1, 1: 1})  # each state-1 sums to -1.1
+    controller.setStateVector([1, 1])  # each state-1 sums to -1.1
     assert controller.getTitratableCharge() == pytest.approx(-2.2)
 
 
@@ -477,20 +467,8 @@ def test_numpy_integer_indices_accepted(controller):
     controller.setStateVector(np.array([1, 1]))
     assert controller.getStateVector() == [1, 1]
     assert all(type(s) is int for s in controller.getStateVector())
-    controller.setState(np.int64(0), np.int64(0), strict=False)
+    controller.setState(np.int64(0), np.int64(0))
     assert controller.getState(0) == 0
-
-
-# ---- setStates validation ----------------------------------------------------
-
-def test_setStates_invalid_key_raises(controller):
-    with pytest.raises(ValueError, match="siteIndex .* out of range"):
-        controller.setStates({5: 0})
-
-
-def test_setStates_invalid_value_raises(controller):
-    with pytest.raises(ValueError, match="stateIndex .* out of range"):
-        controller.setStates({0: 9})
 
 
 # ---- initial sync (the construction gap) -------------------------------------
@@ -554,7 +532,7 @@ def test_snapshot_restore_round_trip(controller):
     controller.pushCurrentState()            # establish [0, 0] in the context
     snapshot = controller.getStateVector()
 
-    controller.setStates({0: 1, 1: 2})       # move away
+    controller.setStateVector([1, 2])        # move away
     assert controller.getStateVector() == [1, 2]
     assert _effective_charge(nb, ctx, 3) == pytest.approx(-0.3)  # site B state 2 OE2
 

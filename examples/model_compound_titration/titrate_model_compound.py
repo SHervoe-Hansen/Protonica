@@ -83,7 +83,7 @@ sim.run(sweeps // 25 * md_steps)                       # equilibrate (nothing is
 output = f"protonation_data_ACE-{residue}-NME.pro"     # written to the current directory
 sim.reporters.append(ProtonationReporter(output, md_steps, systemName=f"ACE-{residue}-NME"))
 sim.run(sweeps * md_steps)                             # production
-print(f"Done. Acceptance rate {sim.acceptanceRate:.2f}  ->  {output}")
+print(f"Done, {sim.getTitrationStatistics()}  ->  {output}")
 
 # ---- Read the log back ---------------------------------------------------
 point = TitrationCurves.fromLogs(output).sites[0].points[0]

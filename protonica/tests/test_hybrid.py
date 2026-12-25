@@ -420,7 +420,7 @@ def test_hybrid_sweeps_follow_the_reference_energy(solvated_hybrid):
     # energy, so a large negative value favors protonation and a large positive one disfavors it.
     for dg_ref, protons in ((-1.0e4, 1), (1.0e4, 0)):
         sim.setReferenceEnergy("AS4", dg_ref)
-        sim.resetAcceptanceCounts()
+        sim.resetTitrationStatistics()
         for _ in range(60):
             sim.step(1)
             sim.titrate()

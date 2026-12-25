@@ -51,14 +51,14 @@ import warnings
 import xml.etree.ElementTree as ElementTree
 from collections import Counter
 from time import monotonic as _monotonic
-from typing import Any, Dict, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 import numpy as np
 from openmm.app import Simulation
 import openmm as mm
 from openmm import unit as u
-from .titration_data import TitrationData
+from .titration_data import TitrationData, TitrationSite
 from .protonation import ProtonationController
-from .titration import TitrationManager
+from .titration import TitrationManager, TitrationStatistics
 from .moves import MoveSet
 from .ncmc import NCMCEngine
 from .prescreen import InherentPKaPrescreen
@@ -914,7 +914,10 @@ class CpHSimulation(Simulation):
             for i in range(propagator.getNumPerDofVariables()))
 
     @property
-    def titrationSites(self):
+    def titrationSites(self) -> List[TitrationSite]:
+        """The titration sites, in the order they were given. Every list with an entry for each
+        site has it: :meth:`getProtonationStates`, the records of a protonation log, the exchange
+        of a pH replica exchange."""
         return self.titration.titrationData.titrationSites
 
     @property
@@ -1212,6 +1215,100 @@ class CpHSimulation(Simulation):
         self._pH = _checkedPH(value)
 
     # ----------------------------------------------------------------------
+    # Protonation states
+    # ----------------------------------------------------------------------
+    def getProtonationStates(self, asNames: bool = False) -> List[Union[int, str]]:
+        """
+        The protonation state of every titration site, in the order of :attr:`titrationSites`.
+
+        Parameters
+        ----------
+        asNames : bool, default=False
+            Give the name of the form each site is in (``"ASH"``, ``"HID"``) in place of the index of
+            its state. The four placements of a carboxylic acid's proton are four states of one
+            form (:meth:`TitrationSite.getStateNames
+            <protonica.titration_data.TitrationSite.getStateNames>`).
+
+        Returns
+        -------
+        list of int or list of str
+            One entry for each site.
+        """
+        if asNames:
+            return [site.getStateNames()[site.currentState] for site in self.titrationSites]
+        return self.protonation.getStateVector()
+
+    def setProtonationStates(self, states: Sequence[Union[int, str]]) -> None:
+        """
+        Put every titration site into the protonation state given for it.
+
+        The states are in force at once, in the energies as well. Nothing else changes: positions
+        and velocities stay, and so do the counts of :meth:`getTitrationStatistics`. If one of the
+        states is refused, none is set.
+
+        Parameters
+        ----------
+        states : sequence of int or str
+            One entry for each site, in the order of :attr:`titrationSites`: the index of a state, or
+            a name (``"HID"``, ``"protonated"``), as :meth:`TitrationSite.getStateIndex
+            <protonica.titration_data.TitrationSite.getStateIndex>` takes it.
+
+        Raises
+        ------
+        TypeError
+            If ``states`` is no sequence, or an entry neither a whole number nor a string.
+        ValueError
+            If it has not one entry for each site, or a site has no such state.
+        """
+        sites = self.titrationSites
+        if isinstance(states, (str, bytes, Mapping, set, frozenset)):
+            raise TypeError(f"The states are given as a list with one entry for each of the {len(sites)} sites, "
+                            f"not as {states!r}; setProtonationState(site, state) sets a single one.")
+        states = list(states)
+        if len(states) != len(sites):
+            raise ValueError(f"{len(states)} states were given for {len(sites)} titration sites.")
+        self.protonation.setStateVector([site.getStateIndex(state) for site, state in zip(sites, states)])
+
+    def setProtonationState(self, site: Union[int, TitrationSite], state: Union[int, str]) -> None:
+        """
+        Put one titration site into a protonation state.
+
+        As :meth:`setProtonationStates`, for a single site: the others are left as they are. ::
+
+            for site in simulation.titrationSites:
+                if site.residueName == "HIP":
+                    simulation.setProtonationState(site, "HIE")
+
+        Parameters
+        ----------
+        site : int or TitrationSite
+            The index of the site in :attr:`titrationSites` (not that of its residue), or the site.
+        state : int or str
+            The index of the state, or a name.
+
+        Raises
+        ------
+        TypeError
+            If ``site`` or ``state`` is of another type.
+        ValueError
+            If the simulation has no such site, or the site no such state.
+        """
+        sites = self.titrationSites
+        if isinstance(site, TitrationSite):
+            index = next((i for i, own in enumerate(sites) if own is site), None)
+            if index is None:
+                raise ValueError(f"{site!r} is not one of this simulation's titrationSites.")
+        elif _isWholeNumber(site):
+            index = int(site)
+            if not 0 <= index < len(sites):
+                raise ValueError(f"There is no titration site {index}: the simulation has {len(sites)}, counted "
+                                 f"from 0 (simulation.titrationSites).")
+        else:
+            raise TypeError(f"A titration site is given by its index in simulation.titrationSites, or as one of "
+                            f"them, not by {site!r}.")
+        self.protonation.setState(index, sites[index].getStateIndex(state))
+
+    # ----------------------------------------------------------------------
     # Reference energies and model pKa values
     # ----------------------------------------------------------------------
     def getReferenceEnergies(self) -> ReferenceEnergies:
@@ -1448,12 +1545,12 @@ class CpHSimulation(Simulation):
         sites, for the reporters that write one.
 
         One header residue is emitted per titration site, keyed by the site's topology
-        residue index (as a string) and stored in site order, so the dense state vector
-        returned by :meth:`ProtonationController.getStateVector` lines up with the header's
-        residue order. ``chain`` and ``resSeq`` come from the OpenMM topology; a
-        topology-less context (synthetic test systems) falls back to an empty chain and the
-        residue index as ``resSeq``. ``possible_states`` is the full range of a site's state
-        indices (e.g. ``[0, 1]`` for a carboxylate, ``[0, 1, 2]`` for histidine).
+        residue index (as a string) and stored in site order, so the list that
+        :meth:`getProtonationStates` returns lines up with the header's residue order.
+        ``chain`` and ``resSeq`` come from the OpenMM topology; a topology-less context
+        (synthetic test systems) falls back to an empty chain and the residue index as
+        ``resSeq``. ``possible_states`` is the full range of a site's state indices (e.g.
+        ``[0, 1]`` for a carboxylate, ``[0, 1, 2]`` for histidine).
 
         Parameters
         ----------
@@ -1504,66 +1601,30 @@ class CpHSimulation(Simulation):
         }
 
     # ----------------------------------------------------------------------
-    # Move diagnostics
+    # Statistics of the titration moves
     # ----------------------------------------------------------------------
-    @property
-    def acceptanceRate(self) -> float:
+    def getTitrationStatistics(self) -> TitrationStatistics:
         """
-        Fraction of non-null titration moves accepted so far.
+        How many titration moves were attempted, switched and accepted so far, with their rates.
 
-        The primary health check of a running simulation: a very low value means the NCMC
-        switching protocol is poorly tuned (little sampling for the compute spent). ``nan``
-        until the first non-null move is attempted. Counters accumulate across every
-        :meth:`titrate` and :meth:`run`; :meth:`resetAcceptanceCounts` clears them (e.g. after
-        equilibration).
+        The primary health check of a run: an acceptance rate that is very low means that the
+        switching protocol is poorly tuned, and little sampling comes of the compute spent. The
+        counts accumulate over every :meth:`titrate` and :meth:`run` since the simulation was
+        built or :meth:`resetTitrationStatistics` was called.
 
         Returns
         -------
-        float
-            ``numAccepted / numAttempts`` of the moves that actually attempted a state change.
+        TitrationStatistics
+            The counts as they stand now; what is returned does not follow the run.
         """
-        return self.titration.acceptanceRate
+        return self.titration.getTitrationStatistics()
 
-    @property
-    def prescreenRate(self) -> float:
+    def resetTitrationStatistics(self) -> None:
         """
-        Fraction of non-null titration moves stopped by the inherent-pKa pre-screen before their
-        switch (see :class:`~protonica.prescreen.InherentPKaPrescreen`).
-
-        Returns
-        -------
-        float
-            ``1 - numSwitches / numAttempts`` of the titration manager; ``nan`` until the first
-            non-null move is attempted, zero without a ``prescreen``.
+        Start the counts of :meth:`getTitrationStatistics` again from zero, after the equilibration
+        say, so that they describe the production alone.
         """
-        return self.titration.prescreenRate
-
-    @property
-    def switchAcceptanceRate(self) -> float:
-        """
-        Fraction of the switches actually run that were accepted.
-
-        With a pre-screen this is the number that diagnoses the switching protocol, since the
-        moves the pre-screen stops never reach the switch; without one it equals
-        :attr:`acceptanceRate`.
-
-        Returns
-        -------
-        float
-            ``numAccepted / numSwitches`` of the titration manager; ``nan`` until the first switch
-            has run.
-        """
-        return self.titration.switchAcceptanceRate
-
-    def resetAcceptanceCounts(self) -> None:
-        """
-        Reset the attempted, switched and accepted move counters (:attr:`acceptanceRate`,
-        :attr:`prescreenRate`, :attr:`switchAcceptanceRate`) to zero.
-
-        Use to measure a phase's acceptance in isolation -- typically right after
-        equilibration, before the production :meth:`run`.
-        """
-        self.titration.resetCounts()
+        self.titration.resetTitrationStatistics()
 
     # ----------------------------------------------------------------------
     # The verbs: dynamics is step(), a sweep is titrate(), run() alternates them

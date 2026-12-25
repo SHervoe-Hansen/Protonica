@@ -45,6 +45,7 @@ __author__ = "Stefan Hervø-Hansen"
 
 import math
 import warnings
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 from openmm import unit as u
 from .referenceenergies import ReferenceEnergies, findReferenceEnergies
@@ -210,6 +211,60 @@ def protonationBias(proposal: Proposal, titrationSites: List[TitrationSite],
     return bias
 
 
+@dataclass(frozen=True)
+class TitrationStatistics:
+    """
+    What became of the titration moves of a simulation
+    (:meth:`CpHSimulation.getTitrationStatistics
+    <protonica.cphsimulation.CpHSimulation.getTitrationStatistics>`).
+
+    A proposal that leaves a site as it is runs no switch and is not counted. Printed, the object
+    says the same in a line: ``412 of 2000 titration moves accepted (20.6 %)``.
+
+    Attributes
+    ----------
+    numAttempts : int
+        The moves that would have changed a protonation state.
+    numSwitches : int
+        Those whose switch was run: all of them, but for the ones that a pre-screen stopped
+        (:class:`~protonica.prescreen.InherentPKaPrescreen`).
+    numAccepted : int
+        Those that were accepted.
+    """
+
+    numAttempts: int = 0
+    numSwitches: int = 0
+    numAccepted: int = 0
+
+    @property
+    def acceptanceRate(self) -> float:
+        """The fraction of the attempted moves that was accepted; ``nan`` before the first."""
+        return self.numAccepted / self.numAttempts if self.numAttempts else math.nan
+
+    @property
+    def switchAcceptanceRate(self) -> float:
+        """The fraction of the switches that was accepted; ``nan`` before the first. With a
+        pre-screen this is the number that tells how well the switching protocol does, because the
+        moves that the pre-screen stops never reach it; without one it is :attr:`acceptanceRate`."""
+        return self.numAccepted / self.numSwitches if self.numSwitches else math.nan
+
+    @property
+    def prescreenRate(self) -> float:
+        """The fraction of the attempted moves that a pre-screen stopped before their switch;
+        ``nan`` before the first move, zero without a pre-screen."""
+        return 1.0 - self.numSwitches / self.numAttempts if self.numAttempts else math.nan
+
+    def __str__(self) -> str:
+        if not self.numAttempts:
+            return "no titration move attempted"
+        text = f"{self.numAccepted} of {self.numAttempts} titration moves accepted ({100 * self.acceptanceRate:.1f} %)"
+        if self.numSwitches < self.numAttempts:
+            text += f"; {self.numSwitches} switches run"
+            if self.numSwitches:
+                text += f", {100 * self.switchAcceptanceRate:.1f} % of them accepted"
+        return text
+
+
 class TitrationManager:
     """
     Constant-pH Monte Carlo driver.
@@ -221,7 +276,8 @@ class TitrationManager:
     Attributes
     ----------
     numAttempts : int
-        Non-null titration moves attempted since construction or the last :meth:`resetCounts`.
+        Non-null titration moves attempted since construction or the last
+        :meth:`resetTitrationStatistics`.
     numSwitches : int
         Those whose switch was run: every attempt without a pre-screen, the ones stage 1 let
         through with one.
@@ -270,7 +326,7 @@ class TitrationManager:
             ``rejectionVelocities``; under the hybrid engine a rejection changes nothing), and the
             acceptance of a switch that was run carries the stage-1 probability of the reverse move.
             Exact for any inherent pKa and leniency; it changes how many switches are run, which
-            :attr:`numSwitches` and :attr:`prescreenRate` report, and nothing about the ensemble.
+            :meth:`getTitrationStatistics` reports, and nothing about the ensemble.
             ``None`` (the default) runs every switch.
         """
         self.simulation = simulation
@@ -353,9 +409,9 @@ class TitrationManager:
             self.move = HybridGBMove(simulation.context, gbModel,
                                      self.titrationData.titrationSites, self.ncmcMove)
 
-        # Move statistics: non-null proposals attempted and accepted (see acceptanceRate).
+        # Move statistics: non-null proposals attempted and accepted (see getTitrationStatistics).
         # A low acceptance rate signals a poorly tuned NCMC protocol, so this is the primary
-        # health diagnostic of a running simulation. Counters accumulate until resetCounts.
+        # health diagnostic of a running simulation. Counters accumulate until they are reset.
         # numSwitches counts the moves that ran their switch (every attempt without a pre-screen),
         # so numAttempts - numSwitches is the number of switches the pre-screen saved.
         self.numAttempts = 0
@@ -459,67 +515,14 @@ class TitrationManager:
     # Move statistics
     # ------------------------------------------------------------------
 
-    @property
-    def acceptanceRate(self) -> float:
-        """
-        Fraction of non-null titration moves accepted so far.
+    def getTitrationStatistics(self) -> TitrationStatistics:
+        """The counts as they stand now (:meth:`CpHSimulation.getTitrationStatistics
+        <protonica.cphsimulation.CpHSimulation.getTitrationStatistics>`)."""
+        return TitrationStatistics(self.numAttempts, self.numSwitches, self.numAccepted)
 
-        Returns
-        -------
-        float
-            ``numAccepted / numAttempts`` over the moves run since construction or the last
-            :meth:`resetCounts`, or ``nan`` before any non-null move has been attempted. Null
-            "stay" proposals are not counted -- they run no NCMC switch and no acceptance
-            test -- so this is the acceptance rate of the moves that actually attempted a
-            state change. With a pre-screen, :attr:`switchAcceptanceRate` gives the acceptance
-            per switch actually run.
-        """
-        if self.numAttempts == 0:
-            return float("nan")
-        return self.numAccepted / self.numAttempts
-
-    @property
-    def switchAcceptanceRate(self) -> float:
-        """
-        Fraction of the switches actually run that were accepted.
-
-        Returns
-        -------
-        float
-            ``numAccepted / numSwitches`` since construction or the last :meth:`resetCounts`, or
-            ``nan`` before any switch has been run. Without a pre-screen this equals
-            :attr:`acceptanceRate`; with one it is the number that diagnoses the switch
-            protocol, since the moves the pre-screen stops never reach the switch.
-        """
-        if self.numSwitches == 0:
-            return float("nan")
-        return self.numAccepted / self.numSwitches
-
-    @property
-    def prescreenRate(self) -> float:
-        """
-        Fraction of non-null titration moves stopped by the pre-screen (switch not run).
-
-        Returns
-        -------
-        float
-            ``1 - numSwitches / numAttempts`` since construction or the last :meth:`resetCounts`,
-            ``nan`` before any non-null move; zero without a pre-screen.
-        """
-        if self.numAttempts == 0:
-            return float("nan")
-        return 1.0 - self.numSwitches / self.numAttempts
-
-    def resetCounts(self) -> None:
-        """
-        Reset the accepted/attempted move counters to zero.
-
-        Call between phases whose acceptance you want to measure separately -- e.g. after
-        equilibration, before production -- since the counters otherwise accumulate across
-        every :meth:`runNCMCStage` (every sweep of
-        :meth:`~protonica.cphsimulation.CpHSimulation.titrate` and
-        :meth:`~protonica.cphsimulation.CpHSimulation.run`).
-        """
+    def resetTitrationStatistics(self) -> None:
+        """Set the three counters to zero (:meth:`CpHSimulation.resetTitrationStatistics
+        <protonica.cphsimulation.CpHSimulation.resetTitrationStatistics>`)."""
         self.numAttempts = 0
         self.numAccepted = 0
         self.numSwitches = 0
@@ -652,10 +655,9 @@ class TitrationManager:
         Notes
         -----
         Every non-null proposal increments :attr:`numAttempts`, every one whose switch is run
-        increments :attr:`numSwitches`, and an accepted one also increments :attr:`numAccepted`,
-        feeding :attr:`acceptanceRate`, :attr:`prescreenRate` and
-        :attr:`switchAcceptanceRate`. Null stays are not counted (they short-circuit before
-        the acceptance test).
+        increments :attr:`numSwitches`, and an accepted one also increments :attr:`numAccepted`:
+        the counts of :meth:`getTitrationStatistics`. Null stays are not counted (they
+        short-circuit before the acceptance test).
         """
         if proposal.isNull:
             return False
@@ -806,4 +808,4 @@ class TitrationManager:
             The accepted move containing the indices of the altered sites and states.
         """
         for site_idx, new_state_idx in zip(proposal.sites, proposal.newStates):
-            self.protonation.setState(site_idx, new_state_idx, strict=False)
+            self.protonation.setState(site_idx, new_state_idx)

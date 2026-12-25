@@ -27,33 +27,35 @@ different channels. Lysine, cysteine, and tyrosine each have two states.
 | `TYR` | 2 | 0 gives 1 (protonated, -OH); 1 gives 0 (phenolate) |
 | `CYS` | 2 | 0 gives 1 (thiol); 1 gives 0 (thiolate) |
 
-The state list of a site is available directly, so these counts can be inspected for any built system:
+A state has a name as well as an index, the one AMBER gives the residue with those protons: `ASP` and
+`ASH`, `GLU` and `GLH`, `HIP`, `HID` and `HIE`, `CYS` and `CYM`, `LYS` and `LYN`, `TYR` and `TYM`. The four
+placements of a carboxylic acid's proton have one name, since they are one residue to AMBER. The
+two forms of a chain end or a nucleotide are `protonated` and `deprotonated`. The states and the names of any
+built system can be inspected:
 
 ```python
 for site in sim.titrationSites:
-    print(site.residueName, site.getNumStates(), "states")
+    print(site.residueName, site.getNumStates(), "states:", site.getStateNames())
 ```
 
 ## Reading the current state
 
-The simplest handle is the site itself:
+The simulation gives the state of every site, in the order of `sim.titrationSites`, by index or by name:
 
 ```python
-for site in sim.titrationSites:
-    print(site.residueName, site.currentState)
+sim.getProtonationStates()                           # [0, 2, 1]
+sim.getProtonationStates(asNames=True)               # ["ASP", "HIE", "GLH"]
 ```
 
-The same information is available through the protonation controller, which also reports derived
-quantities such as the proton count of a site, the total number of titratable protons in the system, and
-the partial charges a site carries in its current state:
+The protonation controller reports derived quantities, such as the proton count of a site, the total number
+of titratable protons in the system, and the partial charges a site carries in its current state:
 
 ```python
-states = sim.protonation.getStateVector()            # one index per site
 protons = sim.protonation.getTotalProtons()
 charges = sim.protonation.getCharges(siteIndex)     # current state, in the site's atom order
 ```
 
-A {class}`~protonica.reporters.ProtonationReporter` writes the same state vector to the protonation
+A {class}`~protonica.reporters.ProtonationReporter` writes the same list of indices to the protonation
 log at every report (see {doc}`running-cphmd`).
 
 ## Setting the initial state
@@ -74,19 +76,24 @@ find. The state of a single site is chosen on the site object before the simulat
 the simulation is built in the states its sites hold:
 
 ```python
-sites[0].currentState = 1        # index into this site's own state list (see the table above)
+sites[0].currentState = 1                                # index into this site's own state list (see the table above)
+sites[0].currentState = sites[0].getStateIndex("ASH")    # the same, by the name of the state
 ```
 
-Once the simulation exists, the initial state is set through the controller, which updates the context
-immediately:
+Once the simulation exists, the states are set on it, by index or by name, and are in force at once:
 
 ```python
-sim.protonation.setState(siteIndex, 1)              # one site
-sim.protonation.setStateVector([0, 1, 0, 0])         # one index per site, in site order
+sim.setProtonationStates([0, "HID", 1])              # one entry per site, in the order of sim.titrationSites
+sim.setProtonationState(1, "HIE")                    # one site, by its index in sim.titrationSites
+for site in sim.titrationSites:                      # or the site itself
+    if site.residueName == "GL4":
+        sim.setProtonationState(site, "deprotonated")
 ```
 
-Each index is validated against the number of states for that residue, so an out-of-range value is
-rejected rather than quietly ignored. A `currentState` assigned on a site object once the simulation
+A name that several states share gives the one the site is in, if it is one of them, and otherwise the first.
+Every site takes `"protonated"` and `"deprotonated"` too, except where that could be two names: a
+deprotonated histidine is `"HID"` or `"HIE"`. A state that a site does not have is refused, and of a list
+with one such entry nothing is set. A `currentState` assigned on a site object once the simulation
 exists is bookkeeping alone: `run()` and `titrate()` write the sites' states into the context before
 they start, but `step()`, which is OpenMM's own, does not, and its dynamics would still run in the
-state the context holds. Use the controller.
+state the context holds. Use the simulation's methods.
