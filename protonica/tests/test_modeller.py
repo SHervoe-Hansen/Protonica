@@ -3,8 +3,8 @@ Tests of CpHModeller, the Modeller that makes a structure titratable.
 
 They check that
 
-- on a structure with its bonds it gives what ProtonationBuilder gives, with the same random
-  numbers: the topology, every position to the last bit, and the sites;
+- a side chain that arrives under any of its names, with the bonds of PDBFile or of a prmtop, is
+  made titratable without a warning, and the sites come in the order of the residues;
 - the constructor bonds what PDBFile leaves unbonded (AS4 and GL4 of a tleap file with their peptide
   bond, the dummies of a C terminus) and nothing else, and its table is the force fields' templates;
 - ``residues=`` and ``termini=`` select what their description says, leave out with a warning what
@@ -32,9 +32,9 @@ from protonica import modeller as modeller_module
 from protonica.cphforcefield import CpHForceField
 from protonica.modeller import (
     CpHModeller, TITRATABLE_NAME_MAP, CARBOXYL_GEOMETRY, _FORCED_VARIANTS, _REPAIR_BONDS,
-    _TERMINAL_REPAIR_BONDS, _WATER_BOXES, _chainEnds, _dihedral_deg, _inNanometers, _rebuilt, _relaxHydrogens,
+    _TERMINAL_REPAIR_BONDS, _WATER_BOXES, _chainEnds, _dihedral_deg, _inNanometers, _missingStateAtoms, _rebuilt,
+    _relaxHydrogens, _rotate_about_axis,
 )
-from protonica.protonationbuilder import ProtonationBuilder
 from protonica.tests._amber_inputs import AMBER_DIR, amber_input, TITRATABLE_PROTONS, STANDARD_NAME_CASES
 from protonica.tests.test_termini import _terminal_peptide, _with_acid_proton
 
@@ -121,63 +121,42 @@ def _disulfide_pair():
 
 
 # ---------------------------------------------------------------------------
-# The builder's result, with the same random numbers
+# A side chain under each of its names, and the order of the sites
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("as_pdb", [True, False], ids=["pdb", "prmtop"])
 @pytest.mark.parametrize("standard, constph", STANDARD_NAME_CASES)
-def test_a_side_chain_comes_out_as_the_builder_made_it(amber10, standard, constph, as_pdb):
-    def source():
-        return amber_input(constph, strip=TITRATABLE_PROTONS[constph], rename_to=standard, as_pdb=as_pdb)
-
-    random.seed(11)
-    builder = ProtonationBuilder(source(), amber10)
-    expected = builder.initializeTitrationSites([1], platform=REFERENCE)
-    random.seed(11)
-    given = source()
+def test_a_side_chain_is_made_titratable_under_each_name_it_arrives_with(amber10, standard, constph, as_pdb):
+    # the residue without its titratable protons, under a name that a file may give it, with the bonds
+    # that PDBFile makes of its templates or those of the prmtop
+    given = amber_input(constph, strip=TITRATABLE_PROTONS[constph], rename_to=standard, as_pdb=as_pdb)
+    assert [r.name for r in given.topology.residues()] == ["ACE", standard, "NME"]
     modeller = CpHModeller(given.topology, given.positions)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         modeller.addTitratableHydrogens(amber10, platform=REFERENCE)
+    sites = modeller.getTitrationSites()
+    assert [(s.residueIndex, s.residueName, s.currentState) for s in sites] == [(1, constph, 0)]
+    residue = list(modeller.topology.residues())[1]
+    assert residue.name == constph and set(TITRATABLE_PROTONS[constph]) <= {a.name for a in residue.atoms()}
+    assert _fit(modeller, sites)
+    assert [t.name for t in amber10.getMatchingTemplates(modeller.topology)] == ["ACE", constph, "NME"]
 
-    assert _described(modeller.topology) == _described(builder.getTopology())
-    assert np.array_equal(_numbers(modeller.positions), _numbers(builder.getPositions()))
-    assert modeller.getTitrationSites() == expected
-    assert [s.residueName for s in expected] == [constph]
 
-
-def test_a_peptide_with_termini_comes_out_as_the_builder_made_it(ff):
-    def source():
-        return _side_by_side(_pdb("ALA-NME.pdb"), _pdb("ACE-GLY.pdb"), _capped("ASP"), _capped("HIS"),
-                             _capped("LYS"), _capped("GLU"))
-
-    random.seed(5)
-    builder = ProtonationBuilder(source(), ff)
-    indices = [i for i, _ in builder.titratableResidues]
-    termini = builder.findTitratableTermini()
-    assert (len(indices), termini) == (4, [(0, "N"), (3, "C")])
-    expected = builder.initializeTitrationSites(indices, termini=termini, platform=REFERENCE)
-    random.seed(5)
-    given = source()
+def test_the_sites_of_a_peptide_with_termini_come_in_the_order_of_the_residues(ff):
+    given = _side_by_side(_pdb("ALA-NME.pdb"), _pdb("ACE-GLY.pdb"), _capped("ASP"), _capped("HIS"),
+                          _capped("LYS"), _capped("GLU"))
     modeller = CpHModeller(given.topology, given.positions)
     modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE)
-
-    # ... but for the ids of the C terminus's dummies: the builder gives an inserted atom the id of
-    # its place in the topology, which the atom after it holds already; the modeller gives it a
-    # number that no atom has
-    def but_for_the_ids_of_the_dummies(topology):
-        atoms, bonds = _described(topology)
-        return [atom[:2] + (None,) + atom[3:] if atom[0] in C_DUMMIES else atom for atom in atoms], bonds
-
-    assert but_for_the_ids_of_the_dummies(modeller.topology) == but_for_the_ids_of_the_dummies(builder.getTopology())
-    ids = [atom.id for atom in modeller.topology.atoms()]
-    assert len(set(ids)) == len(ids) > len({atom.id for atom in builder.getTopology().atoms()})
-    assert np.array_equal(_numbers(modeller.positions), _numbers(builder.getPositions()))
     sites = modeller.getTitrationSites()
-    # the builder lists the termini after the side chains, the modeller every site where its residue is
-    assert sites == sorted(expected, key=lambda site: site.residueIndex)
-    assert [s.residueName for s in sites] == ["NALA", "CGLY4", "AS4", "HIP", "LYS", "GL4"]
-    assert [s.residueIndex for s in sites] == sorted(s.residueIndex for s in sites)
+    # a terminus is listed where its residue is, not after the side chains
+    assert [(s.residueIndex, s.residueName) for s in sites] == \
+        [(0, "NALA"), (3, "CGLY4"), (5, "AS4"), (8, "HIP"), (11, "LYS"), (14, "GL4")]
+    assert _fit(modeller, sites)
+    # the dummies of the C terminus are put in among atoms that have ids: each gets one that no atom has
+    ids = [atom.id for atom in modeller.topology.atoms()]
+    assert len(set(ids)) == len(ids)
+    assert C_DUMMIES <= {a.name for a in list(modeller.topology.residues())[3].atoms()}
 
 
 # ---------------------------------------------------------------------------
@@ -385,6 +364,19 @@ def test_without_a_selection_every_residue_that_titrates_is_made_titratable(ff, 
         assert {"HD11", "HD12", "HD21", "HD22"} <= names
 
 
+def test_the_states_of_the_force_field_keep_no_index_of_a_structure():
+    # A site holds copies of the force field's states. Were they the states themselves, the next
+    # structure prepared with the force field would be given the atom indices of this one.
+    forcefield = CpHForceField(AMBER10_CONSTPH)
+    modeller = _prepared(forcefield)
+    sites = modeller.getTitrationSites()
+    assert len(sites) == 6 and _fit(modeller, sites)
+    assert all(atom.index is None for name in forcefield.protonationStates
+               for state in forcefield.getResidueStates(name) for atom in state.atoms)
+    again = sites[0].protonationStates[0].atoms[0]
+    assert again.index is not None and again is not forcefield.getResidueStates(sites[0].residueName)[0].atoms[0]
+
+
 def test_a_name_selects_every_residue_that_titrates_as_it_does(ff):
     # whatever the file calls it: AS4 and ASP, HIE and HIS, LYN and LYS, CYM and CYS
     structure = _side_by_side(_capped("ASP"), amber_input("AS4"), _capped("HIS"), _capped("LYS"),
@@ -558,6 +550,32 @@ def test_a_cystine_at_a_chain_end_titrates_neither_way(ff):
     assert not [a for a in modeller.topology.atoms() if a.name in C_DUMMIES | {"HG"}]
 
 
+@pytest.mark.parametrize("residue", ["LYS", "HIS", "ASP", "CYS", "TYR", "GLU"])
+@pytest.mark.parametrize("end", ["N", "C"])
+def test_the_side_chain_of_a_residue_at_either_chain_end_does_not_titrate(amber10, residue, end):
+    # Its side-chain states are those of the residue inside a chain: on a terminal residue they would
+    # overwrite the charges of the terminal amine or carboxylate (lysozyme's Lys1 carried +1.43).
+    index = 0 if end == "N" else 1
+    structure = _terminal_peptide(residue, end)
+    modeller = CpHModeller(structure.topology, structure.positions)
+    with pytest.warns(UserWarning, match=r"are left out: they are at chain ends") as caught:
+        modeller.addTitratableHydrogens(amber10, platform=REFERENCE)
+    assert len(caught) == 1 and modeller.getTitrationSites() == []
+    # it is prepared as the plain residue: no constant-pH name, no dummy proton
+    prepared = list(modeller.topology.residues())[index]
+    assert prepared.name == residue
+    assert not {a.name for a in prepared.atoms()} & {"HD11", "HD12", "HD21", "HD22", "HE11", "HE12", "HE21", "HE22"}
+    # asked for by itself it is refused, as an object and by its index
+    structure = _terminal_peptide(residue, end)
+    modeller = CpHModeller(structure.topology, structure.positions)
+    with pytest.raises(ValueError, match="is at a chain end"):
+        modeller.addTitratableHydrogens(amber10, residues=[list(modeller.topology.residues())[index]],
+                                        platform=REFERENCE)
+    with pytest.raises(ValueError, match="side chains of chain-terminal residues"):
+        modeller._addTitratableHydrogens(amber10, [index], platform=REFERENCE)
+    assert [r.name for r in modeller.topology.residues()] == [r.name for r in structure.topology.residues()]
+
+
 # ---------------------------------------------------------------------------
 # termini=
 # ---------------------------------------------------------------------------
@@ -614,6 +632,48 @@ def test_the_dummies_of_a_c_terminus_are_placed_in_the_amber_convention(ff):
             assert abs((angle - want + 180.0) % 360.0 - 180.0) < 30.0, (proton, angle)
     bonded = {frozenset((a.name, b.name)) for a, b in modeller.topology.bonds() if a.residue.index == 1}
     assert {frozenset(pair) for pair in (("O", "HO1"), ("O", "HO2"), ("OXT", "HXT1"), ("OXT", "HXT2"))} <= bonded
+
+
+ADDED_ATOMS_CASES = [
+    # the structure, what is left out of it, the selection, and the atoms that are added to it
+    ("ACE-ASP-NME.pdb", (), {}, {(1, name) for name in ("HD11", "HD12", "HD21", "HD22")}),
+    ("ACE-LYS-NME.pdb", ((1, "HZ1"), (1, "HB2")), {}, {(1, "HZ1"), (1, "HB2")}),
+    ("ACE-GLY.pdb", (), {"residues": [], "termini": True}, {(1, name) for name in C_DUMMIES}),
+    ("ACE-GLY.pdb", ((1, "HA2"),), {"residues": [], "termini": True}, {(1, name) for name in C_DUMMIES | {"HA2"}}),
+]
+
+
+@pytest.mark.parametrize("file, lacking, selection, added", ADDED_ATOMS_CASES,
+                         ids=["the dummies of a side chain", "hydrogens that a side chain lacks",
+                              "the dummies of a C terminus", "the dummies of a C terminus and a hydrogen it lacks"])
+def test_the_relaxation_is_given_every_atom_that_was_added_and_no_other(ff, monkeypatch, file, lacking, selection,
+                                                                        added):
+    # The hydrogens that OpenMM adds and the dummies that are put on a C terminus afterwards (into
+    # one more topology) are atoms that were added alike: one relaxation is given all of them, and
+    # none of the atoms that came with the structure.
+    relaxed = []
+    original = modeller_module._relaxHydrogens
+
+    def recorded(topology, positions, forcefield, mobile, **kwargs):
+        before = [tuple(positions[i]) for i in mobile]
+        original(topology, positions, forcefield, mobile, **kwargs)
+        atoms = list(topology.atoms())
+        relaxed.append({(atoms[i].residue.index, atoms[i].name): tuple(positions[i]) != was
+                        for i, was in zip(mobile, before)})
+    monkeypatch.setattr(modeller_module, "_relaxHydrogens", recorded)
+
+    given = _pdb(file)
+    structure = app.Modeller(given.topology, given.positions)
+    structure.delete([a for a in structure.topology.atoms() if (a.residue.index, a.name) in lacking])
+    there = {(a.residue.index, a.name) for a in structure.topology.atoms()}
+    modeller = _prepared(ff, structure, **selection)
+    assert {(a.residue.index, a.name) for a in modeller.topology.atoms()} - there == added
+    (moved,) = relaxed
+    assert set(moved) == added
+    # a dummy of a C terminus is placed at the angles of the convention with a bond of 0.096 nm,
+    # which is not where the force field has it at rest: the relaxation moves each of them
+    assert all(moved[key] for key in added if key[1] in C_DUMMIES)
+    assert any(moved.values())
 
 
 def test_a_force_field_without_termini_titrates_none(amber10):
@@ -909,6 +969,30 @@ def test_a_dummy_that_arrives_in_the_wrong_basin_is_turned_and_nothing_else_move
     assert [s.residueName for s in modeller.getTitrationSites()] == ["AS4"]
 
 
+def test_two_dummies_of_one_oxygen_in_one_basin_are_parted_by_a_turn(amber10):
+    # Modeller.addHydrogens can place both dummies of an oxygen in the same basin. Trading their
+    # places cannot part them: the one in the wrong basin is turned about the C-O bond, which keeps
+    # its bond length and its angle.
+    given = amber_input("AS4")
+    x = [mm.Vec3(*p) for p in _numbers(given.positions)]
+    atoms = {a.name: a.index for a in given.topology.atoms() if a.residue.name == "AS4"}
+    x[atoms["HD11"]] = _rotate_about_axis(x[atoms["HD11"]], x[atoms["CG"]], x[atoms["OD1"]], 180.0)
+
+    def angle(positions, name):
+        return _dihedral_deg(*(positions[atoms[n]] for n in ("CB", "CG", "OD1", name)))
+
+    def bond(positions, name):
+        return float(np.linalg.norm(np.array(positions[atoms["OD1"]]) - np.array(positions[atoms[name]])))
+
+    assert abs(angle(x, "HD11")) < 90.0 and abs(angle(x, "HD12")) < 90.0          # both cis
+    modeller = CpHModeller(given.topology, x * u.nanometer)
+    modeller.addTitratableHydrogens(amber10, platform=REFERENCE)
+    after = _numbers(modeller.positions)
+    assert sorted(a.name for a in modeller.topology.atoms() if tuple(after[a.index]) != tuple(x[a.index])) == ["HD11"]
+    assert abs(angle(after, "HD12")) < 90.0 < abs(angle(after, "HD11"))
+    assert bond(after, "HD11") == pytest.approx(bond(x, "HD11"), abs=1e-9)
+
+
 def test_positions_in_another_unit_are_read_in_it(amber10):
     given = amber_input("AS4", strip=TITRATABLE_PROTONS["AS4"])
     random.seed(3)
@@ -989,6 +1073,43 @@ def test_a_selected_residue_gets_all_its_protons_whatever_it_arrives_with(ff):
     assert _fit(modeller, modeller.getTitrationSites()) and len(modeller.getTitrationSites()) == 5
 
 
+@pytest.mark.parametrize("keep", [(), ("HD1",), ("HE2",), ("HD1", "HE2")],
+                         ids=["no-hydrogen", "HID", "HIE", "HIP"])
+def test_a_histidine_is_built_up_to_hip_whatever_hydrogens_it_arrives_with(amber10, keep):
+    # A histidine without any hydrogen (from a crystal structure), with one ring proton (a neutral
+    # tautomer) or with both: Modeller.addHydrogens would choose a neutral tautomer at pH 7, so the
+    # modeller asks for the form with both ring protons, which is the one that titrates.
+    given = amber_input("HIP")
+    if keep:
+        drop = [a for a in given.topology.atoms() if a.name in {"HD1", "HE2"} - set(keep)]
+    else:
+        drop = [a for a in given.topology.atoms() if a.element is not None and a.element.symbol == "H"]
+    given.delete(drop)
+    modeller = CpHModeller(given.topology, given.positions)
+    modeller.addTitratableHydrogens(amber10, platform=REFERENCE)
+    site, = modeller.getTitrationSites()
+    assert site.residueName == "HIP" and site.getNumStates() == 3                # HIP, HID, HIE
+    histidine = list(modeller.topology.residues())[1]
+    assert histidine.name == "HIP" and {"HD1", "HE2"} <= {a.name for a in histidine.atoms()}
+    assert [t.name for t in amber10.getMatchingTemplates(modeller.topology)] == ["ACE", "HIP", "NME"]
+
+
+@pytest.mark.parametrize("standard, constph", [("ASP", "AS4"), ("GLU", "GL4")])
+def test_the_atoms_that_a_residue_lacks_are_those_of_the_name_it_titrates_under(amber10, standard, constph):
+    # a carboxylate without its dummies, still under its plain name: what it lacks is read from the
+    # states of the name it titrates under, and a residue that does not titrate lacks nothing
+    given = amber_input(constph, strip=TITRATABLE_PROTONS[constph], rename_to=standard, as_pdb=True)
+    cap, residue, _ = given.topology.residues()
+    assert _missingStateAtoms(amber10, residue) == sorted(TITRATABLE_PROTONS[constph])
+    assert _missingStateAtoms(amber10, cap) == []
+    modeller = CpHModeller(given.topology, given.positions)
+    modeller.addTitratableHydrogens(amber10, platform=REFERENCE)
+    assert [_missingStateAtoms(amber10, r) for r in modeller.topology.residues()] == [[], [], []]
+    # one heavy atom fewer: it is named with the rest
+    modeller.delete([a for a in modeller.topology.atoms() if a.name == "CB"])
+    assert _missingStateAtoms(amber10, list(modeller.topology.residues())[1]) == ["CB"]
+
+
 def test_the_variants_that_are_forced_are_variants_of_openmm():
     app.Modeller._loadStandardHydrogenDefinitions()
     assert _FORCED_VARIANTS == {"HIP": "HIP", "LYS": "LYS", "CYS": "CYS"}
@@ -1057,6 +1178,11 @@ def test_a_structure_the_force_field_cannot_type_is_prepared_through_the_private
     with pytest.raises(ValueError, match=r"lacks atoms that its protonation states name: \['HD11', 'HD12', 'HD21', "
                                          r"'HD22'\]. Its hydrogens were not added"):
         modeller._addTitratableHydrogens(amber10, [1], addHydrogens=False)
+    # and one that lacks a heavy atom is refused with that, on this path too: no hydrogen that
+    # could be added would have filled the gap
+    short = amber_input("AS4", strip=("OD2",))
+    with pytest.raises(ValueError, match=r"lacks heavy atoms that its protonation states name: \['OD2'\]"):
+        CpHModeller(short.topology, short.positions)._addTitratableHydrogens(amber10, [1], addHydrogens=False)
     for indices, message in (([7], "out of range"), ([1, 1], "Duplicate residue indices"), ([0], "Cannot titrate the "
                              "residues"), ([True], "out of range"), ([1.0], "out of range"), ([-1], "out of range")):
         with pytest.raises(ValueError, match=message):
@@ -1797,6 +1923,22 @@ def test_the_names_that_titrate_are_those_the_force_fields_have_states_for(ff, a
     assert set(TITRATABLE_NAME_MAP.values()) == {"AS4", "GL4", "HIP", "CYS", "TYR", "LYS"}
 
 
+def test_the_name_map_takes_every_name_of_a_file_to_the_one_it_titrates_under():
+    # the names of a plain PDB file, of tleap, of CHARMM and of the tools that assign protonation
+    # states (PROPKA, H++, pdb2pqr), each to the residue template that holds the states
+    assert TITRATABLE_NAME_MAP == {
+        "ASP": "AS4", "AS4": "AS4",
+        "GLU": "GL4", "GL4": "GL4",
+        "HIS": "HIP", "HID": "HIP", "HIE": "HIP", "HIP": "HIP", "HSD": "HIP", "HSE": "HIP", "HSP": "HIP",
+        "CYS": "CYS", "CYM": "CYS",
+        "LYS": "LYS", "LYN": "LYS",
+        "TYR": "TYR",
+    }
+    # the half of a disulfide bond never titrates, and neither do the protonated carboxylic acids
+    # under their own names (ASH, GLH), which the map does not know
+    assert not {"CYX", "ASH", "GLH"} & set(TITRATABLE_NAME_MAP)
+
+
 # ---------------------------------------------------------------------------
 # Where a warning points
 # ---------------------------------------------------------------------------
@@ -1991,6 +2133,29 @@ def test_the_relaxation_goes_on_until_the_hydrogens_are_at_rest(ff):
     assert max(_forces(ff, given.topology, positions * u.nanometer, hydrogens)) < 3.0     # 0.2 here; 20 after twenty
     heavy = [a.index for a in given.topology.atoms() if a.element.symbol != "H"]
     assert all(tuple(positions[i]) == tuple(x[i]) for i in heavy)
+
+
+def test_the_dummies_are_turned_before_the_added_atoms_are_relaxed(amber10, monkeypatch):
+    # The relaxation comes last, so that what is handed back is what it left: a dummy that was
+    # turned after it would be in a place the relaxation never saw.
+    stages, left = [], {}
+    turn, relax = modeller_module._orientCarboxylProtons, modeller_module._relaxHydrogens
+
+    def turned(topology, positions, **kwargs):
+        stages.append("turned")
+        return turn(topology, positions, **kwargs)
+
+    def relaxed(topology, positions, forcefield, mobile, **kwargs):
+        stages.append("relaxed")
+        relax(topology, positions, forcefield, mobile, **kwargs)
+        left.update({i: tuple(positions[i]) for i in mobile})
+    monkeypatch.setattr(modeller_module, "_orientCarboxylProtons", turned)
+    monkeypatch.setattr(modeller_module, "_relaxHydrogens", relaxed)
+
+    modeller = _prepared(amber10, _capped("ASP"))
+    assert stages == ["turned", "relaxed"]
+    x = _numbers(modeller.positions)
+    assert len(left) == 4 and all(tuple(x[i]) == xyz for i, xyz in left.items())
 
 
 def test_the_dummies_of_a_c_terminus_that_arrive_in_the_wrong_basin_are_turned(ff):

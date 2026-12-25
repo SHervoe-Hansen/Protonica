@@ -26,11 +26,14 @@ import warnings
 
 import numpy as np
 import pytest
+import openmm as mm
 from openmm import Vec3
 from openmm.app import PDBFile
-from openmm.unit import nanometer, angstrom
+from openmm.unit import nanometer, angstrom, kelvin
 
 from protonica.cphforcefield import CpHForceField
+from protonica.cphsimulation import CpHSimulation
+from protonica.integrator import createCpHMDIntegrator, MD_INTEGRATOR_INDEX
 from protonica.modeller import CpHModeller, _dihedral_deg, _norm180, _orientCarboxylProtons
 from protonica.tests._amber_inputs import amber_input
 
@@ -174,8 +177,8 @@ def test_add_and_fix_matches_amber_geometry(res):
     The fix rotates any wrong-basin proton about the C-O axis, so it corrects BOTH an
     inverted pair and the (rarer) case where addHydrogens drops both geminal protons in the
     same basin. The same-basin case is pinned deterministically by
-    ``test_protonationbuilder.test_fix_carboxyl_orientation_same_basin``; a high-repetition
-    statistical sweep lives in ``test_carboxyl_placement_stress`` below.
+    ``test_modeller.test_two_dummies_of_one_oxygen_in_one_basin_are_parted_by_a_turn``; a
+    high-repetition statistical sweep lives in ``test_carboxyl_placement_stress`` below.
     """
     cfg = CARBOXYL_RESIDUES[res]
     ref = _amber_reference_geometry(res)
@@ -486,3 +489,85 @@ def test_reprotonation_bond_geometry_matches_amber(res):
             d = float(np.linalg.norm(produced[h] - amber[h]))
             assert d < PROTON_POS_TOL_A, (
                 f"[{res}] geometry-determined proton {h} is {d:.3f} A from AMBER")
+
+
+# ==========================================================================
+# The dummy protons under dynamics: the force field alone keeps each in its basin.
+#
+# With the constant-pH carboxyl impropers of amber10-constph.xml the bonded terms keep the AS4
+# dummy protons in the cis/trans basins they were placed in; no restraint is added for it. The
+# two slow tests below check that directly:
+#   * at 300 K the protons stay put, and
+#   * at 1200 K they still cross between the basins (a double well, not a frozen single well).
+# ==========================================================================
+def _count_basin_flips(temperature, n_blocks=2500, steps_per_block=100, seed=2024):
+    """
+    Run Langevin MD at ``temperature`` (K) on the aspartate model compound in vacuum, prepared by
+    the modeller, and count the (block, proton) samples that lie outside the proton's initial
+    cis/trans basin.
+
+    The site is in its first state, fully deprotonated, so all four carboxyl protons are
+    charge-free dummies that only the bonded terms hold.
+    """
+    cfg = CARBOXYL_RESIDUES["AS4"]
+    modeller, sites = _build("AS4", addHydrogens=True, fixOrientation=True)
+    topology = modeller.topology
+    forcefield = CpHForceField(XML)
+    system = forcefield.createSystem(topology)
+
+    integrator = createCpHMDIntegrator(langevinTemperature=temperature * kelvin)
+    integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(seed)       # the thermostat's noise
+    simulation = CpHSimulation(topology, system, integrator, sites,
+                               platform=mm.Platform.getPlatformByName("Reference"))
+    simulation.context.setPositions(modeller.positions)
+    assert sites[0].currentState == 0
+
+    index = {a.name: a.index for a in list(topology.residues())[1].atoms()}
+    oxygen_of = {h: oxygen for oxygen, h_cis, h_trans in cfg["oxygens"] for h in (h_cis, h_trans)}
+    axis = cfg["carbons"]
+
+    def basin(positions, h):
+        angle = _norm180(_dihedral_deg(positions[index[axis[0]]], positions[index[axis[1]]],
+                                       positions[index[oxygen_of[h]]], positions[index[h]]))
+        return "trans" if abs(angle) > 90.0 else "cis"
+
+    start = simulation.context.getState(getPositions=True).getPositions()
+    initial = {h: basin(start, h) for h in oxygen_of}
+    flips = 0
+    for _ in range(n_blocks):
+        simulation.step(steps_per_block)
+        positions = simulation.context.getState(getPositions=True).getPositions()
+        flips += sum(basin(positions, h) != initial[h] for h in oxygen_of)
+    return flips
+
+
+@pytest.mark.slow
+@pytest.mark.stochastic
+# TODO: replace this vacuum device with a capped amino acid in explicit water at 298.15 K
+def test_native_forcefield_localizes_carboxyl_hydrogens():
+    """
+    The force field alone keeps the AS4 dummy protons in their initial cis/trans basins at 300 K.
+    """
+    flips = _count_basin_flips(temperature=300)
+    # A genuine syn<->anti crossing at 300 K is essentially forbidden (the barrier is many kT) and
+    # would PERSIST -- inflating the count into the hundreds like the 1200 K control below. Allow a
+    # handful of counts only for a proton sampled transiently at the +-90 deg basin edge, so the
+    # test asserts localization without a zero-tolerance knife-edge (the thermostat is seeded).
+    assert flips <= 5, (
+        f"the force field failed to localize the carboxyl dummy protons at 300 K "
+        f"({flips} basin excursions detected)")
+
+
+@pytest.mark.slow
+@pytest.mark.stochastic
+# TODO: replace this vacuum device with a capped amino acid in explicit water at 298.15 K
+def test_carboxyl_hydrogens_can_flip_at_high_temperature():
+    """
+    Complementary control: the cis/trans basins form a genuine double well, not a frozen single
+    well. A hot bath (1200 K) drives basin-to-basin crossings. (At 300 K -- see the localization
+    test -- these crossings are effectively absent.)
+    """
+    flips = _count_basin_flips(temperature=1200)
+    # Measured spread is ~1000-5000 crossings; assert a floor well below that (not merely > 0) so
+    # the double-well control has real teeth against a spuriously frozen basin.
+    assert flips > 100, f"expected many basin crossings at 1200 K (got {flips})"

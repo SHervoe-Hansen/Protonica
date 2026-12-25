@@ -6,7 +6,6 @@ One rule for the arguments below, and no unit in their names: ``padding=1.2`` an
 result, a number in a file) is a plain number in the unit its description gives.
 """
 import json
-import math
 import os
 
 import openmm as mm
@@ -22,7 +21,6 @@ from protonica.cphforcefield import CpHForceField
 from protonica.hybrid import HybridGBEngine, debyeKappa
 from protonica.io import loadLog
 from protonica.moves import MoveSet
-from protonica.protonationbuilder import ProtonationBuilder, _thresholdInDegrees
 from protonica.reporters import FrameLogReporter, ProtonationReporter
 from protonica.ncmc import NCMCEngine
 
@@ -206,35 +204,3 @@ def test_a_temperature_is_a_quantity_or_a_number_in_kelvin_wherever_one_is_taken
     assert refineReferenceEnergy(-100.0, 0.6, 300.0) != refineReferenceEnergy(-100.0, 0.6, 250.0)
     with pytest.raises(TypeError, match="temperature"):
         refineReferenceEnergy(-100.0, 0.6, 1.0 * unit.nanometer)
-
-
-def test_the_carboxyl_checks_threshold_is_an_angle_between_0_and_180_degrees():
-    # The number the check works with, in degrees: a quantity is converted, a bare number is radians.
-    assert _thresholdInDegrees(90.0 * unit.degrees) == pytest.approx(90.0)
-    assert _thresholdInDegrees(1.0 * unit.radian) == pytest.approx(math.degrees(1.0))
-    assert _thresholdInDegrees(math.pi / 2) == pytest.approx(90.0)
-    assert _thresholdInDegrees(1.0) == pytest.approx(math.degrees(1.0))
-    assert _thresholdInDegrees(0.0) == 0.0 and _thresholdInDegrees(180.0 * unit.degrees) == pytest.approx(180.0)
-    # Degrees given without their unit, and anything else no dihedral can exceed or fall below.
-    with pytest.raises(ValueError, match="read in radians"):
-        _thresholdInDegrees(90.0)
-    for outside in (200.0 * unit.degrees, 4.0 * unit.radian, -1.0, -10.0 * unit.degrees):
-        with pytest.raises(ValueError, match="between 0 and 180 degrees"):
-            _thresholdInDegrees(outside)
-    with pytest.raises(TypeError, match="threshold"):
-        _thresholdInDegrees(1.0 * unit.nanometer)
-
-
-def test_the_carboxyl_check_takes_its_threshold_as_a_quantity():
-    pdbs = discoverModelCompounds(os.path.join(_DATA, "pdbs"))
-    forcefield = CpHForceField(os.path.join(_DATA, "amber10-constph.xml"))
-    builder = ProtonationBuilder(app.PDBFile(pdbs["ASP"]), forcefield,
-                                 hydrodefXML=os.path.join(_DATA, "carboxylprotons.xml"))
-    titratable = [index for index, _name in builder.findTitratableResidues()]
-    builder.initializeTitrationSites(titratable, addHydrogen=True, autoFixH=True, verbose=False,
-                                     platform=REFERENCE)
-    default = builder.checkAndFixCarboxylHydrogenOrientation(verbose=False)
-    assert default                                                   # the aspartate was looked at
-    assert builder.checkAndFixCarboxylHydrogenOrientation(threshold=90.0 * unit.degrees, verbose=False) == default
-    with pytest.raises(ValueError, match="read in radians"):
-        builder.checkAndFixCarboxylHydrogenOrientation(threshold=90.0, verbose=False)
