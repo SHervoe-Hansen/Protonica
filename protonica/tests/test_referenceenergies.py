@@ -447,3 +447,142 @@ def test_the_module_is_imported_without_openmm():
     root = os.path.dirname(os.path.dirname(os.path.abspath(str(DATA_DIR))))
     done = subprocess.run([sys.executable, "-B", "-c", code], cwd=root, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
+
+
+# ---------------------------------------------------------------------------
+# The water model of a system, recognized from one of its molecules
+# ---------------------------------------------------------------------------
+
+def _waters(files, count=2, name="HOH"):
+    """``count`` water molecules as the force field of ``files`` makes them: topology and System."""
+    from openmm import Vec3, app, unit
+    forcefield = app.ForceField(*files)
+    topology = app.Topology()
+    chain = topology.addChain()
+    positions = []
+    for i in range(count):
+        residue = topology.addResidue(name, chain)
+        oxygen = topology.addAtom("O", app.element.oxygen, residue)
+        for hydrogen in ("H1", "H2"):
+            topology.addBond(oxygen, topology.addAtom(hydrogen, app.element.hydrogen, residue))
+        positions += [Vec3(i, 0, 0), Vec3(i + 0.09572, 0, 0), Vec3(i - 0.024, 0.0927, 0)]
+    modeller = app.Modeller(topology, positions * unit.nanometer)
+    modeller.addExtraParticles(forcefield)                   # the sites of a four- or five-point water
+    return modeller.topology, forcefield.createSystem(modeller.topology)
+
+
+# Every file of OpenMM that brings one of the eight models: by itself, and with Amber's ions.
+_WATER_FILES = {
+    "tip3p": ["tip3p.xml", "amber14/tip3p.xml", "amber19/tip3p.xml"],
+    "tip3pfb": ["tip3pfb.xml", "amber14/tip3pfb.xml", "amber19/tip3pfb.xml"],
+    "spce": ["spce.xml", "amber14/spce.xml", "amber19/spce.xml"],
+    "opc3": ["opc3.xml", "amber14/opc3.xml", "amber19/opc3.xml"],
+    "tip4pew": ["tip4pew.xml", "amber14/tip4pew.xml", "amber19/tip4pew.xml"],
+    "tip4pfb": ["tip4pfb.xml", "amber14/tip4pfb.xml", "amber19/tip4pfb.xml"],
+    "opc": ["opc.xml", "amber14/opc.xml", "amber19/opc.xml"],
+    "tip5p": ["tip5p.xml"],
+}
+
+
+def test_the_table_of_water_models_is_the_eight_of_openmm():
+    from protonica.referenceenergies import WATER_MODELS
+    assert sorted(WATER_MODELS) == sorted(_WATER_FILES)
+    assert {name: row[0] for name, row in WATER_MODELS.items()} == {
+        "tip3p": 3, "tip3pfb": 3, "spce": 3, "opc3": 3, "tip4pew": 4, "tip4pfb": 4, "opc": 4, "tip5p": 5}
+
+
+@pytest.mark.parametrize("model, file", [(model, file) for model, files in _WATER_FILES.items()
+                                         for file in files])
+def test_each_water_model_is_recognized_as_the_installed_openmm_builds_it(model, file):
+    # The table is read against OpenMM's own files, so that a model whose numbers a release of
+    # OpenMM changes is found here and not in a run that takes another model's table.
+    from protonica.referenceenergies import waterModelOf
+    topology, system = _waters([file])
+    assert waterModelOf(topology, system) == (model, model)
+
+
+@pytest.mark.parametrize("file, particles", [
+    ("charmm36/water.xml", 3), ("charmm36/spce.xml", 3), ("charmm36/tip4pew.xml", 4),
+    ("charmm36/tip5p.xml", 5), ("charmm36/tip4p2005.xml", 4), ("swm4ndp.xml", 5),
+])
+def test_a_water_that_is_none_of_the_table_is_described_and_not_guessed(file, particles):
+    # The waters of the CHARMM files keep the oxygen's Lennard-Jones terms out of the
+    # NonbondedForce, so their numbers there are no model's; a polarizable water is none either.
+    from protonica.referenceenergies import waterModelOf
+    name, found = waterModelOf(*_waters([file]))
+    assert name is None
+    assert found.startswith(f"a water of {particles} particles with hydrogen charges of ")
+    assert found.endswith("which is none of tip3p, tip3pfb, spce, opc3, tip4pew, tip4pfb, opc, tip5p")
+
+
+def test_the_water_is_read_from_the_first_water_residue_whatever_it_is_called():
+    from openmm import app
+    from protonica.referenceenergies import waterModelOf
+    topology, system = _waters(["spce.xml"], name="HOH")
+    for residue in topology.residues():
+        residue.name = "WAT"                                 # as an Amber topology calls it
+    assert waterModelOf(topology, system) == ("spce", "spce")
+    # a solute before the water is passed over: only a residue of a water's name is read
+    solute = app.Topology()
+    chain = solute.addChain()
+    solute.addAtom("NA", app.element.sodium, solute.addResidue("NA", chain))
+    assert waterModelOf(solute, system) == (None, "no water (no residue of a water's name in the topology)")
+
+
+def test_a_water_within_the_tolerance_of_a_model_is_that_model_and_one_outside_is_not():
+    # tip3pfb and spce, the two closest models, differ by 1e-3 in the hydrogen's charge.
+    from openmm import NonbondedForce
+    from protonica.referenceenergies import waterModelOf
+    topology, system = _waters(["spce.xml"])
+    nonbonded = next(force for force in system.getForces() if isinstance(force, NonbondedForce))
+    first = list(next(topology.residues()).atoms())
+
+    def scaled(index, charge=1.0, sigma=1.0, epsilon=1.0):
+        q, s, e = nonbonded.getParticleParameters(first[index].index)
+        nonbonded.setParticleParameters(first[index].index, q * charge, s * sigma, e * epsilon)
+
+    scaled(1, charge=1 + 5e-5), scaled(0, sigma=1 - 5e-5, epsilon=1 + 5e-5)
+    assert waterModelOf(topology, system)[0] == "spce"
+    for change in (dict(index=1, charge=1 + 3e-4), dict(index=0, sigma=1 + 3e-4), dict(index=0, epsilon=1 + 3e-4)):
+        scaled(**change)
+        assert waterModelOf(topology, system)[0] is None, change
+        scaled(change.pop("index"), **{name: 1 / factor for name, factor in change.items()})
+        assert waterModelOf(topology, system)[0] == "spce"
+    # one hydrogen of the two is not enough
+    scaled(2, charge=0.9)
+    name, found = waterModelOf(topology, system)
+    assert name is None and "0.4238" in found and "0.38142" in found
+
+
+def test_what_is_no_water_model_is_said_in_words():
+    from openmm import System, app
+    from protonica.referenceenergies import waterModelOf
+    topology, system = _waters(["tip3p.xml"], count=3)
+    assert waterModelOf(topology, System()) == (None, "water in a System without a NonbondedForce")
+    # the last water residue has an atom more than the first
+    last = list(topology.residues())[-1]
+    extra = topology.addAtom("M", None, last)
+    assert waterModelOf(topology, system) == (
+        None, "water residues that do not all have 3 atoms, as the first has")
+    # a first water residue whose atoms are not an oxygen and two hydrogens by element
+    odd = app.Topology()
+    residue = odd.addResidue("HOH", odd.addChain())
+    for name in ("O", "H1", "H2"):
+        odd.addAtom(name, app.element.oxygen if name == "O" else None, residue)
+    assert waterModelOf(odd, system) == (
+        None, "a water residue (HOH) with 1 oxygen and 0 hydrogen atoms by element")
+    assert extra.residue is last
+
+
+def test_the_numbers_of_a_model_on_another_number_of_particles_are_none_of_them():
+    from openmm import NonbondedForce
+    from protonica.referenceenergies import WATER_MODELS, waterModelOf
+    topology, system = _waters(["tip4pew.xml"])              # four particles to a molecule
+    nonbonded = next(force for force in system.getForces() if isinstance(force, NonbondedForce))
+    _particles, charge, sigma, epsilon = WATER_MODELS["tip3p"]
+    for atom in next(topology.residues()).atoms():
+        if atom.element is not None:
+            nonbonded.setParticleParameters(atom.index, *((-2 * charge, sigma, epsilon)
+                                                           if atom.element.symbol == "O" else (charge, 1.0, 0.0)))
+    name, found = waterModelOf(topology, system)
+    assert name is None and found.startswith("a water of 4 particles with hydrogen charges of 0.417 and 0.417 e")

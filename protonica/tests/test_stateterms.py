@@ -592,7 +592,7 @@ def test_tyrosine_deprotonates_on_the_ff19sb_tyrosine_types(ff):
     assert lj[0] == lj[1]
     assert not ff.statesChangeAtomTypes("TYR") and all(not s.bonds and s.cmap is None for s in states)
     assert not hasStateDependentTerms([TitrationSite(0, "TYR", states)])
-    assert {os.path.basename(s.source) for s in states} == {"ff19SB-constph.xml"}
+    assert {s.source for s in states} == {"ff19SB-constph.xml"}       # bundled: by its name, no path
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -664,6 +664,37 @@ def test_the_shipped_force_field_is_recognized_by_its_content(tmp_path):
     assert {s.source for s in CpHForceField(str(modified)).getResidueStates("TYR")} == {str(modified)}
     with pytest.raises(ValueError, match="modified"):
         _shipped_tyrosine_simulation(str(modified))
+
+
+def test_every_bundled_force_field_is_recognized_by_its_content(tmp_path):
+    # What holds for the shipped force field holds for each bundled one: its states record the
+    # file's name wherever a copy of it lives and whatever the copy is called, and a file that
+    # differs from it records its own path, by which it claims no table of a bundled one.
+    import shutil
+    from protonica.titration_data import bundledForceFieldLabel
+    for name, label in (("amber10-constph.xml", "amber10"), ("ff19SB-constph.xml", "ff19sb")):
+        bundled = os.path.join(str(DATA_DIR), name)
+        copy = tmp_path / label / "mine.xml"
+        copy.parent.mkdir()
+        shutil.copy(bundled, copy)
+        for path in (bundled, str(copy)):
+            sources = {s.source for s in CpHForceField(path).getResidueStates("TYR")}
+            assert sources == {name} and bundledForceFieldLabel(name) == label
+        other = tmp_path / label / name
+        other.write_text(open(bundled).read().replace("</ForceField>", "<!-- changed -->\n</ForceField>"))
+        sources = {s.source for s in CpHForceField(str(other)).getResidueStates("TYR")}
+        assert sources == {str(other)} and bundledForceFieldLabel(str(other)) is None
+
+
+@pytest.mark.parametrize("source", [
+    None, "", "-constph.xml", "/data/amber10-constph.xml", "data/amber10-constph.xml",
+    "C:\\data\\amber10-constph.xml", "<open file amber10-constph.xml>", "<open file>",
+    "amber10-constph.xml (Lennard-Jones parameters of /data/other.xml)", "amber10.xml",
+    "my force field-constph.xml", "my_own_force_field.xml", "amber10-constph.xml.bak", 7,
+])
+def test_only_the_name_of_a_bundled_file_has_a_label(source):
+    from protonica.titration_data import bundledForceFieldLabel
+    assert bundledForceFieldLabel(source) is None
 
 
 @pytest.mark.parametrize("label, folder", [("ff19SB", "ff19sb_tip3p"), ("ff19SB", "amber10_tip3p"),

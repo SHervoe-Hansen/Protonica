@@ -448,6 +448,18 @@ def test_open_files_are_read(kind):
         assert forcefield.getResidueStates("AS4") == CpHForceField(XML).getResidueStates("AS4")
 
 
+def test_a_bundled_force_field_is_recognized_when_it_comes_as_a_stream():
+    # By its content, as from a path: every bundled constant-pH file, not the shipped one alone.
+    bundled = os.path.join(os.path.dirname(XML), "ff19SB-constph.xml")
+    forcefield = CpHForceField("tip3p.xml")
+    with open(bundled, "rb") as stream:
+        forcefield.loadFile(stream)
+    assert {state.source for state in forcefield.getResidueStates("TYR")} == {"ff19SB-constph.xml"}
+    with open(XML, encoding="utf-8") as stream:
+        shipped = CpHForceField(stream)
+    assert {state.source for state in shipped.getResidueStates("TYR")} == {"amber10-constph.xml"}
+
+
 def test_a_stream_that_is_not_the_shipped_force_field_claims_no_file():
     forcefield = CpHForceField("tip3p.xml")
     forcefield.loadFile(io.StringIO(TEST_XML_WITH_NONBONDED))

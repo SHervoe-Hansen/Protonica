@@ -117,6 +117,24 @@ def test_histidine_tautomers_titrate_at_their_experimental_channel_pka():
     assert math.exp(-bias(hid, hie)) == pytest.approx(10.0 ** 0.6)
 
 
+# Every bundled constant-pH force field: the label its tables of reference energies declare, and
+# the SHA-256 of the file. A state records the bundled file it was read from by the file's name,
+# and the label is that name's, so it cannot tell two versions of one file apart. A bundled file
+# that is changed is pinned here again on purpose, together with the tables calibrated for it.
+BUNDLED_FORCE_FIELDS = {
+    "amber10-constph.xml": ("amber10", "66db5ca30ffbb098b9a37c7bf8bf91d84a265be9d655b251bd54144a087907eb"),
+    "ff19SB-constph.xml": ("ff19sb", "ddc420be128b990ecd1e0dc4914258308892acbeb76082978e2ea2af7dfe73f9"),
+}
+
+
+def test_every_bundled_force_field_is_pinned_by_its_content_beside_its_label():
+    from protonica.cphforcefield import _bundledDigests
+    from protonica.titration_data import bundledForceFieldLabel
+    found = {name: (bundledForceFieldLabel(name), digest) for digest, name in _bundledDigests().items()}
+    assert found == BUNDLED_FORCE_FIELDS
+    assert sorted(path.name for path in DATA_DIR.glob("*-constph.xml")) == sorted(BUNDLED_FORCE_FIELDS)
+
+
 def test_unsupported_residues_are_not_titratable():
     # ARG/NTER/CTER are titratable in principle, but Protonica ships no model compound or calibrated
     # reference energy for them. The modeller is the upstream gate: it must not recognize them as

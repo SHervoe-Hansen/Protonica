@@ -229,11 +229,13 @@ class ProtonationState:
         used for the pH bias and for proton-transfer targeting.
     source : str, optional
         Where the state was read from, as :class:`~protonica.cphforcefield.CpHForceField`
-        records it: :data:`SHIPPED_FORCE_FIELD` for the shipped constant-pH force field,
-        recognized by its content wherever the file lives, otherwise the absolute path of the
-        XML file; ``None`` for a state built otherwise. The shipped reference free energies are
-        calibrated for the shipped force field's states only, which
-        :class:`~protonica.cphsimulation.CpHSimulation` checks before it uses them.
+        records it: the file name of a bundled constant-pH force field
+        (``"amber10-constph.xml"``, ``"ff19SB-constph.xml"``), recognized by its content
+        wherever the file lives, otherwise the absolute path of the XML file; ``None`` for a
+        state built otherwise. A table of reference free energies is calibrated for the states
+        of one force field, which :class:`~protonica.cphsimulation.CpHSimulation` checks before
+        it uses the shipped one (:func:`bundledForceFieldLabel` gives the label a table declares
+        for a bundled file).
     """
 
     atoms: List[Atom] = field(default_factory=list)
@@ -680,12 +682,34 @@ def stateDependentTerms(site: "TitrationSite") -> Dict[str, List[Tuple[str, ...]
 SHIPPED_FORCE_FIELD = "amber10-constph.xml"
 SHIPPED_REFERENCE_LABEL = "amber10"
 
+#: What the file name of a bundled constant-pH force field ends with. A state read from one of
+#: them records that file name as its source.
+BUNDLED_FORCE_FIELD_SUFFIX = "-constph.xml"
+
+
+def bundledForceFieldLabel(source: Optional[str]) -> Optional[str]:
+    """
+    The label of the bundled constant-pH force field that a state's ``source`` names, as the
+    tables of reference energies declare it: the file's name before ``-constph.xml`` in lower
+    case (``"amber10"`` for ``"amber10-constph.xml"``, ``"ff19sb"`` for ``"ff19SB-constph.xml"``).
+    ``None`` for every other source: the path of a file that is not bundled, an open file, a
+    state built by hand, and a state that took Lennard-Jones parameters from another file (its
+    source says so after the name).
+    """
+    if not isinstance(source, str) or not source.endswith(BUNDLED_FORCE_FIELD_SUFFIX):
+        return None
+    name = source[:-len(BUNDLED_FORCE_FIELD_SUFFIX)]
+    if not name or any(mark in name for mark in ("/", "\\", "<", " ")):
+        return None                                      # a path or a description, not a file's name
+    return name.lower()
+
 
 def foreignStateSources(sites: Sequence["TitrationSite"]) -> List[str]:
     """
     The XML files, other than :data:`SHIPPED_FORCE_FIELD`, that the sites' states were read from
-    (their absolute paths): states the shipped reference free energies are not calibrated for.
-    States with no recorded source (built by hand) are not counted.
+    (their absolute paths; another bundled file by its name): states the shipped reference free
+    energies are not calibrated for. States with no recorded source (built by hand) are not
+    counted.
     """
     return sorted({state.source for site in sites for state in site.protonationStates
                    if state.source is not None and state.source != SHIPPED_FORCE_FIELD})

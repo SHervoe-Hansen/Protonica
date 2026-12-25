@@ -47,7 +47,7 @@ import copy
 import json
 import math
 import os
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from ._quantities import inUnit
 
@@ -68,6 +68,25 @@ _QUANTITY = {
     "sign_convention": "Positive => deprotonation disfavored (AH more stable "
                        "than A-).",
 }
+
+#: The water models that a table of reference energies is found for, by what tells them apart in
+#: a System: the particles of one molecule, the charge of a hydrogen (e), and the Lennard-Jones
+#: sigma (nm) and epsilon (kJ/mol) of the oxygen, as OpenMM's own force-field files give them.
+WATER_MODELS: Dict[str, Tuple[int, float, float, float]] = {
+    "tip3p": (3, 0.417, 0.3150752, 0.635968),
+    "tip3pfb": (3, 0.4242243, 0.3177965, 0.6521435),
+    "spce": (3, 0.4238, 0.316572, 0.6497752),
+    "opc3": (3, 0.447585, 0.317427, 0.6836907),
+    "tip4pew": (4, 0.52422, 0.316435, 0.680946),
+    "tip4pfb": (4, 0.5258681, 0.3165552, 0.749279),
+    "opc": (4, 0.679142, 0.3166552, 0.8903586),
+    "tip5p": (5, 0.241, 0.312, 0.66944),
+}
+
+# How closely a water has to agree with a row of the table, relative to the row's number. The
+# table is rounded to seven digits; its two closest models, tip3pfb and spce, are 1e-3 apart in
+# the charge of the hydrogen.
+_WATER_TOLERANCE = 1e-4
 
 # The records of a file's metadata that the keywords of the constructor write.
 _OWN_RECORDS = ("model", "model_description", "forcefield", "water_model", "units", "conditions")
@@ -120,6 +139,72 @@ def _energy(value: Any, what: str) -> float:
     if not math.isfinite(number):
         raise ValueError(f"{what} must be finite, got {number}.")
     return number
+
+
+def waterModelOf(topology: Any, system: Any) -> Tuple[Optional[str], str]:
+    """
+    The water model of a solvated system, recognized from one of its water molecules.
+
+    The first water residue of the topology is read (a residue named as
+    :data:`protonica.integrator.WATER_RESIDUE_NAMES` has it): the number of its particles, the
+    charge of its hydrogens and the Lennard-Jones parameters of its oxygen, as the System's
+    ``NonbondedForce`` holds them, are looked up in :data:`WATER_MODELS`. Hydrogen and oxygen are
+    known by their element. Every other water residue has to have as many atoms; their
+    parameters are not read, a force field giving every water molecule the same.
+
+    A water whose oxygen has its Lennard-Jones terms elsewhere than in the ``NonbondedForce`` is
+    not recognized (the waters of OpenMM's CHARMM files, which keep them in a
+    ``CustomNonbondedForce``), and neither is a polarizable water.
+
+    Parameters
+    ----------
+    topology : openmm.app.Topology
+        The topology of the system.
+    system : openmm.System
+        The System, whose ``NonbondedForce`` is read.
+
+    Returns
+    -------
+    (str or None, str)
+        The name of the model (``"tip3p"``, ``"opc"``), or ``None`` where the water is none of
+        the table's or there is none; and what was found, in words, for a message.
+    """
+    import openmm as mm
+    from .integrator import WATER_RESIDUE_NAMES
+    waters = [residue for residue in topology.residues() if residue.name in WATER_RESIDUE_NAMES]
+    if not waters:
+        return None, "no water (no residue of a water's name in the topology)"
+    atoms = list(waters[0].atoms())
+    if any(sum(1 for _ in residue.atoms()) != len(atoms) for residue in waters):
+        return None, f"water residues that do not all have {len(atoms)} atoms, as the first has"
+    nonbonded = next((force for force in system.getForces()
+                      if isinstance(force, mm.NonbondedForce)), None)
+    if nonbonded is None:
+        return None, "water in a System without a NonbondedForce"
+    symbols = [None if atom.element is None else atom.element.symbol for atom in atoms]
+    if symbols.count("O") != 1 or symbols.count("H") != 2:
+        return None, (f"a water residue ({waters[0].name}) with {symbols.count('O')} oxygen and "
+                      f"{symbols.count('H')} hydrogen atoms by element")
+    kJ, e, nm = (mm.unit.kilojoule_per_mole, mm.unit.elementary_charge, mm.unit.nanometer)
+    charges, sigma, epsilon = [], None, None
+    for atom, symbol in zip(atoms, symbols):
+        charge, atomSigma, atomEpsilon = nonbonded.getParticleParameters(atom.index)
+        if symbol == "H":
+            charges.append(charge.value_in_unit(e))
+        elif symbol == "O":
+            sigma, epsilon = atomSigma.value_in_unit(nm), atomEpsilon.value_in_unit(kJ)
+
+    def close(value: float, wanted: float) -> bool:
+        return math.isclose(value, wanted, rel_tol=_WATER_TOLERANCE)
+
+    for name, (particles, charge, wantedSigma, wantedEpsilon) in WATER_MODELS.items():
+        if (len(atoms) == particles and all(close(found, charge) for found in charges)
+                and close(sigma, wantedSigma) and close(epsilon, wantedEpsilon)):
+            return name, name
+    return None, (f"a water of {len(atoms)} particles with hydrogen charges of "
+                  f"{' and '.join(f'{charge:.7g}' for charge in charges)} e and an oxygen of "
+                  f"sigma = {sigma:.7g} nm and epsilon = {epsilon:.7g} kJ/mol in the "
+                  f"NonbondedForce, which is none of {', '.join(WATER_MODELS)}")
 
 
 class ReferenceEnergies:

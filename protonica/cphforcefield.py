@@ -53,7 +53,7 @@ from openmm import unit as _unit
 from openmm.app import ForceField
 from openmm.app import forcefield as _openmm_forcefield
 from protonica.titration_data import (ProtonationState, Atom, NonBondedParams, BondTerm, AngleTerm,
-                                      TorsionTerm, CMAPTerm, SHIPPED_FORCE_FIELD)
+                                      TorsionTerm, CMAPTerm, BUNDLED_FORCE_FIELD_SUFFIX)
 
 
 def _require_attr(element: ET.Element, attribute: str) -> str:
@@ -148,10 +148,11 @@ def _require_int(element: ET.Element, attribute: str) -> int:
         ) from None
 
 
-_SHIPPED_DIGEST: List[str] = []
-
 #: Protonica's own data directory, where the bundled force fields live.
 _DATA_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+
+# The bundled constant-pH force fields by the SHA-256 of their files, read when first asked for.
+_BUNDLED_DIGESTS: Dict[str, str] = {}
 
 
 def _digest(path: str) -> str:
@@ -159,35 +160,38 @@ def _digest(path: str) -> str:
         return hashlib.sha256(file.read()).hexdigest()
 
 
-def _shippedDigest() -> str:
-    """The SHA-256 of the shipped force field's file, or an empty string if it is not there."""
-    if not _SHIPPED_DIGEST:
-        shipped = os.path.join(_DATA_DIRECTORY, SHIPPED_FORCE_FIELD)
-        _SHIPPED_DIGEST.append(_digest(shipped) if os.path.exists(shipped) else "")
-    return _SHIPPED_DIGEST[0]
+def _bundledDigests() -> Dict[str, str]:
+    """
+    The bundled constant-pH force fields, every ``*-constph.xml`` of Protonica's data directory,
+    by the SHA-256 of their files: ``{digest: file name}``. Empty if none is there.
+    """
+    if not _BUNDLED_DIGESTS and os.path.isdir(_DATA_DIRECTORY):
+        for name in sorted(os.listdir(_DATA_DIRECTORY)):
+            if name.endswith(BUNDLED_FORCE_FIELD_SUFFIX):
+                _BUNDLED_DIGESTS[_digest(os.path.join(_DATA_DIRECTORY, name))] = name
+    return _BUNDLED_DIGESTS
 
 
 def _state_source(path: str) -> str:
     """
-    What a state read from ``path`` records as its source: :data:`SHIPPED_FORCE_FIELD` for the
-    shipped force field, recognized by its content wherever it lives, and the file's absolute path
-    for any other, so that a modified file keeps no claim to the shipped reference energies by its
-    name alone.
+    What a state read from ``path`` records as its source: the file name of a bundled constant-pH
+    force field (``"amber10-constph.xml"``, ``"ff19SB-constph.xml"``), which is recognized by its
+    content wherever the file lives, and the file's absolute path for any other, so that a
+    modified file keeps no claim to the reference energies of a bundled one by its name alone.
     """
-    if _shippedDigest() and _digest(path) == _shippedDigest():
-        return SHIPPED_FORCE_FIELD
-    return os.path.abspath(path)
+    return _bundledDigests().get(_digest(path)) or os.path.abspath(path)
 
 
 def _contentSource(content, label: Optional[str]) -> str:
     """
-    What a state read from an open file records as its source: :data:`SHIPPED_FORCE_FIELD` if the
-    content is the shipped force field's, and otherwise a label that names no path (the file's
-    name where it has one), which claims nothing.
+    What a state read from an open file records as its source: the file name of a bundled
+    constant-pH force field if the content is that file's, and otherwise a label that names no
+    path (the file's name where it has one), which claims nothing.
     """
     raw = content.encode("utf-8") if isinstance(content, str) else content
-    if _shippedDigest() and hashlib.sha256(raw).hexdigest() == _shippedDigest():
-        return SHIPPED_FORCE_FIELD
+    bundled = _bundledDigests().get(hashlib.sha256(raw).hexdigest())
+    if bundled is not None:
+        return bundled
     return f"<open file {label}>" if label else "<open file>"
 
 
