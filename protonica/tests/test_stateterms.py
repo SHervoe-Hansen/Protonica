@@ -233,13 +233,13 @@ def _plain_form(kind, state):
     return acid, set(protons) - {proton}, renames
 
 
-def _build(ff, kind, source=None, indices=(1,), addHydrogen=True, **kwargs):
+def _build(ff, kind, source=None, indices=(1,), addHydrogens=True, **kwargs):
     """The modeller's path on a shipped PDB (or a given structure): topology, positions, system, and the
     sites in the order of ``indices``."""
     if source is None:
         source = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", f"ACE-{PDB_OF[kind]}-NME.pdb"))
     modeller = CpHModeller(source.topology, source.positions)
-    modeller._addTitratableHydrogens(ff, list(indices), addHydrogens=addHydrogen,
+    modeller._addTitratableHydrogens(ff, list(indices), addHydrogens=addHydrogens,
                                      fixOrientation=kind in CARBOXYLATES, relax=False)
     # the modeller hands out the sites in the order of the residues
     sites = sorted(modeller.getTitrationSites(), key=lambda site: list(indices).index(site.residueIndex))
@@ -1009,7 +1009,7 @@ def test_adjacent_lysines_reproduce_every_combination(schemes, scheme, pairs):
     ff, plain = schemes[scheme]
     topology, positions = _chain_from_templates(plain, ["ACE", "LYS", "LYS", "NME"])
     topology, positions, system, sites = _build(ff, "LYS", source=app.Modeller(topology, positions),
-                                                indices=(1, 2), addHydrogen=False)
+                                                indices=(1, 2), addHydrogens=False)
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     ctx.setPositions(positions)
     assert _cross_site_pairs(replaced) == pairs
@@ -1025,7 +1025,7 @@ def test_histidine_next_to_cysteine_reproduces_every_combination(schemes, scheme
     ff, plain = schemes[scheme]
     topology, positions = _chain_from_templates(plain, ["ACE", "HIP", "CYS", "NME"])
     topology, positions, system, sites = _build(ff, "HIP", source=app.Modeller(topology, positions),
-                                                indices=order, addHydrogen=False)
+                                                indices=order, addHydrogens=False)
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     ctx.setPositions(positions)
     assert _cross_site_pairs(replaced) == pairs
@@ -1042,7 +1042,7 @@ def test_carboxylates_next_to_each_other_reproduce_every_combination(schemes, sc
     ff, plain = schemes[scheme]
     topology, positions = _chain_from_templates(ff, ["ACE", *order, "NME"])
     topology, positions, system, sites = _build(ff, "AS4", source=app.Modeller(topology, positions),
-                                                indices=(1, 2), addHydrogen=False)
+                                                indices=(1, 2), addHydrogens=False)
     assert [s.residueName for s in sites] == list(order)
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     ctx.setPositions(positions)
@@ -1246,7 +1246,7 @@ def test_the_hybrid_engine_refuses_these_states_before_touching_the_system(ff):
     ("AS4", ["HD11", "HD12", "HD21", "HD22"], 2),
     ("GL4", ["HE11", "HE12", "HE21", "HE22"], 2),
 ])
-def test_the_builder_names_the_sites_for_the_pka_table(ff, kind, hydrogens, n_macrostates):
+def test_the_modeller_names_the_sites_for_the_pka_table(ff, kind, hydrogens, n_macrostates):
     topology, positions, system, sites = _build(ff, kind)
     assert sites[0].residueName == kind and list(topology.residues())[1].name == kind
     assert {a.name for a in list(topology.residues())[1].atoms()} >= set(hydrogens)
@@ -1271,7 +1271,7 @@ def test_tyrosine_next_to_histidine_reproduces_every_combination(schemes, scheme
     ff, plain = schemes[scheme]
     topology, positions = _chain_from_templates(plain, ["ACE", *order, "NME"])
     topology, positions, system, sites = _build(ff, "HIP", source=app.Modeller(topology, positions),
-                                                indices=(1, 2), addHydrogen=False)
+                                                indices=(1, 2), addHydrogens=False)
     assert [s.residueName for s in sites] == list(order)
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     ctx.setPositions(positions)
@@ -1464,7 +1464,7 @@ def test_a_residue_that_is_not_titrated_keeps_ff19sbs_charges(ff, plain):
     native = app.ForceField(FF19SB)
     topology, positions = _chain_from_templates(native, ["ACE", "LYS", "LYS", "NME"])
     topology, positions, system, sites = _build(ff, "LYS", source=app.Modeller(topology, positions),
-                                                indices=(1,), addHydrogen=False)
+                                                indices=(1,), addHydrogens=False)
     ctx, lambdas, replaced = _bound_context(system, topology, sites)
     nb = _force(system, mm.NonbondedForce)
     residues = list(topology.residues())

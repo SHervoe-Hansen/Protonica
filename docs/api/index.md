@@ -10,7 +10,6 @@ protonica
 cphsimulation
 cphforcefield
 modeller
-protonationbuilder
 titration
 prescreen
 titration_data

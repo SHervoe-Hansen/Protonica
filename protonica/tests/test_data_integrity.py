@@ -44,7 +44,7 @@ def _channels(residues):
     return {(res, ch) for res, channels in residues.items() for ch in channels}
 
 
-def test_pka_table_covers_exactly_the_builder_supported_residues():
+def test_pka_table_covers_exactly_the_residues_the_modeller_titrates():
     pka = _load("pKa.json")["residues"]
     assert TERMINAL_FAMILIES == {"NTERM", "NTERM_GLY", "NTERM_PRO", "CTERM", "CTERM_GLY", "CTERM_PRO"}
     assert set(pka) == SUPPORTED | TERMINAL_FAMILIES

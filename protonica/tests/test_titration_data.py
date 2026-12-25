@@ -7,7 +7,7 @@ from protonica.titration_data import TitrationData, TitrationSite, ProtonationSt
 @pytest.fixture
 def site() -> TitrationSite:
     # Mock titration site with two protonation states.
-    # Added "index" to the mock atoms since the builder normally assigns them.
+    # Added "index" to the mock atoms since the modeller normally assigns them.
     state0 = ProtonationState(
         atoms=[
             Atom(name="A", index=0, nonbondedParams=NonBondedParams(charge=0.0, sigma=1.0, epsilon=0.0)),
