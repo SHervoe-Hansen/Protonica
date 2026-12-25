@@ -571,8 +571,9 @@ class PHReplicaExchange:
         Notes
         -----
         What is found before the run is refused on every replica. An error that one replica
-        meets later, in its dynamics, is raised on that replica alone, and under MPI the others
-        then wait for it until the job is stopped. Launching the script through ``mpi4py``
+        meets later, in its dynamics or when a log can no longer be written (a full disk), is
+        raised on that replica alone, and under MPI the others then wait for it until the job is
+        stopped. Launching the script through ``mpi4py``
         (``mpirun -n N python -m mpi4py script.py``) ends all of them instead.
         """
         def ask() -> Tuple[Dict[str, int], int]:
@@ -647,15 +648,17 @@ class PHReplicaExchange:
         The files on disk belong together: they are of one step, after the round of swaps that the
         exchange log has for it. So that a full disk or a job that is killed leaves them so, every
         replica writes ``<file>.new`` first, and the new files take their places when all of them
-        are complete. (A job that is killed in the very moment they do can leave replicas whose new
-        file is still called ``<file>.new``; rename it, and the files belong together again.)
+        are complete. A job that is killed while it writes leaves a ``<file>.new``, which the next
+        one writes over. (One that is killed in the very moment the files change places leaves
+        replicas of two steps, and the next run is refused for it. Then, and only then, the ones
+        still called ``<file>.new`` are complete: rename them, and the files belong together again.)
 
         The next job loads them and continues the exchange log::
 
             simulation.loadCheckpoint(f"replica_{comm.rank}.chk")
             remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log", resume=True)
 
-        With no time to run for, nothing runs and no file is written.
+        With no time to run for, nothing runs and the files to continue from are not written.
         """
         from .cphsimulation import _checkedClockTime, _directoryEntry     # only here: it needs OpenMM
         began = _monotonic() if self.comm.rank == 0 else 0.0              # before any other is waited for
@@ -667,6 +670,10 @@ class PHReplicaExchange:
                     raise TypeError(f"{argument} has to be the name of a file, not an open one ({file!r}): it is "
                                     f"written as '<file>.new' first and takes its place when every replica's is "
                                     f"complete.")
+                if file is not None and os.path.exists(f"{file}.new") and (
+                        os.path.isdir(f"{file}.new") or not os.access(f"{file}.new", os.W_OK)):
+                    raise PermissionError(f"{argument} is written as '{file}.new' first, and what has that name now "
+                                          f"cannot be written to. Remove it.")
             return {}, (seconds, every, files, [file and _directoryEntry(file) for file in files])
 
         told = self._agree(ask)
@@ -979,6 +986,14 @@ class PHReplicaExchange:
                     f"every replica from where it stopped (an OpenMM state or checkpoint holds the step "
                     f"counter).")
             warnings.warn(message, stacklevel=3)
+        elif step - int(log.steps[row]) >= max([self.exchangeInterval, *np.diff(log.steps).tolist()]):
+            # A run that came this far has made another round. (One that stopped between two rounds
+            # has not come as far as the next.)
+            warnings.warn(
+                f"{path} ends with round {int(log.rounds[row])} at MD step {int(log.steps[row])}, and this run starts "
+                f"at step {step}, later than the next round would have been. The replicas continue at the pH that "
+                f"round {int(log.rounds[row])} left them at. If they have swapped their pH since, this is not the log "
+                f"of the run that their files are from.", stacklevel=3)
         self._log = open(path, "a", encoding="utf-8")
         # Written with the next round, not now. A start that makes none (the replicas turn out to be
         # of two steps, and are refused) would leave the log ending with the round it went back to,
@@ -1038,7 +1053,8 @@ class ExchangeLog:
 
         Round ``R`` tries the pairs with ``k`` even if ``R`` is odd and those with ``k`` odd if
         ``R`` is even; a swap was accepted if the replica at position ``k`` is another one after
-        the round. Rounds whose predecessor is not in the log are not counted.
+        the round. Rounds whose predecessor is not in the log are not counted. Rounds that were
+        made again, after a job was killed, are counted each time: every one of them was tried.
 
         Returns
         -------
@@ -1115,8 +1131,9 @@ class ExchangeLog:
         ------
         ValueError
             If the log holds no round, if a step is not after the start of the log, or if the log's
-            steps do not increase throughout (a continued run that restarted its step counter),
-            which leaves a step without a single meaning.
+            steps do not increase throughout (rounds that were made again after a job was killed, or
+            a continued run that restarted its step counter), which leaves a step without a single
+            meaning.
         """
         if len(self) == 0:
             raise ValueError("This exchange log holds no round, so no step has a pH in it.")
@@ -1144,7 +1161,10 @@ def _read_exchange_log(path: Union[str, "os.PathLike[str]"]) -> Tuple[ExchangeLo
     times: List[float] = []
     for number, line in enumerate(lines, start=1):
         if line.startswith("# ladder:"):
-            ladder = [float(value) for value in line.split(":", 1)[1].split()]
+            try:
+                ladder = [float(value) for value in line.split(":", 1)[1].split()]
+            except ValueError:
+                raise ValueError(f"{path}, line {number}: not a pH ladder: {line!r}") from None
         if line.startswith("#") or not line.strip():
             continue
         fields = line.split()

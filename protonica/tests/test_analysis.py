@@ -163,6 +163,15 @@ def test_a_log_that_is_not_there_is_not_passed_over(tmp_path):
         TitrationCurves.fromLogs([])
 
 
+def test_the_name_of_a_file_is_that_file_and_no_pattern(tmp_path):
+    # As a pattern, "run[1].pro" is run1.pro: with both there, the other run's log used to be read.
+    _write(tmp_path / "run[1].pro", [(k, 4.0, {"3": k % 2, "7": 0}) for k in range(20)])
+    _write(tmp_path / "run1.pro", [(k, 6.0, {"3": k % 2, "7": 0}) for k in range(20)])
+    assert TitrationCurves.fromLogs(tmp_path / "run[1].pro").pHValues == [4.0]
+    assert TitrationCurves.fromLogs([str(tmp_path / "run[1].pro"), tmp_path / "run1.pro"]).pHValues == [4.0, 6.0]
+    assert TitrationCurves.fromLogs(str(tmp_path / "run[12].pro")).pHValues == [6.0]      # no such file: a pattern
+
+
 @pytest.mark.parametrize("burnin", [1.0, 40, -0.1, float("nan")])
 def test_a_burn_in_is_a_fraction(tmp_path, burnin):
     _write(tmp_path / "pH_4.pro", [(k, 4.0, {"3": k % 2, "7": 0}) for k in range(20)])

@@ -298,14 +298,19 @@ def test_run_for_clock_time_leaves_files_to_continue_from(monkeypatch, tmp_path)
     del written[:]
     sim.runForClockTime(4 * unit.second, checkpointFile=str(checkpoint), checkpointInterval=2 * unit.second)
     assert written == [60, 70] and sim.currentStep == 70
+    # The next writing counts from the one before it and not from when that was due: 1.5 seconds are
+    # over at the second reading, and again two readings later.
+    del written[:]
+    sim.runForClockTime(6.5 * unit.second, checkpointFile=str(checkpoint), checkpointInterval=1.5 * unit.second)
+    assert written == [80, 90, 100, 105] and sim.currentStep == 105
     # No file named, none written; no time, none written either.
     del written[:]
     sim.runForClockTime(1.5 * unit.second, checkpointInterval=1 * unit.second)
     sim.runForClockTime(0, checkpointFile=str(checkpoint))
-    assert written == [] and sim.currentStep == 80
+    assert written == [] and sim.currentStep == 115
     # A bare interval is in hours, as the time is.
     sim.runForClockTime(6.5 * unit.second, checkpointFile=str(checkpoint), checkpointInterval=2 / 3600)
-    assert written == [90, 100, 110, 115] and sim.currentStep == 115
+    assert written == [125, 135, 145, 150] and sim.currentStep == 150
 
 
 @pytest.mark.parametrize("arguments, error", [

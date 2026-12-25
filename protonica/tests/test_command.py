@@ -28,9 +28,11 @@ def test_the_first_word_picks_the_command(monkeypatch, name, module):
     monkeypatch.setattr(importlib.import_module(f"protonica.{module}"), "main",
                         lambda argv, prog: calls.append((argv, prog)) or 7)
     assert main([name, "--help", "a.pro", name]) == 7                     # the exit code is handed on
+    assert main([name, "-h"]) == 7                                       # the help of the command, not of the package
     monkeypatch.setattr(sys, "argv", ["protonica", name, "b.pro"])
     assert main() == 7
-    assert calls == [(["--help", "a.pro", name], f"protonica {name}"), (["b.pro"], f"protonica {name}")]
+    assert calls == [(["--help", "a.pro", name], f"protonica {name}"), (["-h"], f"protonica {name}"),
+                     (["b.pro"], f"protonica {name}")]
 
 
 def test_the_commands_are_listed_without_loading_openmm():

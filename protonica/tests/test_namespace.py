@@ -50,7 +50,8 @@ def test_a_star_replaces_no_name_of_openmm(module):
 
 def test_the_package_alone_loads_neither_openmm_nor_numpy():
     script = ("import sys, protonica\n"
-              "assert 'CpHSimulation' in dir(protonica) and protonica.DATA_DIR.is_dir() and protonica.__version__\n"
+              "assert {'CpHSimulation', '__version__'} <= set(dir(protonica))\n"
+              "assert protonica.DATA_DIR.is_dir() and protonica.__version__\n"
               "assert not {'openmm', 'numpy'} & set(sys.modules)\n"
               "protonica.CpHSimulation\n"
               "assert 'openmm' in sys.modules and 'CpHSimulation' in vars(protonica)\n"

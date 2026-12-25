@@ -572,6 +572,33 @@ def test_the_protonation_states_are_read_from_a_checkpoints_head(tmp_path):
     assert _checkpointParameters(data[:40]) is None
 
 
+def test_a_checkpoint_that_breaks_off_in_its_head_is_refused_and_leaves_nothing_behind(tmp_path):
+    """OpenMM refuses such a file as well, but reads the parameters first: where it breaks off within the
+    name of one, the Context is left with a parameter of half a name, which it never loses again, and what
+    is saved after that can be loaded by no other."""
+    saved = _simulation(states=[1, 2])
+    saved.step(3)
+    with open(_save(saved, "checkpoint", tmp_path), "rb") as handle:
+        data = handle.read()
+    head = next(size for size in range(len(data)) if cphsimulation._checkpointParameters(data[:size]) is not None)
+    simulation = _simulation(states=[1, 1])
+    simulation.step(2)
+    before = _fingerprint(simulation)
+    # Wherever it breaks off, from the file with nothing in it to the one that lacks its head's last byte.
+    for size in range(head):
+        with pytest.raises(ValueError, match="is no checkpoint of this version of OpenMM, or it breaks off"):
+            simulation.loadCheckpoint(io.BytesIO(data[:size]))
+    assert _fingerprint(simulation) == before
+    # The file is named, and what this simulation saves is loaded by another.
+    cut = _written(tmp_path, data[:head - 1])
+    with pytest.raises(ValueError, match=re.escape(f"'{cut}' is no checkpoint")):
+        simulation.loadCheckpoint(cut)
+    for kind in KINDS:
+        other = _simulation()
+        _load(other, kind, _save(simulation, kind, tmp_path, "after"))
+        assert other.protonation.getStateVector() == [1, 1] and other.currentStep == 2
+
+
 def test_a_checkpoint_of_unknown_layout_is_loaded_and_then_checked(tmp_path, monkeypatch):
     """If a later OpenMM lays the head out differently, the checkpoint is loaded to be read: the
     states still come back, and a checkpoint that cannot be continued from is still taken back."""

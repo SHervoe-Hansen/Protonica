@@ -1263,8 +1263,9 @@ class CpHSimulation(Simulation):
         Raises
         ------
         ValueError
-            If the file is a state (:meth:`loadState` loads it); if the checkpoint was written for
-            other titration sites than this simulation's, or if a site sits between two states in it.
+            If the file is a state (:meth:`loadState` loads it), or no checkpoint, or one that breaks
+            off within its head; if the checkpoint was written for other titration sites than this
+            simulation's, or if a site sits between two states in it.
 
         Warns
         -----
@@ -1281,14 +1282,19 @@ class CpHSimulation(Simulation):
                 data = handle.read()
         else:
             data = file.read()
+        shown = f"'{os.fspath(file)}'" if isinstance(file, (str, os.PathLike)) else repr(file)
         if data[:5] in (b"<?xml", "<?xml"):
-            shown = f"'{os.fspath(file)}'" if isinstance(file, (str, os.PathLike)) else repr(file)
             raise ValueError(f"{shown} is a state and not a checkpoint: loadState() loads it.")
         held = _checkpointParameters(data)
         if held is not None:
             carried = _carriesStates(held, "checkpoint", self._lambdas, stacklevel=2)     # nothing is loaded yet
         kept = self._switchSettings()
         backup = self.context.createCheckpoint()
+        if held is None and _checkpointParameters(backup) is not None:
+            # This OpenMM writes a head that can be read here, so a file without one is damaged.
+            # Loading one that breaks off among the parameters would leave a parameter of whatever
+            # was in memory in the Context, for good, and no state saved after that could be loaded.
+            raise ValueError(f"{shown} is no checkpoint of this version of OpenMM, or it breaks off.")
         try:
             if held is not None:
                 self.context.loadCheckpoint(data)

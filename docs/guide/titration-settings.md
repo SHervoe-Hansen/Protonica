@@ -400,8 +400,9 @@ seed are driven by the same noise and decide their moves on the same numbers, an
 whose integrators were all given one seed; {class}`~protonica.replica_exchange.PHReplicaExchange`
 refuses to start either. Built without a seed, each draws its own, and the exchange log records
 them. A run continued from a saved state under the seed of the job before it repeats that job's
-random numbers. Give every such continuation a seed of its own (the seed plus the number of the job,
-say), or none. A checkpoint is different for the dynamics: it holds the state of OpenMM's random
+random numbers. Give every such continuation a seed of its own, or none. (In a replica exchange,
+`seed=base + 1000*job + comm.rank`: with `base + job + comm.rank`, a replica would repeat its neighbour's
+numbers of the job before.) A checkpoint is different for the dynamics: it holds the state of OpenMM's random
 number generator, so the thermostat of a run continued from a checkpoint draws the numbers the
 uninterrupted run would have drawn, whatever seed is set. With a barostat in the `System` the two
 runs part all the same once the box moves, in plain OpenMM as here, because a checkpoint does not

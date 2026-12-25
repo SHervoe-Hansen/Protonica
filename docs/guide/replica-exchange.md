@@ -77,7 +77,8 @@ GPUs than ranks, which is what a wrong launch line does, and says so where sever
 The replicas have to be copies of one system. What is known of a pH is put together from every replica that
 held it, so {class}`~protonica.replica_exchange.PHReplicaExchange` compares them when it is made, and refuses,
 on every rank, replicas with other titration sites, another temperature, or other reference energies or pKa
-values. Solvating is random: let one rank prepare the structure and hand it to the others, or they may differ in
+values. It does not compare their forces: a restraint on one replica only is not noticed. Solvating is random: let
+one rank prepare the structure and hand it to the others, or they may differ in
 their number of waters, which is a warning (the frames of one pH then cannot make one trajectory):
 
 ```python
@@ -234,7 +235,8 @@ complete a round trip is too short for its ladder, or the ladder has a pair that
 {class}`~protonica.replica_exchange.ExchangeLog`, with the acceptance, the round trips and the ladder
 position of every replica after every round as arrays. Its
 {meth}`~protonica.replica_exchange.ExchangeLog.indexAt` gives the ladder position of every replica at
-any MD step, from a source independent of the replicas' own logs.
+any MD step, from a source independent of the replicas' own logs. (Not for a run of which a job was killed and
+rounds were made again: a step stands for two moments there.)
 
 ## Continuing a run
 
@@ -281,9 +283,12 @@ over.
 The files the replicas go on from have to be of one step: `run` and `runForClockTime` refuse, on all ranks, to
 continue replicas whose step counts differ. `runForClockTime` sees to that. The replicas write after the same round
 of swaps, each to `<file>.new`, and the new files take the places of the old ones when all are complete. If a disk
-is full or the job is killed, the files of the time before are still there. (Only a job killed in the very moment the
-files change places can leave some of them as `<file>.new`. The next job is then refused; rename them, and it runs.)
-With `run`, the script saves the files itself once it has returned.
+is full or the job is killed, the files of the time before are still there. A job that is killed while it writes
+leaves a `<file>.new` behind, incomplete, which the next one writes over. (Only if the next job is *refused*, because
+its replicas stand at different steps, was the last one killed in the very moment the files changed places. The ones
+still called `<file>.new` are complete then: rename them, and it runs.) With `run`, the script saves the files itself
+once it has returned. Do not continue from the files of OpenMM's `CheckpointReporter`: it writes before the sweep and
+the swaps of its step, so a replica may have gone on to another pH than its file is of.
 
 `resume=True` gives every replica the pH that the exchange log has for the step it stands at, so load its file
 before the `PHReplicaExchange` is made. When the job before ended by itself, that is the last round in the log. When

@@ -110,13 +110,14 @@ CHUNK_ITEMS = 65536
 # ============================================================
 
 def _expand(paths: Union[str, "os.PathLike[str]", Iterable[Union[str, "os.PathLike[str]"]]]) -> List[str]:
-    """Paths and glob patterns -> sorted, de-duplicated list of files; each of them must match something."""
+    """Paths and glob patterns -> sorted, de-duplicated list of files; each of them must match something.
+    A name that a file has is that file, whatever it would match as a pattern."""
     if isinstance(paths, (str, os.PathLike)):
         paths = [paths]
     files = set()
     for item in paths:
         item = os.fspath(item)
-        matches = glob.glob(item) or ([item] if os.path.exists(item) else [])
+        matches = [item] if os.path.exists(item) else glob.glob(item)
         if not matches:
             raise FileNotFoundError(f"No file matches {item!r}.")
         files.update(matches)
