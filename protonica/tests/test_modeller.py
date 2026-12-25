@@ -1816,6 +1816,12 @@ def test_the_variants_of_the_residues_that_are_not_selected_are_taken(ff):
     # passed over without a word, and the residue would stay in the form it has
     before = _prepared(ff, _side_by_side(_capped("HIS"), _capped("HIS")))
     assert [r.name for r in before.topology.residues()] == ["ACE", "HIP", "NME"] * 2
+    # (two residues of one name are refused under "that name")
+    with pytest.raises(ValueError, match=r"for the residue HIP 2 \(index 1\) \('HID'\); the residue HIP 2 "
+                                         r"\(index 4\) \('HIE'\), and Modeller\.addHydrogens has no hydrogen "
+                                         r"definitions under that name: it neither"):
+        CpHModeller(before.topology, before.positions).addTitratableHydrogens(
+            ff, residues=[], platform=REFERENCE, variants=[None, "HID", None, None, "HIE", None])
     list(before.topology.residues())[4].name = "HIE"
     for variants, message in (
             ([None, "HID", None, None, None, None],
@@ -1856,6 +1862,23 @@ def test_the_variants_of_the_residues_that_are_not_selected_are_taken(ff):
         sites = modeller.getTitrationSites()
         assert [s.residueName for s in sites] == [template] and _fit(modeller, sites)
         assert protons(modeller, 0, ("HD1", "HE2")) == ring
+    # ... of a residue named HIS: under the name of a form there is nothing to choose (the same
+    # peptide prepared as HIE and named so, as a file of tleap's names it), and a variant is refused
+    # as it is for a residue of which nothing is selected
+    peptide = _terminal_peptide("HIS", "N")
+    peptide.delete([a for a in peptide.topology.atoms() if a.name in ("HD1", "HE2")])
+    first = CpHModeller(peptide.topology, peptide.positions)
+    first.addTitratableHydrogens(ff, residues=[], termini=True, platform=REFERENCE, variants=["HIE", None])
+    next(first.topology.residues()).name = "HIE"
+    given = _described(first.topology)
+    again = CpHModeller(first.topology, first.positions)
+    with pytest.raises(ValueError, match=r"variants= gives a variant for the residue HIE 1 .*\(index 0\) "
+                                         r"\('HID'\), and Modeller\.addHydrogens has no hydrogen definitions "
+                                         r"under that name"):
+        again.addTitratableHydrogens(ff, residues=[], termini=True, platform=REFERENCE, variants=["HID", None])
+    assert _described(again.topology) == given
+    again.addTitratableHydrogens(ff, residues=[], termini=True, platform=REFERENCE, variants=[None, None])
+    assert [s.residueName for s in again.getTitrationSites()] == ["NHIE"]
 
 
 def _one_residue(names, bonds=()):
@@ -1994,10 +2017,13 @@ def test_two_residues_bonded_across_a_gap_are_warned_of(ff):
     # the unit cube that a file without a cell carries (CRYST1 1.000 1.000 1.000, which PDBFile reads
     # as a box of 0.1 nm) is no box of the structure: every atom has an image within a bond of
     # every other in it. No image is taken in a box with a side of less than two bonds, be it one side
-    for sides in ((0.1, 0.1, 0.1), (0.3, 0.3, 0.3), (3.0, 0.3, 3.0)):
+    # (the gap lies along the short side, where an image would close it)
+    for sides, by in (((0.1, 0.1, 0.1), (0.0, 0.6, 0.0)), ((0.3, 0.3, 0.3), (0.0, 0.6, 0.0)),
+                      ((0.3, 3.0, 3.0), (0.6, 0.0, 0.0)), ((3.0, 0.3, 3.0), (0.0, 0.6, 0.0)),
+                      ((3.0, 3.0, 0.3), (0.0, 0.0, 0.6))):
         box = (mm.Vec3(sides[0], 0, 0), mm.Vec3(0, sides[1], 0), mm.Vec3(0, 0, sides[2]))
-        with pytest.warns(UserWarning, match=r"over a distance that no bond spans: .*, 0\.[56]\d nm\. "):
-            apart((0.0, 0.6, 0.0), box).addTitratableHydrogens(ff, platform=REFERENCE)
+        with pytest.warns(UserWarning, match=r"over a distance that no bond spans: .*, 0\.[4-7]\d nm\. "):
+            apart(by, box).addTitratableHydrogens(ff, platform=REFERENCE)
     # a peptide that lies whole in its box has no gap: a bond that points down an axis is as short
     # as one that points up it
     whole = _pdb("H-AAAAA-NH2.pdb")
@@ -2356,6 +2382,19 @@ TOY_TEMPLATES = """
       <Bond atomName1="C1" atomName2="H1"/><Bond atomName1="C1" atomName2="H2"/><Bond atomName1="C1" atomName2="C2"/>
       <Bond atomName1="C2" atomName2="H3"/><Bond atomName1="C2" atomName2="F1"/><Bond atomName1="C2" atomName2="F2"/>
     </Residue>
+    <Residue name="ETH">
+      <Atom name="C1" type="toy-C"/><Atom name="H1" type="toy-H"/><Atom name="H2" type="toy-H"/>
+      <Atom name="C2" type="toy-C"/><Atom name="H3" type="toy-H"/><Atom name="H4" type="toy-H"/>
+      <Bond atomName1="C1" atomName2="H1"/><Bond atomName1="C1" atomName2="H2"/><Bond atomName1="C1" atomName2="C2"/>
+      <Bond atomName1="C2" atomName2="H3"/><Bond atomName1="C2" atomName2="H4"/>
+      <ExternalBond atomName="C1"/>
+    </Residue>
+    <Residue name="DFM">
+      <Atom name="C1" type="toy-C"/><Atom name="H1" type="toy-H"/><Atom name="H2" type="toy-H"/>
+      <Atom name="F1" type="toy-F"/><Atom name="F2" type="toy-F"/>
+      <Bond atomName1="C1" atomName2="H1"/><Bond atomName1="C1" atomName2="H2"/>
+      <Bond atomName1="C1" atomName2="F1"/><Bond atomName1="C1" atomName2="F2"/>
+    </Residue>
     <Residue name="END">
       <Atom name="C1" type="toy-C"/>
       <ExternalBond atomName="C1"/>
@@ -2422,6 +2461,45 @@ def test_a_name_of_the_template_is_kept_where_it_stands_on_the_templates_atom(tm
     # A name twice is nobody's, and the atoms that hold it are named anew; the others keep theirs
     # (the fluorines, named the other way round than the match has them).
     assert ethane("H1", "H3", "H1", match[6], match[5]) == ["C1", "C2", match[2], "H3", match[4], match[6], match[5]]
+
+    # Two atoms without a name of the template's, a fluorine in front of a hydrogen, where the
+    # names that are left for them come in the other order: each takes the name of its own element,
+    # and the atoms that came with a name of the template's keep it. (In the order of the names the
+    # fluorine would get a hydrogen's, which is no way to lay the template, and the match would
+    # name two atoms anew that had their names.)
+    mixed_bonds = ((0, 1), (1, 2), (0, 3), (1, 4), (0, 5), (1, 6))      # C1, C2, F, H, H, H, F
+
+    def mixed(*others):
+        return names("ETF", (("C1", "C"), ("C2", "C")) + tuple(zip(others, "FHHHF")), mixed_bonds)
+    match = mixed("X1", "X2", "X3", "X4", "X5")
+    assert match[:2] == ["C1", "C2"] and match[4] == "H3"
+    assert {match[3], match[5]} == {"H1", "H2"} and {match[2], match[6]} == {"F1", "F2"}
+    assert mixed("FX", match[5], "H3", "HX", match[2]) == ["C1", "C2", match[6], match[5], "H3", match[3], match[2]]
+
+    # Two hydrogens without a name, the second carbon's in front of the first one's, and the two
+    # names that are left in the other order: each takes the name that the template has on its own
+    # carbon, and the two hydrogens that came with names keep them. (Each carbon has two, named by
+    # the match the other way round than they came.)
+    pairs = ((0, 1), (1, 2), (0, 3), (0, 4), (1, 5))                    # C1, C2, H of C2, H, H of C1, H of C2
+
+    def two_carbons(*others):
+        return names("ETH", (("C1", "C"), ("C2", "C")) + tuple(zip(others, "HHHH")), pairs, outward=0)
+    match = two_carbons("X1", "X2", "X3", "X4")
+    assert match[:2] == ["C1", "C2"]
+    assert {match[3], match[4]} == {"H1", "H2"} and {match[2], match[5]} == {"H3", "H4"}
+    # the first carbon's named hydrogen stands in front of the second one's, so its other name is
+    # the first that is left
+    assert two_carbons("HX", "HY", match[3], match[2]) == ["C1", "C2", match[5], match[4], match[3], match[2]]
+
+    # One carbon with two hydrogens and two fluorines: a fluorine and then a hydrogen without a name
+    # of the template's, whose names by the match are held by the two atoms that came with names.
+    # Both names that are left stand on the one carbon, the hydrogen's first: each atom takes the
+    # name of its own element, where its neighbours alone would give the fluorine the hydrogen's.
+    def one_carbon(*others):
+        return names("DFM", (("C1", "C"),) + tuple(zip(others, "FHHF")), ((0, 1), (0, 2), (0, 3), (0, 4)))
+    match = one_carbon("X1", "X2", "X3", "X4")
+    assert match[0] == "C1" and {match[1], match[4]} == {"F1", "F2"} and {match[2], match[3]} == {"H1", "H2"}
+    assert one_carbon("FX", "HX", match[2], match[1]) == ["C1", match[4], match[3], match[2], match[1]]
 
 
 @pytest.mark.parametrize("name, constph", [("ASP", "AS4"), ("GLU", "GL4"), ("HIS", "HIP")])

@@ -672,7 +672,8 @@ class CpHForceField(ForceField):
         ValueError
             If an atom has neither explicit ``sigma``/``epsilon`` nor a default for its type, gives
             one without the other, if the states are not indexed in document order, or if a state
-            names an atom the residue's template does not have, or does not name one that it has.
+            names an atom the residue's template does not have, does not name one that it has, or
+            names one twice.
         """
         table = self._typeLennardJonesDefaults()
         protonationStates: Dict[str, List[ProtonationState]] = {}
@@ -698,6 +699,11 @@ class CpHForceField(ForceField):
                 atoms_list: List[Atom] = []
                 for atom_elem in state.findall('Atom'):
                     name = _require_attr(atom_elem, 'name')
+                    if any(atom.name == name for atom in atoms_list):
+                        # The second entry would win where the parameters are written, without a word.
+                        raise ValueError(
+                            f"Residue '{resName}' state {expected_index} names the atom '{name}' twice. "
+                            f"A state gives each atom of its residue one charge.")
                     atomType = atom_elem.get('type') or template_types.get(name)
                     charge = _require_float(atom_elem, 'charge')
 

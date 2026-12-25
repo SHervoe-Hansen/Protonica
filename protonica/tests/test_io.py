@@ -1218,6 +1218,121 @@ def test_a_path_that_names_no_file_is_refused_before_a_log_is_replaced(tmp_path,
     kept = loadLog(str(path))
     assert kept["system_name"] == "kept" and [r["step"] for r in kept["records"]] == [1]
     assert sorted(entry.name for entry in tmp_path.iterdir()) == ["run.logbin"]
+    # a NUL is in no file's name, and the message says that and not something of directories
+    for name in (str(path) + "\0", os.fsencode(str(path)) + b"\0", "a\0b"):
+        with pytest.raises(ValueError, match=r"names no file: it holds a NUL character\.$"):
+            CpHMDLogWriter.create(name, _header(), overwrite=True, sync=False)
+    with pytest.raises(ValueError, match=r"names no file: a path that is empty, or ends in a separator or in "
+                                         r"'\.' or '\.\.', is a directory's\.$"):
+        CpHMDLogWriter.create(str(path) + os.sep, _header(), overwrite=True, sync=False)
+    assert loadLog(str(path))["system_name"] == "kept"
+
+
+@pytest.mark.parametrize("through, error", [("missing", FileNotFoundError), ("run.logbin", NotADirectoryError),
+                                            ("a_file", NotADirectoryError)])
+@pytest.mark.parametrize("direct", [False, True])
+def test_a_log_is_not_replaced_through_a_path_that_the_system_does_not_open(tmp_path, monkeypatch, through, error,
+                                                                            direct):
+    # 'missing/../run.logbin' names 'run.logbin' once its '..' is taken away with the name in front
+    # of it, which is how the file to make is found (os.path.realpath); the system does not open
+    # the log under that name, with no directory 'missing' or with a file in its place. The log that
+    # is there would be removed, a new one made, and that one removed when it cannot be opened.
+    monkeypatch.chdir(tmp_path)
+    with CpHMDLogWriter.create("run.logbin", _header(system_name="kept"), sync=False) as log:
+        log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
+    (tmp_path / "a_file").write_text("kept")
+    content = (tmp_path / "run.logbin").read_bytes()
+    for name in (os.path.join(through, os.pardir, "run.logbin"),
+                 str(tmp_path / through / os.pardir / "run.logbin"),
+                 os.fsencode(os.path.join(through, os.pardir, "run.logbin"))):
+        for overwrite in (True, False):
+            with pytest.raises(error):
+                if direct:
+                    cph_io._write_new_file(name, _header(), overwrite=overwrite)
+                else:
+                    CpHMDLogWriter.create(name, _header(), overwrite=overwrite, sync=False)
+            assert (tmp_path / "run.logbin").read_bytes() == content
+    # a file where a directory is asked for, without a '..' behind it
+    with pytest.raises(NotADirectoryError):
+        CpHMDLogWriter.create(os.path.join("a_file", "new.logbin"), _header(), overwrite=True, sync=False)
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["a_file", "run.logbin"]
+    assert (tmp_path / "a_file").read_text() == "kept"
+    # through a directory that is one, the log is replaced as under its plain name
+    (tmp_path / "results").mkdir()
+    CpHMDLogWriter.create(os.path.join("results", os.pardir, "run.logbin"), _header(system_name="second"),
+                          overwrite=True, sync=False).close()
+    assert loadLog("run.logbin")["system_name"] == "second" and loadLog("run.logbin")["records"] == []
+
+
+def test_a_log_path_is_taken_as_text_as_bytes_and_as_a_path_object(tmp_path):
+    import pathlib
+    for k, name in enumerate((str(tmp_path / "text.logbin"), os.fsencode(str(tmp_path / "bytes.logbin")),
+                              pathlib.Path(tmp_path) / "object.logbin")):
+        with CpHMDLogWriter.create(name, _header(system_name=f"log {k}"), sync=False) as log:
+            log.append(step=k, time=1.0, pH=7.0, states=[0, 0])
+        with CpHMDLogWriter.create(name, _header(system_name=f"again {k}"), overwrite=True, sync=False) as log:
+            log.append(step=10 + k, time=1.0, pH=7.0, states=[0, 0])
+        read = loadLog(os.fsdecode(name))
+        assert read["system_name"] == f"again {k}" and [r["step"] for r in read["records"]] == [10 + k]
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["bytes.logbin", "object.logbin", "text.logbin"]
+    # ... and one that names no file is refused in each of the three
+    for name in (str(tmp_path) + os.sep, os.fsencode(str(tmp_path)) + os.fsencode(os.sep),
+                 pathlib.Path(tmp_path) / os.pardir):
+        assert cph_io._names_no_file(name)
+        with pytest.raises(ValueError, match="names no file"):
+            CpHMDLogWriter.create(name, _header(), sync=False)
+
+
+def test_the_look_at_an_unfinished_file_opens_a_regular_file_only_and_leaves_no_descriptor(tmp_path, monkeypatch):
+    # What the call made is a regular file. A pipe, a link or a directory that stands at the path
+    # when the call is stopped is another's: it is not opened (somebody may wait at a pipe's other
+    # end, and a link leads to a file elsewhere), it stays, and the look answers that nothing of
+    # the call's is left.
+    header = cph_io._header_bytes(_header())
+    opened = []
+    plain_open = os.open
+
+    def recording(path, flags, *args, **kwargs):
+        descriptor = plain_open(path, flags, *args, **kwargs)
+        opened.append((os.fspath(path), flags, descriptor))
+        return descriptor
+
+    monkeypatch.setattr(os, "open", recording)
+    target, link, pipe, directory = (str(tmp_path / name) for name in ("target", "link", "pipe", "directory"))
+    with open(target, "wb") as handle:                       # what an unfinished file of the call's would hold
+        handle.write(header[:20])
+    os.symlink(target, link)
+    os.mkfifo(pipe)
+    os.mkdir(directory)
+    for other in (link, pipe, directory):
+        assert cph_io._remove_unfinished(other, header) is True
+        assert os.path.lexists(other)
+    assert opened == [] and os.path.islink(link) and open(target, "rb").read() == header[:20]
+    # the call's own file is opened without waiting and without following a link, read and removed,
+    # and its descriptor is closed
+    assert cph_io._remove_unfinished(target, header) is True and not os.path.exists(target)
+    (name, flags, descriptor), = opened
+    assert name == target
+    for flag in ("O_NONBLOCK", "O_NOFOLLOW"):
+        assert hasattr(os, flag) and flags & getattr(os, flag), flag
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
+    # a directory that takes the file's place between the look and the open: the descriptor that
+    # the open handed out is closed when it turns out to be no file's
+    del opened[:]
+    monkeypatch.setattr(os, "lstat", lambda path, **options: os.stat(__file__))   # "a regular file"
+    assert cph_io._remove_unfinished(directory, header) is True and os.path.isdir(directory)
+    (name, flags, descriptor), = opened
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
+    # ... and a pipe that does: what was opened is asked once more whether it is a file, so the
+    # pipe is not read (it reads as empty with nobody at its other end, which an unfinished file
+    # of the call's may be) and stays
+    del opened[:]
+    assert cph_io._remove_unfinished(pipe, header) is True and stat.S_ISFIFO(os.stat(pipe).st_mode)
+    (name, flags, descriptor), = opened
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
 
 
 def test_what_stopped_a_log_is_not_hidden_by_a_removal_that_fails(tmp_path, monkeypatch):

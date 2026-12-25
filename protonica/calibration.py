@@ -318,6 +318,17 @@ def buildSolvatedModelCompound(
     CpHSimulation
         A minimized, solvated model-compound simulation with velocities set, ready for
         :func:`calibrateSite` and :func:`titrationFraction`.
+
+    Raises
+    ------
+    ValueError
+        If the structure gets no titration site: ``residues`` and ``termini`` select nothing in it
+        that titrates under the force field (a side chain the structure does not have, a terminus of
+        a force field without states for termini, or a terminus that was not asked for). It is
+        refused before anything is solvated.
+    TypeError
+        If ``engine`` is not an engine, or ``residues`` or ``termini`` are not what
+        :meth:`~protonica.modeller.CpHModeller.addTitratableHydrogens` takes.
     """
     from .cphsimulation import CpHSimulation, _checkedEngine  # local: no top-level cphsimulation cycle
 
@@ -336,6 +347,14 @@ def buildSolvatedModelCompound(
 
     modeller = CpHModeller(source.topology, source.positions)
     modeller.addTitratableHydrogens(forcefield, residues=residues, termini=termini, platform=platform)
+    # A model compound is built to be titrated. Without a site, calibrateReferenceEnergies would go
+    # through the structure and give back nothing for it, without a word.
+    if not modeller.getTitrationSites():
+        raise ValueError(
+            f"The model compound has no titration site: with residues={residues!r} and "
+            f"termini={termini!r} nothing in the structure titrates under this force field. A side "
+            f"chain titrates when the force field has protonation states for its residue, and a "
+            f"chain terminus only when termini= asks for it.")
     modeller.addSolvent(
         forcefield, model=waterModel, padding=padding * u.nanometers,
         ionicStrength=ionicStrength * u.molar, neutralize=neutralize,

@@ -929,6 +929,11 @@ def _templateNames(residue: app.Residue, template, matches: Sequence[int],
     other residues. If it is not (the template's names, on other atoms than the template has
     them), the atoms are named by ``matches``.
 
+    Of the names that are left an atom takes the one that ``matches`` has for it, if that is
+    free. Otherwise it takes the first that the template has on an atom of its element which is
+    bonded to the names its own neighbours have by then (a hydrogen of CB takes a name the
+    template has on CB), else the first of its element, else the first.
+
     ``bonded`` holds, for each atom of the topology, the indices of the atoms bonded to it.
     """
     atoms = list(residue.atoms())
@@ -940,13 +945,22 @@ def _templateNames(residue: app.Residue, template, matches: Sequence[int],
         if names[k] is None and name in left:
             names[k] = name
             left.remove(name)
-    for k in range(len(atoms)):
-        if names[k] is None:
-            names[k] = left.pop(0)
+    of = {a.name: a for a in template.atoms}
+    if None in names:
+        partners: Dict[str, set] = {name: set() for name in of}
+        for i, j in template.bonds:
+            partners[template.atoms[i].name].add(template.atoms[j].name)
+            partners[template.atoms[j].name].add(template.atoms[i].name)
+        place = {a.index: k for k, a in enumerate(atoms)}
+        for k, atom in enumerate(atoms):
+            if names[k] is None:
+                near = {names[place[other]] for other in bonded[atom.index] if other in place} - {None}
+                alike = [name for name in left if of[name].element == atom.element]
+                names[k] = next((name for name in alike if near <= partners[name]), (alike or left)[0])
+                left.remove(names[k])
     if names == by_match:
         return by_match
 
-    of = {a.name: a for a in template.atoms}
     inside = {a.index: name for a, name in zip(atoms, names)}
     bonds = {frozenset((name, inside[other])) for a, name in zip(atoms, names)
              for other in bonded[a.index] if other in inside}

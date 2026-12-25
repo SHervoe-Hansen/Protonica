@@ -669,13 +669,22 @@ def _sync_dir(path: str) -> None:
 #: the flags with which a file that may be anything is opened to be looked at: without waiting for
 #: the other end of a pipe, and as bytes (where the system has the two flags)
 _NO_WAIT = getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+#: and the flag with which a symbolic link is not followed there (where the system has it)
+_NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
-def _names_no_file(path: str) -> bool:
-    """Whether ``path`` is one that no file can be made under: it is empty, ends in a separator or
-    in ``.`` or ``..`` (a directory's), or holds a NUL."""
-    path = os.fspath(path)
+def _names_no_file(path: Any) -> bool:
+    """Whether ``path`` (a string, bytes or a path object) is one that no file can be made under:
+    it is empty, ends in a separator or in ``.`` or ``..`` (a directory's), or holds a NUL."""
+    path = os.fsdecode(path)
     return os.path.basename(path) in ("", ".", "..") or "\0" in path
+
+
+def _no_file_reason(path: Any) -> str:
+    """Why :func:`_names_no_file` refuses ``path``, for the message."""
+    if "\0" in os.fsdecode(path):
+        return "it holds a NUL character"
+    return "a path that is empty, or ends in a separator or in '.' or '..', is a directory's"
 
 
 def _header_bytes(data: Dict[str, Any]) -> bytes:
@@ -696,9 +705,10 @@ def _remove_unfinished(path: str, header: bytes, *, whole: bool = False) -> bool
     own. So the file goes only while it holds what the call wrote and nothing else: ``header``
     itself once that was written out (``whole``), and before that a leading part of it, which an
     empty file is too. A file that holds anything else is another's and stays, as does one that
-    cannot be read, and what is no regular file (the call made one): the look does not wait for
-    a pipe to be written to. A look that is itself stopped (a second interrupt) counts as the
-    call's own file: two interrupts leave no file either.
+    cannot be read, and what is no regular file (the call made one): a pipe or a symbolic link
+    that stands there is not opened, so that nobody who waits at the pipe's other end is woken
+    and no link is followed to a file somewhere else. A look that is itself stopped (a second
+    interrupt) counts as the call's own file: two interrupts leave no file either.
 
     Returns
     -------
@@ -709,9 +719,20 @@ def _remove_unfinished(path: str, header: bytes, *, whole: bool = False) -> bool
     own = True
     try:
         try:
-            # Without waiting: to open a pipe that nobody writes to would never return.
-            with open(os.open(path, os.O_RDONLY | _NO_WAIT), "rb") as f:
-                found = f.read(len(header) + 1) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+            found = None
+            if stat.S_ISREG(os.lstat(path).st_mode):
+                # Without waiting and without following a link, should a pipe or a link have
+                # taken the file's place since the line above: to open a pipe that nobody writes
+                # to would never return.
+                descriptor = os.open(path, os.O_RDONLY | _NO_WAIT | _NO_FOLLOW)
+                try:
+                    f = open(descriptor, "rb")
+                except BaseException:                     # open() leaves a descriptor it was given
+                    os.close(descriptor)
+                    raise
+                with f:
+                    if stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                        found = f.read(len(header) + 1)
         except OSError:
             own = False
         else:
@@ -769,6 +790,10 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool,
         If ``overwrite`` is set and the file that is there may not be written to: a log that was
         write-protected is kept. To replace a log takes a directory that can be written to as
         well, since the file is removed and a new one made.
+    FileNotFoundError, NotADirectoryError
+        If the directory of ``path``, as the path was given, is not there or is no directory
+        (``missing/../run.log``, ``a_file/../run.log``). Nothing is removed then, also not the log
+        that the path names once its ``..`` is taken away.
     OSError
         If ``path`` is a symbolic link that leads nowhere (a loop), or the header cannot be
         written.
@@ -778,9 +803,20 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool,
     A file that this call made and could not finish is removed again, whatever stopped it, an
     interrupt included: no file is left in the way of the next attempt. It is removed while it
     holds what this call wrote and nothing else (:func:`_remove_unfinished`): a file that another
-    process has put at the path in the meantime is not this call's to remove.
+    process has put at the path in the meantime is not this call's to remove. For that the file
+    is read, so one that cannot be read back stays (the process has no file descriptor left, or
+    its umask takes the owner's permission to read).
     """
     header = _header_bytes(data) if encoded is None else encoded
+
+    # The directory of the path as it was given has to be one, before anything is removed:
+    # os.path.realpath() below takes a ".." away together with the name in front of it whether or
+    # not that name is a directory, so that "missing/../run.log" would become "run.log", a log
+    # which the system does not open under the name that was given. (os.stat refuses a directory
+    # that is not there, or that lies behind a file, by itself.)
+    directory = os.path.dirname(path) or os.curdir
+    if not stat.S_ISDIR(os.stat(directory).st_mode):
+        raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), os.fsdecode(directory))
 
     # The file a symbolic link points to: an exclusive open of the link itself is refused whether
     # or not that file exists. A link that is still one afterwards cannot be followed.
@@ -1111,12 +1147,15 @@ class CpHMDLogWriter:
             If ``overwrite`` is set and the log that is there is write-protected (it is kept), or
             the directory cannot be written to: a log is replaced by removing it and making a new
             file, whatever its own permissions allow.
+        FileNotFoundError, NotADirectoryError
+            If the directory of ``path``, as the path was given, is not there or is no directory.
+            Nothing is removed then: ``missing/../run.log`` does not replace ``run.log``.
         OSError
             If ``path`` is a symbolic link that leads back to itself (``ELOOP``), or the header
             cannot be written.
         ValueError
-            If ``path`` names no file: it is empty, or ends in a separator or in ``.`` or ``..``.
-            What stands at the path without that ending is not touched.
+            If ``path`` names no file: it is empty, ends in a separator or in ``.`` or ``..``, or
+            holds a NUL character. What stands at the path without that ending is not touched.
 
         Notes
         -----
@@ -1126,11 +1165,12 @@ class CpHMDLogWriter:
         the header this call wrote, or the part of it that was written, and nothing else. A file
         that another process has put at the path in the meantime stays (two processes that are
         given one log path are not kept from writing into each other's log otherwise: give each
-        its own).
+        its own). The call reads the file to know it for its own, so the one file it can leave
+        behind is one that it cannot read back: where the process has no file descriptor left,
+        or its umask takes the owner's permission to read.
         """
         if _names_no_file(path):
-            raise ValueError(f"The log path {os.fspath(path)!r} names no file: a path that is empty, or "
-                             f"ends in a separator or in '.' or '..', is a directory's.")
+            raise ValueError(f"The log path {os.fspath(path)!r} names no file: {_no_file_reason(path)}.")
         header = _header_bytes(headerData)
         # The file that _write_new_file() makes, from the moment it is this call's: named in a
         # list of this method's so that an interrupt at any instant, also the one between the two

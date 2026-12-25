@@ -629,6 +629,14 @@ def test_what_is_no_file_is_not_replaced_by_a_log(tmp_path, make):
                 else:
                     make(nameless, append=append)
     assert (tmp_path / "is.pro").read_text() == "kept" and not (tmp_path / "new.pro").exists()
+    # what is wrong with the path is said: a NUL is not a directory's ending
+    with pytest.raises(ValueError, match=r"log '.*' names no file: it holds a NUL character\.$"):
+        make(str(tmp_path / "new.pro") + "\0") if make is not _frames else FrameLogReporter(
+            app.XTCReporter(str(tmp_path / "run.xtc"), 2), str(tmp_path / "new.pro") + "\0")
+    with pytest.raises(ValueError, match=r"names no file: a path that is empty, or ends in a separator or in "
+                                         r"'\.' or '\.\.', is a directory's\.$"):
+        make(str(tmp_path / "new.pro") + os.sep) if make is not _frames else FrameLogReporter(
+            app.XTCReporter(str(tmp_path / "run.xtc"), 2), str(tmp_path / "new.pro") + os.sep)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="the superuser is refused nothing")
@@ -648,7 +656,9 @@ def test_a_write_protected_log_is_not_replaced_by_a_new_one(tmp_path, make):
     link.symlink_to(path)
     path.chmod(0o400)
     for name in (path, link):
-        with pytest.raises(PermissionError, match="log is write-protected, and a new log would replace it") as refused:
+        # ... and is told what helps: append=True, which continues a log, is refused by the file too
+        with pytest.raises(PermissionError, match=r"log is write-protected, and a new log would replace it "
+                                                  r"\(give the new log another name, or lift the protection\)") as refused:
             make(name)
         assert refused.value.errno == errno.EACCES and refused.value.filename == str(name)
     assert path.read_bytes() == kept and link.is_symlink()

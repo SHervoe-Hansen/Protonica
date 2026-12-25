@@ -47,6 +47,7 @@ import os
 import random
 import secrets
 import warnings
+from collections import Counter
 from time import monotonic as _monotonic
 from typing import Any, Dict, Optional, Tuple
 import numpy as np
@@ -193,8 +194,8 @@ def _checkSitesAgainstTopology(topology, titrationSites) -> None:
     ------
     ValueError
         If a site's residue index is no residue of the topology; if an atom of one of its states is
-        not the atom of that name in that residue; or if the residue holds an atom that no state of
-        the site names, or one name for two atoms.
+        not the atom of that name in that residue; if the residue holds an atom that no state of
+        the site names, or one name for two atoms; or if a state names an atom twice.
     """
     residues = list(topology.residues())
     advice = ("A site holds the indices that its atoms had when it was built: take the sites after the "
@@ -217,7 +218,14 @@ def _checkSitesAgainstTopology(topology, titrationSites) -> None:
                     f"named {atom.name!r}, and a site finds its atoms by their names.")
             held[atom.name] = atom.index
         named = set()
-        for state in site.protonationStates:
+        for number, state in enumerate(site.protonationStates):
+            twice = sorted(name for name, count in Counter(atom.name for atom in state.atoms).items()
+                           if count > 1)
+            if twice:
+                raise ValueError(
+                    f"The titration site {site.residueName} of the residue with index {index} names the "
+                    f"atoms {twice} more than once in its state {number}. A state gives each atom of its "
+                    f"residue one charge; of two entries for one atom the second would be written.")
             for atom in state.atoms:
                 named.add(atom.name)
                 if not _isWholeNumber(atom.index) or held.get(atom.name) != atom.index:
@@ -570,8 +578,8 @@ class CpHSimulation(Simulation):
             If ``seed`` is negative or ``titrationInterval`` is less than one; if a titration site
             does not fit ``topology``: its residue index is no residue of the topology, an atom of
             one of its states is not the atom of that name in that residue (the sites were taken
-            before the structure was last changed), or the residue holds an atom that the states
-            do not name, or one name for two atoms.
+            before the structure was last changed), the residue holds an atom that the states
+            do not name, or one name for two atoms, or a state names an atom twice.
         """
         seed = _resolveSeed(seed)
         decisions, dynamicsSeed = _seedStreams(seed)

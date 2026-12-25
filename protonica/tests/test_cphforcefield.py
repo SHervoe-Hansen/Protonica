@@ -951,6 +951,13 @@ def test_a_template_registered_for_states_read_without_one_has_to_fit_them(tmp_p
                                              rf"directly \(override level 0\) {reason}\."):
             forcefield.registerResidueTemplate(registered)
         assert forcefield.listTitratableResidues() == []
+    # ... and one state that does not describe an atom of the template is enough for the first reason
+    uneven = _ACID_STATES_ONLY.replace('<Atom name="H1" charge="0.4" sigma="0.2" epsilon="0.2"/>', "")
+    assert uneven != _ACID_STATES_ONLY
+    forcefield = CpHForceField(_write_ff(tmp_path, uneven, "states_uneven.xml"))
+    with pytest.warns(UserWarning, match=r"\(override level 0\) names atoms its protonation states do not describe\."):
+        forcefield.registerResidueTemplate(copy.deepcopy(template))
+    assert forcefield.listTitratableResidues() == []
 
 
 def test_a_state_names_every_atom_of_its_template_and_no_other(tmp_path):
@@ -963,8 +970,13 @@ def test_a_state_names_every_atom_of_its_template_and_no_other(tmp_path):
                          '<Atom name="O1" charge="-0.5"/>')
     more = whole.replace('<Atom name="H1" charge="0.0"/>',
                          '<Atom name="H1" charge="0.0"/><Atom name="H2" charge="0.0" sigma="0.1" epsilon="0.0"/>')
-    assert whole not in (part, more)
+    # ... and each atom once: of two entries for one atom the second would be the one written
+    twice = whole.replace('<Atom name="O1" charge="-0.5"/><Atom name="H1" charge="0.4"/>',
+                          '<Atom name="O1" charge="-0.5"/><Atom name="H1" charge="0.4"/><Atom name="O1" charge="9.0"/>')
+    assert whole not in (part, more, twice)
     for k, (protons, message) in enumerate((
+            (twice, r"Residue 'ACD' state 1 names the atom 'O1' twice\. A state gives each atom of its residue "
+                    r"one charge\.$"),
             (part, r"Residue 'ACD' state 1 does not name the atoms \['H1'\] of the residue's template \(override "
                    r"level 0\)\. Every state names every atom of its residue, with the charge the atom has in "
                    r"that state, also where the charge is the same in each\.$"),

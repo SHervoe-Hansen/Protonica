@@ -719,10 +719,15 @@ def _with_another_atom(top, name):
     (lambda top, site: _with_another_atom(top, "OD1"),
      r"The titration site AS4 of the residue with index 0 does not fit the topology: that residue of the "
      r"topology \(AS4 1\) holds two atoms named 'OD1', and a site finds its atoms by their names\.$"),
+    # a state that names an atom twice gives it two charges, of which the second would be written
+    (lambda top, site: site.protonationStates[1].atoms.append(site.protonationStates[1].atoms[0]),
+     r"The titration site AS4 of the residue with index 0 names the atoms \['OD1'\] more than once in its "
+     r"state 1\. A state gives each atom of its residue one charge; of two entries for one atom the second "
+     r"would be written\.$"),
 ], ids=["atoms moved", "another residue", "no such residue", "a negative index", "no whole number", "no index",
         "a truth value", "a later state", "an atom without an index", "another name", "another name and no index",
         "an index that is no whole number", "an index that is a truth value", "an atom no state names",
-        "a name twice"])
+        "a name twice", "an atom twice in a state"])
 def test_sites_that_are_not_those_of_the_topology_are_refused_before_the_system_is_touched(change, message):
     def build(system, top, site):
         changed = change(top, site)

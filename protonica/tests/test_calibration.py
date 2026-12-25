@@ -645,7 +645,8 @@ def test_a_model_compound_titrates_the_terminus_it_is_asked_for(structure, site)
     source = app.PDBFile(path)
     residue = list(source.topology.residues())[site[0]]
     assert _sites_of(source, ff19sb, residues=[], termini=[(residue, site[1][0])]) == [site]
-    assert _sites_of(app.PDBFile(path), ff19sb) == []    # no side chain titrates, and no terminus unasked
+    with pytest.raises(ValueError, match="has no titration site"):
+        _sites_of(app.PDBFile(path), ff19sb)             # no side chain titrates, and no terminus unasked
 
 
 @pytest.mark.parametrize("selection, message", [
@@ -658,6 +659,49 @@ def test_a_model_compound_is_not_selected_by_residue_index(selection, message):
     before anything is solvated."""
     with pytest.raises(TypeError, match=message):
         _sites_of(_two_compounds(), **selection)
+
+
+def test_a_model_compound_without_a_site_is_refused_before_it_is_solvated(monkeypatch):
+    """
+    A model compound is built to be titrated. One that gets no site (a side chain it does not have,
+    a terminus under a force field without states for termini, or nothing asked for) is refused
+    with what was asked, where the calibration would have gone through it and given back nothing.
+    """
+    from openmm import app
+    from protonica.modeller import CpHModeller
+
+    solvated = []
+    monkeypatch.setattr(CpHModeller, "addSolvent", lambda self, *a, **k: solvated.append(1))
+    cys = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))["CYS"]
+    alanines = os.path.join(_ROOT, "protonica", "data", "pdbs", "H-AAAAA-NH2.pdb")
+    for structure, selection, asked in [
+            (cys, {"residues": ["ASP"]}, r"residues=\['ASP'\] and termini=False"),
+            (cys, {"residues": []}, r"residues=\[\] and termini=False"),
+            (alanines, {"termini": True}, "residues=None and termini=True"),      # the shipped force field
+    ]:
+        with pytest.raises(ValueError, match="The model compound has no titration site: with " + asked
+                                             + " nothing in the structure titrates"):
+            _sites_of(app.PDBFile(structure), **selection)
+    assert solvated == []
+
+
+def test_the_hydrogens_of_a_model_compound_are_placed_on_its_platform(monkeypatch):
+    """
+    ``platform=`` is for the hydrogens as it is for the simulation. Left out there, OpenMM places
+    them on the fastest platform it finds: a GPU of the node, which the run may not have been given.
+    """
+    from openmm import app
+
+    placed = []
+    add = app.Modeller.addHydrogens
+
+    def recorded(self, *arguments, **named):
+        placed.append(named.get("platform"))
+        return add(self, *arguments, **named)
+
+    monkeypatch.setattr(app.Modeller, "addHydrogens", recorded)
+    assert _sites_of(_two_compounds(), residues=["LYS"]) == [(4, "LYS", "LYS")]
+    assert placed and all(p is not None and p.getName() == "Reference" for p in placed)
 
 
 def test_the_keywords_of_the_builder_are_gone_from_the_calibration():

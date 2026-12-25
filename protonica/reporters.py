@@ -72,8 +72,8 @@ import weakref
 from typing import Any, Optional
 
 from ._quantities import checkedCount, inUnit
-from .io import (FRAME_LOG_FORMAT, PROTONATION_LOG_FORMAT, CpHMDLogWriter, _names_no_file, isFrameLog,
-                 iterRecords, readHeader)
+from .io import (FRAME_LOG_FORMAT, PROTONATION_LOG_FORMAT, CpHMDLogWriter, _names_no_file,
+                 _no_file_reason, isFrameLog, iterRecords, readHeader)
 
 __all__ = ["ProtonationReporter", "FrameLogReporter"]
 
@@ -124,8 +124,7 @@ def _prepareLogFile(path: str, kind: str, append: bool) -> None:
     if os.path.isdir(path):
         raise IsADirectoryError(f"The {kind} '{path}' is a directory.")
     if _names_no_file(path):
-        raise ValueError(f"The {kind} {path!r} names no file: a path that is empty, or ends in a "
-                         f"separator or in '.' or '..', is a directory's.")
+        raise ValueError(f"The {kind} {path!r} names no file: {_no_file_reason(path)}.")
     if os.path.exists(path) and not os.path.isfile(path):
         raise ValueError(f"The {kind} '{path}' is no regular file. A log is read back while it is "
                          f"written, which a device or a pipe does not allow.")
@@ -136,7 +135,8 @@ def _prepareLogFile(path: str, kind: str, append: bool) -> None:
     elif os.path.isfile(path):
         if not os.access(path, os.W_OK):
             raise PermissionError(errno.EACCES, f"The {kind} is write-protected, and a new log would "
-                                                f"replace it (append=True continues a log)", path)
+                                                f"replace it (give the new log another name, or "
+                                                f"lift the protection)", path)
         os.remove(os.path.realpath(path))
 
 
@@ -261,6 +261,8 @@ class ProtonationReporter:
         If ``append`` is set and ``file`` does not exist.
     IsADirectoryError, ValueError
         If ``file`` is a directory, or something else that is no regular file (a device, a pipe).
+    PermissionError
+        If ``append`` is not set and the log that is there is write-protected: it is kept.
 
     Notes
     -----
