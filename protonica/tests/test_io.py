@@ -418,6 +418,15 @@ def test_a_log_that_is_damaged_before_whole_records_is_not_read_as_a_short_one(t
         CpHMDLogWriter.openExisting(path, sync=False)
     with pytest.raises((EOFError, ValueError)):
         loadLog(path, strict=True)
+    # The whole records need not stand where they were: some bytes are lost, or a part of a record is before them.
+    for content in (whole[:hole] + whole[hole + 7:], whole[:hole + 9] + whole[hole:],
+                    whole[:hole + 9] + whole[hole:hole + 11] + whole[-record_size:]):
+        log_file.write_bytes(content)
+        with pytest.warns(UserWarning, match=r"is damaged at its record 2\."):
+            assert [r["step"] for r in loadLog(path)["records"]] == [0, 1]
+        with pytest.raises(ValueError, match=f"is damaged at byte {hole}, and to continue it would cut off"):
+            CpHMDLogWriter.openExisting(path, sync=False)
+        assert log_file.read_bytes() == content
 
 
 def _torn_frame_offsets(record_size):

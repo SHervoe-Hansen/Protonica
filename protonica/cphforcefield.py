@@ -511,10 +511,13 @@ class CpHForceField(ForceField):
             If a residue takes the template of a carboxylic acid whose proton has no charge.
         """
         chosen = super()._matchAllResiduesToTemplates(*args, **kwargs)
+        # (A dictionary in the latest versions of OpenMM. Before, a list in the order of the residues.)
+        topology = kwargs["topology"] if "topology" in kwargs else args[1]
+        matched = chosen.items() if isinstance(chosen, dict) else zip(topology.residues(), chosen)
         uncharged = {name for name, proton in _ACID_PROTONS.items() if name in self._templates
                      and any(a.name == proton and a.parameters.get("charge") == 0.0
                              for a in self._templates[name].atoms)}
-        wrong = [residue for residue, template in chosen.items() if template.name in uncharged]
+        wrong = [residue for residue, template in matched if template.name in uncharged]
         if wrong:
             named = ", ".join(f"{r.name} {r.id}" + (f" of chain {r.chain.id}" if str(r.chain.id).strip() else "")
                               for r in wrong[:5]) + (f" and {len(wrong) - 5} more" if len(wrong) > 5 else "")
@@ -522,8 +525,10 @@ class CpHForceField(ForceField):
                 f"These residues hold the proton of their carboxylic acid and do not titrate: {named}. This force "
                 f"field's residue templates of them ({' and '.join(sorted(uncharged))}) give that proton no charge, so "
                 f"that each would be simulated with the charge -1, as if it were deprotonated. Let them titrate "
-                f"(residues= of CpHModeller.addTitratableHydrogens), prepare them deprotonated (\"ASP\" and \"GLU\" "
-                f"in its variants=, or a pH above 4.4), or take a force field whose templates are the acids "
+                f"(residues= of CpHModeller.addTitratableHydrogens, which adds the other hydrogens as well, so do not "
+                f"call addHydrogens before it), or prepare them deprotonated: \"ASP\" and \"GLU\" in its variants= take "
+                f"the proton off a residue of that name (rename an ASH or a GLH first), and a residue that came without "
+                f"the proton gets none at a pH above 4.4. Or take a force field whose templates are the acids "
                 f"(ff19SB-constph.xml).")
         return chosen
 

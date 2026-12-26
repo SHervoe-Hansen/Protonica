@@ -603,6 +603,33 @@ def test_a_new_log_is_written_through_a_symbolic_link(tmp_path, make):
     assert dangling.is_symlink() and len(loadLog(str(tmp_path / "elsewhere" / "later.pro"))["records"]) > 0
 
 
+@pytest.mark.parametrize("make, advice", [
+    (lambda path, **options: ProtonationReporter(path, 5, **options), "Move it away and begin another log"),
+    (_frames, "Keep it with its trajectory, and begin another trajectory with a frame log of its own")],
+    ids=["protonation", "frames"])
+def test_a_log_with_a_wrong_bit_is_not_continued(tmp_path, make, advice):
+    # Its records are whole and at their places, and one is not what was written. Reading stops there, so nobody
+    # would find what is written behind it.
+    log = tmp_path / "run.pro"
+    sim = _simulation()
+    sim.pH = 4.0
+    sim.reporters.append(make(log))
+    sim.run(15)
+    sim.reporters[0].writer.flush()
+    begun, first = log.stat().st_size, len(loadLog(str(log))["records"])
+    sim.run(15)
+    sim.reporters.pop().close()
+    content = bytearray(log.read_bytes())
+    record = (len(content) - begun) // (len(loadLog(str(log))["records"]) - first)
+    content[begun + record + record // 2] ^= 1
+    log.write_bytes(content)
+    sim.reporters.append(make(log, append=True))
+    with pytest.raises(ValueError, match=rf"is damaged at byte {begun + record}, and to continue it would cut off the whole "
+                                         rf"records that stand behind that place\. {advice}"):
+        sim.run(5)
+    assert log.read_bytes() == content and sim.currentStep == 30
+
+
 @pytest.mark.parametrize("kind", [app.XTCReporter, app.DCDReporter])
 def test_a_frame_log_begins_and_goes_on_with_its_trajectory(tmp_path, kind):
     # One of the two going on without the other leaves frames without records, or records without frames, and
@@ -615,12 +642,19 @@ def test_a_frame_log_begins_and_goes_on_with_its_trajectory(tmp_path, kind):
     sim.reporters.pop().close()
     before = log.read_bytes()
     with pytest.raises(ValueError, match=r"append=True and its frame log '.*run\.frames\.pro' append=False\. The records "
-                                         r"of the frames that are there would be lost: give both the same\.$"):
+                                         r"of the frames that are there would be lost: give both the same \(or, if the "
+                                         r"trajectory was written without a frame log, begin another one with both\)\.$"):
         FrameLogReporter(kind(trajectory, 2, append=True), log)
     with pytest.raises(ValueError, match=r"append=False and its frame log .* append=True\. The log would keep the "
                                          r"records of frames that are no longer there: give both the same\.$"):
         FrameLogReporter(kind(str(tmp_path / "other.traj"), 2), log, append=True)
     assert log.read_bytes() == before
+    # Nor is there a way to begin the log in the middle of the trajectory.
+    with pytest.raises(FileNotFoundError, match=r"does not exist; append=True continues an existing one\. \(A trajectory "
+                                                r"that was written without a frame log cannot be given one: begin another"):
+        FrameLogReporter(kind(trajectory, 2, append=True), tmp_path / "late.frames.pro", append=True)
+    with pytest.raises(FileNotFoundError, match=r"append=True continues an existing one\.$"):
+        ProtonationReporter(tmp_path / "none.pro", 2, append=True)
 
 
 @pytest.mark.parametrize("make", [lambda path, **options: ProtonationReporter(path, 5, **options), _frames],

@@ -7,8 +7,8 @@
 </picture>
 
 [![Tests](https://github.com/SHervoe-Hansen/Protonica/actions/workflows/tests.yml/badge.svg)](https://github.com/SHervoe-Hansen/Protonica/actions/workflows/tests.yml)
-[![Python 3.12](https://img.shields.io/badge/python-3.12-5C79D6.svg)](https://www.python.org)
-[![OpenMM 8.2+](https://img.shields.io/badge/OpenMM-8.2%2B-12A594.svg)](https://openmm.org)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-5C79D6.svg)](https://www.python.org)
+[![OpenMM 8.4+](https://img.shields.io/badge/OpenMM-8.4%2B-12A594.svg)](https://openmm.org)
 [![constant-pH MD](https://img.shields.io/badge/constant--pH-MD-E86A44.svg)](#what-it-does)
 [![License: MIT](https://img.shields.io/badge/license-MIT-14161A.svg)](LICENSE)
 
@@ -75,9 +75,8 @@ per pH.
 
 ## Installation
 
-Protonica is built on OpenMM (8.2+) and NumPy. OpenMM is distributed through `conda-forge` rather
-than PyPI, so the recommended route is a conda/mamba environment that provides OpenMM, with Protonica
-installed into it:
+Protonica needs Python 3.12 or newer, OpenMM 8.4 or newer, and NumPy. The environment file installs them from
+`conda-forge`, and Protonica goes into that environment:
 
 ```bash
 git clone https://github.com/SHervoe-Hansen/Protonica.git
@@ -89,6 +88,8 @@ pytest -q                             # verify (add -m 'not slow' to skip the sl
 ```
 
 The editable flag (`-e`) links the install to the source tree; omit it for an ordinary installation.
+Without conda, install OpenMM first: `pip install "openmm[cuda12]"` for an NVIDIA GPU, or `pip install openmm` for the
+CPU alone. `pip install .` does not do that by itself, because `pip` cannot tell which GPU a machine has.
 pH replica exchange also needs `mpi4py`, built against the MPI you launch jobs with (see
 `environment.yml`), and the figure of the titration curves needs `matplotlib`.
 The bundled data (force field, model-compound structures, reference p*K*ₐ, and calibrated reference

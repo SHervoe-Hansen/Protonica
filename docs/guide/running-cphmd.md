@@ -372,9 +372,10 @@ protonated macrostate, after a burn-in (`burnin=0.4`, the first 40 % of the run,
 standard error and a convergence verdict. The curves are fitted to the Hill equation
 $f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$. The error of a pKa is the one that the errors of the
 fractions give it, and larger where the points scatter about the curve by more than those. In a replica exchange the
-fractions at neighbouring pH values rise and fall together, because the replicas take their states along, and the
-error allows for that. Where the curve is so steep that one or two points decide, it is at most that of a pKa which
-may lie anywhere between the pH values on either side.
+fractions at neighbouring pH values rise and fall together, because the replicas take their states along, and they
+stay high or low for a while if a site changes its state slowly. The error allows for both. Where the curve is so
+steep that one or two points decide, it is at most that of a pKa which may lie anywhere between the pH values on
+either side.
 
 The burn-in is over when 40 % of the records at that pH are behind, and 40 % of the MD steps from the first of them to
 the last. A job that went on from the files of a killed one is part of the same run, though it made the last steps

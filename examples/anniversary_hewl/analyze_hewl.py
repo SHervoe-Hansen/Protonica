@@ -2,7 +2,7 @@
 analyze_hewl.py -- titration curves and fitted pKa from a HEWL constant-pH pH sweep.
 
 Reads the protonation logs written by ``run_hewl.py`` (one ``protonation_data_pH_*.pro`` per pH), or
-the replica logs of a pH replica-exchange run (``--pattern 'protonation_data_replica_*.pro'``), and
+the replica logs of a pH replica-exchange run (``--pattern 'job*_replica_*.pro'``), and
 hands them to :mod:`protonica.analysis`, which regroups the records by pH, computes each site's
 protonated fraction with a block error bar, fits a Hill titration curve
 
@@ -24,14 +24,15 @@ import sys
 
 from protonica import TitrationCurves
 
-# Experimental HEWL pKa -- APPROXIMATE literature values from NMR titration studies, keyed by
-# residue sequence number. They are a convenience reference for the comparison table/plot ONLY;
-# confirm or replace them against your preferred source before drawing conclusions. Values above
-# ~10 (e.g. Tyr53) sit above the measured range and are especially uncertain; Lys per-residue pKa
-# are not reliably resolved individually and are left as None. Edit freely.
+# Experimental HEWL pKa -- APPROXIMATE literature values, keyed by residue sequence number. They are a
+# convenience reference for the comparison table/plot ONLY: check or replace them before drawing
+# conclusions. Those of the acids and His15 are NMR values, the ones that ../protein_ph_remd/README.md
+# lists as well; a paper to check them against is Webb et al., Proteins 2011, 79, 685. Values above ~10
+# (Tyr20, Tyr53) are at or beyond the last pH of the runs and are especially uncertain; Lys per-residue
+# pKa are not reliably resolved individually and are left as None. Edit freely.
 REFERENCE_PKA = {
     7: 2.6, 15: 5.5, 18: 2.8, 20: 10.3, 23: 9.8, 35: 6.1, 48: 1.4, 52: 3.6,
-    53: 12.1, 66: 1.6, 87: 2.1, 101: 4.5, 119: 3.2,
+    53: 12.1, 66: 1.2, 87: 2.2, 101: 4.5, 119: 3.5,
     1: None, 13: None, 33: None, 96: None, 97: None, 116: None,
 }
 
@@ -45,7 +46,7 @@ def main(argv=None):
     p.add_argument("--out-prefix", default="hewl", help="basename prefix for the CSV/JSON/PNG")
     p.add_argument("--pattern", default="protonation_data_pH_*.pro",
                    help="log filename glob; for pH replica exchange use the replica logs, e.g. "
-                        "'protonation_data_replica_*.pro' (records are grouped by their own pH)")
+                        "'job*_replica_*.pro' (records are grouped by their own pH)")
     args = p.parse_args(argv)
 
     logs = os.path.join(args.results_dir, args.pattern)

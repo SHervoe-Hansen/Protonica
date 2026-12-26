@@ -390,11 +390,16 @@ def test_no_round_is_made_after_the_exchange_log_was_closed(tmp_path):
         if comm.rank == 1:                                       # (one replica is enough)
             remd.close()
         before = remd.pHIndex, remd.numAttempted.tolist()
-        with pytest.raises(ValueError, match=r"^The exchange log '.*exchange\.log' has been closed, and this round would not "
-                                             r"be in it\. To go on, make another PHReplicaExchange with resume=True\.$"):
+        closed = (r"The exchange log '.*exchange\.log' has been closed, and another round would not be in it\. To go on, "
+                  r"make another PHReplicaExchange with resume=True\.$")
+        with pytest.raises(ValueError, match="^" + closed):
             remd.exchange()
+        with pytest.raises(ValueError, match="^The replicas cannot run: replica 1: " + closed):
+            remd.run(10)
+        with pytest.raises(ValueError, match="^The replicas cannot run: replica 1: " + closed):
+            remd.runForClockTime(1.0)
         remd.close()
-        return before == (remd.pHIndex, remd.numAttempted.tolist())
+        return before == (remd.pHIndex, remd.numAttempted.tolist()) and remd.simulation.currentStep == 10
 
     assert _run_as_ranks(3, body) == ({0: True, 1: True, 2: True}, [])
     # Without a log there is none that a round could be missing from.

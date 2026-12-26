@@ -11,9 +11,8 @@ per-residue pKa from the resulting protonation logs.
 
 The calculation proceeds in two steps: run the protein at each pH, then extract the pKa from the
 resulting logs. The reference energies (`dG_ref`) that set each residue's intrinsic pKa are supplied
-with Protonica, already calibrated for the amber10/TIP3P force field used here, so the titration is
-quantitative without a separate calibration step; substituting your own calibration is described in
-the notes below.
+with Protonica, already calibrated for the amber10/TIP3P force field used here, so no calibration is
+needed first; substituting your own is described in the notes below.
 
 **1. Run HEWL at each pH.** One independent simulation is run per pH value. Set the pH near the top of
 `run_hewl.py` (or supply it through the `$PH` environment variable) and run the script in this folder, where
@@ -29,7 +28,10 @@ for PH in $(seq 0 10); do PH=$PH python run_hewl.py; done
 ```
 
 On a cluster, one pH can be run per node or GPU by mapping the job's task index to `$PH` in the submit
-script.
+script. A job that its time limit stops is not lost: run the script again in the same folder, at the same
+pH, and it goes on from `restart_pH_<pH>.xml`, which it writes every ten sweeps, in the box of the first job
+(`solvated_pH_<pH>.pdb`). The sweeps since the last writing are then in the log twice, as a warning says.
+That does no harm. To start afresh, use another folder.
 
 **2. Analyze.** Titration curves and fitted pKa for all 18 sites:
 
@@ -41,13 +43,18 @@ python analyze_hewl.py            # add --results-dir <dir> if you ran step 1 el
 `matplotlib`; the CSV and JSON are always written), together with a pKa table set against the
 experimental reference.
 
+In explicit water, the pKa of a protein come out too high, all of them by the same amount, which depends on
+how much of the box is water. In the box of this example it is about 0.7 pH units. The user guide's page on
+net charge (`docs/guide/net-charge.md`) says why and how to work it out. `analyze_hewl.py` does not subtract
+it, so do that before you compare with experiment.
+
 ## Notes
 
 - The reference energies are supplied with Protonica, calibrated for the amber10/TIP3P force field
-  (`protonica/data/reference_energies/amber10_tip3p/charge_accumulation.json`), so the recovered pKa are
-  quantitative with no additional setup. To substitute your own, whether from a longer calibration or
-  for a different force field or water model, generate a table with `dev/calibration/run_calibration.py` and
-  pass it to the simulation in `run_hewl.py`: `CpHSimulation(..., referenceEnergies="reference_energies.json")`.
+  (`protonica/data/reference_energies/amber10_tip3p/charge_accumulation.json`). To substitute your own,
+  whether from a longer calibration or for a different force field or water model, generate a table with
+  `dev/calibration/run_calibration.py` and pass it to the simulation in `run_hewl.py`:
+  `CpHSimulation(..., referenceEnergies="reference_energies.json")`.
 - The 18 titratable sites (7 Asp, 2 Glu, 1 His, 5 Lys, 3 Tyr) are located automatically; the eight
   disulfide-bonded cysteines are excluded, and so is Lys1, at the N-terminus, whose side chain Protonica
   has no states for (it stays charged, as do the termini, which are not treated as titratable).
@@ -55,11 +62,12 @@ experimental reference.
   know the first two and leaves such residues without bonds; `CpHModeller` gives them theirs. A structure with
   the usual names (`ASP`, `GLU`, `HIS`) works as well: `addTitratableHydrogens` renames what it titrates.
 - The experimental reference pKa in `REFERENCE_PKA` (`analyze_hewl.py`) are approximate literature
-  values from NMR titration studies, and should be confirmed against your preferred source.
+  values. Check them before you draw conclusions, those of the acids and His15 for example against Webb et al.
+  (*Proteins* 2011, **79**, 685).
 - All 18 sites are visited in every sweep, which runs about ten switches of 40 ps. The 2000 sweeps of
   `run_hewl.py` are therefore 0.8 µs of dynamics at each pH, and take more than a day on a GH200 GPU. For a
   first try, lower `productionSweeps` at the top of the script, and look at the acceptance rate that it reports
-  at the end.
+  at the end. Raise it afterwards and run the script again: the run is made longer.
 
 ## Files
 

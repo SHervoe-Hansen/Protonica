@@ -5,6 +5,7 @@ are loaded when they are asked for.
 import ast
 import importlib
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -59,6 +60,15 @@ def test_the_package_alone_loads_neither_openmm_nor_numpy():
     run = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
     assert run.stdout.strip() == protonica.__file__
+
+
+@pytest.mark.parametrize("missing, told", [("openmm", "Protonica needs OpenMM, .*mamba install"),
+                                           ("protonica.modeller", "import of protonica.modeller halted")])
+def test_a_missing_openmm_is_told_with_how_to_install_it(missing, told):
+    # pip does not install it with the package. (None stands for a module that cannot be imported.)
+    script = f"import sys\nsys.modules[{missing!r}] = None\nimport protonica\nfrom protonica import *\n"
+    run = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True)
+    assert run.returncode == 1 and re.match(f"ModuleNotFoundError: {told}", run.stderr.splitlines()[-1]), run.stderr
 
 
 def test_a_name_that_is_not_there_is_told_as_of_any_module():

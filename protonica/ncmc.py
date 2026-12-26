@@ -568,9 +568,9 @@ class NCMCDriver:
             affine form the on-device program replays (see
             :func:`protonica.integrator.armNCMCSwitch`). Supplied by :class:`NCMCMove`. When it is
             given *and* the propagator carries the on-device switching program (see
-            :func:`protonica.integrator.ncmcOnDeviceSwitch`), the whole switch runs as a single
-            ``step()`` call and ``applyAt`` is used only to assert the ``lam = 0`` endpoint;
-            otherwise the segment-by-segment loop below runs unchanged.
+            :func:`protonica.integrator.ncmcOnDeviceSwitch`), the switch runs on the device, one
+            ``step()`` for each segment, and ``applyAt`` is used only to assert the ``lam = 0``
+            endpoint; otherwise the segment-by-segment loop below runs unchanged.
 
         Returns
         -------

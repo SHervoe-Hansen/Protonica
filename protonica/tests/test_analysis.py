@@ -15,8 +15,8 @@ import warnings
 import numpy as np
 import pytest
 
-from protonica.analysis import (CurvePoint, SiteCurve, TitrationCurves, blockAverage, fitHill, hill, main,
-                                protonatedFlags, seriesByPH)
+from protonica.analysis import (CurvePoint, SiteCurve, TitrationCurves, _average, _varianceOfMean, blockAverage, fitHill,
+                                hill, main, protonatedFlags, seriesByPH)
 from protonica.io import FRAME_LOG_FORMAT, CpHMDLogWriter, _expand
 
 # AS4: state 0 is the deprotonated carboxylate, states 1-4 the protonated syn/anti microstates;
@@ -127,6 +127,14 @@ def test_the_error_of_a_pka_grows_with_the_error_of_the_points_and_with_their_sc
     assert tiny == pytest.approx(0.1 * small, rel=0.35)  # (a point weighs no more than one with an error of 0.02)
     off = on_the_curve + 0.2 * np.where(np.arange(len(pH)) % 2, 1.0, -1.0) * (abs(pH - 4.5) < 2)
     assert fitHill(pH, off, [0.03] * len(pH))[1] > 2.0 * small
+    # After a long run the errors are small, and a scatter of some of them is as telling. (With three points where
+    # the curve falls: two are on a curve wherever they are.)
+    fine = np.arange(2.5, 6.6, 0.5)
+    on_the_curve = hill(fine, 4.5, 1.0)
+    near = 0.012 * np.where(np.arange(len(fine)) % 2, 1.0, -1.0) * (abs(fine - 4.5) < 0.6)
+    assert np.count_nonzero(near) == 3
+    exact, scattered = (fitHill(fine, points, [0.003] * len(fine))[1] for points in (on_the_curve, on_the_curve + near))
+    assert scattered > 1.7 * exact
 
 
 @pytest.mark.stochastic
@@ -145,6 +153,51 @@ def test_the_error_of_a_pka_knows_that_the_points_of_an_exchange_move_together(r
     # The points have to share the stretches of time, and one stretch tells nothing.
     assert fitHill(*points, [list(own) for own in blocks[:-1]] + [list(blocks[-1][:5])]) == fitHill(*points)
     assert fitHill(*points, blocks[:, :1]) == fitHill(*points) and not recwarn
+
+
+def test_the_error_of_a_pka_knows_that_a_slow_site_stays_as_it_is_for_a_while():
+    # The same blocks one after another, and in an order in which each is like the next: there are fewer of these than
+    # there seem to be.
+    pH, shifts = np.arange(2.0, 7.1, 0.5), 0.25 * np.array([-1.5, -1.0, -0.7, -0.4, -0.1, 0.1, 0.4, 0.7, 1.0, 1.5])
+    def error(order):
+        blocks = np.array([hill(pH, 4.5 + shift, 1.0) for shift in shifts[order]]).T
+        return fitHill(pH, blocks.mean(axis=1), blocks.std(axis=1, ddof=1) / math.sqrt(10), blocks)[1]
+    independent = np.std(shifts, ddof=1) / math.sqrt(10)
+    assert error([0, 9, 1, 8, 2, 7, 3, 6, 4, 5]) == pytest.approx(independent, rel=0.05)
+    r = np.sum(shifts[1:] * shifts[:-1]) / np.sum(shifts ** 2) + 0.1
+    assert r > 0.7 and error(np.arange(10)) == pytest.approx(independent * math.sqrt((1 + r) / (1 - r)), rel=0.05)
+    # Blocks that agree have no error, two tell no more than their difference, and of a drift nobody knows the end.
+    assert _varianceOfMean(np.full(10, 0.3)) == pytest.approx(0.0, abs=1e-20)
+    assert _varianceOfMean(np.array([0.2, 0.6])) == pytest.approx(0.04)
+    assert _varianceOfMean(np.array([0.2, 0.6] * 5)) == pytest.approx(0.04 / 9)            # (no less than of independent ones)
+    assert _varianceOfMean(np.arange(40.0)) == pytest.approx(np.var(np.arange(40.0), ddof=1) / 40 * 1.8 / 0.2)
+
+
+@pytest.mark.stochastic
+def test_the_error_of_a_pka_from_records_is_the_scatter_of_repeated_runs():
+    # Of five runs whose site changes its state now and then: the errors of the points are found from their records.
+    pH, rng, found, told = np.arange(2.0, 6.1), np.random.default_rng(8), [], []
+    for _ in range(120):
+        points = []
+        for fraction in hill(pH, 4.2, 1.0):
+            renewed = np.maximum.accumulate(np.where(rng.random(2000) < 0.18, np.arange(2000), 0))
+            points.append(_average([(rng.random(2000) < fraction)[renewed].astype(int).tolist()]))
+        run = fitHill(pH, *([point[name] for point in points] for name in ("f", "sem", "blocks")))
+        found.append(run[0]), told.append(run[1])
+    assert np.median(told) == pytest.approx(np.std(found), rel=0.3)
+    assert np.mean(np.array(told) > 2.0 * np.std(found)) < 0.1                       # hardly one is far too large
+    assert 0.55 < np.mean(abs(np.array(found) - 4.2) < told) < 0.85
+
+
+def test_a_point_on_a_plateau_does_not_make_the_error():
+    # The site left the plateau once in all its run, so the error of that point is as small as its fraction. The curve
+    # passes the point at many times this error, and close by.
+    pH, errors = [2.0, 3.0, 4.0, 5.0, 6.0], [0.003, 0.0124, 0.0274, 0.0177]
+    never = fitHill(pH, [0.9955, 0.9205, 0.5925, 0.179, 0.0], [*errors, 0.0])
+    once = fitHill(pH, [0.9955, 0.9205, 0.5925, 0.179, 0.0005], [*errors, 0.0005])
+    assert once[0] == pytest.approx(never[0], abs=0.01) and once[1] == pytest.approx(never[1], rel=0.2) and once[1] < 0.1
+    far = fitHill(pH, [0.9955, 0.9205, 0.5925, 0.179, 0.15], [*errors, 0.0005])
+    assert far[1] > 3.0 * once[1]                                    # one that is far from it is something else
 
 
 def test_the_points_on_the_plateaus_do_not_hide_the_scatter_of_the_others():
@@ -902,6 +955,7 @@ def test_residues_with_the_same_number_are_told_apart(tmp_path, capsys):
     assert [entry["pka_ref"] for entry in written] == [4.0, 4.0, 3.0, 2.0]
     assert [entry["insertionCode"] for entry in written] == ["", "", "", "A"]
     assert curves.compare({("H", 52): 3.0, ("L", 52): 1.0})["n"] == 1 and curves.compare({"52A": 3.6})["n"] == 1
+    assert curves.compare({"52": 4.0})["n"] == curves.compare({52: 4.0})["n"] == 3        # a number that is a text
     curves.writeCSV(str(tmp_path / "titration.csv"))
     rows = [line.split(",") for line in (tmp_path / "titration.csv").read_text().splitlines()]
     assert rows[0][:5] == ["residue", "resname", "resSeq", "insertionCode", "chain"] and rows[-1][:5] == [

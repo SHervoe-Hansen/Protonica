@@ -1,8 +1,7 @@
 # Installation
 
-Protonica depends on [OpenMM](https://openmm.org) (version 8.2 or newer) and NumPy. OpenMM is
-distributed through `conda-forge` rather than PyPI, so the recommended procedure is to create a
-conda/mamba environment that provides OpenMM and then install Protonica into it with `pip`.
+Protonica needs Python 3.12 or newer, [OpenMM](https://openmm.org) 8.4 or newer, and NumPy. The recommended
+procedure is to create a conda/mamba environment that has them, and then to install Protonica into it with `pip`.
 
 ## From a source checkout
 
@@ -22,7 +21,21 @@ force field, the capped model-compound structures, the reference pKa, and the ca
 energies) is packaged inside `protonica`, and so resolves identically whether Protonica is run
 from the checkout or from an installed copy. Its location is exposed as `protonica.DATA_DIR`.
 
-Verify the installation by importing the package and running the test suite:
+## Without conda
+
+OpenMM is on PyPI as well, and has to be installed before Protonica is used. `pip install .` does not do it, because
+`pip` cannot tell which GPU a machine has:
+
+```bash
+pip install "openmm[cuda12]"          # for an NVIDIA GPU with CUDA 12; "openmm" alone computes on the CPU
+pip install .                         # in the source checkout
+```
+
+The other choices are listed on [OpenMM's page at PyPI](https://pypi.org/project/openmm/).
+
+## Is it right?
+
+Import the package and run the test suite:
 
 ```bash
 python -c "import protonica, openmm; print('OpenMM', openmm.version.version)"

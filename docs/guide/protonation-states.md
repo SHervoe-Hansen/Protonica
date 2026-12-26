@@ -107,3 +107,7 @@ look:
 - **His above pH 6.5** is neutral, unless it arrives with both ring protons: then it keeps them, and the charge +1. A
   histidine that titrated in a structure prepared earlier arrives so. A warning names it, and `"HID"` or `"HIE"` in
   `variants=` makes it neutral.
+
+The same holds for every residue that arrives with its hydrogens: `pH=` places the missing ones and takes none away.
+A structure that was prepared at pH 7 and is prepared again at pH 11 keeps its charged lysines and its neutral
+cysteines, unless they titrate or `variants=` names `"LYN"` for a lysine.

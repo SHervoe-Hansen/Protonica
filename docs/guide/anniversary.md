@@ -25,6 +25,8 @@ here, so no separate calibration step is required. Calibrating for another force
    PH=7 python run_hewl.py
    ```
 
+   Run it again after a job that was stopped, and it goes on where that one left off.
+
 2. **Analyze** by fitting a Hill titration curve per site and comparing with experiment:
 
    ```bash
@@ -32,5 +34,8 @@ here, so no separate calibration step is required. Calibrating for another force
    ```
 
    This writes `hewl_titration.csv`, `hewl_pka.json`, and `hewl_titration_curves.png`.
+
+The pKa that come out are too high, all of them by about 0.7, because of the part of the box that the protein takes:
+{ref}`protein-box-offset` says why, and how to correct them.
 
 See `examples/anniversary_hewl/README.md` for the full details.

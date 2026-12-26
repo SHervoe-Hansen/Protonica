@@ -515,6 +515,11 @@ class PHReplicaExchange:
         with np.errstate(invalid="ignore", divide="ignore"):
             return self.numAccepted / self.numAttempted
 
+    def _refuseClosedLog(self) -> None:
+        if self.exchangeLog is not None:
+            raise ValueError(f"The exchange log '{self.exchangeLog}' has been closed, and another round would not be in "
+                             f"it. To go on, make another PHReplicaExchange with resume=True.")
+
     def exchange(self) -> bool:
         """
         Attempt one round of neighbour swaps; returns whether this replica's pH changed.
@@ -531,9 +536,8 @@ class PHReplicaExchange:
         gathered = self.comm.allgather((self.pHIndex, self.simulation.protonation.getTotalProtons(),
                                         self._kelvin(self.simulation), self._closed))
         self._checkTemperatures([g[2] for g in gathered])
-        if self.exchangeLog is not None and any(g[3] for g in gathered):
-            raise ValueError(f"The exchange log '{self.exchangeLog}' has been closed, and this round would not be in it. "
-                             f"To go on, make another PHReplicaExchange with resume=True.")
+        if any(g[3] for g in gathered):
+            self._refuseClosedLog()
         pHIndex = [g[0] for g in gathered]
         protons = [g[1] for g in gathered]
         new_index, outcomes = attemptExchanges(pHIndex, protons, self.ladder, self._round % 2,
@@ -730,6 +734,8 @@ class PHReplicaExchange:
         simulation = self.simulation
         mine: Tuple[Optional[str], Dict[str, int], Any, Optional[float]]
         try:
+            if self._closed:
+                self._refuseClosedLog()
             same, tells = ask()
             titration = checkedCount(simulation.titrationInterval, "titrationInterval", least=1)
             exchange = checkedCount(self.exchangeInterval, "exchangeInterval", least=1)

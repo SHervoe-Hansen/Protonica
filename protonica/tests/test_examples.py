@@ -92,18 +92,26 @@ def test_the_model_compound_script_runs(tmp_path, residue):
 def test_the_lysozyme_script_and_its_analysis_run(tmp_path):
     script = _shortened(_HEWL, tmp_path, {
         "titrationInterval = 1000 ": "titrationInterval = 2 ",
+        "relaxationSteps = 50_000 ": "relaxationSteps = 2 ",
         "equilibrationSweeps = 20 ": "equilibrationSweeps = 1 ",
-        "productionSweeps = 2000 ": "productionSweeps = 4 ",
+        "productionSweeps = 2000 ": "productionSweeps = int(environ['SWEEPS']) ",
         "padding=1.2*nanometers": "padding=0.6*nanometers",
         "NCMCEngine(freeze=None)": "NCMCEngine(freeze=None, perturbationSteps=2, propagationSteps=2)",
         "minimizeEnergy()": "minimizeEnergy(maxIterations=50)",
-        "step(50_000)": "step(2)", "StateDataReporter(stdout, 50*": "StateDataReporter(stdout, 2*"})
-    printed = _run(script, tmp_path, PH="3.5")
-    assert "Lysozyme at pH 3.5: " in printed and "18 titratable sites" in printed
+        "StateDataReporter(stdout, 10*": "StateDataReporter(stdout, 2*"})
+    printed = _run(script, tmp_path, PH="3.5", SWEEPS="4")
+    assert "Lysozyme at pH 3.5: " in printed and "18 titratable sites" in printed and "from step 0" in printed
     assert printed.count("\n") >= 1 + 1 + 2                    # the system, the header and lines of the reporter
     log = loadLog(str(tmp_path / "protonation_data_pH_3.5.pro"))
     assert [record["step"] for record in log["records"]] == [6, 8, 10, 12]
     assert {record["pH"] for record in log["records"]} == {3.5}
+
+    # The same script again goes on where the first job ended, in its box, and keeps what the first one logged.
+    printed = _run(script, tmp_path, PH="3.5", SWEEPS="6")
+    assert "18 titratable sites" in printed and "from step 12" in printed
+    continued = loadLog(str(tmp_path / "protonation_data_pH_3.5.pro"))
+    assert [record["step"] for record in continued["records"]] == [6, 8, 10, 12, 14, 16]
+    assert continued["records"][:4] == log["records"]
 
     # The name of the log is the one the analysis looks for.
     printed = _run(os.path.join(_ROOT, "examples", _ANALYSIS), tmp_path)

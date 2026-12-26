@@ -66,6 +66,7 @@ __author__ = "Stefan Hervø-Hansen"
 
 import copy
 import hashlib
+import itertools
 import math
 from collections import deque
 from dataclasses import dataclass
@@ -238,8 +239,8 @@ class HybridGBEngine:
     freeze : {"solute", "titratable", None}, default="solute"
         What is held fixed while the solvent relaxes after an accepted move (see
         :func:`~protonica.integrator.selectFrozenAtoms`), under the name the NCMC engine has for
-        what it holds fixed during a switch: every atom that is not water (Amber's choice), the
-        titratable residues alone, or nothing.
+        what it holds fixed during a switch: every atom that is not water, the titratable residues
+        alone, or nothing. (Amber holds the solute and lets the ions move with the water.)
     """
 
     gbModel: str = "OBC1"
@@ -380,12 +381,28 @@ def selectGBSoluteAtoms(topology: app.Topology) -> List[int]:
 
 
 def _minimumImage(delta: np.ndarray, box: np.ndarray) -> np.ndarray:
-    """Wrap displacement vectors into the minimum image of an OpenMM (reduced-form) box."""
+    """
+    Wrap displacement vectors by the vectors of an OpenMM (reduced-form) box, one after another.
+
+    This is what OpenMM's own kernels do. It gives the shortest image of a displacement that is short
+    beside the box, such as a bond. In a box that is not rectangular it can miss the shortest image of
+    a longer one, from a third of the box length on: that is what :func:`_nearestImage` is for.
+    """
     a, b, c = box
     delta = delta - np.outer(np.round(delta[:, 2] / c[2]), c)
     delta = delta - np.outer(np.round(delta[:, 1] / b[1]), b)
     delta = delta - np.outer(np.round(delta[:, 0] / a[0]), a)
     return delta
+
+
+# The cells around one cell of the lattice, itself included, in box vectors.
+_CELLS = np.array(list(itertools.product((-1, 0, 1), repeat=3)), dtype=float)
+
+
+def _nearestImage(delta: np.ndarray, box: np.ndarray) -> np.ndarray:
+    """The shortest periodic image of each displacement vector, however long it is and in a box of any shape."""
+    images = _minimumImage(delta, box)[:, None, :] + _CELLS @ box
+    return images[np.arange(len(images)), np.argmin((images ** 2).sum(axis=2), axis=1)]
 
 
 class _SoluteImager:
@@ -394,13 +411,13 @@ class _SoluteImager:
 
     Each molecule (a connected component of the bond graph) is made whole by walking its bonds
     breadth-first from a root and placing every atom at the minimum image of its parent. The
-    molecules are then gathered around the largest one: each is shifted by the lattice vector
-    that brings its centroid to the minimum image of the largest molecule's centroid.
+    molecules are then gathered, starting from the largest: the one that is nearest to a molecule
+    already in place goes beside it, at its nearest periodic image, then the next, until all are
+    placed. Distances are those between the centroids.
 
-    The gathering is a heuristic, exact for a single chain and for anything compact around the
-    main chain (a bound ligand, a second chain in contact), but a complex whose parts are more
-    than half a box apart has no unique non-periodic image; such a solute should not be sent to
-    a non-periodic GB model at all.
+    That restores a complex (chains in contact, however many in a row, and bound ligands) in a box
+    of any shape that leaves water around it. Molecules that do not stay together have no unique
+    non-periodic image; such a solute should not be sent to a non-periodic GB model at all.
     """
 
     def __init__(self, n_atoms: int, bonds: Sequence[Tuple[int, int]]) -> None:
@@ -440,11 +457,26 @@ class _SoluteImager:
         for children, parents in self._levels:
             x[children] = x[parents] + _minimumImage(x[children] - x[parents], box)
         if len(self._molecules) > 1:
-            anchor = x[self._molecules[0]].mean(axis=0)
-            for molecule in self._molecules[1:]:
-                offset = x[molecule].mean(axis=0) - anchor
-                x[molecule] += _minimumImage(offset[None, :], box)[0] - offset
+            self._gather(x, box)
         return x
+
+    def _gather(self, x: np.ndarray, box: np.ndarray) -> None:
+        """Move each molecule, whole, to its image beside the nearest one already placed (in place)."""
+        centers = np.array([x[molecule].mean(axis=0) for molecule in self._molecules])
+        # For each molecule that waits: where its image nearest to a placed molecule is, and how far from it.
+        targets = centers.copy()
+        distances = np.full(len(centers), np.inf)
+        placed, waiting = 0, np.arange(1, len(centers))
+        while waiting.size:
+            offsets = _nearestImage(centers[waiting] - centers[placed], box)
+            lengths = (offsets ** 2).sum(axis=1)
+            nearer = lengths < distances[waiting]
+            targets[waiting[nearer]] = centers[placed] + offsets[nearer]
+            distances[waiting[nearer]] = lengths[nearer]
+            placed = waiting[np.argmin(distances[waiting])]
+            x[self._molecules[placed]] += targets[placed] - centers[placed]
+            centers[placed] = targets[placed]
+            waiting = waiting[waiting != placed]
 
 
 # ============================================================

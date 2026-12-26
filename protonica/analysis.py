@@ -408,6 +408,22 @@ _HILL_BOUNDS = (0.1, 5.0)
 _BARELY, _OUTSIDE = "barely titrates in range", "pKa outside sampled pH (extrapolated)"
 
 
+def _varianceOfMean(blocks: np.ndarray) -> float:
+    """
+    The variance of the mean of a series, from the averages of its blocks, one after another.
+
+    Blocks that follow one another are alike where a site changes its state slowly. The variance is then larger than
+    that of as many independent ones by (1 + r) / (1 - r), with r the correlation of neighbours. That of a few blocks
+    comes out too small, by one over their number, and more than 0.8 ten of them do not tell from a drift.
+    """
+    off = blocks - blocks.mean()
+    squares = float(off @ off)
+    if squares == 0.0:
+        return 0.0
+    r = min(max(0.0, float(off[1:] @ off[:-1]) / squares + 1.0 / blocks.size), 0.8)
+    return squares / (blocks.size - 1) / blocks.size * (1.0 + r) / (1.0 - r)
+
+
 def fitHill(pH: Sequence[float], fraction: Sequence[float], sem: Sequence[float],
             blocks: Optional[Sequence[Sequence[float]]] = None) -> Tuple[float, float, float, str]:
     """
@@ -416,10 +432,11 @@ def fitHill(pH: Sequence[float], fraction: Sequence[float], sem: Sequence[float]
     A grid seed over (pKa, n) followed by a damped Gauss-Newton refine. Each point is weighted by its
     inverse variance, floored so an exact 0 or 1 (zero error) does not dominate. The pKa standard
     error is what the errors of the points, without that floor, make of it through the fit, and larger by the
-    square root of the reduced chi-square where the points scatter more than their errors say. It is not made
-    smaller where they scatter less: one or two points in the range in which the curve falls lie on it whatever
-    their errors are. A point whose error is 0, as one that is all or nothing, is not counted there; it is taken to
-    be off by its distance from the curve.
+    square root of the reduced chi-square where the points scatter more than their errors say. (There a point on a
+    plateau has the floor. Its own error comes from the few times that the site left the plateau, and is no measure.)
+    It is not made smaller where they scatter less: one or two points in the range in which the curve falls lie on it
+    whatever their errors are. A point whose error is 0, as one that is all or nothing, is not counted there; it is
+    taken to be off by its distance from the curve.
     So few points hardly tell *n*, and not at all where it is at its bound (0.1 or 5). But where
     the first fractions are above one half by twice their errors, and the last ones below it, the pKa is between
     those points, and its error is at most that of a pKa which may be anywhere between them: their distance over
@@ -432,8 +449,9 @@ def fitHill(pH: Sequence[float], fraction: Sequence[float], sem: Sequence[float]
     blocks : sequence of sequences of float, optional
         The fraction of each point in stretches of time that all points share. The replicas of an exchange take
         their states along to the next pH, so the fractions of neighbours rise and fall together, and the pKa with
-        them: by more than their errors say if they are taken for independent. With the blocks, the larger of the
-        two errors is given. They are not used if the points do not have the same number of them.
+        them: by more than their errors say if they are taken for independent. And they stay high or low for a while
+        if the site changes its state slowly, which the blocks show as well. With the blocks, the larger of the two
+        errors is given. They are not used if the points do not have the same number of them.
 
     Returns
     -------
@@ -490,7 +508,7 @@ def fitHill(pH: Sequence[float], fraction: Sequence[float], sem: Sequence[float]
     g = fm * (1.0 - fm) * ln10
     slopes = np.stack([g * n, -g * (pH - pka)])
     known = error > 0
-    scatter = (f - fm)[known] / np.clip(error[known], 0.002, None)
+    scatter = ((f - fm) / np.clip(error, np.where(abs(fm - 0.5) < 0.4, 0.002, 0.02), None))[known]
     chi2_red = float(np.sum(scatter ** 2)) / max(1, scatter.size - 2)
     # A point without an error of its own is all or nothing, as a rule. It is off by its distance from the curve: by
     # next to nothing on a plateau, and by a lot if the run was stuck where the curve falls.
@@ -501,7 +519,7 @@ def fitHill(pH: Sequence[float], fraction: Sequence[float], sem: Sequence[float]
             moved = np.linalg.solve((w * slopes) @ slopes.T, w * slopes)[0]     # how far each point moves the pKa
             variance = float(np.sum((moved * error) ** 2))
             if together is not None:
-                variance = max(variance, float(np.var(moved @ together, ddof=1)) / together.shape[1])
+                variance = max(variance, _varianceOfMean(moved @ together))
             pka_sd = math.sqrt(variance * max(1.0, chi2_red))
         except np.linalg.LinAlgError:
             pass
@@ -581,7 +599,8 @@ class SiteCurve:
 
     def _reference(self, reference: Optional[_Reference]) -> Optional[float]:
         """The value of ``reference`` for this residue: the one for its chain, or else for its number in any chain."""
-        for key in ((self.chain.strip(), self._number), self._number):
+        numbers = (self._number, str(self._number))
+        for key in (*((self.chain.strip(), number) for number in numbers), *numbers):
             if reference is not None and key in reference:
                 return reference[key]
         return None
@@ -743,8 +762,9 @@ class TitrationCurves:
         Compare the fitted pKa with reference values, ``{52: 3.7}``.
 
         A residue is named by its number, which stands for the residue of that number in every chain, or by its chain
-        and its number, ``{("A", 52): 3.7}``, which comes first where both are given. With an insertion code the
-        number is a text: ``"52A"``. A site that the reference has no value for, or ``None``, is not compared.
+        and its number, ``{("A", 52): 3.7}``, which comes first where both are given. The number may be a text, as it
+        has to be with an insertion code: ``"52A"``. A site that the reference has no value for, or ``None``, is not
+        compared.
 
         A site whose curve does not fall within the pH values that were sampled has an extrapolated pKa, or none. It
         is left out of the averages and named beside them: the pKa may be far off, and by how much is not known.

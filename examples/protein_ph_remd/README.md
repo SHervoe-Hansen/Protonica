@@ -110,4 +110,5 @@ Amber: 0.9), with every replica visiting the whole pH ladder:
 | Asp 119 | 1.3       | 1.5           | 3.5        |
 
 The largest errors (Asp 52 and 119 too acidic, His 15 too basic) are shared with Amber's results, and
-so come from the force field and the GB model rather than from the sampling.
+so come from the force field and the GB model rather than from the sampling. The experimental values are
+approximate; a paper to check them against is Webb et al., *Proteins* 2011, **79**, 685.

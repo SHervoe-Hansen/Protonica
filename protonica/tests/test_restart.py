@@ -884,8 +884,8 @@ def test_the_parameters_that_the_system_has_come_from_the_file(tmp_path):
 
 
 def test_a_checkpoint_of_a_system_with_a_barostat_is_refused_without_one(tmp_path):
-    # OpenMM takes it, and raises where the parameter is next asked for: at the first step, with everything
-    # of the checkpoint in the Context.
+    # OpenMM takes it, runs on, and hands the parameters on to every state that is saved from then on: none of
+    # these can be loaded again, for no force of the System has them.
     def atPressure(pressure):
         system, topology = _pieces()
         system.setDefaultPeriodicBoxVectors([5, 0, 0], [0, 5, 0], [0, 0, 5])

@@ -2,12 +2,9 @@
 # Create with:  conda env create -f environment.yml   (or `mamba env create -f ...`)
 # then:         conda activate protonica
 #
-# OpenMM: developed and CI-tested on 8.5.x, and written to also run on 8.2+. The titratable
-# 1-4 exceptions are floored to a tiny epsilon (nonbondedexceptions._EXCEPTION_EPSILON_FLOOR)
-# so their excluded/non-excluded partition never changes as a residue (de)protonates -- older
-# 8.2.x rejects updateParametersInContext moving an exception across that partition, while
-# 8.5.x is lenient; the floor makes both behave identically. If you pin an OpenMM below 8.2,
-# run the test suite first to confirm.
+# OpenMM: developed on 8.5.2. The quick tests pass on 8.4 and 8.6.1 as well (all three on a CPU). 8.4 is
+# the first version that writes a checkpoint beside the last one and then renames it, so that a job
+# which is killed while it saves leaves one to go on from.
 #
 # Optional: mpi4py, for pH replica exchange (protonica.replica_exchange). Not listed below: on a
 # cluster it must be built against the MPI that launches the job, not conda's own, e.g.
@@ -18,6 +15,6 @@ channels:
   - conda-forge
 dependencies:
   - python=3.12
-  - openmm>=8.2
+  - openmm>=8.4
   - numpy
   - pytest>=7

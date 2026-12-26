@@ -8,6 +8,7 @@ move side is checked for what makes it the Amber scheme: an attempt never touche
 Context, a rejection has nothing to undo, and an acceptance switches the charges and relaxes the
 solvent with the solute held fixed.
 """
+import itertools
 import math
 import os
 
@@ -21,7 +22,7 @@ from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompou
                                    calibrateSite, hybridChargingFreeEnergy)
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
-from protonica.hybrid import (GB_GROUP, NONBONDED_GROUP, GBSoluteModel, HybridGBMove,
+from protonica.hybrid import (GB_GROUP, NONBONDED_GROUP, _SoluteImager, _nearestImage, GBSoluteModel, HybridGBMove,
                               HybridGBEngine, debyeKappa, resolveGBModel, selectGBSoluteAtoms)
 from protonica.integrator import createCpHMDIntegrator
 from protonica.modeller import CpHModeller
@@ -323,6 +324,48 @@ def test_solute_split_across_the_box_is_reassembled():
     assert gb.energy() == pytest.approx(whole, abs=1e-6)
 
 
+# The box vectors of `addSolvent(boxShape=...)`, for a box of length 1.
+_BOXES = {"cube": np.eye(3),
+          "octahedron": np.array([[1, 0, 0], [1 / 3, 2 * math.sqrt(2) / 3, 0],
+                                  [-1 / 3, math.sqrt(2) / 3, math.sqrt(6) / 3]]),
+          "dodecahedron": np.array([[1, 0, 0], [0, 1, 0], [0.5, 0.5, 0.5 * math.sqrt(2)]])}
+
+
+@pytest.mark.parametrize("shape", sorted(_BOXES))
+def test_the_nearest_image_is_the_shortest_of_all(shape):
+    box = 5.0 * _BOXES[shape]
+    delta = np.random.default_rng(4).uniform(-9.0, 9.0, (300, 3))
+    cells = np.array(list(itertools.product(range(-6, 7), repeat=3)))
+    shortest = np.linalg.norm(delta[:, None, :] + cells @ box, axis=2).min(axis=1)
+    found = _nearestImage(delta, box)
+    assert np.linalg.norm(found, axis=1) == pytest.approx(shortest)
+    moved = (found - delta) @ np.linalg.inv(box)
+    assert moved == pytest.approx(np.round(moved), abs=1e-9)          # by whole box vectors
+
+
+@pytest.mark.parametrize("shape", sorted(_BOXES))
+@pytest.mark.parametrize("sizes", [(20, 20), (20, 20, 20), (20, 24, 20)], ids=str)
+def test_a_complex_is_put_back_together_in_a_box_of_any_shape(sizes, shape):
+    """
+    Straight molecules in a row, end to end, in the box that ``addSolvent(padding=1 nm)`` gives them, turned
+    every way and with every atom in some other cell. The neighbors are up to 0.45 box lengths apart, where
+    wrapping by one box vector after another is not enough, and the two ends of three are more than half a box
+    apart. The largest molecule, which is in place first, is at one end or in the middle.
+    """
+    rng = np.random.default_rng(6)
+    molecule = np.repeat(np.arange(len(sizes)), sizes)
+    row = np.zeros((sum(sizes), 3))
+    row[:, 0] = 0.15 * np.arange(sum(sizes)) + 0.15 * molecule
+    row -= row.mean(axis=0)
+    imager = _SoluteImager(len(row), [(i, i + 1) for i in range(len(row) - 1) if molecule[i] == molecule[i + 1]])
+    box = (2 * np.linalg.norm(row, axis=1).max() + 1.0) * _BOXES[shape]
+    for _ in range(100):
+        turn, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+        turned = row @ turn
+        whole = imager(turned + rng.integers(-2, 3, size=row.shape) @ box, box)
+        assert whole - whole[0] == pytest.approx(turned - turned[0], abs=1e-9)
+
+
 # ---------------------------------------------------------------------------
 # The move, on a solvated model compound
 # ---------------------------------------------------------------------------
@@ -375,6 +418,7 @@ def test_hybrid_run_leaves_the_explicit_context_untouched(solvated_hybrid):
 def test_hybrid_accept_switches_charges_and_relaxes_only_the_solvent(solvated_hybrid):
     sim = solvated_hybrid
     sim.protonation.setStateVector([0])
+    sim.context.applyConstraints(1e-6)          # OpenMM 8.4 minimizes to within 1e-4 of them, and a step mends that
     before_x, _ = _snapshot(sim)
     proposal = Proposal(sites=[0], oldStates=[0], newStates=[1])
 
@@ -596,6 +640,7 @@ def test_thermostatted_relaxation_brings_hot_solvent_to_temperature():
         minimizeIterations=50, friction=100.0 / u.picosecond,
         engine=HybridGBEngine(relaxationSteps=200), platform=REFERENCE,
     )
+    sim.context.applyConstraints(1e-6)          # (see above)
     sim.context.setVelocitiesToTemperature(1000.0 * u.kelvin)
     assert _mobile_temperature(sim) > 700.0
     before_x, before_v = _snapshot(sim)

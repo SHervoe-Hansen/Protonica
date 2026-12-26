@@ -3,7 +3,8 @@
 SQUID is the supercomputer of the Cybermedia Center at The University of Osaka. Its GPU nodes carry
 eight NVIDIA A100 each and are allocated whole, so a pH replica exchange run takes eight replicas per
 node, one per GPU, and the number of replicas is a multiple of eight. Everything on this page was
-checked on the machine in October 2026, and the two job scripts are the ones that ran. The
+checked on the machine in October 2026. The job scripts are the ones that ran then, but for the launch
+line and the names of the driver's settings, which were changed in December. The
 [Cybermedia Center's pages](https://www.hpc.cmc.osaka-u.ac.jp/en/) have the current queues, limits and
 modules.
 
@@ -209,8 +210,8 @@ loading messages and Python's error messages, so a job that stops at once has it
 
 Lysozyme in a 1 nm octahedron of TIP3P, about 16 000 atoms at a 2 fs step, runs at about 600 ns/day
 per replica on one A100 as plain MD, and at about 190 ns/day once the hybrid engine's titration sweeps
-run every 0.5 ps, since a sweep's GB evaluations cost about 0.15 s and dominate. With the example's
-defaults (116 ns of equilibration, 150 ns of exchange per replica) a run therefore takes about a day on
+run every 0.5 ps, since a sweep's GB evaluations cost about 0.15 s and dominate. The 20 hours of the
+example's first job are therefore 116 ns of equilibration and about 120 ns of exchange per replica, on
 however many nodes it has, since every replica has its own GPU. Sharing shows as a clean division: two
 replicas on one GPU get about 280 ns/day each of plain MD, eight get an eighth.
 

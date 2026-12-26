@@ -400,11 +400,11 @@ def _checkFreezeAgainstConstraints(freeze, system, topology, titrationSites):
             atoms = list(topology.atoms())
             held, moving = (atoms[atom] for atom in ((first, second) if first in fixed else (second, first)))
             raise ValueError(
-                f"An engine with freeze='titratable' holds the residues of the sites fixed during a switch, and a "
+                f"An engine with freeze='titratable' holds the residues of the sites fixed while the rest moves, and a "
                 f"constraint of the System joins one of them to an atom that moves ({held.name} of {held.residue.name} "
-                f"{held.residue.id} and {moving.name} of {moving.residue.name} {moving.residue.id}). The switch could "
-                f"not be run backwards then. Make the System with constraints=HBonds, or hold the whole solute "
-                f"fixed: freeze='solute'.")
+                f"{held.residue.id} and {moving.name} of {moving.residue.name} {moving.residue.id}). It would not be "
+                f"kept, and a switch could not be run backwards. Make the System with constraints=HBonds, or hold the "
+                f"whole solute fixed: freeze='solute'.")
 
 
 def _refuseUsedSystem(system) -> None:
@@ -2002,7 +2002,8 @@ class CpHSimulation(Simulation):
                                  f"simulation.titrationInterval, not as simulation.{name}.")
         if name in _GIVEN_TO_THE_CONSTRUCTOR and not hasattr(type(self), name):
             raise AttributeError(f"{name} is given to the constructor, {name}=, and assigning simulation.{name} "
-                                 f"would change nothing. {_GIVEN_TO_THE_CONSTRUCTOR[name]}")
+                                 f"would change nothing. {_GIVEN_TO_THE_CONSTRUCTOR[name]} (A subclass that has an "
+                                 f"attribute of this name for itself declares it in its class.)")
         super().__setattr__(name, value)
 
     def _RT(self) -> u.Quantity:

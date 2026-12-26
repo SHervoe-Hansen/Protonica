@@ -1288,8 +1288,10 @@ class CpHMDLogWriter:
             with open(path, "rb") as f:
                 if _damagedAt(f, valid_end, residueIds):
                     raise ValueError(f"'{os.fspath(path)}' is damaged at byte {valid_end}, and to continue it would "
-                                     f"cut off the whole records that stand behind that place. Move it away and begin "
-                                     f"another log. The two are analysed together.")
+                                     f"cut off the whole records that stand behind that place. "
+                                     + ("Keep it with its trajectory, and begin another trajectory with a frame log of "
+                                        "its own." if isFrameLog(header) else
+                                        "Move it away and begin another log. The two are analysed together."))
 
         # The writer is made before its file is opened. Of objects that are dropped together, in a
         # reference cycle, the collector finalizes the older first (CPython's order, no promise),
@@ -1724,16 +1726,19 @@ def _read_one_record(
 
 def _damagedAt(f: BinaryIO, end: int, residueIds: List[str]) -> bool:
     """
-    Whether a log is damaged at ``end``, the place at which reading it stopped, because whole records stand behind it.
+    Whether a log is damaged at ``end``, the place at which reading it stopped, because a whole record stands behind it.
 
-    What a job that was killed left there is a part of one record, with nothing after it.
+    What a job that was killed left there is a part of one record, with nothing after it. (The whole one may stand
+    anywhere: bytes that are missing before it, or a part of a record that others were written behind, move it.)
     """
-    frame = len(REC_MAGIC) + U64.size + RECORD_FIXED.size + U64.size + 2 * len(residueIds) + U32.size + len(REC_COMMIT)
-    size = f.seek(0, os.SEEK_END)
-    for start in range(end + frame, size - frame + 1, frame):
-        f.seek(start)
+    f.seek(end + 1)
+    behind = f.read()
+    found = behind.find(REC_MAGIC)
+    while found >= 0:
+        f.seek(end + 1 + found)
         if _read_one_record(f, residueIds, statesAsDict=False, strict=False) is not None:
             return True
+        found = behind.find(REC_MAGIC, found + 1)
     return False
 
 

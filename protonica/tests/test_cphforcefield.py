@@ -1087,6 +1087,24 @@ def test_an_acid_whose_template_gives_its_proton_no_charge_is_refused(name, temp
     assert charge(corrected, acid.topology) == pytest.approx(0.0, abs=1e-4)
 
 
+def test_the_templates_of_the_residues_may_come_as_a_list(monkeypatch):
+    # So they do from OpenMM 8.2, in the order of the residues: every createSystem() asked such a list for its items().
+    given = app.PDBFile(os.path.join(_DATA, "pdbs", "ACE-ASP-NME.pdb")).topology
+    amber10 = CpHForceField("amber10-constph.xml")
+    for name in ("ASP", "ASH"):
+        found = [amber10._templates[residue] for residue in ("ACE", name, "NME")]
+        for kind in (list, lambda templates: dict(zip(given.residues(), templates))):
+            monkeypatch.setattr(app.ForceField, "_matchAllResiduesToTemplates",
+                                lambda self, data, topology, *rest, **named: kind(found))
+            for asked in (lambda: amber10._matchAllResiduesToTemplates(None, given, {}, False),
+                          lambda: amber10._matchAllResiduesToTemplates(None, topology=given, residueTemplates={})):
+                if name == "ASP":
+                    assert asked() == kind(found)
+                else:
+                    with pytest.raises(ValueError, match="do not titrate: ASP 2\\. "):
+                        asked()
+
+
 def test_of_many_acids_whose_protons_have_no_charge_five_are_named():
     given = app.PDBFile(os.path.join(_DATA, "pdbs", "ACE-ASP-NME.pdb"))
     acid = app.Modeller(given.topology, given.positions)

@@ -1,9 +1,9 @@
 """Packaging for Protonica.
 
-OpenMM is deliberately omitted from ``install_requires``: although it publishes CPU-only pip wheels
-for Linux and macOS, the GPU-enabled builds needed for production come from conda-forge. The
-recommended setup is therefore a conda/mamba environment (see ``environment.yml``) into which
-Protonica is installed with ``pip install -e .`` (editable, for development) or ``pip install .``.
+OpenMM is deliberately omitted from ``install_requires``: ``pip`` cannot tell which GPU a machine has, and
+would bring the build for the CPU. The recommended setup is a conda/mamba environment (see
+``environment.yml``) into which Protonica is installed with ``pip install -e .`` (editable, for development)
+or ``pip install .``. On PyPI, the build for a GPU is an extra: ``pip install "openmm[cuda12]"``.
 
 The bundled data (the constant-pH force field, model-compound PDBs, reference pKa, and calibrated
 reference energies) lives in ``protonica/data`` and is shipped as package data so it resolves

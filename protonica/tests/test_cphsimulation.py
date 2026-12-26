@@ -1036,7 +1036,8 @@ def test_what_is_given_to_the_constructor_alone_is_not_taken_by_assignment(name,
     # The attribute would be made, nothing would read it, and the run would go on as before.
     sim = _live_as4_sim()
     with pytest.raises(AttributeError, match=f"^{name} is given to the constructor, {name}=, and assigning "
-                                             f"simulation.{name} would change nothing\\. .*{advice}"):
+                                             f"simulation.{name} would change nothing\\. .*{advice}.*\\(A subclass that has "
+                                             "an attribute of this name for itself declares it in its class\\.\\)$"):
         setattr(sim, name, value)
     assert not hasattr(sim, name)
 
@@ -1079,13 +1080,16 @@ def test_a_simulation_that_nothing_refers_to_is_gone_at_once():
     sim = _live_as4_sim()
     sim.titrate()
     assert sim.titration.simulation is sim
-    seen = weakref.ref(sim)
+    seen, titration = weakref.ref(sim), sim.titration
     gc.disable()
     try:
         del sim
         assert seen() is None
     finally:
         gc.enable()
+    # What is kept of it says so, where it would have asked None for its Context.
+    with pytest.raises(ReferenceError, match="^The simulation that this TitrationManager belongs to is gone\\. Keep a "):
+        titration.runNCMCStage()
 
 
 @pytest.mark.parametrize("place, value, message", [

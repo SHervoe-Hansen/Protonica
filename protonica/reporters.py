@@ -130,8 +130,9 @@ def _prepareLogFile(path: str, kind: str, append: bool) -> None:
                          f"written, which a device or a pipe does not allow.")
     if append:
         if not os.path.isfile(path):
-            raise FileNotFoundError(f"The {kind} '{path}' does not exist; "
-                                    f"append=True continues an existing one.")
+            raise FileNotFoundError(f"The {kind} '{path}' does not exist; append=True continues an existing one."
+                                    + (" (A trajectory that was written without a frame log cannot be given one: begin "
+                                       "another trajectory, with a frame log of its own.)" if kind == "frame log" else ""))
     elif os.path.isfile(path):
         if not os.access(path, os.W_OK):
             raise PermissionError(errno.EACCES, f"The {kind} is write-protected, and a new log would "
@@ -426,7 +427,7 @@ class ProtonationReporter:
             if existing["residues"] != header["residues"]:
                 raise ValueError(f"The protonation log '{self.path}' was written for other "
                                  f"titratable residues than this simulation has.")
-            writer = CpHMDLogWriter.openExisting(self.path, sync=self._sync)
+            writer = CpHMDLogWriter.openExisting(self.path, sync=self._sync, checkCRCOnRecover=True)
             try:
                 for record in iterRecords(self.path, statesAsDict=False):
                     last_step = int(record["step"])
@@ -542,7 +543,9 @@ class FrameLogReporter:
                 f"The trajectory reporter has append={bool(continues)} and its frame log '{self.path}' append="
                 f"{self._append}. " + ("The records of the frames that are there would be lost" if continues else
                                        "The log would keep the records of frames that are no longer there")
-                + ": give both the same.")
+                + ": give both the same"
+                + (" (or, if the trajectory was written without a frame log, begin another one with both)." if continues
+                   else "."))
         # The wrapped reporter starts its trajectory afresh, so a log left by an earlier run
         # would describe frames that no longer exist: it is removed here, not at the first frame.
         _prepareLogFile(self.path, "frame log", self._append)
@@ -635,7 +638,7 @@ class FrameLogReporter:
         # So is the trajectory: a log that does not fit it is refused as it was found, with a
         # record that was cut short still in it.
         missing = self._framesWithoutRecord()
-        writer = CpHMDLogWriter.openExisting(self.path, sync=self._sync)
+        writer = CpHMDLogWriter.openExisting(self.path, sync=self._sync, checkCRCOnRecover=True)
         if missing:
             try:
                 states = {str(site.residueIndex): int(site.currentState)

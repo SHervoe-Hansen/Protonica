@@ -105,9 +105,10 @@ during a relaxation), so each attempt's starting energy is usually reused from t
 most attempts cost a single GB evaluation.
 
 The solute is reassembled across the periodic boundary before it is handed to GB: each molecule is
-made whole along its bonds, and further molecules (a second chain, a ligand) are gathered to the image
-nearest the largest one. A complex whose parts sit more than half a box apart has no unique non-periodic
-image and should not be titrated this way.
+made whole along its bonds, and the other molecules (further chains, a ligand) are put, one after another,
+beside the one that they are nearest to. This restores a complex in a box of any shape. Molecules that do
+not stay together, such as two proteins that diffuse freely, have no unique non-periodic image and should
+not be titrated this way.
 
 ## What must match the calibration
 
@@ -126,8 +127,8 @@ A run gives quantitative pKa only under the conditions that the reference energi
 | solvent relaxation | 200 steps under the thermostat | is not noticed |
 
 The defaults of `HybridGBEngine()` are these values, so the things to get right yourself are the barostat and the
-cutoff. Forgetting the barostat is the classic mistake: the box then stays at the density `addSolvent` packed it
-to, which is several percent too low and shifts carboxylate pKa by a few tenths.
+cutoff. Forgetting the barostat is the classic mistake: the box then keeps the density that `addSolvent` packs it
+to, several percent below that of water at 1 bar.
 
 ## Reference energies
 

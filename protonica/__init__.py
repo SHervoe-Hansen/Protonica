@@ -70,7 +70,15 @@ if TYPE_CHECKING:                            # the same, for an editor, which do
 def __getattr__(name):
     if name not in _MODULES:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value = getattr(import_module(f".{_MODULES[name]}", __name__), name)
+    try:
+        value = getattr(import_module(f".{_MODULES[name]}", __name__), name)
+    except ModuleNotFoundError as error:
+        if error.name != "openmm":
+            raise
+        raise ModuleNotFoundError(
+            "Protonica needs OpenMM, which is not installed with it because pip cannot tell which GPU a machine has. "
+            "Install it with 'mamba install -c conda-forge openmm', or with 'pip install \"openmm[cuda12]\"' for an "
+            "NVIDIA GPU ('pip install openmm' for the CPU alone).", name="openmm") from None
     globals()[name] = value                  # asked for once
     return value
 

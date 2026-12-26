@@ -50,9 +50,10 @@ with $n_\text{cal}$ the value of $n$ in the boxes of the calibration, and keep t
 | amber10 in TIP3P | 2.224 kJ mol⁻¹ nm³ | 0.390 nm³ | 32.3 nm⁻³ |
 | ff19SB in OPC | 2.908 kJ mol⁻¹ nm³ | 0.509 nm³ | 32.6 nm⁻³ |
 
-A box of lysozyme with 1 nm of padding holds about 29.4 water molecules per nm³. Its pKa are 1.1 units too high, and a
-run at pH 7 shows the protein as it is at pH 5.9. The offset falls as the volume of the box grows, so twice the volume
-halves it. Protonica does not correct for it. In a box at its final density, it is
+A truncated octahedron of lysozyme with 1 nm of padding holds about 29.4 water molecules per nm³. Its pKa are 1.1 units
+too high, and a run at pH 7 shows the protein as it is at pH 5.9. In a cube with 1.2 nm of padding it is 30.4 molecules
+and 0.7 units. The offset falls as the volume of the box grows, so twice the volume halves it. Protonica does not
+correct for it. In a box at its final density, it is
 
 ```python
 waters = len([r for r in simulation.topology.residues() if r.name == "HOH"])

@@ -7,7 +7,8 @@ Hopper Superchip each: a 72-core Grace CPU (aarch64, so no x86 binaries) and one
 GB, which `nvidia-smi` reports as `NVIDIA GH200 120GB`. Nodes are allocated whole, so a pH replica
 exchange run takes one replica per node and the number of replicas equals the number of nodes; a job
 of twelve replicas is a job of twelve nodes. Everything on this page was checked on the machine in
-November 2026 with a fresh installation, and the two job scripts are the ones that ran. The
+November 2026 with a fresh installation. The job scripts are the ones that ran then, but for the launch
+line and the names of the driver's settings, which were changed in December. The
 Information Technology Center's
 [Miyabi service page](https://www.cc.u-tokyo.ac.jp/en/supercomputer/miyabi/service/) has the
 current queues, limits and the user's guide, and its
@@ -172,7 +173,7 @@ grep -o 'GPU 0 of [^ ,]*' mpirun.out | sort | uniq -c
 In its `.o` file, `$PBS_NODEFILE` must list two different nodes, the `nvidia-smi` line must name the
 `GH200` and its driver, the platform list must contain `CUDA`, the `compute apps` block must show one
 `python` process, and the last block two lines, `GPU 0 of mgNNNN` for two different nodes, each with
-a count of 1; the run takes about a minute. The file must not contain `ranks on this node` or `finds no
+a count of 1; the run takes about three minutes. The file must not contain `ranks on this node` or `finds no
 GPU`.
 
 ### The production job

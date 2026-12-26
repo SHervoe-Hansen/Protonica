@@ -3,9 +3,9 @@
 Protonica itself runs wherever OpenMM does. pH replica exchange adds MPI and one GPU per replica, and
 that is where machines differ: how whole nodes are allocated, which MPI the job is launched with and
 which one `mpi4py` was built against, how a rank finds its own GPU, and what the launch line must look
-like for the ranks to spread over the nodes. A wrong answer to any of these does not produce an error;
-it produces a run that is eight times slower than it should be, or one in which every replica sits at
-the same pH.
+like for the ranks to spread over the nodes. A wrong answer to any of these need not produce an error: it
+can give a run that is eight times slower than it should be, or one in which every replica sits at the
+same pH. The example's driver stops where it can tell.
 
 The pages in this section record, for each machine the group uses, what it took to make a run behave,
 with the job scripts that were tested on it. They are meant to be copied: take the scripts, change the

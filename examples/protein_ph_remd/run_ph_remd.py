@@ -87,7 +87,8 @@ integrator = LangevinMiddleIntegrator(temperature, 1.0/picosecond, timestep)
 
 # A simulation for each replica. The hybrid engine decides a move in Generalized Born, as Amber does, and then
 # lets the water relax. For switches in explicit solvent, which are exact and take longer, write
-# engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0) instead.
+# engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0) instead. A sweep is then some 200 ps of
+# switches, so raise titrationInterval and lower frameInterval, to 5000 each, say.
 sites = modeller.getTitrationSites()
 simulation = CpHSimulation(modeller.topology, system, integrator, sites, titrationInterval=titrationInterval,
                            engine=HybridGBEngine(), platform=platform, platformProperties=properties)

@@ -292,7 +292,11 @@ class TitrationManager:
     def simulation(self) -> Any:
         """The simulation that this belongs to. It is not kept alive from here: a ``del simulation`` would leave its
         Context, and the memory of the GPU, to Python's garbage collector otherwise."""
-        return self._simulation()
+        simulation = self._simulation()
+        if simulation is None:
+            raise ReferenceError("The simulation that this TitrationManager belongs to is gone. Keep a variable for the "
+                                 "simulation as long as its .titration is used.")
+        return simulation
 
     def __init__(self, simulation: Any, moveSet: Optional[MoveSet] = None,
                  referenceEnergies: Optional[ReferenceEnergies] = None,

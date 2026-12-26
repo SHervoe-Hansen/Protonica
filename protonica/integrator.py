@@ -5,7 +5,7 @@ non-equilibrium candidate Monte Carlo (NCMC) dynamics for constant-pH molecular 
 during each NCMC switch.
 
 The NCMC propagator carries the whole switching segment -- the lambda advance and the protocol-work
-accumulation as well as the dynamics -- so that a switch is a single ``step()`` call and the energies
+accumulation as well as the dynamics -- so that a segment is a single ``step()`` call and the energies
 the work is built from are the force evaluations the propagation already performs. By default a
 segment propagates half its steps, perturbs lambda at fixed coordinates, and propagates the other
 half, so that the switch read backwards is the same program and the reverse move the chain makes is
@@ -232,7 +232,7 @@ def createCpHMDIntegrator(
         - Carries the whole NCMC segment once :class:`~protonica.cphsimulation.CpHSimulation`
           has rebuilt it for the protocol in force (see :func:`rebuildWithNCMCSwitch`): it
           advances the switching sites' global parameters and accumulates the protocol work on
-          the device, so one ``step()`` is one segment and a switch is a single call (see
+          the device, so one ``step()`` is one segment (see
           :func:`_createNCMCPropagator`). As returned from here it is the plain propagator, one
           ``step()`` per MD step.
         - Carries a per-DOF ``mobile`` freeze mask (default: all mobile). Pinning atoms
@@ -408,7 +408,7 @@ def _createNCMCPropagator(
 
     Given ``switching_globals`` and ``stepsPerSegment``, the program additionally carries a whole
     NCMC segment, so one ``step()`` is one segment and :class:`~protonica.ncmc.NCMCDriver` runs a
-    switch with a single call. With the default :data:`SEGMENT_ORDER_SYMMETRIC`::
+    switch with one call for each. With the default :data:`SEGMENT_ORDER_SYMMETRIC`::
 
         <velocity Verlet + RATTLE>  x stepsPerSegment/2
         ncmc_work   = ncmc_work - energy          # U(lambda_k, x_k)
@@ -711,8 +711,8 @@ def ncmcOnDeviceSwitch(
     """
     Describe the on-device switching program a propagator carries, if it carries one.
 
-    :class:`~protonica.ncmc.NCMCDriver` calls this to decide whether it can run a switch with a
-    single ``step()`` or has to drive it segment by segment from Python.
+    :class:`~protonica.ncmc.NCMCDriver` calls this to decide whether the propagator carries a switch
+    itself or lambda and the work have to be advanced from Python.
 
     Parameters
     ----------
@@ -1196,7 +1196,7 @@ def armNCMCSwitch(ncmcIntegrator: Any,
     Writes each switching global's edge as the affine pair ``(start, delta)`` that the program's
     ``addComputeGlobal`` steps replay -- ``value(lam) = start + lam*delta`` -- then zeroes the work
     accumulator and the segment counter and sets the switch length. After this the switch is
-    ``compoundIntegrator.step(numSegments)``, or ``numSegments * stepsPerSegment + 1`` calls for a
+    ``numSegments`` steps of the compound integrator, or ``numSegments * stepsPerSegment + 1`` for a
     stepped program (:meth:`OnDeviceSwitch.calls`); :meth:`protonica.ncmc.NCMCDriver._run_on_device`
     does exactly that.
 

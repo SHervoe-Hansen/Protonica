@@ -2793,6 +2793,36 @@ def test_an_acid_that_does_not_titrate_is_refused_where_its_proton_would_have_no
         [("AS4", "ASH"), ("GL4", "GLH"), ("TYR", "TYR")]
 
 
+def test_an_acid_that_comes_with_its_proton_loses_it_as_the_refusal_says(amber10):
+    # A proton that is there is kept at every pH, so a higher one is no advice for it.
+    given = _side_by_side(_capped("ASP"), _capped("GLU"), _capped("TYR"))
+    structure = app.Modeller(given.topology, given.positions)
+    structure.addHydrogens(pH=2.0, platform=REFERENCE)
+    variants = [None, "ASP", None, None, "GLU"] + [None] * 4
+    refused = lambda: pytest.raises(ValueError, match=r"\"ASP\" and \"GLU\" in its variants= take the proton off a residue "
+                                                      r"of that name \(rename an ASH or a GLH first\), and a residue that "
+                                                      r"came without the proton gets none at a pH above 4\.4")
+    acids = [_residue_named(structure.topology, name) for name in ("ASP", "GLU")]
+    for names in (("ASP", "GLU"), ("ASH", "GLH")):
+        for residue, name in zip(acids, names):
+            residue.name = name
+        modeller = CpHModeller(structure.topology, structure.positions)
+        with refused():
+            modeller.addTitratableHydrogens(amber10, residues=["TYR"], pH=9.0, platform=REFERENCE)
+        if names == ("ASP", "GLU"):
+            modeller.addTitratableHydrogens(amber10, residues=["TYR"], variants=variants, platform=REFERENCE)
+            assert [_charge_of(amber10, modeller.topology, k) for k in (1, 4)] == [pytest.approx(-1.0, abs=1e-4)] * 2
+        else:
+            with refused():
+                modeller.addTitratableHydrogens(amber10, residues=["TYR"], variants=variants, platform=REFERENCE)
+    # The habit from OpenMM, to add the hydrogens first, is in the way here, and there is no need for it.
+    modeller = CpHModeller(given.topology, given.positions)
+    with pytest.raises(ValueError, match="which adds the other hydrogens as well, so do not call addHydrogens before it"):
+        modeller.addHydrogens(amber10, pH=2.0, platform=REFERENCE)
+    modeller.addTitratableHydrogens(amber10, pH=2.0, platform=REFERENCE)
+    assert len(modeller.getTitrationSites()) == 3
+
+
 def _reversed(structure):
     """``structure`` with the atoms of each residue in the opposite order."""
     x = _numbers(structure.positions)
@@ -3048,7 +3078,7 @@ def test_water_that_came_with_the_structure_needs_the_sites_of_its_water_model()
         both.add(water, [mm.Vec3(1.5, 1.5, 1.5)] * u.nanometer)
         return CpHModeller(both.topology, both.positions)
 
-    with pytest.raises(ValueError, match=r"No template found for residue 3 \(HOH\)\..* missing 1 extra site"):
+    with pytest.raises(ValueError, match=r"No template found for residue 3 \(HOH\)\..* missing 1 extra (site|particle)"):
         structure().addTitratableHydrogens(forcefield, platform=REFERENCE)
     without = structure()
     without.deleteWater()
