@@ -29,6 +29,11 @@ energies have to be calibrated first (see {doc}`calibration`).
 too, and one of them, the cerium ion, has the name of a nucleotide of amber10 (`Residue template CE with the same
 override level 0 already exists`).
 
+Its templates of a protonated aspartate and glutamate that do not titrate (`ASH`, `GLH`) are the deprotonated residues
+with a proton of charge zero. {class}`~protonica.cphforcefield.CpHForceField` refuses to build a system with one of them:
+at low pH let those residues titrate (see {doc}`protonation-states`). The states of the residues that titrate are not
+concerned.
+
 Any other force field can be given its states the same way, in a copy of its own file or in a
 separate file loaded after it: {class}`~protonica.cphforcefield.CpHForceField` reads `<Protons>`
 from every file it loads, whether it is given to the constructor or to

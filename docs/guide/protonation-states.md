@@ -93,3 +93,17 @@ with one such entry nothing is set. A `currentState` assigned on a site object o
 exists is bookkeeping alone: `run()` and `titrate()` write the sites' states into the context before
 they start, but `step()`, which is OpenMM's own, does not, and its dynamics would still run in the
 state the context holds. Use the simulation's methods.
+
+## Residues that do not titrate
+
+A residue that is not selected keeps, for the whole run, the form that `addTitratableHydrogens` gives it: the
+one of its `pH=`, or the one that `variants=` names for it, as in OpenMM's `addHydrogens`. Two cases deserve a
+look:
+
+- **Asp and Glu up to pH 4.4** are protonated. `ff19SB-constph.xml` has residue templates of the two acids. Those in
+  `amber10-constph.xml` give the proton no charge, so the residue would still carry −1, and Protonica refuses to
+  build such a system. With that force field let every aspartate and glutamate titrate at low pH, or hold one
+  deprotonated with `"ASP"` or `"GLU"` in `variants=`.
+- **His above pH 6.5** is neutral, unless it arrives with both ring protons: then it keeps them, and the charge +1. A
+  histidine that titrated in a structure prepared earlier arrives so. A warning names it, and `"HID"` or `"HIE"` in
+  `variants=` makes it neutral.

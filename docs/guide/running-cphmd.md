@@ -144,15 +144,16 @@ platform has no such choice to make.
 
 {meth}`~protonica.modeller.CpHModeller.addTitratableHydrogens` makes titratable every aspartate,
 glutamate, histidine, lysine, cysteine, and tyrosine that the force field has protonation states for.
-A cysteine in a disulfide bond is identified from the `SG`-`SG` connectivity and left out with a
-warning, and so is a residue at a chain end (such as lysozyme's Lys1): its side-chain states are those
-of a residue inside a chain and would overwrite the charges of its terminal amine or carboxylate. Where
+A cysteine whose sulfur is bonded to another residue, in a disulfide bond or with a ligand on it, is left
+out with a warning, and so is a residue at a chain end (such as lysozyme's Lys1): its side-chain states are
+those of a residue inside a chain and would overwrite the charges of its terminal amine or carboxylate. Where
 the force field titrates the termini (`ff19SB-constph.xml`, see the force-field guide), `termini=True`
 titrates them as sites of their own, and a list of `(residue, "N" or "C")` pairs, with `Residue` objects
 of `modeller.topology`, titrates only those. Without `residues=` every such side chain titrates, whereas
 a list of residue names (`residues=["ASP", "GLU"]`) or of `Residue` objects titrates only those. The
 modeller accepts either standard residue names (`ASP`, `GLU`, `HIS`, and so on) or the AMBER constant-pH
-names (`AS4`, `GL4`, `HIP`) and reconciles them internally. It adds the hydrogens of the whole
+names (`AS4`, `GL4`, `HIP`) and reconciles them internally, so a structure that it has prepared once can be
+prepared again with another selection. It adds the hydrogens of the whole
 structure, the titratable protons among them, and rotates the carboxyl dummy protons into the AMBER
 convention; no other atom that the structure came with is moved. `pH=` says which hydrogens the residues
 that do not titrate get, and in which protonation state each site starts, the one its model

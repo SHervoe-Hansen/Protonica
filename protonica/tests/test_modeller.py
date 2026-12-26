@@ -35,7 +35,7 @@ from protonica.cphforcefield import CpHForceField
 from protonica.modeller import (
     CpHModeller, TITRATABLE_NAME_MAP, CARBOXYL_GEOMETRY, _FORCED_VARIANTS, _FORMS_BY_PH, _REPAIR_BONDS,
     _TERMINAL_REPAIR_BONDS, _WATER_BOXES, _chainEnds, _dihedral_deg, _formsWithoutTemplate, _inNanometers,
-    _missingStateAtoms, _rebuilt, _relaxHydrogens, _rotate_about_axis,
+    _missingStateAtoms, _place_atom, _rebuilt, _relaxHydrogens, _rotate_about_axis,
 )
 from protonica.tests._amber_inputs import AMBER_DIR, amber_input, TITRATABLE_PROTONS, STANDARD_NAME_CASES
 from protonica.tests.test_termini import _terminal_peptide, _with_acid_proton
@@ -730,7 +730,7 @@ def test_an_empty_selection_is_no_side_chain_and_differs_from_none(ff):
     ([True], TypeError, r"takes residue names and Residue objects; got True\.$"),
     (["ALA"], ValueError, "'ALA', which is no residue that titrates"),
     (["asp"], ValueError, "no residue that titrates"),
-    (["ASH"], ValueError, "no residue that titrates"),
+    (["CYX"], ValueError, "no residue that titrates"),
 ])
 def test_a_selection_of_another_form_is_refused(ff, residues, error, message):
     structure = _six()
@@ -822,13 +822,54 @@ def test_a_chain_end_is_left_out_of_a_name_and_refused_as_an_object(ff):
 def test_a_cysteine_in_a_disulfide_bond_is_left_out_of_a_name_and_refused_as_an_object(ff):
     structure = _side_by_side(_disulfide_pair(), _capped("CYS"), spacing=3.0)
     modeller = CpHModeller(structure.topology, structure.positions)
-    with pytest.raises(ValueError, match=r"CYS 2 .*\(index 1\) is in a disulfide"):
+    with pytest.raises(ValueError, match=r"CYS 2 \(index 1\) cannot titrate: its sulfur is bonded to another residue "
+                                         r"\(a disulfide bond, or a ligand\)\."):
         modeller.addTitratableHydrogens(ff, residues=[list(modeller.topology.residues())[1]], platform=REFERENCE)
-    with pytest.warns(UserWarning, match=r"cysteines \['CYS 2 .*\(index 1\)', 'CYS 2 .*\(index 4\)'\] are left out") as caught:
+    with pytest.raises(ValueError, match=r"Cannot titrate the cysteines \[\(1, 'CYS'\)\]: their sulfur is bonded to"):
+        modeller._addTitratableHydrogens(ff, [1], platform=REFERENCE)
+    with pytest.warns(UserWarning, match=r"cysteines \['CYS 2 .*\(index 1\)', 'CYS 2 .*\(index 4\)'\] are left out: "
+                                         r"their sulfur is bonded to another residue") as caught:
         modeller.addTitratableHydrogens(ff, platform=REFERENCE)
     assert len(caught) == 1
     assert [(s.residueIndex, s.residueName) for s in modeller.getTitrationSites()] == [(7, "CYS")]
     assert [sum(1 for a in r.atoms() if a.name == "HG") for r in modeller.topology.residues()][1::3] == [0, 0, 1]
+
+
+def test_a_cysteine_with_a_ligand_on_its_sulfur_does_not_titrate():
+    # a methyl group, a residue of its own, in the place of the proton: S-methylcysteine
+    ligand = """<ForceField><Residues><Residue name="LIG">
+        <Atom name="CL" type="protein-CT" charge="-0.1851"/><Atom name="H1" type="protein-H1" charge="0.0977"/>
+        <Atom name="H2" type="protein-H1" charge="0.0977"/><Atom name="H3" type="protein-H1" charge="0.0977"/>
+        <Bond atomName1="CL" atomName2="H1"/><Bond atomName1="CL" atomName2="H2"/><Bond atomName1="CL" atomName2="H3"/>
+        <ExternalBond atomName="CL"/></Residue></Residues></ForceField>"""
+    forcefield = CpHForceField(FF19SB_CONSTPH, io.StringIO(ligand))
+    given = _capped("CYS")
+    given = app.Modeller(given.topology, given.positions)
+    given.delete([a for a in given.topology.atoms() if a.name == "HG"])
+    topology, x = given.topology, _numbers(given.positions)
+    ca, cb, sg = (x[next(a.index for a in topology.atoms() if a.name == n and a.residue.index == 1)]
+                  for n in ("CA", "CB", "SG"))
+    sulfur = next(a for a in topology.atoms() if a.name == "SG")
+    residue = topology.addResidue("LIG", topology.addChain("L"))
+    carbon = topology.addAtom("CL", app.element.carbon, residue)
+    placed = [_place_atom(ca, cb, sg, 0.181, 100.0, 180.0)]
+    topology.addBond(sulfur, carbon)
+    for name, torsion in (("H1", 60.0), ("H2", 180.0), ("H3", 300.0)):
+        topology.addBond(carbon, topology.addAtom(name, app.element.hydrogen, residue))
+        placed.append(_place_atom(cb, sg, placed[0], 0.109, 109.5, torsion))
+    structure = _side_by_side(
+        app.Modeller(topology, [mm.Vec3(*(float(v) for v in p)) for p in [*x, *placed]] * u.nanometer),
+        _capped("CYS"), spacing=3.0)
+
+    modeller = CpHModeller(structure.topology, structure.positions)
+    with pytest.raises(ValueError, match=r"CYS 2 \(index 1\) cannot titrate: its sulfur is bonded to another residue"):
+        modeller.addTitratableHydrogens(forcefield, residues=[list(modeller.topology.residues())[1]])
+    with pytest.warns(UserWarning, match=r"\['CYS 2 \(index 1\)'\] are left out: their sulfur is bonded") as caught:
+        modeller.addTitratableHydrogens(forcefield, platform=REFERENCE)
+    assert len(caught) == 1
+    assert [s.residueIndex for s in modeller.getTitrationSites()] == [5]
+    assert [r.index for r in modeller.topology.residues() if "HG" in {a.name for a in r.atoms()}] == [5]
+    assert [t.name for t in forcefield.getMatchingTemplates(modeller.topology)][1] == "CYX"
 
 
 def test_a_cystine_at_a_chain_end_titrates_neither_way(ff):
@@ -1814,8 +1855,8 @@ def test_a_chain_end_named_for_constant_ph_is_prepared_under_its_plain_name(ff, 
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             modeller.addTitratableHydrogens(forcefield, termini=termini, platform=REFERENCE)
-        # one warning, which names the residue as the structure does
-        assert len(caught) == 1, [str(w.message) for w in caught]
+        # one warning, which names the residue as the structure does (and one more of a histidine's charge)
+        assert len(caught) == (2 if name == "HIS" else 1), [str(w.message) for w in caught]
         assert (f"The residues ['{constph} 2 (index 0)'] are at chain ends, and the side chain of a chain-terminal "
                 f"residue does not titrate (Protonica has no protonation states for it): they are prepared as "
                 f"{plain}" + (", without the dummy protons of their carboxyl groups." if dummies else ".")
@@ -2064,6 +2105,7 @@ def test_a_residue_that_two_templates_match_is_given_its_template(tmp_path, monk
     assert modeller.getTitrationSites() == []
 
 
+@pytest.mark.filterwarnings("ignore:The side chains of the histidines")        # (some keep both protons below)
 def test_the_variants_of_the_residues_that_are_not_selected_are_taken(ff):
     structure = _side_by_side(_capped("HIS"), _capped("LYS"), _capped("ASP"))
     bare = app.Modeller(structure.topology, structure.positions)
@@ -2143,7 +2185,8 @@ def test_the_variants_of_the_residues_that_are_not_selected_are_taken(ff):
         with pytest.raises(ValueError, match=message):
             again.addTitratableHydrogens(ff, residues=[], platform=REFERENCE, variants=variants)
         assert _described(again.topology) == given
-    again.addTitratableHydrogens(ff, residues=[], platform=REFERENCE, variants=[None] * 6)     # kept as they are
+    with pytest.warns(UserWarning, match=r"\['HIP 2 \(index 1\)', 'HIE 2 \(index 4\)'\] do not titrate and come with"):
+        again.addTitratableHydrogens(ff, residues=[], platform=REFERENCE, variants=[None] * 6)     # kept as they are
     assert [r.name for r in again.topology.residues()] == ["ACE", "HIP", "NME", "ACE", "HIE", "NME"]
 
     # a call that is refused for its variants has warned of nothing that it would have left out
@@ -2255,16 +2298,15 @@ def test_the_name_map_takes_every_name_of_a_file_to_the_one_it_titrates_under():
     # the names of a plain PDB file, of tleap, of CHARMM and of the tools that assign protonation
     # states (PROPKA, H++, pdb2pqr), each to the residue template that holds the states
     assert TITRATABLE_NAME_MAP == {
-        "ASP": "AS4", "AS4": "AS4",
-        "GLU": "GL4", "GL4": "GL4",
+        "ASP": "AS4", "AS4": "AS4", "ASH": "AS4",
+        "GLU": "GL4", "GL4": "GL4", "GLH": "GL4",
         "HIS": "HIP", "HID": "HIP", "HIE": "HIP", "HIP": "HIP", "HSD": "HIP", "HSE": "HIP", "HSP": "HIP",
         "CYS": "CYS", "CYM": "CYS",
         "LYS": "LYS", "LYN": "LYS",
         "TYR": "TYR",
     }
-    # the half of a disulfide bond never titrates, and neither do the protonated carboxylic acids
-    # under their own names (ASH, GLH), which the map does not know
-    assert not {"CYX", "ASH", "GLH"} & set(TITRATABLE_NAME_MAP)
+    # the half of a disulfide bond never titrates
+    assert "CYX" not in TITRATABLE_NAME_MAP
 
 
 # ---------------------------------------------------------------------------
@@ -2636,6 +2678,119 @@ def test_a_residue_that_is_not_selected_keeps_its_hydrogens_and_gets_those_of_ph
         residue = list(modeller.topology.residues())[1]
         assert sorted(a.name for a in residue.atoms() if a.name in watched) == kept, (name, variant)
         assert [s.residueName for s in modeller.getTitrationSites()] == ["TYR"]
+
+
+def _charge_of(forcefield, topology, index):
+    """The charge that the System of a structure gives the residue of that index."""
+    system = forcefield.createSystem(topology)                             # (which its forces live as long as)
+    force = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
+    return sum(force.getParticleParameters(a.index)[0].value_in_unit(u.elementary_charge)
+               for a in list(topology.residues())[index].atoms())
+
+
+def _messages(call):
+    """What ``call()`` warned of."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        call()
+    return [str(w.message) for w in caught]
+
+
+@pytest.mark.parametrize("name, constph, acid", [("ASP", "AS4", "ASH"), ("GLU", "GL4", "GLH")])
+def test_an_acid_that_was_made_titratable_before_and_is_not_selected_is_the_plain_residue(ff, amber10, name, constph,
+                                                                                           acid):
+    # With its name and its dummies it would be the deprotonated residue at every pH, and say so to nobody.
+    dummies = {h for _, pair in CARBOXYL_GEOMETRY[constph]["oxygens"] for h in pair}
+    for forcefield, pH, variant, expected in ((ff, 7.0, None, name), (ff, 3.0, None, acid), (ff, 7.0, acid, acid),
+                                              (amber10, 7.0, None, name), (amber10, 3.0, name, name)):
+        before = _prepared(forcefield, _side_by_side(_capped(name), _capped("TYR")))
+        assert [r.name for r in before.topology.residues()][1] == constph
+        file = io.StringIO()
+        app.PDBFile.writeFile(before.topology, before.positions, file)
+        file.seek(0)
+        for given in (before, app.PDBFile(file)):                   # as the modeller holds it, and read back
+            modeller = CpHModeller(given.topology, given.positions)
+            said = _messages(lambda: modeller.addTitratableHydrogens(
+                forcefield, residues=["TYR"], pH=pH, variants=[None, variant] + [None] * 4, platform=REFERENCE))
+            residue = list(modeller.topology.residues())[1]
+            assert len(said) == 1 and said[0].startswith(f"The residues ['{constph} 2 ")
+            assert said[0].endswith(f"] have the name that they titrate under, but are not selected: they are "
+                                    f"prepared as {name}, without their dummy protons and with the hydrogens of the pH.")
+            assert residue.name == name and not dummies & ({a.name for a in residue.atoms()} - {"HD2", "HE2"})
+            assert forcefield.getMatchingTemplates(modeller.topology)[1].name == expected
+            charge = -1.0 if expected == name else 0.0
+            assert _charge_of(forcefield, modeller.topology, 1) == pytest.approx(charge, abs=1e-4)
+            assert [(s.residueIndex, s.residueName) for s in modeller.getTitrationSites()] == [(4, "TYR")]
+    # selected, it stays what it is, without a word
+    modeller = CpHModeller(before.topology, before.positions)
+    assert _messages(lambda: modeller.addTitratableHydrogens(amber10, residues=[name], platform=REFERENCE)) == []
+    assert [(s.residueIndex, s.residueName) for s in modeller.getTitrationSites()] == [(1, constph)]
+
+
+def test_a_histidine_that_keeps_both_ring_protons_is_warned_of(ff):
+    before = _prepared(ff, _side_by_side(_capped("HIS"), _capped("TYR")))
+    note = ("The side chains of the histidines ['{} 2 (index 1)'] do not titrate and come with both ring protons, "
+            "which they keep: each has the charge +1, at pH {} as well. For a neutral one give \"HID\" or \"HIE\" in "
+            "variants=, which takes it for a residue that is named HIS (residue.name = \"HIS\").")
+
+    def prepared(name, residues=("TYR",), variant=None, without=(), **keywords):
+        structure = app.Modeller(before.topology, before.positions)
+        structure.delete([a for a in structure.topology.atoms() if a.residue.index == 1 and a.name in without])
+        list(structure.topology.residues())[1].name = name
+        modeller = CpHModeller(structure.topology, structure.positions)
+        said = _messages(lambda: modeller.addTitratableHydrogens(
+            ff, residues=list(residues), variants=[None, variant] + [None] * 4, platform=REFERENCE, **keywords))
+        return said, _charge_of(ff, modeller.topology, 1)
+
+    # named as the modeller names it, and as PDBFile reads it back
+    assert prepared("HIP") == ([note.format("HIP", 7)], pytest.approx(1.0, abs=1e-4))
+    assert prepared("HIS") == ([note.format("HIS", 7)], pytest.approx(1.0, abs=1e-4))
+    assert prepared("HIS", pH=None)[0] == [note.format("HIS", 7)]
+    assert prepared("HIS", pH=6.6)[0] == [note.format("HIS", 6.6)]
+    # what is as it should be is passed over: at a pH that protonates it, selected, given its form, or neutral
+    assert prepared("HIS", pH=6.5) == ([], pytest.approx(1.0, abs=1e-4))
+    assert prepared("HIP", residues=["HIS", "TYR"])[0] == []
+    for variant in ("HID", "HIE"):
+        assert prepared("HIS", variant=variant) == ([], pytest.approx(0.0, abs=1e-4))
+    assert prepared("HIS", without=("HE2",)) == ([], pytest.approx(0.0, abs=1e-4))
+
+
+@pytest.mark.parametrize("name, acid, proton, constph", [("ASP", "ASH", "HD2", "AS4"), ("GLU", "GLH", "HE2", "GL4")])
+def test_an_acid_named_for_its_proton_titrates_as_any_other(ff, name, acid, proton, constph):
+    # AmberPrmtopFile keeps the names ASH and GLH, which PDBFile reads as ASP and GLU
+    given = _capped(name)
+    structure = app.Modeller(given.topology, given.positions)
+    structure.addHydrogens(ff, pH=2.0, platform=REFERENCE)
+    residue = _residue_named(structure.topology, name)
+    assert proton in {a.name for a in residue.atoms()}
+    residue.name = acid
+    for residues in (None, [name], [acid], [constph]):
+        modeller = _prepared(ff, structure, residues=residues)
+        sites = modeller.getTitrationSites()
+        assert [(s.residueIndex, s.residueName) for s in sites] == [(1, constph)] and _fit(modeller, sites)
+        assert proton not in {a.name for a in _residue_named(modeller.topology, constph).atoms()}
+    # not selected it is what it is called
+    modeller = CpHModeller(structure.topology, structure.positions)
+    assert _messages(lambda: modeller.addTitratableHydrogens(ff, residues=[], platform=REFERENCE)) == []
+    assert proton in {a.name for a in _residue_named(modeller.topology, acid).atoms()}
+    assert _charge_of(ff, modeller.topology, 1) == pytest.approx(0.0, abs=1e-4)
+
+
+def test_an_acid_that_does_not_titrate_is_refused_where_its_proton_would_have_no_charge(amber10):
+    structure = _side_by_side(_capped("ASP"), _capped("GLU"), _capped("TYR"))
+    modeller = CpHModeller(structure.topology, structure.positions)
+    held = modeller.topology
+    with pytest.raises(ValueError, match=r"do not titrate: ASP 2, GLU 2\. This force field's residue templates of them "
+                                         r"\(ASH and GLH\) give that proton no charge"):
+        modeller.addTitratableHydrogens(amber10, residues=["TYR"], pH=3.0, platform=REFERENCE)
+    assert modeller.topology is held                         # and nothing has happened to the structure
+    # as the message says: deprotonated ones, or let them titrate
+    variants = [None, "ASP", None, None, "GLU"] + [None] * 4
+    modeller.addTitratableHydrogens(amber10, residues=["TYR"], pH=3.0, variants=variants, platform=REFERENCE)
+    assert [_charge_of(amber10, modeller.topology, k) for k in (1, 4)] == [pytest.approx(-1.0, abs=1e-4)] * 2
+    modeller = _prepared(amber10, structure, pH=3.0)
+    assert [(s.residueName, s.getStateNames()[s.currentState]) for s in modeller.getTitrationSites()] == \
+        [("AS4", "ASH"), ("GL4", "GLH"), ("TYR", "TYR")]
 
 
 def _reversed(structure):

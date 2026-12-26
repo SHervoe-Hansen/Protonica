@@ -80,14 +80,12 @@ __all__ = ["CpHModeller", "TITRATABLE_NAME_MAP"]
 # The keys are also the names that ``residues=`` of that method takes.
 # ---------------------------------------------------------------------------
 TITRATABLE_NAME_MAP: Dict[str, str] = {
-    # aspartate / glutamate carboxylates (5-state syn/anti dummy-proton model). The
-    # protonated-acid names ASH/GLH are deliberately NOT titratable: AS4/GL4 already sample
-    # both oxygens x syn/anti, so a single-proton ASH/GLH model offers no advantage and
-    # cannot be validated against AMBER (which only emits AS4/GL4). OpenMM's PDBFile
-    # normalizes ASH->ASP and GLH->GLU on load, so structures carrying those names still
-    # reach AS4/GL4 via ASP/GLU.
-    "ASP": "AS4", "AS4": "AS4",
-    "GLU": "GL4", "GL4": "GL4",
+    # aspartate / glutamate carboxylates (5-state syn/anti dummy-proton model). The names of
+    # the protonated acids, ASH and GLH, are those of such a residue as well: its proton gives
+    # way to the four dummies. (OpenMM's PDBFile reads them as ASP and GLU; a topology of
+    # AmberPrmtopFile keeps them.)
+    "ASP": "AS4", "AS4": "AS4", "ASH": "AS4",
+    "GLU": "GL4", "GL4": "GL4", "GLH": "GL4",
     # histidine: the AMBER tautomer names (HIS/HID/HIE) and the CHARMM names
     # (HSD/HSE/HSP, as written by CHARMM-GUI) all collapse onto the fully-protonated
     # HIP model.
@@ -96,8 +94,8 @@ TITRATABLE_NAME_MAP: Dict[str, str] = {
     # cysteine: thiol (CYS) and thiolate (CYM). CYX is deliberately EXCLUDED -- a
     # disulfide-bonded cysteine is covalently locked and cannot titrate. OpenMM's PDBFile
     # renames CYX -> CYS on load (see pdbNames.xml), so a disulfide can arrive as a plain
-    # CYS; any cysteine whose SG is in an S-S bond is therefore left out as well
-    # (see :func:`_disulfideBonded`).
+    # CYS; any cysteine whose SG is bonded to another residue is therefore left out as well
+    # (see :func:`_boundCysteines`).
     "CYS": "CYS", "CYM": "CYS",
     # tyrosine
     "TYR": "TYR",
@@ -127,6 +125,9 @@ _FORCED_VARIANTS: Dict[str, str] = {HISTIDINE_CPH_NAME: "HIP", "LYS": "LYS", "CY
 _FORMS_BY_PH: Dict[str, Tuple[str, float, str]] = {
     "ASP": ("HD2", 4.4, "ASH"), "GLU": ("HE2", 4.4, "GLH"), "CYS": ("HG", 8.5, "CYM"), "LYS": ("HZ3", 10.0, "LYN"),
 }
+
+#: The highest pH at which ``Modeller.addHydrogens`` gives a histidine both of its ring protons.
+_HISTIDINE_PROTONATED_TO = 6.5
 
 
 # ---------------------------------------------------------------------------
@@ -434,18 +435,19 @@ def _bondGraph(topology: app.Topology) -> Tuple[Dict[int, List[app.Atom]], Set[i
     return neighbours, linked
 
 
-def _disulfideBonded(topology: app.Topology) -> Set[int]:
+def _boundCysteines(topology: app.Topology) -> Set[int]:
     """
-    The indices of the residues whose ``SG`` is bonded to the ``SG`` of another residue.
+    The indices of the residues whose ``SG`` is bonded to an atom of another residue: the two halves
+    of a disulfide, and a cysteine that a ligand is attached to.
 
-    Such a cysteine is covalently locked and cannot titrate. The disulfide is read from the bonds
-    and not from the residue name: OpenMM's ``PDBFile`` renames the conventional ``CYX`` to ``CYS``
-    on load.
+    Such a sulfur has no proton, and the cysteine cannot titrate (``Modeller.addHydrogens`` gives it
+    none by the same rule). It is read from the bonds and not from the residue name: OpenMM's
+    ``PDBFile`` renames the conventional ``CYX`` to ``CYS`` on load.
     """
     found: Set[int] = set()
     for first, second in topology.bonds():
-        if first.name == "SG" and second.name == "SG" and first.residue.index != second.residue.index:
-            found.update((first.residue.index, second.residue.index))
+        if first.residue.index != second.residue.index:
+            found.update(atom.residue.index for atom in (first, second) if atom.name == "SG")
     return found
 
 
@@ -536,17 +538,17 @@ def _hasCTerminalDummies(residue: app.Residue) -> bool:
 
 
 def _terminalTemplates(forcefield: CpHForceField, residue: app.Residue, terminus: str,
-                       disulfides: Set[int]) -> List[str]:
+                       bound: Set[int]) -> List[str]:
     """The force field's titratable templates the residue may take at this chain end."""
     types = _TERMINAL_RESIDUE_TYPES.get(residue.name, (residue.name,))
-    if residue.name in ("CYS", "CYX") and residue.index in disulfides:
+    if residue.name in ("CYS", "CYX") and residue.index in bound:
         types = ("CYX",)
     names = [("N" + t) if terminus == "N" else ("C" + t + "4") for t in types]
     return [n for n in names if n in forcefield.protonationStates]
 
 
 def _candidateTermini(topology: app.Topology, forcefield: CpHForceField, ends: Dict[int, Tuple[str, ...]],
-                      neighbours: Dict[int, List[app.Atom]], disulfides: Set[int]) -> List[Tuple[int, str]]:
+                      neighbours: Dict[int, List[app.Atom]], bound: Set[int]) -> List[Tuple[int, str]]:
     """Every chain terminus the force field can titrate, one-residue chains' two included, as
     ``(residue index, "N" or "C")`` in topology order. A C terminus needs its second oxygen."""
     found: List[Tuple[int, str]] = []
@@ -554,7 +556,7 @@ def _candidateTermini(topology: app.Topology, forcefield: CpHForceField, ends: D
         for terminus in ends.get(residue.index, ()):
             if terminus == "C" and not _hasCarboxylate(residue, neighbours):
                 continue
-            if _terminalTemplates(forcefield, residue, terminus, disulfides):
+            if _terminalTemplates(forcefield, residue, terminus, bound):
                 found.append((residue.index, terminus))
     return found
 
@@ -787,10 +789,12 @@ def _origins(before: app.Topology, after: app.Topology) -> List[Optional[int]]:
 
 
 def _carboxylProtonsToClear(topology: app.Topology, indices: Sequence[int], termini: Sequence[Tuple[int, str]],
-                            neighbours: Dict[int, List[app.Atom]]) -> Tuple[List[app.Atom], List[app.Residue]]:
+                            neighbours: Dict[int, List[app.Atom]]
+                            ) -> Tuple[List[app.Atom], List[app.Residue], List[app.Residue]]:
     """
-    The protons to take off before the hydrogens are added, and the residues that carry a titratable
-    C terminus's dummies without their terminus being selected (whose dummies are among them).
+    The protons to take off before the hydrogens are added; the residues that carry a titratable C
+    terminus's dummies without their terminus being selected; and the residues that are named AS4 or
+    GL4 without their side chain being selected.
 
     - On a selected side-chain carboxylate (AS4, GL4), every proton on a carboxyl oxygen that is not
       one of its four dummies: the acid proton of a residue that arrives protonated (HD2 of ASH, as
@@ -799,6 +803,9 @@ def _carboxylProtonsToClear(topology: app.Topology, indices: Sequence[int], term
       proton HXT, as a neutral C terminus may arrive): no template matches such a residue.
     - The dummies of a C terminus that is not selected: with them the residue would take the
       four-placement template and not its force field's own (a structure that Protonica wrote).
+    - Every proton on the carboxyl oxygens of a side chain that is not selected and has the name it
+      would titrate under (such a structure again): with its dummies it would be the
+      deprotonated residue at every pH.
     """
     residues = list(topology.residues())
     removals: List[app.Atom] = []
@@ -807,14 +814,15 @@ def _carboxylProtonsToClear(topology: app.Topology, indices: Sequence[int], term
         return [a for a in residue.atoms() if _isHydrogen(a) and a.name not in keep
                 and any(p.index in oxygens for p in neighbours.get(a.index, ()))]
 
-    for index in indices:
-        residue = residues[index]
+    side_chains = set(indices)
+    untitrated = [r for r in residues if r.name in CARBOXYL_GEOMETRY and r.index not in side_chains]
+    for residue in [residues[i] for i in indices] + untitrated:
         geometry = CARBOXYL_GEOMETRY.get(TITRATABLE_NAME_MAP.get(residue.name, ""))    # renamed yet or not
         if geometry is None:
             continue
         dummies = [h for _, pair in geometry["oxygens"] for h in pair]
         oxygens = {a.index for a in residue.atoms() if a.name in [o for o, _ in geometry["oxygens"]]}
-        removals += protonsOn(oxygens, residue, keep=dummies)
+        removals += protonsOn(oxygens, residue, keep=dummies if residue.index in side_chains else ())
     for index, terminus in termini:
         residue = residues[index]
         if terminus != "C" or _hasCTerminalDummies(residue):
@@ -826,7 +834,7 @@ def _carboxylProtonsToClear(topology: app.Topology, indices: Sequence[int], term
     selected = {i for i, terminus in termini if terminus == "C"}
     unselected = [r for r in residues if r.index not in selected and _hasCTerminalDummies(r)]
     removals += [a for r in unselected for a in r.atoms() if a.name in _C_TERMINAL_DUMMIES]
-    return removals, unselected
+    return removals, unselected, untitrated
 
 
 def _orientCarboxylProtons(topology: app.Topology, positions: List[Vec3], fix: bool = True,
@@ -1001,10 +1009,10 @@ def _nameTermini(topology: app.Topology, positions: Sequence[Vec3], forcefield: 
         return templates, additions
     bonded = forcefield._buildBondedToAtomList(topology)
     residues = list(topology.residues())
-    disulfides = _disulfideBonded(topology)
+    bound = _boundCysteines(topology)
     for index, terminus in termini:
         residue = residues[index]
-        candidates = _terminalTemplates(forcefield, residue, terminus, disulfides)
+        candidates = _terminalTemplates(forcefield, residue, terminus, bound)
         template, matches = forcefield._getResidueTemplateMatches(residue, bonded)
         if matches is None:
             raise ValueError(
@@ -1076,8 +1084,8 @@ def _relaxHydrogens(topology: app.Topology, positions: List[Vec3], forcefield: C
     del context, integrator
 
 
-#: the names a residue titrates under that it cannot keep at a chain end, with the name it takes there
-_PLAIN_AT_CHAIN_ENDS: Dict[str, str] = {"AS4": "ASP", "GL4": "GLU", HISTIDINE_CPH_NAME: "HIS"}
+#: the names that a residue titrates under and has another name without, with that plain name
+_PLAIN_NAMES: Dict[str, str] = {"AS4": "ASP", "GL4": "GLU", HISTIDINE_CPH_NAME: "HIS"}
 
 
 def _plainChainEnds(topology: app.Topology, positions: List[Vec3]
@@ -1096,7 +1104,7 @@ def _plainChainEnds(topology: app.Topology, positions: List[Vec3]
     """
     graph = _bondGraph(topology)
     ends = _chainEnds(topology, positions, graph)
-    found = [r for r in topology.residues() if r.index in ends and r.name in _PLAIN_AT_CHAIN_ENDS]
+    found = [r for r in topology.residues() if r.index in ends and r.name in _PLAIN_NAMES]
     renamed = {r.index: _label(r) for r in found}
     removals: List[app.Atom] = []
     for residue in found:
@@ -1105,7 +1113,7 @@ def _plainChainEnds(topology: app.Topology, positions: List[Vec3]
             oxygens = {a.index for a in residue.atoms() if a.name in [o for o, _ in geometry["oxygens"]]}
             removals += [a for a in residue.atoms() if _isHydrogen(a)
                          and any(p.index in oxygens for p in graph[0].get(a.index, ()))]
-        residue.name = _PLAIN_AT_CHAIN_ENDS[residue.name]
+        residue.name = _PLAIN_NAMES[residue.name]
     if removals:
         count = topology.getNumResidues()
         scratch = app.Modeller(topology, positions * nanometer)
@@ -1174,9 +1182,9 @@ def _checkedSelection(topology: app.Topology, positions: Sequence[Vec3], forcefi
     """
     The selection of :func:`_prepared` as lists, or the reason it cannot be made titratable: an
     index that is none, twice or of a residue that does not titrate (not a titratable residue, one
-    the force field has no states for, a cysteine in a disulfide bond, a residue at a chain end), a
-    terminus that the force field does not titrate or that is given twice, and two sites on one
-    residue.
+    the force field has no states for, a cysteine whose sulfur is bonded to another residue, a
+    residue at a chain end), a terminus that the force field does not titrate or that is given
+    twice, and two sites on one residue.
     """
     residues = list(topology.residues())
     count = len(residues)
@@ -1199,7 +1207,7 @@ def _checkedSelection(topology: app.Topology, positions: Sequence[Vec3], forcefi
     # (c) residues that titrate
     graph = _bondGraph(topology)
     ends = _chainEnds(topology, positions, graph)
-    disulfides = _disulfideBonded(topology)
+    bound = _boundCysteines(topology)
     unknown = [(i, residues[i].name) for i in indices if residues[i].name not in TITRATABLE_NAME_MAP]
     if unknown:
         raise ValueError(
@@ -1211,9 +1219,10 @@ def _checkedSelection(topology: app.Topology, positions: Sequence[Vec3], forcefi
             f"Cannot titrate the side chains of chain-terminal residues: {at_ends}. A residue at a "
             f"chain end has no side-chain states yet; titrate its terminus instead (termini=).")
     locked = [(i, residues[i].name) for i in indices
-              if TITRATABLE_NAME_MAP[residues[i].name] == "CYS" and i in disulfides]
+              if TITRATABLE_NAME_MAP[residues[i].name] == "CYS" and i in bound]
     if locked:
-        raise ValueError(f"Cannot titrate the cysteines {locked}: they are in a disulfide (SG-SG) bond.")
+        raise ValueError(f"Cannot titrate the cysteines {locked}: their sulfur is bonded to another residue "
+                         f"(a disulfide bond, or a ligand).")
     stateless = sorted({TITRATABLE_NAME_MAP[residues[i].name] for i in indices} - set(forcefield.protonationStates))
     if stateless:
         raise ValueError(
@@ -1223,7 +1232,7 @@ def _checkedSelection(topology: app.Topology, positions: Sequence[Vec3], forcefi
 
     # (d) termini: titratable ones, each once, and one site per residue
     termini = [tuple(t) for t in termini]
-    available = _candidateTermini(topology, forcefield, ends, graph[0], disulfides)
+    available = _candidateTermini(topology, forcefield, ends, graph[0], bound)
     unknown = [t for t in termini if t not in available]
     if unknown:
         no_oxt = [t for t in unknown if len(t) == 2 and t[1] == "C" and isinstance(t[0], (int, np.integer))
@@ -1261,7 +1270,7 @@ def _checkedAtoms(topology: app.Topology, forcefield: CpHForceField, indices: Se
     """
     residues = list(topology.residues())
     internal = {a.residue.index for a, b in topology.bonds() if a.residue.index == b.residue.index}
-    disulfides = _disulfideBonded(topology)
+    bound = _boundCysteines(topology)
     selected = [(i, None) for i in indices] + list(termini)
     for index, terminus in selected:
         residue = residues[index]
@@ -1280,7 +1289,7 @@ def _checkedAtoms(topology: app.Topology, forcefield: CpHForceField, indices: Se
         if terminus is None:
             template = TITRATABLE_NAME_MAP[residue.name]
         else:
-            template = _terminalTemplates(forcefield, residue, terminus, disulfides)[0]
+            template = _terminalTemplates(forcefield, residue, terminus, bound)[0]
         heavy = _heavyStateAtoms(forcefield, template)
         missing = sorted(set(heavy) - {a.name for a in atoms})
         if not missing:
@@ -1320,9 +1329,16 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
     residues = list(topology.residues())
     count = len(residues)
 
-    # 1) Take off the protons that the dummies replace, and the dummies of the C termini that are
-    #    not selected.
-    removals, unselected = _carboxylProtonsToClear(topology, indices, termini, _bondGraph(topology)[0])
+    # 1) Take off the protons that the dummies replace, and the dummies of the C termini and of the
+    #    side chains that are not selected. The latter take their plain names.
+    removals, unselected, untitrated = _carboxylProtonsToClear(topology, indices, termini, _bondGraph(topology)[0])
+    if untitrated:
+        _warn(
+            f"The residues {[_label(r) for r in untitrated]} have the name that they titrate under, but are not "
+            f"selected: they are prepared as {' and '.join(sorted({_PLAIN_NAMES[r.name] for r in untitrated}))}, "
+            f"without their dummy protons and with the hydrogens of the pH.")
+        for residue in untitrated:
+            residue.name = _PLAIN_NAMES[residue.name]
     if unselected:
         _warn(
             f"The residues {[_label(r) for r in unselected]} carry a titratable C terminus's dummy "
@@ -1622,18 +1638,19 @@ class CpHModeller(app.Modeller):
               protonation states for.
             - A list of residue names and ``Residue`` objects of ``modeller.topology``. A name
               (``"ASP"``, ``"GLU"``, ``"HIS"``, ``"CYS"``, ``"TYR"``, ``"LYS"``) selects every
-              residue that titrates as that one does, whatever the file calls it: ``"ASP"`` also a
-              residue named AS4, ``"HIS"`` also HID, HIE, HIP, HSD, HSE and HSP, ``"LYS"`` also LYN,
-              ``"CYS"`` also CYM. Each of those other names may be given as well and selects the
-              same residues: ``"HID"`` is every histidine, as ``"HIS"`` is, and not the ones a file
-              calls HID. An object selects that residue.
+              residue that titrates as that one does, whatever the topology calls it: ``"ASP"`` also
+              a residue named AS4 or ASH, ``"GLU"`` GL4 and GLH, ``"HIS"`` HID, HIE, HIP, HSD, HSE
+              and HSP, ``"LYS"`` LYN, ``"CYS"`` CYM. Each of those other names may be given as well
+              and selects the same residues: ``"HID"`` is every histidine, as ``"HIS"`` is, and not
+              the ones a file calls HID. An object selects that residue.
             - An empty list: no side chain.
 
             The side chain of a residue at a chain end does not titrate (Protonica has no states
-            for it; its terminus may titrate, see ``termini``), and neither does a cysteine in a
-            disulfide bond. Among the residues of ``None`` or of a name they are left out with a
-            warning; given as objects they are refused. A warning also says so if nothing of the
-            structure is selected, and why.
+            for it; its terminus may titrate, see ``termini``), and neither does a cysteine whose
+            sulfur is bonded to another residue: one in a disulfide bond, or with a ligand on it.
+            Among the residues of ``None`` or of a name they are left out with a warning; given as
+            objects they are refused. A warning also says so if nothing of the structure is
+            selected, and why.
         termini : bool or list, default=False
             The chain termini to titrate: ``False`` for none, ``True`` for every terminus that the
             force field titrates (``ff19SB-constph.xml`` does, ``amber10-constph.xml`` does not), or
@@ -1663,18 +1680,20 @@ class CpHModeller(app.Modeller):
             contexts can exhaust the driver on some systems. The relaxation computes every pair of
             atoms (no cutoff), which on the Reference platform takes a few seconds for two thousand
             atoms and four times as long for twice as many: prepare a structure before it is
-            solvated, or give a platform for one that is large. (The Reference platform gives the
-            same positions at every run; the CPU platform, with its threads, does not to the last
-            digit.)
+            solvated, or give a platform for one that is large. ``Modeller.addHydrogens`` puts
+            each hydrogen at a random place beside its atom before it minimizes, with Python's
+            ``random`` module: two calls give hydrogens in different places, unless
+            ``random.seed(n)`` stands before each and both work on the Reference platform (the CPU
+            platform, with its threads, repeats itself to a few digits only).
         variants : list, optional
             The forms of the residues that do not titrate, as ``Modeller.addHydrogens`` takes them:
             one entry for each residue of ``modeller.topology``, the name of a variant (``"HID"``,
-            ``"HIE"``, ``"HIP"``, ``"ASH"``, ``"GLH"``, ``"LYN"``, ``"CYX"``) or ``None`` where the
-            pH is to choose. A residue whose side chain is selected is given all its
-            protons: its entry has to be ``None``, or the variant that says the same (``"HIP"``,
-            ``"LYS"``, ``"CYS"``). The entry of a residue whose terminus is selected chooses the
-            form of its side chain and with it the residue template of the site: an N-terminal
-            histidine titrates as ``"NHID"``, ``"NHIE"`` or ``"NHIP"``.
+            ``"HIE"``, ``"HIP"``, ``"ASP"``, ``"ASH"``, ``"GLU"``, ``"GLH"``, ``"LYS"``, ``"LYN"``,
+            ``"CYS"``, ``"CYX"``) or ``None`` where the pH is to choose. A residue whose side chain
+            is selected is given all its protons: its entry has to be ``None``, or the variant that
+            says the same (``"HIP"``, ``"LYS"``, ``"CYS"``). The entry of a residue whose terminus is
+            selected chooses the form of its side chain and with it the residue template of the
+            site: an N-terminal histidine titrates as ``"NHID"``, ``"NHIE"`` or ``"NHIP"``.
         residueTemplates : dict, optional
             ``{residue: name of a residue template}`` for the residues that more than one template
             of the force field matches, as ``Modeller.addHydrogens`` and ``ForceField.createSystem``
@@ -1691,10 +1710,12 @@ class CpHModeller(app.Modeller):
             single name or residue is not a list; a residue index is not a residue).
         ValueError
             If a name is none that titrates, or the force field has no states for it; if a residue
-            is not of this modeller's topology, does not titrate, is at a chain end or in a
-            disulfide bond; if a terminus is none that the force field titrates; if a selected
-            residue lacks a heavy atom of its states, holds a hydrogen they do not name, holds an
-            atom name twice or has no bonds; if ``variants`` has not one entry for each residue,
+            is not of this modeller's topology, does not titrate, is at a chain end or has its
+            sulfur bonded to another residue; if a terminus is none that the force field titrates;
+            if a selected residue lacks a heavy atom of its states, holds a hydrogen they do not
+            name, holds an atom name twice or has no bonds; if an aspartate or glutamate that does
+            not titrate would hold its proton and the force field gives that proton no charge (see
+            the notes); if ``variants`` has not one entry for each residue,
             another form for a residue whose side chain is selected than the one with all its
             protons, or a form for a residue under a name that ``Modeller.addHydrogens`` has no
             hydrogen definitions for; if ``residueTemplates`` names a residue that is made
@@ -1712,8 +1733,9 @@ class CpHModeller(app.Modeller):
         1. The selection is checked.
         2. Protons that the dummies replace are taken off: on a selected aspartate or glutamate,
            and on a selected C terminus, the protons on the carboxyl oxygens (the acid proton of a
-           residue that arrives protonated). A C terminus that carries dummies and is not selected
-           loses them, with a warning.
+           residue that arrives protonated). An aspartate, a glutamate or a C terminus that carries
+           dummies (a structure that was prepared before) and is not selected loses them, with a
+           warning: a residue named AS4 or GL4 is then ASP or GLU, in its form at ``pH``.
         3. The selected residues are renamed, and ``Modeller.addHydrogens(forcefield)`` adds the
            hydrogens. A selected histidine, lysine and cysteine is given the variant with all its
            protons.
@@ -1736,15 +1758,24 @@ class CpHModeller(app.Modeller):
         glutamate are protonated up to pH 4.4, a histidine doubly up to 6.5, a cysteine up to 8.5 and
         a lysine up to 10. The force field needs a residue template for each form that comes of it. At a
         chain end the bundled ones have none of a protonated aspartate or glutamate, a thiolate or a
-        neutral lysine: such a residue gets its form of pH 7 there, and a warning names it.
+        neutral lysine: such a residue gets its form of pH 7 there, and a warning names it. Inside a
+        chain, ``amber10-constph.xml`` has templates of the protonated aspartate and glutamate in
+        which the proton has no charge, and a call that would use one is refused: at a pH up to 4.4
+        let every aspartate and glutamate titrate, hold one deprotonated with ``"ASP"`` or
+        ``"GLU"`` in ``variants``, or take ``ff19SB-constph.xml``. A histidine above pH 6.5 that
+        does not titrate and arrives with both ring protons keeps them and the charge +1 (one that
+        titrated in a structure prepared before comes so), and a warning names it.
 
         A variant is a form of the residue it is given for, under that residue's plain name:
         ``"HID"``, ``"HIE"`` and ``"HIP"`` of a residue named HIS. A residue that is itself named
-        for a form (HID, HIE, HIP, ASH, GLH, LYN, CYM, CYX: a file of tleap's, or a structure that
-        was prepared before) is one that ``Modeller.addHydrogens`` has no hydrogen definitions
-        for: it is kept as it is, no hydrogen is added to it or taken off, and an entry in
-        ``variants`` for it is refused. If such a residue lacks hydrogens, a System cannot be
-        built of the structure until the residue has its plain name and is given its hydrogens.
+        for a form (HID, HIE, HIP, ASH, GLH, LYN, CYM, CYX: a topology of ``AmberPrmtopFile``, or a
+        structure that was prepared before) and does not titrate is one that
+        ``Modeller.addHydrogens`` has no hydrogen definitions for: it is kept as it is, no hydrogen
+        is added to it or taken off, and an entry in ``variants`` for it is refused. If such a
+        residue lacks hydrogens, a System cannot be built of the structure until the residue has its
+        plain name and is given its hydrogens. (``PDBFile`` reads HID, HIE, HIP, HSD and HSP as HIS,
+        ASH as ASP, GLH as GLU and CYX as CYS. HSE, LYN and CYM it does not know, and leaves the
+        atoms of such a residue without bonds: name it HIS, LYS or CYS in the file.)
         Likewise a C terminus that is not selected and arrives protonated (with HXT) is left as
         it is, and no residue template of the force field matches it.
 
@@ -1790,6 +1821,17 @@ class CpHModeller(app.Modeller):
                 f"The residues {[_label(r) for r in without]} are at chain ends, where the force field has no "
                 f"residue template for the form that pH {prepared_for:g} gives them: they are prepared in the "
                 f"form of pH 7 ({' and '.join(sorted({r.name for r in without}))}).")
+        side_chains = set(indices)
+        charged = [r for r in topology.residues()
+                   if TITRATABLE_NAME_MAP.get(r.name) == HISTIDINE_CPH_NAME and r.index not in side_chains
+                   and {"HD1", "HE2"} <= {a.name for a in r.atoms()}
+                   and (variants is None or variants[r.index] is None)]
+        if charged and prepared_for > _HISTIDINE_PROTONATED_TO:
+            notes.append(
+                f"The side chains of the histidines {[_label(r) for r in charged]} do not titrate and come with "
+                f"both ring protons, which they keep: each has the charge +1, at pH {prepared_for:g} as well. For a "
+                f"neutral one give \"HID\" or \"HIE\" in variants=, which takes it for a residue that is named HIS "
+                f"(residue.name = \"HIS\").")
         gaps = _gaps(topology, positions)
         if gaps:
             notes.append(
@@ -1818,7 +1860,8 @@ class CpHModeller(app.Modeller):
         forcefield : CpHForceField
         indices : sequence of int
             The indices of the residues whose side chains are to titrate. One that does not (a
-            chain end, a cysteine in a disulfide bond, a residue that is not titratable) is refused.
+            chain end, a cysteine whose sulfur is bonded to another residue, a residue that is not
+            titratable) is refused.
         termini : sequence of (int, str)
             The termini to titrate, as ``(residue index, "N" or "C")``.
         platform : openmm.Platform, optional
@@ -1978,7 +2021,7 @@ class CpHModeller(app.Modeller):
 
         graph = _bondGraph(topology)
         chain_ends = _chainEnds(topology, positions, graph)
-        disulfides = _disulfideBonded(topology)
+        bound = _boundCysteines(topology)
         with_states = set(forcefield.protonationStates)
 
         # -- the side chains
@@ -2011,9 +2054,10 @@ class CpHModeller(app.Modeller):
                             f"The residue {_label(item)} is at a chain end, and the side chain of a "
                             f"chain-terminal residue does not titrate (Protonica has no protonation states "
                             f"for it). Its terminus may: termini=.")
-                    if TITRATABLE_NAME_MAP[name] == "CYS" and index in disulfides:
+                    if TITRATABLE_NAME_MAP[name] == "CYS" and index in bound:
                         raise ValueError(
-                            f"The residue {_label(item)} is in a disulfide (SG-SG) bond and cannot titrate.")
+                            f"The residue {_label(item)} cannot titrate: its sulfur is bonded to another residue "
+                            f"(a disulfide bond, or a ligand).")
                     chosen.add(index)
                 elif isinstance(item, str):
                     if item not in TITRATABLE_NAME_MAP:
@@ -2032,11 +2076,11 @@ class CpHModeller(app.Modeller):
                         + (f" ({hint})." if _isIndex(item) else "."))
         at_ends = sorted(i for i in by_name - chosen if i in chain_ends)
         locked = sorted(i for i in by_name - chosen
-                        if i not in chain_ends and TITRATABLE_NAME_MAP[copies[i].name] == "CYS" and i in disulfides)
+                        if i not in chain_ends and TITRATABLE_NAME_MAP[copies[i].name] == "CYS" and i in bound)
         indices = sorted(chosen | (by_name - set(at_ends) - set(locked)))
 
         # -- the termini
-        available = _candidateTermini(topology, forcefield, chain_ends, graph[0], disulfides)
+        available = _candidateTermini(topology, forcefield, chain_ends, graph[0], bound)
         both: List[int] = []
         if isinstance(termini, (bool, np.bool_)):
             ends: List[Tuple[int, str]] = []
@@ -2118,8 +2162,8 @@ class CpHModeller(app.Modeller):
                 f"chain-terminal residue." + (" Their termini may titrate (termini=)." if free else ""))
         if locked:
             notes.append(
-                f"The cysteines {[_label(copies[i]) for i in locked]} are left out: they are in "
-                f"disulfide (SG-SG) bonds and cannot titrate.")
+                f"The cysteines {[_label(copies[i]) for i in locked]} are left out: their sulfur is bonded to "
+                f"another residue (a disulfide bond, or a ligand), and they cannot titrate.")
         if both:
             notes.append(
                 f"The termini of {[_label(copies[i]) for i in both]} are left out: they are "

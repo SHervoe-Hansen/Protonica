@@ -295,7 +295,9 @@ import threading                               # noqa: E402
 import warnings                                # noqa: E402
 import xml.etree.ElementTree as ET             # noqa: E402
 
+import openmm as mm                            # noqa: E402
 from openmm import app                         # noqa: E402
+from openmm import unit as u                   # noqa: E402
 
 import protonica                               # noqa: E402
 
@@ -1046,3 +1048,54 @@ def test_bonds_that_a_file_gives_by_the_numbers_of_the_atoms_are_read_too(tmp_pa
             assert one.torsions and one.cmap is not None
             assert ([one.atoms, one.bonds, one.angles, one.torsions, repr(one.cmap)]
                     == [other.atoms, other.bonds, other.angles, other.torsions, repr(other.cmap)])
+
+
+@pytest.mark.parametrize("name, template, proton", [("ASP", "ASH", "HD2"), ("GLU", "GLH", "HE2")])
+def test_an_acid_whose_template_gives_its_proton_no_charge_is_refused(name, template, proton):
+    # The ASH and GLH of amber10-constph.xml are the deprotonated residues with a proton of charge zero.
+    given = app.PDBFile(os.path.join(_DATA, "pdbs", f"ACE-{name}-NME.pdb"))
+    acid = app.Modeller(given.topology, given.positions)
+    acid.addHydrogens(pH=2.0, platform=mm.Platform.getPlatformByName("Reference"))
+    assert proton in {a.name for a in acid.topology.atoms()}
+
+    def charge(forcefield, topology):
+        system = forcefield.createSystem(topology)                         # (which its forces live as long as)
+        force = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
+        return sum(force.getParticleParameters(i)[0]._value for i in range(system.getNumParticles()))
+
+    amber10 = CpHForceField("amber10-constph.xml")
+    message = (rf"do not titrate: {name} 2\. This force field's residue templates of them \(ASH and GLH\) give that "
+               r"proton no charge, so that each would be simulated with the charge -1")
+    with pytest.raises(ValueError, match=message):
+        amber10.createSystem(acid.topology)
+    with pytest.raises(ValueError, match=message):                        # a template that the caller names is the same
+        amber10.createSystem(acid.topology, residueTemplates={list(acid.topology.residues())[1]: template})
+    with pytest.raises(ValueError, match=message):                        # and Modeller builds its Systems by it
+        app.Modeller(acid.topology, acid.positions).addSolvent(amber10, padding=0.5 * u.nanometer)
+    assert charge(amber10, given.topology) == pytest.approx(-1.0, abs=1e-4)                   # deprotonated it is fine
+    # not of a force field that has the acids, nor of this one with the charges of its templates put right
+    ff19SB = CpHForceField("ff19SB-constph.xml")
+    assert charge(ff19SB, acid.topology) == pytest.approx(0.0, abs=1e-4)
+    charges = {a.name: a.parameters["charge"] for a in ff19SB._templates[template].atoms}
+    residue = next(r for r in ET.parse(XML).getroot().find("Residues") if r.get("name") == template)
+    residue.set("override", "1")
+    for atom in residue.findall("Atom"):
+        atom.set("charge", str(charges[atom.get("name")]))
+    root = ET.Element("ForceField")
+    ET.SubElement(root, "Residues").append(residue)
+    corrected = CpHForceField(XML, io.StringIO(ET.tostring(root, encoding="unicode")))
+    assert charge(corrected, acid.topology) == pytest.approx(0.0, abs=1e-4)
+
+
+def test_of_many_acids_whose_protons_have_no_charge_five_are_named():
+    given = app.PDBFile(os.path.join(_DATA, "pdbs", "ACE-ASP-NME.pdb"))
+    acid = app.Modeller(given.topology, given.positions)
+    acid.addHydrogens(pH=2.0, platform=mm.Platform.getPlatformByName("Reference"))
+    many = app.Modeller(acid.topology, acid.positions)
+    for _ in range(6):
+        many.add(acid.topology, acid.positions)
+    for chain, letter in zip(many.topology.chains(), "ABCDEFG"):
+        chain.id = letter
+    with pytest.raises(ValueError, match="do not titrate: ASP 2 of chain A, ASP 2 of chain B, ASP 2 of chain C, "
+                                         "ASP 2 of chain D, ASP 2 of chain E and 2 more\\. "):
+        CpHForceField("amber10-constph.xml").createSystem(many.topology)

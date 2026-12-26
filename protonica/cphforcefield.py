@@ -210,6 +210,11 @@ def _dataDirectories() -> List[str]:
     return directories + [_DATA_DIRECTORY]
 
 
+#: The residue templates of a carboxylic acid that holds its proton inside a chain and does not
+#: titrate, with the atom that is that proton (see CpHForceField._matchAllResiduesToTemplates).
+_ACID_PROTONS: Dict[str, str] = {"ASH": "HD2", "GLH": "HE2"}
+
+
 class CpHForceField(ForceField):
     """
     Extension of OpenMM's ``ForceField`` to support constant-pH molecular dynamics (CpHMD).
@@ -240,9 +245,13 @@ class CpHForceField(ForceField):
     leaves atoms out). The parsed data are stored in :attr:`protonationStates` and can be queried
     by other parts of the CpHMD machinery (the modeller, titration sites, NCMC kernels).
 
-    All standard ``ForceField`` behavior (``createSystem`` etc.) is inherited
-    unchanged; the ``<Protons>`` blocks are additional metadata that OpenMM's own
-    parser ignores.
+    All standard ``ForceField`` behavior (``createSystem`` etc.) is inherited; the ``<Protons>``
+    blocks are additional metadata that OpenMM's own parser ignores. One thing is refused that
+    OpenMM's class would let pass: an aspartic or glutamic acid that holds its proton and does not
+    titrate, when the force field's own residue template of it (ASH, GLH) gives the proton no
+    charge. The templates of ``amber10-constph.xml`` do: they are the deprotonated residues with a
+    proton of charge zero added, so that such a residue would be simulated with the charge -1.
+    Those of ``ff19SB-constph.xml`` are the acids.
 
     A state's atoms may name a ``type``. When the types of a residue's atoms differ between its
     states, the bonded terms of every state are derived from the force field by building each
@@ -490,6 +499,33 @@ class CpHForceField(ForceField):
                       self._residue_elements, self._residue_origins):
             table.pop(name, None)
         self._bonded_terms_derived.discard(name)
+
+    def _matchAllResiduesToTemplates(self, *args, **kwargs):
+        """
+        OpenMM's choice of a residue template for each residue of a topology, with which
+        ``createSystem`` begins, and with it every method of ``Modeller`` that builds a System.
+
+        Raises
+        ------
+        ValueError
+            If a residue takes the template of a carboxylic acid whose proton has no charge.
+        """
+        chosen = super()._matchAllResiduesToTemplates(*args, **kwargs)
+        uncharged = {name for name, proton in _ACID_PROTONS.items() if name in self._templates
+                     and any(a.name == proton and a.parameters.get("charge") == 0.0
+                             for a in self._templates[name].atoms)}
+        wrong = [residue for residue, template in chosen.items() if template.name in uncharged]
+        if wrong:
+            named = ", ".join(f"{r.name} {r.id}" + (f" of chain {r.chain.id}" if str(r.chain.id).strip() else "")
+                              for r in wrong[:5]) + (f" and {len(wrong) - 5} more" if len(wrong) > 5 else "")
+            raise ValueError(
+                f"These residues hold the proton of their carboxylic acid and do not titrate: {named}. This force "
+                f"field's residue templates of them ({' and '.join(sorted(uncharged))}) give that proton no charge, so "
+                f"that each would be simulated with the charge -1, as if it were deprotonated. Let them titrate "
+                f"(residues= of CpHModeller.addTitratableHydrogens), prepare them deprotonated (\"ASP\" and \"GLU\" "
+                f"in its variants=, or a pH above 4.4), or take a force field whose templates are the acids "
+                f"(ff19SB-constph.xml).")
+        return chosen
 
     # -----------------------
     # Public API (camelCase)
