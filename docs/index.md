@@ -33,8 +33,8 @@ titratable sites while the solution pH is held fixed. The sampling is carried ou
 so that the protonation state of each ionizable group evolves in response to the pH, to its intrinsic
 pKa, and to the environment imposed by the surrounding solute structure and solvent.
 
-```{warning}
-Protonica is under active development. None of the API calls are final.
+```{note}
+Protonica is an early version: names and defaults may still change from one release to the next until version 1.0.
 ```
 
 ## What it does

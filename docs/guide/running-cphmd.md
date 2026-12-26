@@ -1,9 +1,5 @@
 # Running constant-pH MD
 
-```{warning}
-Protonica is under active development. None of the API calls are final.
-```
-
 ## The loop
 
 A constant-pH run interleaves two samplers. Structural MD propagates ordinary dynamics at fixed
@@ -36,6 +32,17 @@ count, not on the calls: at an interval of 500, `run(1500)` from step 0 makes it
 so a run split over several calls, and one continued from a checkpoint, keep a single cadence. For any
 other schedule the two pieces are there to be combined: `sim.step(250)` followed by `sim.titrate()`,
 in a loop, is a sweep every 250 steps counted from wherever the loop starts.
+
+```{raw} html
+<figure class="align-center">
+```
+```{raw} html
+:file: ../_static/run-loop.svg
+```
+```{raw} html
+<figcaption><p><span class="caption-text">Two calls of <code>run(1500)</code> at a <code>titrationInterval</code> of 500, and what happens at one of its multiples.</span></p></figcaption>
+</figure>
+```
 
 A sweep visits every site exactly once. A site with no titrating neighbor changes state on its own,
 whereas a neighboring pair may instead exchange a proton (see {doc}`titration-settings`). Each attempt is
@@ -123,8 +130,8 @@ in single precision, OpenMM's default on a GPU, biases the acceptance of the mov
 
 ```python
 sim = CpHSimulation(modeller.topology, system, integrator, sites, pH=7.0,
-                    platform=Platform.getPlatformByName("CUDA"),          # or "HIP", "OpenCL", "CPU"
-                    platformProperties={"DeviceIndex": "1"})              # the second GPU, in mixed precision
+                    platform=Platform.getPlatformByName("CUDA"),  # or "HIP", "OpenCL", "CPU"
+                    platformProperties={"DeviceIndex": "1"})      # the second GPU
 ```
 
 With `"Precision": "double"` among them it computes in double precision, and with `"single"` it warns. Mixed
@@ -257,14 +264,14 @@ sim.saveState("run.xml")                                      # at its end
 ```
 
 ```python
-pdb = PDBFile("solvated.pdb")                                 # in the next job
+pdb = PDBFile("solvated.pdb")                         # in the next job
 modeller = CpHModeller(pdb.topology, pdb.positions)
-modeller.addTitratableHydrogens(forcefield)                   # they are there: this finds the sites
+modeller.addTitratableHydrogens(forcefield)           # they are there: this finds the sites
 sites = modeller.getTitrationSites()
-...                                                           # the System and the integrator, as before
+...                                                   # the System and the integrator, as before
 sim = CpHSimulation(modeller.topology, system, integrator, sites,
                     pH=7.0, titrationInterval=1000,
-                    state="run.xml")                          # goes on from the file
+                    state="run.xml")                  # goes on from the file
 sim.reporters.append(ProtonationReporter("states.pro", 1000, append=True))
 sim.run(2_000_000)
 ```
@@ -332,13 +339,20 @@ same way:
 from protonica import TitrationCurves
 
 curves = TitrationCurves.fromLogs("results/*.pro")   # paths or glob patterns
-curves.printTable()                                  # fitted pKa and Hill n per site
-curves.writeCSV("titration.csv")                     # fraction and block error per site and pH
-curves.writeJSON("pka.json")
-curves.plot("titration.png")                          # one panel per site; needs matplotlib
+curves.printTable()                                  # the fitted pKa of each site
+curves.writeCSV("titration.csv")                     # the fractions and their errors
+curves.writeJSON("pka.json")                         # both
+curves.plot("titration.png")                         # needs matplotlib
 
 for site in curves.sites:
     print(site.label, site.pKa, [(p.pH, p.fraction) for p in site.points])
+```
+
+```{figure} ../_static/titration-curves-example.png
+:alt: Four titration curves side by side, for an aspartate, a glutamate, a histidine and a tyrosine. Each panel shows the protonated fraction at pH 1 to 9 as points with error bars, a Hill curve through them, a line at the fitted pKa, and its value; the tyrosine's says that it barely titrates in range.
+
+What `plot()` draws, here from made-up records of four sites. The tyrosine only begins to titrate at the highest pH
+that was run, so it has no pKa.
 ```
 
 For each site and pH the protonated fraction is the share of records spent in the site's most

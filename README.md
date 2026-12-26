@@ -90,7 +90,7 @@ pytest -q                             # verify (add -m 'not slow' to skip the sl
 
 The editable flag (`-e`) links the install to the source tree; omit it for an ordinary installation.
 pH replica exchange also needs `mpi4py`, built against the MPI you launch jobs with (see
-`environment.yml`).
+`environment.yml`), and the figure of the titration curves needs `matplotlib`.
 The bundled data (force field, model-compound structures, reference p*K*ₐ, and calibrated reference
 energies) lives inside the package and is exposed as `protonica.DATA_DIR`.
 
@@ -135,7 +135,7 @@ simulation.context.setPositions(modeller.positions)
 
 simulation.minimizeEnergy()
 simulation.context.setVelocitiesToTemperature(temperature)
-simulation.step(50_000)                 # 100 ps of dynamics alone, for the density at 1 bar
+simulation.step(50_000)                 # 100 ps of dynamics alone, for the density
 simulation.run(20_000)                  # dynamics and titration, not recorded
 
 simulation.reporters.append(ProtonationReporter("states.pro", 1000))

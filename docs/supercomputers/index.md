@@ -1,9 +1,5 @@
 # Supercomputers
 
-```{warning}
-Protonica is under active development. None of the API calls are final.
-```
-
 Protonica itself runs wherever OpenMM does. pH replica exchange adds MPI and one GPU per replica, and
 that is where machines differ: how whole nodes are allocated, which MPI the job is launched with and
 which one `mpi4py` was built against, how a rank finds its own GPU, and what the launch line must look

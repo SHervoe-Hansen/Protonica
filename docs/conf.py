@@ -10,6 +10,7 @@ package must be importable at build time. It is not pip-installed (the runner us
 so we add the repo root below.
 """
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.abspath(".."))
@@ -18,9 +19,12 @@ sys.path.insert(0, os.path.abspath(".."))
 project = "Protonica"          # the software (brand: capital P); the Python package imports as `protonica`
 author = "Stefan Hervø-Hansen"
 copyright = "2025, Stefan Hervø-Hansen & Nobuyuki Matubayasi (The University of Osaka)"
-# TODO: wire to a single source of truth (e.g. protonica.__version__) once versioning is set.
-release = "0.1.0"
-version = "0.1"
+# The version is written once, in the package, and read as text, as setup.py does: the package itself may not be
+# importable here (see "Resilient API build" below).
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "protonica", "__init__.py"),
+          encoding="utf-8") as _source:
+    release = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', _source.read(), re.MULTILINE).group(1)
+version = ".".join(release.split(".")[:2])
 
 # -- General configuration ----------------------------------------------------------------------
 extensions = [
@@ -75,6 +79,7 @@ intersphinx_mapping = {
 html_theme = "furo"
 html_title = "Protonica"
 html_static_path = ["_static"]
+html_css_files = ["protonica.css"]          # a wider column of text, for the examples
 html_favicon = "_static/protonica-favicon.svg"
 # The Protonica gradient lockup (the titration-curve mark + wordmark), per theme: the cream
 # wordmark on dark, the ink wordmark on light. Replaces the text title in the sidebar.
@@ -105,5 +110,23 @@ def _trim_module_license(app, what, name, obj, options, lines):
             break
 
 
+# -- Attributes are described in a sentence ------------------------------------------------------
+# Napoleon reads an attribute's own docstring as "type: description" where its first line has a colon, and tears a
+# sentence with one ("The pKa values in force: ...") in two. So the line ends before its colon here; reStructuredText
+# puts it together again, since it drops a line break behind a backslash.
+_ROLE_OR_CODE = re.compile(r"``.*?``|(?::[\w:]+:)?`[^`]*`")
+_SINGLE_COLON = re.compile(r"(?<!:):(?!:)")
+
+
+def _keep_attribute_sentences(app, what, name, obj, options, lines):
+    first = next((i for i, line in enumerate(lines) if line.strip()), None)
+    if what not in ("attribute", "data", "property") or first is None:
+        return
+    colon = _SINGLE_COLON.search(_ROLE_OR_CODE.sub(lambda found: "x" * len(found.group()), lines[first]))
+    if colon:
+        lines[first:first + 1] = [lines[first][:colon.start()] + "\\", lines[first][colon.start():]]
+
+
 def setup(app):
     app.connect("autodoc-process-docstring", _trim_module_license)
+    app.connect("autodoc-process-docstring", _keep_attribute_sentences, priority=400)   # before Napoleon's 500

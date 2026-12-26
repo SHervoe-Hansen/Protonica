@@ -14,9 +14,9 @@ The obvious implementation writes the interpolated parameters into the `Nonbonde
 to the running context once per segment:
 
 ```python
-for atom in titrating_atoms:                                     # write the interpolated values
+for atom in titrating_atoms:                    # write the interpolated values
     nonbonded.setParticleParameters(atom.index, charge, sigma, epsilon)
-nonbonded.updateParametersInContext(context)                     # once per segment
+nonbonded.updateParametersInContext(context)    # once per segment
 ```
 
 This is correct, and it is the approach taken by the constant-pH reference implementations. However,
@@ -97,14 +97,20 @@ special-case the number of states.
 
 ## The switch as a walk on the simplex
 
-```{figure} ../_static/parameter-offset-simplex.svg
-:alt: A two-state site is a line segment with the reference state at one end, and a three-state histidine is a triangle whose vertices are HIP, HID and HIE, with each switch walking one edge.
-:width: 100%
-
-Protonation states are the vertices of a simplex in global-parameter space. The reference state (state
-0) sits at the origin, where every one of the site's globals is zero. A switch between any two states is
-a straight-line walk along the edge joining their vertices, which by the affine property is exact linear
-interpolation of the underlying charges and 1-4 exceptions.
+```{raw} html
+<figure class="align-center">
+```
+```{raw} html
+:file: ../_static/parameter-offset-simplex.svg
+```
+```{raw} html
+<figcaption>
+<p>The protonation states of a site are the vertices of a simplex in the space of its global parameters, given in
+parentheses. State 0, the reference, sits at the origin, where every one of the site's globals is zero. A switch
+between any two states is a straight walk along the edge that joins them, which by the affine property is an exact
+linear interpolation of the charges and 1-4 exceptions.</p>
+</figcaption>
+</figure>
 ```
 
 Because the vertices are the states, the geometry classifies the transitions. Switches to or from the

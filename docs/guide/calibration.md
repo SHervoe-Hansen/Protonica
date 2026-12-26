@@ -32,8 +32,8 @@ from openmm import *
 from openmm.app import *
 from openmm.unit import *
 from protonica import *
-from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompound, channelMicrostates,
-                                   macrostateChargingFreeEnergy)
+from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompound,
+                                   channelMicrostates, macrostateChargingFreeEnergy)
 
 residue = "CYS"          # ASP  CYS  GLU  HIS  LYS  TYR
 
@@ -67,7 +67,7 @@ print(f"worst adjacent-window overlap: {result.overlapMin:.3f}")
 
 # 4. Keep it as a table, labelled with what it was calibrated for, and write it to a file.
 table = ReferenceEnergies({site.referenceKey: result.deltaG},
-                          forcefield="amber10",   # the force field calibrated: label yours with its own name
+                          forcefield="amber10",   # of a force field of your own, its name
                           waterModel="tip3p", model="charge_accumulation",
                           temperature=298.15*kelvin)
 table.save("my_reference_energies.json")

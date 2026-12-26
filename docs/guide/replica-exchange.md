@@ -1,9 +1,5 @@
 # pH replica exchange
 
-```{warning}
-Protonica is under active development. None of the API calls are final.
-```
-
 A protein titrated by independent constant-pH runs, one per pH, samples each pH only from the
 conformations its own run reaches. A site whose pKa depends on a slow conformational change (a salt
 bridge forming, a loop opening) then titrates differently at neighbouring pH values for no reason other
@@ -27,6 +23,17 @@ where $N$ is a replica's total number of titratable protons. Neighbour pairs alt
 (0,1)(2,3)… and (1,2)(3,4)… on successive rounds. All ranks gather every replica's pH and proton count
 in one `allgather` and draw the same random numbers from a shared seed, so they reach the same
 decisions without a coordinator.
+
+```{raw} html
+<figure class="align-center">
+```
+```{raw} html
+:file: ../_static/ph-remd.svg
+```
+```{raw} html
+<figcaption><p><span class="caption-text">Four replicas over six rounds of swaps, as an example. The pH moves between the replicas, and the coordinates stay with theirs.</span></p></figcaption>
+</figure>
+```
 
 ## Running it
 

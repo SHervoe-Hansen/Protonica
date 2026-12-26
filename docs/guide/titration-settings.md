@@ -1,9 +1,5 @@
 # Configuring the titration
 
-```{warning}
-Protonica is under active development. None of the API calls are final.
-```
-
 The defaults run a sensible constant-pH simulation, but several settings shape how the titration
 behaves. They fall into a few groups: the thermodynamic reference that anchors the acceptance criterion,
 the set of moves attempted each sweep, and the nonequilibrium switch that carries a site between
@@ -20,7 +16,8 @@ and a simulation that is given none finds its own among the bundled ones:
 ```python
 sim = CpHSimulation(topology, system, integrator, sites)
 print(sim.getReferenceEnergies())
-# ReferenceEnergies(forcefield='amber10', waterModel='tip3p', model='charge_accumulation', residues=[...])
+# ReferenceEnergies(forcefield='amber10', waterModel='tip3p', model='charge_accumulation',
+#                   residues=[...])
 ```
 
 It asks three things of what it is made of, before it touches the `System`:
@@ -80,7 +77,7 @@ from protonica import ReferenceEnergies
 sim = CpHSimulation(..., referenceEnergies="my_energies.json")
 sim = CpHSimulation(..., referenceEnergies=ReferenceEnergies(
     {"AS4": -160.8, "HIP": {"HD1": -79.9, "HE2": -66.6}}))
-sim = CpHSimulation(..., referenceEnergies="amber10_tip3p/charge_accumulation.json")   # a bundled one, by name
+sim = CpHSimulation(..., referenceEnergies="amber10_tip3p/charge_accumulation.json")   # a bundled one
 ```
 
 What such a table says of itself is compared with the run. A table that names its force field, its water

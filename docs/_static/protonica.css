@@ -1,0 +1,6 @@
+/* The examples are up to about 100 characters wide, and the theme's column of text holds 90 of them. Where the
+   window has the room (its sidebar, this column and its table of contents side by side), the column is wider. */
+@media (min-width: 90em) {
+  .content { width: 52em; }
+  .sidebar-drawer { width: calc(50% - 29em); }
+}

@@ -1,9 +1,5 @@
 # SQUID (The University of Osaka)
 
-```{warning}
-Protonica is under active development. None of the API calls are final.
-```
-
 SQUID is the supercomputer of the Cybermedia Center at The University of Osaka. Its GPU nodes carry
 eight NVIDIA A100 each and are allocated whole, so a pH replica exchange run takes eight replicas per
 node, one per GPU, and the number of replicas is a multiple of eight. Everything on this page was

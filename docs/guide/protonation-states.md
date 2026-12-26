@@ -1,9 +1,5 @@
 # Protonation states
 
-```{warning}
-Protonica is under active development. None of the API calls are final.
-```
-
 Each titratable site holds an integer, `currentState`, that indexes its list of protonation states. The
 states come from the constant-pH force field, and their meaning is specific to each residue. There is no
 universal convention that index zero is deprotonated. What a state carries is a proton count and, for
@@ -76,16 +72,16 @@ protonated. The state of a single site is chosen on the site object before the s
 the simulation is built in the states its sites hold:
 
 ```python
-sites[0].currentState = 1                                # index into this site's own state list (see the table above)
+sites[0].currentState = 1                                # an index into its list of states (above)
 sites[0].currentState = sites[0].getStateIndex("ASH")    # the same, by the name of the state
 ```
 
 Once the simulation exists, the states are set on it, by index or by name, and are in force at once:
 
 ```python
-sim.setProtonationStates([0, "HID", 1])              # one entry per site, in the order of sim.titrationSites
-sim.setProtonationState(1, "HIE")                    # one site, by its index in sim.titrationSites
-for site in sim.titrationSites:                      # or the site itself
+sim.setProtonationStates([0, "HID", 1])     # one entry per site, in the order of sim.titrationSites
+sim.setProtonationState(1, "HIE")           # one site, by its index in sim.titrationSites
+for site in sim.titrationSites:             # or the site itself
     if site.residueName == "GL4":
         sim.setProtonationState(site, "deprotonated")
 ```

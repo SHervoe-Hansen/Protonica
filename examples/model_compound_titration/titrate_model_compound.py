@@ -41,7 +41,7 @@ simulation.context.setPositions(modeller.positions)
 
 simulation.minimizeEnergy()
 simulation.context.setVelocitiesToTemperature(temperature)
-simulation.step(50_000)                 # 100 ps of dynamics alone, for the density at 1 bar
+simulation.step(50_000)                 # 100 ps of dynamics alone, for the density
 simulation.run(20_000)                  # dynamics and titration, not recorded
 
 simulation.reporters.append(ProtonationReporter("states.pro", 1000))

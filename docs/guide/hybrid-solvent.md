@@ -1,8 +1,8 @@
 # The hybrid explicit/implicit-solvent engine
 
 ```{warning}
-Protonica is under active development. None of the API calls are final. The hybrid engine is a legacy
-engine: it is kept working, and it is imported from `protonica.hybrid`, not with `from protonica import *`.
+The hybrid engine is a legacy engine: it is kept working, and it is imported from `protonica.hybrid`, not with
+`from protonica import *`.
 Reference energies are shipped for its default settings (OBC1, `saltcon` 0.1 M, amber10/TIP3P) only.
 ```
 
@@ -41,7 +41,8 @@ These are the defaults, so `HybridGBEngine()` is the same. A sweep costs little,
 script of the {doc}`../quickstart` with this engine, add the import and change the lines that set the pace:
 
 ```python
-simulation = CpHSimulation(..., titrationInterval=250, engine=HybridGBEngine())     # a sweep every 0.5 ps
+simulation = CpHSimulation(..., titrationInterval=250,  # a sweep every 0.5 ps
+                           engine=HybridGBEngine())
 ...
 simulation.run(250_000)                                 # 1000 sweeps, not recorded
 simulation.reporters.append(ProtonationReporter("states.pro", 250))

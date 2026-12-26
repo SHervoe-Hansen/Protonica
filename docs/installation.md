@@ -30,6 +30,19 @@ protonica --help                      # the command for the files of a run: anal
 pytest -q                             # full suite; add -m 'not slow' to skip the long MD tests
 ```
 
+## What two features need besides
+
+- **The figure of the titration curves**, drawn by `protonica analyze` and
+  {meth}`TitrationCurves.plot() <protonica.analysis.TitrationCurves.plot>`, needs `matplotlib`
+  (`mamba install matplotlib`). The table of the pKa values and the files are written without it.
+- **pH replica exchange** needs `mpi4py`, built against the MPI that launches the job:
+
+  ```bash
+  MPICC=$(which mpicc) pip install --no-binary=mpi4py mpi4py
+  ```
+
+  The {doc}`supercomputers/index` pages say which MPI that is on two machines, and what the launch line looks like.
+
 ```{seealso}
 The {doc}`quickstart` builds and runs a first constant-pH simulation.
 ```

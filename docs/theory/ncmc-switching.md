@@ -44,6 +44,17 @@ $$
 each term being the change in potential energy from one parameter update, evaluated before the next
 propagation step moves the coordinates.
 
+```{raw} html
+<figure class="align-center">
+```
+```{raw} html
+:file: ../_static/ncmc-switch.svg
+```
+```{raw} html
+<figcaption><p><span class="caption-text">A switch of five segments; the default has 400. The work is done at the steps of λ, and the surroundings follow between them.</span></p></figcaption>
+</figure>
+```
+
 ## The acceptance criterion, generalized
 
 The move is accepted with the criterion of the previous page, with the instantaneous energy difference

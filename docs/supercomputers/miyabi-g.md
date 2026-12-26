@@ -1,9 +1,5 @@
 # Miyabi-G (JCAHPC: The University of Tokyo and University of Tsukuba)
 
-```{warning}
-Protonica is under active development. None of the API calls are final.
-```
-
 Miyabi is the supercomputer of JCAHPC, run jointly by the Information Technology Center of The
 University of Tokyo and the Center for Computational Sciences of the University of Tsukuba, and
 offered through HPCI. Its GPU partition, Miyabi-G, has 1,120 nodes with one NVIDIA GH200 Grace
