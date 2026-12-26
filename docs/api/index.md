@@ -55,7 +55,7 @@ Sorting trajectories by pH <demux>
 ```{toctree}
 :maxdepth: 1
 
-calibrateReferenceEnergies and its parts <calibration>
+calibrateReferenceEnergies, CalibrationCampaign and their parts <calibration>
 ```
 
 ## The hybrid engine

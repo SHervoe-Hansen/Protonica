@@ -22,7 +22,8 @@ def _run(*argv):
     return subprocess.run([sys.executable, *argv], cwd=ROOT, capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("name, module", [("analyze", "analysis"), ("demux", "demux"), ("exchanges", "replica_exchange")])
+@pytest.mark.parametrize("name, module", [("analyze", "analysis"), ("demux", "demux"), ("exchanges", "replica_exchange"),
+                                          ("calibrate", "calibration")])
 def test_the_first_word_picks_the_command(monkeypatch, name, module):
     calls = []
     monkeypatch.setattr(importlib.import_module(f"protonica.{module}"), "main",
@@ -106,6 +107,6 @@ def test_the_documentation_runs_commands_that_there_are():
     for page in pages:
         text = page.read_text(encoding="utf-8")
         named.update(re.findall(r"^ *protonica ([a-z]+) ", text, re.M))
-        if page.parent != ROOT / "protonica":
+        if ROOT / "protonica" not in page.parents:
             assert "python -m protonica." not in text, page
     assert named == set(_COMMANDS)

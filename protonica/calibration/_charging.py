@@ -3,18 +3,21 @@ The estimator: the free energy of a deprotonation from equilibrium sampling alon
 a form that is several states, and for every channel of a site (:func:`calibrateSite`).
 """
 import math
+import os
 import time
 import warnings
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
+import openmm as mm
 from openmm import unit as u
 
 from ._channels import (_channelKeys, _checkKeys, boltzmannCombineReferenceEnergies, channelEdges, channelMicrostates,
                         combineChannel)
 from ._estimators import (_BLOCKS, _LOW_OVERLAP, MbarChargingResult, _bar_point, _blockResample,
                           _changeToSolution, _integrated_autocorr_time, _window_delta, bar, mbar, mbarOverlaps, mbarWeights)
+from ._windows import KeptWindows, fingerprintOf
 
 if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
     from ..cphsimulation import CpHSimulation
@@ -76,6 +79,47 @@ class CalibrationProtocol:
     validationIterations: int = 2000
     validationMDSteps: int = 250
 
+    def __post_init__(self) -> None:
+        for name, value in vars(self).items():
+            if name == "seed" and value is None:
+                continue
+            whole = int(value) if isinstance(value, float) and value.is_integer() else value         # (5e7 is one)
+            if isinstance(whole, bool) or not isinstance(whole, (int, np.integer)):
+                raise TypeError(f"{name} is a whole number, not {value!r}.")
+            least = 2 if name == "numWindows" else 0
+            if whole < least:
+                raise ValueError(f"{name} must be at least {least}, and is {value}.")
+            setattr(self, name, int(whole))
+
+    @classmethod
+    def preset(cls, name: str, **changes: Any) -> "CalibrationProtocol":
+        """
+        One of three schedules by its name, with ``changes`` to single fields.
+
+        ``"quick"`` is 8 windows of 0.1 ns, to see that everything runs. ``"standard"`` is 24 windows of 1 ns, for a value to
+        a few tenths of a kJ/mol. ``"production"`` is 24 windows of 100 ns, the schedule of the tables that come with
+        Protonica: 0.02 kJ/mol, for 2.4 microseconds of each protonation state. (The times are for steps of 2 fs.)
+
+        Parameters
+        ----------
+        name : str
+            ``"quick"``, ``"standard"`` or ``"production"``.
+        **changes
+            Fields of the class that shall have another value, as ``numWindows=32``.
+
+        Returns
+        -------
+        CalibrationProtocol
+        """
+        if name not in _PRESETS:
+            raise ValueError(f"There is no schedule {name!r}. There are {', '.join(map(repr, _PRESETS))}.")
+        return cls(**{**_PRESETS[name], **changes})
+
+    @property
+    def numSamples(self) -> int:
+        """The samples of a window: ``productionSteps // sampleInterval``, and one where that is zero."""
+        return max(1, self.productionSteps // max(1, self.sampleInterval))
+
     def lambdas(self) -> List[float]:
         """
         Return the evenly spaced lambda schedule from 0 (protonated) to 1 (deprotonated).
@@ -85,9 +129,14 @@ class CalibrationProtocol:
         list of float
             ``numWindows`` values, ``0.0`` and ``1.0`` inclusive.
         """
-        if self.numWindows < 2:
-            raise ValueError("numWindows must be at least 2.")
         return [float(x) for x in np.linspace(0.0, 1.0, self.numWindows)]
+
+
+_PRESETS: Dict[str, Dict[str, int]] = {
+    "quick": {"numWindows": 8, "equilibrationSteps": 2_000, "productionSteps": 50_000, "sampleInterval": 500, "numBootstrap": 50},
+    "standard": {"numWindows": 24, "equilibrationSteps": 10_000, "productionSteps": 500_000, "sampleInterval": 500},
+    "production": {"numWindows": 24, "equilibrationSteps": 20_000, "productionSteps": 50_000_000, "sampleInterval": 500},
+}
 
 
 def _lambda_driver(simulation, siteIndex: int, fromState: int, toState: int):
@@ -191,7 +240,7 @@ def chargingFreeEnergy(simulation: "CpHSimulation", protonatedState: int,
     # forward[k]: reduced (U_{k+1} - U_k) on window-k samples; backward[k]: (U_{k-1} - U_k).
     forward: List[List[float]] = [[] for _ in lambdas]
     backward: List[List[float]] = [[] for _ in lambdas]
-    numSamples = max(1, protocol.productionSteps // max(1, protocol.sampleInterval))
+    numSamples = protocol.numSamples
 
     try:
         for k, lam in enumerate(lambdas):
@@ -227,8 +276,8 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
                               siteIndex: int = 0, mbarStride: Optional[int] = None,
                               uknPath: Optional[str] = None,
                               numBootstrap: Optional[int] = None,
-                              progress: Optional[Callable[[int, int], None]] = None
-                              ) -> MbarChargingResult:
+                              progress: Optional[Callable[[int, int], None]] = None,
+                              directory: Union[None, str, KeptWindows] = None) -> MbarChargingResult:
     """
     Charging free energy ``G(deprotonated) - G(protonated)`` by MBAR over all lambda windows.
 
@@ -268,6 +317,12 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
         heartbeat/ETA (e.g. an ``mdinfo``-style status file) during non-interactive runs.
         ``steps_done`` is cumulative integrated MD steps; ``total_steps`` the run total. Never
         affects the result.
+    directory : str, optional
+        A folder in which every window is kept once it is finished. A calculation that was stopped
+        goes on when it is asked for again with the same folder, from where the last of these windows
+        ended; the simulation has to be one of the same system. A folder that holds the windows of
+        another System, other states or another schedule is refused. The caller removes it when the
+        result is kept.
 
     Returns
     -------
@@ -309,15 +364,25 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
         reweight_seconds += time.perf_counter() - t0
         return row
 
-    numSamples = max(1, protocol.productionSteps // max(1, protocol.sampleInterval))
+    numSamples = protocol.numSamples
     stride = max(1, protocol.mbarStride if mbarStride is None else mbarStride)
     report_every = max(1, numSamples // 25)               # ~25 progress heartbeats per window
     steps_per_window = protocol.equilibrationSteps + numSamples * protocol.sampleInterval
     total_steps = n_states * steps_per_window
-    steps_done = 0
     samples: List[np.ndarray] = []                       # per window: (frames, n_states)
+    kept = KeptWindows(directory) if isinstance(directory, (str, os.PathLike)) else directory
+    if kept is not None:
+        samples, volumesKept = kept.read({
+            "system": fingerprintOf(simulation), "site": siteIndex, "states": [int(protonatedState), int(deprotonatedState)],
+            "lambdas": lambdas, "equilibrationSteps": protocol.equilibrationSteps, "samples": numSamples,
+            "sampleInterval": protocol.sampleInterval, "stride": stride, "RT": rt})
+        volumes.extend(float(volume) for own in volumesKept for volume in own)
+        if samples and len(samples) < n_states:
+            kept.goOn(context)
+    steps_done = len(samples) * steps_per_window
     try:
-        for lam in lambdas:
+        for lam in lambdas[len(samples):]:
+            before, said = len(volumes), time.monotonic()
             set_lambda(lam)
             if protocol.equilibrationSteps:
                 _t = time.perf_counter()
@@ -336,9 +401,14 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
                 if s % stride == 0:
                     rows.append(reduced_row())
                     set_lambda(lam)                      # restore this window's charges
-                if progress is not None and (s + 1) % report_every == 0:
+                if progress is not None and ((s + 1) % report_every == 0 or time.monotonic() - said > 60.0):
                     progress(steps_done, total_steps)    # intra-window heartbeat (sub-window granularity)
+                    said = time.monotonic()
             samples.append(np.asarray(rows))
+            if not np.isfinite(samples[-1]).all():           # (before the window is kept, and the next begins where it ended)
+                raise mm.OpenMMException(f"Energy is NaN in the window at lambda = {lam:g}")
+            if kept is not None:
+                kept.write(len(samples) - 1, samples[-1], np.asarray(volumes[before:]), context)
             if progress is not None:
                 progress(steps_done, total_steps)        # window complete
     finally:

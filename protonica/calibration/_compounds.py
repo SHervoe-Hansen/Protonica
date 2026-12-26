@@ -170,13 +170,13 @@ def buildSolvatedModelCompound(
         If ``engine`` is not an engine, or ``residues`` or ``termini`` are not what
         :meth:`~protonica.modeller.CpHModeller.addTitratableHydrogens` takes.
     """
-    from ..cphsimulation import CpHSimulation, _checkedEngine  # local: no top-level cphsimulation cycle
+    from ..cphsimulation import _checkedEngine                  # local: no top-level cphsimulation cycle
 
     # Something that is not an engine is refused here as CpHSimulation refuses it, before the force
     # field is loaded into and the structure built.
     engine = _checkedEngine(engine)
 
-    # Quantities or bare numbers at the door, plain numbers in the units below from here on.
+    # Quantities or bare numbers at the door, before a file is loaded, and plain numbers from here on.
     padding = inUnit(padding, "nanometer", "padding")
     nonbondedCutoff = inUnit(nonbondedCutoff, "nanometer", "nonbondedCutoff")
     ionicStrength = inUnit(ionicStrength, "molar", "ionicStrength")
@@ -188,7 +188,23 @@ def buildSolvatedModelCompound(
 
     for xml in extraForcefieldFiles:
         forcefield.loadFile(xml)
+    modeller = _solvatedCompound(
+        source, forcefield, residues=residues, termini=termini, waterModel=waterModel, padding=padding,
+        ionicStrength=ionicStrength, neutralize=neutralize, positiveIon=positiveIon, negativeIon=negativeIon,
+        platform=platform)
+    return _simulationOf(
+        modeller, forcefield, nonbondedCutoff=nonbondedCutoff, constraints=constraints, rigidWater=rigidWater,
+        temperature=temperature, friction=friction, timestep=timestep, minimize=minimize,
+        minimizeIterations=minimizeIterations, pressure=pressure, barostatInterval=barostatInterval,
+        equilibrationSteps=equilibrationSteps, pinned=pinned, moveSet=moveSet, referenceEnergies=referenceEnergies,
+        platform=platform, platformProperties=platformProperties, seed=seed, engine=engine)
 
+
+def _solvatedCompound(source: Any, forcefield: CpHForceField, *, residues: Any = None, termini: Any = False,
+                     waterModel: str = "tip3p", padding: Any = 1.2, ionicStrength: Any = 0.0, neutralize: bool = False,
+                     positiveIon: str = "Na+", negativeIon: str = "Cl-", platform: Any = None) -> CpHModeller:
+    """The structure of a compound with its titratable hydrogens, in water: the first half of :func:`buildSolvatedModelCompound`."""
+    padding, ionicStrength = inUnit(padding, "nanometer", "padding"), inUnit(ionicStrength, "molar", "ionicStrength")
     modeller = CpHModeller(source.topology, source.positions)
     # (in the first state of each site, for a force field whose sites have no model pKa yet as well)
     modeller.addTitratableHydrogens(forcefield, residues=residues, termini=termini, pH=None, platform=platform)
@@ -205,6 +221,17 @@ def buildSolvatedModelCompound(
         ionicStrength=ionicStrength * u.molar, neutralize=neutralize,
         positiveIon=positiveIon, negativeIon=negativeIon,
     )
+    return modeller
+
+
+def _simulationOf(modeller: CpHModeller, forcefield: CpHForceField, *, nonbondedCutoff: Any = 1.0, constraints: Any = app.HBonds,
+                 rigidWater: bool = True, temperature: Any = 298.15 * u.kelvin, friction: Any = 1.0 / u.picoseconds,
+                 timestep: Any = 2.0 * u.femtoseconds, minimize: bool = True, minimizeIterations: int = 0,
+                 pressure: Optional[float] = None, barostatInterval: int = 25, equilibrationSteps: int = 0, pinned: bool = False,
+                 moveSet: Any = None, referenceEnergies: Any = None, platform: Any = None, platformProperties: Any = None,
+                 seed: Optional[int] = None, engine: Any = None) -> "CpHSimulation":
+    """A compound in its box as a simulation that is ready to be sampled: the second half of :func:`buildSolvatedModelCompound`."""
+    from ..cphsimulation import CpHSimulation                   # local: no top-level cphsimulation cycle
 
     system = forcefield.createSystem(
         modeller.topology, nonbondedMethod=app.PME,
@@ -285,8 +312,17 @@ def _equilibrateAndPin(simulation: "CpHSimulation", barostat: mm.MonteCarloBaros
     barostat.setFrequency(0)
 
 
+_BUNDLED_COMPOUNDS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "pdbs")
+
+#: The compounds of the terminal families of ff19SB: alanine pentapeptides with the residue at the end that titrates and the other end capped.
+_TERMINAL_COMPOUNDS = {
+    "NTERM": "H-AAAAA-NH2.pdb", "NTERM_GLY": "H-GAAAA-NH2.pdb", "NTERM_PRO": "H-PAAAA-NH2.pdb",
+    "CTERM": "Ac-AAAAA-OH.pdb", "CTERM_GLY": "Ac-AAAAG-OH.pdb", "CTERM_PRO": "Ac-AAAAP-OH.pdb",
+}
+
+
 def discoverModelCompounds(directory: Optional[str] = None,
-                             pattern: str = "ACE-*-NME.pdb") -> Dict[str, str]:
+                             pattern: str = "ACE-*-NME.pdb", termini: bool = False) -> Dict[str, str]:
     """
     Find capped model-compound structures in a directory, keyed by residue name.
 
@@ -301,6 +337,9 @@ def discoverModelCompounds(directory: Optional[str] = None,
         (``protonica/data/pdbs``).
     pattern : str, optional
         Glob pattern for the capped model compounds (default ``"ACE-*-NME.pdb"``).
+    termini : bool, default=False
+        Add the six compounds that Protonica has for the ends of a chain, by the names of the
+        families in ff19SB (``"NTERM"``, ``"CTERM_PRO"``). They titrate with ``termini=True``.
 
     Returns
     -------
@@ -308,7 +347,7 @@ def discoverModelCompounds(directory: Optional[str] = None,
         ``{residueName: structure_path}``, sorted by name.
     """
     if directory is None:
-        directory = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "pdbs")
+        directory = _BUNDLED_COMPOUNDS
     found: Dict[str, str] = {}
     for path in sorted(glob.glob(os.path.join(directory, pattern))):
         stem = os.path.basename(path)
@@ -317,4 +356,45 @@ def discoverModelCompounds(directory: Optional[str] = None,
         else:
             name = os.path.splitext(stem)[0]
         found[name] = path
+    if termini:
+        found.update({name: os.path.join(_BUNDLED_COMPOUNDS, file) for name, file in _TERMINAL_COMPOUNDS.items()})
     return found
+
+
+def _setPKas(simulation: "CpHSimulation", pKas: Dict[str, Any]) -> None:
+    """Give a simulation the model pKa of those residues that are among its sites: a number for each, or ``{proton: number}``."""
+    keys = {site.referenceKey for site in simulation.titrationSites}
+    for residue, own in pKas.items():
+        if residue in keys:
+            for proton, pKa in (own.items() if isinstance(own, dict) else [(None, own)]):
+                simulation.setReferencePKa(residue, pKa, proton=proton)
+
+
+def _structureToDict(topology: app.Topology, positions: Any) -> Dict[str, Any]:
+    """A structure in terms that JSON has, with every name, number and bond as it is."""
+    residues = {residue: index for index, residue in enumerate(topology.residues())}
+    box = topology.getPeriodicBoxVectors()
+    return {
+        "chains": [chain.id for chain in topology.chains()],
+        "residues": [[residue.chain.index, residue.name, residue.id, residue.insertionCode] for residue in residues],
+        "atoms": [[residues[atom.residue], atom.name, None if atom.element is None else atom.element.symbol, atom.id]
+                  for atom in topology.atoms()],
+        "bonds": [[first.index, second.index] for first, second in topology.bonds()],
+        "box": None if box is None else np.array(box.value_in_unit(u.nanometer), dtype=float).tolist(),
+        "positions": np.array(u.Quantity(positions).value_in_unit(u.nanometer) if not hasattr(positions, "value_in_unit")
+                              else positions.value_in_unit(u.nanometer), dtype=float).tolist(),
+    }
+
+
+def _structureFromDict(record: Dict[str, Any]) -> CpHModeller:
+    """The structure of a :func:`_structureToDict`."""
+    topology = app.Topology()
+    chains = [topology.addChain(id) for id in record["chains"]]
+    residues = [topology.addResidue(name, chains[chain], id, insertionCode) for chain, name, id, insertionCode in record["residues"]]
+    atoms = [topology.addAtom(name, None if symbol is None else app.Element.getBySymbol(symbol), residues[residue], id)
+             for residue, name, symbol, id in record["atoms"]]
+    for first, second in record["bonds"]:
+        topology.addBond(atoms[first], atoms[second])
+    if record["box"] is not None:
+        topology.setPeriodicBoxVectors([mm.Vec3(*vector) for vector in record["box"]] * u.nanometer)
+    return CpHModeller(topology, [mm.Vec3(*position) for position in record["positions"]] * u.nanometer)

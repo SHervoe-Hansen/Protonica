@@ -81,6 +81,7 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 from ._box import boxOffset
+from ._campaign import CalibrationCampaign, CalibrationTask, CalibrationTaskStatus, main  # (main: the command, protonica calibrate)
 from ._channels import (Transformation, boltzmannCombineReferenceEnergies, carboxylateSymmetryReport, channelEdges,
                         channelMicrostates, combineChannel, identifyTransformations, titratableProtonName)
 from ._charging import (CalibrationProtocol, HybridMacrostateReference, MacrostateReference, calibrateSite,
@@ -95,6 +96,8 @@ __all__ = [
     # From structures to a table
     "calibrateReferenceEnergies", "discoverModelCompounds", "buildSolvatedModelCompound", "CalibrationProtocol",
     "ChannelCalibration",
+    # The same as many jobs
+    "CalibrationCampaign", "CalibrationTask", "CalibrationTaskStatus",
     # One site, one channel, one pair of states
     "calibrateSite", "channelChargingFreeEnergy", "macrostateChargingFreeEnergy", "chargingFreeEnergyMBAR",
     "chargingFreeEnergy", "MacrostateReference", "MbarChargingResult",

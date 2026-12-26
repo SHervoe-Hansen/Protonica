@@ -834,9 +834,10 @@ def test_the_table_of_a_calibration_says_what_it_was_calibrated_for(monkeypatch,
 @pytest.mark.parametrize("settings, density", [
     ({}, (1 / 20 + 1 / 25 + 1 / 40) / 3), ({"pressure": 2.0 * u.bar}, (1 / 20 + 1 / 25 + 1 / 40) / 3), ({"pressure": None}, None),
     ({"solvation": {"engine": HybridGBEngine()}}, None)])
-def test_the_table_says_how_much_of_the_boxes_of_a_calibration_was_water(monkeypatch, settings, density):
+def test_the_table_says_how_much_of_the_boxes_of_a_calibration_was_water(monkeypatch, capsys, settings, density):
     # One water in each box here: a box of 20 nm^3 for cysteine's one channel, boxes of 25 and 40 for the two of histidine.
-    # A box that is not relaxed holds thin water, for which the formula of the offset is not.
+    # A box that is not relaxed holds thin water, for which the formula of the offset is not. Each value is given for the density
+    # that the table names: the free energy grows by 2.2235 kJ/mol for one more water per nm^3 (TIP3P).
     import protonica.calibration._charging as calibration
     volumes = [20.0, 25.0, 40.0]
 
@@ -846,8 +847,38 @@ def test_the_table_says_how_much_of_the_boxes_of_a_calibration_was_water(monkeyp
         for estimate in made.values():
             estimate.volumeMean = volumes.pop(0)
         return made
-    table, _, _ = _calibrated(monkeypatch, [{}, {"res": "HIP"}], estimates=estimates, **settings)
+    table, _, _ = _calibrated(monkeypatch, [{}, {"res": "HIP"}], estimates=estimates, verbose=True, **settings)
     assert volumes == [] and table.waterDensity == (density if density is None else pytest.approx(density))
+    if density is not None:                                          # (what is printed at the end are the values of the table)
+        printed = capsys.readouterr().out
+        assert f"for {density:.2f} water molecules per nm^3" in printed and f"  CYS:default = {table.getReferenceEnergy('CYS'):.2f} kJ/mol" in printed
+    for residue, proton, own in (("CYS", None, 1 / 20), ("HIP", "HD1", 1 / 25), ("HIP", "HE2", 1 / 40)):
+        energy = 2.0 + (0.0 if density is None else 2.2235 * (own - density))
+        assert table.getReferenceEnergy(residue, proton) == table.getChannelCalibration(residue, proton).value == pytest.approx(energy, abs=1e-6)
+
+
+@pytest.mark.parametrize("wrong", [{"padding": 1.0 * u.kelvin}, {"ionicStrength": 0.1 * u.nanometer}, {"nonbondedCutoff": 1.0 * u.kelvin},
+                                   {"pressure": 1.0 * u.kelvin}, {"pinBoxAfterEquilibration": True, "pressure": 1.0}])
+def test_what_is_refused_leaves_the_force_field_as_it_was(wrong):
+    # The files are loaded into the caller's force field: after a call that was refused they would be there already for the next one.
+    forcefield, source = CpHForceField(_XML), app.PDBFile(discoverModelCompounds()["CYS"])
+    settings = {"extraForcefieldFiles": ["tip3p.xml"], "padding": 0.8, "nonbondedCutoff": 0.7, "minimize": False,
+                "platform": Platform.getPlatformByName("Reference")}
+    with pytest.raises((TypeError, ValueError)):
+        buildSolvatedModelCompound(source, forcefield, **{**settings, **wrong})
+    buildSolvatedModelCompound(source, forcefield, **settings)
+
+
+def test_a_residue_is_calibrated_by_the_pka_that_it_is_given(monkeypatch):
+    seen = []
+
+    def estimates(simulation, _protocol, siteIndex=0, **_settings):
+        seen.append(simulation.getReferencePKas()[simulation.titrationSites[siteIndex].referenceKey])
+        return {key: (2.0, 0.1) for key in seen[-1]}
+    table, said, _ = _calibrated(monkeypatch, [{"res": "HIP"}, {}], estimates=estimates,
+                                 pKas={"HIP": {"HD1": 5.0, "HE2": 5.5}, "LYS": 11.0, "LSY": 9.0})
+    assert seen == [{"HD1": 5.0, "HE2": 5.5}, {"default": 11.0}] and table.getResidues() == ["HIP", "LYS"]
+    assert said == ["pKas= names LSY, and the sites of the structures go by HIP, LYS."]
 
 
 @pytest.mark.parametrize("given, bar_", [({}, 1.0), ({"pressure": 2.0 * u.atmosphere}, 2.0265), ({"pressure": 0.5}, 0.5),
@@ -894,7 +925,7 @@ def test_the_table_holds_the_refined_value_of_a_channel_that_was_validated(monke
     refined = ChannelCalibration(2.0, 0.1, fractionProtonated=0.4, deltaGRefined=3.0, pKa=8.5)
     monkeypatch.setattr(calibration, "_validate_and_refine", lambda *_arguments: refined)
     table, _, _ = _calibrated(monkeypatch, validate=True)
-    assert table.getReferenceEnergy("CYS") == 3.0 and table.getChannelCalibration("CYS") is refined
+    assert table.getReferenceEnergy("CYS") == 3.0 and table.getChannelCalibration("CYS") == refined
 
 
 def test_a_compound_is_built_in_the_first_state_of_its_sites(monkeypatch):
@@ -1128,9 +1159,11 @@ def test_everything_is_imported_from_the_package_and_patched_where_it_is_looked_
     import importlib
     import pkgutil
     import protonica.calibration as calibration
-    files = [importlib.import_module(f"protonica.calibration.{found.name}") for found in pkgutil.iter_modules(calibration.__path__)]
+    # (_claims and _windows are tools of the package that have nothing to do with a calibration, and main() is the command's)
+    files = [importlib.import_module(f"protonica.calibration.{found.name}") for found in pkgutil.iter_modules(calibration.__path__)
+             if found.name not in ("_claims", "_windows")]
     public = {name for file in files for name, thing in vars(file).items()
-              if not name.startswith("_") and getattr(thing, "__module__", None) == file.__name__}
+              if not name.startswith("_") and getattr(thing, "__module__", None) == file.__name__} - {"main"}
     assert public <= set(calibration.__all__) and all(hasattr(calibration, name) for name in calibration.__all__)
     # A name that is patched on the package is still the old one for the functions that call it: such a test would pass whatever they do.
     with open(__file__, encoding="utf-8") as file:

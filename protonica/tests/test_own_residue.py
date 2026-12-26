@@ -3,13 +3,14 @@ Residues that only the force field of the user knows.
 """
 import io
 import re
+import warnings
 
 import numpy as np
 import pytest
 from openmm import Platform, app
 from openmm import unit as u
 
-from protonica.calibration import buildSolvatedModelCompound, discoverModelCompounds
+from protonica.calibration import CalibrationCampaign, buildSolvatedModelCompound, discoverModelCompounds
 from protonica.cphforcefield import CpHForceField
 from protonica.modeller import CpHModeller
 from protonica.referenceenergies import ReferenceEnergies
@@ -119,6 +120,18 @@ def test_nucleotides_titrate_only_if_they_are_named():
     for residues, indices in ((None, []), (["DG"], [0]), ([base], [0])):
         found, _, notes = modeller._selection(modeller.topology, places, forcefield, residues, False)
         assert found == indices and (indices or "it has none of those that the force field titrates (ASP, CYS, GLU, HIS, LYS, TYR)" in notes[0])
+
+
+def test_it_is_calibrated_in_a_campaign(own, tmp_path):
+    compound = _capped()
+    with open(tmp_path / "ACE-XYZ-NME.pdb", "w") as file:
+        app.PDBFile.writeFile(compound.topology, compound.positions, file, keepIds=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        campaign = CalibrationCampaign(tmp_path / "c", {"XYZ": str(tmp_path / "ACE-XYZ-NME.pdb")}, [str(own / "my_ff.xml"), "tip3p.xml"],
+                                       pKas={"XYZ": 4.5}, solvation={"padding": 0.8, "nonbondedCutoff": 0.7}, protocol="quick", forcefield="my_ff")
+    assert [(task.residue, task.channel, task.protonatedState, task.deprotonatedState) for task in campaign.tasks] == [("XYZ", "default", 0, 1)]
+    assert campaign._simulation("XYZ", start=False).getReferencePKas()["XYZ"] == {"default": 4.5}
 
 
 def test_the_templates_of_chain_ends_are_no_residues_of_ones_own():

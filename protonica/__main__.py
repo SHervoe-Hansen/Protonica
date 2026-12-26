@@ -1,16 +1,18 @@
 # protonica/__main__.py
 """
-The ``protonica`` command, for what is done with the files of a run once it is over:
+The ``protonica`` command, for what is done with the files of a run once it is over, and for calibrations:
 
 .. code-block:: bash
 
     protonica analyze "replica_*.pro" --out-prefix lysozyme  # titration curves, pKa values
     protonica demux "replica_*.xtc"                          # one trajectory per pH
     protonica exchanges exchange.log                         # swap acceptance and round trips
+    protonica calibrate settings.toml                        # reference energies of a force field, as many jobs
 
 ``protonica <command> --help`` describes a command. ``python -m protonica`` is the same, where the script is
 not on the path. Each of them is also a function: :meth:`protonica.analysis.TitrationCurves.fromLogs`,
-:func:`protonica.demux.demuxXTC` and :func:`protonica.replica_exchange.loadExchangeLog`.
+:func:`protonica.demux.demuxXTC`, :func:`protonica.replica_exchange.loadExchangeLog` and
+:class:`protonica.calibration.CalibrationCampaign`.
 """
 
 import argparse
@@ -25,6 +27,7 @@ _COMMANDS = {
     "analyze": ("analysis", "titration curves and pKa values, from the protonation logs"),
     "demux": ("demux", "sort the files of a pH replica exchange, one per replica, into one per pH"),
     "exchanges": ("replica_exchange", "swap acceptance and round trips of a pH replica exchange, from its exchange log"),
+    "calibrate": ("calibration", "reference energies of a force field, as tasks that many jobs share"),
 }
 
 
@@ -40,7 +43,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "protonica") -> int:
         return import_module(f".{module}", __package__).main(argv[1:], prog=f"{prog} {argv[0]}")
 
     parser = argparse.ArgumentParser(
-        prog=prog, description="What is done with the files of a constant-pH run once it is over.",
+        prog=prog, description="What is done with the files of a constant-pH run once it is over, and the calibration of a force field.",
         epilog=f"'{prog} <command> --help' describes a command.")
     parser.add_argument("--version", action="version", version=f"protonica {__version__}")
     commands = parser.add_subparsers(title="commands", metavar="<command>", required=True)

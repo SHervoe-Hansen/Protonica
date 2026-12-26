@@ -132,24 +132,8 @@ measured = table.getChannelCalibration("HIP", proton="HD1")
 print(measured.deltaG, measured.std, measured.fractionProtonated)
 ```
 
-The table is there when the last compound is done, and a job that is killed before has nothing to show for its time. So
-calibrate one compound in a job, which also lets them run side by side, and put their tables together at the end:
-
-```python
-from glob import glob
-
-parts = [ReferenceEnergies.load(path) for path in sorted(glob("my_???.json"))]
-first = parts[0]
-table = ReferenceEnergies(forcefield=first.forcefield, waterModel=first.waterModel,
-                          model=first.model, temperature=first.temperature,
-                          ionicStrength=first.ionicStrength, waterDensity=first.waterDensity)
-for part in parts:
-    for residue in part.getResidues():
-        for channel in part.getChannels(residue):
-            energy = part.getReferenceEnergy(residue, proton=channel)
-            table.setReferenceEnergy(residue, energy, proton=channel)
-table.save("my_reference_energies.json")
-```
+The table is there when the last compound is done, and a job that is killed before has nothing to show for its time. For more than a try
+use a [campaign](calibration-campaign), which makes the same table and can be stopped.
 
 The fraction is taken of the samples in the channel's own two forms, which matters for histidine. At pH
 6.5, the p$K_\mathrm{a}$ of `HD1`, a histidine is doubly protonated for 44 % of the run only, because `HE2`
@@ -166,6 +150,101 @@ engine. A constant-pH force field of your own has no name until you give it one,
 label that the data does not have, or that is not what the data says, is a `UserWarning` as soon as the
 compound is built, before the hours of sampling.
 
+(calibration-campaign)=
+## A force field, as many jobs
+
+The six residues of a force field are 13 free energies, and each takes a GH200 about a day and a half with the schedule of the bundled
+tables. {class}`~protonica.calibration.CalibrationCampaign` makes one task of each of them, in a directory that any
+number of jobs share. The settings go into a file (`protonica calibrate --example` prints one to start from):
+
+```toml
+# my_ff.toml
+forcefieldFiles = ["my_ff.xml", "tip3p.xml"]    # the constant-pH force field, and the water
+forcefield = "my_ff"                            # what the table calls it
+structures = ["ASP", "CYS", "GLU", "HIS", "LYS", "TYR"]
+protocol = "production"                         # "quick" to try, "standard" for a few tenths of a kJ/mol
+```
+
+and one command does the rest:
+
+```bash
+protonica calibrate my_ff.toml --plan           # make the campaign and list its tasks
+protonica calibrate my_ff.toml                  # work on them: this line goes into the job script
+protonica calibrate my_ff.toml --status         # how far they are, at any time and from anywhere
+```
+
+Start the second line as often as you have GPUs, together or one by one. Each process takes one unfinished task after the other, and
+nobody has to tell it which. The samples of every finished $\lambda$ window are kept, so a job that reaches its time limit loses the
+window that it was in, and the next job goes on behind it: submit the same script until the status says that all tasks are
+done. The last process writes the table, `my_ff/reference_energies.json`.
+
+A job script is this line and what the scheduler asks for, here as an array of eight jobs with SLURM
+
+```bash
+#!/bin/bash
+#SBATCH --array=1-8
+#SBATCH --gres=gpu:1
+#SBATCH --time=24:00:00
+
+protonica calibrate my_ff.toml
+```
+
+and with PBS:
+
+```bash
+#!/bin/bash
+#PBS -J 1-8
+#PBS -l select=1:ngpus=1
+#PBS -l walltime=24:00:00
+
+cd "$PBS_O_WORKDIR"
+protonica calibrate my_ff.toml
+```
+
+On a node with several GPUs start a process for each, `mpirun -n 4 protonica calibrate my_ff.toml --gpus-per-node 4`.
+
+What can go wrong in the weeks of a calibration is provided for:
+
+| What happens | What the campaign does |
+|---|---|
+| The scheduler ends a job | The task is given back, and the next process goes on behind its last finished window |
+| A node dies | Its task gives no sign of life for ten minutes, and another process takes it over |
+| A task fails | The traceback is written beside the task, which is tried once more on another node and then left until `--retry` |
+| A node is broken | A GPU that does not work is found before a task is taken. A process stops when two tasks have failed in a row, before it has tried them all |
+| A file of yours or a setting changes | The campaign has copies of the files. Asked for with other settings it is refused, and the differences are named: these need a directory of their own. With its directory in place of the settings, `protonica calibrate my_ff/`, it goes on with what it was made with |
+| Another version of OpenMM or Protonica makes another `System` | The campaign stops and says so, and the results of two force fields never get into one table |
+
+In Python it is one object. {meth}`~protonica.calibration.CalibrationCampaign.run` gives the table to the process that did the last
+task and `None` to the others, and the campaign is opened again by its directory alone:
+
+```python
+from protonica.calibration import CalibrationCampaign, CalibrationProtocol
+
+campaign = CalibrationCampaign("my_ff", ["CYS", "HIS"], ["my_ff.xml", "tip3p.xml"], forcefield="my_ff",
+                               protocol=CalibrationProtocol.preset("production", numWindows=32))
+campaign.run()
+
+campaign = CalibrationCampaign("my_ff")                 # later, or in another process
+campaign.printStatus()
+table = campaign.getReferenceEnergies()
+```
+
+The names stand for the compounds that Protonica has. Those of your own are given by their files, with the residues that titrate where
+not all of them shall, and with the pKa of what Protonica has none for ({doc}`own-force-field`):
+
+```toml
+[structures]
+XYZ = "ACE-XYZ-NME.pdb"
+TAIL = {file = "Ac-AAXAA-OH.pdb", residues = ["3"], termini = true}
+
+[pKas]
+XYZ = 4.5
+```
+
+The table names the water density that its values are for, and its file holds the schedule, the versions and the result of every
+single task. A `UserWarning` says where it is not to be trusted yet: two neighboring windows that hardly overlap, or the two oxygens of a
+carboxylic acid, which are the same by symmetry, with different free energies.
+
 ## Chain termini
 
 `ff19SB-constph.xml` also titrates chain termini, and each terminal family (`NTERM`, `NTERM_GLY`,
@@ -173,7 +252,8 @@ compound is built, before the hours of sampling.
 Thurlkill's alanine pentapeptides, whose alpha-amino and alpha-carboxyl pKa values (8.0 and 3.67) the
 shipped pKa map holds, with the other end capped: `H-AAAAA-NH2.pdb` and `Ac-AAAAA-OH.pdb`, or with glycine
 or proline at the titrating end (`H-GAAAA-NH2`, `H-PAAAA-NH2`, `Ac-AAAAG-OH`, `Ac-AAAAP-OH`), all in
-`protonica/data/pdbs`. Build it with the terminus as the only site, `residues=[]` and `termini=True`
+`protonica/data/pdbs`. A campaign knows these compounds by the names of the families, `structures = ["NTERM", "CTERM"]`, and does
+the rest of this section by itself. By hand, build it with the terminus as the only site, `residues=[]` and `termini=True`
 (the capped end is no terminus that titrates, so `True` selects the one that is left), and file the result
 under the site's `referenceKey`, which is the family's name rather than the residue template's.
 
