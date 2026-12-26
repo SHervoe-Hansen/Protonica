@@ -168,8 +168,8 @@ titrates the model compounds with the result; the user guide's page on calibrati
    exchange, with the legacy hybrid engine; the user guide's page on replica exchange has the settings for NCMC).
 4. The theory pages explain what the acceptance criterion, the switches and the reference energies are.
 
-The drivers that produced the shipped reference energies, and the research campaigns behind the method, are in
-[`dev/`](dev/README.md), and the maintainer's scripts in [`tools/`](tools/README.md), both outside the installed package.
+The scripts that keep the repository in order, and the one that makes the constant-pH ff19SB from OpenMM's, are in
+[`tools/`](tools/README.md), outside the installed package.
 
 ## Documentation
 

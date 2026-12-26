@@ -376,7 +376,7 @@ For OPC, add `extraForcefieldFiles=["amber19/opc.xml"]`. The box is filled with 
 
 ## How the bundled tables were made
 
-By the drivers in `dev/` of the source repository, which the command has taken the place of. The table of amber10 in TIP3P has the schedule that is
+By scripts that the command has taken the place of. The table of amber10 in TIP3P has the schedule that is
 called `"production"` here. That of ff19SB in OPC has shorter windows, 69 ns for the residues and 42 ns for the chain ends, and took 960 GPU hours. This file
 is a calibration like it, in 29 tasks and with the longer windows, for which GH200s need 1700 hours:
 
