@@ -233,8 +233,8 @@ class HybridGBEngine:
         second, small Context on the same device and at the same precision (see
         :func:`defaultGBPlatform`).
     platformProperties : dict, optional
-        Properties for that platform (e.g. ``{"Threads": "4"}`` on CPU). A GPU that is named here, or
-        whose device is, computes in mixed precision unless they name another.
+        Properties for that platform (e.g. ``{"Threads": "4"}`` on CPU), given together with it. A GPU
+        that is named here computes in mixed precision unless they name another.
     freeze : {"solute", "titratable", None}, default="solute"
         What is held fixed while the solvent relaxes after an accepted move (see
         :func:`~protonica.integrator.selectFrozenAtoms`), under the name the NCMC engine has for

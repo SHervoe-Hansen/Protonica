@@ -202,7 +202,8 @@ def test_cuda_simulation_computes_in_mixed_precision_unless_another_is_named(ask
     assert platform.getPropertyValue(sim.context, "Precision") == precision
 
 
-@pytest.mark.parametrize("own", [{}, {"platform": CUDA}, {"platformProperties": {"DeviceIndex": "0"}}])
+@pytest.mark.parametrize("own", [
+    {}, {"platform": CUDA}, {"platform": CUDA, "platformProperties": {"DeviceIndex": "0"}}])
 def test_cuda_gb_model_computes_in_mixed_precision(own):
     # The moves of the hybrid engine are decided in this Context.
     from protonica.hybrid import HybridGBEngine

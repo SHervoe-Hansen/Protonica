@@ -106,17 +106,22 @@ with `NODES=$(wc -l < "$PBS_NODEFILE")`, which has one line per node under `mpip
 per node under `mpiprocs=2`, which is how the first symptom below arises). `-m mpi4py` runs the script through `mpi4py`, which ends every rank when one of them fails. Without it the
 others would wait for that rank until the job's limit.
 
-Two things about the
-environment of the ranks: the job script activates the conda environment before `mpirun`, and what
-it exports reaches every rank on every node (the `UCX_WARN_UNUSED_ENV_VARS=n` below silenced the
-warning on both nodes of the test). What must not be done is to pass a variable with
-`mpirun -x VAR`: PBS also exports `OMPI_MCA_mca_base_env_list=LD_LIBRARY_PATH;PATH` into every job,
-and Open MPI refuses to combine that with `-x`, so `mpirun` aborts at once with `You have attempted
-to pass environment variables to Open MPI with both the "-x" method and by setting the MCA
-parameter "mca_base_env_list"` and an `ORTE_ERROR_LOG` line. On the login node, where PBS sets
-nothing, the same `mpirun -x` works, so this is only found out in a job. Export in the script
-instead, or pass values as command-line arguments. PBS also starts the job in `$HOME`, not where
-`qsub` ran, so the scripts `cd "$PBS_O_WORKDIR"` first.
+The environment of the ranks is the job script's on the first node only. PBS exports
+`OMPI_MCA_mca_base_env_list=LD_LIBRARY_PATH;PATH` into every job, and those two variables are what a
+rank on another node is given of the script's. The conda environment that the script activates
+therefore works on every node, but any other variable that it exports (`PYTHONPATH`,
+`OPENMM_CPU_THREADS`, `OMP_NUM_THREADS`) is missing on all nodes but the first. Hand such a variable
+on with `env`:
+
+```bash
+mpirun -n "$NODES" env OPENMM_CPU_THREADS=8 python -m mpi4py run_ph_remd.py
+```
+
+and not with `mpirun -x VAR`, which Open MPI refuses to combine with that list: `mpirun` aborts at
+once with `You have attempted to pass environment variables to Open MPI with both the "-x" method
+and by setting the MCA parameter "mca_base_env_list"` and an `ORTE_ERROR_LOG` line. On the login
+node, where PBS sets nothing, the same `mpirun -x` works, so this is only found out in a job. PBS
+also starts the job in `$HOME`, not where `qsub` ran, so the scripts `cd "$PBS_O_WORKDIR"` first.
 
 ### The test job
 
@@ -197,7 +202,7 @@ nvidia-smi --query-gpu=index,name,driver_version --format=csv
 
 # mpiprocs=1 maps one rank per node, so -n $NODES puts one on each. Never add "-x VAR" to this
 # line: PBS exports OMPI_MCA_mca_base_env_list into every job, and mpirun aborts when the two are
-# mixed; export the variable in this script instead.
+# mixed. Write "env VAR=value python ..." instead: an export in this script reaches the first node only.
 mpirun -n "$NODES" python -m mpi4py run_ph_remd.py
 ```
 
@@ -258,7 +263,8 @@ the sweeps, is the knob that reduces it.
 
 `mpirun` aborts at once with `You have attempted to pass environment variables to Open MPI with both the "-x" method and by setting the MCA parameter "mca_base_env_list"`
 : The launch line has `-x VAR`, which PBS's `OMPI_MCA_mca_base_env_list` rules out inside a job.
-  Export the variable in the script instead; see {ref}`The launch line <miyabi-launch-line>`.
+  Write `env VAR=value python …` after `mpirun -n "$NODES"` instead; see
+  {ref}`The launch line <miyabi-launch-line>`.
 
 `An error occurred in MPI_Init_thread` from a plain `python` on the login node
 : `mpi4py` cannot initialise as a singleton here. Run the check (and anything that imports
