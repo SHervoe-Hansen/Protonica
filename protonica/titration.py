@@ -47,7 +47,7 @@ import math
 import warnings
 import weakref
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 from openmm import unit as u
 from .referenceenergies import ReferenceEnergies, findReferenceEnergies
 from .titration_data import TitrationSite, _toggling_names, _toggling_protons, modelPKas

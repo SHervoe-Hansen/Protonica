@@ -17,4 +17,5 @@ dependencies:
   - python=3.12
   - openmm>=8.4
   - numpy
+  - matplotlib            # TitrationCurves.plot(); without it six tests are skipped
   - pytest>=7

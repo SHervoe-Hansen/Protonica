@@ -350,7 +350,7 @@ def test_the_protonation_reporter_writes_what_stood_before_each_sweep(tmp_path):
     header = readHeader(str(path))
     assert header["format"] == PROTONATION_LOG_FORMAT
     assert (header["system_name"], header["ionic_strength_M"]) == ("AS4 and a water", pytest.approx(0.15))
-    assert header["temperature_K"] == pytest.approx(298.15) or header["temperature_K"] > 0
+    assert header["temperature_K"] == pytest.approx(sim.temperature)
 
 
 def test_the_protonation_reporter_records_dynamics_alone_and_any_interval(tmp_path):

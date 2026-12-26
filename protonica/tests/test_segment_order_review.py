@@ -6,7 +6,7 @@ These pin what the first round of tests left open:
 - the round trip with the per-DOF freeze mask in force (the production arrangement: the titrating
   residue pinned, the surroundings relaxing), on the host-driven and the on-device path;
 - the host-driven loop and the on-device program agreeing with the mask on, under either order;
-- chaining armed pieces (``armNCMCSwitch`` / ``step``, as ``dev/ai_ncmc/protocol_scan.py`` does):
+- chaining armed pieces (``armNCMCSwitch`` / ``step``, as a driver of one's own may do):
   two pieces reproduce one switch under either order, and the chain stays its own time reversal
   under the symmetric order;
 - the on-device work after the structural integrator has moved the atoms, with no
@@ -237,8 +237,8 @@ def test_host_and_device_paths_agree_with_the_freeze_mask(segmentOrder):
 
 def _chained_switch(context, compound, lambdas, pieces, fromState, toState):
     """
-    ``pieces``: fractions of the edge, in order, each with its segment count. Mirrors
-    dev/ai_ncmc/protocol_scan.py: arm, step, read the work, re-arm from where the globals stand.
+    ``pieces``: fractions of the edge, in order, each with its segment count. Arm, step, read the
+    work, and arm again from where the globals stand.
     """
     propagator = compound.getIntegrator(NCMC_INTEGRATOR_INDEX)
     edge = lambdas.edge(0, fromState, toState)
@@ -636,7 +636,7 @@ def test_cphsimulation_move_round_trip_is_exact_with_its_own_mask_and_program():
 
 def test_round_trip_from_langevin_velocities_projects_them_onto_the_constraint_manifold():
     # Not a segment-order effect, but easy to mistake for one when measuring round trips in a
-    # running simulation (dev/ai_ncmc/segment_order_gpu.py reports dv_max): the LFMiddle Langevin
+    # running simulation: the LFMiddle Langevin
     # integrator leaves the velocities slightly off the constraint manifold (its random kick comes
     # after its velocity-constraint step). Every velocity change of the move projects onto the
     # constraints, so the round trip returns the projected reversal of v0, exactly, and not its raw

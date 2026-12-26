@@ -421,6 +421,41 @@ def test_the_ions_neutralize_the_states_that_the_sites_start_in(pH, ions):
             pytest.approx(sum(charge for _, charge in first), abs=1e-5)
 
 
+@pytest.mark.parametrize("box, edges", [
+    ({"boxSize": mm.Vec3(2.4, 2.5, 2.6) * u.nanometer}, np.diag([2.4, 2.5, 2.6])),
+    ({"boxVectors": (mm.Vec3(2.4, 0, 0), mm.Vec3(0.3, 2.5, 0), mm.Vec3(-0.4, 0.5, 2.6)) * u.nanometer},
+     [[2.4, 0, 0], [0.3, 2.5, 0], [-0.4, 0.5, 2.6]])], ids=["size", "vectors"])
+def test_a_box_that_is_given_is_filled_and_the_sites_stay_where_they_are(box, edges):
+    forcefield = CpHForceField("amber10-constph.xml", "tip3p.xml")
+    given = _side_by_side(_capped("ASP"), _capped("HIS"), spacing=0.9)
+    modeller = CpHModeller(given.topology, given.positions)
+    modeller.addTitratableHydrogens(forcefield, platform=REFERENCE)
+    modeller.addSolvent(forcefield, neutralize=False, **box)
+    vectors = modeller.topology.getPeriodicBoxVectors().value_in_unit(u.nanometer)
+    assert np.array(vectors) == pytest.approx(np.array(edges))
+    sites = modeller.getTitrationSites()
+    assert [site.residueName for site in sites] == ["AS4", "HIP"] and _fit(modeller, sites)
+    assert sum(residue.name == "HOH" for residue in modeller.topology.residues()) > 200
+
+
+@pytest.mark.slow
+def test_a_membrane_is_put_around_a_site_and_neutralized_for_the_state_it_starts_in():
+    forcefield = CpHForceField("amber10-constph.xml", "tip3p.xml", "ions_jc_tip3p.xml", "amber14/lipid17.xml")
+    given = _capped("ASP")
+    modeller = CpHModeller(given.topology, given.positions)
+    modeller.addTitratableHydrogens(forcefield, platform=REFERENCE)               # deprotonated at pH 7
+    modeller.addMembrane(forcefield, lipidType="POPC", minimumPadding=0.2 * u.nanometer,
+                         platform=mm.Platform.getPlatformByName("CPU"))
+    names = [residue.name for residue in modeller.topology.residues()]
+    assert names.count("POP") > 50 and names.count("HOH") > 1000 and names.count("NA") == names.count("CL") + 1
+    sites = modeller.getTitrationSites()
+    assert [site.residueName for site in sites] == ["AS4"] and _fit(modeller, sites)
+    system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME)
+    nonbonded = next(force for force in system.getForces() if isinstance(force, mm.NonbondedForce))
+    assert sum(nonbonded.getParticleParameters(i)[0]._value for i in range(system.getNumParticles())) == \
+        pytest.approx(0.0, abs=1e-3)
+
+
 def test_the_force_field_is_handed_on_as_it_is_where_every_site_starts_in_its_first_state(ff, monkeypatch):
     # To the methods that count a charge to neutralize it: addSolvent and addMembrane.
     handed = []

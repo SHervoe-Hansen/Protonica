@@ -17,7 +17,7 @@ import warnings
 import numpy as np
 import pytest
 import openmm as mm
-from openmm import Platform, unit as u
+from openmm import Platform, app, unit as u
 
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
@@ -864,7 +864,6 @@ def test_the_table_holds_the_refined_value_of_a_channel_that_was_validated(monke
 
 def test_a_compound_is_built_in_the_first_state_of_its_sites(monkeypatch):
     # No pKa is asked for: a force field that is being calibrated may have sites without one.
-    from openmm import app
     from protonica.modeller import CpHModeller
 
     class Asked(Exception):
@@ -1102,7 +1101,6 @@ def test_calibrate_reference_energies_of_a_structure_with_two_sites(tmp_path):
     # A validation run proposes moves on every site of the structure, so every site needs a value
     # before the first one is validated: the driver estimates them all first. Two model compounds,
     # 2.5 nm apart, in one structure.
-    from openmm import app
     pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
     cys, lys = app.PDBFile(pdbs["CYS"]), app.PDBFile(pdbs["LYS"])
     modeller = app.Modeller(cys.topology, cys.positions)
@@ -1136,7 +1134,6 @@ def _sites_of(source, forcefield=_XML, **selection):
 
 def _two_compounds():
     """ACE-CYS-NME and ACE-LYS-NME in one structure, 2.5 nm apart."""
-    from openmm import app
     pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
     cys, lys = app.PDBFile(pdbs["CYS"]), app.PDBFile(pdbs["LYS"])
     modeller = app.Modeller(cys.topology, cys.positions)
@@ -1165,7 +1162,6 @@ def test_a_model_compound_titrates_the_terminus_it_is_asked_for(structure, site)
     ``termini=`` is that of the modeller as well: ``True`` for every terminus that titrates, which
     in a pentapeptide with one end capped is the other end, or the residue with ``"N"`` or ``"C"``.
     """
-    from openmm import app
     path = os.path.join(_ROOT, "protonica", "data", "pdbs", structure)
     ff19sb = os.path.join(_ROOT, "protonica", "data", "ff19SB-constph.xml")
     with warnings.catch_warnings():
@@ -1197,7 +1193,6 @@ def test_a_model_compound_without_a_site_is_refused_before_it_is_solvated(monkey
     a terminus under a force field without states for termini, or nothing asked for) is refused
     with what was asked, where the calibration would have gone through it and given back nothing.
     """
-    from openmm import app
     from protonica.modeller import CpHModeller
 
     solvated = []
@@ -1297,12 +1292,29 @@ def test_the_box_of_a_compound_relaxes_and_can_be_pinned(pinned):
     assert math.isfinite(simulation.context.getState(getEnergy=True).getPotentialEnergy()._value)
 
 
+def test_a_compound_is_built_with_the_step_the_barostat_and_the_ions_that_were_asked_for():
+    # The step was that of the dynamics alone, and a switch went at 2 fs.
+    simulation = buildSolvatedModelCompound(
+        app.PDBFile(os.path.join(_ROOT, "protonica", "data", "pdbs", "ACE-ASP-NME.pdb")),
+        CpHForceField(_XML, "tip3p.xml", "ions_jc_tip3p.xml"), minimize=False, seed=5,
+        padding=1.0 * u.nanometer, timestep=1.0 * u.femtosecond, friction=2.0 / u.picosecond, temperature=310 * u.kelvin,
+        pressure=1.0 * u.bar, barostatInterval=7, neutralize=True, ionicStrength=0.3 * u.molar, positiveIon="K+",
+        negativeIon="Cl-", platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
+    dynamics, switch = (simulation.compoundIntegrator.getIntegrator(i) for i in range(2))
+    assert dynamics.getStepSize() == switch.getStepSize() == 1.0 * u.femtosecond
+    assert dynamics.getFriction() == 2.0 / u.picosecond and simulation.temperature == pytest.approx(310.0)
+    barostat, = [force for force in simulation.system.getForces() if isinstance(force, mm.MonteCarloBarostat)]
+    assert barostat.getFrequency() == 7 and barostat.getDefaultTemperature() == 310 * u.kelvin
+    ions = [atom.element.symbol for residue in simulation.topology.residues() for atom in residue.atoms()
+            if len(residue) == 1]
+    assert set(ions) == {"K", "Cl"} and ions.count("K") == ions.count("Cl") + 1       # against the aspartate
+
+
 def test_the_hydrogens_of_a_model_compound_are_placed_on_its_platform(monkeypatch):
     """
     ``platform=`` is for the hydrogens as it is for the simulation. Left out there, OpenMM places
     them on the fastest platform it finds: a GPU of the node, which the run may not have been given.
     """
-    from openmm import app
 
     placed = []
     add = app.Modeller.addHydrogens
@@ -1494,6 +1506,13 @@ def test_mbar_of_one_sampled_state_is_the_exponential_average():
     w = np.random.default_rng(0).normal(3.0, 1.0, 20)
     f = mbar(np.array([np.zeros(20), w]), [20, 0])
     assert f[1] == pytest.approx(-math.log(np.mean(np.exp(-w))), abs=1e-6) == pytest.approx(bar(w, [])[0], abs=1e-6)
+
+
+@pytest.mark.parametrize("guess", [[0.0, 1.0, 1.7, -0.5], [5.0, -40.0, 60.0, 3.0]], ids=["the answer", "far from it"])
+def test_mbar_ends_at_one_answer_whatever_it_starts_from(guess):
+    u_kn, N_k, _ = _gaussian_ladder(4, spread=2.0, tilt=1.5, n=2000, seed=3)
+    assert mbar(u_kn, N_k, fGuess=np.array(guess)) == pytest.approx(mbar(u_kn, N_k), abs=1e-6)
+    assert guess[0] in (0.0, 5.0)                            # what was handed in is left alone
 
 
 def test_mbar_gauge_and_weights_normalized():

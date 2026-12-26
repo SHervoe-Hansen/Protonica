@@ -201,7 +201,9 @@ If you use Protonica, please cite it (see [`CITATION`](CITATION)).
 
 ## License
 
-Released under the **MIT License** (see [`LICENSE`](LICENSE)).
+Released under the **MIT License** (see [`LICENSE`](LICENSE)). The bundled force fields are adapted from the Chodera
+laboratory's [protons](https://github.com/choderalab/protons) and from OpenMM, both under the MIT License as well (see
+[`protonica/data/NOTICE.txt`](protonica/data/NOTICE.txt)).
 
 ## Acknowledgements
 

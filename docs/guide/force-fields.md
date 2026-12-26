@@ -30,7 +30,8 @@ The two files of Protonica are found by their names, as OpenMM's own are, by `Cp
 
 ## amber10 in TIP3P
 
-It goes with the water files of OpenMM's top folder. Those in `amber14/` and `amber19/` hold the ions too, and one of
+The file is adapted from the one of the Chodera laboratory's [protons](https://github.com/choderalab/protons). It goes with
+the water files of OpenMM's top folder. Those in `amber14/` and `amber19/` hold the ions too, and one of
 them, the cerium ion, has the name of a nucleotide of amber10. OpenMM then stops with `Residue template CE with the same
 override level 0 already exists`.
 

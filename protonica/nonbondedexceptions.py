@@ -373,7 +373,6 @@ def _reconstruct_14_exception(idx1, idx2, particle_params, coulomb14scale, lj14s
 # residue whose heavy atoms change theirs). The floor is therefore thermodynamically inert in
 # every force field: it cancels exactly in every NCMC / charging free-energy difference.
 _EXCEPTION_EPSILON_FLOOR = 1e-10
-_E2 = elementary_charge ** 2
 
 
 def bindNonbondedExceptions(nonbondedForce, topology, titrationSites,

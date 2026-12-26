@@ -50,6 +50,7 @@ import secrets
 import warnings
 import weakref
 from collections import Counter
+from random import Random
 from time import monotonic as _monotonic
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 import numpy as np
@@ -859,7 +860,7 @@ def _resolveSeed(seed: Optional[int]) -> int:
     return seed
 
 
-def _seedStreams(seed: int) -> Tuple[random.Random, int]:
+def _seedStreams(seed: int) -> Tuple[Random, int]:
     """Derive what a simulation draws from, from its seed: the generator of its Monte Carlo
     decisions, and the random number seed of its dynamics. That one lies below -2**30, which tells it
     from a seed that a script set (:func:`~protonica.integrator.isDerivedSeed`); to OpenMM it is a seed
@@ -870,7 +871,7 @@ def _seedStreams(seed: int) -> Tuple[random.Random, int]:
     """
     decisions, dynamics = np.random.SeedSequence(seed).spawn(2)
     words = decisions.generate_state(4)                       # 128 bits, as 32-bit words
-    generator = random.Random(sum(int(word) << (32 * i) for i, word in enumerate(words)))
+    generator = Random(sum(int(word) << (32 * i) for i, word in enumerate(words)))
     return generator, -2**30 - 1 - int(dynamics.generate_state(1)[0]) % (2**30 - 1)
 
 
@@ -1413,7 +1414,7 @@ class CpHSimulation(Simulation):
         return self._seed
 
     @property
-    def random(self) -> random.Random:
+    def random(self) -> Random:
         """The ``random.Random`` every Monte Carlo decision of the simulation is drawn from. It
         decides which sites pair, in which order they are visited, what each proposes, and whether
         a move is accepted, and it gives each draw of new velocities by the engine

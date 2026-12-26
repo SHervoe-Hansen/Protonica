@@ -614,6 +614,21 @@ def test_armNCMCSwitch_rejects_a_global_the_propagator_cannot_drive():
     # loudly rather than silently leaving that site behind.
     sites = _switching_sites()
     compound = createCpHMDIntegrator(titrationSites=sites, stepsPerSegment=2)
-    with pytest.raises(Exception):
+    with pytest.raises(mm.OpenMMException, match="protonica_lambda_9_1"):
         armNCMCSwitch(compound.getIntegrator(NCMC_INTEGRATOR_INDEX),
                       {"protonica_lambda_9_1": (0.0, 1.0)}, numSegments=4)
+
+
+def test_a_step_of_the_relaxation_keeps_the_velocity_that_its_friction_leaves():
+    # Nothing acts on a free particle, and at a temperature of nearly zero no noise does: each step is exp(-friction*dt).
+    compound = createCpHMDIntegrator(langevinTemperature=1e-12 * u.kelvin, vvStepSize=2.0 * u.femtoseconds,
+                                     propagatorFriction=50.0 / u.picosecond)
+    system = mm.System()
+    system.addParticle(12.0)
+    context = mm.Context(system, compound, mm.Platform.getPlatformByName("Reference"))
+    context.setPositions([[0.0, 0.0, 0.0]])
+    context.setVelocities([[1.0, 0.0, 0.0]])
+    compound.setCurrentIntegrator(NCMC_INTEGRATOR_INDEX)
+    compound.step(20)
+    velocity = context.getState(getVelocities=True).getVelocities(asNumpy=True)._value[0]
+    assert velocity == pytest.approx([np.exp(-50.0 * 0.002 * 20), 0.0, 0.0], abs=1e-6)

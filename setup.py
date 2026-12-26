@@ -26,7 +26,19 @@ _description = "Constant-pH molecular dynamics for OpenMM"
 # tree without README.md (before it is committed, or a minimal export) still succeeds with the short
 # description instead of failing on the missing file.
 _readme = _here / "README.md"
-_long_description = _readme.read_text(encoding="utf-8") if _readme.exists() else _description
+_url = "https://github.com/SHervoe-Hansen/Protonica"
+
+
+def _asPage(readme):
+    """The README as PyPI can show it: relative links and pictures by their address in the repository, and the one
+    formula written out, since PyPI resolves no relative link and typesets no formula."""
+    raw = _url.replace("github.com", "raw.githubusercontent.com")
+    readme = re.sub(r'\b(src|srcset)="(?!https?:)', rf'\1="{raw}/main/', readme)
+    readme = re.sub(r"\]\((?!https?:|#)", f"]({_url}/blob/main/", readme)
+    return readme.replace(r"$\Delta G_\mathrm{ref}$", "ΔG_ref")
+
+
+_long_description = _asPage(_readme.read_text(encoding="utf-8")) if _readme.exists() else _description
 
 setup(
     name="protonica",
@@ -36,12 +48,13 @@ setup(
     long_description_content_type="text/markdown",
     author="Stefan Hervø-Hansen",
     author_email="stefan@cheng.es.osaka-u.ac.jp",
-    url="https://github.com/SHervoe-Hansen/Protonica",
+    url=_url,
     license="MIT",
     packages=find_packages(include=["protonica", "protonica.*"],
                            exclude=["protonica.tests", "protonica.tests.*"]),
     package_data={"protonica": [
         "data/*.json",
+        "data/*.txt",
         "data/*.xml",
         "data/pdbs/*.pdb",
         "data/reference_energies/*/*.json",
