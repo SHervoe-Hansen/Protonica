@@ -1420,8 +1420,9 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
     if n_boot and n_boot > 0 and _BLOCKS * blockLength > min(N_k):
         warnings.warn(
             f"The windows are too short for a standard error: {min(N_k)} frames in each, in blocks of "
-            f"{blockLength} that may be correlated. The one reported is too small. Take more samples "
-            f"(CalibrationProtocol.productionSteps).", RuntimeWarning, stacklevel=2)
+            f"{blockLength} that may be correlated. "
+            + ("The one reported is too small. " if max(N_k) > 1 else "")
+            + "Take more samples (CalibrationProtocol.productionSteps).", RuntimeWarning, stacklevel=2)
     if n_boot and n_boot > 0 and max(N_k) > 1:
         rng = np.random.default_rng(protocol.seed)
         boot = np.empty(n_boot)
@@ -2282,7 +2283,8 @@ def _validate_and_refine(simulation: "CpHSimulation", transform: Transformation,
             found = ("neither form of the channel" if math.isnan(fraction) else
                      f"the {'protonated' if fraction == 1.0 else 'deprotonated'} form alone")
             warnings.warn(
-                f"{residue}:{transform.key} was not refined: its titration at pH = pKa found {found} in "
+                f"{residue}:{transform.key} was not refined{'' if refined is None else ' any further'}: its titration "
+                f"at pH = pKa found {found} in "
                 f"{protocol.validationIterations} samples, which does not tell how far {inForce:.2f} kJ/mol is "
                 f"off. Take more of them (CalibrationProtocol.validationIterations), or a better estimate.",
                 RuntimeWarning, stacklevel=3)

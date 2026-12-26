@@ -69,10 +69,10 @@ if not continued:
     simulation.run(equilibrationSweeps*titrationInterval)
 
 lastStep = relaxationSteps + (equilibrationSweeps + productionSweeps)*titrationInterval
-simulation.reporters.append(ProtonationReporter(log, titrationInterval, append=continued))
+simulation.reporters.append(ProtonationReporter(log, titrationInterval, append=continued and exists(log)))
 simulation.reporters.append(CheckpointReporter(restart, 10*titrationInterval, writeState=True))
 simulation.reporters.append(StateDataReporter(stdout, 10*titrationInterval, step=True, temperature=True,
                                               density=True, remainingTime=True, totalSteps=lastStep))
-simulation.run(lastStep - simulation.currentStep)
+simulation.run(max(0, lastStep - simulation.currentStep))
 simulation.saveState(restart)           # with a larger productionSweeps, the next job makes the run longer
 print(simulation.getTitrationStatistics())

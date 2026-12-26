@@ -81,10 +81,10 @@ Protonica needs Python 3.12 or newer, OpenMM 8.4 or newer, and NumPy. The enviro
 ```bash
 git clone https://github.com/SHervoe-Hansen/Protonica.git
 cd Protonica
-mamba env create -f environment.yml   # OpenMM, NumPy, pytest, ...
-mamba activate protonica              # use the name env create prints
-pip install -e .                      # install Protonica into the environment (editable)
-pytest -q                             # verify (add -m 'not slow' to skip the slow MD tests)
+mamba env create -f environment.yml  # OpenMM, NumPy, pytest, ...
+mamba activate protonica             # use the name env create prints
+pip install -e .                     # install Protonica into the environment (editable)
+pytest -q                            # verify (add -m 'not slow' to skip the slow MD tests)
 ```
 
 The editable flag (`-e`) links the install to the source tree; omit it for an ordinary installation.

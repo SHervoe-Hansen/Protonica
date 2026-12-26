@@ -427,7 +427,7 @@ class ProtonationReporter:
             if existing["residues"] != header["residues"]:
                 raise ValueError(f"The protonation log '{self.path}' was written for other "
                                  f"titratable residues than this simulation has.")
-            writer = CpHMDLogWriter.openExisting(self.path, sync=self._sync, checkCRCOnRecover=True)
+            writer = CpHMDLogWriter.openExisting(self.path, sync=self._sync)
             try:
                 for record in iterRecords(self.path, statesAsDict=False):
                     last_step = int(record["step"])
@@ -638,7 +638,7 @@ class FrameLogReporter:
         # So is the trajectory: a log that does not fit it is refused as it was found, with a
         # record that was cut short still in it.
         missing = self._framesWithoutRecord()
-        writer = CpHMDLogWriter.openExisting(self.path, sync=self._sync, checkCRCOnRecover=True)
+        writer = CpHMDLogWriter.openExisting(self.path, sync=self._sync)
         if missing:
             try:
                 states = {str(site.residueIndex): int(site.currentState)

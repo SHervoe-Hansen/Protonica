@@ -31,10 +31,11 @@ Pass a {class}`~protonica.hybrid.HybridGBEngine` as the simulation's `engine`:
 ```python
 from protonica.hybrid import HybridGBEngine
 
-simulation = CpHSimulation(topology, system, integrator, sites, titrationInterval=250,
-                           engine=HybridGBEngine(gbModel="OBC1",               # Amber igb=2
-                                                 saltConcentration=0.1*molar,  # Amber saltcon
-                                                 relaxationSteps=200))         # Amber ntrelax
+engine = HybridGBEngine(gbModel="OBC1",               # Amber igb=2
+                        saltConcentration=0.1*molar,  # Amber saltcon
+                        relaxationSteps=200)          # Amber ntrelax
+simulation = CpHSimulation(topology, system, integrator, sites,
+                           titrationInterval=250, engine=engine)
 ```
 
 These are the defaults, so `HybridGBEngine()` is the same. A sweep costs little, so there can be many. To run the
@@ -106,9 +107,9 @@ most attempts cost a single GB evaluation.
 
 The solute is reassembled across the periodic boundary before it is handed to GB: each molecule is
 made whole along its bonds, and the other molecules (further chains, a ligand) are put, one after another,
-beside the one that they are nearest to. This restores a complex in a box of any shape. Molecules that do
-not stay together, such as two proteins that diffuse freely, have no unique non-periodic image and should
-not be titrated this way.
+beside the one that their atoms come closest to. This restores a complex, in which each molecule touches
+another, as long as there is water between it and its periodic images. Molecules that do not stay together,
+such as two proteins that diffuse freely, have no unique non-periodic image and should not be titrated this way.
 
 ## What must match the calibration
 
@@ -169,14 +170,15 @@ from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompou
                                    calibrateSite)
 from protonica import ReferenceEnergies
 
-simulation = buildSolvatedModelCompound(pdb, forcefield, extraForcefieldFiles=["tip3p.xml"],
-                                    pressure=1.0*bar, equilibrationSteps=50_000,
-                                    engine=HybridGBEngine(), platform=platform,
-                                    # blank: the table under calibration is the one being filled
-                                    referenceEnergies=ReferenceEnergies())
-estimates = calibrateSite(simulation, CalibrationProtocol(equilibrationSteps=25_000,
-                                                    productionSteps=1_000_000,
-                                                    sampleInterval=500, numBootstrap=200))
+simulation = buildSolvatedModelCompound(
+    pdb, forcefield, extraForcefieldFiles=["tip3p.xml"],
+    pressure=1.0*bar, equilibrationSteps=50_000,
+    engine=HybridGBEngine(), platform=platform,
+    # blank: the table under calibration is the one being filled
+    referenceEnergies=ReferenceEnergies())
+protocol = CalibrationProtocol(equilibrationSteps=25_000, productionSteps=1_000_000,
+                               sampleInterval=500, numBootstrap=200)
+estimates = calibrateSite(simulation, protocol)
 ```
 
 `buildSolvatedModelCompound(..., engine=HybridGBEngine())` finds the shipped hybrid reference table

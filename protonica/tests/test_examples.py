@@ -113,6 +113,10 @@ def test_the_lysozyme_script_and_its_analysis_run(tmp_path):
     assert [record["step"] for record in continued["records"]] == [6, 8, 10, 12, 14, 16]
     assert continued["records"][:4] == log["records"]
 
+    # A log that was damaged is moved away, as its error says. And a run that is long enough has nothing left to do.
+    (tmp_path / "protonation_data_pH_3.5.pro").rename(tmp_path / "protonation_data_pH_3.5_first.pro")
+    assert "from step 16" in _run(script, tmp_path, PH="3.5", SWEEPS="5")
+
     # The name of the log is the one the analysis looks for.
     printed = _run(os.path.join(_ROOT, "examples", _ANALYSIS), tmp_path)
     assert "1 logs · pH 3.5 · 18 sites" in printed

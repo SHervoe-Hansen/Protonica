@@ -895,7 +895,7 @@ class CpHSimulation(Simulation):
         simulation.context.setPositions(positions)
         simulation.minimizeEnergy()              # optional, as for any Simulation
         simulation.context.setVelocitiesToTemperature(simulation.temperature)
-        simulation.reporters.append(ProtonationReporter("states.pro", 500, systemName="my_system"))
+        simulation.reporters.append(ProtonationReporter("states.pro", 500))
         simulation.run(500_000)                  # a titration sweep every 500 steps
 
     Collaborators, each owning one concern:

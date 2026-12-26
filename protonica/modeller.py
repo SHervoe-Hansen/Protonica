@@ -1475,9 +1475,12 @@ class CpHModeller(app.Modeller):
         pdb = PDBFile("protein.pdb")
         forcefield = CpHForceField("ff19SB-constph.xml", "amber19/opc.xml")
         modeller = CpHModeller(pdb.topology, pdb.positions)
-        modeller.addTitratableHydrogens(forcefield, residues=["ASP", "GLU", "HIS"], termini=True, pH=7.0)
-        modeller.addSolvent(forcefield, model="opc", padding=1.0*nanometer, ionicStrength=0.15*molar)
-        system = forcefield.createSystem(modeller.topology, nonbondedMethod=PME, constraints=HBonds)
+        modeller.addTitratableHydrogens(forcefield, residues=["ASP", "GLU", "HIS"],
+                                        termini=True, pH=7.0)
+        modeller.addSolvent(forcefield, model="opc", padding=1.0*nanometer,
+                            ionicStrength=0.15*molar)
+        system = forcefield.createSystem(modeller.topology, nonbondedMethod=PME,
+                                         constraints=HBonds)
         sites = modeller.getTitrationSites()
 
     Take the sites after the last change to the structure: a site holds the indices of its atoms,

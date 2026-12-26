@@ -8,7 +8,7 @@ padding, unless the pH is corrected for the box. See [below](protein-box-offset)
 Removing or adding a proton changes the net charge of the simulation box, and under particle-mesh Ewald
 that change must be accounted for. Protonica relies on the uniform neutralizing background of the lattice
 sum: the net charge is left in place, and no ion is added for it. This is the `charge_accumulation` scheme,
-which the bundled reference energies were calibrated in (see {doc}`calibration` and
+in which the bundled reference energies of the NCMC engine were calibrated (see {doc}`calibration` and
 {doc}`titration-settings`).
 
 The net charge that the box has when the run starts is set when it is built. With `neutralize=True`

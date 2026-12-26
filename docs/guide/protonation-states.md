@@ -22,6 +22,9 @@ different channels. Lysine, cysteine, and tyrosine each have two states.
 | `LYS` | 2 | 0 gives 3 (protonated, -NH3+); 1 gives 2 (neutral) |
 | `TYR` | 2 | 0 gives 1 (protonated, -OH); 1 gives 0 (phenolate) |
 | `CYS` | 2 | 0 gives 1 (thiol); 1 gives 0 (thiolate) |
+| C terminus, with ff19SB | 5 | 0 gives 0 (deprotonated); 1 to 4 give 1, as for `AS4` |
+| N terminus, with ff19SB | 2 | 0 gives 3 (-NH3+); 1 gives 2 (neutral) |
+| N terminus that is a proline | 3 | 0 gives 2 (charged); 1 and 2 give 1 (neutral, with either of the two protons) |
 
 ```{raw} html
 <figure class="align-center">
@@ -59,7 +62,7 @@ of titratable protons in the system, and the partial charges a site carries in i
 
 ```python
 protons = simulation.protonation.getTotalProtons()
-charges = simulation.protonation.getCharges(siteIndex)     # current state, in the site's atom order
+charges = simulation.protonation.getCharges(siteIndex)  # in the site's order of atoms
 ```
 
 A {class}`~protonica.reporters.ProtonationReporter` writes the same list of indices to the protonation
@@ -83,8 +86,8 @@ protonated. The state of a single site is chosen on the site object before the s
 the simulation is built in the states its sites hold:
 
 ```python
-sites[0].currentState = 1                                # an index into its list of states (above)
-sites[0].currentState = sites[0].getStateIndex("ASH")    # the same, by the name of the state
+sites[0].currentState = 1                              # an index into its list of states
+sites[0].currentState = sites[0].getStateIndex("ASH")  # the same, by the state's name
 ```
 
 Once the simulation exists, the states are set on it, by index or by name, and are in force at once:
@@ -116,9 +119,10 @@ look:
   build such a system. With that force field let every aspartate and glutamate titrate at low pH, or hold one
   deprotonated with `"ASP"` or `"GLU"` in `variants=`.
 - **His above pH 6.5** is neutral, unless it arrives with both ring protons: then it keeps them, and the charge +1. A
-  histidine that titrated in a structure prepared earlier arrives so. A warning names it, and `"HID"` or `"HIE"` in
-  `variants=` makes it neutral.
+  histidine that titrated in a structure prepared earlier arrives so, and a warning names it. To make it neutral, give it
+  its plain name again if it is called HIP (`residue.name = "HIS"`), and `"HID"` or `"HIE"` in `variants=`.
 
 The same holds for every residue that arrives with its hydrogens: `pH=` places the missing ones and takes none away.
 A structure that was prepared at pH 7 and is prepared again at pH 11 keeps its charged lysines and its neutral
-cysteines, unless they titrate or `variants=` names `"LYN"` for a lysine.
+cysteines, unless they titrate or `variants=` names `"LYN"` for a lysine. Only an aspartate or a glutamate that titrated
+before (AS4, GL4) starts anew: it loses its four protons, gets the form of `pH=`, and a warning names it.

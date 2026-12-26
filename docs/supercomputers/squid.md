@@ -34,7 +34,10 @@ if conda resolves a build for a CUDA newer than the driver, pin `cuda-version` i
 (13.0 at the time of writing). The check needs no job, since the front-end nodes have a Quadro RTX 6000:
 
 ```bash
-python -c "import openmm as mm; print([mm.Platform.getPlatform(i).getName() for i in range(mm.Platform.getNumPlatforms())])"
+python -c "
+import openmm as mm
+print([mm.Platform.getPlatform(i).getName()
+       for i in range(mm.Platform.getNumPlatforms())])"
 ```
 
 must list `CUDA`. The job scripts below activate the environment with `source ~/.bashrc` followed by
@@ -61,7 +64,7 @@ picks the GPU itself:
 ```python
 from protonica import CpHSimulation, replicaPlatform
 
-platform, properties = replicaPlatform()             # the ranks on a node take its GPUs in turn
+platform, properties = replicaPlatform()       # the ranks on a node take its GPUs in turn
 simulation = CpHSimulation(..., platform=platform, platformProperties=properties)
 ```
 
@@ -112,11 +115,13 @@ about three minutes. Give it a directory of its own: the driver goes on with a r
 #PBS -T intmpi
 #PBS -N phremd_test
 #
-# DBG: 10 minutes, up to 2 whole GPU nodes, a short wait. Two nodes on purpose: the launch line must
-# spread the ranks over the nodes, which a 1-node test cannot check. The run itself takes ~3 minutes.
+# DBG: 10 minutes, up to 2 whole GPU nodes, a short wait. Two nodes on purpose: the launch
+# line must spread the ranks over the nodes, which a 1-node test cannot check. The run
+# itself takes ~3 minutes.
 
 cd "$PBS_O_WORKDIR"
-type module >/dev/null 2>&1 || source /etc/profile.d/modules.sh   # batch shells may lack the module command
+# batch shells may lack the module command
+type module >/dev/null 2>&1 || source /etc/profile.d/modules.sh
 module load BaseCPU/2026              # Intel MPI 2021.11, the one mpi4py was built against
 source ~/.bashrc                      # conda's init block
 conda activate protonica
@@ -126,19 +131,26 @@ NODES=$(wc -l < "$PBS_NODEFILE")      # one line per node
 NP=$((NODES * 8))
 echo "$NODES node(s) x 8 GPUs -> $NP replicas, 8 per node"
 nvidia-smi --query-gpu=index,name,driver_version,compute_mode,mig.mode.current --format=csv
-python -c "import openmm as mm; print('OpenMM', mm.__version__, [mm.Platform.getPlatform(i).getName() for i in range(mm.Platform.getNumPlatforms())])"
+python -c "
+import openmm as mm
+print('OpenMM', mm.__version__, [mm.Platform.getPlatform(i).getName()
+                                 for i in range(mm.Platform.getNumPlatforms())])"
 
-# A copy of the driver with sixteen pH values, 0.1 ns of equilibration and 3 minutes in all.
+# A copy of the driver with sixteen pH values: 0.1 ns of equilibration, 3 minutes in all.
 sed -e 's/^ladder = .*/ladder = [-3 + 11 * i \/ 15 for i in range(16)]/' \
     -e 's/^gpusPerNode = .*/gpusPerNode = 8/' \
     -e 's/^equilibrationTime = .*/equilibrationTime = 0.1*nanoseconds/' \
     -e 's/^jobTime = .*/jobTime = 3*minutes/' run_ph_remd.py > run_ph_remd_test.py
 
-# The proof: 8 python processes on 8 DIFFERENT GPUs of this node while it runs, and afterwards 16
-# different "GPU k of <node>" lines, 8 per node (each replica reports its GPU and node when it starts).
-( sleep 60; echo "=== compute apps at 60 s ==="; nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv ) &
+# The proof: 8 python processes on 8 DIFFERENT GPUs of this node while it runs, and
+# afterwards 16 different "GPU k of <node>" lines, 8 per node (each replica reports its
+# GPU and node when it starts).
+( sleep 60; echo "=== compute apps at 60 s ==="
+  nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv ) &
 SECONDS=0
-mpirun -hostfile "$PBS_NODEFILE" -np $NP -ppn 8 python -m mpi4py run_ph_remd_test.py | tee mpirun.out   # same line as production
+# the launch line of the production job
+mpirun -hostfile "$PBS_NODEFILE" -np $NP -ppn 8 \
+    python -m mpi4py run_ph_remd_test.py | tee mpirun.out
 wait
 echo "=== replica -> GPU/node (must be $NP different lines, 8 per node); the run took $SECONDS s ==="
 grep -o 'GPU [0-9] of [^ ]*' mpirun.out | sort | uniq -c
@@ -161,13 +173,14 @@ of 1. The `.e` file must not contain `ranks on this node`.
 #PBS -T intmpi
 #PBS -N phremd
 #
-# The one knob is -b, the number of whole 8-GPU nodes: 1, 2, 3, 4 nodes -> 8, 16, 24, 32 replicas;
-# the driver's ladder must have that many values. -T intmpi because mpi4py in the protonica
-# environment is built against Intel MPI 2021.11 (BaseCPU/2026); launched with OpenMPI's mpirun
-# instead, every rank would believe it is rank 0 of 1.
+# The one knob is -b, the number of whole 8-GPU nodes: 1, 2, 3, 4 nodes -> 8, 16, 24, 32
+# replicas; the driver's ladder must have that many values. -T intmpi because mpi4py in
+# the protonica environment is built against Intel MPI 2021.11 (BaseCPU/2026); launched
+# with OpenMPI's mpirun instead, every rank would believe it is rank 0 of 1.
 
 cd "$PBS_O_WORKDIR"
-type module >/dev/null 2>&1 || source /etc/profile.d/modules.sh   # batch shells may lack the module command
+# batch shells may lack the module command
+type module >/dev/null 2>&1 || source /etc/profile.d/modules.sh
 module load BaseCPU/2026
 source ~/.bashrc                      # conda's init block
 conda activate protonica
@@ -178,11 +191,12 @@ NP=$((NODES * 8))
 echo "$NODES node(s) x 8 GPUs -> $NP replicas, 8 per node"
 nvidia-smi --query-gpu=index,name,driver_version,compute_mode --format=csv
 
-# Not "mpirun ${NQSV_MPIOPTS} ...": with -T intmpi that is "-machinefile <file>" whose lines say
-# "gpuNNNN:76" (76 cores per node), and with a machinefile Intel MPI ignores -ppn, so on more than one
-# node all the ranks land on the first node. SQUID's FAQ: pass $PBS_NODEFILE (one line per node) as
-# -hostfile instead, then -ppn 8 is honoured; NQSV's launcher is still used (it is set through
-# I_MPI_HYDRA_BOOTSTRAP*). The driver stops if it finds anything but 8 ranks on a node.
+# Not "mpirun ${NQSV_MPIOPTS} ...": with -T intmpi that is "-machinefile <file>" whose
+# lines say "gpuNNNN:76" (76 cores per node), and with a machinefile Intel MPI ignores
+# -ppn, so on more than one node all the ranks land on the first node. SQUID's FAQ: pass
+# $PBS_NODEFILE (one line per node) as -hostfile instead, then -ppn 8 is honoured; NQSV's
+# launcher is still used (it is set through I_MPI_HYDRA_BOOTSTRAP*). The driver stops if
+# it finds anything but 8 ranks on a node.
 mpirun -hostfile "$PBS_NODEFILE" -np $NP -ppn 8 python -m mpi4py run_ph_remd.py
 ```
 

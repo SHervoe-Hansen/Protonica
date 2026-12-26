@@ -1255,7 +1255,7 @@ class CpHMDLogWriter:
         *,
         sync: bool = True,
         recover: bool = True,
-        checkCRCOnRecover: bool = False,
+        checkCRCOnRecover: bool = True,
     ) -> "CpHMDLogWriter":
         """
         Open an existing log and position it to append after the last complete record.
@@ -1270,9 +1270,10 @@ class CpHMDLogWriter:
             If ``True``, truncate a torn trailing record (left by a crash mid-append) so new
             records append cleanly; if ``False``, seek to the raw end of the file. A log that is
             damaged before whole records is refused, since they would be cut off with it.
-        checkCRCOnRecover : bool, default=False
-            If ``True``, verify each record's CRC while locating the valid end (see
-            :func:`_find_valid_end`).
+        checkCRCOnRecover : bool, default=True
+            Whether to verify each record's CRC while locating the valid end (see
+            :func:`_find_valid_end`). If ``False``, a record with a wrong byte counts as whole, and a
+            reader, which stops at it, never comes to what is appended behind it.
 
         Returns
         -------

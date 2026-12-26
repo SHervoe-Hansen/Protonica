@@ -13,9 +13,10 @@ The aspartate is simulated at its pKa, 4.0, where it holds its proton half of th
 fraction that the script prints should come out near one half, with the scatter of a run this short.
 
 Most of the work is in the attempts to change the state. Each is a switch of 40 ps of its own, in which the charges
-change step by step while the water follows ({doc}`concepts`), and the script makes about 360 of them. The nanosecond
-of dynamics therefore takes nearly eight million steps in all. That is about twenty minutes on a fast GPU and some hours
-on a few CPU cores. To see it run first, take a zero off the last two `run()` calls.
+change step by step while the water follows ({doc}`concepts`). The script makes about 360 of them in its 520 sweeps: at
+the others the state that is drawn is the one that the aspartate has, and nothing is run. The nanosecond of dynamics
+therefore takes nearly eight million steps in all. That is about twenty minutes on a fast GPU and some hours on a few CPU
+cores. To see it run first, take a zero off the last two `run()` calls.
 
 ## A titration curve
 
@@ -33,6 +34,10 @@ curves = TitrationCurves.fromLogs("titration.pro")
 curves.printTable()                     # the pKa and its error
 curves.plot("titration.png")            # the curve; this one needs matplotlib
 ```
+
+This takes nearly five times as long as the script above: an hour and a half on a fast GPU, and more than a day on a few
+CPU cores. The first 40 % of the records at each pH are left out of the fractions, since the site has to settle at the
+new pH first (`burnin=` of {meth}`~protonica.analysis.TitrationCurves.fromLogs` sets that part).
 
 Let the pH go from two units below the pKa that you expect to two units above it, in steps of one unit or less. Beyond that
 the curve is flat and tells nothing of the pKa. In a shell, `protonica analyze titration.pro` gives the same table
@@ -61,7 +66,7 @@ one by one.
 {class}`~protonica.cphsimulation.CpHSimulation`
 : is OpenMM's `Simulation`, given the sites and the pH. `step(n)` runs `n` steps of dynamics and never changes a
   protonation state. `run(n)` runs `n` steps as well, and makes a titration sweep every `titrationInterval` of
-  them: each site tries to change its state once.
+  them, in which each site gets one chance to change its state.
 
 {class}`~protonica.reporters.ProtonationReporter`
 : records the protonation states, as a trajectory reporter records the coordinates.
@@ -79,7 +84,8 @@ $\Delta G_\text{ref}$ for that combination first (see {doc}`guide/calibration`).
 
 ## A protein
 
-The same script titrates a protein: give it another structure. {doc}`guide/running-cphmd` explains the choices, and
+With another structure the same script titrates a protein. Its last two lines print the first site alone;
+`protonica analyze states.pro` prints them all. {doc}`guide/running-cphmd` explains the choices, and
 the `examples/` folder has two complete scripts for lysozyme, one for a run at each pH
 (`examples/anniversary_hewl/`) and one for {doc}`pH replica exchange <guide/replica-exchange>`
 (`examples/protein_ph_remd/`). In the box of a protein the pKa come out too high by an amount that is known and has to be

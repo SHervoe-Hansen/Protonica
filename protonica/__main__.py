@@ -4,9 +4,9 @@ The ``protonica`` command, for what is done with the files of a run once it is o
 
 .. code-block:: bash
 
-    protonica analyze "replica_*.pro" --out-prefix my_protein   # titration curves and pKa values
-    protonica demux "replica_*.xtc"                             # one trajectory per pH, not per replica
-    protonica exchanges exchange.log                            # swap acceptance and round trips
+    protonica analyze "replica_*.pro" --out-prefix lysozyme  # titration curves, pKa values
+    protonica demux "replica_*.xtc"                          # one trajectory per pH
+    protonica exchanges exchange.log                         # swap acceptance and round trips
 
 ``protonica <command> --help`` describes a command. ``python -m protonica`` is the same, where the script is
 not on the path. Each of them is also a function: :meth:`protonica.analysis.TitrationCurves.fromLogs`,

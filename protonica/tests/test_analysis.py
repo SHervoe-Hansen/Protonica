@@ -189,6 +189,126 @@ def test_the_error_of_a_pka_from_records_is_the_scatter_of_repeated_runs():
     assert 0.55 < np.mean(abs(np.array(found) - 4.2) < told) < 0.85
 
 
+@pytest.mark.stochastic
+@pytest.mark.parametrize("exchange", [False, True], ids=["runs", "exchange"])
+def test_the_error_of_a_slow_site_is_the_scatter_of_repeated_runs(exchange):
+    # Of eleven runs, or of an exchange of as many replicas, in which the site changes its state some twenty times in all.
+    # The blocks look alike then, and do not show how little that is: the true pKa was within two errors in 7 of 10 only.
+    pH, repeats, rng = np.arange(2.0, 7.1, 0.5), 150, np.random.default_rng(12)
+    ratio = 10.0 ** (4.3 - pH)
+    state = rng.random((repeats, pH.size)) < ratio / (1.0 + ratio)
+    series, changes = np.empty((1000, *state.shape), dtype=bool), np.zeros(repeats, dtype=int)
+    for record in range(1000):
+        flip = rng.random(state.shape) < 0.008 * np.where(state, np.minimum(1.0, 1.0 / ratio), np.minimum(1.0, ratio))
+        state ^= flip
+        changes += flip.sum(axis=1)
+        series[record] = state
+        for low in range(record % 2, pH.size - 1, 2) if exchange else ():
+            more = state[:, low + 1].astype(int) - state[:, low]                  # protons at the higher pH
+            swap = rng.random(repeats) < 10.0 ** (0.5 * np.minimum(more, 0))
+            state[swap, low], state[swap, low + 1] = state[swap, low + 1], state[swap, low]
+    off, told = [], []
+    for repeat in range(repeats):
+        site = SiteCurve("3", "AS4", 4, "A", numChanges=int(changes[repeat]))
+        for at, flags in zip(pH, series[:, repeat].T):
+            stats = blockAverage(flags.astype(int).tolist())
+            site.points.append(CurvePoint(float(at), stats["f"], stats["sem"], stats["n_transitions"], stats["n_kept"],
+                                          stats["verdict"], stats["blocks"]))
+        TitrationCurves([site], pH.tolist(), 11, 0.4)
+        off.append(abs(site.pKa - 4.3)), told.append(site.pKaSD)
+    off, told = np.array(off)[np.isfinite(told)], np.array(told)[np.isfinite(told)]
+    assert 15 < np.median(changes) < 25 and off.size > 0.95 * repeats
+    assert 0.6 < np.mean(off < told) < 0.92 and np.mean(off < 2.0 * told) > 0.9
+    assert np.median(told) < 1.5 * math.sqrt(np.mean(off ** 2))
+
+
+def test_the_error_of_a_pka_is_no_smaller_than_the_number_of_changes_allows():
+    # The points say 0.01 each, and there are 1000 records behind each of them.
+    points = (2.0, 0.99, 90), (3.0, 0.91, 90), (4.0, 0.5, 90), (5.0, 0.09, 90), (6.0, 0.01, 90)
+    alone, spread = _curve(*points).pKaSD, 1000 * sum(fraction * (1.0 - fraction) for _, fraction, _ in points)
+    assert alone < 0.02
+    # 60 % of the changes are after the burn-in. The last number is the one of independent records: two for each unit
+    # of their variance, and the error is that of so many of them.
+    independent = round(2.0 * spread / 0.6)
+    for changes in (6, 40, independent):
+        told = _curve(*points, changes=changes)
+        assert told.pKaSD == pytest.approx(math.sqrt(4.0 / (0.6 * changes) - 1.0 / spread) / math.log(10.0))
+        assert told.pKaSD > alone and told.pKa == _curve(*points).pKa
+    assert told.pKaSD == pytest.approx(1.0 / (math.log(10.0) * math.sqrt(spread)), rel=0.01)
+    assert _curve(*points, changes=100 * independent).pKaSD == alone
+    # The scatter of a handful is no measure of anything.
+    few = _curve(*points, changes=5)
+    assert few.pKa == told.pKa and math.isnan(few.pKaSD)
+    assert few.note == "5 changes of state in all logs, too few for an error"
+    assert _curve(*points, changes=1).note == "1 change of state in all logs, too few for an error"
+
+
+def _exchange(folder, shares, records=2000, seed=5):
+    """
+    The logs of an exchange whose replicas go through all pH values, and at each of them hold the proton of the acid
+    in the share of the records that ``shares`` has for that replica and that pH. A new state is drawn for every record.
+    """
+    rng = np.random.default_rng(seed)
+    replicas, ladder = len(shares), len(shares[0])
+    for replica in range(replicas):
+        at = [(replica + step // 20) % ladder for step in range(records)]
+        _write(folder / f"replica_{replica}.pro", [(step + 1, 2.0 + rung, {"3": int(rng.random() < shares[replica][rung]), "7": 0})
+                                                   for step, rung in enumerate(at)])
+    return next(site for site in TitrationCurves.fromLogs(str(folder / "*.pro"), burnin=0.0).sites if site.residueId == "3")
+
+
+def test_the_error_of_a_pka_knows_that_the_replicas_differ(tmp_path):
+    # The protein of every other replica has a shape in which the acid holds its proton better, by one unit, and keeps
+    # it to the end. The acid changes its state all the time, and all blocks and points lie on the same curve.
+    pH = np.arange(2.0, 7.0)
+    (tmp_path / "alike").mkdir(), (tmp_path / "apart").mkdir()
+    alike = _exchange(tmp_path / "alike", [0.5 * (hill(pH, 3.5, 1.0) + hill(pH, 4.5, 1.0))] * 5)
+    apart = _exchange(tmp_path / "apart", [hill(pH, 3.5 + replica % 2, 1.0) for replica in range(5)])
+    assert alike.pKaSD < 0.05 and apart.pKaSD > 0.2
+    # Two of the five are one unit above the others: the mean of five such values has this error.
+    assert apart.pKaSD == pytest.approx(math.sqrt(0.4 * 0.6 / 4), rel=0.25)
+    assert alike.numChanges > 1000 and apart.numChanges > 1000 and not apart.note
+    assert apart.pKa == pytest.approx(alike.pKa, abs=0.2)
+
+
+def test_the_error_from_the_replicas_is_that_of_the_sum_of_what_each_has_more():
+    site = SiteCurve("3", "AS4", 4, "A", [CurvePoint(4.0, 0.5, 0.01, 90, 1000, ""), CurvePoint(5.0, 0.2, 0.01, 90, 500, ""),
+                                         CurvePoint(6.0, math.nan, math.nan, 0, 0, "")])
+    assert site._spreadError() == 0.0                                                    # (not from logs)
+    site._beyond = [30.0, -20.0, -10.0]
+    assert site._spreadError() == pytest.approx(math.sqrt(1.5 * 1400.0) / (math.log(10.0) * (250.0 + 80.0)))
+    site._beyond = [30.0]
+    assert site._spreadError() == 0.0
+
+
+def test_a_log_whose_records_are_all_in_the_burn_in_is_no_replica(tmp_path):
+    # Three replicas, and a log that ends before the burn-in does.
+    rng = np.random.default_rng(8)
+    for replica in range(3):
+        _write(tmp_path / f"replica_{replica}.pro",
+               [(step, 3.0 + (replica + step) % 3, {"3": int(rng.random() < (0.9, 0.5, 0.1)[(replica + step) % 3]), "7": 0})
+                for step in range(20, 1000)])
+    before = TitrationCurves.fromLogs(str(tmp_path / "*.pro"), burnin=0.4).sites[0]
+    _write(tmp_path / "replica_9.pro", [(step, 3.0 + step % 3, {"3": 1, "7": 0}) for step in range(1, 20)])
+    after = TitrationCurves.fromLogs(str(tmp_path / "*.pro"), burnin=0.4).sites[0]
+    assert len(before._beyond) == len(after._beyond) == 3
+
+
+def test_blocks_that_agree_by_chance_do_not_make_a_point_exact():
+    assert blockAverage([0, 1, 1, 0], burnin=0.0)["sem"] == pytest.approx(0.25)          # 0 before
+    assert blockAverage([0, 1] * 60, burnin=0.0)["sem"] == pytest.approx(0.5 * math.sqrt(1 / 119 - 1 / 120))
+    assert blockAverage([1] * 60, burnin=0.0)["sem"] == 0.0                              # (all or nothing has none)
+    # Two halves of 30 and 31 records cannot agree, which is no drift.
+    assert blockAverage([0, 1] * 30 + [0], burnin=0.0)["verdict"] == "equilibrated within error"
+    # The curve went through the point in the middle, and the pKa was 4.000 +- 0.001.
+    stats = [_average([records]) for records in ([1, 1, 1, 1], [1, 1, 0, 1], [0, 1, 1, 0], [0, 1, 0, 0], [0, 0, 0, 0])]
+    assert fitHill(range(2, 7), [own["f"] for own in stats], [own["sem"] for own in stats])[1] > 0.15
+
+
+def test_the_curve_far_from_its_pka_is_a_number_without_a_warning(recwarn):
+    assert hill([7.0, -400.0], -200.0, 5.0) == pytest.approx([0.0, 1.0], abs=1e-12) and not recwarn
+
+
 def test_a_point_on_a_plateau_does_not_make_the_error():
     # The site left the plateau once in all its run, so the error of that point is as small as its fraction. The curve
     # passes the point at many times this error, and close by.
@@ -813,7 +933,7 @@ def test_a_comparison_leaves_out_and_names_what_was_not_sampled(tmp_path, capsys
     curves.printTable(reference)
     printed = capsys.readouterr().out
     assert "vs reference over 1 sites:  MAE 0.50" in printed
-    assert "not compared, for want of a pKa within the sampled pH:  AS4 11 (A), AS4 12 (A), AS4 14 (A)\n" in printed
+    assert "not compared, since nothing tells how far off they are:  AS4 11 (A), AS4 12 (A), AS4 14 (A)\n" in printed
     assert [("+" in line.split("note")[0].split("barely")[0]) for line in printed.splitlines() if line.startswith("  AS4")] == \
         [True, False, False, False, False]
     curves.writeJSON(str(tmp_path / "pka.json"), reference)
@@ -827,6 +947,17 @@ def test_a_comparison_leaves_out_and_names_what_was_not_sampled(tmp_path, capsys
     assert "vs reference" not in capsys.readouterr().out
     curves.printTable({10: 4.0})
     assert "not compared" not in capsys.readouterr().out
+
+
+def test_a_comparison_leaves_out_a_site_that_hardly_ever_changed_its_state():
+    # Such a pKa was off by one to two units where all replicas had begun with the proton.
+    curves = _titrated(3)
+    for site, changes in zip(curves.sites, (5, 6, None)):
+        site.numChanges = changes
+    curves = TitrationCurves(curves.sites, curves.pHValues, 8, 0.4)
+    assert [math.isfinite(site.pKa) for site in curves.sites] == [True] * 3
+    assert curves.compare({10: 2.5, 11: 4.0, 12: 4.0}) == {"n": 2, "mae": pytest.approx(0.5), "rmse": pytest.approx(0.5),
+                                                           "leftOut": ["AS4 10 (A)"]}
 
 
 def test_drawing_leaves_the_plots_of_the_session_alone(tmp_path):
@@ -908,7 +1039,8 @@ def test_the_exchanges_of_a_replica_exchange_are_no_changes_of_state(tmp_path, c
     if changes == 0:
         assert math.isnan(site.pKa) and site.note == "no change of state in any log"
     else:
-        assert math.isfinite(site.pKa) and site.note.startswith("under-sampled: 4 changes of state in all logs")
+        assert math.isfinite(site.pKa) and math.isnan(site.pKaSD)
+        assert site.note.startswith("4 changes of state in all logs, too few for an error")
 
 
 def test_the_note_names_the_points_that_decide_the_pka_and_are_not_sampled():
@@ -975,7 +1107,7 @@ def test_command_line_prints_the_fractions_of_less_than_three_ph(tmp_path, capsy
     assert main([str(log), "--out-prefix", str(tmp_path / "out")]) == 0
     printed = capsys.readouterr().out
     rows = [line.split() for line in printed.splitlines()]
-    assert ["AS4", "4", "(A)", "4", "0.500", "±0.000", "119", "equilibrated", "within", "error"] in rows
+    assert ["AS4", "4", "(A)", "4", "0.500", "±0.004", "119", "equilibrated", "within", "error"] in rows
     assert ["CYS", "8", "(A)", "4", "1.000", "±0.000", "0", "UNDER-SAMPLED", "(0", "transitions)"] in rows
     assert "A pKa needs the fractions at three pH values or more." in printed and "Hill" not in printed
     points = [site["curve"][0] for site in json.loads((tmp_path / "out_pka.json").read_text())["sites"]]

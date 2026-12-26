@@ -45,16 +45,16 @@ from openmm.unit import *
 from protonica import *
 
 comm = MPI.COMM_WORLD
-ladder = [1, 2, 3, 4, 5, 6, 7, 8]                   # one pH per rank
-platform, properties = replicaPlatform()            # a GPU for each rank
+ladder = [1, 2, 3, 4, 5, 6, 7, 8]         # one pH per rank: rank r starts at ladder[r]
+platform, properties = replicaPlatform()  # a GPU for each rank
 simulation = CpHSimulation(topology, system, integrator, sites, titrationInterval=5000,
                            platform=platform, platformProperties=properties)
-...                                                 # minimized and equilibrated as usual
+...                                       # minimize, equilibrate with step(): no pH yet
 
-remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log")    # rank r: ladder[r]
+remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log")
 simulation.reporters.append(ProtonationReporter(f"replica_{comm.rank}.pro", 5000))
-remd.run(5_000_000)                 # 10 ns: every 5000 steps a sweep, then a round of swaps
-print(remd.acceptance)              # swap acceptance per neighbor pair
+remd.run(5_000_000)               # 10 ns: every 5000 steps a sweep, then a round of swaps
+print(remd.acceptance)            # swap acceptance per neighbor pair
 ```
 
 The switches decide how long that takes. A sweep makes one of 40 ps for {ref}`somewhat more than half of the sites
@@ -63,7 +63,8 @@ dynamics.
 
 `examples/protein_ph_remd/run_ph_remd.py` is a complete script, for lysozyme. It uses the legacy
 {doc}`hybrid engine <hybrid-solvent>`, whose attempts cost a small part of a switch, and goes at that engine's pace: a sweep
-and a round of swaps every 250 steps, for 150 ns. Its comments say what to change for the default engine.
+and a round of swaps every 250 steps, for 150 ns. Its comments say what to change for NCMC switches, there with
+`freeze=None`, so that the protein relaxes in them as well.
 
 `remd.run(n)` is the simulation's own `run(n)` with the swaps added: `n` steps of dynamics, a
 titration sweep whenever the step count reaches a multiple of the simulation's `titrationInterval`,
@@ -143,9 +144,10 @@ log describes frame $i$ of the trajectory.
 
 ```python
 remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log")
-simulation.reporters.append(FrameLogReporter(XTCReporter(f"replica_{comm.rank}.xtc", 5000),
-                                             f"replica_{comm.rank}.frames.pro"))
-simulation.reporters.append(ProtonationReporter(f"replica_{comm.rank}.pro", 5000))
+name = f"replica_{comm.rank}"
+simulation.reporters.append(FrameLogReporter(XTCReporter(f"{name}.xtc", 5000),
+                                             f"{name}.frames.pro"))
+simulation.reporters.append(ProtonationReporter(f"{name}.pro", 5000))
 remd.run(5_000_000)
 ```
 
@@ -208,7 +210,7 @@ trajectory library needs:
 from protonica.demux import planDemux
 
 plan = planDemux([f"replica_{r}.frames.pro" for r in range(8)])
-replica, frame = plan.source(5)     # frame t at pH plan.ladder[5] is frame[t] of replica[t]
+replica, frame = plan.source(5)   # frame t at pH plan.ladder[5] is frame[t] of replica[t]
 ```
 
 ## The exchange log
@@ -269,22 +271,23 @@ many swaps were tried and accepted. One script serves the first job and all that
 ```python
 from os.path import exists
 
-continued, job = exists("exchange.log"), 1                 # is there a run to go on with?
-while exists(f"job{job}_replica_0.pro"):                   # the jobs count themselves
+continued, job = exists("exchange.log"), 1        # is there a run to go on with?
+while exists(f"job{job}_replica_0.pro"):          # the jobs count themselves
     job += 1
 continued, job = comm.bcast((continued, job))
 
-simulation = ...                                           # build as before
-restart = f"replica_{comm.rank}.chk"                       # every replica has a file of its own
+simulation = ...                                  # build as before
+restart = f"replica_{comm.rank}.chk"              # every replica has a file of its own
 if continued:
     simulation.loadCheckpoint(restart)
 else:
-    ...                                                    # minimize and equilibrate
+    ...                                           # minimize and equilibrate
     simulation.saveCheckpoint(restart)
 
 remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log", resume=continued)
-name = f"job{job}_replica_{comm.rank}"                     # and every job writes output of its own
-simulation.reporters.append(FrameLogReporter(XTCReporter(f"{name}.xtc", 5000), f"{name}.frames.pro"))
+name = f"job{job}_replica_{comm.rank}"            # and every job writes output of its own
+simulation.reporters.append(FrameLogReporter(XTCReporter(f"{name}.xtc", 5000),
+                                             f"{name}.frames.pro"))
 simulation.reporters.append(ProtonationReporter(f"{name}.pro", 5000))
 
 remd.runForClockTime(23.5*hours, checkpointFile=restart, checkpointInterval=1*hours)

@@ -14,9 +14,11 @@ $\psi$, number $N_s$), the solvent (coordinates $\mathbf{X}$, number $N_w$), and
 (coordinates $\mathbf{R}$, number $N_{\mathrm{H}^+}$). The grand canonical partition function is
 
 $$
-\Omega(\mu_s,\mu_w,\mu_{\mathrm{H}^+},V,T) = \sum_{N_s,N_w,N_{\mathrm{H}^+}} \int d\psi \int d\mathbf{X}
-\int d\mathbf{R}\; \frac{1}{N_s!\,N_w!\,N_{\mathrm{H}^+}!}\,
-e^{-\beta U(\psi,\mathbf{X},\mathbf{R}) + \beta\mu_s N_s + \beta\mu_w N_w + \beta\mu_{\mathrm{H}^+} N_{\mathrm{H}^+}},
+\begin{aligned}
+\Omega(\mu_s,\mu_w,\mu_{\mathrm{H}^+},V,T) = {} & \sum_{N_s,N_w,N_{\mathrm{H}^+}} \frac{1}{N_s!\,N_w!\,N_{\mathrm{H}^+}!}
+\int d\psi \int d\mathbf{X} \int d\mathbf{R} \\
+& \times e^{-\beta U(\psi,\mathbf{X},\mathbf{R}) + \beta\mu_s N_s + \beta\mu_w N_w + \beta\mu_{\mathrm{H}^+} N_{\mathrm{H}^+}},
+\end{aligned}
 $$
 
 in which $\beta = 1/k_\mathrm{B}T$ is the inverse temperature, a convention kept throughout the theory

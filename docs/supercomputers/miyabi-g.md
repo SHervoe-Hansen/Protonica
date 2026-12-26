@@ -38,7 +38,7 @@ through the `nvidia/25.9` and `nv-hpcx/25.9` modules Miyabi loads by default, an
 ```bash
 git clone git@github.com:SHervoe-Hansen/Protonica.git
 cd Protonica
-mamba env create -f environment.yml   # OpenMM from conda-forge, the linux-aarch64 CUDA build
+mamba env create -f environment.yml   # OpenMM from conda-forge, built for CUDA
 conda activate protonica
 pip install -e .
 OMPI_CC=gcc MPICC=$(which mpicc) pip install --no-binary=mpi4py mpi4py
@@ -56,7 +56,7 @@ The test suite runs on the login node, on the CPU, in less than ten minutes. The
 threads, which are enough:
 
 ```bash
-OPENMM_CPU_THREADS=2 pytest -q -m 'not slow'      # some 2800 tests; those that need CUDA are skipped
+OPENMM_CPU_THREADS=2 pytest -q -m 'not slow'  # some 2800 tests; the CUDA ones are skipped
 ```
 
 The login nodes have no GPU, so OpenMM's platform list there is `['Reference', 'CPU']` and the CUDA
@@ -141,8 +141,9 @@ three minutes. Give it a directory of its own: the driver goes on with a run tha
 #PBS -N phremd_test
 #PBS -j oe
 #
-# debug-g: up to 16 nodes for 30 minutes, a wait of minutes to an hour. Two nodes on purpose: the launch line
-# must put one rank on each node, which a 1-node test cannot check. The run itself takes ~3 minutes.
+# debug-g: up to 16 nodes for 30 minutes, a wait of minutes to an hour. Two nodes on
+# purpose: the launch line must put one rank on each node, which a 1-node test cannot
+# check. The run itself takes ~3 minutes.
 
 cd "$PBS_O_WORKDIR"                   # PBS starts the job in $HOME
 source ~/.bashrc                      # conda's init block
@@ -152,17 +153,23 @@ export UCX_WARN_UNUSED_ENV_VARS=n     # silences a harmless UCX warning every ra
 NODES=$(wc -l < "$PBS_NODEFILE")      # one line per node with mpiprocs=1
 echo "$NODES node(s) x 1 GH200 -> $NODES replicas, one per node:"; cat "$PBS_NODEFILE"
 nvidia-smi --query-gpu=index,name,driver_version,compute_mode --format=csv
-python -c "import openmm as mm; print('OpenMM', mm.__version__, [mm.Platform.getPlatform(i).getName() for i in range(mm.Platform.getNumPlatforms())])"
+python -c "
+import openmm as mm
+print('OpenMM', mm.__version__, [mm.Platform.getPlatform(i).getName()
+                                 for i in range(mm.Platform.getNumPlatforms())])"
 
-# A copy of the driver with two pH values, one GPU per node, 0.1 ns of equilibration and 3 minutes in all.
+# A copy of the driver with two pH values and one GPU per node: 0.1 ns of equilibration,
+# 3 minutes in all.
 sed -e 's/^ladder = .*/ladder = [2, 6]/' \
     -e 's/^gpusPerNode = .*/gpusPerNode = 1/' \
     -e 's/^equilibrationTime = .*/equilibrationTime = 0.1*nanoseconds/' \
     -e 's/^jobTime = .*/jobTime = 3*minutes/' run_ph_remd.py > run_ph_remd_test.py
 
-# The proof: one python process on this node's GPU while it runs, and afterwards one "GPU 0 of <node>"
-# line per node, all different (each replica reports its GPU and node when it starts).
-( sleep 45; echo "=== compute apps on $(hostname) at 45 s ==="; nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv ) &
+# The proof: one python process on this node's GPU while it runs, and afterwards one line
+# "GPU 0 of <node>" per node, all different (each replica reports its GPU and node when it
+# starts).
+( sleep 45; echo "=== compute apps on $(hostname) at 45 s ==="
+  nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv ) &
 SECONDS=0
 mpirun -n "$NODES" python -m mpi4py run_ph_remd_test.py | tee mpirun.out     # same line as production
 wait
@@ -188,9 +195,10 @@ GPU`.
 #PBS -N phremd
 #PBS -j oe
 #
-# The one knob is select=N, the number of nodes: N nodes -> N replicas, and the driver's ladder
-# must have N values, with gpusPerNode = 1. regular-g sorts jobs by size into small-g (1-16 nodes),
-# medium-g (17-64) and large-g (65-128), all limited to 48 h. The driver stops after its jobTime.
+# The one knob is select=N, the number of nodes: N nodes -> N replicas, and the driver's
+# ladder must have N values, with gpusPerNode = 1. regular-g sorts jobs by size into
+# small-g (1-16 nodes), medium-g (17-64) and large-g (65-128), all limited to 48 h. The
+# driver stops after its jobTime.
 
 cd "$PBS_O_WORKDIR"                   # PBS starts the job in $HOME
 source ~/.bashrc                      # conda's init block
@@ -201,9 +209,10 @@ NODES=$(wc -l < "$PBS_NODEFILE")      # one line per node with mpiprocs=1
 echo "$NODES node(s) x 1 GH200 -> $NODES replicas"
 nvidia-smi --query-gpu=index,name,driver_version --format=csv
 
-# mpiprocs=1 maps one rank per node, so -n $NODES puts one on each. Never add "-x VAR" to this
-# line: PBS exports OMPI_MCA_mca_base_env_list into every job, and mpirun aborts when the two are
-# mixed. Write "env VAR=value python ..." instead: an export in this script reaches the first node only.
+# mpiprocs=1 maps one rank per node, so -n $NODES puts one on each. Never add "-x VAR" to
+# this line: PBS exports OMPI_MCA_mca_base_env_list into every job, and mpirun aborts when
+# the two are mixed. Write "env VAR=value python ..." instead: an export in this script
+# reaches the first node only.
 mpirun -n "$NODES" python -m mpi4py run_ph_remd.py
 ```
 

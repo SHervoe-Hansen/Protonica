@@ -8,7 +8,7 @@ what differs; {doc}`../quickstart` shows it in one piece.
 |---|---|---|
 | Import | `from openmm.app import *` | `from protonica import *` as well |
 | Force field | `ForceField("amber14-all.xml", ...)` | `CpHForceField("amber10-constph.xml", "tip3p.xml")` |
-| Hydrogens | `modeller.addHydrogens(forcefield, pH=7.0)` | `modeller.addTitratableHydrogens(forcefield)` |
+| Hydrogens | `modeller.addHydrogens(forcefield)` | `modeller.addTitratableHydrogens(forcefield)` |
 | Solvent, `System` | `addSolvent(...)`, `createSystem(...)` | the same; ions need a file of their own (below) |
 | Titration sites | | `modeller.getTitrationSites()`, after the last change to the structure |
 | Integrator | `LangevinMiddleIntegrator(...)` | the same; no other kind is taken |
@@ -90,10 +90,10 @@ methods return is a plain number, in the unit that their description names.
 The states and the energies that a move is decided with are read and changed on the simulation:
 
 ```python
-simulation.getProtonationStates(asNames=True)      # ["ASP", "HID", ...], one for each site
-simulation.setProtonationState(0, "ASH")           # of the first site
-simulation.getTitrationStatistics()                # moves tried and accepted
-simulation.getReferenceEnergy("AS4")               # kJ/mol
+simulation.getProtonationStates(asNames=True)     # ["ASP", "HID", ...], one for each site
+simulation.setProtonationState(0, "ASH")          # of the first site
+simulation.getTitrationStatistics()               # moves tried and accepted
+simulation.getReferenceEnergy("AS4")              # kJ/mol
 simulation.getReferencePKa("AS4")
 ```
 

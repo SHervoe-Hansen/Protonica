@@ -22,8 +22,8 @@ from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompou
                                    calibrateSite, hybridChargingFreeEnergy)
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
-from protonica.hybrid import (GB_GROUP, NONBONDED_GROUP, _SoluteImager, _nearestImage, GBSoluteModel, HybridGBMove,
-                              HybridGBEngine, debyeKappa, resolveGBModel, selectGBSoluteAtoms)
+from protonica.hybrid import (GB_GROUP, NONBONDED_GROUP, _SoluteImager, _closestApproach, _nearestImage, GBSoluteModel,
+                              HybridGBMove, HybridGBEngine, debyeKappa, resolveGBModel, selectGBSoluteAtoms)
 from protonica.integrator import createCpHMDIntegrator
 from protonica.modeller import CpHModeller
 from protonica.moves import Proposal, MoveSet
@@ -344,13 +344,14 @@ def test_the_nearest_image_is_the_shortest_of_all(shape):
 
 
 @pytest.mark.parametrize("shape", sorted(_BOXES))
-@pytest.mark.parametrize("sizes", [(20, 20), (20, 20, 20), (20, 24, 20)], ids=str)
+@pytest.mark.parametrize("sizes", [(20, 20), (20, 20, 20), (20, 24, 20), (30, 28, 4)], ids=str)
 def test_a_complex_is_put_back_together_in_a_box_of_any_shape(sizes, shape):
     """
     Straight molecules in a row, end to end, in the box that ``addSolvent(padding=1 nm)`` gives them, turned
     every way and with every atom in some other cell. The neighbors are up to 0.45 box lengths apart, where
     wrapping by one box vector after another is not enough, and the two ends of three are more than half a box
-    apart. The largest molecule, which is in place first, is at one end or in the middle.
+    apart. The largest molecule, which is in place first, is at one end or in the middle. A short one at the end
+    of the row can have its center nearer to an image of the first than to its neighbor.
     """
     rng = np.random.default_rng(6)
     molecule = np.repeat(np.arange(len(sizes)), sizes)
@@ -364,6 +365,134 @@ def test_a_complex_is_put_back_together_in_a_box_of_any_shape(sizes, shape):
         turned = row @ turn
         whole = imager(turned + rng.integers(-2, 3, size=row.shape) @ box, box)
         assert whole - whole[0] == pytest.approx(turned - turned[0], abs=1e-9)
+
+
+def _compact(rng, radius, number):
+    """A round molecule: its atoms, from the middle outwards, and a bond from each to the nearest one before it."""
+    x = rng.normal(size=(number, 3))
+    x *= radius * np.cbrt(np.sort(rng.random(number)))[:, None] / np.linalg.norm(x, axis=1)[:, None]
+    return x, [(int(np.argmin(np.linalg.norm(x[:atom] - x[atom], axis=1))), atom) for atom in range(1, number)]
+
+
+def _chains_with_arms(rng):
+    """Two round chains whose arms of 3 nm lie side by side: the centers are farther apart than two images."""
+    arm = np.linspace(1.6, 4.6, 24)[:, None] * [1.0, 0.0, 0.0] + [0.0, 0.25, 0.0]
+    molecules = []
+    for turn, at in (([1, 1, 1], [0.0, 0.0, 0.0]), ([-1, -1, 1], [6.2, 0.0, 0.0])):
+        x, bonds = _compact(rng, 1.5, 200)
+        nearest = int(np.argmin(np.linalg.norm(x - arm[0], axis=1)))
+        molecules.append((np.concatenate([x, arm]) * turn + at,
+                          bonds + [(nearest, 200)] + [(atom, atom + 1) for atom in range(200, 223)]))
+    return molecules
+
+
+def _chains_and_a_ligand(rng, atoms=200):
+    """Two round chains that touch, and a small molecule on the second, on a side that is turned away from the first."""
+    while True:
+        side = rng.normal(size=3)
+        side /= np.linalg.norm(side)
+        if side[0] > 0.3:
+            break
+    first, second, ligand = _compact(rng, 1.7, atoms), _compact(rng, 1.6, atoms - 20), _compact(rng, 0.35, 20)
+    second_at = np.array([3.4, 0.0, 0.0])
+    return [first, (second[0] + second_at, second[1]), (ligand[0] + second_at + 2.0 * side, ligand[1])]
+
+
+def _chains_that_a_third_holds_together(_rng):
+    """Two long chains side by side, 2.2 nm apart, and a short one between them near their ends. An image of the second
+    can be nearer to the first than 2.2 nm."""
+    def straight(number, start, along):
+        return (np.array(start) + 0.15 * np.arange(number)[:, None] * np.array(along),
+                [(atom, atom + 1) for atom in range(number - 1)])
+    return [straight(30, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]), straight(28, [0.0, 2.2, 0.0], [1.0, 0.0, 0.0]),
+            straight(13, [4.0, 0.2, 0.0], [0.0, 1.0, 0.0])]
+
+
+@pytest.mark.parametrize("shape", sorted(_BOXES))
+@pytest.mark.parametrize("molecules, turns", [(_chains_with_arms, 40), (_chains_and_a_ligand, 40),
+                                              (_chains_that_a_third_holds_together, 40),
+                                              (lambda rng: _chains_and_a_ligand(rng, atoms=1500), 10)],
+                         ids=["arms", "ligand", "bridge", "many atoms"])
+def test_a_molecule_is_put_beside_the_one_that_it_touches(molecules, turns, shape):
+    # The one whose center is the nearest, with those of all images, was another in up to half of the turns.
+    rng = np.random.default_rng(3)
+    for _ in range(turns):
+        parts, bonds, x = molecules(rng), [], np.empty((0, 3))
+        for own, own_bonds in parts:
+            bonds += [(first + len(x), second + len(x)) for first, second in own_bonds]
+            x = np.concatenate([x, own])
+        turn, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+        x = (x - 0.5 * (x.min(axis=0) + x.max(axis=0))) @ turn
+        box = (2.0 * np.linalg.norm(x, axis=1).max() + 1.0) * _BOXES[shape]
+        whole = _SoluteImager(len(x), bonds)(x + rng.integers(-2, 3, size=x.shape) @ box, box)
+        assert whole - whole[0] == pytest.approx(x - x[0], abs=1e-9)
+
+
+def test_a_solute_that_has_not_moved_is_not_put_together_again(monkeypatch):
+    system, topology, positions, box, sites = _two_molecule_solute()
+    gb = GBSoluteModel(system, topology, sites, HybridGBEngine(), platform=REFERENCE)
+    calls, imager = [], gb._imager
+    monkeypatch.setattr(gb, "_imager", lambda x, vectors: calls.append(0) or imager(x, vectors))
+    energies = []
+    for shift, given, number in ((0.0, box, 1), (0.0, box, 1), (0.1, box, 2), (0.0, box, 3), (0.0, 1.01 * box, 4),
+                                 (0.0, None, 4), (0.0, box, 5)):
+        moved = positions.copy()
+        moved[0, 0] += shift
+        gb.setPositions(moved, given)
+        energies.append(gb.energy())
+        assert len(calls) == number
+    assert energies[2] != pytest.approx(energies[0], abs=1e-3)
+    assert [energies[number] for number in (1, 3, 4, 5, 6)] == pytest.approx([energies[0]] * 5)
+
+
+@pytest.mark.parametrize("where", ["put together", "loaded"])
+def test_a_solute_is_loaded_again_after_an_interruption(monkeypatch, where):
+    # The coordinates counted as loaded, and the energies went on being those of the ones before.
+    system, topology, positions, box, sites = _two_molecule_solute()
+    gb = GBSoluteModel(system, topology, sites, HybridGBEngine(), platform=REFERENCE)
+    moved = positions.copy()
+    moved[0, 0] += 0.1
+    right = []
+    for own in (moved, positions):
+        gb.setPositions(own, box)
+        right.append(gb.energy())
+    assert right[0] != pytest.approx(right[1], abs=1e-3)
+    context = gb.context
+
+    class Interrupted:
+        def __getattr__(self, name):
+            return getattr(context, name)
+
+        def setPositions(self, x):
+            context.setPositions(x)                 # Ctrl-C is noticed as a call returns
+            raise KeyboardInterrupt
+
+    def interrupted(x, vectors):
+        raise KeyboardInterrupt
+
+    for own, energy in ((moved, right[0]), (positions, right[1])):
+        gb.setPositions(positions, box)
+        with monkeypatch.context() as patch:
+            patch.setattr(gb, *(("_imager", interrupted) if where == "put together" else ("context", Interrupted())))
+            with pytest.raises(KeyboardInterrupt):
+                gb.setPositions(moved, box)
+        assert gb.energy() == pytest.approx(right[where == "put together"])           # of what the Context holds
+        gb.setPositions(own, box)
+        for told in (gb.energy(), gb.energy({NONBONDED_GROUP, GB_GROUP})):          # (the second is not kept)
+            assert told == pytest.approx(energy)
+
+
+@pytest.mark.parametrize("sizes, compared", [((10, 20), (10, 20)), ((30_000, 1), (15_000, 1)), ((1, 30_000), (1, 15_000)),
+                                             ((290, 290), (145, 145)), ((1960, 14), (980, 14)), ((3000, 3000), (150, 150))])
+def test_of_large_molecules_every_so_many_atoms_are_compared(monkeypatch, sizes, compared):
+    numbers = []
+    monkeypatch.setattr("protonica.hybrid._minimumImage", lambda apart, box: numbers.append(len(apart)) or apart)
+    rng = np.random.default_rng(4)
+    one, other = (rng.normal(size=(size, 3)) for size in sizes)
+    other[0] = one[0] + [0.0, 1e-4, 0.0]
+    distance, shift = _closestApproach(one, other, np.eye(3))
+    assert numbers == [compared[0] * compared[1]]
+    assert distance == pytest.approx(1e-4) and not shift.any()
 
 
 # ---------------------------------------------------------------------------

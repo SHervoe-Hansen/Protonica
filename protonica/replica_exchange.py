@@ -676,7 +676,8 @@ class PHReplicaExchange:
         The next job loads them and continues the exchange log::
 
             simulation.loadCheckpoint(f"replica_{comm.rank}.chk")
-            remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log", resume=True)
+            remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log",
+                                     resume=True)
 
         With no time to run for, nothing runs and the files to continue from are not written.
         """

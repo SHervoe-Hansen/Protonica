@@ -655,6 +655,12 @@ def test_a_channel_found_in_one_form_only_is_not_called_refined(state, form):
     found = refined(1)
     rt = (u.MOLAR_GAS_CONSTANT_R * 298.15 * u.kelvin).value_in_unit(u.kilojoule_per_mole)
     assert found.value == found.deltaGRefined == pytest.approx(2.0 + rt * math.log(3.0))
+    # A round that finds one form after one that found both leaves the value of the earlier one.
+    rounds[:] = [[0, 0, 0, 1], [state] * 4]
+    with pytest.warns(RuntimeWarning, match=re.escape(f"LYS:default was not refined any further: its titration at "
+                                                      f"pH = pKa found {form} in 4 samples, which does not tell how "
+                                                      f"far {2.0 + rt * math.log(3.0):.2f} kJ/mol is off.")):
+        assert refined(2).value == pytest.approx(2.0 + rt * math.log(3.0))
 
 
 _TINY = dict(numWindows=3, equilibrationSteps=2, productionSteps=4, sampleInterval=2, numBootstrap=0,
@@ -1285,8 +1291,9 @@ def test_the_box_of_a_compound_relaxes_and_can_be_pinned(pinned):
     def volume():
         return simulation.context.getState().getPeriodicBoxVolume().value_in_unit(u.nanometer**3)
 
+    # Not the box as addSolvent packs it. (It shrinks as a rule, but in so few steps it may grow as well.)
     start = volume()
-    assert start < 0.999 * 2.4**3                                       # the box as addSolvent packs it
+    assert start != pytest.approx(2.4**3, rel=1e-6)
     simulation.step(100)
     assert (volume() == start) is pinned
     assert math.isfinite(simulation.context.getState(getEnergy=True).getPotentialEnergy()._value)
@@ -1627,7 +1634,7 @@ def test_charging_free_energy_mbar_uncertainty_path_populates_diagnostics():
     (11, 3, "The windows are too short for a standard error: 11 frames in each, in blocks of 3 that may be "
             "correlated. The one reported is too small. Take more samples (CalibrationProtocol.productionSteps)."),
     (1, 2, "The windows are too short for a standard error: 1 frames in each, in blocks of 2 that may be "
-           "correlated. The one reported is too small. Take more samples (CalibrationProtocol.productionSteps)."),
+           "correlated. Take more samples (CalibrationProtocol.productionSteps)."),        # (there is none)
 ])
 def test_a_window_too_short_for_its_standard_error_is_told_of(monkeypatch, recwarn, frames, block, told):
     import protonica.calibration as calibration

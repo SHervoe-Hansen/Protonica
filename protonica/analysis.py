@@ -8,11 +8,11 @@ fitted pKa values::
 
     from protonica.analysis import TitrationCurves
 
-    curves = TitrationCurves.fromLogs("results/*.pro")      # one run per pH, or pH-REMD replicas
-    curves.printTable()                                      # fitted pKa and Hill n per site
+    curves = TitrationCurves.fromLogs("results/*.pro")   # one run per pH, or pH-REMD replicas
+    curves.printTable()                                  # fitted pKa and Hill n per site
     curves.writeCSV("titration.csv")
     curves.writeJSON("pka.json")
-    curves.plot("titration.png")                              # needs matplotlib
+    curves.plot("titration.png")                         # needs matplotlib
 
 or, from the command line::
 
@@ -102,7 +102,8 @@ _Reference = Mapping[Union[int, str, Tuple[str, Union[int, str]]], Optional[floa
 _States = Dict[str, int]                                          # one record: {residueId: state index}
 _Record = Tuple[int, float, _States]                              # (MD step, pH, states)
 _At = Tuple[int, int]                                             # (MD step, which of the records of that step)
-_Piece = Tuple[int, List[Tuple[_At, _States]]]                    # of a run at one pH: (its last step, records)
+_Kept = Tuple[_States, int]                                       # the states of a record, and the number of its log
+_Piece = Tuple[int, List[Tuple[_At, _Kept]]]                      # of a run at one pH: (its last step, records)
 
 
 # ============================================================
@@ -112,13 +113,16 @@ _Piece = Tuple[int, List[Tuple[_At, _States]]]                    # of a run at 
 #: Fewer changes of state than this say little of a fraction.
 _ENOUGH_TRANSITIONS = 30
 
+#: With fewer changes of state than this in all logs, the error of a pKa cannot be told either.
+_ENOUGH_CHANGES = 6
+
 
 def _checkBurnin(burnin: float) -> None:
     if not 0 <= burnin < 1:
         raise ValueError(f"burnin is the fraction of a series that is discarded, from 0 to below 1, not {burnin:g}.")
 
 
-def _afterBurnin(pieces: Sequence[_Piece], burnin: float) -> List[List[_States]]:
+def _afterBurnin(pieces: Sequence[_Piece], burnin: float) -> List[List[_Kept]]:
     """
     What is left of each piece of one pH without the first ``burnin`` of the run that it is from.
 
@@ -132,7 +136,7 @@ def _afterBurnin(pieces: Sequence[_Piece], burnin: float) -> List[List[_States]]
         count = bisect_right(steps, (last, math.inf))
         time = steps[0][0] + burnin * (steps[count - 1][0] - steps[0][0])
         end = max(steps[int(burnin * count)], (steps[bisect_right(steps, (time, math.inf)) - 1][0], 0))
-        left.append([states for at, states in records if at >= end])
+        left.append([kept for at, kept in records if at >= end])
     return left
 
 
@@ -144,6 +148,7 @@ def _average(parts: Sequence[Sequence[int]], blocks: int = 10) -> Dict[str, Any]
         return {"f": float("nan"), "sem": float("nan"), "n_kept": 0,
                 "n_transitions": 0, "drift": float("nan"), "verdict": "no samples"}
     f = sum(kept) / len(kept)
+    transitions = sum(1 for part in parts for a, b in zip(part, part[1:]) if a != b)
     # One record is a fraction without an error bar.
     sem = float("nan")
     limit = float("inf")
@@ -152,14 +157,17 @@ def _average(parts: Sequence[Sequence[int]], blocks: int = 10) -> Dict[str, Any]
         n_blocks = min(blocks, max(2, len(kept) // 2))
         size = len(kept) // n_blocks
         fractions = [sum(kept[i * size:(i + 1) * size]) / size for i in range(n_blocks)]
-        sem = statistics.stdev(fractions) / math.sqrt(len(fractions))
+        # (The blocks of a few records can agree by chance. The error is then the one that follows from the number of
+        # transitions, as that of a pKa does in SiteCurve._countingError.)
+        spread = f * (1.0 - f)
+        sem = (statistics.stdev(fractions) / math.sqrt(len(fractions))
+               or math.sqrt(spread * max(0.0, 4.0 * spread / max(1, transitions) - 1.0 / len(kept))))
         # The two halves of an equilibrated series differ by twice the error of its mean. A drift is
         # itself in the spread of all blocks; in the differences of neighboring blocks it hardly is.
         neighbors = sum((a - b) ** 2 for a, b in zip(fractions, fractions[1:]))
-        limit = 3 * 2 * math.sqrt(neighbors / (2 * (n_blocks - 1) * n_blocks))
+        limit = 3 * 2 * (math.sqrt(neighbors / (2 * (n_blocks - 1) * n_blocks)) or sem)
     half = len(kept) // 2
     drift = abs(sum(kept[:half]) / max(1, half) - sum(kept[half:]) / max(1, len(kept) - half))
-    transitions = sum(1 for part in parts for a, b in zip(part, part[1:]) if a != b)
     if transitions < _ENOUGH_TRANSITIONS:
         verdict = f"UNDER-SAMPLED ({transitions} transitions)"
     elif drift > limit:
@@ -236,7 +244,7 @@ class _Part:
 
     def __init__(self, begin: int, last: int) -> None:
         self.begin, self.last = begin, last                            # (the last step of the longest)
-        self.records: Dict[float, Dict[_At, _States]] = {}             # of each pH
+        self.records: Dict[float, Dict[_At, _Kept]] = {}               # of each pH
         self.logs: Set[_Log] = set()
 
 
@@ -253,12 +261,12 @@ def _joinStretches(logs: Sequence[_Log]) -> List[_Part]:
                    for which, log in enumerate(logs) for number, stretch in enumerate(log.stretches))
     parts: List[_Part] = []
     for begin, last, number, which in order:
-        records: Dict[float, Dict[_At, _States]] = {}
+        records: Dict[float, Dict[_At, _Kept]] = {}
         before, nth = None, 0
         for step, pH, states in logs[which].stretches[number]:
             nth = nth + 1 if step == before else 0                     # (sweeps without dynamics between them)
             before = step
-            records.setdefault(pH, {})[step, nth] = states
+            records.setdefault(pH, {})[step, nth] = states, which
         for part in parts:
             if part.begin == begin and all(part.records[pH].keys().isdisjoint(records[pH])
                                            for pH in part.records.keys() & records.keys()):
@@ -366,7 +374,8 @@ def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
     if left_out:
         warnings.warn(left_out, stacklevel=2)
     residues, _, series = _readRuns(files)
-    return residues, {pH: [states for _, records in pieces for _, states in records] for pH, pieces in series.items()}
+    return residues, {pH: [states for _, records in pieces for _, (states, _) in records]
+                      for pH, pieces in series.items()}
 
 
 def protonatedFlags(forcefieldXML: Optional[str] = None) -> Dict[str, List[int]]:
@@ -398,7 +407,7 @@ def protonatedFlags(forcefieldXML: Optional[str] = None) -> Dict[str, List[int]]
 
 def hill(pH, pKa: float, n: float):
     """The Hill titration curve ``1 / (1 + 10^(n (pH - pKa)))``."""
-    return 1.0 / (1.0 + 10.0 ** (n * (np.asarray(pH, float) - pKa)))
+    return 1.0 / (1.0 + 10.0 ** np.minimum(n * (np.asarray(pH, float) - pKa), 300.0))        # (no overflow)
 
 
 #: Between which values the Hill coefficient is fitted.
@@ -583,6 +592,8 @@ class SiteCurve:
     # The pH values that an all-or-nothing curve falls between, and whether another site has the same name, number and chain.
     _between: Optional[Tuple[float, float]] = field(default=None, init=False, repr=False)
     _namesake: bool = field(default=False, init=False, repr=False)
+    # Of each log, in how many more of its records than the average of their pH the site was protonated.
+    _beyond: Sequence[float] = field(default=(), init=False, repr=False)
 
     @property
     def label(self) -> str:
@@ -610,12 +621,51 @@ class SiteCurve:
         """Whether there is a pKa and it is not extrapolated: the curve falls within the pH that was sampled."""
         return math.isfinite(self.pKa) and not self.note.startswith((_BARELY, _OUTSIDE))
 
-    def _deviation(self, reference: Optional[_Reference]) -> Optional[float]:
-        """The pKa less the one of ``reference``. None if that has none, or if the pKa is not :attr:`_bracketed`."""
-        ref = self._reference(reference)
-        return self.pKa - ref if ref is not None and self._bracketed else None
+    @property
+    def _rare(self) -> bool:
+        """Whether the site is known to have changed its state too few times for an error."""
+        return self.numChanges is not None and self.numChanges < _ENOUGH_CHANGES
 
-    def _judge(self) -> None:
+    def _deviation(self, reference: Optional[_Reference]) -> Optional[float]:
+        """The pKa less the one of ``reference``. None if that has none, or if nothing tells how far off the pKa is."""
+        ref = self._reference(reference)
+        return self.pKa - ref if ref is not None and self._bracketed and not self._rare else None
+
+    @property
+    def _weight(self) -> float:
+        """How many more records are protonated for a pKa that is higher by 1 / ln 10."""
+        return sum(p.numSamples * p.fraction * (1.0 - p.fraction) for p in self.points if p.numSamples)
+
+    def _countingError(self, burnin: float) -> float:
+        """
+        The error of the pKa that follows from the number of times the site changed its state.
+
+        A site that forgets, at each change, how it came to its state has a pKa with the standard error
+        2 / (ln 10 sqrt(K)) after K changes at all pH values together. That holds for independent runs and for
+        an exchange, whatever the pH values and the pace of the changes. A site that remembers more has a larger
+        one. (Where the records are so far apart that changes between two of them are missed, K is too small,
+        and the second term takes off what that adds: for independent records half of the first. Many short
+        replicates that begin in states drawn at random know more than their changes tell.)
+        """
+        changes = (1.0 - burnin) * self.numChanges
+        return math.sqrt(max(0.0, 4.0 / changes - 1.0 / self._weight)) / math.log(10.0) if self._weight else 0.0
+
+    def _spreadError(self) -> float:
+        """
+        The error of the pKa that the logs show by how far each is from the average of all.
+
+        A replica whose protein has another shape than the others is protonated more often than they are, or
+        less, at each pH that it visits. If the shape changes slowly and the site fast, this is seen neither in
+        the number of changes nor in the blocks of time, for which all replicas are averaged. The replicas are
+        independent, so their sum is as uncertain as they are different. (Where every pH has one log, each is
+        the average. What such runs differ by, the scatter of the points around the curve shows.)
+        """
+        logs = len(self._beyond)
+        if logs < 2 or not self._weight:
+            return 0.0
+        return math.sqrt(logs / (logs - 1) * sum(more * more for more in self._beyond)) / (math.log(10.0) * self._weight)
+
+    def _judge(self, burnin: float) -> None:
         """
         Say in :attr:`note` what the points tell of the fitted pKa and the fit does not.
 
@@ -624,6 +674,11 @@ class SiteCurve:
         A point outside has few transitions in a good run as well. Where every point is all or nothing, no
         error and no Hill coefficient can be fitted, and they are taken back. Where the site never changed its
         state, the fractions are those the runs began with, and the pKa is taken back too.
+
+        The error is at least the one that follows from the number of changes (:meth:`_countingError`): the few
+        blocks of a site that changes its state slowly look alike, and do not show how little it was sampled.
+        A handful of changes gives no error at all. And it is at least the one that follows from the differences
+        between the logs (:meth:`_spreadError`).
         """
         notes = [self.note] if self.note else []
         if self.numChanges == 0:
@@ -643,13 +698,19 @@ class SiteCurve:
             notes.append("Hill n at its bound")
         few, drifting = ([f"{p.pH:g}" for p in deciding if p.verdict.startswith(verdict)]
                          for verdict in ("UNDER-SAMPLED", "STILL DRIFTING"))
-        if few:
+        if self._rare and math.isfinite(self.pKaSD):
+            self.pKaSD = float("nan")
+            notes.append(f"{self.numChanges} change{'s' * (self.numChanges > 1)} of state in all logs, too few for "
+                         f"an error")
+        elif few:
             notes.append(f"under-sampled at pH {', '.join(few)}")
         elif self.numChanges is not None and self.numChanges < _ENOUGH_TRANSITIONS:
             notes.append(f"under-sampled: {self.numChanges} changes of state in all logs")
         if drifting:
             notes.append(f"still drifting at pH {', '.join(drifting)}")
         self.note = "; ".join(notes)
+        if self.numChanges is not None and math.isfinite(self.pKaSD):
+            self.pKaSD = max(self.pKaSD, self._countingError(burnin), self._spreadError())
 
 
 class TitrationCurves:
@@ -684,7 +745,7 @@ class TitrationCurves:
                 [p.pH for p in site.points], [p.fraction for p in site.points],
                 [p.sem for p in site.points], [p.blocks for p in site.points])
             if math.isfinite(site.pKa):
-                site._judge()
+                site._judge(burnin)
 
     @classmethod
     def fromLogs(cls, paths: Union[PathOrPattern, Iterable[PathOrPattern]], *,
@@ -721,6 +782,8 @@ class TitrationCurves:
                           "change of state, so a site that never changed its state gets a pKa like any other. Give the "
                           "logs that the replicas wrote.", stacklevel=2)
         left = {pH: _afterBurnin(pieces, burnin) for pH, pieces in series.items()}
+        writers = {pH: np.array([log for piece in pieces for _, log in piece], dtype=int) for pH, pieces in left.items()}
+        heard = sorted({int(log) for own in writers.values() for log in np.unique(own)})
         flags = protonatedFlags(forcefieldXML)
         unknown = sorted({meta["name"] for meta in residues.values() if meta["name"] not in flags})
         if unknown:
@@ -743,10 +806,14 @@ class TitrationCurves:
             if stretches is not None:
                 along = [[protonated[states[residueId]] for states in stretch] for stretch in stretches]
                 site.numChanges = sum(1 for flagged in along for a, b in zip(flagged, flagged[1:]) if a != b)
+            beyond = np.zeros(len(files))
             for pH, pieces in left.items():
-                stats = _average([[protonated[states[residueId]] for states in piece] for piece in pieces])
+                flagged = [[protonated[states[residueId]] for states, _ in piece] for piece in pieces]
+                stats = _average(flagged)
                 site.points.append(CurvePoint(pH, stats["f"], stats["sem"], stats["n_transitions"],
                                               stats["n_kept"], stats["verdict"], stats["blocks"]))
+                beyond += np.bincount(writers[pH], np.concatenate([*flagged, []]) - stats["f"], len(files))
+            site._beyond = [float(more) for more in beyond[heard]]
             sites.append(site)
         ordered = sorted(sites, key=lambda s: (s.chain, s.resSeq, s.insertionCode))
         return cls(ordered, sorted(series), len(files), burnin)
@@ -767,7 +834,8 @@ class TitrationCurves:
         compared.
 
         A site whose curve does not fall within the pH values that were sampled has an extrapolated pKa, or none. It
-        is left out of the averages and named beside them: the pKa may be far off, and by how much is not known.
+        is left out of the averages and named beside them, and so is one that changed its state too few times for
+        an error: the pKa may be far off, and by how much is not known.
 
         Returns
         -------
@@ -805,7 +873,7 @@ class TitrationCurves:
                 print(f"\n  vs reference over {stats['n']} sites:  MAE {stats['mae']:.2f}  ·  "
                       f"RMSE {stats['rmse']:.2f} pKa units", file=file)
             if stats["leftOut"]:
-                print(f"\n  not compared, for want of a pKa within the sampled pH:  {', '.join(stats['leftOut'])}",
+                print(f"\n  not compared, since nothing tells how far off they are:  {', '.join(stats['leftOut'])}",
                       file=file)
 
     def printFractions(self, file=None) -> None:

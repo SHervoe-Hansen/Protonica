@@ -47,21 +47,23 @@ forcefield = CpHForceField("amber10-constph.xml", "tip3p.xml")
 simulation = buildSolvatedModelCompound(
     PDBFile(str(DATA_DIR / "pdbs" / f"ACE-{residue}-NME.pdb")), forcefield,
     temperature=298.15*kelvin, minimize=True,
-    # Relax the density at 1 bar before sampling, and keep the barostat on through it: the solvation
-    # step packs the box 6 to 8 % too loosely, which is worth 4.6 kJ/mol in the value of cysteine.
+    # Relax the density at 1 bar before sampling, and keep the barostat on through it: the
+    # solvation step packs the box 6 to 8 % too loosely, which is worth 4.6 kJ/mol in the
+    # value of cysteine.
     pressure=1.0*bar, equilibrationSteps=50000,
-    # Start from a blank table: the estimator never reads it, and a simulation that is given none
-    # is not built where no table is bundled for its force field and its water.
+    # Start from a blank table: the estimator never reads it, and a simulation that is
+    # given none is not built where no table is bundled for its force field and its water.
     referenceEnergies=ReferenceEnergies())
 
-# 2. Resolve the reference channel: which protonated microstates against which deprotonated state.
+# 2. Resolve the reference channel: its protonated microstates and its deprotonated state.
 site = simulation.titrationSites[0]
 protonated, deprotonated = channelMicrostates(site, "default")
 
-# 3. Run the lambda-window charging free energy. These numbers are a converged single estimate;
-#    scale productionSteps up (and watch the reported overlap) for values you intend to publish.
-#    sampleInterval is 1 ps at the 2 fs timestep, above the 0.2 to 0.4 ps correlation time of the
-#    window-to-window energy difference, so every sample is kept and counts as independent.
+# 3. Run the lambda-window charging free energy. These numbers are a converged single
+#    estimate; scale productionSteps up (and watch the reported overlap) for values you
+#    intend to publish. sampleInterval is 1 ps at the 2 fs timestep, above the 0.2 to
+#    0.4 ps correlation time of the window-to-window energy difference, so every sample is
+#    kept and counts as independent.
 protocol = CalibrationProtocol(numWindows=24, equilibrationSteps=20000,
                                productionSteps=500000, sampleInterval=500)
 result = macrostateChargingFreeEnergy(simulation, protonated, deprotonated, protocol)
@@ -99,7 +101,7 @@ Histidine has no `"default"` channel at all. It deprotonates through two paralle
 so it requires two calibrations, and the pair is what the titration later selects between:
 
 ```python
-# with simulation (and its site) built from ACE-HIS-NME, i.e. residue = "HIS" in step 1 above
+# with the simulation (and the site) of ACE-HIS-NME: residue = "HIS" in step 1 above
 for key in ("HD1", "HE2"):
     protonated, deprotonated = channelMicrostates(site, key)
     result = macrostateChargingFreeEnergy(simulation, protonated, deprotonated, protocol)
@@ -116,7 +118,7 @@ reference energy is right:
 ```python
 from protonica.calibration import calibrateReferenceEnergies, discoverModelCompounds
 
-compounds = discoverModelCompounds()              # the six capped residues in protonica/data/pdbs
+compounds = discoverModelCompounds()      # the six capped residues in protonica/data/pdbs
 table = calibrateReferenceEnergies(
     {"HIS": compounds["HIS"]}, ["amber10-constph.xml", "tip3p.xml"],
     protocol=protocol, validate=True, solvation={"equilibrationSteps": 50000})
@@ -133,12 +135,15 @@ calibrate one compound in a job, which also lets them run side by side, and put 
 from glob import glob
 
 parts = [ReferenceEnergies.load(path) for path in sorted(glob("my_???.json"))]
-table = ReferenceEnergies(forcefield=parts[0].forcefield, waterModel=parts[0].waterModel, model=parts[0].model,
-                          temperature=parts[0].temperature, ionicStrength=parts[0].ionicStrength)
+first = parts[0]
+table = ReferenceEnergies(forcefield=first.forcefield, waterModel=first.waterModel,
+                          model=first.model, temperature=first.temperature,
+                          ionicStrength=first.ionicStrength)
 for part in parts:
     for residue in part.getResidues():
         for channel in part.getChannels(residue):
-            table.setReferenceEnergy(residue, part.getReferenceEnergy(residue, proton=channel), proton=channel)
+            energy = part.getReferenceEnergy(residue, proton=channel)
+            table.setReferenceEnergy(residue, energy, proton=channel)
 table.save("my_reference_energies.json")
 ```
 
@@ -183,8 +188,9 @@ from protonica.calibration import channelChargingFreeEnergy, channelEdges
 
 edges, side = channelEdges(site, "default")           # [(0, 1), (0, 2)], "deprotonated"
 result = channelChargingFreeEnergy(simulation, edges, side, protocol)
-table = ReferenceEnergies({site.referenceKey: result.deltaG},                # "NTERM_PRO"
-                          forcefield="ff19sb", waterModel="opc", model="charge_accumulation")
+table = ReferenceEnergies({site.referenceKey: result.deltaG},  # the key is "NTERM_PRO"
+                          forcefield="ff19sb", waterModel="opc",
+                          model="charge_accumulation")
 ```
 
 For OPC, add `extraForcefieldFiles=["amber19/opc.xml"]` and `waterModel="tip4pew"`. `addSolvent` places

@@ -66,6 +66,7 @@ __author__ = "Stefan Hervø-Hansen"
 
 import copy
 import hashlib
+import heapq
 import itertools
 import math
 from collections import deque
@@ -400,9 +401,39 @@ _CELLS = np.array(list(itertools.product((-1, 0, 1), repeat=3)), dtype=float)
 
 
 def _nearestImage(delta: np.ndarray, box: np.ndarray) -> np.ndarray:
-    """The shortest periodic image of each displacement vector, however long it is and in a box of any shape."""
+    """The shortest periodic image of each displacement vector, however long it is, in a box that is not very flat."""
     images = _minimumImage(delta, box)[:, None, :] + _CELLS @ box
     return images[np.arange(len(images)), np.argmin((images ** 2).sum(axis=2), axis=1)]
+
+
+#: Between two molecules no more distances than this are looked at.
+_DISTANCES = 22_500
+
+
+def _closestApproach(one: np.ndarray, other: np.ndarray, box: np.ndarray) -> Tuple[float, np.ndarray]:
+    """
+    How near two molecules come, over the periodic images of the ``other``, and the shift to the image that does.
+
+    Of large molecules only every second, third, ... atom is compared, of the larger one first.
+    A distance that is short beside the box is the shortest. (Of longer ones :func:`_minimumImage` can miss that.)
+    """
+    nth, otherNth = 1, 1
+    while math.ceil(len(one) / nth) * math.ceil(len(other) / otherNth) > _DISTANCES:
+        if len(one) / nth >= len(other) / otherNth:
+            nth += 1
+        else:
+            otherNth += 1
+    one, other = one[::nth], other[::otherNth]
+    apart = (other[None, :, :] - one[:, None, :]).reshape(-1, 3)
+    wrapped = _minimumImage(apart, box)
+    squares = np.einsum("ij,ij->i", wrapped, wrapped)
+    nearest = int(np.argmin(squares))
+    return math.sqrt(squares[nearest]), wrapped[nearest] - apart[nearest]
+
+
+def _digest(*arrays: np.ndarray) -> bytes:
+    """A short key of the contents of arrays."""
+    return hashlib.blake2b(b"".join(np.ascontiguousarray(array).tobytes() for array in arrays), digest_size=16).digest()
 
 
 class _SoluteImager:
@@ -411,13 +442,14 @@ class _SoluteImager:
 
     Each molecule (a connected component of the bond graph) is made whole by walking its bonds
     breadth-first from a root and placing every atom at the minimum image of its parent. The
-    molecules are then gathered, starting from the largest: the one that is nearest to a molecule
-    already in place goes beside it, at its nearest periodic image, then the next, until all are
-    placed. Distances are those between the centroids.
+    molecules are then gathered, starting from the largest: the one whose atoms come closest to a
+    molecule already in place goes beside it, at that periodic image, then the next, until all are
+    placed. (Centroids do not tell: that of a ligand can be nearer to the image of another chain
+    than to the chain that it is bound to.)
 
     That restores a complex (chains in contact, however many in a row, and bound ligands) in a box
-    of any shape that leaves water around it. Molecules that do not stay together have no unique
-    non-periodic image; such a solute should not be sent to a non-periodic GB model at all.
+    that leaves water around it. Molecules that do not stay together have no unique non-periodic
+    image; such a solute should not be sent to a non-periodic GB model at all.
     """
 
     def __init__(self, n_atoms: int, bonds: Sequence[Tuple[int, int]]) -> None:
@@ -445,7 +477,7 @@ class _SoluteImager:
                         members.append(neighbor)
                         levels.setdefault(depth + 1, []).append((neighbor, atom))
                         queue.append((neighbor, depth + 1))
-            molecules.append(np.asarray(members, dtype=int))
+            molecules.append(np.sort(np.asarray(members, dtype=int)))
 
         self._levels = [(np.asarray([c for c, _ in pairs], dtype=int),
                          np.asarray([p for _, p in pairs], dtype=int))
@@ -461,22 +493,32 @@ class _SoluteImager:
         return x
 
     def _gather(self, x: np.ndarray, box: np.ndarray) -> None:
-        """Move each molecule, whole, to its image beside the nearest one already placed (in place)."""
+        """Move each molecule, whole, to its image beside the placed one that it comes closest to (in place)."""
         centers = np.array([x[molecule].mean(axis=0) for molecule in self._molecules])
-        # For each molecule that waits: where its image nearest to a placed molecule is, and how far from it.
-        targets = centers.copy()
-        distances = np.full(len(centers), np.inf)
-        placed, waiting = 0, np.arange(1, len(centers))
-        while waiting.size:
-            offsets = _nearestImage(centers[waiting] - centers[placed], box)
-            lengths = (offsets ** 2).sum(axis=1)
-            nearer = lengths < distances[waiting]
-            targets[waiting[nearer]] = centers[placed] + offsets[nearer]
-            distances[waiting[nearer]] = lengths[nearer]
-            placed = waiting[np.argmin(distances[waiting])]
-            x[self._molecules[placed]] += targets[placed] - centers[placed]
-            centers[placed] = targets[placed]
-            waiting = waiting[waiting != placed]
+        radii = np.array([np.linalg.norm(x[molecule] - center, axis=1).max()
+                          for molecule, center in zip(self._molecules, centers)])
+        # Pairs of a placed and a waiting molecule, the closest first. A pair comes in with the distance between
+        # the spheres around the two, which their atoms do not come below, and is looked at only if it gets to
+        # the top. It goes back with the distance of the atoms and the shift to the image that has it.
+        pairs: List[Tuple[float, int, int, Optional[np.ndarray]]] = []
+        placed, waiting = 0, set(range(1, len(centers)))
+        while waiting:
+            others = sorted(waiting)
+            apart = np.linalg.norm(_nearestImage(centers[others] - centers[placed], box), axis=1)
+            for other, distance in zip(others, apart - radii[others] - radii[placed]):
+                heapq.heappush(pairs, (float(distance), other, placed, None))
+            while True:
+                distance, other, beside, shift = heapq.heappop(pairs)
+                if other not in waiting:
+                    continue
+                if shift is not None:
+                    break
+                distance, shift = _closestApproach(x[self._molecules[beside]], x[self._molecules[other]], box)
+                heapq.heappush(pairs, (distance, other, beside, shift))
+            x[self._molecules[other]] += shift
+            centers[other] += shift
+            waiting.remove(other)
+            placed = other
 
 
 # ============================================================
@@ -680,7 +722,8 @@ class GBSoluteModel:
         # moves. Within a sweep the solute stands still while the moves are evaluated (and, with
         # a frozen solute, through the relaxation after an acceptance too), so each attempt's
         # starting energy is usually the previous attempt's starting or final one.
-        self._positions_key: Optional[bytes] = None
+        self._given_key: Optional[bytes] = None              # of the coordinates and the box, as they were given
+        self._positions_key: Optional[bytes] = None          # of the solute that was made of them
         self._energy_cache: Dict[Tuple[int, ...], float] = {}
 
     # ------------------------------------------------------------------ state
@@ -742,15 +785,23 @@ class GBSoluteModel:
         if isinstance(positions, u.Quantity):
             positions = positions.value_in_unit(u.nanometer)
         x = np.asarray(positions, dtype=float)[self.soluteAtoms]
-        if box is not None and self.periodic:
-            if isinstance(box, u.Quantity):
-                box = box.value_in_unit(u.nanometer)
-            x = self._imager(x, np.asarray(box, dtype=float).reshape(3, 3))
-        key = hashlib.blake2b(np.ascontiguousarray(x).tobytes(), digest_size=16).digest()
+        if isinstance(box, u.Quantity):
+            box = box.value_in_unit(u.nanometer)
+        box = np.zeros((3, 3)) if box is None or not self.periodic else np.asarray(box, dtype=float).reshape(3, 3)
+        # (The attempts of a sweep all come with the same coordinates, and a complex takes a while to put together.)
+        given = _digest(x, box)
+        if given == self._given_key:
+            return
+        self._given_key = None                                  # (until they are loaded: that can be interrupted)
+        if box.any():
+            x = self._imager(x, box)
+        key = _digest(x)
         if key != self._positions_key:
+            self._positions_key = None
+            self._energy_cache.clear()
             self.context.setPositions(x)
             self._positions_key = key
-            self._energy_cache.clear()
+        self._given_key = given
 
     def energy(self, groups: Optional[set] = None) -> float:
         """

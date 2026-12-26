@@ -19,8 +19,9 @@ Each sampler has a verb of its own, and a third alternates them:
 ```python
 from protonica import ProtonationReporter
 
-simulation = CpHSimulation(topology, system, integrator, sites, pH=7.0, titrationInterval=1000)
-simulation.reporters.append(ProtonationReporter("states.pro", 1000, systemName="my_system"))
+simulation = CpHSimulation(topology, system, integrator, sites,
+                           pH=7.0, titrationInterval=1000)
+simulation.reporters.append(ProtonationReporter("states.pro", 1000, systemName="protein"))
 simulation.run(1_000_000)                 # 2 ns at a 2 fs step, with a sweep every 2 ps
 ```
 
@@ -68,9 +69,9 @@ pdb = PDBFile("protein.pdb")
 forcefield = CpHForceField("amber10-constph.xml", "tip3p.xml")
 
 modeller = CpHModeller(pdb.topology, pdb.positions)
-modeller.addTitratableHydrogens(forcefield, pH=7.0)     # all that the force field titrates
+modeller.addTitratableHydrogens(forcefield, pH=7.0)    # all that the force field titrates
 modeller.addSolvent(forcefield, model="tip3p", padding=1.2*nanometers, neutralize=False)
-sites = modeller.getTitrationSites()                    # after the last structural change
+sites = modeller.getTitrationSites()                   # after the last structural change
 
 system = forcefield.createSystem(modeller.topology, nonbondedMethod=PME,
                                  nonbondedCutoff=1.0*nanometers, constraints=HBonds)
@@ -110,7 +111,8 @@ next step on and for the switches from the next sweep on. A structure is heated 
 simulation.minimizeEnergy()
 for T in (50, 100, 150, 200, 250, 298.15):
     integrator.setTemperature(T*kelvin)
-    simulation.context.setParameter(MonteCarloBarostat.Temperature(), T*kelvin)   # the barostat's
+    # the barostat has a temperature of its own
+    simulation.context.setParameter(MonteCarloBarostat.Temperature(), T*kelvin)
     simulation.step(5000)
 ```
 
@@ -130,9 +132,10 @@ in single precision, OpenMM's default on a GPU, biases the acceptance of the mov
 `platformProperties=` name another one. They are given together with the platform that they belong to:
 
 ```python
+platform = Platform.getPlatformByName("CUDA")            # or "HIP", "OpenCL", "CPU"
 simulation = CpHSimulation(modeller.topology, system, integrator, sites, pH=7.0,
-                           platform=Platform.getPlatformByName("CUDA"),  # or "HIP", "OpenCL", "CPU"
-                           platformProperties={"DeviceIndex": "1"})      # the second GPU
+                           platform=platform,
+                           platformProperties={"DeviceIndex": "1"})  # the second GPU
 ```
 
 With `"Precision": "double"` among them it computes in double precision, and with `"single"` it warns. Mixed
@@ -178,14 +181,14 @@ recorded in production:
 simulation.pH = 7.0
 simulation.minimizeEnergy()
 simulation.context.setVelocitiesToTemperature(temperature)
-simulation.step(50_000)                                # 100 ps of dynamics alone, for the density
+simulation.step(50_000)                       # 100 ps of dynamics alone, for the density
 
 simulation.titrationInterval = 1000
-simulation.run(20_000)                                 # equilibration: 20 sweeps, nothing recorded
+simulation.run(20_000)                        # equilibration: 20 sweeps, nothing recorded
 
 simulation.resetTitrationStatistics()
 simulation.reporters.append(ProtonationReporter("states.pro", 1000, systemName="protein"))
-simulation.run(2_000_000)                              # production: 2000 sweeps, 2000 records
+simulation.run(2_000_000)                     # production: 2000 sweeps, 2000 records
 print(simulation.getTitrationStatistics())
 ```
 
@@ -204,7 +207,7 @@ proton can also change its place. For lysozyme, with 18 sites, that is about ten
 beside the 1000 steps of dynamics from one sweep to the next. The 2000 sweeps of the run above are then 0.8 µs of
 dynamics, which takes more than a day on one GH200 GPU. A longer `titrationInterval` lets the structure move more
 between two attempts and costs little. Fewer sites (`residues=`) and a {ref}`pre-screen <inherent-pka-prescreen>`, which
-leaves out the switches that have no chance, make a sweep cheaper.
+leaves out most of the switches that have little chance, make a sweep cheaper.
 
 {meth}`~protonica.cphsimulation.CpHSimulation.getTitrationStatistics` says how many moves the run
 attempted and how many it accepted. The acceptance rate is the first quantity to check. For a model compound at its
@@ -249,7 +252,8 @@ that does not exist, say), which is looked at before the run and not at the firs
 budget would be spent with nothing to continue from.
 
 ```python
-simulation.runForClockTime(23.5*hours, checkpointFile="run.chk", checkpointInterval=1*hours)
+simulation.runForClockTime(23.5*hours, checkpointFile="run.chk",
+                           checkpointInterval=1*hours)
 ```
 
 ## Saving and continuing a run
@@ -259,21 +263,22 @@ simulation of the same atoms, so the first one also writes the solvated structur
 same way where ions are placed at random):
 
 ```python
-PDBFile.writeFile(modeller.topology, modeller.positions,      # in the first job, after addSolvent
-                  "solvated.pdb", keepIds=True)
+# in the first job, after addSolvent
+PDBFile.writeFile(modeller.topology, modeller.positions, "solvated.pdb", keepIds=True)
 ...
-simulation.saveState("run.xml")                               # at its end
+# at its end
+simulation.saveState("run.xml")
 ```
 
 ```python
-pdb = PDBFile("solvated.pdb")                         # in the next job
+pdb = PDBFile("solvated.pdb")                   # in the next job
 modeller = CpHModeller(pdb.topology, pdb.positions)
-modeller.addTitratableHydrogens(forcefield)           # they are there: this finds the sites
+modeller.addTitratableHydrogens(forcefield)     # they are there: this finds the sites
 sites = modeller.getTitrationSites()
-...                                                   # the System and the integrator, as before
+...                                             # the System and the integrator, as before
 simulation = CpHSimulation(modeller.topology, system, integrator, sites,
                            pH=7.0, titrationInterval=1000,
-                           state="run.xml")           # goes on from the file
+                           state="run.xml")     # goes on from the file
 simulation.reporters.append(ProtonationReporter("states.pro", 1000, append=True))
 simulation.run(2_000_000)
 ```
@@ -349,14 +354,14 @@ by pH: in those a swap of two replicas looks like a change of state.)
 ```python
 from protonica import TitrationCurves
 
-curves = TitrationCurves.fromLogs("results/*.pro")   # paths or glob patterns
-curves.printTable()                                  # the fitted pKa of each site
-curves.writeCSV("titration.csv")                     # the fractions and their errors
-curves.writeJSON("pka.json")                         # both
-curves.plot("titration.png")                         # needs matplotlib
+curves = TitrationCurves.fromLogs("results/*.pro")  # paths or glob patterns
+curves.printTable()                                 # the fitted pKa of each site
+curves.writeCSV("titration.csv")                    # the fractions and their errors
+curves.writeJSON("pka.json")                        # both
+curves.plot("titration.png")                        # needs matplotlib
 
 for site in curves.sites:
-    print(site.label, site.pKa, site.note)           # the note says what to make of the pKa
+    print(site.label, site.pKa, site.note)          # the note: what to make of the pKa
     print([(p.pH, p.fraction) for p in site.points])
 ```
 
@@ -377,6 +382,16 @@ fractions at neighboring pH values rise and fall together, because the replicas 
 stay high or low for a while if a site changes its state slowly. The error allows for both. Where the curve is so
 steep that one or two points decide, it is at most that of a pKa which may lie anywhere between the pH values on
 either side.
+
+Two more things are looked at, and the error is never smaller than either allows:
+
+- **How often the site changed its state.** After $K$ changes, at all pH values together and without those in the burn-in,
+  the error of a pKa is at least about $2/(\ln 10\,\sqrt{K})$, in separate runs as in an exchange: 0.2 for 19 changes, 0.1
+  for 75. With fewer than six changes in all logs no error is given.
+- **How much the logs differ.** A site can change its state all the time while the protein around it hardly ever changes
+  its shape. If the proton is held better in one shape than in another, the pKa is as uncertain as the time spent in
+  each. The replicas of an exchange then differ from one another, and so do replicates. A single run at each pH does not
+  show it: its error can be several times too small, and no note says so.
 
 The burn-in is over when 40 % of the records at that pH are behind, and 40 % of the MD steps from the first of them to
 the last. A job that went on from the files of a killed one is part of the same run, though it made the last steps
@@ -399,12 +414,13 @@ protonica analyze "results/*.pro" --out-prefix my_protein
 
 It prints the table, and writes the fractions (`my_protein_titration.csv`), the fits (`my_protein_pka.json`)
 and, with matplotlib, the curves. With logs of one or two pH values, too few for a pKa, it prints the fractions
-instead. A run with another force field than the shipped amber10 one names it
-(`--forcefield ff19SB-constph.xml`).
+instead. A run with another force field than the shipped amber10 one names it (`--forcefield ff19SB-constph.xml`, and
+`forcefieldXML=` in Python).
 
 Values from an experiment can stand beside the fitted ones. `curves.printTable({35: 6.2, 52: 3.7})`, or `--reference`
 with a JSON file that holds `{"35": 6.2, "52": 3.7}`, adds the deviation of each site, and their mean and root mean
-square. A number stands for the residue in every chain. Where chains differ, name the chain as well: `("A", 52)` in
+square. A pKa that is a guess, or rests on fewer than six changes, is left out of these and named below the table. A
+number stands for the residue in every chain. Where chains differ, name the chain as well: `("A", 52)` in
 Python, `"A:52"` in the file. With an insertion code the number is a text, `"52A"`.
 
 The last column of the table is a note, and a pKa with a note is not one to quote before you have looked at its curve:
@@ -414,9 +430,10 @@ The last column of the table is a note, and a pKa with a note is not one to quot
 | `all or nothing at every pH: the pKa is between 3.6 and 4.4` | no pH caught the site half way. Any curve through the gap fits as well, so there is no error and no Hill coefficient; run pH values in between |
 | `under-sampled at pH 4`, `still drifting at pH 4` | the fraction at a pH where the curve falls has that [verdict](#is-it-converged) |
 | `under-sampled: 12 changes of state in all logs` | in a replica exchange the swaps make transitions at a pH too, and so few of them were changes of the site's state |
+| `4 changes of state in all logs, too few for an error` | the pKa rests on a handful of accepted moves, and how far off it is cannot be told |
 | `no change of state in any log` | the fractions are those of the states that the runs began with, so no pKa is given |
 | `Hill n at its bound` | the points are steeper, or flatter, than any curve that is fitted (*n* from 0.1 to 5) |
-| `barely titrates in range`, `pKa outside sampled pH (extrapolated)` | the curve falls beyond the pH values that were run. The pKa is a guess: it has no error, and is left out of a comparison with reference values |
+| `barely titrates in range`, `pKa outside sampled pH (extrapolated)` | the curve falls beyond the pH values that were run. The pKa is a guess, and has no error |
 
 ### Is it converged?
 
@@ -432,9 +449,9 @@ Three things to look at, in this order.
    means a slow conformational change; pH replica exchange is the cure.
 3. **Independent replicates.** The error bars of a single run measure the noise *within* that run, and
    underestimate the real uncertainty. On lysozyme, two independent replica-exchange runs of 150 ns and 419 ns
-   (with the {doc}`hybrid engine <hybrid-solvent>`) differed by 0.2 pKa per site on average, and by 0.7 at Asp48:
-   twice as much as their own error bars say. For numbers you intend to publish, run at least two independent
-   replicates and compare them, each analyzed on its own.
+   (with the {doc}`hybrid engine <hybrid-solvent>`) differed by 0.2 pKa units per site on average, and by 0.7 at
+   Asp48: one and a half times as much as their own error bars say. For numbers you intend to publish, run at
+   least two independent replicates and compare them, each analyzed on its own.
 
 ### The raw log
 
@@ -446,8 +463,10 @@ requirement. {func}`~protonica.io.loadLog` reads the whole file into memory, whe
 from protonica.io import loadLog
 
 data = loadLog("states.pro")
-residues = data["residues"]         # {residueId: {"name", "chain", "resSeq", "insertionCode", "possible_states"}}
-records = data["records"]           # one entry per report
+# {residueId: {"name", "chain", "resSeq", "insertionCode", "possible_states"}}
+residues = data["residues"]
+# one entry per report
+records = data["records"]
 
 for res_id, meta in residues.items():
     series = [rec["states"][res_id] for rec in records]
@@ -469,7 +488,8 @@ together. To tie the states to the frames themselves, write the trajectory throu
 {class}`~protonica.reporters.FrameLogReporter`:
 
 ```python
-simulation.reporters.append(FrameLogReporter(XTCReporter("traj.xtc", 5000), "traj.frames.pro"))
+simulation.reporters.append(FrameLogReporter(XTCReporter("traj.xtc", 5000),
+                                             "traj.frames.pro"))
 ```
 
 A run that goes on with both files gives `append=True` to both:

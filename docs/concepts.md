@@ -23,9 +23,9 @@ switched on again.
 
 The water around a charged group is turned towards the charge, and if that changed at once, the change would hardly ever be
 accepted. A change is therefore a *switch*. Within 40 ps the charges go from their old values to the new ones, in small
-steps, and the water follows. At the end the change is accepted or refused. The pH decides that, together with the work
-that the switch took and the reference energy (below). The method is called nonequilibrium candidate Monte Carlo, NCMC;
-{doc}`theory/ncmc-switching` has a picture of a switch.
+steps, and the water follows. At the end the change is accepted or refused. That depends on the pH, on the work that the
+switch took, and on the pKa and the reference energy of the site's model compound (below). The method is called
+nonequilibrium candidate Monte Carlo, NCMC; {doc}`theory/ncmc-switching` has a picture of a switch.
 
 ## Where the pKa comes from
 
@@ -54,8 +54,8 @@ and the water of the run, and enough sampling.
 : A residue that can change its protonation state. With ff19SB a chain end can be one too.
 
 **State**
-: One of the forms of a site. The two tautomers of a neutral histidine are two states, and an aspartic acid has four,
-  one for each place where its proton can be ({doc}`guide/protonation-states`).
+: One of the forms of a site. The two tautomers of a neutral histidine are two states. An aspartate has five: one
+  without the proton, and one for each of the four places where the proton can be ({doc}`guide/protonation-states`).
 
 **Dummy proton**
 : A proton that the present state lacks. A residue holds the protons of all its states from the start, so the number of
@@ -65,7 +65,9 @@ and the water of the run, and enough sampling.
 : One try to change the state of a site: a switch, and the decision on it.
 
 **Sweep**
-: One attempt for every site, in random order. `run()` makes a sweep every `titrationInterval` steps.
+: One visit to every site, in random order. At each visit a state is drawn for the site. If it is the one that the site
+  has, nothing is run; otherwise an attempt is made, at somewhat more than half of the visits. `run()` makes a sweep
+  every `titrationInterval` steps.
 
 **Reference energy, $\Delta G_\text{ref}$**
 : The free energy that the deprotonation of the model compound costs in the force field ({doc}`guide/calibration`).

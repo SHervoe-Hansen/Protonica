@@ -12,7 +12,7 @@ The defaults run a sensible constant-pH simulation. These are the settings that 
 | [`NCMCEngine(perturbationSteps, propagationSteps)`](#the-switch-and-the-acceptance-rate) | the length of a switch: 400 × 50 MD steps, which is 40 ps at 2 fs | few moves are accepted: more `propagationSteps` |
 | [`NCMCEngine(freeze)`](#what-relaxes-during-the-switch) | what a switch holds fixed: `"solute"`, every atom but the water | to let the protein relax with the charges |
 | [`MoveSet(pairProbability, cutoff)`](#the-move-set) | proton transfers between neighbors: probability 0.25, within 0.2 nm | `pairProbability=0.0` proposes none |
-| [`prescreen=`](#pre-screening-on-the-inherent-pka) | a test before each switch: none | `InherentPKaPrescreen()` leaves out switches that have no chance |
+| [`prescreen=`](#pre-screening-on-the-inherent-pka) | a test before each switch: none | `InherentPKaPrescreen()` leaves out most of the switches that have little chance |
 | [the integrator](#what-the-integrator-contributes) | the temperature, and the step size of the dynamics and of the switch | another temperature, with reference energies of its own |
 | [`seed=`](#random-number-seeds) | the random numbers: a seed is drawn, and kept as `simulation.seed` | to repeat a run |
 
@@ -75,9 +75,9 @@ an `openmm.unit` quantity, at any time between sweeps. This is convenient for tr
 calibration without editing the shipped file:
 
 ```python
-simulation.setReferenceEnergy("AS4", -154.7)                # kJ/mol, by the key of the site
+simulation.setReferenceEnergy("AS4", -154.7)                # kJ/mol, by the site's key
 simulation.setReferenceEnergy("HIP", -66.6, proton="HE2")   # histidine has two values
-simulation.getReferenceEnergies().save("my_energies.json")  # the table in force, as a file
+simulation.getReferenceEnergies().save("my_energies.json")  # the table in force
 ```
 
 A table of your own is given whole when the simulation is built, as a
@@ -90,7 +90,9 @@ from protonica import ReferenceEnergies
 simulation = CpHSimulation(..., referenceEnergies="my_energies.json")
 simulation = CpHSimulation(..., referenceEnergies=ReferenceEnergies(
     {"AS4": -160.8, "HIP": {"HD1": -79.9, "HE2": -66.6}}))
-simulation = CpHSimulation(..., referenceEnergies="amber10_tip3p/charge_accumulation.json")   # bundled
+# one of the bundled tables
+simulation = CpHSimulation(...,
+                           referenceEnergies="amber10_tip3p/charge_accumulation.json")
 ```
 
 What such a table says of itself is compared with the run. A table that names its force field, its water
@@ -200,10 +202,11 @@ the forward and reverse moves only if the neighbor graph is the same at both end
 `freeze=None` pins nothing at all, and is accepted only for a move set that cannot propose a transfer:
 
 ```python
-from protonica import NCMCEngine
+from protonica import MoveSet, NCMCEngine
 
 simulation = CpHSimulation(topology, system, integrator, sites,
-                           engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0))
+                           engine=NCMCEngine(freeze=None),
+                           moveSet=MoveSet(pairProbability=0.0))
 ```
 
 A single-site proposal never reads the geometry, so nothing is left to invalidate. Combining
@@ -235,8 +238,10 @@ itself, a driver of your own (a {class}`~protonica.ncmc.NCMCDriver` or a subclas
 from protonica import NCMCEngine
 from protonica.ncmc import NCMCDriver, PropagationKernel
 
-driver = NCMCDriver(numSegments=400, propagationKernel=PropagationKernel(stepsPerSegment=50))
-simulation = CpHSimulation(topology, system, integrator, sites, engine=NCMCEngine(driver=driver))
+driver = NCMCDriver(numSegments=400,
+                    propagationKernel=PropagationKernel(stepsPerSegment=50))
+simulation = CpHSimulation(topology, system, integrator, sites,
+                           engine=NCMCEngine(driver=driver))
 ```
 
 Without one, every simulation gets a driver of its own from the counts, and it is that driver,
@@ -284,9 +289,10 @@ simulation = CpHSimulation(topology, system, integrator, sites,
 
 With the defaults the inherent p$K_\mathrm{a}$ of every site is its reference value and the first
 stage runs a change with probability $\min\{1, 10^{-\sum_i \nu_i (\mathrm{pH} - \mathrm{p}K_{a,i})}\}$,
-i.e. a deprotonation two units below the p$K_\mathrm{a}$ runs one switch in a hundred, while a
-favorable change always runs. A move stopped there is a rejection and gets the usual rejected-move
-velocity protocol. Two settings tune it:
+where $\nu_i$ is $+1$ for a site that takes up a proton, $-1$ for one that gives one off and 0 for one whose
+proton only changes its place. A deprotonation two units below the p$K_\mathrm{a}$ therefore runs one switch in
+a hundred, while a favorable change always runs. A move stopped there is a rejection and gets the usual
+rejected-move velocity protocol. Two settings tune it:
 
 - `leniencyKT` (default 0) relaxes the first stage by a factor $e^{c}$. Zero is the scheme of the
   literature; a product of two Metropolis factors is never larger than the single test on their sum,
@@ -300,7 +306,8 @@ velocity protocol. Two settings tune it:
   any value is exact. Keep the values fixed during production.
 
 ```python
-prescreen = InherentPKaPrescreen(leniencyKT=1.0, inherentPKa={3: 6.2, 10: {"HD1": 6.0, "HE2": 6.8}})
+prescreen = InherentPKaPrescreen(leniencyKT=1.0,
+                                 inherentPKa={3: 6.2, 10: {"HD1": 6.0, "HE2": 6.8}})
 ```
 
 The pre-screen never changes what is sampled; it changes how many switches are run. Of
@@ -382,7 +389,7 @@ then decides the Monte Carlo side alone:
 from openmm import LangevinMiddleIntegrator
 from openmm.unit import kelvin, picosecond, femtoseconds
 
-integrator = LangevinMiddleIntegrator(298.15 * kelvin, 1.0 / picosecond, 2.0 * femtoseconds)
+integrator = LangevinMiddleIntegrator(298.15*kelvin, 1.0/picosecond, 2.0*femtoseconds)
 integrator.setRandomNumberSeed(12345)
 ```
 

@@ -46,8 +46,8 @@ both have to be given, and the energies calibrated first.
 ## ff19SB in OPC
 
 `ff19SB-constph.xml` takes the place of OpenMM's `amber19/protein.ff19SB.xml`. Load nucleic acids, lipids and the rest by
-their own files, and not with `amber19-all.xml`, which has the plain protein templates as well. Apart from its two files and
-its water, a script is as in {doc}`running-cphmd`:
+their own files, and not with `amber19-all.xml`, which has the plain protein templates as well. Apart from its two files,
+its water and the call that reads the logs (below), a script is as in {doc}`running-cphmd`:
 
 ```python
 ff = CpHForceField("ff19SB-constph.xml", "amber19/opc.xml")
@@ -66,6 +66,15 @@ simulation = CpHSimulation(modeller.topology, system, integrator, sites, pH=7.0)
 print(simulation.getReferenceEnergies())
 # ReferenceEnergies(forcefield='ff19sb', waterModel='opc', ...)
 ```
+
+The analysis needs the name of the force field, since only this one has states for the chain ends. Without it they are
+left out of the table, and a warning says so:
+
+```python
+curves = TitrationCurves.fromLogs("states_pH_*.pro", forcefieldXML="ff19SB-constph.xml")
+```
+
+In a shell it is `protonica analyze "states_pH_*.pro" --forcefield ff19SB-constph.xml`.
 
 ### Chain ends
 

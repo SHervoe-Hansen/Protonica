@@ -39,8 +39,8 @@ Import the package and run the test suite:
 
 ```bash
 python -c "import protonica, openmm; print('OpenMM', openmm.version.version)"
-protonica --help                      # the files of a run: analyze, demux, exchanges
-pytest -q                             # full suite; add -m 'not slow' to skip the long MD tests
+protonica --help                 # the files of a run: analyze, demux, exchanges
+pytest -q                        # full suite; add -m 'not slow' to skip the long MD tests
 ```
 
 ## What two features need besides

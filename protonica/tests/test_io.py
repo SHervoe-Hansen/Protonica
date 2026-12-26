@@ -350,9 +350,9 @@ def _layout_sizes(tmp_path):
 
 def test_open_existing_crc_recovery_finds_a_bitrotted_record(tmp_path):
     # A COMMITTED record whose payload has silently bit-rotted (framing, declared length and
-    # commit marker all still valid -- only the stored CRC no longer matches). checkCRCOnRecover
-    # must detect it during the recovery scan; the default framing-only scan cannot see it. The
-    # existing record-CRC test only exercises the *reader*.
+    # commit marker all still valid -- only the stored CRC no longer matches). The recovery scan
+    # must detect it; one that is asked to look at the framing alone cannot see it. The existing
+    # record-CRC test only exercises the *reader*.
     header_size, record_size = _layout_sizes(tmp_path)
     path = str(tmp_path / "bitrot.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
@@ -375,7 +375,7 @@ def test_open_existing_crc_recovery_finds_a_bitrotted_record(tmp_path):
     assert os.path.getsize(path) == header_size + 3 * record_size
 
     # CRC-aware recovery detects the bit-rot and truncates the last record.
-    with CpHMDLogWriter.openExisting(path, sync=False, recover=True, checkCRCOnRecover=True) as log:
+    with CpHMDLogWriter.openExisting(path, sync=False) as log:
         assert os.path.getsize(path) == header_size + 2 * record_size
         log.append(step=99, time=99.0, pH=7.0, states=[1, 0])
     assert [r["step"] for r in loadLog(path, statesAsDict=False)["records"]] == [0, 1, 99]
@@ -385,7 +385,7 @@ def test_open_existing_crc_recovery_finds_a_bitrotted_record(tmp_path):
     with open(path, "rb") as f:
         before = f.read()
     with pytest.raises(ValueError, match=f"is damaged at byte {header_size + record_size}, and to continue it would cut off"):
-        CpHMDLogWriter.openExisting(path, sync=False, recover=True, checkCRCOnRecover=True)
+        CpHMDLogWriter.openExisting(path, sync=False)
     with open(path, "rb") as f:
         assert f.read() == before
 
