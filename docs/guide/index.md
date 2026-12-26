@@ -10,7 +10,8 @@ neighboring pH by swapping their pH, and sorts the trajectories it writes into o
 of moves, and the nonequilibrium switch. {doc}`protonation-states` explains what the state indices mean and how to
 read or preset them. {doc}`force-fields` says which force field and water to take, and
 {doc}`own-force-field` how the protonation states are declared in another one. {doc}`calibration` fits $\Delta G_\text{ref}$ to a
-force field and water model, which is the prerequisite for quantitative pKa. {doc}`net-charge` covers how the
+force field and water model, which is the prerequisite for quantitative pKa, and {doc}`testing-the-switch` puts the
+nonequilibrium switch to the test and finds how long it should be. {doc}`net-charge` covers how the
 net-charge change from (de)protonation is handled under Ewald, and the offset that it gives the pKa of a protein.
 {doc}`hybrid-solvent` describes the alternative to
 the nonequilibrium switch, Amber's hybrid scheme, which decides each move in Generalized Born and applies it
@@ -29,6 +30,7 @@ protonation-states
 force-fields
 own-force-field
 calibration
+testing-the-switch
 net-charge
 hybrid-solvent
 anniversary

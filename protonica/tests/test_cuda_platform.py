@@ -154,6 +154,17 @@ def test_cuda_campaign_is_calibrated_and_titrated_by_the_command(tmp_path, capsy
     assert len(campaign.getValidation()) == 3
 
 
+def test_cuda_switch_obeys_crooks_theorem():
+    """The switch in both directions at constant pressure, 10 ps long: the slope is 1 within an error of some tenths."""
+    from protonica.calibration import crooksTest
+    simulation = buildSolvatedModelCompound(
+        app.PDBFile(os.path.join(_ROOT, "protonica", "data", "pdbs", "ACE-CYS-NME.pdb")), CpHForceField(_XML), extraForcefieldFiles=["tip3p.xml"],
+        pressure=1.0 * u.bar, equilibrationSteps=25000, engine=NCMCEngine(perturbationSteps=100), platform=CUDA)
+    works = crooksTest(simulation, 0, 1, chains=4, numSamples=10, sampleInterval=1000, equilibrationSteps=10000)
+    works.printReport()
+    assert works.numFailed == 0 and works.obeyed is not False and abs(works.deltaG + 382.0) < 6.0
+
+
 def test_cuda_precision_energy_difference_mixed_tracks_double():
     # Build one solvated, minimized configuration; then evaluate a small-lambda-step energy
     # difference (one NCMC-like perturbation) at each precision on the SAME configuration and

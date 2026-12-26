@@ -265,6 +265,8 @@ product of the two counts, and they do different things:
 
 `propagationSteps=0` gives an instantaneous switch, in which nothing relaxes.
 
+{doc}`testing-the-switch` measures for a system of yours what a longer switch gains, and whether a switch is what the acceptance takes it for.
+
 The acceptance rate of {meth}`~protonica.cphsimulation.CpHSimulation.getTitrationStatistics` is the first number to
 look at, and {ref}`the guide to a run <what-a-sweep-costs>` says what to expect of it. A rate that stays low for a model compound at its pKa,
 however long the switch, is more often the sign of a reference energy that does not belong to the force field, which is

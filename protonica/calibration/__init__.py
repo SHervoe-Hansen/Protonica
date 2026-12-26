@@ -90,6 +90,7 @@ from ._charging import (CalibrationProtocol, HybridMacrostateReference, Macrosta
 from ._compounds import buildSolvatedModelCompound, discoverModelCompounds
 from ._estimators import MbarChargingResult, bar, mbar, mbarOverlaps, mbarWeights
 from ._peptides import buildPeptide
+from ._switching import CrooksTest, crooksTest, scanSwitch
 from ._tables import calibrateReferenceEnergies
 from ._validation import (ChannelCalibration, ChannelValidation, refineReferenceEnergy, titrationFraction,
                           validateReferenceEnergies)
@@ -108,6 +109,8 @@ __all__ = [
     "boltzmannCombineReferenceEnergies", "titratableProtonName", "carboxylateSymmetryReport",
     # The check by titration
     "validateReferenceEnergies", "ChannelValidation", "titrationFraction", "refineReferenceEnergy",
+    # The switch
+    "crooksTest", "CrooksTest", "scanSwitch",
     # The box of a run
     "boxOffset",
     # Estimators
