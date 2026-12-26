@@ -157,7 +157,7 @@ def test_histidine_tautomers_titrate_at_their_experimental_channel_pka():
     ln10 = math.log(10.0)
     assert 7.0 + bias(hip, hie) / ln10 == pytest.approx(6.5)
     assert 7.0 + bias(hip, hid) / ln10 == pytest.approx(7.1)
-    # ...so the model compound's neutral forms split four to one in favour of HIE, as in experiment.
+    # ...so the model compound's neutral forms split four to one in favor of HIE, as in experiment.
     assert math.exp(-bias(hid, hie)) == pytest.approx(10.0 ** 0.6)
 
 

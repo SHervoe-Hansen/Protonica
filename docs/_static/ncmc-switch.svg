@@ -33,6 +33,7 @@
   <line x1="118" y1="280" x2="668" y2="280" stroke="currentColor" stroke-width="1.3" opacity="0.8" marker-end="url(#ncmc-switch-arrow)"/>
   <text x="393" y="299" font-size="12.5" text-anchor="middle">MD steps of the switch</text>
   <text x="393" y="320" font-size="12.5" text-anchor="middle" opacity="0.85">read from right to left, it is the switch back from the new state to the old one</text>
-  <text x="686" y="41" font-size="12.5" text-anchor="start">accept or</text>
-  <text x="686" y="57" font-size="12.5" text-anchor="start">reject on W</text>
+  <text x="684" y="30" font-size="12.5" text-anchor="start">accept or</text>
+  <text x="684" y="46" font-size="12.5" text-anchor="start">reject, on W,</text>
+  <text x="684" y="62" font-size="12.5" text-anchor="start">pH and ΔG<tspan baseline-shift="-25%" font-size="10">ref</tspan></text>
 </svg>

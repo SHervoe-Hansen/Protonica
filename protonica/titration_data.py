@@ -677,7 +677,7 @@ def modelPKas() -> Dict[str, Any]:
         return json.load(file)
 
 
-def favouredState(site: TitrationSite, pKaMap: Dict[str, Any], pH: float) -> int:
+def favoredState(site: TitrationSite, pKaMap: Dict[str, Any], pH: float) -> int:
     """
     The protonation state that a model compound with these pKa values is found in most at a pH.
 
@@ -710,7 +710,7 @@ def favouredState(site: TitrationSite, pKaMap: Dict[str, Any], pH: float) -> int
                 pKa = entry.get(atom.name, entry.get("default"))
                 if pKa is None:
                     raise ValueError(f"No model pKa is known for the proton {atom.name} of {site.referenceKey}, so "
-                                     f"the state that a pH favours is not known either. With pH=None, "
+                                     f"the state that a pH favors is not known either. With pH=None, "
                                      f"addTitratableHydrogens() starts every site in the first state that the force "
                                      f"field lists for it.")
                 weight += pKa - pH

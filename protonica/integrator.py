@@ -297,6 +297,14 @@ def createCpHMDIntegrator(
         Switch the active integrator using:
         ``compound.setCurrentIntegrator(0 or 1)``.
 
+    Raises
+    ------
+    ValueError
+        If only one of ``titrationSites`` / ``stepsPerSegment`` is given (the on-device switch
+        needs both), if ``stepsPerSegment`` is negative, if ``segmentOrder`` is unknown, or if
+        it is :data:`SEGMENT_ORDER_SYMMETRIC` with an odd ``stepsPerSegment`` (see
+        :func:`splitPropagation`).
+
     Notes
     -----
     This function centralizes CpHMD integrator construction to ensure that:
@@ -312,14 +320,6 @@ def createCpHMDIntegrator(
     at index 0, and the propagator here, together with
     :func:`protonica.ncmc.suspendBarostats` and
     :func:`protonica.ncmc.suspendThermostats`, keeps them out of every switch.
-
-    Raises
-    ------
-    ValueError
-        If only one of ``titrationSites`` / ``stepsPerSegment`` is given (the on-device switch
-        needs both), if ``stepsPerSegment`` is negative, if ``segmentOrder`` is unknown, or if
-        it is :data:`SEGMENT_ORDER_SYMMETRIC` with an odd ``stepsPerSegment`` (see
-        :func:`splitPropagation`).
 
     Examples
     --------

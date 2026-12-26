@@ -70,14 +70,14 @@ def _system(four_site):
     for _ in range(2):
         system.addParticle(12.0)
         nb.addParticle(0.0, 0.3, 0.5)
-    centres = [(0.2, 0.45, 0.0), (0.2, -0.45, 0.05), (-0.35, 0.1, 0.1), (0.75, -0.1, -0.1),
+    centers = [(0.2, 0.45, 0.0), (0.2, -0.45, 0.05), (-0.35, 0.1, 0.1), (0.75, -0.1, -0.1),
                (0.2, 0.05, 0.42), (0.2, -0.05, -0.42)]
-    for k, centre in enumerate(centres):
+    for k, center in enumerate(centers):
         o, h1, h2 = (system.addParticle(m) for m in (16.0, 1.008, 1.008))
         nb.addParticle(0.0 if four_site else -1.04, 0.3164, 0.68)
         nb.addParticle(0.52, 1.0, 0.0)
         nb.addParticle(0.52, 1.0, 0.0)
-        water = _water_positions(centre, 0.9 * k)
+        water = _water_positions(center, 0.9 * k)
         positions += [mm.Vec3(*p) for p in water]
         system.addConstraint(o, h1, _OH)
         system.addConstraint(o, h2, _OH)

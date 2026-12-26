@@ -60,7 +60,7 @@ from openmm.unit import Quantity, nanometer
 
 from ._quantities import checkedPH
 from .cphforcefield import CpHForceField
-from .titration_data import ProtonationState, TitrationSite, favouredState, modelPKas
+from .titration_data import ProtonationState, TitrationSite, favoredState, modelPKas
 
 __all__ = ["CpHModeller", "TITRATABLE_NAME_MAP"]
 
@@ -425,14 +425,14 @@ def _isHydrogen(atom: app.Atom) -> bool:
 def _bondGraph(topology: app.Topology) -> Tuple[Dict[int, List[app.Atom]], Set[int]]:
     """``{atom index: the atoms bonded to it}``, and the indices of the atoms bonded to an atom of
     another residue."""
-    neighbours: Dict[int, List[app.Atom]] = {}
+    neighbors: Dict[int, List[app.Atom]] = {}
     linked: Set[int] = set()
     for first, second in topology.bonds():
-        neighbours.setdefault(first.index, []).append(second)
-        neighbours.setdefault(second.index, []).append(first)
+        neighbors.setdefault(first.index, []).append(second)
+        neighbors.setdefault(second.index, []).append(first)
         if first.residue.index != second.residue.index:
             linked.update((first.index, second.index))
-    return neighbours, linked
+    return neighbors, linked
 
 
 def _boundCysteines(topology: app.Topology) -> Set[int]:
@@ -462,10 +462,10 @@ def _chainEnds(topology: app.Topology, positions: Sequence[Vec3],
     residue before or after it in the chain. The terminal atoms decide for two chain ends that
     face each other in one chain without a bond, as AmberPrmtopFile puts every residue in one chain.
     """
-    neighbours, linked = graph if graph is not None else _bondGraph(topology)
+    neighbors, linked = graph if graph is not None else _bondGraph(topology)
 
     def terminal(atom_index, symbol):
-        return sum(1 for p in neighbours.get(atom_index, ())
+        return sum(1 for p in neighbors.get(atom_index, ())
                    if p.element is not None and p.element.symbol == symbol) >= 2
 
     def close(a, b):
@@ -522,12 +522,12 @@ def _gaps(topology: app.Topology, positions: Sequence[Vec3]) -> List[Tuple[app.R
     return found
 
 
-def _hasCarboxylate(residue: app.Residue, neighbours: Dict[int, List[app.Atom]]) -> bool:
+def _hasCarboxylate(residue: app.Residue, neighbors: Dict[int, List[app.Atom]]) -> bool:
     """Whether the residue's backbone C has the second oxygen of a C terminus (OXT, by any name)."""
     c = next((a for a in residue.atoms() if a.name == "C"), None)
     if c is None:
         return False
-    return sum(1 for p in neighbours.get(c.index, ())
+    return sum(1 for p in neighbors.get(c.index, ())
                if p.residue.index == residue.index and p.element is not None and p.element.symbol == "O") >= 2
 
 
@@ -548,13 +548,13 @@ def _terminalTemplates(forcefield: CpHForceField, residue: app.Residue, terminus
 
 
 def _candidateTermini(topology: app.Topology, forcefield: CpHForceField, ends: Dict[int, Tuple[str, ...]],
-                      neighbours: Dict[int, List[app.Atom]], bound: Set[int]) -> List[Tuple[int, str]]:
+                      neighbors: Dict[int, List[app.Atom]], bound: Set[int]) -> List[Tuple[int, str]]:
     """Every chain terminus the force field can titrate, one-residue chains' two included, as
     ``(residue index, "N" or "C")`` in topology order. A C terminus needs its second oxygen."""
     found: List[Tuple[int, str]] = []
     for residue in topology.residues():
         for terminus in ends.get(residue.index, ()):
-            if terminus == "C" and not _hasCarboxylate(residue, neighbours):
+            if terminus == "C" and not _hasCarboxylate(residue, neighbors):
                 continue
             if _terminalTemplates(forcefield, residue, terminus, bound):
                 found.append((residue.index, terminus))
@@ -666,17 +666,17 @@ def _restoreBonds(topology: app.Topology, positions) -> None:
 
     A bond that is there is left alone, so a structure with its bonds passes through unchanged.
     """
-    neighbours, linked = _bondGraph(topology)
+    neighbors, linked = _bondGraph(topology)
     internal = {a.residue.index for a, b in topology.bonds() if a.residue.index == b.residue.index}
 
     def bond(first: app.Atom, second: app.Atom) -> None:
-        if all(p.index != second.index for p in neighbours.get(first.index, ())):
+        if all(p.index != second.index for p in neighbors.get(first.index, ())):
             topology.addBond(first, second)
-            neighbours.setdefault(first.index, []).append(second)
-            neighbours.setdefault(second.index, []).append(first)
+            neighbors.setdefault(first.index, []).append(second)
+            neighbors.setdefault(second.index, []).append(first)
 
     def holds(atom: app.Atom, symbol: str) -> int:
-        return sum(1 for p in neighbours.get(atom.index, ()) if p.element is not None and p.element.symbol == symbol)
+        return sum(1 for p in neighbors.get(atom.index, ()) if p.element is not None and p.element.symbol == symbol)
 
     points = None
     for chain in topology.chains():
@@ -789,7 +789,7 @@ def _origins(before: app.Topology, after: app.Topology) -> List[Optional[int]]:
 
 
 def _carboxylProtonsToClear(topology: app.Topology, indices: Sequence[int], termini: Sequence[Tuple[int, str]],
-                            neighbours: Dict[int, List[app.Atom]]
+                            neighbors: Dict[int, List[app.Atom]]
                             ) -> Tuple[List[app.Atom], List[app.Residue], List[app.Residue]]:
     """
     The protons to take off before the hydrogens are added; the residues that carry a titratable C
@@ -812,7 +812,7 @@ def _carboxylProtonsToClear(topology: app.Topology, indices: Sequence[int], term
 
     def protonsOn(oxygens: Set[int], residue: app.Residue, keep: Sequence[str] = ()) -> List[app.Atom]:
         return [a for a in residue.atoms() if _isHydrogen(a) and a.name not in keep
-                and any(p.index in oxygens for p in neighbours.get(a.index, ()))]
+                and any(p.index in oxygens for p in neighbors.get(a.index, ()))]
 
     side_chains = set(indices)
     untitrated = [r for r in residues if r.name in CARBOXYL_GEOMETRY and r.index not in side_chains]
@@ -828,7 +828,7 @@ def _carboxylProtonsToClear(topology: app.Topology, indices: Sequence[int], term
         if terminus != "C" or _hasCTerminalDummies(residue):
             continue
         carbon = next(a for a in residue.atoms() if a.name == "C")
-        oxygens = {p.index for p in neighbours.get(carbon.index, ())          # O and OXT, whatever their names
+        oxygens = {p.index for p in neighbors.get(carbon.index, ())          # O and OXT, whatever their names
                    if p.residue.index == residue.index and p.element is not None and p.element.symbol == "O"}
         removals += protonsOn(oxygens, residue)
     selected = {i for i, terminus in termini if terminus == "C"}
@@ -953,7 +953,7 @@ def _templateNames(residue: app.Residue, template, matches: Sequence[int],
 
     Of the names that are left an atom takes the one that ``matches`` has for it, if that is
     free. Otherwise it takes the first that the template has on an atom of its element which is
-    bonded to the names its own neighbours have by then (a hydrogen of CB takes a name the
+    bonded to the names its own neighbors have by then (a hydrogen of CB takes a name the
     template has on CB), else the first of its element, else the first.
 
     ``bonded`` holds, for each atom of the topology, the indices of the atoms bonded to it.
@@ -1038,7 +1038,7 @@ def _nameTermini(topology: app.Topology, positions: Sequence[Vec3], forcefield: 
                     xyz = _place_atom(ca, c, o, _HYDROXYL_BOND_NM, _HYDROXYL_ANGLE_DEG, torsion)
                     # whole micrometres of a nm: round-off below zero on a flat structure (z = -1e-17)
                     # would put the proton on the box edge in single precision, where OpenMM's CPU
-                    # platform loses some of its neighbours
+                    # platform loses some of its neighbors
                     xyz = np.round(xyz, 6) + 0.0
                     additions.setdefault(index, []).append((name, oxygen, xyz))
     return templates, additions
@@ -1661,7 +1661,7 @@ class CpHModeller(app.Modeller):
         pH : float or None, default=7.0
             The pH that the structure is prepared for. The residues that do not titrate get the
             hydrogens that ``Modeller.addHydrogens`` gives them at it, and each titration site
-            starts in the protonation state that its model pKa favours at it
+            starts in the protonation state that its model pKa favors at it
             (``protonica/data/pKa.json``): at pH 7 an aspartate and a glutamate deprotonated, a
             lysine, a cysteine and a tyrosine protonated, a histidine as HIE. The structure holds
             every proton of a site's states whatever the pH is. This is where a run starts and not
@@ -1981,11 +1981,11 @@ class CpHModeller(app.Modeller):
                 forcefield: CpHForceField, pH: Optional[float] = None) -> None:
         """Take over a prepared structure. The sites are built once here, so a call that returns has
         them; nothing of the modeller is changed before they are. With a pH, each starts in the state
-        that its model pKa favours at it."""
+        that its model pKa favors at it."""
         sites = [_buildTitrationSite(forcefield, entry.residue, entry.template) for entry in entries]
         if pH is not None:
             pKas = modelPKas()
-            entries = [entry._replace(state=favouredState(site, pKas, pH)) for entry, site in zip(entries, sites)]
+            entries = [entry._replace(state=favoredState(site, pKas, pH)) for entry, site in zip(entries, sites)]
         self._inside += 1
         try:
             self.topology = topology

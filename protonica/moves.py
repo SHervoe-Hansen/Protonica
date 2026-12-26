@@ -249,8 +249,8 @@ class PairTransferMove:
     uniformly within each target macrostate. It explores zwitterion / salt-bridge
     exchange without changing the system's net charge.
 
-    Detailed balance
-    ----------------
+    Detailed balance holds for two reasons:
+
     * **Self-reversibility.** Randomizing the donor direction makes the reverse transfer
       (acceptor -> donor) proposable by the same move; the 1/2 direction factor is
       symmetric and cancels in the acceptance. If the chosen direction cannot transfer
@@ -418,23 +418,19 @@ class MoveSet:
       co-titrates with one, as a PairTransferMove, with this probability; the rest get a
       SingleSiteMove. Needs atom ``positions``.
 
-    Neighbor pairing
-    ----------------
-    Two sites are neighbors when the minimum distance between any of their titrating
+    **Neighbor pairing.** Two sites are neighbors when the minimum distance between any of their titrating
     hydrogens is within ``cutoff`` (default 0.2 nm = 2 A) -- close enough to hydrogen-
     bond, the only regime where a transfer can be accepted. Pairing is a shuffled greedy
     walk: each still-unpaired site with an available neighbor pairs with one (chosen
     uniformly) with probability ``pairProbability``; both then leave the pool. Every site
     ends up in exactly one group.
 
-    Detailed balance
-    ----------------
-    The pairing reads only the (frozen) geometry and the fixed set of titrating hydrogens
+    **Detailed balance.** The pairing reads only the (frozen) geometry and the fixed set of titrating hydrogens
     -- never the protonation state -- so the probability of forming any given pair is the
     same forward and reverse and cancels in the acceptance. No graph-formation
     (Swendsen-Wang) correction is needed in PairTransferMove's log_q. This holds
-    because the solute is frozen during the NCMC stage (only solvent relaxes); letting it
-    move mid-switch, or making the pairing state-dependent, would break the symmetry.
+    because a switch holds at least the residues of the sites fixed (the engine's ``freeze``, ``"solute"`` or
+    ``"titratable"``). With ``freeze=None`` they move, and a simulation refuses a move set that forms pairs.
 
     Parameters
     ----------

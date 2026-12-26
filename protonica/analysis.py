@@ -154,9 +154,9 @@ def _average(parts: Sequence[Sequence[int]], blocks: int = 10) -> Dict[str, Any]
         fractions = [sum(kept[i * size:(i + 1) * size]) / size for i in range(n_blocks)]
         sem = statistics.stdev(fractions) / math.sqrt(len(fractions))
         # The two halves of an equilibrated series differ by twice the error of its mean. A drift is
-        # itself in the spread of all blocks; in the differences of neighbouring blocks it hardly is.
-        neighbours = sum((a - b) ** 2 for a, b in zip(fractions, fractions[1:]))
-        limit = 3 * 2 * math.sqrt(neighbours / (2 * (n_blocks - 1) * n_blocks))
+        # itself in the spread of all blocks; in the differences of neighboring blocks it hardly is.
+        neighbors = sum((a - b) ** 2 for a, b in zip(fractions, fractions[1:]))
+        limit = 3 * 2 * math.sqrt(neighbors / (2 * (n_blocks - 1) * n_blocks))
     half = len(kept) // 2
     drift = abs(sum(kept[:half]) / max(1, half) - sum(kept[half:]) / max(1, len(kept) - half))
     transitions = sum(1 for part in parts for a, b in zip(part, part[1:]) if a != b)
@@ -190,7 +190,7 @@ def blockAverage(sequence: Sequence[int], *, burnin: float = 0.4, blocks: int = 
         changes after burn-in), ``drift`` (the absolute difference between the fractions of the
         first and second halves) and ``verdict``: ``"UNDER-SAMPLED"`` below 30 transitions,
         ``"STILL DRIFTING"`` when the two halves differ by more than three times the error of their
-        difference (which is estimated from the differences of neighbouring blocks), else
+        difference (which is estimated from the differences of neighboring blocks), else
         ``"equilibrated within error"``.
     """
     _checkBurnin(burnin)
@@ -327,7 +327,7 @@ def _readRuns(files: List[str]
         more = f" and {len(unknown) - 1} more" if len(unknown) > 1 else ""
         warnings.warn(f"Several runs begin at step {start}, and a later job may have gone on with any of them ({path}"
                       f"{more}). The shorter ones lose more than their own burn-in, and the errors can come out too "
-                      f"small. Analyse one replicate at a time. If the first job at a pH failed and was started "
+                      f"small. Analyze one replicate at a time. If the first job at a pH failed and was started "
                       f"again, leave out what the failed one logged.", stacklevel=3)
     along = [[states for _, _, states in stretch] for log in logs for stretch in log.stretches]
     return logs[0].residues if logs else {}, None if logs and logs[0].sorted else along, series
@@ -413,7 +413,7 @@ def _varianceOfMean(blocks: np.ndarray) -> float:
     The variance of the mean of a series, from the averages of its blocks, one after another.
 
     Blocks that follow one another are alike where a site changes its state slowly. The variance is then larger than
-    that of as many independent ones by (1 + r) / (1 - r), with r the correlation of neighbours. That of a few blocks
+    that of as many independent ones by (1 + r) / (1 - r), with r the correlation of neighbors. That of a few blocks
     comes out too small, by one over their number, and more than 0.8 ten of them do not tell from a drift.
     """
     off = blocks - blocks.mean()
@@ -448,7 +448,7 @@ def fitHill(pH: Sequence[float], fraction: Sequence[float], sem: Sequence[float]
         The points: the protonated fraction at each pH, and its standard error.
     blocks : sequence of sequences of float, optional
         The fraction of each point in stretches of time that all points share. The replicas of an exchange take
-        their states along to the next pH, so the fractions of neighbours rise and fall together, and the pKa with
+        their states along to the next pH, so the fractions of neighbors rise and fall together, and the pKa with
         them: by more than their errors say if they are taken for independent. And they stay high or low for a while
         if the site changes its state slowly, which the blocks show as well. With the blocks, the larger of the two
         errors is given. They are not used if the points do not have the same number of them.

@@ -15,7 +15,7 @@ Pinned here:
   the two terms of the four-placement carboxylates, and builds the same System for every standard
   residue,
 - the constant-pH charges: in every state of a residue the main chain and CB, every atom with a
-  scaled 1-4 partner in a neighbouring residue, carry one charge, and every form its template's net
+  scaled 1-4 partner in a neighboring residue, carry one charge, and every form its template's net
   charge; the titratable templates keep ff19SB's own charges, which Protonica rebases a titrated
   residue's atoms from,
 - the shipped force field has no state-dependent terms and the machinery leaves its systems alone,
@@ -87,7 +87,7 @@ CARBOXYLATES = {
 }
 PROTON_COUNTS = {"HIP": [2, 1, 1], "LYS": [3, 2], "CYS": [1, 0], "TYR": [1, 0], "AS4": [0, 1, 1, 1, 1],
                  "GL4": [0, 1, 1, 1, 1]}
-#: the main chain, which with CB holds every atom that has a scaled 1-4 partner in a neighbouring residue
+#: the main chain, which with CB holds every atom that has a scaled 1-4 partner in a neighboring residue
 MAIN_CHAIN = ("N", "H", "CA", "HA", "C", "O")
 #: the net charge of every form
 NET_CHARGE = {"HIP": 1, "HID": 0, "HIE": 0, "LYS": 1, "LYN": 0, "CYS": 0, "CYM": -1, "TYR": 0, "TYM": -1,
@@ -597,7 +597,7 @@ def test_tyrosine_deprotonates_on_the_ff19sb_tyrosine_types(ff):
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_the_constant_ph_charges_freeze_every_atom_with_a_1_4_partner_in_a_neighbour(ff, kind):
+def test_the_constant_ph_charges_freeze_every_atom_with_a_1_4_partner_in_a_neighbor(ff, kind):
     # the main chain and CB carry one charge in every state, so no scaled 1-4 pair across the residue
     # boundary changes with the protonation state; every state has its form's net charge, to the
     # micro-electron

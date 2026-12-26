@@ -12,9 +12,34 @@ field, the modeller and the simulation are Protonica's. This one is
 The aspartate is simulated at its pKa, 4.0, where it holds its proton half of the time. The protonated
 fraction that the script prints should come out near one half, with the scatter of a run this short.
 
-Most of the work is in the titration moves. Each is a switch of 40 ps of its own, and the script makes about 360 of
-them, so that the nanosecond of dynamics takes nearly eight million steps in all. That is about twenty minutes on a
-fast GPU and some hours on a few CPU cores. To see it run first, take a zero off the last two `run()` calls.
+Most of the work is in the attempts to change the state. Each is a switch of 40 ps of its own, in which the charges
+change step by step while the water follows ({doc}`concepts`), and the script makes about 360 of them. The nanosecond
+of dynamics therefore takes nearly eight million steps in all. That is about twenty minutes on a fast GPU and some hours
+on a few CPU cores. To see it run first, take a zero off the last two `run()` calls.
+
+## A titration curve
+
+A pKa takes the fractions at several pH values. The pH of a simulation can be changed at any time, and every record holds
+the one it was made at, so one run can go through them all. Put this in the place of the end of the script, from the
+reporter on:
+
+```python
+simulation.reporters.append(ProtonationReporter("titration.pro", 1000))
+for pH in (2.0, 3.0, 4.0, 5.0, 6.0):
+    simulation.pH = pH
+    simulation.run(500_000)
+
+curves = TitrationCurves.fromLogs("titration.pro")
+curves.printTable()                     # the pKa and its error
+curves.plot("titration.png")            # the curve; this one needs matplotlib
+```
+
+Let the pH go from two units below the pKa that you expect to two units above it, in steps of one unit or less. Beyond that
+the curve is flat and tells nothing of the pKa. In a shell, `protonica analyze titration.pro` gives the same table
+and, with `--out-prefix titration`, the same figure.
+
+With a protein, every pH gets a run of its own and a log of its own, side by side on as many GPUs, and the analysis takes the
+logs together: `protonica analyze "states_pH_*.pro"`, say.
 
 ## What is new in it
 
@@ -42,9 +67,8 @@ one by one.
 : records the protonation states, as a trajectory reporter records the coordinates.
 
 {class}`~protonica.analysis.TitrationCurves`
-: turns the records back into protonated fractions and, from runs at several pH values, into titration curves
-  and pKa. In a shell, `protonica analyze states.pro` prints the fractions of a run, and
-  `protonica analyze "states_*.pro"` the pKa from the logs of three pH values or more.
+: turns the records back into protonated fractions and, from three pH values or more, into titration curves
+  and pKa. In a shell, `protonica analyze states.pro` prints the fractions of this run.
 
 ```{important}
 The reference free energies $\Delta G_\text{ref}$ ship calibrated for the amber10/TIP3P combination used here, at

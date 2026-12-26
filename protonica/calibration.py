@@ -121,7 +121,7 @@ class CalibrationProtocol:
     numWindows : int, default=12
         Number of lambda windows spanning the protonated (lambda=0) to deprotonated
         (lambda=1) state, evenly spaced. The path is smooth, so a dozen windows is usually
-        plenty; raise if the overlap of neighbouring windows is poor.
+        plenty; raise if the overlap of neighboring windows is poor.
     equilibrationSteps : int, default=5000
         MD steps discarded at each window before sampling.
     productionSteps : int, default=20000
@@ -1172,7 +1172,7 @@ def mbarOverlaps(weights: np.ndarray) -> np.ndarray:
     return np.asarray(out)
 
 
-# Below this overlap of two neighbouring windows the samples do not tell the free energy between them.
+# Below this overlap of two neighboring windows the samples do not tell the free energy between them.
 _LOW_OVERLAP = 0.03
 # A window of fewer blocks of correlated frames than this does not tell the error of its estimate.
 _BLOCKS = 4
@@ -1296,7 +1296,7 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
     Warns
     -----
     RuntimeWarning
-        If two neighbouring windows hardly overlap, or a window is too short for the standard error:
+        If two neighboring windows hardly overlap, or a window is too short for the standard error:
         fewer than four blocks of correlated frames.
     """
     context = simulation.context
@@ -2466,7 +2466,7 @@ def calibrateReferenceEnergies(
         one key, of which the table holds the later. It comes when the compound has been built and
         before it is sampled, so that a long calibration can be stopped for it.
     RuntimeWarning
-        If two neighbouring lambda windows hardly overlap (:func:`chargingFreeEnergyMBAR`): the
+        If two neighboring lambda windows hardly overlap (:func:`chargingFreeEnergyMBAR`): the
         estimate is then not to be trusted, whatever its standard error. If a window is too short for
         a standard error, or a channel could not be refined.
     """

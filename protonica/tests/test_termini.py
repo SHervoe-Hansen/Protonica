@@ -633,9 +633,9 @@ def test_vertices_reproduce_the_plain_ff19sb_forms(ff, openmm_ff19sb, residue, t
 
 def _dipeptide(first=0):
     """
-    Two neighbouring residues of lysozyme (examples/anniversary_hewl/4LYT_cphmd.pdb), the second given
+    Two neighboring residues of lysozyme (examples/anniversary_hewl/4LYT_cphmd.pdb), the second given
     an OXT where the next residue's N was, in the PDB's atom order: from the first, Lys1-Val2, a chain
-    whose N terminus (NLYS) and C terminus (CVAL4) are neighbours.
+    whose N terminus (NLYS) and C terminus (CVAL4) are neighbors.
     """
     path = os.path.join(os.path.dirname(str(DATA_DIR)), "..", "examples", "anniversary_hewl", "4LYT_cphmd.pdb")
     pdb = app.PDBFile(path)
@@ -663,7 +663,7 @@ def _dipeptide(first=0):
 
 @pytest.mark.skipif(not os.path.exists(os.path.join(os.path.dirname(str(DATA_DIR)), "..", "examples", "anniversary_hewl",
                                                     "4LYT_cphmd.pdb")), reason="lysozyme structure not available")
-def test_neighbouring_termini_reproduce_every_combination(ff, openmm_ff19sb):
+def test_neighboring_termini_reproduce_every_combination(ff, openmm_ff19sb):
     # the two termini of a dipeptide share a scaled 1-4 pair whose atoms both switch, CA(1)-CA(2): every
     # combination of their states is the plain forms plus the dummies, which needs the cross-site term
     modeller = _titrated(ff, _dipeptide(), [(0, "N"), (1, "C")])

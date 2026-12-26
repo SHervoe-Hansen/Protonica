@@ -14,7 +14,7 @@ They check that
 - a residue that arrives protonated, or with part of its hydrogens, or with a hydrogen its states
   do not name, is completed or refused before OpenMM fails on it;
 - ``pH=`` gives the residues that do not titrate the hydrogens of that pH and has each site start in
-  the state that the acceptance of a move favours at it, with every proton of its states there;
+  the state that the acceptance of a move favors at it, with every proton of its states there;
 - the sites are those of the structure as it is, through every method of the modeller that changes
   it, and are forgotten when a topology is put in by hand.
 """
@@ -115,9 +115,9 @@ def _disulfide_pair():
     one.delete([a for a in one.topology.atoms() if a.name == "HG"])
     x = _numbers(one.positions)
     sg = next(a.index for a in one.topology.atoms() if a.name == "SG")
-    centre = x[sg] + np.array([0.1, 0.0, -0.02])
+    center = x[sg] + np.array([0.1, 0.0, -0.02])
     other = app.Modeller(one.topology, one.positions)
-    one.add(other.topology, [mm.Vec3(*(2.0 * centre - p)) for p in x] * u.nanometer)
+    one.add(other.topology, [mm.Vec3(*(2.0 * center - p)) for p in x] * u.nanometer)
     sulfurs = [a for a in one.topology.atoms() if a.name == "SG"]
     one.topology.addBond(sulfurs[0], sulfurs[1])
     return one
@@ -186,13 +186,13 @@ def _all_kinds():
 
 @pytest.mark.parametrize("asked, states", [
     # ALA's amine, ASP, GLU, HIS, LYS, CYS, TYR, ALA's carboxyl
-    ({}, [0, 0, 0, 2, 0, 0, 0, 0]),                      # of pH 7: the histidine as HIE, its favoured tautomer
+    ({}, [0, 0, 0, 2, 0, 0, 0, 0]),                      # of pH 7: the histidine as HIE, its favored tautomer
     ({"pH": 7}, [0, 0, 0, 2, 0, 0, 0, 0]),
     ({"pH": None}, [0, 0, 0, 0, 0, 0, 0, 0]),            # the first of each list: the histidine doubly protonated
     ({"pH": 2.0}, [0, 1, 1, 0, 0, 0, 0, 1]),
     ({"pH": 12.0}, [1, 0, 0, 2, 1, 1, 1, 0]),
 ])
-def test_each_site_starts_in_the_state_its_model_pka_favours(ff, asked, states):
+def test_each_site_starts_in_the_state_its_model_pka_favors(ff, asked, states):
     given = _all_kinds()
     modeller = CpHModeller(given.topology, given.positions)
     modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE, **asked)
@@ -209,12 +209,12 @@ def test_each_site_starts_in_the_state_its_model_pka_favours(ff, asked, states):
     assert [s.currentState for s in modeller.getTitrationSites()] == states[1:]
 
 
-def test_the_state_a_ph_favours_is_the_one_the_acceptance_favours(ff):
+def test_the_state_a_ph_favors_is_the_one_the_acceptance_favors(ff):
     # The bias of a move, without reference energies, is the free energy of a model compound's form
     # over another's: no move away from the state chosen lowers it, at any pH.
     from protonica.moves import Proposal
     from protonica.titration import protonationBias
-    from protonica.titration_data import favouredState, modelPKas
+    from protonica.titration_data import favoredState, modelPKas
     given = _all_kinds()
     modeller = CpHModeller(given.topology, given.positions)
     modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE)
@@ -224,7 +224,7 @@ def test_the_state_a_ph_favours_is_the_one_the_acceptance_favours(ff):
     seen = set()
     for pH in np.arange(0.0, 14.01, 0.25):
         for k, site in enumerate(sites):
-            chosen = favouredState(site, pKas, pH)
+            chosen = favoredState(site, pKas, pH)
             seen.add((site.referenceKey, chosen))
             for other in range(len(site.protonationStates)):
                 if other == chosen:
@@ -235,10 +235,10 @@ def test_the_state_a_ph_favours_is_the_one_the_acceptance_favours(ff):
                 assert bias > 1e-9 or other > chosen      # the first of those that weigh the same
     assert len(seen) == 16                               # two forms of each: a histidine is never HID
     pKas["residues"]["HIP"] = {"HD1": 7.1, "HE2": 6.5}   # AMBER's assignment has HID in its place
-    assert favouredState(sites[3], pKas, 9.0) == 1
+    assert favoredState(sites[3], pKas, 9.0) == 1
     del pKas["residues"]["HIP"]["HE2"]
     with pytest.raises(ValueError, match="No model pKa is known for the proton HE2 of HIP"):
-        favouredState(sites[3], pKas, 9.0)
+        favoredState(sites[3], pKas, 9.0)
     assert modelPKas()["residues"]["HIP"] == {"HD1": 6.5, "HE2": 7.1}          # a copy of the caller's own
 
 
@@ -970,7 +970,7 @@ def test_the_dummies_of_a_c_terminus_are_placed_in_the_amber_convention(ff):
 
 def test_the_dummies_of_a_flat_c_terminus_stand_in_its_plane(ff):
     # The structures of tleap's have their carboxyl group at z = 0. Round-off of -1e-17 nm is the far edge of
-    # the box in single precision, where OpenMM's CPU platform loses some of a proton's neighbours.
+    # the box in single precision, where OpenMM's CPU platform loses some of a proton's neighbors.
     structure = _terminal_peptide("LYS", "C")
     modeller = CpHModeller(structure.topology, structure.positions)
     modeller._addTitratableHydrogens(ff, [], [(1, "C")], platform=REFERENCE, relax=False)
@@ -2483,11 +2483,11 @@ def test_the_added_hydrogens_are_relaxed_beside_water(water, monkeypatch):
     given = _capped("LYS")
     structure = app.Modeller(given.topology, given.positions)
     structure.delete([a for a in structure.topology.atoms() if a.name in ("HZ1", "HB2")])
-    centre = _numbers(structure.positions).mean(axis=0)
+    center = _numbers(structure.positions).mean(axis=0)
     waters, where = app.Topology(), []
     chain = waters.addChain("W")
     for k in range(3):
-        oxygen = centre + 0.9 * np.eye(3)[k]
+        oxygen = center + 0.9 * np.eye(3)[k]
         residue = waters.addResidue("HOH", chain, str(k + 1))
         o = waters.addAtom("O", app.element.oxygen, residue)
         where.append(mm.Vec3(*oxygen))
@@ -3018,7 +3018,7 @@ def test_a_name_of_the_template_is_kept_where_it_stands_on_the_templates_atom(tm
     # One carbon with two hydrogens and two fluorines: a fluorine and then a hydrogen without a name
     # of the template's, whose names by the match are held by the two atoms that came with names.
     # Both names that are left stand on the one carbon, the hydrogen's first: each atom takes the
-    # name of its own element, where its neighbours alone would give the fluorine the hydrogen's.
+    # name of its own element, where its neighbors alone would give the fluorine the hydrogen's.
     def one_carbon(*others):
         return names("DFM", (("C1", "C"),) + tuple(zip(others, "FHHF")), ((0, 1), (0, 2), (0, 3), (0, 4)))
     match = one_carbon("X1", "X2", "X3", "X4")

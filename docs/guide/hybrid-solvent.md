@@ -31,10 +31,10 @@ Pass a {class}`~protonica.hybrid.HybridGBEngine` as the simulation's `engine`:
 ```python
 from protonica.hybrid import HybridGBEngine
 
-sim = CpHSimulation(topology, system, integrator, sites, titrationInterval=250,
-                    engine=HybridGBEngine(gbModel="OBC1",                   # Amber igb=2
-                                          saltConcentration=0.1*molar,      # Amber saltcon
-                                          relaxationSteps=200))             # Amber ntrelax
+simulation = CpHSimulation(topology, system, integrator, sites, titrationInterval=250,
+                           engine=HybridGBEngine(gbModel="OBC1",               # Amber igb=2
+                                                 saltConcentration=0.1*molar,  # Amber saltcon
+                                                 relaxationSteps=200))         # Amber ntrelax
 ```
 
 These are the defaults, so `HybridGBEngine()` is the same. A sweep costs little, so there can be many. To run the
@@ -150,8 +150,8 @@ constant or radius than the engine's is a `UserWarning` then, not an error):
 ```python
 from protonica import ReferenceEnergies
 
-sim = CpHSimulation(..., engine=HybridGBEngine(),
-                    referenceEnergies=ReferenceEnergies({"AS4": -120.0}))
+simulation = CpHSimulation(..., engine=HybridGBEngine(),
+                           referenceEnergies=ReferenceEnergies({"AS4": -120.0}))
 ```
 
 The calibration is the same two steps as for NCMC (see {doc}`calibration`), and the same functions carry
@@ -169,12 +169,12 @@ from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompou
                                    calibrateSite)
 from protonica import ReferenceEnergies
 
-sim = buildSolvatedModelCompound(pdb, forcefield, extraForcefieldFiles=["tip3p.xml"],
+simulation = buildSolvatedModelCompound(pdb, forcefield, extraForcefieldFiles=["tip3p.xml"],
                                     pressure=1.0*bar, equilibrationSteps=50_000,
                                     engine=HybridGBEngine(), platform=platform,
                                     # blank: the table under calibration is the one being filled
                                     referenceEnergies=ReferenceEnergies())
-estimates = calibrateSite(sim, CalibrationProtocol(equilibrationSteps=25_000,
+estimates = calibrateSite(simulation, CalibrationProtocol(equilibrationSteps=25_000,
                                                     productionSteps=1_000_000,
                                                     sampleInterval=500, numBootstrap=200))
 ```

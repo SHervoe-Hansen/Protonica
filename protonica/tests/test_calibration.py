@@ -1266,7 +1266,7 @@ def test_a_pinned_box_has_its_mean_volume_over_the_second_half_of_the_equilibrat
     assert state.getPeriodicBoxVolume().value_in_unit(u.nanometer**3) == pytest.approx(33.0)
     vectors = state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(u.nanometer)
     assert vectors == pytest.approx(np.array(box) * (33.0 / abs(np.linalg.det(box))) ** (1 / 3))   # its shape
-    # Every molecule goes with the box as a whole: its centre is scaled from the last volume, its bond is not.
+    # Every molecule goes with the box as a whole: its center is scaled from the last volume, its bond is not.
     for a, b in ((0, 1), (2, 3)):
         assert after[a] + after[b] == pytest.approx((before[a] + before[b]) * (33.0 / 36.0) ** (1 / 3))
         assert after[b] - after[a] == pytest.approx(before[b] - before[a])

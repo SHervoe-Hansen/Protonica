@@ -396,7 +396,7 @@ def _as4_pieces():
     ("titratable", (0, 1), False), (None, (0, 2), False), ("solute", (0, 1), False)])
 def test_a_constraint_between_an_atom_that_is_held_and_one_that_moves_is_refused(freeze, joined, refused):
     # It would move the atom that is held, by an amount that depends on the way the switch went, and
-    # the switch would not run backwards. (AllBonds joins a residue to its neighbours in this way.)
+    # the switch would not run backwards. (AllBonds joins a residue to its neighbors in this way.)
     system, top, site = _as4_pieces()
     system.addConstraint(*joined, 0.1)
     before = mm.XmlSerializer.serialize(system)

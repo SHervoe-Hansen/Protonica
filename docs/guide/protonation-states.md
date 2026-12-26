@@ -23,6 +23,17 @@ different channels. Lysine, cysteine, and tyrosine each have two states.
 | `TYR` | 2 | 0 gives 1 (protonated, -OH); 1 gives 0 (phenolate) |
 | `CYS` | 2 | 0 gives 1 (thiol); 1 gives 0 (thiolate) |
 
+```{raw} html
+<figure class="align-center">
+```
+```{raw} html
+:file: ../_static/proton-places.svg
+```
+```{raw} html
+<figcaption><p><span class="caption-text">The states of an aspartate and a histidine. All the protons are there in every state, and the state says which of them are real. Lysine, cysteine and tyrosine have one proton that comes and goes: real in state 0, and not in state 1.</span></p></figcaption>
+</figure>
+```
+
 A state has a name as well as an index, the one AMBER gives the residue with those protons: `ASP` and
 `ASH`, `GLU` and `GLH`, `HIP`, `HID` and `HIE`, `CYS` and `CYM`, `LYS` and `LYN`, `TYR` and `TYM`. The four
 placements of a carboxylic acid's proton have one name, since they are one residue to AMBER. The
@@ -30,25 +41,25 @@ two forms of a chain end or a nucleotide are `protonated` and `deprotonated`. Th
 built system can be inspected:
 
 ```python
-for site in sim.titrationSites:
+for site in simulation.titrationSites:
     print(site.residueName, site.getNumStates(), "states:", site.getStateNames())
 ```
 
 ## Reading the current state
 
-The simulation gives the state of every site, in the order of `sim.titrationSites`, by index or by name:
+The simulation gives the state of every site, in the order of `simulation.titrationSites`, by index or by name:
 
 ```python
-sim.getProtonationStates()                           # [0, 2, 1]
-sim.getProtonationStates(asNames=True)               # ["ASP", "HIE", "GLH"]
+simulation.getProtonationStates()                    # [0, 2, 1]
+simulation.getProtonationStates(asNames=True)        # ["ASP", "HIE", "GLH"]
 ```
 
 The protonation controller reports derived quantities, such as the proton count of a site, the total number
 of titratable protons in the system, and the partial charges a site carries in its current state:
 
 ```python
-protons = sim.protonation.getTotalProtons()
-charges = sim.protonation.getCharges(siteIndex)     # current state, in the site's atom order
+protons = simulation.protonation.getTotalProtons()
+charges = simulation.protonation.getCharges(siteIndex)     # current state, in the site's atom order
 ```
 
 A {class}`~protonica.reporters.ProtonationReporter` writes the same list of indices to the protonation
@@ -57,7 +68,7 @@ log at every report (see {doc}`running-cphmd`).
 ## Setting the initial state
 
 The structure is prepared for a pH, 7.0 if none is given. Each site starts in the state that its model
-p$K_\mathrm{a}$ favours at it, a histidine as HIE at pH 7, and the residues that do not titrate get the
+p$K_\mathrm{a}$ favors at it, a histidine as HIE at pH 7, and the residues that do not titrate get the
 hydrogens of that pH. The ions of `addSolvent(neutralize=True)` then neutralize the box in those states (see
 {doc}`net-charge`):
 
@@ -79,11 +90,11 @@ sites[0].currentState = sites[0].getStateIndex("ASH")    # the same, by the name
 Once the simulation exists, the states are set on it, by index or by name, and are in force at once:
 
 ```python
-sim.setProtonationStates([0, "HID", 1])     # one entry per site, in the order of sim.titrationSites
-sim.setProtonationState(1, "HIE")           # one site, by its index in sim.titrationSites
-for site in sim.titrationSites:             # or the site itself
+simulation.setProtonationStates([0, "HID", 1])  # one entry per site, in their order
+simulation.setProtonationState(1, "HIE")        # one site, by its index
+for site in simulation.titrationSites:          # or the site itself
     if site.residueName == "GL4":
-        sim.setProtonationState(site, "deprotonated")
+        simulation.setProtonationState(site, "deprotonated")
 ```
 
 A name that several states share gives the one the site is in, if it is one of them, and otherwise the first.

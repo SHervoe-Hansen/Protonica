@@ -384,7 +384,7 @@ def _checkFreezeAgainstConstraints(freeze, system, topology, titrationSites):
     To keep the distance, the constraint would move the fixed atom as well, and by how much depends on the way that
     the switch went: run backwards, it does not return to where it began. ``"solute"`` has no such pair, as it holds
     every atom that is not water. ``"titratable"`` holds whole residues, and the bonds that join them to their
-    neighbours are constraints under ``AllBonds`` and ``HAngles``.
+    neighbors are constraints under ``AllBonds`` and ``HAngles``.
 
     Raises
     ------
@@ -889,13 +889,13 @@ class CpHSimulation(Simulation):
     Typical use::
 
         integrator = LangevinMiddleIntegrator(300*kelvin, 1/picosecond, 2*femtoseconds)
-        sim = CpHSimulation(topology, system, integrator, titrationSites, pH=7.0,
-                            titrationInterval=500, platform=platform)
-        sim.context.setPositions(positions)
-        sim.minimizeEnergy()                     # optional, as for any Simulation
-        sim.context.setVelocitiesToTemperature(sim.temperature)
-        sim.reporters.append(ProtonationReporter("states.pro", 500, systemName="my_system"))
-        sim.run(500_000)                         # a titration sweep every 500 steps
+        simulation = CpHSimulation(topology, system, integrator, titrationSites, pH=7.0,
+                                   titrationInterval=500, platform=platform)
+        simulation.context.setPositions(positions)
+        simulation.minimizeEnergy()              # optional, as for any Simulation
+        simulation.context.setVelocitiesToTemperature(simulation.temperature)
+        simulation.reporters.append(ProtonationReporter("states.pro", 500, systemName="my_system"))
+        simulation.run(500_000)                  # a titration sweep every 500 steps
 
     Collaborators, each owning one concern:
 
@@ -998,7 +998,7 @@ class CpHSimulation(Simulation):
             ``topology``. The engine in force is :attr:`engine`.
         moveSet : MoveSet, optional
             The moves a titration sweep is made of (:class:`~protonica.moves.MoveSet`). ``None``
-            (the default) is ``MoveSet()``: every site attempts a single-site move, and neighbouring
+            (the default) is ``MoveSet()``: every site attempts a single-site move, and neighboring
             sites a proton transfer between them with a probability of 25 %.
             ``MoveSet(pairProbability=0.0)`` is the titration by single-site moves alone, the only
             one an engine that holds nothing fixed accepts. Forwarded to :class:`TitrationManager`.

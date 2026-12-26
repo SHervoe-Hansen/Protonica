@@ -83,7 +83,7 @@ VERSION = 1
 #: The header's ``format`` string of a protonation log: records written at an interval of MD steps
 #: by a :class:`~protonica.reporters.ProtonationReporter`, each holding the states the dynamics up to
 #: its step ran in. (A log written before that reporter existed carries the same string and holds one
-#: record per titration sweep, the states the sweep ended in; the two are read and analysed alike.)
+#: record per titration sweep, the states the sweep ended in; the two are read and analyzed alike.)
 PROTONATION_LOG_FORMAT = "CpHMD_protonation_states_v1"
 #: The header's ``format`` string of a frame log, which has one record per frame of the trajectory
 #: file it accompanies, holding the step, time, pH and protonation states of the system as that frame
@@ -1291,7 +1291,7 @@ class CpHMDLogWriter:
                                      f"cut off the whole records that stand behind that place. "
                                      + ("Keep it with its trajectory, and begin another trajectory with a frame log of "
                                         "its own." if isFrameLog(header) else
-                                        "Move it away and begin another log. The two are analysed together."))
+                                        "Move it away and begin another log. The two are analyzed together."))
 
         # The writer is made before its file is opened. Of objects that are dropped together, in a
         # reference cycle, the collector finalizes the older first (CPython's order, no promise),

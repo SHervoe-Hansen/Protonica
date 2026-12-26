@@ -297,6 +297,6 @@ Every replica reports the same pH, or `comm.size` is 1
 : Harmless; `export UCX_WARN_UNUSED_ENV_VARS=n` in the script removes it.
 
 ```{seealso}
-{doc}`../guide/replica-exchange` for what the exchange does and how to analyse its logs, and
+{doc}`../guide/replica-exchange` for what the exchange does and how to analyze its logs, and
 {doc}`../guide/hybrid-solvent` for the engine that the example titrates with.
 ```

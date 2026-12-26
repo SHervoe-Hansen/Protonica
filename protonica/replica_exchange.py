@@ -5,13 +5,13 @@ Brooks (Proteins 2011) and Swails, York and Roitberg (J. Chem. Theory Comput. 20
 Each replica is an ordinary :class:`~protonica.cphsimulation.CpHSimulation`, one per process, at one
 pH of a ladder. Periodically, replicas at adjacent pH values attempt to swap their pH: the
 configurations, velocities and protonation states stay where they are and only the solution pH moves,
-so a conformation that titrates at one pH can carry its sampling to the neighbouring ones. Because the
+so a conformation that titrates at one pH can carry its sampling to the neighboring ones. Because the
 replicas share every term of the Hamiltonian but the pH, the swap is accepted with
 
     P_acc = min{ 1, exp[ ln10 (N_i - N_j) (pH_i - pH_j) ] },
 
 where ``N`` is a replica's total number of titratable protons; the reference energies and pKa terms are
-the same on both sides and cancel. Neighbour pairs alternate between (0,1)(2,3)... and (1,2)(3,4)...
+the same on both sides and cancel. Neighbor pairs alternate between (0,1)(2,3)... and (1,2)(3,4)...
 on successive attempts.
 
 The replicas communicate through a communicator with ``rank``, ``size``, ``allgather`` and ``bcast``
@@ -106,7 +106,7 @@ def exchangeLogProbability(protons_i: int, protons_j: int, pH_i: float, pH_j: fl
     float
         ``ln10 (N_i - N_j)(pH_i - pH_j)``; the swap is accepted with probability
         ``min(1, exp(value))``. It is negative when the swap would leave more protons at the higher
-        pH, which equilibrium disfavours.
+        pH, which equilibrium disfavors.
     """
     return LN10 * (protons_i - protons_j) * (pH_i - pH_j)
 
@@ -114,7 +114,7 @@ def exchangeLogProbability(protons_i: int, protons_j: int, pH_i: float, pH_j: fl
 def attemptExchanges(pHIndex: Sequence[int], protons: Sequence[int], ladder: Sequence[float],
                       parity: int, rng: np.random.Generator) -> Tuple[List[int], List[Tuple[int, bool]]]:
     """
-    One round of neighbour swaps on the pH ladder.
+    One round of neighbor swaps on the pH ladder.
 
     Parameters
     ----------
@@ -349,7 +349,7 @@ class PHReplicaExchange:
     pHIndex : int
         This replica's current ladder position.
     numAttempted, numAccepted : numpy.ndarray
-        Per neighbour pair ``(k, k+1)``: swaps attempted and accepted, identical on every rank.
+        Per neighbor pair ``(k, k+1)``: swaps attempted and accepted, identical on every rank.
     exchangeLog : str or None
         Path of the exchange log.
 
@@ -511,7 +511,7 @@ class PHReplicaExchange:
 
     @property
     def acceptance(self) -> np.ndarray:
-        """Swap acceptance per neighbour pair (``nan`` where none was attempted)."""
+        """Swap acceptance per neighbor pair (``nan`` where none was attempted)."""
         with np.errstate(invalid="ignore", divide="ignore"):
             return self.numAccepted / self.numAttempted
 
@@ -522,7 +522,7 @@ class PHReplicaExchange:
 
     def exchange(self) -> bool:
         """
-        Attempt one round of neighbour swaps; returns whether this replica's pH changed.
+        Attempt one round of neighbor swaps; returns whether this replica's pH changed.
 
         Collective: every replica must call it at the same point.
 
@@ -1093,7 +1093,7 @@ class ExchangeLog:
 
     def attempts(self) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Swaps attempted and accepted per neighbour pair ``(k, k+1)`` of the ladder.
+        Swaps attempted and accepted per neighbor pair ``(k, k+1)`` of the ladder.
 
         Round ``R`` tries the pairs with ``k`` even if ``R`` is odd and those with ``k`` odd if
         ``R`` is even; a swap was accepted if the replica at position ``k`` is another one after
@@ -1120,7 +1120,7 @@ class ExchangeLog:
 
     @property
     def acceptance(self) -> np.ndarray:
-        """Swap acceptance per neighbour pair (``nan`` where none was attempted)."""
+        """Swap acceptance per neighbor pair (``nan`` where none was attempted)."""
         attempted, accepted = self.attempts()
         with np.errstate(invalid="ignore", divide="ignore"):
             return accepted / attempted
@@ -1261,7 +1261,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.
     parser = argparse.ArgumentParser(
         prog=prog,
         description="Summarize the exchange log of a pH replica-exchange run: the swap acceptance "
-                    "of every neighbour pair and how often each replica crossed the ladder.")
+                    "of every neighbor pair and how often each replica crossed the ladder.")
     parser.add_argument("log", help="the exchange log (PHReplicaExchange's exchangeLog=)")
     args = parser.parse_args(argv)
     try:
@@ -1275,7 +1275,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.
           f"{rounds} round{'' if rounds == 1 else 's'} of swaps"
           + (f" · steps {int(log.steps[0])} to {int(log.steps[-1])}" if len(log) else ""))
     attempted, accepted = log.attempts()
-    print("\nswap acceptance by neighbour pair")
+    print("\nswap acceptance by neighbor pair")
     for k, rate in enumerate(log.acceptance):
         pair = f"{log.ladder[k]:g} / {log.ladder[k + 1]:g}"
         print(f"  pH {pair:<16}{rate:6.3f}   ({accepted[k]} of {attempted[k]})")

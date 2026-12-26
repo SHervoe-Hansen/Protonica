@@ -73,7 +73,7 @@ def _two_charge_context(q0=0.8, q1=0.8, r=0.4):
 
 
 def _make_barostat(kind):
-    """One barostat of each flavour OpenMM ships, all attempting a volume move every step."""
+    """One barostat of each flavor OpenMM ships, all attempting a volume move every step."""
     if kind == "isotropic":
         return mm.MonteCarloBarostat(1.0 * u.bar, 298.15 * u.kelvin, 1)
     if kind == "anisotropic":
@@ -252,7 +252,7 @@ def test_cache_and_restore_state_restores_box_vectors():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("kind", ["isotropic", "anisotropic", "membrane", "flexible"])
-def test_suspend_barostats_disables_and_restores_every_flavour(kind):
+def test_suspend_barostats_disables_and_restores_every_flavor(kind):
     # All four barostats OpenMM ships are recognized, not just the isotropic one.
     _, barostat, _, ctx = _barostat_context(kind)
     assert barostat.getFrequency() == 1

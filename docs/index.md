@@ -25,13 +25,10 @@
 :class: only-light hero-banner
 ```
 
-**Protonica** performs constant-pH molecular dynamics on top of OpenMM. Rather than assigning fixed
-protonation states, it treats protonation as a fluctuating thermodynamic degree of freedom within a
-semi-grand canonical ensemble: blocks of ordinary structural dynamics are interleaved with
-non-equilibrium candidate Monte Carlo (NCMC) titration sweeps that add or remove protons at the
-titratable sites while the solution pH is held fixed. The sampling is carried out in explicit solvent,
-so that the protonation state of each ionizable group evolves in response to the pH, to its intrinsic
-pKa, and to the environment imposed by the surrounding solute structure and solvent.
+**Protonica** runs constant-pH molecular dynamics with OpenMM. An ordinary simulation keeps every acid and base in the
+protonation state that it was given at the start. Protonica is given the pH instead, as a thermostat is given the
+temperature. The residues then bind and release their protons along the run, in explicit solvent, as often as that pH and
+their surroundings make them. {doc}`concepts` explains the method on one page.
 
 ```{note}
 Protonica is an early version: names and defaults may still change from one release to the next until version 1.0.
@@ -39,28 +36,21 @@ Protonica is an early version: names and defaults may still change from one rele
 
 ## What it does
 
-Titratable sites are identified automatically from the input structure. Aspartate and glutamate are
-represented as carboxylates carrying syn/anti dummy-proton microstates, histidine as its two neutral
-tautomers together with the doubly protonated form, and lysine, cysteine, and tyrosine as their
-respective acid-base pairs; cysteines engaged in disulfide bonds and the side chains of residues at
-chain ends are recognized and excluded from the titration. Each titration attempt is accepted or
-rejected under a Monte Carlo criterion constructed from the experimental model-compound pKa, a reference
-free energy $\Delta G_\text{ref}$ calibrated for the chosen force field and water model, and the
-non-equilibrium work expended during the NCMC switch.
-
-Two kinds of move are available: a single-site protonation change, and a proton-transfer move that
-relocates a proton between two sites. Both are constructed to obey detailed balance without
-introducing a bias from the number of representational microstates. Electrostatics are treated with
-particle-mesh Ewald in explicit solvent, and the atoms allowed to relax during a switch may be
-restricted to the solvent alone or extended to the entire non-titrating system. A simulation is
-driven as in OpenMM: `step()` runs the molecular dynamics, `titrate()` makes one sweep of titration
-attempts, and `run()` interleaves the two; the sampled protonation states are recorded in a
-crash-safe log by a reporter.
+- **It titrates proteins.** Aspartate, glutamate, histidine, cysteine, lysine and tyrosine are found in the structure,
+  each with all its tautomers and places for a proton. With ff19SB the chain ends titrate as well.
+- **It gives titration curves and pKa**, with their errors, from runs at several pH values.
+- **It works in explicit solvent.** Each change of state is a short nonequilibrium switch in which the water follows the
+  new charges, and it is accepted or refused so that detailed balance holds.
+- **It is calibrated** for two force fields, amber10 in TIP3P water and ff19SB in OPC. The reference energies for another
+  one are calculated with the same package.
+- **It couples the pH values** by replica exchange, with a GPU for each, and sorts the trajectories by pH.
+- **It is used as OpenMM is.** A script is an OpenMM script. `step()` runs dynamics, `run()` runs dynamics and
+  titration, and reporters and checkpoints work as they do there.
 
 ## Quick links
 
-- If you are new to Protonica, begin with {doc}`installation` and {doc}`quickstart`; if you know OpenMM,
-  {doc}`guide/coming-from-openmm` lists what is different.
+- If you are new to Protonica, begin with {doc}`installation` and {doc}`quickstart`. If you are new to constant-pH MD,
+  read {doc}`concepts`; if you know OpenMM, {doc}`guide/coming-from-openmm` lists what is different.
 - For running a complete system or calibrating a force field, see the {doc}`guide/index`.
 - To run on a cluster, the {doc}`supercomputers/index` pages record what each machine needs and the
   job scripts tested on it: {doc}`SQUID <supercomputers/squid>` and {doc}`Miyabi-G <supercomputers/miyabi-g>`.
@@ -75,6 +65,7 @@ crash-safe log by a reporter.
 
 installation
 quickstart
+concepts
 ```
 
 ```{toctree}

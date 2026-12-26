@@ -144,7 +144,7 @@ def _periodic_grid(size: int, energies: Sequence[float]) -> Tuple[int, List[floa
     return n, values
 
 
-def _neighbour_indices(topology: app.Topology, residue) -> Dict[str, int]:
+def _neighbor_indices(topology: app.Topology, residue) -> Dict[str, int]:
     """``-C`` and ``+N`` of a residue, through its peptide bonds."""
     found: Dict[str, int] = {}
     for a, b in topology.bonds():
@@ -177,7 +177,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
     system : openmm.System
         The System built from the topology; modified in place.
     topology : openmm.app.Topology
-        The topology the sites are bound to (for the neighbours through the peptide bonds).
+        The topology the sites are bound to (for the neighbors through the peptide bonds).
     titrationSites : sequence of TitrationSite
         The sites, bound to the topology, in the order the simulation uses.
 
@@ -197,7 +197,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
         for a bond or angle that another state has, or a torsion periodicity appears twice in one
         state; the System has no force of the kind a term needs, or no entry for a
         state-dependent CMAP term; a CMAP term's two dihedrals do not share their middle atoms; a
-        site has no neighbour for a term that needs one; a bond of the System has parameters in
+        site has no neighbor for a term that needs one; a bond of the System has parameters in
         no state; or two sites share 1-4 pairs and the force has no one Coulomb scale for such pairs.
     NotImplementedError
         If a 1-4 pair shared by two sites changes a Lennard-Jones parameter on either atom.
@@ -254,7 +254,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
         tables = [bondedTermTables(s) for s in states]
         residue = residues[site.residueIndex]
         index_of = {a.name: a.index for a in residue.atoms()}
-        index_of.update(_neighbour_indices(topology, residue))
+        index_of.update(_neighbor_indices(topology, residue))
         names = lambdas.siteNames(siteIndex)
         reference = lambdas._reference_index(site)
         weights = _weights(names, len(states), reference)
@@ -270,7 +270,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
                 return tuple(index_of[n] for n in key)
             except KeyError as exc:
                 raise ValueError(f"{site.label}: no atom {exc} for the term "
-                                 f"{key} (a terminal residue has no neighbour to bond to)") from exc
+                                 f"{key} (a terminal residue has no neighbor to bond to)") from exc
 
         if keys["bonds"]:
             if bond_force is None:
@@ -427,7 +427,7 @@ def _reconcileConstantTerms(system: mm.System, site: TitrationSite, residue, tab
     Make the System's bonded terms among the residue's own atoms agree with the terms every
     state carries with the same parameters, and zero the angles and torsions the System carries
     that no state has, except those coupling two or more titratable protons (never real
-    together; the representation's own). Terms that reach a neighbouring residue are left alone:
+    together; the representation's own). Terms that reach a neighboring residue are left alone:
     the derivation checks that they are the same in every state, and the residue template gives
     them the force field's backbone classes. Returns what was changed, as ``(kind, atom names,
     action)``.
@@ -577,12 +577,12 @@ def _reconcileConstantTerms(system: mm.System, site: TitrationSite, residue, tab
 
     def improper(key):
         """
-        ``(centre, outer atoms)`` of an improper -- its third atom bonded to the other three, in either
-        direction of the key (an oriented key may run backwards, the centre second) -- else None.
+        ``(center, outer atoms)`` of an improper -- its third atom bonded to the other three, in either
+        direction of the key (an oriented key may run backwards, the center second) -- else None.
         """
         for k in (key, key[::-1]):
-            centre = index_of[k[2]]
-            if all(tuple(sorted((centre, index_of[n]))) in bonded for n in (k[0], k[1], k[3])):
+            center = index_of[k[2]]
+            if all(tuple(sorted((center, index_of[n]))) in bonded for n in (k[0], k[1], k[3])):
                 return k[2], frozenset((k[0], k[1], k[3]))
         return None
 

@@ -27,7 +27,7 @@ OpenMM is on PyPI as well, and has to be installed before Protonica is used. `pi
 `pip` cannot tell which GPU a machine has:
 
 ```bash
-pip install "openmm[cuda12]"          # for an NVIDIA GPU with CUDA 12; "openmm" alone computes on the CPU
+pip install "openmm[cuda12]"          # NVIDIA GPU with CUDA 12 ("openmm" alone: the CPU)
 pip install .                         # in the source checkout
 ```
 
@@ -39,7 +39,7 @@ Import the package and run the test suite:
 
 ```bash
 python -c "import protonica, openmm; print('OpenMM', openmm.version.version)"
-protonica --help                      # the command for the files of a run: analyze, demux, exchanges
+protonica --help                      # the files of a run: analyze, demux, exchanges
 pytest -q                             # full suite; add -m 'not slow' to skip the long MD tests
 ```
 

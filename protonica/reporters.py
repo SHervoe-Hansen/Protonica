@@ -461,8 +461,8 @@ class FrameLogReporter:
         from openmm import app
         from protonica.reporters import FrameLogReporter
 
-        sim.reporters.append(FrameLogReporter(app.XTCReporter("replica_03.xtc", 5000),
-                                              "replica_03.frames.pro"))
+        simulation.reporters.append(FrameLogReporter(app.XTCReporter("replica_03.xtc", 5000),
+                                                     "replica_03.frames.pro"))
 
     The wrapped reporter decides when a frame is due and writes it as it always does. Each time it
     does, one record goes to the frame log: the simulation's step and time, its pH, and the current

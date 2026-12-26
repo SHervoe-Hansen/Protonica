@@ -4,7 +4,7 @@ run_ph_remd.py -- titrate a protein over a range of pH with pH replica exchange.
 Hen egg-white lysozyme (PDB 3LZT), set up as Swails, York and Roitberg did for Amber (J. Chem. Theory
 Comput. 2014, 10, 1341): its seven Asp, two Glu and His 15 titrate, in TIP3P with Na+/Cl-, at twelve pH
 values from -3 to 8. Each pH has a replica, on an MPI rank and a GPU of its own. After every titration sweep
-the replicas at neighbouring pH try to swap their pH, so a conformation reached at one pH carries its
+the replicas at neighboring pH try to swap their pH, so a conformation reached at one pH carries its
 sampling to the others. Launch one rank for each pH, through mpi4py, so that an error on one ends them all:
 
     mpirun -n 12 python -m mpi4py run_ph_remd.py

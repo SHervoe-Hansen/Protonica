@@ -63,7 +63,7 @@ def test_a_count_is_any_whole_number_and_nothing_else():
         assert count == int(taken) and type(count) is int
     assert checkedCount(np.longdouble(2) ** 60, "steps") == 2 ** 60
     # A whole number that a wider float holds and a double does not is the number it is: by way of
-    # float() it would come out as its neighbour.
+    # float() it would come out as its neighbor.
     odd = np.longdouble(2) ** 63 + np.longdouble(1)
     if odd != np.longdouble(2) ** 63:                      # equal where a long double is a double
         assert checkedCount(odd, "steps") == 2 ** 63 + 1

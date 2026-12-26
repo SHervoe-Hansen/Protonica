@@ -2,9 +2,9 @@
 
 A protein titrated by independent constant-pH runs, one per pH, samples each pH only from the
 conformations its own run reaches. A site whose pKa depends on a slow conformational change (a salt
-bridge forming, a loop opening) then titrates differently at neighbouring pH values for no reason other
+bridge forming, a loop opening) then titrates differently at neighboring pH values for no reason other
 than which conformation each run happened to sit in, and its titration curve comes out ragged or too
-steep. pH replica exchange (pH-REMD) removes that: the runs at neighbouring pH periodically try to swap
+steep. pH replica exchange (pH-REMD) removes that: the runs at neighboring pH periodically try to swap
 their pH, so a conformation reached at one pH carries its sampling to the others.
 
 ## How it works
@@ -19,7 +19,7 @@ $$
 P_\text{acc} = \min\left\{1,\; \exp\left[\ln 10\,(N_i - N_j)(\text{pH}_i - \text{pH}_j)\right]\right\},
 $$
 
-where $N$ is a replica's total number of titratable protons. Neighbour pairs alternate between
+where $N$ is a replica's total number of titratable protons. Neighbor pairs alternate between
 (0,1)(2,3)… and (1,2)(3,4)… on successive rounds. All ranks gather every replica's pH and proton count
 in one `allgather` and draw the same random numbers from a shared seed, so they reach the same
 decisions without a coordinator.
@@ -45,24 +45,31 @@ from openmm.unit import *
 from protonica import *
 
 comm = MPI.COMM_WORLD
-ladder = [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8]          # one pH per rank
-platform, properties = replicaPlatform()                  # a GPU for each rank
-sim = CpHSimulation(topology, system, integrator, sites, titrationInterval=250,
-                    platform=platform, platformProperties=properties)
-...                                                       # minimized and equilibrated as usual
-remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log")   # rank r starts at ladder[r]
-sim.reporters.append(ProtonationReporter(f"replica_{comm.rank}.pro", 250))
-remd.run(75_000_000)                # 150 ns: every 250 steps a sweep, then a round of swaps
-print(remd.acceptance)              # swap acceptance per neighbour pair
+ladder = [1, 2, 3, 4, 5, 6, 7, 8]                   # one pH per rank
+platform, properties = replicaPlatform()            # a GPU for each rank
+simulation = CpHSimulation(topology, system, integrator, sites, titrationInterval=5000,
+                           platform=platform, platformProperties=properties)
+...                                                 # minimized and equilibrated as usual
+
+remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log")    # rank r: ladder[r]
+simulation.reporters.append(ProtonationReporter(f"replica_{comm.rank}.pro", 5000))
+remd.run(5_000_000)                 # 10 ns: every 5000 steps a sweep, then a round of swaps
+print(remd.acceptance)              # swap acceptance per neighbor pair
 ```
 
-`examples/protein_ph_remd/run_ph_remd.py` is a complete script, for lysozyme.
+The switches decide how long that takes. A sweep makes one of 40 ps for {ref}`somewhat more than half of the sites
+<what-a-sweep-costs>`, so for ten sites the 1000 sweeps of this run are about 250 ns of switching, beside its 10 ns of
+dynamics.
+
+`examples/protein_ph_remd/run_ph_remd.py` is a complete script, for lysozyme. It uses the legacy
+{doc}`hybrid engine <hybrid-solvent>`, whose attempts cost a small part of a switch, and goes at that engine's pace: a sweep
+and a round of swaps every 250 steps, for 150 ns. Its comments say what to change for the default engine.
 
 `remd.run(n)` is the simulation's own `run(n)` with the swaps added: `n` steps of dynamics, a
 titration sweep whenever the step count reaches a multiple of the simulation's `titrationInterval`,
 and after the sweep a round of swaps. To swap less often than the sites titrate, give the rounds an
 interval of their own, a multiple of the simulation's:
-`PHReplicaExchange(sim, ladder, exchangeInterval=1000)`. One round alone is `remd.exchange()`.
+`PHReplicaExchange(simulation, ladder, exchangeInterval=10_000)`. One round alone is `remd.exchange()`.
 Every rank calls `run` with the same number of steps; the replicas compare their step counts and
 intervals first, and all of them refuse a run on which they do not agree, since replicas that came to
 different numbers of rounds would wait for each other for ever. The reporters are asked in the same
@@ -71,7 +78,7 @@ cannot (a directory that is not there, a log of another system to continue), eve
 run and names that replica and its error. A reporter that opens its file only when it writes, as
 OpenMM's `CheckpointReporter` does, is not found out here.
 
-Launch it with one rank per GPU, and through `mpi4py`: `mpirun -n 12 python -m mpi4py run.py`. An error on
+Launch it with one rank per GPU, and through `mpi4py`: `mpirun -n 8 python -m mpi4py run.py`. An error on
 one rank then ends all of them. Under a plain `python run.py` the others would wait for that rank, at the next
 round or for what it was to hand them, until the queue ends the job. `mpi4py` must be built against the MPI
 that launches it (the {doc}`../supercomputers/index` pages have a launch line and job scripts for each machine).
@@ -98,7 +105,7 @@ if comm.rank == 0:
 modeller = comm.bcast(modeller)
 ```
 
-Each replica's log records, every 250 steps here, the pH the replica ran at and its protonation
+Each replica's log records, every 5000 steps here, the pH the replica ran at and its protonation
 states, and {mod}`protonica.analysis` regroups the records by pH, ordered by MD step, into one time
 series per pH before fitting the titration curves:
 
@@ -106,8 +113,8 @@ series per pH before fitting the titration curves:
 protonica analyze "replica_*.pro" --out-prefix my_protein
 ```
 
-The example runs lysozyme this way, after Swails, York and Roitberg (*J. Chem. Theory Comput.* 2014, **10**,
-1341), and reaches an RMSE of about 1.1 pKa against experiment (theirs, with Amber: 0.9).
+The example runs lysozyme this way with the hybrid engine, after Swails, York and Roitberg (*J. Chem. Theory Comput.*
+2014, **10**, 1341), and reaches an RMSE of about 1.1 pKa against experiment (theirs, with Amber: 0.9).
 
 The swap acceptance falls as the ladder spacing and the number of titrating sites grow. If a pair's
 acceptance in `remd.acceptance` drops toward zero, the ladder is too coarse there and the replicas
@@ -135,11 +142,11 @@ simulation step and time, the pH, and the state of every titratable residue. Rec
 log describes frame $i$ of the trajectory.
 
 ```python
-remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log")
-sim.reporters.append(FrameLogReporter(XTCReporter(f"replica_{comm.rank}.xtc", 5000),
-                                      f"replica_{comm.rank}.frames.pro"))
-sim.reporters.append(ProtonationReporter(f"replica_{comm.rank}.pro", 250))
-remd.run(75_000_000)
+remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log")
+simulation.reporters.append(FrameLogReporter(XTCReporter(f"replica_{comm.rank}.xtc", 5000),
+                                             f"replica_{comm.rank}.frames.pro"))
+simulation.reporters.append(ProtonationReporter(f"replica_{comm.rank}.pro", 5000))
+remd.run(5_000_000)
 ```
 
 Attach the reporters once `PHReplicaExchange` has been constructed, because that is what places each
@@ -200,7 +207,7 @@ trajectory library needs:
 ```python
 from protonica.demux import planDemux
 
-plan = planDemux([f"replica_{r}.frames.pro" for r in range(12)])
+plan = planDemux([f"replica_{r}.frames.pro" for r in range(8)])
 replica, frame = plan.source(5)     # frame t at pH plan.ladder[5] is frame[t] of replica[t]
 ```
 
@@ -228,7 +235,7 @@ protonica exchanges exchange.log
 ```text
 3 replicas · pH 2, 3, 4 · 20 rounds of swaps · steps 0 to 5000
 
-swap acceptance by neighbour pair
+swap acceptance by neighbor pair
   pH 2 / 3            1.000   (10 of 10)
   pH 3 / 4            0.300   (3 of 10)
 
@@ -267,18 +274,18 @@ while exists(f"job{job}_replica_0.pro"):                   # the jobs count them
     job += 1
 continued, job = comm.bcast((continued, job))
 
-sim = ...                                                  # build as before
+simulation = ...                                           # build as before
 restart = f"replica_{comm.rank}.chk"                       # every replica has a file of its own
 if continued:
-    sim.loadCheckpoint(restart)
+    simulation.loadCheckpoint(restart)
 else:
     ...                                                    # minimize and equilibrate
-    sim.saveCheckpoint(restart)
+    simulation.saveCheckpoint(restart)
 
-remd = PHReplicaExchange(sim, ladder, exchangeLog="exchange.log", resume=continued)
+remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log", resume=continued)
 name = f"job{job}_replica_{comm.rank}"                     # and every job writes output of its own
-sim.reporters.append(FrameLogReporter(XTCReporter(f"{name}.xtc", 5000), f"{name}.frames.pro"))
-sim.reporters.append(ProtonationReporter(f"{name}.pro", 250))
+simulation.reporters.append(FrameLogReporter(XTCReporter(f"{name}.xtc", 5000), f"{name}.frames.pro"))
+simulation.reporters.append(ProtonationReporter(f"{name}.pro", 5000))
 
 remd.runForClockTime(23.5*hours, checkpointFile=restart, checkpointInterval=1*hours)
 ```
@@ -311,7 +318,7 @@ the start, if they are of the equilibration), the rounds after it are made again
 the same reason every job writes output of its own: the files of a killed job hold steps that the next one makes
 again, and a file that is appended to would hold them twice. (Replicas restored from coordinates alone stand at step
 0, before every round. They continue at the pH of the log's last round, and a warning says that the steps are
-numbered a second time; set `sim.currentStep` to go on counting.)
+numbered a second time; set `simulation.currentStep` to go on counting.)
 
 The analysis takes the logs of all jobs at once, as every record holds its pH (of a second, independent exchange, in a
 call of its own). Only if the first job, or the first one at a pH, failed and was started again, leave out what the

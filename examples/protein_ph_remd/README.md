@@ -7,7 +7,7 @@ did with Amber (*J. Chem. Theory Comput.* 2014, **10**, 1341): PDB [3LZT](3LZT.p
 Glu and His 15 titrate; TIP3P in a truncated octahedron with Na⁺/Cl⁻; the hybrid explicit/GB engine.
 
 Twelve replicas run, one per pH value and one per MPI rank (one GPU each). Between titration sweeps,
-replicas at neighbouring pH try to swap their pH, so a conformation reached at one pH carries its
+replicas at neighboring pH try to swap their pH, so a conformation reached at one pH carries its
 sampling to the others. That is what keeps the titration curves of coupled sites, such as the
 catalytic Glu 35 / Asp 52 pair, smooth where independent runs at each pH stay stuck in whichever
 conformation they started in.
@@ -61,7 +61,7 @@ A replica follows its own trajectory while its pH changes with every accepted sw
 files is a mixture of all the pH values it visited. Every record and every frame notes the pH it was
 sampled at, and the steps below sort by it.
 
-## Analysing it
+## Analyzing it
 
 ```bash
 protonica analyze "job*_replica_*.pro" --out-prefix hewl
@@ -87,7 +87,7 @@ How well the replicas moved along the ladder is in the exchange log:
 protonica exchanges exchange.log
 ```
 
-It prints the swap acceptance of every neighbour pair and the number of round trips each replica made
+It prints the swap acceptance of every neighbor pair and the number of round trips each replica made
 from one end of the ladder to the other and back. The user guide's page on replica exchange
 (`docs/guide/replica-exchange.md`) describes both commands, and what continuing a run rests on.
 

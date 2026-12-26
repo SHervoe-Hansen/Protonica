@@ -414,7 +414,7 @@ def test_a_log_that_is_damaged_before_whole_records_is_not_read_as_a_short_one(t
                                              r"the records behind that place are left out\.$") as said:
             assert [r["step"] for r in read()] == [0, 1]
         assert len(said) == 1 and not said[0].filename.startswith(os.path.dirname(cph_io.__file__))   # the caller's line
-    with pytest.raises(ValueError, match=r"Move it away and begin another log\. The two are analysed together\."):
+    with pytest.raises(ValueError, match=r"Move it away and begin another log\. The two are analyzed together\."):
         CpHMDLogWriter.openExisting(path, sync=False)
     with pytest.raises((EOFError, ValueError)):
         loadLog(path, strict=True)

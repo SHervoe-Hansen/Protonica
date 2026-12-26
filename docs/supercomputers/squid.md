@@ -62,7 +62,7 @@ picks the GPU itself:
 from protonica import CpHSimulation, replicaPlatform
 
 platform, properties = replicaPlatform()             # the ranks on a node take its GPUs in turn
-sim = CpHSimulation(..., platform=platform, platformProperties=properties)
+simulation = CpHSimulation(..., platform=platform, platformProperties=properties)
 ```
 
 {func}`~protonica.replica_exchange.replicaPlatform` stops a run with more ranks than GPUs on a node. The example
@@ -236,6 +236,6 @@ The job ends at once and the `.o` file is empty
 : Read the `.e` file; the module messages come first, the reason last.
 
 ```{seealso}
-{doc}`../guide/replica-exchange` for what the exchange does and how to analyse its logs, and
+{doc}`../guide/replica-exchange` for what the exchange does and how to analyze its logs, and
 {doc}`../guide/hybrid-solvent` for the engine that the example titrates with.
 ```

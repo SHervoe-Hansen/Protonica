@@ -1021,7 +1021,7 @@ class CpHForceField(ForceField):
                     values = [t[kind].get(key) for t in tables]
                     if any(v != values[0] for v in values[1:]):
                         raise ValueError(
-                            f"{resName}: term {key} reaching a neighbour differs between states")
+                            f"{resName}: term {key} reaching a neighbor differs between states")
         self.protonationStates[resName] = states
 
     @staticmethod
@@ -1030,7 +1030,7 @@ class CpHForceField(ForceField):
         A proton that is a dummy in a state (a hydrogen with zero charge there and a charge in
         another state) keeps the bonded terms of a state in which it is real, the same in every
         state. Derived from the state's own types, its terms would depend on the types its
-        neighbours take in that state, and for some combinations the force field has no
+        neighbors take in that state, and for some combinations the force field has no
         parameter at all, which would let the dummy drift away. A term that couples two such
         protons that are never real together (the two placements on one carboxyl oxygen) belongs
         to no state: it is dropped from every state and left to the System as the residue

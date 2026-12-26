@@ -633,7 +633,7 @@ def test_frame_logs_among_protonation_logs_are_left_out(tmp_path, capsys):
     assert printed.startswith("1 frame log left out (replica_0.frames.pro): the curves are")
     assert "\n1 logs · pH 4 · " in printed
 
-    # Frame logs on their own are analysed like any log: the states of the saved frames. A record
+    # Frame logs on their own are analyzed like any log: the states of the saved frames. A record
     # that marks a frame nothing is known about has no pH to be counted at.
     _write(tmp_path / "replica_0.frames.pro",
            sweeps[4::5] + [(-1, math.nan, {"3": 0, "7": 0})], format=FRAME_LOG_FORMAT)
@@ -878,7 +878,7 @@ def test_a_pka_that_no_point_decides_is_said_to_lie_between_two(tmp_path, capsys
 
 def test_a_site_that_never_changed_its_state_has_no_pka():
     # The fractions are those of the states that the runs began with. Runs that begin in the state their pH
-    # favours have a curve before the first step.
+    # favors have a curve before the first step.
     site = _curve((3.2, 1.0, 0), (3.6, 1.0, 0), (4.4, 0.0, 0), (4.8, 0.0, 0), changes=0)
     assert all(math.isnan(value) for value in (site.pKa, site.pKaSD, site.hillN))
     assert site.note == "no change of state in any log"
@@ -888,7 +888,7 @@ def test_a_site_that_never_changed_its_state_has_no_pka():
 
 @pytest.mark.parametrize("changes", [0, 4])
 def test_the_exchanges_of_a_replica_exchange_are_no_changes_of_state(tmp_path, changes):
-    # Four replicas on four rungs whose neighbours swap at every other record, two of them protonated from start to
+    # Four replicas on four rungs whose neighbors swap at every other record, two of them protonated from start to
     # end. At one pH the state goes to and fro with the replicas that come by, and the curve looks like one.
     ladder, at, logs = [3.0, 4.0, 5.0, 6.0], [0, 1, 2, 3], [[] for _ in range(4)]
     rng = np.random.default_rng(3)

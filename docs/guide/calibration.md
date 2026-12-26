@@ -16,7 +16,8 @@ reference free energies do not.
 
 Calibrate $\Delta G_\text{ref}$ so that, at `pH = pKa`, the model compound sits at 50% protonated.
 A proton that leaves stays in place as a dummy atom, so a (de)protonation is a change of parameters: of the charges
-in amber10, and in ff19SB of the Lennard-Jones and bonded parameters of a few atoms as well (see {doc}`force-fields`).
+in amber10, and in ff19SB of the Lennard-Jones and bonded parameters of a few atoms as well
+(see {doc}`../theory/ff19sb-parameters`).
 The reference free energy is that of this change along the straight path the NCMC switch drives. It is
 estimated with a dependency-free BAR and MBAR implementation over $\lambda$ windows.
 
@@ -43,7 +44,7 @@ residue = "CYS"          # ASP  CYS  GLU  HIS  LYS  TYR
 
 # 1. Build the capped ACE-X-NME compound, solvated and minimized, in one call.
 forcefield = CpHForceField("amber10-constph.xml", "tip3p.xml")
-sim = buildSolvatedModelCompound(
+simulation = buildSolvatedModelCompound(
     PDBFile(str(DATA_DIR / "pdbs" / f"ACE-{residue}-NME.pdb")), forcefield,
     temperature=298.15*kelvin, minimize=True,
     # Relax the density at 1 bar before sampling, and keep the barostat on through it: the solvation
@@ -54,7 +55,7 @@ sim = buildSolvatedModelCompound(
     referenceEnergies=ReferenceEnergies())
 
 # 2. Resolve the reference channel: which protonated microstates against which deprotonated state.
-site = sim.titrationSites[0]
+site = simulation.titrationSites[0]
 protonated, deprotonated = channelMicrostates(site, "default")
 
 # 3. Run the lambda-window charging free energy. These numbers are a converged single estimate;
@@ -63,7 +64,7 @@ protonated, deprotonated = channelMicrostates(site, "default")
 #    window-to-window energy difference, so every sample is kept and counts as independent.
 protocol = CalibrationProtocol(numWindows=24, equilibrationSteps=20000,
                                productionSteps=500000, sampleInterval=500)
-result = macrostateChargingFreeEnergy(sim, protonated, deprotonated, protocol)
+result = macrostateChargingFreeEnergy(simulation, protonated, deprotonated, protocol)
 
 print(f"dG_ref({site.residueName}) = {result.deltaG:.2f} +/- {result.std:.2f} kJ/mol")
 print(f"worst adjacent-window overlap: {result.overlapMin:.3f}")
@@ -98,10 +99,10 @@ Histidine has no `"default"` channel at all. It deprotonates through two paralle
 so it requires two calibrations, and the pair is what the titration later selects between:
 
 ```python
-# with sim (and its site) built from ACE-HIS-NME, i.e. residue = "HIS" in step 1 above
+# with simulation (and its site) built from ACE-HIS-NME, i.e. residue = "HIS" in step 1 above
 for key in ("HD1", "HE2"):
     protonated, deprotonated = channelMicrostates(site, key)
-    result = macrostateChargingFreeEnergy(sim, protonated, deprotonated, protocol)
+    result = macrostateChargingFreeEnergy(simulation, protonated, deprotonated, protocol)
     table.setReferenceEnergy(site.referenceKey, result.deltaG, proton=key)
 ```
 
@@ -176,12 +177,12 @@ the combination is $-k_\mathrm{B}T \ln \frac{1}{N}\sum_j e^{-\Delta G_j/k_\mathr
 degeneracy-free convention seen from the other end:
 
 ```python
-# with sim built from H-PAAAA-NH2, residues=[] and termini=True
-site = sim.titrationSites[0]
+# with simulation built from H-PAAAA-NH2, residues=[] and termini=True
+site = simulation.titrationSites[0]
 from protonica.calibration import channelChargingFreeEnergy, channelEdges
 
 edges, side = channelEdges(site, "default")           # [(0, 1), (0, 2)], "deprotonated"
-result = channelChargingFreeEnergy(sim, edges, side, protocol)
+result = channelChargingFreeEnergy(simulation, edges, side, protocol)
 table = ReferenceEnergies({site.referenceKey: result.deltaG},                # "NTERM_PRO"
                           forcefield="ff19sb", waterModel="opc", model="charge_accumulation")
 ```

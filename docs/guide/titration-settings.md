@@ -1,10 +1,23 @@
 # Configuring the titration
 
-The defaults run a sensible constant-pH simulation, but several settings shape how the titration
-behaves. They fall into a few groups: the thermodynamic reference that anchors the acceptance criterion,
-the set of moves attempted each sweep, and the nonequilibrium switch that carries a site between
-protonation states. Most are passed to {class}`~protonica.cphsimulation.CpHSimulation` when it is
-constructed, and a few reside on the integrator.
+The defaults run a sensible constant-pH simulation. These are the settings that shape the titration. They are given to
+{class}`~protonica.cphsimulation.CpHSimulation` when it is made, an `NCMCEngine(...)` as its `engine=` and a
+`MoveSet(...)` as its `moveSet=`; the pKa are set on the simulation afterwards.
+
+| Setting | What it decides, and the default | A reason to change it |
+|---|---|---|
+| [`referenceEnergies=`](#the-reference-energies) | the reference energies: the bundled table of the force field, the water model and the engine | another force field, water model or temperature |
+| [`setReferencePKa(...)`](#pka-values) | the model pKa: those of `protonica/data/pKa.json` | a comparison with a program that uses other values |
+| [`titrationInterval=`](running-cphmd.md#setting-the-ph-and-running) | the MD steps from one sweep to the next: 500 | a sweep costs far more than the dynamics between two: 1000 to 5000 |
+| [`NCMCEngine(perturbationSteps, propagationSteps)`](#the-switch-and-the-acceptance-rate) | the length of a switch: 400 × 50 MD steps, which is 40 ps at 2 fs | few moves are accepted: more `propagationSteps` |
+| [`NCMCEngine(freeze)`](#what-relaxes-during-the-switch) | what a switch holds fixed: `"solute"`, every atom but the water | to let the protein relax with the charges |
+| [`MoveSet(pairProbability, cutoff)`](#the-move-set) | proton transfers between neighbors: probability 0.25, within 0.2 nm | `pairProbability=0.0` proposes none |
+| [`prescreen=`](#pre-screening-on-the-inherent-pka) | a test before each switch: none | `InherentPKaPrescreen()` leaves out switches that have no chance |
+| [the integrator](#what-the-integrator-contributes) | the temperature, and the step size of the dynamics and of the switch | another temperature, with reference energies of its own |
+| [`seed=`](#random-number-seeds) | the random numbers: a seed is drawn, and kept as `simulation.seed` | to repeat a run |
+
+The reference energies, the model pKa and the temperature decide where a site titrates. The others do not change what
+is sampled, only how fast it converges and what it costs.
 
 ## The reference energies
 
@@ -14,8 +27,8 @@ reference energies are a table that was calibrated for one force field, one wate
 and a simulation that is given none finds its own among the bundled ones:
 
 ```python
-sim = CpHSimulation(topology, system, integrator, sites)
-print(sim.getReferenceEnergies())
+simulation = CpHSimulation(topology, system, integrator, sites)
+print(simulation.getReferenceEnergies())
 # ReferenceEnergies(forcefield='amber10', waterModel='tip3p', model='charge_accumulation',
 #                   residues=[...])
 ```
@@ -57,14 +70,14 @@ the three, the constructor raises a `ValueError` that says what it found and whi
 Such a simulation is given its table, as below, after it has been calibrated (see {doc}`calibration`).
 
 The simulation keeps a copy of the table as its own. A value of it is read with
-`sim.getReferenceEnergy(...)` and changed with `sim.setReferenceEnergy(...)`, as a number in kJ/mol or
+`simulation.getReferenceEnergy(...)` and changed with `simulation.setReferenceEnergy(...)`, as a number in kJ/mol or
 an `openmm.unit` quantity, at any time between sweeps. This is convenient for trying a fresh
 calibration without editing the shipped file:
 
 ```python
-sim.setReferenceEnergy("AS4", -154.7)                  # kJ/mol; a residue goes by the key of its site
-sim.setReferenceEnergy("HIP", -66.6, proton="HE2")     # histidine has a value for each of its protons
-sim.getReferenceEnergies().save("my_energies.json")    # the table in force, written as a file
+simulation.setReferenceEnergy("AS4", -154.7)                # kJ/mol, by the key of the site
+simulation.setReferenceEnergy("HIP", -66.6, proton="HE2")   # histidine has two values
+simulation.getReferenceEnergies().save("my_energies.json")  # the table in force, as a file
 ```
 
 A table of your own is given whole when the simulation is built, as a
@@ -74,10 +87,10 @@ it is, with nothing looked for:
 ```python
 from protonica import ReferenceEnergies
 
-sim = CpHSimulation(..., referenceEnergies="my_energies.json")
-sim = CpHSimulation(..., referenceEnergies=ReferenceEnergies(
+simulation = CpHSimulation(..., referenceEnergies="my_energies.json")
+simulation = CpHSimulation(..., referenceEnergies=ReferenceEnergies(
     {"AS4": -160.8, "HIP": {"HD1": -79.9, "HE2": -66.6}}))
-sim = CpHSimulation(..., referenceEnergies="amber10_tip3p/charge_accumulation.json")   # a bundled one
+simulation = CpHSimulation(..., referenceEnergies="amber10_tip3p/charge_accumulation.json")   # bundled
 ```
 
 What such a table says of itself is compared with the run. A table that names its force field, its water
@@ -92,25 +105,25 @@ again.
 ## pKa values
 
 The experimental model-compound pKa values are read from `protonica/data/pKa.json`. The simulation
-hands them out with `sim.getReferencePKas()` and `sim.getReferencePKa(...)`, and they are changed like
+hands them out with `simulation.getReferencePKas()` and `simulation.getReferencePKa(...)`, and they are changed like
 the energies:
 
 ```python
-sim.setReferencePKa("CYS", 9.0)
+simulation.setReferencePKa("CYS", 9.0)
 ```
 
 Each value is keyed by the proton its deprotonation removes, with `"default"` standing for every
 titratable proton of the residue. Histidine has two channels and therefore two keys, and because a
 tautomer is named after the proton it keeps, the names cross over: `"HD1"` holds the pKa of HIP losing
 HD1 to become HIE (6.5), and `"HE2"` that of HIP losing HE2 to become HID (7.1). This is the
-experimental assignment, in which HIE, the Nε2-H tautomer, is the favoured neutral form (Tanokura,
+experimental assignment, in which HIE, the Nε2-H tautomer, is the favored neutral form (Tanokura,
 *Biochim. Biophys. Acta* 742, 576, 1983). Amber's constant-pH implementation has the two values the
 other way round, 6.5 for HIP to HID and 7.1 for HIP to HIE, so exchange them when a histidine is to be
 compared with an Amber run:
 
 ```python
-sim.setReferencePKa("HIP", 7.1, proton="HD1")
-sim.setReferencePKa("HIP", 6.5, proton="HE2")
+simulation.setReferencePKa("HIP", 7.1, proton="HD1")
+simulation.setReferencePKa("HIP", 6.5, proton="HE2")
 ```
 
 One caveat is worth stating. Which microstates are grouped into one macrostate follows the entries of
@@ -143,8 +156,8 @@ The mixture is controlled by a {class}`~protonica.moves.MoveSet` passed to the s
 from openmm.unit import nanometers
 from protonica import MoveSet
 
-sim = CpHSimulation(topology, system, integrator, sites,
-                    moveSet=MoveSet(pairProbability=0.25, cutoff=0.2*nanometers))
+simulation = CpHSimulation(topology, system, integrator, sites,
+                           moveSet=MoveSet(pairProbability=0.25, cutoff=0.2*nanometers))
 ```
 
 `pairProbability` is the chance that a site with an eligible, still-unpaired neighbor titrates as a pair
@@ -161,7 +174,7 @@ next are about: what is held fixed during a switch, how long the switch is, and 
 to the velocities. Left out, the simulation runs `NCMCEngine()`, the defaults described here. An
 engine is a description and nothing more. It checks its arguments when it is built, it cannot be
 changed afterwards, the same one can be given to several simulations, and the one a simulation was
-built with is read back as `sim.engine`. (The other engine, the legacy explicit/implicit hybrid, is
+built with is read back as `simulation.engine`. (The other engine, the legacy explicit/implicit hybrid, is
 the subject of {doc}`hybrid-solvent`.)
 
 During each nonequilibrium switch, part of the system is held fixed while the rest relaxes around the
@@ -181,7 +194,7 @@ way whichever setting is in force — titrate the model compound at `pH = pKa` a
 What freezing protects is the *proposal*, not the switch. The nonequilibrium construction is exact
 whichever atoms are pinned. What needs them pinned is the proton-transfer move: the move set pairs
 sites on the distance between their titrating hydrogens, and that pairing probability cancels between
-the forward and reverse moves only if the neighbour graph is the same at both ends of the switch.
+the forward and reverse moves only if the neighbor graph is the same at both ends of the switch.
 `"titratable"` is therefore the smallest freeze that keeps a transfer valid.
 
 `freeze=None` pins nothing at all, and is accepted only for a move set that cannot propose a transfer:
@@ -189,8 +202,8 @@ the forward and reverse moves only if the neighbour graph is the same at both en
 ```python
 from protonica import NCMCEngine
 
-sim = CpHSimulation(topology, system, integrator, sites,
-                    engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0))
+simulation = CpHSimulation(topology, system, integrator, sites,
+                           engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0))
 ```
 
 A single-site proposal never reads the geometry, so nothing is left to invalidate. Combining
@@ -205,8 +218,8 @@ into a number of perturbation steps, each embedded in a stretch of MD propagatio
 surroundings relax as the charges change. The two counts are the engine's:
 
 ```python
-sim = CpHSimulation(topology, system, integrator, sites,
-                    engine=NCMCEngine(perturbationSteps=400, propagationSteps=50))
+simulation = CpHSimulation(topology, system, integrator, sites,
+                           engine=NCMCEngine(perturbationSteps=400, propagationSteps=50))
 ```
 
 `perturbationSteps` is the number of perturbation steps along the charge path, 400 by default, and
@@ -223,48 +236,28 @@ from protonica import NCMCEngine
 from protonica.ncmc import NCMCDriver, PropagationKernel
 
 driver = NCMCDriver(numSegments=400, propagationKernel=PropagationKernel(stepsPerSegment=50))
-sim = CpHSimulation(topology, system, integrator, sites, engine=NCMCEngine(driver=driver))
+simulation = CpHSimulation(topology, system, integrator, sites, engine=NCMCEngine(driver=driver))
 ```
 
 Without one, every simulation gets a driver of its own from the counts, and it is that driver,
-`sim.titration.ncmcMove.driver`, which a move runs.
+`simulation.titration.ncmcMove.driver`, which a move runs.
 
-A longer switch dissipates less work and so accepts more often, at a proportional increase in cost, and
-`propagationSteps=0` gives an instantaneous switch with no relaxation. The two counts are not, however,
-equivalent levers, and a 4000-switch scan settles how they trade
-(`dev/protocol_scan/run_protocol_scan.py`, and {doc}`../theory/parameter-offsets` for why).
+A longer switch dissipates less work and is accepted more often, and it costs in proportion. Its length is the
+product of the two counts, and they do different things:
 
-`perturbationSteps` is a floor to clear rather than a knob to tune. It is the number of segments $M$
-into which the switch is divided, and the penalty for a coarse charge path falls as $1/M$, about
-170 kJ/mol divided by $M$, measured the same on a protein and on a model compound. That is roughly
-1 $k_\mathrm{B}T$ at 70 steps, 0.2 at the default of 400, and immeasurable beyond. Below about 100 it
-bites hard, and at 10 perturbation steps the switch dissipates 18 kJ/mol more. Above about 400 there is
-nothing left to buy, and every split from 1 to 250 propagation steps per perturbation gave the same
-work and the same acceptance.
+- **`propagationSteps` sets the length.** Where few moves are accepted, this is the number to raise. On solvated
+  lysozyme each doubling of the length still lowered the mean work by 4.4 kJ/mol at the default of 40 ps, and paid for
+  itself in accepted moves. The gain ends once many moves are accepted: for a model compound the default is long enough.
+- **`perturbationSteps` stays at 400.** Fewer than about 100 make the path of the charges so coarse that it costs
+  accepted moves, and more than 400 gain nothing and add their own cost ({ref}`measured <segments-of-a-switch>` on a
+  protein and on a model compound).
 
-A finer split is not merely useless, however, but expensive, which is the other half of that result.
-Each segment carries two energy-carrying force evaluations, a fixed cost amounting to about what one MD
-step costs: 615 microseconds against 625 on solvated lysozyme, and 280 against 275 on the model
-compound. A switch is therefore priced at roughly its MD steps plus its segments. At the default the
-overhead is 2%, being 400 segments alongside 20000 MD steps. Dividing that same 40 ps into 20000
-perturbations of one MD step each, which is the Chen-Roux arrangement, costs about twice as much for
-precisely the acceptance measured above. Coarsening instead to 80 perturbations of 250 steps saves only
-1.6%, while the $1/M$ dissipation rises from 0.17 to 0.86 $k_\mathrm{B}T$. The count is bounded from
-both sides and the default sits between them: keep it at 400 and spend elsewhere.
+`propagationSteps=0` gives an instantaneous switch, in which nothing relaxes.
 
-`propagationSteps` is where the budget belongs, because it is what sets the *duration*. On solvated
-lysozyme each doubling of the switch length still lowered the mean work by 4.4 kJ/mol at the default 40
-ps, and raised the observed acceptance roughly eightfold, for twice the cost. If a run's acceptance rate
-is low, lengthening the switch is therefore the lever, and it was still strongly net-positive at the
-current default. The gain flattens once acceptance is high: on the model compound, at about 16%
-acceptance, a doubling bought only about twofold.
-
-The health of a run is read from the acceptance rate of
-{meth}`~protonica.cphsimulation.CpHSimulation.getTitrationStatistics`, and it is the first diagnostic to
-consult. A low rate usually means the switch dissipates too much work for the
-compute spent, and lengthening the switch is the lever to raise it. A rate that remains low even for a
-generous switch is more often a sign that the reference energy is incorrect for the force field in use,
-which is a calibration question (see {doc}`calibration`).
+The acceptance rate of {meth}`~protonica.cphsimulation.CpHSimulation.getTitrationStatistics` is the first number to
+look at, and {ref}`the guide to a run <what-a-sweep-costs>` says what to expect of it. A rate that stays low for a model compound at its pKa,
+however long the switch, is more often the sign of a reference energy that does not belong to the force field, which is
+a question of {doc}`calibration <calibration>`.
 
 What becomes of the velocities when a move is decided is the engine's `rejectionVelocities`. The default,
 `"reverse"`, flips the momenta of a rejected move and leaves those of an accepted one. `"reinitialize"`
@@ -285,8 +278,8 @@ switches that are run so that the sampled ensemble is unchanged. Protonica offer
 ```python
 from protonica import InherentPKaPrescreen
 
-sim = CpHSimulation(topology, system, integrator, sites,
-                    prescreen=InherentPKaPrescreen())
+simulation = CpHSimulation(topology, system, integrator, sites,
+                           prescreen=InherentPKaPrescreen())
 ```
 
 With the defaults the inherent p$K_\mathrm{a}$ of every site is its reference value and the first
@@ -311,7 +304,7 @@ prescreen = InherentPKaPrescreen(leniencyKT=1.0, inherentPKa={3: 6.2, 10: {"HD1"
 ```
 
 The pre-screen never changes what is sampled; it changes how many switches are run. Of
-`sim.getTitrationStatistics()`, `prescreenRate` is then the share of the moves that it stopped, and
+`simulation.getTitrationStatistics()`, `prescreenRate` is then the share of the moves that it stopped, and
 `switchAcceptanceRate`, the acceptance per switch actually run, is the number that diagnoses the switch
 protocol (the counts are `numAttempts`, `numSwitches` and `numAccepted`). It
 applies to single-site changes and proton transfers alike and to both engines, and it pays off where
@@ -339,7 +332,7 @@ out for the temperature that the simulation is made at: more than 2 K away from 
 The switch itself runs inside the switching propagator, which advances the charges and accumulates the work in its own
 program rather than from Python, and that program has to be written for the protocol in force and for the sites of this
 system. {class}`~protonica.cphsimulation.CpHSimulation` therefore makes the propagator, and a compound integrator of the
-two: {attr}`sim.compoundIntegrator <protonica.cphsimulation.CpHSimulation.compoundIntegrator>`. A stock
+two: {attr}`simulation.compoundIntegrator <protonica.cphsimulation.CpHSimulation.compoundIntegrator>`. A stock
 `LangevinMiddleIntegrator` becomes a part of it as it is, and the propagator follows its step size and its constraint
 tolerance if they are changed later. Its force groups are set before the simulation is made, because the program is
 written for them: if they are changed afterwards, the simulation refuses to titrate. Of a compound from
@@ -354,28 +347,28 @@ a switch at the default propagation length and up to 2.5 times for a very short 
 A simulation draws every random number it needs from one seed:
 
 ```python
-sim = CpHSimulation(topology, system, integrator, sites, pH=7.0, seed=12345)
+simulation = CpHSimulation(topology, system, integrator, sites, pH=7.0, seed=12345)
 ```
 
 Without `seed=` it draws one afresh and keeps it, so a run can be repeated afterwards whether or not
-it was seeded. `sim.seed` is the number to pass; have the script write it where the output goes:
+it was seeded. `simulation.seed` is the number to pass; have the script write it where the output goes:
 
 ```python
-print("seed:", sim.seed)
+print("seed:", simulation.seed)
 ```
 
 The seed decides two things. The Monte Carlo side, that is which sites pair, in which order they are
 visited, which state each proposes and whether a move is accepted, is drawn from the simulation's
-own generator, {attr}`sim.random <protonica.cphsimulation.CpHSimulation.random>` (a
+own generator, {attr}`simulation.random <protonica.cphsimulation.CpHSimulation.random>` (a
 `random.Random`). The dynamics take a random number seed derived from it, which the simulation puts
 on the structural integrator, on the switching propagator, on an Andersen thermostat and on a
 barostat, wherever the script set none. The velocities that `rejectionVelocities="reinitialize"` draws
-after every move are seeded from `sim.random` as well, each draw with a seed of its own.
+after every move are seeded from `simulation.random` as well, each draw with a seed of its own.
 
 Three things are drawn outside the simulation, and `seed=` does not reach them:
 
 - The starting velocities, which the script draws. Seeded from the simulation's generator they
-  repeat with the run: `sim.context.setVelocitiesToTemperature(temperature, sim.random.randrange(1, 2**31))`.
+  repeat with the run: `simulation.context.setVelocitiesToTemperature(temperature, simulation.random.randrange(1, 2**31))`.
 - The structure. OpenMM's `Modeller` places hydrogens and ions with Python's `random` module, so a
   `random.seed(n)` before the structure is built fixes that. Once the simulation exists, Python's
   `random` plays no part in it: `random.seed(n)` does not fix a run.
@@ -411,14 +404,14 @@ whose integrators were all given one seed; {class}`~protonica.replica_exchange.P
 refuses to start either. Built without a seed, each draws its own, and the exchange log records
 them. A run continued from a saved state under the seed of the job before it repeats that job's
 random numbers. Give every such continuation a seed of its own, or none. (In a replica exchange,
-`seed=base + 1000*job + comm.rank`: with `base + job + comm.rank`, a replica would repeat its neighbour's
+`seed=base + 1000*job + comm.rank`: with `base + job + comm.rank`, a replica would repeat its neighbor's
 numbers of the job before.) A checkpoint is different for the dynamics: it holds the state of OpenMM's random
 number generator, so the thermostat of a run continued from a checkpoint draws the numbers the
 uninterrupted run would have drawn, whatever seed is set. With a barostat in the `System` the two
 runs part all the same once the box moves, in plain OpenMM as here, because a checkpoint does not
 bring back all a barostat holds. The simulation's own generator is not in a checkpoint either. To
-continue its sequence, keep `sim.random.getstate()` beside the checkpoint and hand it to
-`sim.random.setstate()` in the next job.
+continue its sequence, keep `simulation.random.getstate()` beside the checkpoint and hand it to
+`simulation.random.setstate()` in the next job.
 
 A seed fixes the random numbers, not the arithmetic: a trajectory repeats bit for bit on the
 Reference platform, or on the CPU platform with one thread, and only statistically elsewhere (see

@@ -43,7 +43,9 @@ exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 autosummary_generate = True
 autodoc_member_order = "bysource"          # follow the source layout, not alphabetical
 autoclass_content = "both"                 # the text of a constructor stands below its class's
-autodoc_typehints = "description"          # fold signature annotations into the description
+autodoc_typehints = "description"          # fold signature annotations into the description ...
+autodoc_typehints_description_target = "documented_params"     # ... of the parameters it has, and make no second list
+autodoc_inherit_docstrings = False         # a method without a docstring is not given OpenMM's, about something else
 autodoc_default_options = {
     "members": True,
     "show-inheritance": True,
@@ -84,6 +86,9 @@ html_favicon = "_static/protonica-favicon.svg"
 # The Protonica gradient lockup (the titration-curve mark + wordmark), per theme: the cream
 # wordmark on dark, the ink wordmark on light. Replaces the text title in the sidebar.
 html_theme_options = {
+    "source_repository": "https://github.com/SHervoe-Hansen/Protonica/",     # the link to it, on every page
+    "source_branch": "main",
+    "source_directory": "docs/",
     "light_logo": "protonica-horizontal-gradient-light.svg",
     "dark_logo": "protonica-horizontal-gradient.svg",
     # The logo already spells out "PROTONICA", so hide the redundant text title under it.

@@ -39,10 +39,10 @@ Two titration engines decide whether a change is accepted:
 - **NCMC** (the default): each change is carried out as a nonequilibrium candidate Monte Carlo switch,
   the charges moving gradually while the surroundings relax, and is accepted on the work done. It
   samples the explicit-solvent ensemble exactly.
-- **Hybrid explicit/implicit solvent**: Amber's scheme (Swails, York and Roitberg, 2014). Each change is
+- **Hybrid explicit/implicit solvent** (legacy): Amber's scheme (Swails, York and Roitberg, 2014). Each change is
   decided instantly on its Generalized Born energy, with the water stripped, and an accepted change is
   followed by a short relaxation of the solvent. Much cheaper per attempt, and a model rather than an
-  exact sampler.
+  exact sampler; it is kept for comparison with Amber.
 
 Either engine can pre-screen each attempt on an inherent p*K*ₐ before the switch is run (the two-step scheme
 of Chen and Roux, as in NAMD), which skips most of the switches that stand little chance without changing what is
@@ -68,7 +68,7 @@ restricted to the solvent alone or extended to the entire non-titrating system. 
 driven as in OpenMM: `step()` runs the molecular dynamics, `titrate()` makes one sweep of titration
 attempts, and `run()` interleaves the two; the sampled protonation states are recorded in a
 crash-safe log by a reporter. pH replica exchange runs one simulation per pH
-(one MPI rank each) and lets neighbouring pH values swap, so that a protein samples its conformations
+(one MPI rank each) and lets neighboring pH values swap, so that a protein samples its conformations
 across the whole titration; `protonica.analysis` turns the logs of either kind of run into titration
 curves and fitted p*K*ₐ, and `protonica.demux` sorts the trajectories of a replica-exchange run into one
 per pH.
@@ -165,7 +165,7 @@ documentation.
    the choices behind a run: building a protein, running, and reading titration curves back.
 3. For a protein, start from [`examples/anniversary_hewl/`](examples/anniversary_hewl/) (one run per pH with the
    NCMC engine), or from [`examples/protein_ph_remd/`](examples/protein_ph_remd/) (lysozyme by pH replica
-   exchange with the hybrid engine, about 1.1 p*K*ₐ RMSE against experiment).
+   exchange, with the legacy hybrid engine; the user guide's page on replica exchange has the settings for NCMC).
 4. The theory pages explain what the acceptance criterion, the switches and the reference energies are.
 
 The calibration and validation drivers that produced the shipped reference energies, and the research

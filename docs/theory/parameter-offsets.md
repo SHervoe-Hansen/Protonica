@@ -161,7 +161,7 @@ sites start in. The states of `amber10-constph.xml` differ in charge alone, so t
 every state and cancels from every energy difference, from every work increment, and hence from the
 acceptance. In `ff19SB-constph.xml` a few atoms change sigma or epsilon as well, and the correction stays that of
 the initial states. It is then off by at most 0.05 kJ/mol per site at a 0.9 nm cutoff, and the calibration of the
-reference energies is off by the same amount (see {doc}`../guide/force-fields`).
+reference energies is off by the same amount (see {doc}`ff19sb-parameters`).
 
 Offsets carry nonbonded parameters only. Where the states differ in bonded terms too, as those of ff19SB do,
 {mod}`protonica.stateterms` puts these terms into custom forces that read the same globals, so that one setting of
@@ -208,7 +208,8 @@ With `ff19SB-constph.xml` the Lennard-Jones and bonded parameters of a few atoms
 of higher degree. It stays close to a parabola: in solvated model compounds the largest distance from one along an
 edge is 0.4 kJ/mol for aspartate and 0.05 kJ/mol for histidine, cysteine and lysine.
 
-The corollary is that the work of one segment of width $d$ is $d\,U'(\lambda) + d^2 C$, so the
+(segments-of-a-switch)=
+**How many segments a switch needs.** The work of one segment of width $d$ is $d\,U'(\lambda) + d^2 C$, so the
 price of a coarse $\lambda$ grid is $O(1/M)$ in the number of segments $M$ and nothing else about the
 split enters. The $\lambda$ grid therefore stops mattering once $M$ is large, and a perturbation step
 being cheap does *not* mean a switch should be divided into ever more segments. Measured across 4000
@@ -217,8 +218,18 @@ excess is about $170\ \mathrm{kJ/mol}\,/\,M$, and the same in both although thei
 3.4-fold, so the $d^2C$ term sets the scale while the surviving contribution is the discretization
 error of the $d\,U'(\lambda)$ sum along the trajectory. That is $0.2\,k_\mathrm{B}T$ at the default of
 400 segments and reaches $1\,k_\mathrm{B}T$ only around $M \approx 70$, which makes the number of
-segments a floor to clear rather than a quantity to tune. Where the budget belongs instead is a
-practical question, taken up in {doc}`../guide/titration-settings`.
+segments a floor to clear rather than a quantity to tune. At 10 segments the switch dissipates 18 kJ/mol
+more. Above about 400 there is nothing left to gain: every split from 1 to 250 MD steps per segment gave
+the same work and the same acceptance.
+
+A finer split costs, however. In that scan each segment carried two force evaluations with their energies, together
+about the price of one MD step: 615 microseconds against 625 on solvated lysozyme, and 280 against 275 on the model
+compound. A switch is then priced at its MD steps plus its segments. At the default this adds 2 %, 400 segments
+beside 20 000 MD steps. The same 40 ps divided into 20 000 perturbations of one MD step each, the arrangement of Chen
+and Roux, cost about twice as much for the same acceptance. In the other direction, 80 perturbations of 250 steps save
+1.6 %, while the dissipation of the coarse path rises from 0.17 to 0.86 $k_\mathrm{B}T$. The default lies between the
+two, and what is left to choose is the length of the switch ({doc}`../guide/titration-settings`). (The program of
+[the next section](#fusing-the-segment-into-the-propagator) removes most of the price of a segment.)
 
 ## Fusing the segment into the propagator
 

@@ -38,14 +38,14 @@ REFERENCE = mm.Platform.getPlatformByName("Reference")
 # The decision
 # ---------------------------------------------------------------------------
 
-def test_log_probability_favours_protons_moving_to_low_ph():
+def test_log_probability_favors_protons_moving_to_low_ph():
     # Replica i at pH 2 with 3 protons, j at pH 5 with 1: the swap would put 3 protons at pH 5.
     assert exchangeLogProbability(3, 1, 2.0, 5.0) == pytest.approx(LN10 * 2 * -3.0)
     assert exchangeLogProbability(1, 3, 2.0, 5.0) > 0.0         # fewer protons at the low pH
     assert exchangeLogProbability(2, 2, 2.0, 5.0) == 0.0          # same count: always accepted
 
 
-def test_pairs_alternate_and_favourable_swaps_always_happen():
+def test_pairs_alternate_and_favorable_swaps_always_happen():
     ladder = [1.0, 2.0, 3.0, 4.0]
     rng = np.random.default_rng(0)
     # Every replica has the same count, so every attempted pair swaps.

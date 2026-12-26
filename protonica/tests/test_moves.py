@@ -550,7 +550,7 @@ def test_a_sweep_is_drawn_from_the_generator_it_is_given_and_from_nothing_else()
     # A simulation hands its own generator to the sweep, which is what its seed fixes: the pairing,
     # the order and every proposal come from it, and Python's module-level generator is left alone.
     pos = np.zeros((4, 3))
-    pos[:, 0] = [0.0, 0.1, 0.2, 0.3]                          # a chain of neighbours
+    pos[:, 0] = [0.0, 0.1, 0.2, 0.3]                          # a chain of neighbors
     sites = [_proton_site(i, i) for i in range(4)]
     sites[0].currentState = sites[2].currentState = 1         # protons to hand over, so transfers are real
     data = TitrationData(sites)
