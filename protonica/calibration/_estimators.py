@@ -5,7 +5,7 @@ much neighboring states have in common, and the resampling in blocks that gives 
 import math
 import warnings
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple
+from typing import Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -179,21 +179,30 @@ def _workOverlap(workForward: np.ndarray, workReverse: np.ndarray, deltaF: float
     return float(mbarOverlaps(weights)[0])
 
 
-def _logsumexp_axis(a: np.ndarray, axis: int) -> np.ndarray:
-    """Stable ``log(sum(exp(a)))`` along ``axis`` (an all -inf slice maps to -inf, not NaN)."""
-    a_max = np.max(a, axis=axis, keepdims=True)
-    a_max = np.where(np.isfinite(a_max), a_max, 0.0)
-    out = np.log(np.sum(np.exp(a - a_max), axis=axis, keepdims=True)) + a_max
-    return np.squeeze(out, axis=axis)
+#: How many samples are worked on at a time. A matrix of 24 windows of 100 000 samples has 460 MB, and a copy of it as many.
+_CHUNK = 1 << 14
+
+#: Below this share of what two states have in common the samples do not tell the free energy between them, and it stays as it was guessed.
+_NOTHING_IN_COMMON = 1e-10
+
+
+def _chunks(numSamples: int) -> Iterator[slice]:
+    return (slice(start, start + _CHUNK) for start in range(0, numSamples, _CHUNK))
+
+
+def _logOfSum(exponents: np.ndarray, axis: int) -> np.ndarray:
+    """``log(sum(exp(exponents)))`` along an axis, for exponents of any size."""
+    top = exponents.max(axis=axis, keepdims=True)
+    return np.log(np.exp(exponents - top).sum(axis=axis)) + top.squeeze(axis)
 
 
 def mbar(u_kn: np.ndarray, N_k: Sequence[int], *, fGuess: Optional[np.ndarray] = None,
-         tol: float = 1e-7, maxIterations: int = 10000) -> np.ndarray:
+         tol: float = 1e-7, maxIterations: int = 1000) -> np.ndarray:
     """
     Multistate Bennett acceptance ratio: dimensionless free energies of K states.
 
     Solves the MBAR self-consistent equations (Shirts & Chodera, J. Chem. Phys. 129, 124105)
-    by fixed-point iteration in log space, using all samples from all states jointly -- the
+    by Newton's method, using all samples from all states jointly -- the
     multistate generalization of :func:`bar`. For ``K == 2`` it reproduces BAR exactly.
 
     Parameters
@@ -206,48 +215,62 @@ def mbar(u_kn: np.ndarray, N_k: Sequence[int], *, fGuess: Optional[np.ndarray] =
         (so ``sum(N_k) == N``). It may be 0: the free energy of such a state comes from the samples
         of the others.
     fGuess : numpy.ndarray, optional
-        Initial dimensionless free energies; a good guess (e.g. a bootstrap warm start from the
-        full-data solution) sharply cuts the iteration count. Defaults to zeros.
+        Initial dimensionless free energies. They are also what is returned between states whose samples
+        have nothing in common. Without them the start is BAR from each state to the next, which is close
+        where the states are a ladder.
     tol : float, default=1e-7
         Convergence tolerance on the maximum free-energy change between iterations.
-    maxIterations : int, default=10000
-        Iteration cap.
+    maxIterations : int, default=1000
+        Iteration cap. A ladder takes three or four, and a hundred from a guess that is far off.
 
     Returns
     -------
     numpy.ndarray, shape (K,)
         Dimensionless free energies ``f_k`` with the gauge ``f_0 = 0``.
     """
-    u_kn = np.asarray(u_kn, dtype=float)
-    n_states = u_kn.shape[0]
-    N_k = np.asarray(N_k, dtype=float)
-    # A per-sample shift cancels exactly in the MBAR ratio; subtract it for numerical range.
-    u_kn = u_kn - u_kn.min(axis=0, keepdims=True)
-    log_N = _logCounts(N_k)
-    f = np.zeros(n_states) if fGuess is None else np.array(fGuess, dtype=float)
-    f = f - f[0]
-    delta = float("inf")
-    for _ in range(maxIterations):
-        log_denom = _logsumexp_axis(log_N + f[:, None] - u_kn, axis=0)      # (N,)
-        f_new = -_logsumexp_axis(-u_kn - log_denom[None, :], axis=1)        # (K,)
-        f_new -= f_new[0]
-        delta = float(np.max(np.abs(f_new - f)))
-        if delta < tol:
-            return f_new
-        f = f_new
-    warnings.warn(
-        f"mbar did not converge to tol={tol:g} within {maxIterations} iterations "
-        f"(last max free-energy change {delta:g}); the returned estimate and any bootstrap "
-        f"resamples built on it may be unreliable.",
-        RuntimeWarning,
-        stacklevel=2,
-    )
-    return f
+    u_kn, N_k = np.asarray(u_kn, dtype=float), np.asarray(N_k, dtype=float)
+    sampled = N_k > 0.0
+    own, counts = (u_kn, N_k) if sampled.all() else (u_kn[sampled], N_k[sampled])
+    f_own = _alongTheStates(own, counts) if fGuess is None else np.array(fGuess, dtype=float)[sampled]
+    # The equations as they are written give free energies from free energies, and at the solution the same ones. Applied again and
+    # again they lead to it from anywhere, in hundreds of steps where neighbors have little in common. So they are applied
+    # once, which is a first step from a poor guess and the proof of the solution, and Newton's method goes on from there.
+    left, solved = maxIterations, False
+    while left > 0 and not solved:
+        step = f_own - _fromSamples(own, own, counts, f_own)
+        f_own, left, solved = f_own - step, left - 1, float(np.ptp(step)) < tol
+        if not solved and left > 0:
+            change, used = _changeToSolution(mbarWeights(own, counts, f_own), counts, tol=tol, maxIterations=left)
+            f_own, left = f_own + change, left - used
+    if not solved:
+        warnings.warn(
+            f"mbar did not converge to tol={tol:g} within {maxIterations} iterations (the last one changed the free "
+            f"energies by {np.ptp(step):g}); the returned estimate may be unreliable.", RuntimeWarning, stacklevel=2)
+    f = np.empty(len(u_kn))
+    f[sampled] = f_own
+    if not sampled.all():
+        f[~sampled] = _fromSamples(u_kn[~sampled], own, counts, f_own)
+    return f - f[0]
 
 
-def _logCounts(N_k: np.ndarray) -> np.ndarray:
-    """``log N_k`` as a column: ``-inf`` for a state without samples, which is no part of the mixture."""
-    return np.log(N_k, where=N_k > 0.0, out=np.full(len(N_k), -np.inf))[:, None]
+def _alongTheStates(u_kn: np.ndarray, N_k: np.ndarray) -> np.ndarray:
+    """A start for :func:`mbar`: the free energies from each state to the next, by BAR between the two."""
+    ends = np.cumsum(N_k).astype(int)
+    samples = [slice(end - int(count), end) for end, count in zip(ends, N_k)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)          # (where the states are no ladder it is a poor start, and no more)
+        steps = [_bar_point(u_kn[k + 1, own] - u_kn[k, own], u_kn[k, following] - u_kn[k + 1, following])
+                 for k, (own, following) in enumerate(zip(samples, samples[1:]))]
+    return np.concatenate([[0.0], np.cumsum(steps)])
+
+
+def _fromSamples(u_kn: np.ndarray, own: np.ndarray, N_k: np.ndarray, f: np.ndarray) -> np.ndarray:
+    """The free energies of the states ``u_kn`` from samples (energies ``own``) of states whose free energies are ``f``."""
+    parts = []
+    for chunk in _chunks(own.shape[1]):
+        mixture = _logOfSum((np.log(N_k) + f)[:, None] - own[:, chunk], axis=0)
+        parts.append(_logOfSum(-u_kn[:, chunk] - mixture, axis=1))
+    return -_logOfSum(np.array(parts), axis=0)
 
 
 def mbarWeights(u_kn: np.ndarray, N_k: Sequence[int], f: np.ndarray) -> np.ndarray:
@@ -257,11 +280,75 @@ def mbarWeights(u_kn: np.ndarray, N_k: Sequence[int], f: np.ndarray) -> np.ndarr
     ``W[k, n]`` is the normalized probability that pooled sample ``n`` carries in state ``k``;
     it underlies both the overlap matrix and the effective sample size.
     """
-    u_kn = np.asarray(u_kn, dtype=float)
-    u_kn = u_kn - u_kn.min(axis=0, keepdims=True)
-    log_N = _logCounts(np.asarray(N_k, dtype=float))
-    log_denom = _logsumexp_axis(log_N + f[:, None] - u_kn, axis=0)          # (N,)
-    return np.exp(f[:, None] - u_kn - log_denom[None, :])                   # (K, N)
+    u_kn, N_k, f = (np.asarray(array, dtype=float) for array in (u_kn, N_k, f))
+    sampled, weights = N_k > 0.0, np.empty(u_kn.shape)
+    for chunk in _chunks(u_kn.shape[1]):
+        exponents = f[:, None] - u_kn[:, chunk]
+        exponents -= exponents[sampled].max(axis=0)              # (cancels, and keeps the exponentials in range)
+        np.exp(exponents, out=exponents)
+        weights[:, chunk] = exponents / (N_k @ exponents)
+    return weights
+
+
+def _mixture(weights: np.ndarray, N_k: np.ndarray, change: np.ndarray,
+             times: Optional[np.ndarray]) -> Tuple[float, np.ndarray, np.ndarray]:
+    """
+    The equations of MBAR at free energies that differ by ``change`` from those that ``weights`` are for.
+
+    Returns the function that is lowest at the solution, the sum of each state's weights (1 at the solution) and those of the products of
+    the weights of any two states. ``times`` says how often each sample counts (once, if it is ``None``).
+    """
+    top = change.max()                                           # (what all have in common drops out, and the rest stays in range)
+    factor = np.exp(change - top)
+    lowest, sums, products = -float(N_k @ (change - top)), np.zeros(len(N_k)), np.zeros((len(N_k), len(N_k)))
+    for chunk in _chunks(weights.shape[1]):
+        own = weights[:, chunk] * factor[:, None]
+        mixture = N_k @ own
+        often = np.ones(len(mixture)) if times is None else times[chunk]
+        with np.errstate(divide="ignore", invalid="ignore"):      # (a step that goes too far leaves no number, and is not taken)
+            own /= mixture
+            lowest += float(often @ np.log(mixture))
+        sums += own @ often
+        products += (own * often) @ own.T
+    return lowest, sums, products
+
+
+def _changeToSolution(weights: np.ndarray, N_k: np.ndarray, times: Optional[np.ndarray] = None, *,
+                      tol: float = 1e-7, maxIterations: int = 200) -> Tuple[np.ndarray, int]:
+    """
+    By how much the free energies that ``weights`` are for differ from the solution of MBAR's equations.
+
+    With ``times`` it is the solution for samples of which each counts so often: a resample of a bootstrap needs no copy of
+    the samples. The solution is the minimum of a convex function, and Newton's method finds it. Returns the change and how many
+    steps it took. It is a part of the way if the solution is too far for these weights.
+    """
+    N_k = np.asarray(N_k, dtype=float)
+    change = np.zeros(len(N_k))
+    lowest, sums, products = _mixture(weights, N_k, change, times)
+    for used in range(1, maxIterations + 1):
+        if not sums.min() > 0.0:                                 # too far for these weights: an exponential is nothing, or no number
+            return change, used
+        # The curvature, scaled so that its values lie between 0 and 1. One is 0, for all free energies together are not
+        # determined. So is one for every group of states that has no samples in common with the others.
+        root = np.sqrt(N_k * sums)
+        values, directions = np.linalg.eigh(np.eye(len(N_k)) - np.outer(N_k / root, N_k / root) * products)
+        told = values > _NOTHING_IN_COMMON
+        along = directions[:, told]
+        step = -(along @ ((along.T @ (N_k * (sums - 1.0) / root)) / values[told])) / root
+        size = float(np.ptp(step))
+        if size < tol:
+            break
+        # Far from the minimum the step can be too long: it has to lead down, and no weight may be lost. (Close to the minimum the
+        # function is flat to its last digit, and the step is right.)
+        while True:
+            there = _mixture(weights, N_k, change + step, times)
+            if size < 1e-3 or (there[0] <= lowest + 1e-12 * abs(lowest) and there[1].min() > 0.0):
+                break
+            step, size = 0.25 * step, 0.25 * size
+        change, (lowest, sums, products) = change + step, there
+        if np.ptp(change) > 50.0:                                # (a long way: the equations as they are written put it right)
+            return change, used
+    return change + step, used
 
 
 def mbarOverlaps(weights: np.ndarray) -> np.ndarray:
@@ -322,16 +409,14 @@ def _window_delta(samples: List[np.ndarray], k: int, n_states: int) -> np.ndarra
     return samples[k][:, j] - samples[k][:, k]
 
 
-def _block_resample(rows: np.ndarray, blockLength: int, rng: np.random.Generator) -> np.ndarray:
-    """Moving-block bootstrap of a time-ordered sample array (rows are frames)."""
-    m = len(rows)
-    if m == 0 or blockLength >= m:
-        idx = rng.integers(0, m, size=m) if m else np.empty(0, dtype=int)
-        return rows[idx]
-    n_blocks = int(math.ceil(m / blockLength))
-    starts = rng.integers(0, m - blockLength + 1, size=n_blocks)
-    idx = np.concatenate([np.arange(s, s + blockLength) for s in starts])[:m]
-    return rows[idx]
+def _blockResample(numFrames: int, blockLength: int, rng: np.random.Generator) -> np.ndarray:
+    """How often each of a window's frames is in a resample that is drawn in blocks of successive frames."""
+    if numFrames == 0 or blockLength >= numFrames:
+        drawn = rng.integers(0, numFrames, size=numFrames) if numFrames else np.empty(0, dtype=int)
+    else:
+        starts = rng.integers(0, numFrames - blockLength + 1, size=math.ceil(numFrames / blockLength))
+        drawn = (starts[:, None] + np.arange(blockLength)).ravel()[:numFrames]
+    return np.bincount(drawn, minlength=numFrames).astype(float)
 
 
 @dataclass

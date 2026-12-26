@@ -13,8 +13,8 @@ from openmm import unit as u
 
 from ._channels import (_channelKeys, _checkKeys, boltzmannCombineReferenceEnergies, channelEdges, channelMicrostates,
                         combineChannel)
-from ._estimators import (_BLOCKS, _LOW_OVERLAP, MbarChargingResult, _bar_point, _block_resample,
-                          _integrated_autocorr_time, _window_delta, bar, mbar, mbarOverlaps, mbarWeights)
+from ._estimators import (_BLOCKS, _LOW_OVERLAP, MbarChargingResult, _bar_point, _blockResample,
+                          _changeToSolution, _integrated_autocorr_time, _window_delta, bar, mbar, mbarOverlaps, mbarWeights)
 
 if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
     from ..cphsimulation import CpHSimulation
@@ -408,10 +408,10 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
         rng = np.random.default_rng(protocol.seed)
         boot = np.empty(n_boot)
         for b in range(n_boot):
-            resampled = [_block_resample(samples[k], blockLength, rng) for k in range(n_states)]
-            u_b = np.concatenate(resampled, axis=0).T
-            f_b = mbar(u_b, [len(r) for r in resampled], fGuess=f)   # warm start
-            boot[b] = float(f_b[-1] - f_b[0]) * rt
+            # (the free energies differ little from those of all samples, so the weights that are there serve for each resample)
+            times = np.concatenate([_blockResample(count, blockLength, rng) for count in N_k])
+            change, _ = _changeToSolution(weights, np.asarray(N_k, dtype=float), times)
+            boot[b] = float(change[-1] - change[0]) * rt
         std = float(np.std(boot))
 
     return MbarChargingResult(

@@ -56,7 +56,8 @@ from protonica.calibration import (
 )
 from protonica.calibration._box import _boxOfRun
 from protonica.calibration._compounds import _equilibrateAndPin
-from protonica.calibration._estimators import _block_resample, _integrated_autocorr_time, _logmeanexp, _window_delta
+from protonica.calibration._estimators import (_blockResample, _changeToSolution, _integrated_autocorr_time, _logmeanexp,
+                                               _window_delta)
 from protonica.calibration._validation import _validate_and_refine
 from protonica.analysis import TitrationCurves
 from protonica.io import loadLog
@@ -1393,12 +1394,12 @@ def _kt(temperature):
     return u.MOLAR_GAS_CONSTANT_R.value_in_unit(u.kilojoule_per_mole / u.kelvin) * temperature
 
 
-def test_mbar_reduces_to_bar_for_two_states():
+@pytest.mark.parametrize("apart, n", [(1.5, 4000), (6.0, 50)], ids=["close", "hardly meeting"])
+def test_mbar_reduces_to_bar_for_two_states(apart, n):
     # MBAR with K=2 must reproduce BAR exactly on the same reduced potentials (harmonic states).
     rng = np.random.default_rng(3)
-    xk = np.array([0.0, 1.5])
+    xk = np.array([0.0, apart])
     ck = np.array([0.0, 1.234])
-    n = 4000
     s0 = rng.normal(xk[0], 1.0, n)
     s1 = rng.normal(xk[1], 1.0, n)
     x = np.concatenate([s0, s1])
@@ -1565,6 +1566,91 @@ def test_mbar_ends_at_one_answer_whatever_it_starts_from(guess):
     assert guess[0] in (0.0, 5.0)                            # what was handed in is left alone
 
 
+def _asInThePaper(u_kn, N_k, f):
+    """The equations of MBAR as they are written: the free energies that follow from ``f``, and are ``f`` at the solution."""
+    mixture = np.logaddexp.reduce(np.log(np.asarray(N_k, dtype=float))[:, None] + f[:, None] - u_kn, axis=0)
+    new = -np.logaddexp.reduce(-u_kn - mixture, axis=1)
+    return new - new[0]
+
+
+@pytest.mark.parametrize("states, spread, tilt, start, most", [
+    (6, 3.0, 2.5, "the ladder", 5), (24, 46.0, -160.0, "the ladder", 5), (60, 150.0, 2000.0, "the ladder", 5),
+    (24, 46.0, -160.0, "far off", 25), (24, 60.0, 700.0, "far off", 25), (24, 46.0, -160.0, "shuffled", 25), (8, 20.0, -4000.0, "shuffled", 25)])
+def test_mbar_solves_the_equations_of_the_paper_in_few_passes(monkeypatch, states, spread, tilt, start, most):
+    # Applied again and again, which is how the equations are written, they take hundreds of passes where neighbors have little in
+    # common. The bootstrap of a production run spent hours on that.
+    import protonica.calibration._estimators as estimators
+    u_kn, N_k, _ = _gaussian_ladder(states, spread=spread, tilt=tilt, n=200, seed=5)
+    exact, rng, passes = np.linspace(0.0, tilt, states), np.random.default_rng(2), []
+    if start == "shuffled":                                  # (neighbors in the list are none, and tell each other nothing)
+        order = rng.permutation(states)
+        u_kn = u_kn[order][:, (200 * order[:, None] + np.arange(200)).ravel()]
+        exact = exact[order] - exact[order[0]]
+    for name in ("_mixture", "_fromSamples"):
+        monkeypatch.setattr(estimators, name, lambda *arguments, real=getattr(estimators, name): passes.append(1) or real(*arguments))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        f = mbar(u_kn, N_k, fGuess=rng.normal(0.0, 300.0, states) if start == "far off" else None)
+    assert _asInThePaper(u_kn, N_k, f) == pytest.approx(f, abs=1e-8) and len(passes) <= most
+    assert f == pytest.approx(exact, abs=6.0)                # (so few samples, so little overlap)
+    if states == 6:                                          # (where the slow way is soon done)
+        slow = np.zeros(states)
+        for _ in range(3000):
+            slow = _asInThePaper(u_kn, N_k, slow)
+        assert f == pytest.approx(slow, abs=1e-9)
+
+
+@pytest.mark.parametrize("states, frames, off", [(2, 5, 30.0), (3, 2, 30.0), (4, 3, 20.0), (6, 30, 30.0)])
+def test_mbar_gets_there_from_anywhere_with_a_handful_of_samples(states, frames, off):
+    # Where Newton's step is taken whatever comes of it, one of four of these goes back and forth for ever.
+    for seed in range(12):
+        u_kn, N_k, _ = _gaussian_ladder(states, spread=3.0 * (states - 1), tilt=5.0, n=frames, seed=seed)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            f = mbar(u_kn, N_k, fGuess=np.random.default_rng(100 + seed).normal(0.0, off, states), maxIterations=40)
+        assert _asInThePaper(u_kn, N_k, f) == pytest.approx(f, abs=1e-7)
+
+
+def test_mbar_works_on_the_samples_in_portions(monkeypatch):
+    import protonica.calibration._estimators as estimators
+    u_kn, N_k, _ = _gaussian_ladder(5, spread=8.0, tilt=3.0, n=100, seed=6)
+    N_k = [100, 0, 100, 100, 100]
+    u_kn = np.delete(u_kn, np.s_[100:200], axis=1)
+    whole = mbar(u_kn, N_k)
+    weights = mbarWeights(u_kn, N_k, whole)
+    monkeypatch.setattr(estimators, "_CHUNK", 7)             # (57 portions, and a rest of one)
+    assert mbar(u_kn, N_k) == pytest.approx(whole, abs=1e-9)
+    assert mbarWeights(u_kn, N_k, whole) == pytest.approx(weights, rel=1e-12)
+
+
+def test_a_resample_is_solved_without_a_copy_of_the_samples():
+    u_kn, N_k, _ = _gaussian_ladder(5, spread=8.0, tilt=3.0, n=300, seed=6)
+    f, rng = mbar(u_kn, N_k), np.random.default_rng(8)
+    weights = mbarWeights(u_kn, N_k, f)
+    for _ in range(5):
+        times = np.concatenate([_blockResample(count, 7, rng) for count in N_k])
+        change, steps = _changeToSolution(weights, np.asarray(N_k, dtype=float), times)
+        copied = np.repeat(np.arange(u_kn.shape[1]), times.astype(int))
+        assert steps < 6 and f + change - (f + change)[0] == pytest.approx(mbar(u_kn[:, copied], N_k), abs=1e-6)
+
+
+def test_states_that_have_nothing_in_common_stay_where_they_were_guessed():
+    # Two pairs of states, 100 widths apart: the samples tell the difference within each pair, and nothing of the one between them.
+    rng = np.random.default_rng(4)
+    x_k, c_k = np.array([0.0, 1.0, 100.0, 101.0]), np.array([0.0, 0.5, 0.0, -0.5])
+    u_kn = 0.5 * (np.concatenate([rng.normal(x, 1.0, 5000) for x in x_k])[None, :] - x_k[:, None]) ** 2 + c_k[:, None]
+    for guess in (None, np.array([0.0, 0.0, 7.0, 7.0])):
+        f = mbar(u_kn, [5000] * 4, fGuess=guess)
+        assert (f[1] - f[0], f[3] - f[2]) == (pytest.approx(0.5, abs=0.06), pytest.approx(-0.5, abs=0.06))
+        assert 0.5 * (f[2] + f[3]) - 0.5 * (f[0] + f[1]) == pytest.approx(0.0 if guess is None else 7.0, abs=0.05)
+
+
+def test_mbar_says_when_it_did_not_get_there():
+    u_kn, N_k, _ = _gaussian_ladder(24, spread=46.0, tilt=-160.0, n=200, seed=5)
+    with pytest.warns(RuntimeWarning, match=r"did not converge to tol=1e-07 within 3 iterations"):
+        mbar(u_kn, N_k, fGuess=np.linspace(0.0, 300.0, 24), maxIterations=3)
+
+
 def test_mbar_gauge_and_weights_normalized():
     u_kn, N_k, _ = _gaussian_ladder(5, spread=2.0, tilt=1.0, n=3000, seed=2)
     f = mbar(u_kn, N_k)
@@ -1620,37 +1706,18 @@ def test_integrated_autocorr_time_grows_with_correlation():
     assert tau_corr > tau_white                              # correlated series -> larger IAT
 
 
-def test_block_resample_preserves_shape_and_draws_from_input():
-    rng = np.random.default_rng(0)
-    rows = np.arange(40, dtype=float).reshape(20, 2)         # 20 frames x 2 columns
-    out = _block_resample(rows, blockLength=4, rng=rng)
-    assert out.shape == rows.shape                           # same #frames, same width
-    original = {tuple(r) for r in rows}
-    assert all(tuple(r) in original for r in out)            # every resampled row is an input row
-
-
-def test_block_resample_uses_contiguous_blocks():
-    # With blockLength dividing m, output is contiguous input runs: rows within a block ascend by 1.
-    rng = np.random.default_rng(3)
-    rows = np.arange(24, dtype=float).reshape(24, 1)
-    bl = 6
-    out = _block_resample(rows, blockLength=bl, rng=rng).ravel()
-    for start in range(0, len(out), bl):
-        assert np.all(np.diff(out[start:start + bl]) == 1.0)
-
-
-def test_block_resample_short_and_empty_inputs():
-    rng = np.random.default_rng(0)
-    small = np.arange(6, dtype=float).reshape(3, 2)
-    assert _block_resample(small, blockLength=10, rng=rng).shape == (3, 2)    # blockLength>=m -> IID path
-    assert _block_resample(np.empty((0, 2)), blockLength=4, rng=rng).shape == (0, 2)   # empty -> empty
-
-
-def test_block_resample_is_deterministic_under_seed():
-    rows = np.arange(30, dtype=float).reshape(15, 2)
-    a = _block_resample(rows, 3, np.random.default_rng(5))
-    b = _block_resample(rows, 3, np.random.default_rng(5))
-    np.testing.assert_array_equal(a, b)
+@pytest.mark.parametrize("frames, block", [(20, 4), (24, 6), (23, 6), (3, 10), (5, 5), (1, 1), (0, 4)])
+def test_a_resample_has_as_many_frames_as_there_were_in_runs_of_the_length_of_a_block(frames, block):
+    # The frames are drawn as runs that begin anywhere, the last one cut off; single ones where there is no room for a run.
+    own, theirs = np.random.default_rng(3), np.random.default_rng(3)
+    for _ in range(20):
+        if block < frames:
+            begins = own.integers(0, frames - block + 1, size=-(-frames // block))
+            expected = [begin + k for begin in begins for k in range(block)][:frames]
+        else:
+            expected = list(own.integers(0, frames, size=frames)) if frames else []
+        times = _blockResample(frames, block, theirs)
+        assert times.tolist() == [expected.count(frame) for frame in range(frames)] and times.sum() == frames
 
 
 @pytest.mark.stochastic
