@@ -17,7 +17,7 @@ from ._channels import (_channelKeys, _checkKeys, boltzmannCombineReferenceEnerg
                         combineChannel)
 from ._estimators import (_BLOCKS, _LOW_OVERLAP, MbarChargingResult, _bar_point, _blockResample,
                           _changeToSolution, _integrated_autocorr_time, _window_delta, bar, mbar, mbarOverlaps, mbarWeights)
-from ._windows import KeptWindows, fingerprintOf
+from ._windows import KeptPieces, fingerprintOf
 
 if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
     from ..cphsimulation import CpHSimulation
@@ -98,7 +98,8 @@ class CalibrationProtocol:
 
         ``"quick"`` is 8 windows of 0.1 ns, to see that everything runs. ``"standard"`` is 24 windows of 1 ns, for a value to
         a few tenths of a kJ/mol. ``"production"`` is 24 windows of 100 ns, the schedule of the tables that come with
-        Protonica: 0.02 kJ/mol, for 2.4 microseconds of each protonation state. (The times are for steps of 2 fs.)
+        Protonica: 0.02 kJ/mol, for 2.4 microseconds of each protonation state. A validation has 100, 500 and 10 000
+        titration sweeps. (The times are for steps of 2 fs.)
 
         Parameters
         ----------
@@ -133,10 +134,18 @@ class CalibrationProtocol:
 
 
 _PRESETS: Dict[str, Dict[str, int]] = {
-    "quick": {"numWindows": 8, "equilibrationSteps": 2_000, "productionSteps": 50_000, "sampleInterval": 500, "numBootstrap": 50},
-    "standard": {"numWindows": 24, "equilibrationSteps": 10_000, "productionSteps": 500_000, "sampleInterval": 500},
-    "production": {"numWindows": 24, "equilibrationSteps": 20_000, "productionSteps": 50_000_000, "sampleInterval": 500},
+    "quick": {"numWindows": 8, "equilibrationSteps": 2_000, "productionSteps": 50_000, "sampleInterval": 500, "numBootstrap": 50,
+              "validationIterations": 100, "validationMDSteps": 2_000},
+    "standard": {"numWindows": 24, "equilibrationSteps": 10_000, "productionSteps": 500_000, "sampleInterval": 500,
+                 "validationIterations": 500, "validationMDSteps": 5_000},
+    "production": {"numWindows": 24, "equilibrationSteps": 20_000, "productionSteps": 50_000_000, "sampleInterval": 500,
+                   "validationIterations": 10_000, "validationMDSteps": 5_000},
 }
+
+
+def _protocolOf(protocol: Union[None, str, CalibrationProtocol]) -> CalibrationProtocol:
+    """A schedule that is given as such, or by the name of a preset; ``"standard"`` if none is given."""
+    return CalibrationProtocol.preset(protocol or "standard") if protocol is None or isinstance(protocol, str) else protocol
 
 
 def _lambda_driver(simulation, siteIndex: int, fromState: int, toState: int):
@@ -277,7 +286,7 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
                               uknPath: Optional[str] = None,
                               numBootstrap: Optional[int] = None,
                               progress: Optional[Callable[[int, int], None]] = None,
-                              directory: Union[None, str, KeptWindows] = None) -> MbarChargingResult:
+                              directory: Union[None, str, KeptPieces] = None) -> MbarChargingResult:
     """
     Charging free energy ``G(deprotonated) - G(protonated)`` by MBAR over all lambda windows.
 
@@ -370,13 +379,14 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
     steps_per_window = protocol.equilibrationSteps + numSamples * protocol.sampleInterval
     total_steps = n_states * steps_per_window
     samples: List[np.ndarray] = []                       # per window: (frames, n_states)
-    kept = KeptWindows(directory) if isinstance(directory, (str, os.PathLike)) else directory
+    kept = KeptPieces(directory) if isinstance(directory, (str, os.PathLike)) else directory
     if kept is not None:
-        samples, volumesKept = kept.read({
+        windows = kept.read({
             "system": fingerprintOf(simulation), "site": siteIndex, "states": [int(protonatedState), int(deprotonatedState)],
             "lambdas": lambdas, "equilibrationSteps": protocol.equilibrationSteps, "samples": numSamples,
             "sampleInterval": protocol.sampleInterval, "stride": stride, "RT": rt})
-        volumes.extend(float(volume) for own in volumesKept for volume in own)
+        samples = [own["energies"] for own in windows]
+        volumes.extend(float(volume) for own in windows for volume in own["volumes"])
         if samples and len(samples) < n_states:
             kept.goOn(context)
     steps_done = len(samples) * steps_per_window
@@ -408,7 +418,7 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
             if not np.isfinite(samples[-1]).all():           # (before the window is kept, and the next begins where it ended)
                 raise mm.OpenMMException(f"Energy is NaN in the window at lambda = {lam:g}")
             if kept is not None:
-                kept.write(len(samples) - 1, samples[-1], np.asarray(volumes[before:]), context)
+                kept.write(len(samples) - 1, context, energies=samples[-1], volumes=np.asarray(volumes[before:]))
             if progress is not None:
                 progress(steps_done, total_steps)        # window complete
     finally:

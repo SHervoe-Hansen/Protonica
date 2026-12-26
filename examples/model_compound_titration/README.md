@@ -17,7 +17,8 @@ that records the protonation states in `states.pro`.
 
 A run this short scatters around one half. The reference energies that come with Protonica were validated to
 within 0.02 pKa with much longer ones. (Histidine can lose its proton at two places, and is half protonated at the
-pKa of both together, 6.4.)
+pKa of both together, 6.4.) To put a table of your own to this test, all compounds at once and with the errors,
+take `protonica.calibration.validateReferenceEnergies()`.
 
 For a titration curve, run it at several pH values, with a log of its own for each, and fit them all with one
 command: `protonica analyze "states_pH_*.pro"`.

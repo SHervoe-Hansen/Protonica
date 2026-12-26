@@ -4,7 +4,7 @@ From model compounds to a table of reference energies: :func:`calibrateReference
 import dataclasses
 import math
 import warnings
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 from openmm import unit as u
@@ -13,8 +13,8 @@ from .._quantities import inUnit
 from ..cphforcefield import CpHForceField
 from ..referenceenergies import WATER_POTENTIALS, ReferenceEnergies, _watersOf, forceFieldOf, waterModelOf
 from ._channels import _channelKeys, identifyTransformations
-from ._charging import CalibrationProtocol, calibrateSite
-from ._compounds import _setPKas, buildSolvatedModelCompound
+from ._charging import CalibrationProtocol, _protocolOf, calibrateSite
+from ._compounds import _checkedPKas, _setPKas, _structureIn, _tellStrangePKas, buildSolvatedModelCompound
 from ._validation import ChannelCalibration, _validate_and_refine
 
 
@@ -98,7 +98,7 @@ def calibrateReferenceEnergies(
     structures: Dict[str, str],
     forcefieldFiles: Sequence[str],
     *,
-    protocol: Optional[CalibrationProtocol] = None,
+    protocol: Union[None, str, CalibrationProtocol] = None,
     validate: bool = False,
     refineRounds: int = 0,
     neutralize: bool = False,
@@ -141,14 +141,14 @@ def calibrateReferenceEnergies(
     Parameters
     ----------
     structures : dict of {str: str}
-        ``{name: structure_path}`` of capped model compounds (e.g. from
+        ``{name: structure_path}`` of capped model compounds, PDB or mmCIF (e.g. from
         :func:`discoverModelCompounds`). Names are for messages only; the table goes by the key
         of the built site.
     forcefieldFiles : sequence of str
         Force-field XML files. The first must be the constant-pH XML (with ``<Protons>``
         blocks); the rest (water, ions) are loaded into a fresh force field per structure.
-    protocol : CalibrationProtocol, optional
-        Sampling schedule (defaults to :class:`CalibrationProtocol`).
+    protocol : CalibrationProtocol or str, optional
+        The schedule, or the name of a :meth:`~CalibrationProtocol.preset`. The default is ``"standard"``.
     validate : bool, default=False
         Also run the validator (A): titrate each channel at ``pH = pKa``, where a right reference
         energy gives ``fractionProtonated`` 0.5. Adds a full constant-pH run per channel, or one for
@@ -242,11 +242,10 @@ def calibrateReferenceEnergies(
         estimate is then not to be trusted, whatever its standard error. If a window is too short for
         a standard error, or a channel could not be refined.
     """
-    from openmm.app import PDBFile
     from ..cphsimulation import _checkedEngine                 # local: no top-level cphsimulation cycle
     from ..hybrid import HybridGBEngine
 
-    protocol = protocol or CalibrationProtocol()
+    protocol, pKas = _protocolOf(protocol), _checkedPKas(pKas)
     solvation = dict(solvation or {})
     twice = [name for name in ("neutralize", "temperature", "pressure", "ionicStrength", "platform",
                                "platformProperties") if name in solvation]
@@ -285,14 +284,14 @@ def calibrateReferenceEnergies(
             print(f"[calibrate] {name}: building and solvating {path} ...")
         forcefield_obj = CpHForceField(forcefieldFiles[0])
         simulation = buildSolvatedModelCompound(
-            PDBFile(path), forcefield_obj,
+            _structureIn(path), forcefield_obj,
             extraForcefieldFiles=list(forcefieldFiles[1:]),
             neutralize=neutralize, temperature=temperature,
             pressure=pressure, ionicStrength=ionicStrength,
             platform=platform, platformProperties=platformProperties,
             **solvation,
         )
-        _setPKas(simulation, pKas or {})
+        _setPKas(simulation, pKas)
         # What the data says of the labels, before the hours of sampling.
         for keyword, (answer, words) in (
                 ("forcefield", forceFieldOf(simulation.titrationSites)),
@@ -370,10 +369,7 @@ def calibrateReferenceEnergies(
                     print(line)
             results[site.referenceKey] = channels
 
-    strange = [residue for residue in pKas or {} if residue not in results]
-    if strange:
-        warnings.warn(f"pKas= names {', '.join(strange)}, and the sites of the structures go by {', '.join(results)}.",
-                      UserWarning, stacklevel=2)
+    _tellStrangePKas(pKas, results)
     # (In a box that is not relaxed the water is thin, and the formula of the offset is for water that is missing.)
     density, shifts = _atOneDensity([boxes[residue, key] for residue, channels in results.items() for key in channels],
                                     relaxed=pressure is not None and not hybrid)

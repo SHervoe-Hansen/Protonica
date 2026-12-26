@@ -154,9 +154,9 @@ makes a titration sweep every `titrationInterval` of them; `titrate()` makes one
 The reference free energies $\Delta G_\mathrm{ref}$ that enter the acceptance criterion are distributed with the
 package, calibrated for the AMBER10/TIP3P combination used above, so the example titrates
 quantitatively as written, and for ff19SB in OPC water. A simulation finds the set of its force field and its
-water by itself. Applying Protonica with a different force field or water model requires
-ΔG_ref to be calibrated for that combination beforehand; the procedure is described in the
-documentation.
+water by itself. Another force field, another water model or a residue of your own needs a
+calibration first. `protonica calibrate` does that, in one job or in many that can be stopped, and
+titrates the model compounds with the result; the user guide's page on calibration says how.
 
 ## Where to start
 
@@ -168,9 +168,8 @@ documentation.
    exchange, with the legacy hybrid engine; the user guide's page on replica exchange has the settings for NCMC).
 4. The theory pages explain what the acceptance criterion, the switches and the reference energies are.
 
-The calibration and validation drivers that produced the shipped reference energies, and the research
-campaigns behind the method, are maintainer tools in [`dev/`](dev/README.md), outside the installed
-package.
+The drivers that produced the shipped reference energies, and the research campaigns behind the method, are in
+[`dev/`](dev/README.md), and the maintainer's scripts in [`tools/`](tools/README.md), both outside the installed package.
 
 ## Documentation
 

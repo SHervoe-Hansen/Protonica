@@ -26,11 +26,208 @@ per volume, and, less, the size: between boxes of 2.3 and of 6 nm, $\Delta G_\te
 (0.39 pKa units) for lysine and by $+0.5$ kJ/mol (0.09) for cysteine. The bundled values were calibrated in boxes of
 2.3 nm, those of the chain ends of ff19SB in 2.9 nm. {doc}`net-charge` says what that means for the box of a protein.
 
-## Calibrating one compound
+(calibration-campaign)=
+## A force field, as many jobs
 
-Everything the calibration requires is in the installed package, so a `pip install` is sufficient. The
-model-compound structures and the constant-pH force field ship as package data under
-{data}`protonica.DATA_DIR`. The whole estimate is four calls.
+The six residues of a force field are 13 free energies, and each takes a GH200 about a day and a half with the schedule of the bundled
+tables. `protonica calibrate` makes one task of each of them, in a directory that any number of jobs share, and puts the results together in one table. The
+settings go into a file (`protonica calibrate --example` prints one to start from):
+
+```toml
+# my_ff.toml
+forcefieldFiles = ["my_ff.xml", "tip3p.xml"]    # the constant-pH force field, and the water
+forcefield = "my_ff"                            # what the table calls it
+structures = ["ASP", "CYS", "GLU", "HIS", "LYS", "TYR"]
+protocol = "production"                         # "quick" to try, "standard" for a few tenths of a kJ/mol
+```
+
+and one command does the rest:
+
+```bash
+protonica calibrate my_ff.toml --plan           # make the campaign and list its tasks
+protonica calibrate my_ff.toml                  # work on them: this line goes into the job script
+protonica calibrate my_ff.toml --status         # how far they are, at any time and from anywhere
+protonica calibrate my_ff.toml --validate       # and titrate each compound with the table
+```
+
+Start the second line as often as you have GPUs, together or one by one. Each process takes one unfinished task after the other, and
+nobody has to tell it which. The samples of every finished $\lambda$ window are kept, so a job that reaches its time limit loses the
+window that it was in, and the next job goes on behind it: submit the same script until the status says that all tasks are
+done. The last process writes the table, `my_ff/reference_energies.json`.
+
+A job script is this line and what the scheduler asks for, here as an array of eight jobs with SLURM
+
+```bash
+#!/bin/bash
+#SBATCH --array=1-8
+#SBATCH --gres=gpu:1
+#SBATCH --time=24:00:00
+
+protonica calibrate my_ff.toml
+```
+
+and with PBS:
+
+```bash
+#!/bin/bash
+#PBS -J 1-8
+#PBS -l select=1:ngpus=1
+#PBS -l walltime=24:00:00
+
+cd "$PBS_O_WORKDIR"
+protonica calibrate my_ff.toml
+```
+
+On a node with several GPUs start a process for each, `mpirun -n 4 protonica calibrate my_ff.toml --gpus-per-node 4`.
+
+What can go wrong in the weeks of a calibration is provided for:
+
+| What happens | What the campaign does |
+|---|---|
+| The scheduler ends a job | The task is given back, and the next process goes on behind its last finished window |
+| A node dies | Its task gives no sign of life for ten minutes, and another process takes it over |
+| A task fails | The traceback is written beside the task, which is tried once more on another node and then left until `--retry` |
+| A node is broken | A GPU that does not work is found before a task is taken. A process stops when two tasks have failed in a row, before it has tried them all |
+| A file of yours or a setting changes | The campaign has copies of the files. Asked for with other settings it is refused, and the differences are named: these need a directory of their own. With its directory in place of the settings, `protonica calibrate my_ff/`, it goes on with what it was made with |
+| Another version of OpenMM or Protonica makes another `System` | The campaign stops and says so, and the results of two force fields never get into one table |
+
+In Python it is one object, {class}`~protonica.calibration.CalibrationCampaign`. Its `run()` gives the table to the process that did the last
+task and `None` to the others, and the campaign is opened again by its directory alone:
+
+```python
+from protonica.calibration import CalibrationCampaign, CalibrationProtocol
+
+campaign = CalibrationCampaign("my_ff", ["CYS", "HIS"], ["my_ff.xml", "tip3p.xml"], forcefield="my_ff",
+                               protocol=CalibrationProtocol.preset("production", numWindows=32))
+campaign.run()
+
+campaign = CalibrationCampaign("my_ff")                 # later, or in another process
+campaign.printStatus()
+table = campaign.getReferenceEnergies()
+campaign.validate()
+```
+
+The names stand for the compounds that Protonica has. Those of your own are given by their files, with the residues that titrate where
+not all of them shall, and with the pKa of what Protonica has none for ({doc}`own-force-field`):
+
+```toml
+[structures]
+XYZ = "ACE-XYZ-NME.pdb"
+TAIL = {file = "Ac-AAXAA-OH.pdb", residues = ["3"], termini = true}
+
+[pKas]
+XYZ = 4.5
+```
+
+The table names the water density that its values are for, and its file holds the schedule, the versions and the result of every
+single task. A `UserWarning` says where it is not to be trusted yet: two neighboring windows that hardly overlap, or the two oxygens of a
+carboxylic acid, which are the same by symmetry, with different free energies.
+
+## A few compounds, in one process
+
+{func}`~protonica.calibration.calibrateReferenceEnergies` does the same for a set of structures in one call, at 1 bar unless
+`pressure=` says otherwise, and returns the table. (With `pressure=None` it leaves the boxes as they were packed, and the table
+without a `waterDensity`: such energies are for runs in boxes like these, which are not
+[corrected for the box](protein-box-offset).) With `validate=True` it also titrates every channel at `pH = pKa`
+and keeps the fraction of the samples in which the compound held the channel's proton, which is one half when the
+reference energy is right:
+
+```python
+from protonica.calibration import calibrateReferenceEnergies, discoverModelCompounds
+
+compounds = discoverModelCompounds()      # the six capped residues in protonica/data/pdbs
+table = calibrateReferenceEnergies(
+    {"HIS": compounds["HIS"]}, ["amber10-constph.xml", "tip3p.xml"],
+    protocol="standard", validate=True, solvation={"equilibrationSteps": 50000})
+table.save("my_HIS.json")
+
+measured = table.getChannelCalibration("HIP", proton="HD1")
+print(measured.deltaG, measured.std, measured.fractionProtonated)
+```
+
+The table is there when the last compound is done, and a job that is killed before has nothing to show for its time. For more than a try
+use a campaign, which makes the same table and can be stopped.
+
+The fraction is taken of the samples in the channel's own two forms, which matters for histidine. At pH
+6.5, the p$K_\mathrm{a}$ of `HD1`, a histidine is doubly protonated for 44 % of the run only, because `HE2`
+leaves as well, but it is found in HIP as often as in HIE. At pH 7.1, that of `HE2`, it is doubly
+protonated for 17 % of the run, and in HIP as often as in HID.
+
+The titration only says whether the estimates are right. With `refineRounds=2` each value is also moved by
+what its titration finds, twice. A value that was refined has the noise of the titration, a few tenths of a
+kJ/mol for 2000 sweeps, which is more than the standard error of a converged estimate.
+
+The table comes back labelled, and the labels are read from what was built: the force field from the
+file the protonation states came from, the water model from the water in the box, the model from the
+engine. A constant-pH force field of your own has no name until you give it one, `forcefield="mine"`. A
+label that the data does not have, or that is not what the data says, is a `UserWarning` as soon as the
+compound is built, before the hours of sampling.
+
+(validating-a-table)=
+## Does it titrate where it should?
+
+A reference energy is right if its compound titrates at its model p$K_\mathrm{a}$. The free energies come from equilibrium sampling at fixed charges, and a
+titration tests all that they leave out: the switches, the acceptance, the box, and whether the table belongs to the force field. For a campaign it is the
+option `--validate`, or `campaign.validate()`, one task for each compound. For a table that you have it is a call with the arguments of
+the calibration:
+
+```python
+from protonica.calibration import validateReferenceEnergies
+
+found = validateReferenceEnergies(
+    discoverModelCompounds(), ["amber10-constph.xml", "tip3p.xml"], "my_reference_energies.json",
+    protocol="standard")
+```
+
+Each compound is titrated once, at the pH where half of it should hold its proton, and what comes out is compared with what went in. The table that is
+printed at the end looks like this (the numbers are made up):
+
+```text
+                  pKa (model)    pKa (titrated)  off by       in kJ/mol  transitions   sampling
+  CYS                    8.50       8.45 ± 0.07   -0.05    -0.29 ± 0.40          118   equilibrated within error
+  HIP:HD1                6.50       6.55 ± 0.08   +0.05    +0.29 ± 0.46          131   equilibrated within error
+  HIP:HE2                7.10       6.98 ± 0.12   -0.12    -0.68 ± 0.68           52   equilibrated within error
+  Corrected for the box, by -0.04 to -0.01 pH units.
+```
+
+`in kJ/mol` is what would have to be added to the reference energy for the titration to hit the p$K_\mathrm{a}$. Histidine is titrated at pH 6.40, below both of
+its values, and each of its two channels has a p$K_\mathrm{a}$ of its own from that run, so it also tells which of the two energies is off. The values are
+corrected for the water that the box lacks against that of the table ({ref}`protein-box-offset`), as those of a protein are.
+
+What a titration can tell is limited by the number of its sweeps: at best $0.87/\sqrt{n}$ pH units, which is 0.04 for the 500 of `"standard"` and 0.01 for
+the 10 000 of `"production"`, and two to three times that where one switch in four is accepted. A deviation of less than two standard errors is none.
+
+## Using the table
+
+Pass the table or its file to the simulation when you build it, as `referenceEnergies=` of
+{class}`~protonica.cphsimulation.CpHSimulation` or of
+{func}`~protonica.calibration.buildSolvatedModelCompound`:
+
+```python
+# ... CpHSimulation(..., referenceEnergies="my_reference_energies.json")
+```
+
+A file is read into a {class}`~protonica.referenceenergies.ReferenceEnergies`, as
+`ReferenceEnergies.load("my_reference_energies.json")` reads it.
+
+Without it a simulation looks for the bundled table of its own force field, water model and engine
+(see {doc}`titration-settings`), and is not made where there is none: the table of another force
+field or another water is not used in its place. The file's `forcefield`, `water_model` and `model`
+labels say what its numbers belong to. A file placed in
+`protonica/data/reference_energies/<forcefield>_<water>/<model>.json` with those three labels is found
+like the shipped ones. The label of a constant-pH force field is the name of its file in
+`protonica/data` before `-constph.xml`, in lower case: `ff19sb` for `ff19SB-constph.xml`.
+
+Judge an estimate by its reported uncertainty and by the worst overlap between adjacent $\lambda$ windows, which the status of a campaign
+prints and a result has as `overlapMin`. A low overlap means neighboring windows barely sample the same
+configurations, so the estimate rests on a poorly determined link in the chain. Add windows or lengthen
+the sampling rather than trusting the error bar: below an overlap of 0.03 a `RuntimeWarning` says so, and
+windows without any overlap give 0.00 ± 0.00.
+
+## One compound by hand
+
+What the command and the function do for a compound is four calls, for those who want to look at what is in between or to change it. The
+model-compound structures and the constant-pH force fields ship as package data under {data}`protonica.DATA_DIR`.
 
 ```python
 from openmm import *
@@ -110,141 +307,6 @@ for key in ("HD1", "HE2"):
     table.setReferenceEnergy(site.referenceKey, result.deltaG, proton=key)
 ```
 
-## Several compounds in one call
-
-{func}`~protonica.calibration.calibrateReferenceEnergies` does all of this for a set of structures, at 1 bar unless
-`pressure=` says otherwise, and returns the table. (With `pressure=None` it leaves the boxes as they were packed, and the table
-without a `waterDensity`: such energies are for runs in boxes like these, which are not
-[corrected for the box](protein-box-offset).) With `validate=True` it also titrates every channel at `pH = pKa`
-and keeps the fraction of the samples in which the compound held the channel's proton, which is one half when the
-reference energy is right:
-
-```python
-from protonica.calibration import calibrateReferenceEnergies, discoverModelCompounds
-
-compounds = discoverModelCompounds()      # the six capped residues in protonica/data/pdbs
-table = calibrateReferenceEnergies(
-    {"HIS": compounds["HIS"]}, ["amber10-constph.xml", "tip3p.xml"],
-    protocol=protocol, validate=True, solvation={"equilibrationSteps": 50000})
-table.save("my_HIS.json")
-
-measured = table.getChannelCalibration("HIP", proton="HD1")
-print(measured.deltaG, measured.std, measured.fractionProtonated)
-```
-
-The table is there when the last compound is done, and a job that is killed before has nothing to show for its time. For more than a try
-use a [campaign](calibration-campaign), which makes the same table and can be stopped.
-
-The fraction is taken of the samples in the channel's own two forms, which matters for histidine. At pH
-6.5, the p$K_\mathrm{a}$ of `HD1`, a histidine is doubly protonated for 44 % of the run only, because `HE2`
-leaves as well, but it is found in HIP as often as in HIE. At pH 7.1, that of `HE2`, it is doubly
-protonated for 17 % of the run, and in HIP as often as in HID.
-
-The titration only says whether the estimates are right. With `refineRounds=2` each value is also moved by
-what its titration finds, twice. A value that was refined has the noise of the titration, a few tenths of a
-kJ/mol for 2000 sweeps, which is more than the standard error of a converged estimate.
-
-The table comes back labelled, and the labels are read from what was built: the force field from the
-file the protonation states came from, the water model from the water in the box, the model from the
-engine. A constant-pH force field of your own has no name until you give it one, `forcefield="mine"`. A
-label that the data does not have, or that is not what the data says, is a `UserWarning` as soon as the
-compound is built, before the hours of sampling.
-
-(calibration-campaign)=
-## A force field, as many jobs
-
-The six residues of a force field are 13 free energies, and each takes a GH200 about a day and a half with the schedule of the bundled
-tables. {class}`~protonica.calibration.CalibrationCampaign` makes one task of each of them, in a directory that any
-number of jobs share. The settings go into a file (`protonica calibrate --example` prints one to start from):
-
-```toml
-# my_ff.toml
-forcefieldFiles = ["my_ff.xml", "tip3p.xml"]    # the constant-pH force field, and the water
-forcefield = "my_ff"                            # what the table calls it
-structures = ["ASP", "CYS", "GLU", "HIS", "LYS", "TYR"]
-protocol = "production"                         # "quick" to try, "standard" for a few tenths of a kJ/mol
-```
-
-and one command does the rest:
-
-```bash
-protonica calibrate my_ff.toml --plan           # make the campaign and list its tasks
-protonica calibrate my_ff.toml                  # work on them: this line goes into the job script
-protonica calibrate my_ff.toml --status         # how far they are, at any time and from anywhere
-```
-
-Start the second line as often as you have GPUs, together or one by one. Each process takes one unfinished task after the other, and
-nobody has to tell it which. The samples of every finished $\lambda$ window are kept, so a job that reaches its time limit loses the
-window that it was in, and the next job goes on behind it: submit the same script until the status says that all tasks are
-done. The last process writes the table, `my_ff/reference_energies.json`.
-
-A job script is this line and what the scheduler asks for, here as an array of eight jobs with SLURM
-
-```bash
-#!/bin/bash
-#SBATCH --array=1-8
-#SBATCH --gres=gpu:1
-#SBATCH --time=24:00:00
-
-protonica calibrate my_ff.toml
-```
-
-and with PBS:
-
-```bash
-#!/bin/bash
-#PBS -J 1-8
-#PBS -l select=1:ngpus=1
-#PBS -l walltime=24:00:00
-
-cd "$PBS_O_WORKDIR"
-protonica calibrate my_ff.toml
-```
-
-On a node with several GPUs start a process for each, `mpirun -n 4 protonica calibrate my_ff.toml --gpus-per-node 4`.
-
-What can go wrong in the weeks of a calibration is provided for:
-
-| What happens | What the campaign does |
-|---|---|
-| The scheduler ends a job | The task is given back, and the next process goes on behind its last finished window |
-| A node dies | Its task gives no sign of life for ten minutes, and another process takes it over |
-| A task fails | The traceback is written beside the task, which is tried once more on another node and then left until `--retry` |
-| A node is broken | A GPU that does not work is found before a task is taken. A process stops when two tasks have failed in a row, before it has tried them all |
-| A file of yours or a setting changes | The campaign has copies of the files. Asked for with other settings it is refused, and the differences are named: these need a directory of their own. With its directory in place of the settings, `protonica calibrate my_ff/`, it goes on with what it was made with |
-| Another version of OpenMM or Protonica makes another `System` | The campaign stops and says so, and the results of two force fields never get into one table |
-
-In Python it is one object. {meth}`~protonica.calibration.CalibrationCampaign.run` gives the table to the process that did the last
-task and `None` to the others, and the campaign is opened again by its directory alone:
-
-```python
-from protonica.calibration import CalibrationCampaign, CalibrationProtocol
-
-campaign = CalibrationCampaign("my_ff", ["CYS", "HIS"], ["my_ff.xml", "tip3p.xml"], forcefield="my_ff",
-                               protocol=CalibrationProtocol.preset("production", numWindows=32))
-campaign.run()
-
-campaign = CalibrationCampaign("my_ff")                 # later, or in another process
-campaign.printStatus()
-table = campaign.getReferenceEnergies()
-```
-
-The names stand for the compounds that Protonica has. Those of your own are given by their files, with the residues that titrate where
-not all of them shall, and with the pKa of what Protonica has none for ({doc}`own-force-field`):
-
-```toml
-[structures]
-XYZ = "ACE-XYZ-NME.pdb"
-TAIL = {file = "Ac-AAXAA-OH.pdb", residues = ["3"], termini = true}
-
-[pKas]
-XYZ = 4.5
-```
-
-The table names the water density that its values are for, and its file holds the schedule, the versions and the result of every
-single task. A `UserWarning` says where it is not to be trusted yet: two neighboring windows that hardly overlap, or the two oxygens of a
-carboxylic acid, which are the same by symmetry, with different free energies.
-
 ## Chain termini
 
 `ff19SB-constph.xml` also titrates chain termini, and each terminal family (`NTERM`, `NTERM_GLY`,
@@ -281,63 +343,21 @@ table = ReferenceEnergies({site.referenceKey: result.deltaG},  # the key is "NTE
 For OPC, add `extraForcefieldFiles=["amber19/opc.xml"]` and `waterModel="tip4pew"`. `addSolvent` places
 four-site water with the TIP4P-Ew geometry, and the OPC file supplies its parameters.
 
-## Using and checking the result
+## How the bundled tables were made
 
-Pass the table or its file to the simulation when you build it, as `referenceEnergies=` of
-{class}`~protonica.cphsimulation.CpHSimulation` or of
-{func}`~protonica.calibration.buildSolvatedModelCompound`:
+With the schedule that is called `"production"` here, by the drivers in `dev/` of the source repository, which the command has taken the place of. This file is a
+calibration of ff19SB in OPC like the bundled one, with the chain ends, in 29 tasks:
 
-```python
-# ... CpHSimulation(..., referenceEnergies="my_reference_energies.json")
+```toml
+# ff19sb_opc.toml
+forcefieldFiles = ["ff19SB-constph.xml", "amber19/opc.xml"]
+structures = ["ASP", "CYS", "GLU", "HIS", "LYS", "TYR",
+              "NTERM", "NTERM_GLY", "NTERM_PRO", "CTERM", "CTERM_GLY", "CTERM_PRO"]
+protocol = "production"
+
+[solvation]
+waterModel = "tip4pew"                          # the geometry by which addSolvent places water of four sites
 ```
-
-A file is read into a {class}`~protonica.referenceenergies.ReferenceEnergies`, as
-`ReferenceEnergies.load("my_reference_energies.json")` reads it.
-
-Without it a simulation looks for the bundled table of its own force field, water model and engine
-(see {doc}`titration-settings`), and is not made where there is none: the table of another force
-field or another water is not used in its place. The file's `forcefield`, `water_model` and `model`
-labels say what its numbers belong to. A file placed in
-`protonica/data/reference_energies/<forcefield>_<water>/<model>.json` with those three labels is found
-like the shipped ones. The label of a constant-pH force field is the name of its file in
-`protonica/data` before `-constph.xml`, in lower case: `ff19sb` for `ff19SB-constph.xml`.
-
-Then confirm it by titrating the same compound at `pH = pKa`, where a correct $\Delta G_\text{ref}$
-gives approximately 50% protonated (see {doc}`running-cphmd`, and
-`examples/model_compound_titration/` for a script that does exactly this). Build and run that titration
-in the same ensemble as the calibration, sampling the box rather than holding it fixed at whatever
-volume the relaxation happened to end on: a box frozen a percent off the calibration density shifts an
-anionic reference energy by more than a kJ/mol, which reads as a calibration error and is not one. A
-fraction that sits well off the half-point measures how far the calibration is in error. The free energy that would have given
-50/50 is $\Delta G_\text{ref} + RT \ln[f / (1 - f)]$, which is worth quoting with its confidence
-interval rather than treating as a pass or a failure.
-
-Judge the estimate itself by the reported uncertainty and by `result.overlapMin`, the worst overlap
-between adjacent $\lambda$ windows. A low overlap means neighboring windows barely sample the same
-configurations, so the estimate rests on a poorly determined link in the chain. Add windows or lengthen
-the sampling rather than trusting the error bar: below an overlap of 0.03 a `RuntimeWarning` says so, and
-windows without any overlap give 0.00 ± 0.00.
-
-## The maintainer route
-
-The drivers that produced the shipped values reside in `dev/`, a maintainer tool deliberately placed
-outside the package, so that it is in the source repository but not in a wheel. They wrap the same
-library calls shown above with the components that matter only at scale: sampling presets, a TOML
-configuration, the one-GPU-per-node job array over the microstates, generated SLURM and PBS array
-scripts, the OD1/OD2 symmetry check, and pre-flight guards on the released numbers. `dev/README.md`
-documents them.
-
-```bash
-python dev/calibration/run_calibration.py --all --protocol production --production
-python dev/validation/run_validation.py --all --reference-energies <the file it wrote>
-```
-
-For ff19SB, `--termini` adds the six terminal families (on its own, `--termini` runs only those), and
-`--forcefield protonica/data/ff19SB-constph.xml --ff-name ff19sb --water opc` selects the force field and
-water.
-
-Nothing there is required in order to calibrate for a new force field or water model. It is the
-automation around a calculation the package exposes directly.
 
 ```{seealso}
 The theory is set out in {doc}`../theory/dgref-calibration`. The end-to-end example that consumes the

@@ -91,7 +91,8 @@ from ._compounds import buildSolvatedModelCompound, discoverModelCompounds
 from ._estimators import MbarChargingResult, bar, mbar, mbarOverlaps, mbarWeights
 from ._peptides import buildPeptide
 from ._tables import calibrateReferenceEnergies
-from ._validation import ChannelCalibration, refineReferenceEnergy, titrationFraction
+from ._validation import (ChannelCalibration, ChannelValidation, refineReferenceEnergy, titrationFraction,
+                          validateReferenceEnergies)
 
 __all__ = [
     # From structures to a table
@@ -106,7 +107,7 @@ __all__ = [
     "Transformation", "identifyTransformations", "channelMicrostates", "channelEdges", "combineChannel",
     "boltzmannCombineReferenceEnergies", "titratableProtonName", "carboxylateSymmetryReport",
     # The check by titration
-    "titrationFraction", "refineReferenceEnergy",
+    "validateReferenceEnergies", "ChannelValidation", "titrationFraction", "refineReferenceEnergy",
     # The box of a run
     "boxOffset",
     # Estimators

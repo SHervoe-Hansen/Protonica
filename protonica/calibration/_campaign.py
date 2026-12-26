@@ -3,7 +3,9 @@ A calibration as independent tasks in a directory, for as many jobs as there are
 ``protonica calibrate``.
 """
 import argparse
+import contextlib
 import dataclasses
+import functools
 import hashlib
 import json
 import math
@@ -16,7 +18,7 @@ import sys
 import time
 import tomllib
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import openmm as mm
@@ -27,16 +29,17 @@ from .._platforms import inMixedPrecision
 from .._quantities import inUnit
 from ..cphforcefield import CpHForceField, _dataDirectories
 from ..integrator import WATER_RESIDUE_NAMES
+from ..moves import _macrostate_groups
 from ..referenceenergies import ReferenceEnergies, _watersOf, forceFieldOf, waterModelOf
 from . import _claims as claims
 from ._channels import _channelKeys, _checkKeys, carboxylateSymmetryReport, channelEdges, combineChannel, titratableProtonName
-from ._charging import CalibrationProtocol, chargingFreeEnergyMBAR
-from ._compounds import (_TERMINAL_COMPOUNDS, _setPKas, _simulationOf, _solvatedCompound, _structureFromDict, _structureToDict,
+from ._charging import CalibrationProtocol, _protocolOf, chargingFreeEnergyMBAR
+from ._compounds import (_TERMINAL_COMPOUNDS, _checkedPKas, _setPKas, _simulationOf, _solvatedCompound, _structureFromDict, _structureIn, _structureToDict,
                          discoverModelCompounds)
 from ._estimators import _LOW_OVERLAP, MbarChargingResult
 from ._tables import _atOneDensity, _modelLabel, _tellLabel
-from ._validation import ChannelCalibration
-from ._windows import KeptWindows, fingerprintOf, writeWhole
+from ._validation import _PIECE, ChannelCalibration, ChannelValidation, _halfPoint, _judged, _printValidation, _titrate
+from ._windows import KeptPieces, fingerprintOf, writeWhole
 
 if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
     from ..cphsimulation import CpHSimulation
@@ -50,6 +53,12 @@ _SOLVATION = {
 
 #: The steps at constant pressure before the first window, unless solvation= says otherwise: 100 ps at 2 fs.
 _EQUILIBRATION = 50_000
+
+#: The part of a titration that is left out at its start.
+_BURNIN = 0.1
+
+#: How far a task is is written down every so many seconds.
+_TELLING = 10.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -121,6 +130,17 @@ class CalibrationTaskStatus:
     note: str = ""
 
 
+@dataclasses.dataclass(frozen=True)
+class _Job:
+    """A piece of work that one process at a time does, in a folder: what does it, and what there is to say of its result."""
+
+    folder: str
+    name: str
+    what: str
+    work: Callable[[claims.Claim], Dict[str, Any]]
+    told: Callable[[Dict[str, Any]], str]
+
+
 class CalibrationCampaign:
     """
     A calibration of reference energies that many jobs share, and that goes on where they stopped.
@@ -140,7 +160,8 @@ class CalibrationCampaign:
 
         table = CalibrationCampaign("my_calibration").getReferenceEnergies()
 
-    ``protonica calibrate settings.toml`` does this from a file of settings.
+    :meth:`validate` titrates the compounds with that table, in the same way. ``protonica calibrate settings.toml`` does all this from a file of
+    settings.
 
     Parameters
     ----------
@@ -215,8 +236,7 @@ class CalibrationCampaign:
         else:
             if not forcefieldFiles:
                 raise TypeError("A campaign needs its force field: forcefieldFiles=[\"my_ff.xml\", \"tip3p.xml\"].")
-            if isinstance(protocol, str) or protocol is None:
-                protocol = CalibrationProtocol.preset(protocol or "standard")
+            protocol = _protocolOf(protocol)
             if not isinstance(neutralize, bool):
                 raise TypeError(f"neutralize is True or False, not {neutralize!r}.")
             forcefieldFiles, hydrogenDefinitions = ([own] if isinstance(own, (str, os.PathLike)) else list(own)
@@ -230,7 +250,7 @@ class CalibrationCampaign:
                 structures, forcefieldFiles, hydrogenDefinitions, protocol=dataclasses.asdict(protocol), neutralize=neutralize,
                 temperature=inUnit(temperature, "kelvin", "temperature"), pressure=inUnit(pressure, "bar", "pressure", optional=True),
                 ionicStrength=inUnit(ionicStrength, "molar", "ionicStrength"), solvation=_plainSolvation(solvation or {}),
-                pKas={residue: dict(own) if isinstance(own, Mapping) else float(own) for residue, own in (pKas or {}).items()},
+                pKas={residue: dict(own) if isinstance(own, Mapping) else float(own) for residue, own in _checkedPKas(pKas).items()},
                 forcefield=forcefield, waterModel=waterModel, model=model, seed=seed)
             if there is None:
                 self._make(settings, files)
@@ -295,7 +315,7 @@ class CalibrationCampaign:
             model = _modelLabel(settings["model"], settings["neutralize"], stacklevel=4)
             forcefield = self._forceField()
             for index, (name, structure) in enumerate(settings["structures"].items()):
-                source = _structure(self._file(structure["file"]))
+                source = _structureIn(self._file(structure["file"]))
                 own, number = settings["solvation"], source.topology.getNumResidues()
                 residues = _residuesOf(name, source.topology, structure["residues"], number)
                 try:
@@ -324,6 +344,7 @@ class CalibrationCampaign:
                             f"{name}: its site goes by {site.referenceKey}, as one of {owner[site.referenceKey]} does, and a table holds "
                             f"one value for it. Calibrate the two in campaigns of their own.")
                     owner[site.referenceKey] = name
+                    compounds[name].setdefault("pKas", []).append(simulation.getReferencePKas().get(site.referenceKey))
                     channelsHere = _channelKeys(simulation, site)
                     _checkKeys(site, channelsHere)
                     for channel in channelsHere:
@@ -363,8 +384,9 @@ class CalibrationCampaign:
                            self._record["compounds"][compound]["residues"])
 
     def _simulation(self, compound: str, *, forcefield: Optional[CpHForceField] = None, platform: Any = None,
-                    platformProperties: Any = None, seed: Optional[int] = None, start: bool = True) -> "CpHSimulation":
-        """The simulation of a compound in the box that the campaign has for it, relaxed if it is to ``start``."""
+                    platformProperties: Any = None, seed: Optional[int] = None, start: bool = True,
+                    referenceEnergies: Optional[ReferenceEnergies] = None) -> "CpHSimulation":
+        """The simulation of a compound in the box that the campaign has for it, relaxed if it is to ``start``. (Without a table: it is not for titrating.)"""
         settings, forcefield = self._record["settings"], forcefield or self._forceField()
         structure, own = settings["structures"][compound], settings["solvation"]
         modeller = _structureFromDict(self._read(self._record["files"], self._record["compounds"][compound]["file"]))
@@ -372,7 +394,7 @@ class CalibrationCampaign:
         modeller.addTitratableHydrogens(forcefield, residues=self._residues(compound, modeller.topology), termini=structure["termini"], pH=None)
         simulation = _simulationOf(
             modeller, forcefield, temperature=settings["temperature"] * u.kelvin, pressure=settings["pressure"],
-            referenceEnergies=ReferenceEnergies(), platform=platform, platformProperties=platformProperties, seed=seed,
+            referenceEnergies=referenceEnergies or ReferenceEnergies(), platform=platform, platformProperties=platformProperties, seed=seed,
             minimize=start and own.get("minimize", True), equilibrationSteps=own["equilibrationSteps"] if start else 0,
             **{key: own[key] for key in ("nonbondedCutoff", "rigidWater", "friction", "timestep", "minimizeIterations",
                                          "barostatInterval") if key in own})
@@ -430,36 +452,114 @@ class CalibrationCampaign:
         mine = self.tasks if task is None else (self.tasks[task] if isinstance(task, int) else task,)
         # A platform that does not work, on this node or with these properties, is no failure of a task: it is found before one is taken.
         platform, platformProperties = inMixedPrecision(platform, platformProperties)
+        say(f"{self.directory}: {len(self.tasks) - len(self._missing())} of {len(self.tasks)} tasks are done.", flush=True)
+        self._share([_Job(self._folder(own), f"task {own.index}", str(own), functools.partial(self._work, own, platform, platformProperties), _toldOfTask)
+                     for own in mine], retry, task is not None, keepSamples, say)
+        missing = self._missing()
+        if missing:
+            say(f"{len(self.tasks) - len(missing)} of {len(self.tasks)} tasks are done"
+                + (", and there is none left for this process." if task is None else ".")
+                + _toldOfFailures({str(own.index): self._folder(own) for own in missing}), flush=True)
+            return None
+        table = self.getReferenceEnergies()
+        writeWhole(self._path("reference_energies.json"), table.save)
+        say(f"All tasks are done. The table is {self._path('reference_energies.json')}", flush=True)
+        return table
+
+    def validate(self, compound: Optional[str] = None, *, platform: Any = None, platformProperties: Optional[Mapping[str, str]] = None,
+                 retry: bool = False, verbose: bool = True) -> Optional[List[ChannelValidation]]:
+        """
+        Titrate the compounds with the table of the campaign: each has to come out at its own model pKa.
+
+        This is :func:`validateReferenceEnergies` in the boxes of the campaign, as tasks that many processes share like those of
+        :meth:`run`, one for each compound. A task that was stopped goes on behind its last finished hundred sweeps. The schedule is that of the
+        campaign (``validationIterations`` sweeps, ``validationMDSteps`` steps before each), and a tenth of each run is left out at its start.
+
+        Parameters
+        ----------
+        compound : str, optional
+            Titrate this compound alone.
+        platform, platformProperties, retry, verbose
+            As for :meth:`run`.
+
+        Returns
+        -------
+        list of ChannelValidation or None
+            One for each channel (:meth:`getValidation`), if every compound has been titrated. ``None`` while others still work.
+
+        Raises
+        ------
+        ValueError
+            If a task of the calibration is not done, or a compound has no model pKa.
+        RuntimeError
+            As from :meth:`run`.
+        """
+        say, table = print if verbose else (lambda *_arguments, **_settings: None), self.getReferenceEnergies()
+        sites = self._sites()
+        if compound is not None and compound not in self._record["compounds"]:
+            raise ValueError(f"The campaign has no compound {compound}. It has {', '.join(self._record['compounds'])}.")
+        for name, siteIndex in sites:
+            if self._record["compounds"][name]["pKas"][siteIndex] is None:
+                raise ValueError(f"{name}: there is no model pKa for it, so nobody knows at which pH half of it is protonated. Make the campaign with pKas=.")
+        platform, platformProperties = inMixedPrecision(platform, platformProperties)
+        self._share([_Job(folder, f"titration {index}", f"{name} (pH {self._halfPoint(name, siteIndex):.2f})",
+                          functools.partial(self._validated, name, siteIndex, table, platform, platformProperties), _toldOfTitration)
+                     for index, ((name, siteIndex), folder) in enumerate(sites.items()) if compound in (None, name)],
+                    retry, compound is not None, False, say)
+        missing = {str(index): folder for index, folder in enumerate(sites.values()) if not os.path.exists(os.path.join(folder, "result.json"))}
+        if missing:
+            say(f"{len(sites) - len(missing)} of {len(sites)} titrations are done." + _toldOfFailures(missing), flush=True)
+            return None
+        found = self.getValidation()
+        if verbose:
+            print()
+            _printValidation(found)
+        return found
+
+    def _sites(self) -> Dict[Tuple[str, int], str]:
+        """The titration sites, by compound and index, each with the folder of its titration."""
+        return {site: self._path(f"titration_{index:02d}")
+                for index, site in enumerate(dict.fromkeys((task.compound, task.siteIndex) for task in self.tasks))}
+
+    def _halfPoint(self, compound: str, siteIndex: int) -> float:
+        return _halfPoint(self._record["compounds"][compound]["pKas"][siteIndex])
+
+    def _missing(self) -> List[CalibrationTask]:
+        """The tasks that have no result."""
+        return [task for task in self.tasks if not os.path.exists(os.path.join(self._folder(task), "result.json"))]
+
+    def _share(self, jobs: Sequence[_Job], retry: bool, alone: bool, keepPieces: bool, say: Callable[..., None]) -> None:
+        """Do the jobs that no other process does, one after the other. If this one is asked for ``alone``, its failure is raised."""
         if retry:
-            for own in mine:
-                claims.putAsideFailuresOf(self._folder(own))
+            for job in jobs:
+                claims.putAsideFailuresOf(job.folder)
         failures, waited = 0, False
         signs: Dict[str, Tuple[float, float]] = {}                   # claim -> its sign when it was first seen, and when that was
-        say(f"{self.directory}: {len(self.tasks) - len(self._missing())} of {len(self.tasks)} tasks are done.", flush=True)
         while True:
-            claim, own, others = self._take(mine, signs)
-            if claim is None:
+            claim, job, others = self._take(jobs, signs)
+            if claim is None or job is None:
                 if not others:
-                    break
+                    return
                 if not waited:
                     say(f"[{time.strftime('%H:%M')}] every task is taken: waiting for a sign of life from those who have them", flush=True)
                 waited = True
                 time.sleep(min(claims.BEAT, claims.SILENT / 4.0))
                 continue
-            say(f"[{time.strftime('%H:%M')}] task {own.index}: {own}", flush=True)
+            say(f"[{time.strftime('%H:%M')}] {job.name}: {job.what}", flush=True)
             signs.clear()                                            # (what was seen before hours of work says nothing after them)
             try:
                 with claim:
-                    result = self._work(own, claim, platform, platformProperties)
-                    writeWhole(os.path.join(self._folder(own), "result.json"), lambda file: json.dump(result, file, indent=1), replace=False)
-                say(f"[{time.strftime('%H:%M')}]   {result['deltaG']:.2f} +/- {result['std']:.2f} kJ/mol, smallest overlap of two windows "
-                    f"{result['overlapMin']:.2f}" + (f", {result['nsPerDay']:.0f} ns/day" if math.isfinite(result["nsPerDay"]) else ""), flush=True)
+                    result = job.work(claim)
+                    writeWhole(os.path.join(job.folder, "result.json"), lambda file: json.dump(result, file, indent=1), replace=False)
+                say(f"[{time.strftime('%H:%M')}]   {job.told(result)}"
+                    + (f", {result['nsPerDay']:.0f} ns/day" if math.isfinite(result["nsPerDay"]) else ""), flush=True)
                 failures = 0
-                if not keepSamples:
-                    for folder in (claim.folder, *claim.earlier):
-                        for name in os.listdir(folder):
-                            if name.startswith("window_"):
-                                os.remove(os.path.join(folder, name))
+                if not keepPieces:
+                    with contextlib.suppress(OSError):
+                        for folder in (claim.folder, *claim.earlier):
+                            for name in os.listdir(folder):
+                                if name.endswith(".npz"):
+                                    os.remove(os.path.join(folder, name))
             except claims.TakenOver:
                 say(f"[{time.strftime('%H:%M')}]   another process has taken it over: this one had given no sign of life for "
                     f"{claims.SILENT / 60.0:.0f} minutes", flush=True)
@@ -468,32 +568,15 @@ class CalibrationCampaign:
             except Exception as error:
                 failures += 1
                 say(f"[{time.strftime('%H:%M')}]   failed: {type(error).__name__}: {error}", flush=True)
-                if failures == 2 or task is not None:
-                    raise RuntimeError(f"Task {own.index} failed" + (", as the one before it." if failures == 2 else ".")
+                if failures == 2 or alone:
+                    raise RuntimeError(f"{job.name.capitalize()} failed" + (", as the one before it." if failures == 2 else ".")
                                        + f" The traceback is in {claim.folder}.") from error
-        missing = self._missing()
-        if missing:
-            failed = [str(own.index) for own in missing if claims.failuresOf(self._folder(own))]
-            say(f"{len(self.tasks) - len(missing)} of {len(self.tasks)} tasks are done"
-                + (", and there is none left for this process." if task is None else ".") + (
-                    f" Failed: {', '.join(failed)} (their folders have the tracebacks). Another node tries them once more, and --retry, or "
-                    f"retry=True, also this one." if failed else ""), flush=True)
-            return None
-        table = self.getReferenceEnergies()
-        writeWhole(self._path("reference_energies.json"), table.save)
-        say(f"All tasks are done. The table is {self._path('reference_energies.json')}", flush=True)
-        return table
 
-    def _missing(self) -> List[CalibrationTask]:
-        """The tasks that have no result."""
-        return [task for task in self.tasks if not os.path.exists(os.path.join(self._folder(task), "result.json"))]
-
-    def _take(self, mine: Sequence[CalibrationTask], signs: Dict[str, Tuple[float, float]]
-              ) -> Tuple[Optional[claims.Claim], Optional[CalibrationTask], bool]:
-        """A claim to a task that is free, or ``None``, and whether it is worth to look again: a process that has one may be dead."""
+    def _take(self, jobs: Sequence[_Job], signs: Dict[str, Tuple[float, float]]) -> Tuple[Optional[claims.Claim], Optional[_Job], bool]:
+        """A claim to a job that is free, or ``None``, and whether it is worth to look again: a process that has one may be dead."""
         clock, waiting = claims.clockOf(self._root), False
-        for task in mine:
-            folder = self._folder(task)
+        for job in jobs:
+            folder = job.folder
             if os.path.exists(os.path.join(folder, "result.json")):
                 continue
             there = claims.claimsOf(folder)
@@ -517,54 +600,80 @@ class CalibrationCampaign:
                 waiting = True
                 continue
             if not os.path.exists(os.path.join(folder, "result.json")):
-                return claim, task, True
+                return claim, job, True
             with claim:                                              # (it was finished since it was looked for: given back)
                 pass
         return None, None, waiting
 
-    def _work(self, task: CalibrationTask, claim: claims.Claim, platform: Any, platformProperties: Any) -> Dict[str, Any]:
-        """The free energy of a task, from the windows that are there and those that are not."""
-        windows = KeptWindows(claim.folder, claim.earlier)
-        begin = windows.count()
+    def _begun(self, compound: str, claim: claims.Claim, kind: str, platform: Any, platformProperties: Any,
+               referenceEnergies: Optional[ReferenceEnergies] = None) -> Tuple["CpHSimulation", KeptPieces, int, int]:
+        """The simulation for a claim to a task of a compound, the finished pieces of the claims before it, how many these are, and its seed."""
+        pieces = KeptPieces(claim.folder, claim.earlier, kind)
+        begin = pieces.count()
         # Each claim has noise of its own: with that of the one before it, a task that came apart would come apart again.
-        seed = random.Random(f"{self._record['seed']} {task.index} {os.path.basename(claim.folder)}").randrange(1, 2**31)
-        simulation = self._simulation(task.compound, platform=platform, platformProperties=platformProperties, seed=seed, start=begin == 0)
-        compound = self._record["compounds"][task.compound]
-        if fingerprintOf(simulation) != compound["fingerprint"]:
+        seed = random.Random(f"{self._record['seed']} {os.path.basename(claim.task)} {os.path.basename(claim.folder)}").randrange(1, 2**31)
+        simulation = self._simulation(compound, platform=platform, platformProperties=platformProperties, seed=seed, start=begin == 0,
+                                      **({} if referenceEnergies is None else {"referenceEnergies": referenceEnergies}))
+        if fingerprintOf(simulation) != self._record["compounds"][compound]["fingerprint"]:
             made, here = _said(self._record["versions"]), _said(_versions())
             raise _AnotherSystem(
-                f"The System of {task.compound} is not the one that this campaign was made with. " + (
+                f"The System of {compound} is not the one that this campaign was made with. " + (
                     f"It was made with {made}, and this is {here}." if made != here else
                     "The versions are the same, so a file has another content that the campaign has no copy of: one that a force field file includes, "
                     "or one of OpenMM's or Protonica's."))
-        timestep = simulation.integrator.getStepSize().value_in_unit(u.picosecond)
-        perWindow = self.protocol.equilibrationSteps + self.protocol.numSamples * self.protocol.sampleInterval
-        began, written = time.monotonic(), 0.0
+        return simulation, pieces, begin, seed
+
+    @staticmethod
+    def _telling(claim: claims.Claim, before: int, ns: float) -> Callable[[int, int], None]:
+        """What a calculation calls as it gets on: with what is done and all there is to do, in units of ``ns`` nanoseconds. Others did ``before``."""
+        began, written = time.monotonic(), -math.inf
 
         def progress(done: int, total: int) -> None:
             nonlocal written
-            claim.progressed()
             now = time.monotonic()
-            if now - written < 10.0 and done < total:
-                return
-            written = now
-            speed = (done - begin * perWindow) * timestep * 1e-3 / max(now - began, 1e-9) * 86400.0
-            writeWhole(os.path.join(claim.folder, "progress.json"), lambda file: json.dump(
-                {"stepsDone": done, "stepsTotal": total, "nsPerDay": speed,
-                 "hoursLeft": (total - done) * timestep * 1e-3 / speed * 24.0 if speed > 0.0 else None}, file))
+            with contextlib.suppress(OSError):                       # (a file system that is away or full for a moment costs no window)
+                claim.progressed()
+                if now - written < _TELLING and done < total:
+                    return
+                written = now
+                speed = (done - before) * ns / max(now - began, 1e-9) * 86400.0
+                writeWhole(os.path.join(claim.folder, "progress.json"), lambda file: json.dump(
+                    {"done": done, "total": total, "nsPerDay": speed, "hoursLeft": (total - done) * ns / speed * 24.0 if speed > 0.0 else None}, file))
+        return progress
 
+    def _work(self, task: CalibrationTask, platform: Any, platformProperties: Any, claim: claims.Claim) -> Dict[str, Any]:
+        """The free energy of a task, from the windows that are there and those that are not."""
+        simulation, windows, begin, seed = self._begun(task.compound, claim, "window", platform, platformProperties)
+        ns = simulation.integrator.getStepSize().value_in_unit(u.nanosecond)
+        perWindow = self.protocol.equilibrationSteps + self.protocol.numSamples * self.protocol.sampleInterval
+        began = time.monotonic()
         result = chargingFreeEnergyMBAR(simulation, task.protonatedState, task.deprotonatedState, self.protocol, siteIndex=task.siteIndex,
-                                        directory=windows, progress=progress)
-        seconds = time.monotonic() - began
+                                        directory=windows, progress=self._telling(claim, begin * perWindow, ns))
         site = simulation.titrationSites[task.siteIndex]
         state = task.protonatedState if task.side == "protonated" else task.deprotonatedState
-        steps = (self.protocol.numWindows - begin) * perWindow
         return {
             **dataclasses.asdict(task), **{key: float(value) for key, value in dataclasses.asdict(result).items()},
             "proton": titratableProtonName(site.protonationStates[state], [atom.name for atom in simulation.topology.atoms()],
                                            set(site.getTitratableHydrogens())),
-            "seconds": seconds, "nsPerDay": steps * timestep * 1e-3 / seconds * 86400.0 if steps else math.nan, "seed": seed, "windowsFromBefore": begin,
-            "platform": simulation.context.getPlatform().getName(), "versions": _versions(), "by": claims.whoAmI(),
+            "windowsFromBefore": begin,
+            **_doneHere(simulation, (self.protocol.numWindows - begin) * perWindow * ns, time.monotonic() - began, seed),
+        }
+
+    def _validated(self, compound: str, siteIndex: int, table: ReferenceEnergies, platform: Any, platformProperties: Any,
+                   claim: claims.Claim) -> Dict[str, Any]:
+        """What the titration of a site says of its channels, from the stretches that are there and those that are not."""
+        simulation, stretches, begin, seed = self._begun(compound, claim, "stretch", platform, platformProperties, table)
+        # (A move proposes every form of its site alike, that which the site has among them, and this one needs no switch.)
+        switch, step = simulation.engine.perturbationSteps * simulation.engine.propagationSteps, simulation.integrator.getStepSize().value_in_unit(u.nanosecond)
+        ns = step * (self.protocol.validationMDSteps + switch * sum(1.0 - 1.0 / len(_macrostate_groups(site)) for site in simulation.titrationSites))
+        began, before = time.monotonic(), min(begin * _PIECE, self.protocol.validationIterations)
+        states, volumes = _titrate(simulation, self._halfPoint(compound, siteIndex), self.protocol, stretches, self._telling(claim, before, ns))
+        return {
+            "compound": compound, "siteIndex": siteIndex,
+            "channels": [dataclasses.asdict(one) for one in _judged(simulation, compound, siteIndex, states, volumes, _BURNIN)],
+            "states": states[:, siteIndex].tolist(), "volumeMean": float(np.mean(volumes)), "sweepsFromBefore": before,
+            **_doneHere(simulation, step * ((len(states) - before) * self.protocol.validationMDSteps + switch * simulation.getTitrationStatistics().numSwitches),
+                        time.monotonic() - began, seed),
         }
 
     # ------------------------------------------------------------------
@@ -575,44 +684,63 @@ class CalibrationCampaign:
         """How far each task is. It changes nothing, so it can be asked for at any time and from anywhere."""
         clock, found = claims.clockOf(self._root), []
         for task in self.tasks:
-            folder = self._folder(task)
-            result = self._read(folder, "result.json")
-            if result is not None:
+            result = self._read(self._folder(task), "result.json")
+            if result is None:
+                state, part, nsPerDay, hoursLeft, note = self._progress(self._folder(task), clock)
+                found.append(CalibrationTaskStatus(task, state, part, nsPerDay, hoursLeft, note=note))
+            else:
                 found.append(CalibrationTaskStatus(task, "done", 1.0, result["nsPerDay"], math.nan, result["deltaG"], result["std"],
                                                    result["overlapMin"]))
-                continue
-            there = claims.claimsOf(folder)
-            progress = next((read for read in (self._read(claim, "progress.json") for claim in reversed(there)) if read is not None), None)
-            part = progress["stepsDone"] / progress["stepsTotal"] if progress else 0.0
-            state = claims.stateOf(there[-1], clock) if there else "left"
-            failed = claims.failuresOf(folder)
-            if state == "alive":
-                owner = self._read(there[-1], "owner.json") or {}
-                running = self._read(there[-1], "progress.json") or {}
-                found.append(CalibrationTaskStatus(
-                    task, "running", part, running.get("nsPerDay", math.nan), running.get("hoursLeft") or math.nan,
-                    note=f"on {owner.get('host', '?')}" + (f", job {owner['job']}" if owner.get("job") else "")))
-            else:
-                found.append(CalibrationTaskStatus(task, "failed" if len(failed) > 1 else "waiting", part,
-                                                   note=failed[-1]["error"].splitlines()[0] if failed else ""))
         return found
+
+    def _progress(self, folder: str, clock: float) -> Tuple[str, float, float, float, str]:
+        """Of a task without a result: its state, the part that is done, the speed (ns/day), the hours to go, and a note."""
+        there, failed = claims.claimsOf(folder), claims.failuresOf(folder)
+        read = [self._read(claim, "progress.json") for claim in reversed(there)]
+        last: Dict[str, Any] = next((one for one in read if one is not None), {"done": 0, "total": 1})
+        if there and claims.stateOf(there[-1], clock) == "alive":
+            owner, own = self._read(there[-1], "owner.json") or {}, read[0] or {}
+            return ("running", last["done"] / last["total"], own.get("nsPerDay", math.nan), own.get("hoursLeft") or math.nan,
+                    f"on {owner.get('host', '?')}" + (f", job {owner['job']}" if owner.get("job") else ""))
+        return ("failed" if len(failed) > 1 else "waiting", last["done"] / last["total"], math.nan, math.nan,
+                failed[-1]["error"].splitlines()[0] if failed else "")
+
+    def getValidation(self) -> List[ChannelValidation]:
+        """What the titrations that are done (:meth:`validate`) say of the reference energies, one for each channel."""
+        results = [self._read(folder, "result.json") for folder in self._sites().values()]
+        return [ChannelValidation(**one) for result in results if result is not None for one in result["channels"]]
 
     def printStatus(self, file: Any = None) -> None:
         """Print how far each task is, and what the results that are there amount to."""
-        file, found = file or sys.stdout, self.getStatus()
+        self._printTasks(file or sys.stdout)
+        self._printTitrations(file or sys.stdout)
+
+    def _printTasks(self, file: Any) -> None:
+        found = self.getStatus()
         counts = {state: sum(one.state == state for one in found) for state in ("done", "running", "waiting", "failed")}
         print(f"\n━━━ {self.directory}: " + ", ".join(f"{count} {state}" for state, count in counts.items() if count) + " ━━━", file=file)
         width = max(len(str(one.task)) for one in found)
         for one in found:
-            if one.state == "done":
-                what = f"{one.deltaG:9.2f} ± {one.std:.2f} kJ/mol   overlap {one.overlapMin:.2f}" + (
-                    "  too little: take more windows" if one.overlapMin < _LOW_OVERLAP else "")
-            else:
-                what = f"{100.0 * one.progress:4.0f} %" + (f"   {one.nsPerDay:.0f} ns/day, {_hours(one.hoursLeft)} to go"
-                                                          if math.isfinite(one.hoursLeft) else "") + (f"   {one.note}" if one.note else "")
+            what = f"{one.deltaG:9.2f} ± {one.std:.2f} kJ/mol   overlap {one.overlapMin:.2f}" + (
+                "  too little: take more windows" if one.overlapMin < _LOW_OVERLAP else "") if one.state == "done" else \
+                _toldOfProgress(one.progress, one.nsPerDay, one.hoursLeft, one.note)
             print(f"  {one.task.index:3d}  {str(one.task):<{width}}  {one.state:<8}{what}", file=file)
-        if counts["failed"]:
-            print("\n  The tracebacks are in the folders of the tasks. run(retry=True), or --retry, takes these tasks up again.", file=file)
+        if any(one.note for one in found if one.state in ("waiting", "failed")):
+            print("\n  A task that failed is tried once more, on another node. run(retry=True), or --retry, takes it up on this one and after two failures. The\n"
+                  "  tracebacks are in the folders of the tasks.", file=file)
+
+    def _printTitrations(self, file: Any) -> None:
+        sites, width = self._sites(), max(len(str(task)) for task in self.tasks)
+        begun = {index: (site[0], folder) for index, (site, folder) in enumerate(sites.items()) if os.path.isdir(folder)}
+        if begun:
+            validation, clock = self.getValidation(), claims.clockOf(self._root)
+            print(f"\n━━━ titrated with the table: {len({one.compound for one in validation})} of {len({name for name, _ in sites})} compounds ━━━", file=file)
+            if validation:
+                _printValidation(validation, file)
+            for index, (name, folder) in begun.items():
+                if not os.path.exists(os.path.join(folder, "result.json")):
+                    state, *progress = self._progress(folder, clock)
+                    print(f"  {index:3d}  {name:<{width}}  {state:<8}{_toldOfProgress(*progress)}", file=file)
 
     def getReferenceEnergies(self) -> ReferenceEnergies:
         """
@@ -783,11 +911,6 @@ def _short(value: Any) -> str:
     return value["file"] if isinstance(value, dict) and "file" in value else "not set" if value is None else str(value)
 
 
-def _structure(path: str) -> Any:
-    """A structure file, by its ending."""
-    return app.PDBxFile(path) if path.lower().endswith((".cif", ".mmcif", ".pdbx")) else app.PDBFile(path)
-
-
 def _residuesOf(name: str, topology: Any, ids: Optional[Sequence[str]], number: int) -> Any:
     """The residues with these ids among the first ``number`` of a structure; ``None`` is for all that titrate."""
     if ids is None:
@@ -798,6 +921,31 @@ def _residuesOf(name: str, topology: Any, ids: Optional[Sequence[str]], number: 
         raise ValueError(f"{name}: residues={list(ids)} has to name residues of the structure by their ids, each of which one residue has: "
                          f"{', '.join(f'{residue.name} {residue.id}' for residue in own)}.")
     return found
+
+
+def _toldOfTask(result: Mapping[str, Any]) -> str:
+    return f"{result['deltaG']:.2f} +/- {result['std']:.2f} kJ/mol, smallest overlap of two windows {result['overlapMin']:.2f}"
+
+
+def _toldOfTitration(result: Mapping[str, Any]) -> str:
+    return "; ".join(f"{one['residue']}:{one['channel']} pKa {one['pKa']:.2f} +/- {one['pKaSD']:.2f} for {one['referencePKa']:.2f}" for one in result["channels"])
+
+
+def _toldOfFailures(folders: Mapping[str, str]) -> str:
+    """Which of the tasks in these folders have failed, and what becomes of them."""
+    failed = [name for name, folder in folders.items() if claims.failuresOf(folder)]
+    return (f" Failed: {', '.join(failed)} (their folders have the tracebacks). Another node tries them once more, and --retry, or retry=True, "
+            f"also this one." if failed else "")
+
+
+def _doneHere(simulation: Any, ns: float, seconds: float, seed: int) -> Dict[str, Any]:
+    """What a result says of the process that it is from, which computed so many nanoseconds."""
+    return {"seconds": seconds, "nsPerDay": ns / seconds * 86400.0 if ns else math.nan, "seed": seed,
+            "platform": simulation.context.getPlatform().getName(), "versions": _versions(), "by": claims.whoAmI()}
+
+
+def _toldOfProgress(part: float, nsPerDay: float, hoursLeft: float, note: str) -> str:
+    return f"{100.0 * part:4.0f} %" + (f"   {nsPerDay:.0f} ns/day, {_hours(hoursLeft)} to go" if math.isfinite(hoursLeft) else "") + (f"   {note}" if note else "")
 
 
 def _versions() -> Dict[str, str]:
@@ -939,7 +1087,7 @@ def _printPlan(campaign: CalibrationCampaign) -> None:
 
 
 def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.calibration") -> int:
-    """``protonica calibrate SETTINGS [--status] [--plan] [--task N] [--retry] [--platform P] [--gpus-per-node N] [--output F]``."""
+    """``protonica calibrate SETTINGS [--plan] [--status] [--validate] [--task N] [--retry] [--platform P] [--gpus-per-node N] [--output F]``."""
     parser = argparse.ArgumentParser(
         prog=prog, description="Calibrate reference energies from a file of settings, as tasks that any number of processes share: start it as "
         "often as there are GPUs, and again after a job was stopped.")
@@ -947,6 +1095,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.
     parser.add_argument("--example", action="store_true", help="print a file of settings to start from")
     parser.add_argument("--plan", action="store_true", help="make the campaign and say what there is to do, and do nothing of it")
     parser.add_argument("--status", action="store_true", help="say how far the tasks are, and do nothing")
+    parser.add_argument("--validate", action="store_true", help="titrate the compounds with the table as well, once it is made")
     parser.add_argument("--task", type=int, metavar="N", help="work on this task alone")
     parser.add_argument("--retry", action="store_true", help="take up the tasks that failed as well")
     parser.add_argument("--platform", metavar="NAME", help="the OpenMM platform (default: the fastest)")
@@ -977,17 +1126,26 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.
             properties = {"DeviceIndex": str(_localRank() % args.gpus_per_node)} if args.gpus_per_node else None
             try:
                 table = campaign.run(args.task, platform=platform, platformProperties=properties, retry=args.retry)
+                if args.validate and table is not None:
+                    campaign.validate(platform=platform, platformProperties=properties, retry=args.retry)
+                elif args.validate:
+                    print("The compounds are titrated when all tasks are done: start this again then.")
             except (RuntimeError, mm.OpenMMException) as error:      # (the fault of this node, or of its GPU)
                 print(f"error: {error}", file=sys.stderr)
                 return 0 if _numRanks() > 1 else 1                   # mpirun ends all processes with the first that ends with an error
-            if args.output and table is None:
-                print(f"{args.output} is not written: the table is made when all tasks are done.")
+            if table is None:
+                if args.output:
+                    print(f"{args.output} is not written: the table is made when all tasks are done.")
+                if any(claims.failuresOf(campaign._folder(task)) for task in campaign._missing()):
+                    return 0 if _numRanks() > 1 else 1
         elif not campaign._missing():
             table = campaign.getReferenceEnergies()
-        if args.status or table is not None:
+        if args.status:
             campaign.printStatus()
+        elif table is not None:                                      # (the titrations were told of when they were made)
+            campaign._printTasks(sys.stdout)
         if table is not None:
-            print()
+            print("\nThe table" + ("" if table.waterDensity is None else f", for {table.waterDensity:.2f} water molecules per nm^3 (above, each value is that of its own box)") + ":")
             for residue in table.getResidues():
                 for channel in table.getChannels(residue):
                     found = table.getChannelCalibration(residue, channel)

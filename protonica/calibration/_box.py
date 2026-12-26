@@ -95,11 +95,13 @@ def _boxOfRun(simulation: "CpHSimulation") -> Tuple[Optional[_Box], str]:
     return _boxOf(simulation, volume, ofOneMoment=True)
 
 
-def _boxOf(simulation: "CpHSimulation", volume: Optional[float] = None, ofOneMoment: bool = False) -> Tuple[Optional[_Box], str]:
+def _boxOf(simulation: "CpHSimulation", volume: Optional[float] = None, ofOneMoment: bool = False,
+           compound: bool = False) -> Tuple[Optional[_Box], str]:
     """
     What the offset of a simulation's box comes from. Or ``None``, and why it is not known.
 
-    A ``volume`` (nm^3) that is given has to be the one at 1 bar: the mean of a run, or ``ofOneMoment`` of it.
+    A ``volume`` (nm^3) that is given has to be the one at 1 bar: the mean of a run, or ``ofOneMoment`` of it. What a model
+    ``compound`` is made of does not matter, since the boxes of the calibration held it as well.
     """
     topology, system = simulation.topology, simulation.system
     if _isHybrid(simulation):
@@ -117,7 +119,7 @@ def _boxOf(simulation: "CpHSimulation", volume: Optional[float] = None, ofOneMom
     if water is None:
         return None, f"its water model is not known ({found})"
     contents = _contentsOf(topology)
-    if contents.others > _OTHERS:
+    if contents.others > _OTHERS and not compound:
         return None, (f"{100 * contents.others:.0f} % of its mass is neither water, ions, protein nor nucleic acid, and the part of "
                       f"such molecules in the potential is not known (a membrane, a cosolvent)")
     if volume is not None:

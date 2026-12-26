@@ -137,6 +137,23 @@ def test_cuda_short_calibration_is_finite():
 # Precision: the reason to use mixed (not single) for NCMC + calibration
 # ---------------------------------------------------------------------------
 
+def test_cuda_campaign_is_calibrated_and_titrated_by_the_command(tmp_path, capsys):
+    """The command as a job calls it, with the GPU by its number. (Too short for a value: that everything goes together.)"""
+    from protonica.calibration._campaign import main
+    from protonica.calibration import CalibrationCampaign
+    (tmp_path / "small.toml").write_text(
+        'forcefieldFiles = ["amber10-constph.xml", "tip3p.xml"]\nstructures = ["CYS", "HIS"]\n'
+        '[protocol]\npreset = "quick"\nproductionSteps = 5000\nvalidationIterations = 6\nvalidationMDSteps = 500\n[solvation]\nequilibrationSteps = 5000\n')
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert main([str(tmp_path / "small.toml"), "--gpus-per-node", "1", "--validate"]) == 0
+    print("\n" + capsys.readouterr().out)
+    campaign = CalibrationCampaign(tmp_path / "small")
+    results = [campaign._read(campaign._folder(task), "result.json") for task in campaign.tasks]
+    assert [result["platform"] for result in results] == ["CUDA"] * 3 and all(math.isfinite(result["deltaG"]) for result in results)
+    assert len(campaign.getValidation()) == 3
+
+
 def test_cuda_precision_energy_difference_mixed_tracks_double():
     # Build one solvated, minimized configuration; then evaluate a small-lambda-step energy
     # difference (one NCMC-like perturbation) at each precision on the SAME configuration and

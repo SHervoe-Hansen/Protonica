@@ -869,6 +869,23 @@ def test_what_is_refused_leaves_the_force_field_as_it_was(wrong):
     buildSolvatedModelCompound(source, forcefield, **settings)
 
 
+def test_a_refined_value_is_given_for_the_density_of_the_table_as_well(monkeypatch):
+    import protonica.calibration._charging as calibration
+    import protonica.calibration._tables as tables
+    volumes = [20.0, 40.0]
+
+    def estimates(simulation, _protocol, siteIndex=0, **_settings):
+        estimate = calibration._Estimate((2.0, 0.1))
+        estimate.volumeMean = volumes.pop(0)
+        return {"default": estimate}
+    monkeypatch.setattr(tables, "_validate_and_refine", lambda *_arguments: ChannelCalibration(2.0, 0.1, 0.4, 3.0, 8.5))
+    table, _, _ = _calibrated(monkeypatch, [{}, {}], estimates=estimates, validate=True)
+    for residue, own in (("CYS", 1 / 20), ("LYS", 1 / 40)):
+        found, shift = table.getChannelCalibration(residue), 2.2235 * (own - 3 / 80)
+        assert (found.deltaG, found.deltaGRefined) == (pytest.approx(2.0 + shift, abs=1e-6), pytest.approx(3.0 + shift, abs=1e-6))
+        assert table.getReferenceEnergy(residue) == found.deltaGRefined
+
+
 def test_a_residue_is_calibrated_by_the_pka_that_it_is_given(monkeypatch):
     seen = []
 

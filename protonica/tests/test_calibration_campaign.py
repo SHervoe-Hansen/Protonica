@@ -5,6 +5,7 @@ and the command with its file of settings.
 import json
 import math
 import os
+import pathlib
 import random
 import shutil
 import signal
@@ -34,8 +35,9 @@ from protonica.calibration import (
     discoverModelCompounds,
 )
 from protonica.calibration._compounds import _structureToDict, _solvatedCompound, _structureFromDict
-from protonica.calibration._windows import KeptWindows, writeWhole
+from protonica.calibration._windows import KeptPieces, writeWhole
 from protonica.cphforcefield import CpHForceField
+from protonica.cphsimulation import CpHSimulation
 from protonica.referenceenergies import ReferenceEnergies
 from protonica.tests.test_calibration import _toy_charge_sim
 
@@ -301,8 +303,16 @@ def test_the_settings_of_a_campaign_are_those_of_its_simulations(tmp_path, monke
     assert force.getCutoffDistance() / u.nanometer == pytest.approx(0.7) and simulation.temperature == 310.0 and simulation.seed == 11
     assert simulation.integrator.getStepSize() / u.picosecond == pytest.approx(0.001) and simulation.compoundIntegrator.getIntegrator(0).getFriction() * u.picosecond == 2.0
     assert simulation.system.getNumConstraints() < 2.5 * campaign._record["compounds"]["CYS"]["waters"]       # (rigid water has three each)
-    free = _campaign(tmp_path / "d", pressure=None)._simulation("CYS", start=False)
+    free = _campaign(tmp_path / "d", pressure=None)._simulation("CYS", start=False, **_CPU)
+    assert free.context.getPlatform().getPropertyValue(free.context, "Threads") == "1"
     assert not [force for force in free.system.getForces() if isinstance(force, mm.MonteCarloBarostat)]
+
+
+def test_the_box_of_a_compound_has_the_salt_and_the_ions_that_were_asked_for(tmp_path):
+    campaign = CalibrationCampaign(tmp_path / "c", ["LYS"], [*_FILES, "ions_jc_tip3p.xml"], protocol=_TINY, ionicStrength=0.4, neutralize=True,
+                                   solvation={**_BOX, "positiveIon": "K+", "negativeIon": "Cl-"}, model="co-ion")
+    names = [residue.name for residue in campaign._simulation("LYS", start=False).topology.residues() if residue.name != "HOH"][3:]
+    assert set(names) == {"K", "CL"} and names.count("CL") == names.count("K") + 1             # (one for the charge of the lysine)
 
 
 def test_a_task_begins_in_a_relaxed_box_and_goes_on_without_relaxing_it(tmp_path, monkeypatch):
@@ -343,6 +353,35 @@ def test_what_a_label_contradicts_is_said_where_the_campaign_is_made(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("error")                               # (once, by the process that makes it)
         CalibrationCampaign(tmp_path / "c", ["CYS"], _FILES, protocol=_TINY, solvation=_BOX, waterModel="opc", neutralize=True)
+
+
+def test_the_names_of_the_atoms_are_in_the_fingerprint():
+    # (Two compounds can have one System by accident, and a state is found by the names.)
+    from protonica.calibration._windows import fingerprintOf
+    names = ["CB", "SG"]
+
+    def named():
+        topology = app.Topology()
+        residue = topology.addResidue("CYS", topology.addChain())
+        for name in names:
+            topology.addAtom(name, None, residue)
+        return types.SimpleNamespace(system=mm.System(), topology=topology)
+    first = fingerprintOf(named())
+    assert fingerprintOf(named()) == first
+    names[0] = "CA"
+    assert fingerprintOf(named()) != first
+
+
+def test_the_files_with_the_hydrogens_of_a_residue_are_loaded_from_their_copies(tmp_path, monkeypatch):
+    (tmp_path / "xyz_hydrogens.xml").write_text("<Residues/>")
+    loaded = []
+    monkeypatch.setattr(app.Modeller, "loadHydrogenDefinitions", staticmethod(lambda file: loaded.append(str(file))))
+    campaign = _campaign(tmp_path / "c", hydrogenDefinitions=[str(tmp_path / "xyz_hydrogens.xml")])
+    copy = campaign._path(campaign._record["files"], "xyz_hydrogens.xml")
+    assert loaded and set(loaded) == {copy} and os.path.exists(copy)
+    del loaded[:]
+    CalibrationCampaign(tmp_path / "c")._simulation("CYS", start=False)
+    assert loaded == [copy]
 
 
 def test_two_systems_have_one_fingerprint_if_they_differ_by_rounding_or_seeds():
@@ -404,7 +443,9 @@ def test_a_residue_can_be_given_the_pka_of_each_of_its_protons(tmp_path):
     simulation = campaign._simulation("HIS", start=False)
     assert [simulation.getReferencePKa("HIP", proton=proton) for proton in ("HD1", "HE2")] == [6.0, 6.9]
     assert campaign._simulation("ASP", start=False).getReferencePKa("AS4") == 3.9
-    with pytest.raises(ValueError, match="pKas= names ASP, and the sites of the structures go by HIP, AS4"):
+    with pytest.raises(ValueError, match="pKas= names CYS, and the sites of the structures go by HIP, AS4"):
+        _campaign(tmp_path / "d", ("HIS", "ASP"), pKas={"CYS": 3.9})
+    with pytest.raises(ValueError, match="pKas= goes by the keys of the titration sites, and that of ASP is AS4"):
         _campaign(tmp_path / "d", ("HIS", "ASP"), pKas={"ASP": 3.9})
 
 
@@ -527,8 +568,18 @@ def test_only_one_of_many_gets_a_number(tmp_path):
         assert len(got) == 1 and os.path.basename(got[0].folder) == f"{round_ + 1:04d}"
 
 
+@pytest.fixture
+def fineTimes(tmp_path):
+    """For tests whose signs of life are parts of a second apart. (Lustre dates a file by the second, which is nothing to the ten minutes of a real campaign.)"""
+    for k in range(3):
+        (tmp_path / f"dated_{k}").write_text("")
+        time.sleep(0.01)
+    if all(os.stat(tmp_path / f"dated_{k}").st_mtime % 1.0 == 0.0 for k in range(3)):
+        pytest.skip("this file system dates files by the second")
+
+
 @pytest.mark.filterwarnings("ignore::UserWarning")
-def test_a_task_whose_process_is_dead_is_taken_over_and_one_that_wakes_up_stops(quick):
+def test_a_task_whose_process_is_dead_is_taken_over_and_one_that_wakes_up_stops(quick, fineTimes):
     # (The process that has it never gives a sign: its thread is not started.)
     dead = claims.Claim(quick._folder(quick.tasks[0]))
     assert quick.getStatus()[0].state == "running"
@@ -565,7 +616,7 @@ def test_a_task_that_is_finished_between_two_looks_is_not_done_again(quick, monk
 
 
 def test_a_task_of_which_only_the_sums_were_left_has_no_speed(quick, monkeypatch, capsys):
-    monkeypatch.setattr(KeptWindows, "count", lambda self: _TINY.numWindows)
+    monkeypatch.setattr(KeptPieces, "count", lambda self: _TINY.numWindows)
     quick.run(0)
     assert "ns/day" not in capsys.readouterr().out and math.isnan(quick.getStatus()[0].nsPerDay)
     campaigns._printPlan(quick)
@@ -577,7 +628,35 @@ def test_a_process_that_has_one_task_says_how_far_all_of_them_are(quick, capsys)
     assert "\n1 of 7 tasks are done.\n" in capsys.readouterr().out
 
 
-def test_who_comes_back_from_a_task_looks_anew_at_the_others(quick):
+def test_who_was_not_fast_enough_looks_again(quick, monkeypatch):
+    real, late = claims.Claim, [True]
+
+    def claimed(folder, after=None):
+        if late and late.pop():
+            raise FileExistsError(folder)
+        return real(folder, after)
+    monkeypatch.setattr(claims, "Claim", claimed)
+    monkeypatch.setattr(claims, "BEAT", 0.01)
+    quick.run(0, verbose=False)
+    assert quick.calls == [0]
+
+
+def test_a_disk_that_is_full_for_a_moment_costs_no_window(quick, monkeypatch):
+    real, asked = campaigns.writeWhole, []
+
+    def full(path, *arguments, **settings):
+        if path.endswith("progress.json"):
+            asked.append(path)
+            raise OSError(28, "No space left on device")
+        return real(path, *arguments, **settings)
+    monkeypatch.setattr(campaigns, "writeWhole", full)
+    monkeypatch.setattr(claims.Claim, "progressed", lambda self, real=claims.Claim.progressed: real(self) if len(asked) else asked.append("") or (_ for _ in ()).throw(OSError(5, "away")))
+    quick.run(0, verbose=False)
+    quick.run(1, verbose=False)
+    assert [one.state for one in quick.getStatus()[:2]] == ["done", "done"] and len(asked) > 1
+
+
+def test_who_comes_back_from_a_task_looks_anew_at_the_others(quick, fineTimes):
     # The owner of task 0 is alive when this process begins with task 1, gives a sign, and dies while it works on that.
     owner = claims.Claim(quick._folder(quick.tasks[0]))
     owner.__enter__()
@@ -655,7 +734,7 @@ def test_a_process_leaves_when_every_task_is_in_living_hands(quick, capsys):
     assert said.count("every task is taken: waiting for a sign of life") == 1 and "0 of 7 tasks are done, and there is none left for this process.\n" in said
 
 
-def test_a_calculation_that_hangs_gives_no_sign_of_life(tmp_path, monkeypatch):
+def test_a_calculation_that_hangs_gives_no_sign_of_life(tmp_path, monkeypatch, fineTimes):
     monkeypatch.setattr(claims, "BEAT", 0.02)
     monkeypatch.setattr(claims, "STUCK", 0.3)
     with claims.Claim(str(tmp_path / "task")) as claim:
@@ -685,6 +764,8 @@ def test_a_task_that_fails_is_written_down_and_tried_once_more_elsewhere(quick, 
     said = capsys.readouterr().out
     assert quick.calls == list(range(7)) and "Failed: 3 (their folders have the tracebacks). Another node tries them once more" in said
     assert [one.state for one in quick.getStatus()] == ["done"] * 3 + ["waiting"] + ["done"] * 3
+    quick.printStatus()
+    assert "--retry, takes it up on this one" in capsys.readouterr().out                       # (there may be no other node)
     quick.run(verbose=False)                                         # this node had its turn
     host[0] = "node2"
     with pytest.raises(ValueError, match="1 of 7 tasks are not done"):
@@ -693,6 +774,7 @@ def test_a_task_that_fails_is_written_down_and_tried_once_more_elsewhere(quick, 
     host[0] = "node3"                                                # (two nodes are enough to know that it is the task)
     quick.run(verbose=False)
     assert quick.calls == [*range(7), 3] and quick.getStatus()[3].state == "failed"
+    capsys.readouterr()
     quick.printStatus()
     printed = capsys.readouterr().out
     assert "6 done, 1 failed" in printed and "ArithmeticError: the energy is no number" in printed and "--retry" in printed
@@ -776,7 +858,7 @@ def test_every_task_and_every_claim_to_it_has_noise_of_its_own(quick, asked):
         quick.run(0, retry=True, verbose=False)
     seeds = [seed for seed, _ in asked]
     assert len(seeds) == len(set(seeds)) == 3 and all(0 < seed < 2**31 for seed in seeds)
-    assert seeds == [random.Random(f"7 {task} {claim}").randrange(1, 2**31) for task, claim in ((0, "0001"), (1, "0001"), (0, "0002"))]
+    assert seeds == [random.Random(f"7 task_{task:03d} {claim}").randrange(1, 2**31) for task, claim in ((0, "0001"), (1, "0001"), (0, "0002"))]
 
 
 def test_the_box_is_relaxed_unless_there_is_a_window_to_go_on_from(quick, asked, monkeypatch):
@@ -795,6 +877,31 @@ def test_the_box_is_relaxed_unless_there_is_a_window_to_go_on_from(quick, asked,
     assert [start for _, start in asked] == [True, False]
 
 
+def test_the_time_is_that_of_the_file_system(tmp_path, monkeypatch):
+    # The clock of a node can be wrong, and the signs of life in the folder are not dated by it.
+    now = time.time()
+    monkeypatch.setattr(claims.time, "time", lambda: 0.0)
+    assert claims.clockOf(str(tmp_path)) == pytest.approx(now, abs=60.0)
+
+
+def test_a_task_says_how_long_it_will_take(quick, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(campaigns.time, "monotonic", lambda: clock[0])
+    claim = claims.Claim(quick._folder(quick.tasks[0]))
+    progress = quick._telling(claim, before=10, ns=0.5)
+    read = lambda: json.load(open(os.path.join(claim.folder, "progress.json")))
+    clock[0] += 3600.0
+    progress(30, 110)                                                # 20 of its own in an hour: 240 ns a day, and 40 ns to go
+    assert (read()["done"], read()["total"], read()["nsPerDay"], read()["hoursLeft"]) == (30, 110, pytest.approx(240.0), pytest.approx(4.0))
+    clock[0] += 5.0
+    progress(31, 110)
+    assert read()["done"] == 30                                      # (not at every step)
+    progress(110, 110)
+    assert read()["done"] == 110 and read()["hoursLeft"] == 0.0
+    status = quick.getStatus()[0]
+    assert (status.state, status.progress, status.note.startswith("on ")) == ("running", 1.0, True)
+
+
 def test_the_status_can_be_read_by_those_who_may_not_write(quick, monkeypatch):
     assert claims.clockOf(quick.directory) == pytest.approx(time.time(), abs=60.0) and not [one for one in os.listdir(quick.directory) if "clock" in one]
     writable = open
@@ -805,6 +912,103 @@ def test_the_status_can_be_read_by_those_who_may_not_write(quick, monkeypatch):
         return writable(path, mode, *arguments, **settings)
     monkeypatch.setattr("builtins.open", readOnly)
     assert {one.state for one in quick.getStatus()} == {"waiting"}
+
+
+# ---------------------------------------------------------------------------
+# The compounds titrated with the table
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def titrating(done, tmp_path, monkeypatch):
+    """A campaign that has its table, whose sweeps draw the states: of cysteine for a pKa of 8.4, of the acid for one of 4.1."""
+    shutil.copytree(done.path, tmp_path / "c")
+    drawn, lock = random.Random(3), threading.Lock()
+
+    def titrate(self):
+        site, = self.titrationSites
+        weights = [1.0, 10.0 ** (self.pH - 8.4)] if site.referenceKey == "CYS" else [10.0 ** (self.pH - 4.1), 0.25, 0.25, 0.25, 0.25]
+        with lock:
+            site.currentState = drawn.choices(range(len(weights)), weights)[0]
+        campaign.what(site.referenceKey)
+    monkeypatch.setattr(CpHSimulation, "titrate", titrate)
+    monkeypatch.setattr(CpHSimulation, "step", lambda self, steps: None)
+    with open(tmp_path / "c" / "campaign.json") as file:
+        record = json.load(file)
+    record["settings"]["protocol"].update(validationIterations=1000, validationMDSteps=5)
+    (tmp_path / "c" / "campaign.json").write_text(json.dumps(record))
+    campaign = CalibrationCampaign(tmp_path / "c")
+    campaign.what = lambda residue: None
+    return campaign
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+def test_the_compounds_of_a_campaign_are_titrated_with_its_table(titrating, capsys):
+    assert titrating.getValidation() == []
+    titrating.printStatus()
+    assert "titrated with the table" not in capsys.readouterr().out
+    found = titrating.validate(**_CPU)
+    table = titrating.getReferenceEnergies()
+    assert [(one.compound, one.residue, one.referencePKa, one.pH) for one in found] == [("CYS", "CYS", 8.5, 8.5), ("ASP", "AS4", 4.0, 4.0)]
+    for one, pKa in zip(found, (8.4, 4.1)):
+        assert abs(one.pKa - pKa) < 5.0 * one.pKaSD and one.numSamples == 900          # (its box did not relax, so nothing is corrected)
+        assert one.referenceEnergy == pytest.approx(table.getReferenceEnergy(one.residue))
+    said = capsys.readouterr().out
+    assert "titration 1: ASP (pH 4.00)" in said and "  AS4                    4.00" in said and "not corrected for the box, because" in said
+    assert repr(CalibrationCampaign(titrating.directory).getValidation()) == repr(found)       # (an offset that is not known is no number)
+    titrating.printStatus()
+    assert "titrated with the table: 2 of 2 compounds" in capsys.readouterr().out
+    result = json.load(open(os.path.join(titrating._sites()["ASP", 0], "result.json")))
+    assert result["nsPerDay"] == pytest.approx(86400.0 * 1000 * 5 * 2e-6 / result["seconds"])   # (its sweeps are none here, and run no switch)
+    assert len(result["states"]) == 1000 and set(result["states"]) == {0, 1, 2, 3, 4} and not list((pathlib.Path(titrating.directory)).rglob("stretch_*"))
+    before = [os.stat(os.path.join(folder, "result.json")).st_mtime_ns for folder in titrating._sites().values()]
+    assert repr(titrating.validate(verbose=False, **_CPU)) == repr(found)                      # (nothing is done twice)
+    assert before == [os.stat(os.path.join(folder, "result.json")).st_mtime_ns for folder in titrating._sites().values()]
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+def test_a_titration_that_was_stopped_is_gone_on_with_by_the_next_process(titrating, monkeypatch, capsys):
+    monkeypatch.setattr(campaigns, "_TELLING", 0.0)
+    sweeps = []
+
+    def stops(residue):
+        sweeps.append(residue)
+        if len(sweeps) == 350:
+            raise KeyboardInterrupt
+    titrating.what = stops
+    with pytest.raises(KeyboardInterrupt):
+        titrating.validate("ASP", verbose=False, **_CPU)
+    capsys.readouterr()
+    titrating.printStatus()
+    said = capsys.readouterr().out.partition("titrated with the table: 0 of 2 compounds")[2]
+    assert "  1  ASP " in said and "waiting   35 %" in said
+    assert titrating.validate("ASP", **_CPU) is None                 # (cysteine is not titrated yet)
+    assert "1 of 2 titrations are done." in capsys.readouterr().out
+    result = json.load(open(os.path.join(titrating._sites()["ASP", 0], "result.json")))
+    assert (result["sweepsFromBefore"], len(result["states"]), len(sweeps)) == (300, 1000, 1050)
+    assert [one.compound for one in titrating.getValidation()] == ["ASP"]
+
+
+def test_what_a_campaign_cannot_titrate_is_refused_before_anything_is_done(titrating, tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="1 of 1 tasks are not done"):
+        _campaign(tmp_path / "d").validate(**_CPU)
+    with pytest.raises(ValueError, match="The campaign has no compound LYS. It has CYS, ASP"), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        titrating.validate("LYS", **_CPU)
+    titrating._record["compounds"]["ASP"]["pKas"] = [None]
+    with pytest.raises(ValueError, match="ASP: there is no model pKa for it.*Make the campaign with pKas="), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        titrating.validate(**_CPU)
+    assert not os.path.exists(titrating._sites()["CYS", 0])
+
+
+def test_a_process_whose_titrations_fail_stops(titrating):
+    def broken(residue):
+        raise OSError("no such device")
+    titrating.what = broken
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(RuntimeError, match="Titration 1 failed, as the one before it. The traceback is in .*titration_01.0001"):
+            titrating.validate(verbose=False, **_CPU)
 
 
 # ---------------------------------------------------------------------------
@@ -860,7 +1064,7 @@ def test_windows_of_another_calculation_are_refused(tmp_path):
             (dict(q_prot=(0.3, 0.3), q_deprot=(0.0, 0.0)), (0, 1), protocol, r"states is \[1, 0\] there, and \[0, 1\] here"),
             (dict(q_prot=(0.3, 0.3), q_deprot=(0.0, 0.0)), (1, 0), CalibrationProtocol(
                 numWindows=3, equilibrationSteps=2, productionSteps=16, sampleInterval=2, numBootstrap=0), "samples is 4 there, and 8 here")):
-        with pytest.raises(ValueError, match="holds the windows of another calculation .*" + said):
+        with pytest.raises(ValueError, match="holds window files of another calculation .*" + said):
             chargingFreeEnergyMBAR(_toy_charge_sim(**make, r=0.4)[0], *states, other, directory=str(tmp_path))
 
 
@@ -868,7 +1072,7 @@ def test_windows_of_another_calculation_are_refused(tmp_path):
 def test_a_window_that_cannot_be_read_is_sampled_again(tmp_path):
     protocol = CalibrationProtocol(numWindows=4, equilibrationSteps=2, productionSteps=8, sampleInterval=2, numBootstrap=0)
     run = lambda progress=None: chargingFreeEnergyMBAR(_toy_charge_sim((0.3, 0.3), (0.0, 0.0), r=0.4)[0], 1, 0, protocol,
-                                                       directory=KeptWindows(str(tmp_path / "own"), [str(tmp_path / "earlier")]), progress=progress)
+                                                       directory=KeptPieces(str(tmp_path / "own"), [str(tmp_path / "earlier")]), progress=progress)
     run()
     os.rename(tmp_path / "own", tmp_path / "earlier")
     content = (tmp_path / "earlier" / "window_002.npz").read_bytes()
@@ -901,12 +1105,29 @@ def test_a_window_that_came_apart_is_not_kept(tmp_path, monkeypatch):
         chargingFreeEnergyMBAR(simulation, 1, 0, protocol)
 
 
+def test_a_piece_says_where_it_ended(tmp_path):
+    simulation = _toy_charge_sim((0.3, 0.3), (0.0, 0.0), r=0.4)[0]
+    places, speeds, box = np.array([[0.1, 0.2, 0.3], [0.5, 0.2, 0.1]]), np.array([[1.0, 0.0, 2.0], [0.0, 3.0, 0.0]]), np.diag([3.0, 4.0, 5.0])
+    simulation.context.setPeriodicBoxVectors(*box)
+    simulation.context.setPositions(places)
+    simulation.context.setVelocities(speeds)
+    pieces = KeptPieces(str(tmp_path))
+    assert pieces.read({"what": "this"}) == []
+    pieces.write(0, simulation.context, energies=np.arange(3.0))
+    other, again = _toy_charge_sim((0.3, 0.3), (0.0, 0.0), r=0.4)[0].context, KeptPieces(str(tmp_path))
+    assert again.read({"what": "this"})[0]["energies"].tolist() == [0.0, 1.0, 2.0]
+    again.goOn(other)
+    state = other.getState(getPositions=True, getVelocities=True)
+    assert np.allclose(state.getPositions(asNumpy=True)._value, places) and np.allclose(state.getVelocities(asNumpy=True)._value, speeds)
+    assert np.allclose(np.array(state.getPeriodicBoxVectors()._value), box)
+
+
 def test_a_window_that_ends_nowhere_is_not_kept(tmp_path):
     # (With mbarStride the last samples of a window are not looked at.)
     simulation = _toy_charge_sim((0.3, 0.3), (0.0, 0.0), r=0.4)[0]
     simulation.context.setPositions([[math.nan] * 3] * simulation.system.getNumParticles())
     with pytest.raises(mm.OpenMMException, match="NaN"):
-        KeptWindows(str(tmp_path / "w")).write(0, np.zeros((1, 3)), np.ones(1), simulation.context)
+        KeptPieces(str(tmp_path / "w")).write(0, simulation.context, energies=np.zeros((1, 3)))
     assert os.listdir(tmp_path / "w") == []
 
 
@@ -1038,11 +1259,41 @@ def test_a_broken_gpu_does_not_end_the_processes_beside_it(tmp_path, monkeypatch
     assert campaigns.main([str(tmp_path / "small.toml")]) == 0 and capsys.readouterr().err == f"error: {error}\n"
 
 
+def test_a_script_is_told_of_tasks_that_have_failed(tmp_path, monkeypatch):
+    for name in ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "MV2_COMM_WORLD_SIZE", "SLURM_NTASKS"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "small.toml").write_text(_SETTINGS)
+    asked = []
+    monkeypatch.setattr(CalibrationCampaign, "run", lambda self, task=None, **settings: asked.append(settings["retry"]))
+    assert campaigns.main([str(tmp_path / "small.toml")]) == 0       # (others still work on them)
+    claim = claims.Claim(str(tmp_path / "small" / "task_000"))
+    writeWhole(os.path.join(claim.folder, "failed.json"), lambda file: file.write('{"host": "node1", "error": "NaN"}'))
+    assert campaigns.main([str(tmp_path / "small.toml"), "--retry"]) == 1 and asked == [False, True]
+    monkeypatch.setenv("SLURM_NTASKS", "2")
+    assert campaigns.main([str(tmp_path / "small.toml")]) == 0       # (it would end the others)
+
+
 def test_a_table_that_is_not_made_yet_is_not_written(tmp_path, monkeypatch, capsys):
     (tmp_path / "small.toml").write_text(_SETTINGS)
     monkeypatch.setattr(CalibrationCampaign, "run", lambda self, task=None, **settings: None)
     assert campaigns.main([str(tmp_path / "small.toml"), "--output", str(tmp_path / "t.json")]) == 0
     assert "t.json is not written: the table is made when all tasks are done" in capsys.readouterr().out and not (tmp_path / "t.json").exists()
+
+
+def test_the_compounds_are_titrated_by_the_same_command(tmp_path, monkeypatch, capsys):
+    (tmp_path / "small.toml").write_text(_SETTINGS)
+    asked = []
+    monkeypatch.setattr(CalibrationCampaign, "validate", lambda self, compound=None, **settings: asked.append(settings))
+    monkeypatch.setattr(CalibrationCampaign, "run", lambda self, task=None, **settings: None)
+    assert campaigns.main([str(tmp_path / "small.toml"), "--validate"]) == 0 and asked == []
+    assert "titrated when all tasks are done: start this again then" in capsys.readouterr().out
+    monkeypatch.setattr(CalibrationCampaign, "run", lambda self, task=None, **settings: ReferenceEnergies())
+    assert campaigns.main([str(tmp_path / "small.toml")]) == 0 and asked == []
+    monkeypatch.setattr(CalibrationCampaign, "_printTasks", lambda self, file: asked.append("tasks"))
+    monkeypatch.setattr(CalibrationCampaign, "_printTitrations", lambda self, file: asked.append("titrations"))
+    assert campaigns.main([str(tmp_path / "small.toml"), "--validate", "--retry", "--platform", "CPU"]) == 0
+    assert asked.pop() == "tasks"                                    # (the titrations are told of by validate() itself)
+    assert [(one["retry"], one["platform"].getName()) for one in asked] == [(True, "CPU")]
 
 
 def test_the_example_of_the_command_is_a_file_of_settings(tmp_path, capsys):
