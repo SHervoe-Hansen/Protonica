@@ -415,8 +415,7 @@ protonica analyze "results/*.pro" --out-prefix my_protein
 
 It prints the table, and writes the fractions (`my_protein_titration.csv`), the fits (`my_protein_pka.json`)
 and, with matplotlib, the curves. With logs of one or two pH values, too few for a pKa, it prints the fractions
-instead. A run with another force field than the shipped amber10 one names it (`--forcefield ff19SB-constph.xml`, and
-`forcefieldXML=` in Python).
+instead.
 
 Values from an experiment can stand beside the fitted ones. `curves.printTable({35: 6.2, 52: 3.7})`, or `--reference`
 with a JSON file that holds `{"35": 6.2, "52": 3.7}`, adds the deviation of each site, and their mean and root mean
@@ -465,7 +464,8 @@ requirement. {func}`~protonica.io.loadLog` reads the whole file into memory, whe
 from protonica.io import loadLog
 
 data = loadLog("states.pro")
-# {residueId: {"name", "chain", "resSeq", "insertionCode", "possible_states"}}
+# {residueId: {"name", "chain", "resSeq", "insertionCode",
+#              "possible_states", "protonCounts"}}
 residues = data["residues"]
 # one entry per report
 records = data["records"]
@@ -481,7 +481,7 @@ site at that step, and, where it is known, by how many pH units the run comes ou
 mapping, and how to read or preset it, is the subject of {doc}`protonation-states`. The header
 additionally records the system name, the ionic strength, the temperature at which the run goes on once the
 reporter is appended (so append it after the system has been heated, not before), and, for each site, the residue
-name, chain, sequence number, and the list of possible state indices.
+name, chain, sequence number, the list of possible state indices, and the number of protons in each of these states.
 
 ### The protonation states of saved frames
 

@@ -15,6 +15,7 @@ import warnings
 import numpy as np
 import pytest
 
+from protonica import DATA_DIR
 from protonica.analysis import (CurvePoint, SiteCurve, TitrationCurves, _average, _varianceOfMean, blockAverage, fitHill,
                                 hill, main, protonatedFlags, seriesByPH)
 from protonica.io import FRAME_LOG_FORMAT, CpHMDLogWriter, _expand
@@ -1208,6 +1209,51 @@ def test_command_line_reads_the_logs_of_another_force_field(tmp_path, capsys):
     assert main([path, "--forcefield", "ff19SB-constph.xml"]) == 0
     printed = capsys.readouterr().out
     assert "1 sites" in printed and "NALA 1 (A)" in printed
+
+
+def _titratedLogs(folder, residue, held, pKa, pHs=(6.0, 7.0, 8.0, 9.0), name="pH"):
+    """Logs of one site whose first state in ``held`` it has as often as a site of this pKa holds its proton, and the other else."""
+    generator, header = np.random.default_rng(5), dict(_HEADER, residues={"1": {"chain": "A", "resSeq": 1, **residue}})
+    for pH in pHs:
+        with CpHMDLogWriter.create(str(folder / f"{name}_{pH:g}.pro"), header, sync=False) as log:
+            for step in range(800):
+                log.append(step=step, time=0.0, pH=pH, states=[held[int(generator.random() > 1.0 / (1.0 + 10.0 ** (pH - pKa)))]])
+    return str(folder / f"{name}_*.pro")
+
+
+def test_a_log_that_says_its_protons_needs_no_force_field(tmp_path, capsys, recwarn):
+    # A residue that Protonica has never heard of, whose states are not in the order of any that it has: the one with two protons is the last.
+    residue = {"name": "XYZ", "possible_states": [0, 1, 2], "protonCounts": [1, 1, 2]}
+    logs = _titratedLogs(tmp_path, residue, (2, 0), 7.5)
+    site, = TitrationCurves.fromLogs(logs).sites
+    assert abs(site.pKa - 7.5) < 0.1 and site.resname == "XYZ" and [point.fraction > 0.5 for point in site.points] == [True, True, False, False]
+    assert main([logs]) == 0 and "XYZ 1 (A)" in capsys.readouterr().out and not recwarn.list
+    # Whatever is said of a force field is for logs that do not say it.
+    assert TitrationCurves.fromLogs(logs, forcefieldXML="none.xml").sites[0].pKa == site.pKa
+
+
+def test_logs_from_before_the_protons_were_kept_go_with_newer_ones(tmp_path, recwarn):
+    residue = {"name": "CYS", "possible_states": [0, 1]}
+    _titratedLogs(tmp_path, residue, (0, 1), 7.5, pHs=(6.0, 7.0))
+    logs = _titratedLogs(tmp_path, {**residue, "protonCounts": [1, 0]}, (0, 1), 7.5, pHs=(8.0, 9.0))
+    site, = TitrationCurves.fromLogs(logs).sites
+    assert len(site.points) == 4 and abs(site.pKa - 7.5) < 0.1 and not recwarn.list
+    assert seriesByPH(logs)[0]["1"]["protonCounts"] == [1, 0]
+    _titratedLogs(tmp_path, {**residue, "protonCounts": [2, 1]}, (0, 1), 7.5, pHs=(9.5,))
+    with pytest.raises(ValueError, match="pH_9.5.pro titrates other residues than the other logs"):
+        TitrationCurves.fromLogs(logs)
+
+
+def test_states_in_a_file_of_their_own_are_read_with_the_files_before_it(tmp_path, capsys):
+    # (For a log that does not say its protons.)
+    template = re.search(r'<Residue name="CYS">.*?</Residue>', (DATA_DIR / "amber10-constph.xml").read_text(), re.S).group(0)
+    own = tmp_path / "xyz.xml"
+    own.write_text(f"<ForceField><Residues>{template.replace('CYS', 'XYZ')}</Residues></ForceField>")
+    logs = _titratedLogs(tmp_path, {"name": "XYZ", "possible_states": [0, 1]}, (0, 1), 7.5)
+    with pytest.raises(ValueError, match=r"xyz.xml is not a force field: KeyError .*A file that adds to another one is given behind it"):
+        TitrationCurves.fromLogs(logs, forcefieldXML=str(own))
+    assert abs(TitrationCurves.fromLogs(logs, forcefieldXML=["amber10-constph.xml", str(own)]).sites[0].pKa - 7.5) < 0.1
+    assert main([logs, "--forcefield", "amber10-constph.xml", "--forcefield", str(own)]) == 0 and "XYZ 1 (A)" in capsys.readouterr().out
 
 
 def test_from_logs_checks_the_logged_states_against_the_force_field(tmp_path):

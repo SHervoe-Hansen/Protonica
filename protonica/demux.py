@@ -83,7 +83,7 @@ from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from .io import CpHMDLogWriter, _expand, _file_key, isFrameLog, iterRecords, readHeader
+from .io import CpHMDLogWriter, _expand, _file_key, _sameResidues, isFrameLog, iterRecords, readHeader
 
 PathOrPattern = Union[str, "os.PathLike[str]"]
 
@@ -443,7 +443,7 @@ def _shared_header(logs: Sequence[str]) -> dict:
         for key, what in (("format", "is another kind of log than"),
                           ("residues", "titrates other residues than"),
                           ("temperature_K", "was run at another temperature than")):
-            if header[key] != headers[0][key]:
+            if not (_sameResidues(header[key], headers[0][key]) if key == "residues" else header[key] == headers[0][key]):
                 raise ValueError(f"{os.path.basename(path)} {what} {os.path.basename(logs[0])}.")
     return {**headers[0], "sortedByPH": True}
 

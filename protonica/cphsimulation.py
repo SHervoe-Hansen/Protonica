@@ -2021,7 +2021,8 @@ class CpHSimulation(Simulation):
         ``chain``, ``resSeq`` and ``insertionCode`` come from the OpenMM topology; a topology-less
         context (synthetic test systems) falls back to an empty chain and the residue index as
         ``resSeq``. ``possible_states`` is the full range of a site's state indices (e.g.
-        ``[0, 1]`` for a carboxylate, ``[0, 1, 2]`` for histidine).
+        ``[0, 1]`` for a cysteine, ``[0, 1, 2]`` for histidine), and ``protonCounts`` the protons
+        that it has in each (``[2, 1, 1]``).
 
         Parameters
         ----------
@@ -2064,6 +2065,7 @@ class CpHSimulation(Simulation):
                 "resSeq": res_seq,
                 "insertionCode": code,
                 "possible_states": list(range(site.getNumStates())),
+                "protonCounts": [int(state.protonCount) for state in site.protonationStates],
             }
 
         return {

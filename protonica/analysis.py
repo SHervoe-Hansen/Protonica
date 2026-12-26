@@ -92,7 +92,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, 
 
 import numpy as np
 
-from .io import _expand, isFrameLog, isVoidRecord, loadLog, readHeader
+from .io import _expand, _sameResidues, isFrameLog, isVoidRecord, loadLog, readHeader
 
 PathOrPattern = Union[str, os.PathLike]
 
@@ -319,11 +319,16 @@ def _readRuns(files: List[str]
     if not files:
         raise ValueError("No protonation logs were given.")
     logs: List[_Log] = []
+    residues: Dict[str, Dict[str, Any]] = {}
     for log in map(_Log, files):
         if log.empty:
             continue
-        if logs and log.residues != logs[0].residues:
+        if logs and not _sameResidues(log.residues, residues):
             raise ValueError(f"{os.path.basename(log.path)} titrates other residues than the other logs.")
+        # (The protons of the states are in the newer logs, and what one of them says is so for all.)
+        for residueId, own in log.residues.items():
+            if residues.setdefault(residueId, own)["protonCounts"] is None:
+                residues[residueId] = own
         if logs and log.sorted != logs[0].sorted:
             one, other = (log, logs[0]) if log.sorted else (logs[0], log)
             raise ValueError(f"{os.path.basename(one.path)} was sorted by pH (protonica demux) and "
@@ -361,7 +366,7 @@ def _readRuns(files: List[str]
                       f"small. Analyze one replicate at a time. If the first job at a pH failed and was started "
                       f"again, leave out what the failed one logged.", stacklevel=3)
     along = [[states for _, _, states, _ in stretch] for log in logs for stretch in log.stretches]
-    return logs[0].residues if logs else {}, None if logs and logs[0].sorted else along, series
+    return residues, None if logs and logs[0].sorted else along, series
 
 
 def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
@@ -379,7 +384,7 @@ def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
     Returns
     -------
     residues : dict
-        The logs' shared residue header, ``{residueId: {name, chain, resSeq, insertionCode, possible_states}}``.
+        The logs' shared residue header, ``{residueId: {name, chain, resSeq, insertionCode, possible_states, protonCounts}}``.
     series : dict of {float: list of dict}
         ``{pH: [states, ...]}``, each ``states`` a ``{residueId: stateIndex}`` record, in the order of the
         MD steps. The runs of replicates, which count the same steps, follow one another. (A burn-in
@@ -435,27 +440,29 @@ def _offsets(left: Mapping[float, List[List[_Kept]]], writers: Mapping[float, np
 _ONE_BOX = 0.1
 
 
-def protonatedFlags(forcefieldXML: Optional[str] = None) -> Dict[str, List[int]]:
+def protonatedFlags(forcefieldXML: Union[None, str, Sequence[str]] = None) -> Dict[str, List[int]]:
     """
     ``{residue name: [1 if state is the most protonated macrostate else 0, per state index]}``.
 
     Read from the constant-pH force field (the shipped ``amber10-constph.xml`` by default), so it
-    matches the state indices the simulation logs.
+    matches the state indices the simulation logs. States that are in a file of their own need the files before it as well.
     """
     from . import DATA_DIR
     from .cphforcefield import CpHForceField
+    files = [forcefieldXML] if isinstance(forcefieldXML, (str, os.PathLike)) else list(forcefieldXML or [os.path.join(str(DATA_DIR), "amber10-constph.xml")])
     try:
-        forcefield = CpHForceField(forcefieldXML or os.path.join(str(DATA_DIR), "amber10-constph.xml"))
+        forcefield = CpHForceField(*files)
     except (OSError, ValueError):
         raise
     except Exception as error:                                       # (what OpenMM raises for a file it cannot read)
-        raise ValueError(f"{forcefieldXML} is not a force field: {error}") from error
-    flags = {}
-    for name in forcefield.listTitratableResidues():
-        counts = [state.protonCount for state in forcefield.getResidueStates(name)]
-        top = max(counts)
-        flags[name] = [1 if c == top else 0 for c in counts]
-    return flags
+        raise ValueError(f"{' with '.join(map(str, files))} is not a force field: {type(error).__name__} {error}. (A file that adds to another one is given "
+                         f"behind it.)") from error
+    return {name: _mostProtonated([state.protonCount for state in forcefield.getResidueStates(name)]) for name in forcefield.listTitratableResidues()}
+
+
+def _mostProtonated(counts: Sequence[int]) -> List[int]:
+    """1 for each state that has as many protons as any, and 0 for the others."""
+    return [1 if count == max(counts) else 0 for count in counts]
 
 
 # ============================================================
@@ -823,7 +830,7 @@ class TitrationCurves:
 
     @classmethod
     def fromLogs(cls, paths: Union[PathOrPattern, Iterable[PathOrPattern]], *,
-                  burnin: float = 0.4, forcefieldXML: Optional[str] = None,
+                  burnin: float = 0.4, forcefieldXML: Union[None, str, Sequence[str]] = None,
                   boxOffset: Optional[float] = None) -> "TitrationCurves":
         """
         Read protonation logs (one per pH, pH-REMD replicas, or replicates of either) and fit every site.
@@ -842,10 +849,10 @@ class TitrationCurves:
             and of the MD steps from the first of them to the last. A log that begins later than another is
             taken for one of a later job. Of replicates that wrote their records at the same steps, with one
             log each, each loses its own burn-in.
-        forcefieldXML : str, optional
-            Constant-pH force field defining the states (the shipped one by default). A logged
-            residue it has no states for (an ff19SB terminus, NALA or CALA4, read with the shipped
-            amber10 file) is left out, with a warning.
+        forcefieldXML : str or sequence of str, optional
+            The constant-pH force field of the run, for logs from before the first release, which do not say how many protons
+            each state has. The default is the shipped amber10 file, and a residue that it has no states for (an ff19SB
+            terminus, NALA or CALA4) is left out, with a warning.
         boxOffset : float, optional
             By how many pH units the runs come out too high, because their box holds less water than those of the
             calibration (:func:`protonica.calibration.boxOffset`). The pKa are corrected for it; 0 for no correction. Left
@@ -870,8 +877,9 @@ class TitrationCurves:
                    for pH, pieces in left.items()}
         offsets = {pH: boxOffset for pH in left} if boxOffset is not None else _offsets(left, writers)
         heard = sorted({int(replica) for own in writers.values() for replica in np.unique(own)})
-        flags = protonatedFlags(forcefieldXML)
-        unknown = sorted({meta["name"] for meta in residues.values() if meta["name"] not in flags})
+        silent = [meta for meta in residues.values() if meta.get("protonCounts") is None]
+        flags = protonatedFlags(forcefieldXML) if silent else {}
+        unknown = sorted({meta["name"] for meta in silent if meta["name"] not in flags})
         if unknown:
             warnings.warn(
                 f"The force field {forcefieldXML or 'shipped with Protonica'} has no protonation states for "
@@ -879,7 +887,7 @@ class TitrationCurves:
                 f"(forcefieldXML=, or --forcefield of the protonica analyze command).", stacklevel=2)
         sites: List[SiteCurve] = []
         for residueId, meta in residues.items():
-            protonated = flags.get(meta["name"])
+            protonated = flags.get(meta["name"]) if meta.get("protonCounts") is None else _mostProtonated(meta["protonCounts"])
             if protonated is None:
                 continue
             if any(s >= len(protonated) for s in meta["possible_states"]):
@@ -1171,9 +1179,10 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.
     parser.add_argument("--reference", default=None,
                         help="JSON {residue: reference pKa} to compare against, a residue being its number "
                              "(\"52\", \"52A\") or its chain and number (\"H:52\")")
-    parser.add_argument("--forcefield", default=None, metavar="XML",
+    parser.add_argument("--forcefield", default=None, metavar="XML", action="append",
                         help="the constant-pH force field of the run, a file or the name of a bundled "
-                             "one (default: amber10-constph.xml)")
+                             "one (again for each file that adds to it), for logs from before the first release, which do not say "
+                             "how many protons a state has (default: amber10-constph.xml)")
     parser.add_argument("--box-offset", type=float, default=None, metavar="D",
                         help="by how many pH units the box of the runs, which holds less water than those of the "
                              "calibration, makes every pKa too high; 0 for no correction (default: what the logs say)")

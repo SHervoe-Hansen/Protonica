@@ -73,7 +73,7 @@ from typing import Any, Callable, Optional
 
 from ._quantities import checkedCount, inUnit
 from .io import (FRAME_LOG_FORMAT, PROTONATION_LOG_FORMAT, CpHMDLogWriter, _names_no_file,
-                 _no_file_reason, isFrameLog, iterRecords, readHeader)
+                 _no_file_reason, _sameResidues, isFrameLog, iterRecords, readHeader)
 
 __all__ = ["ProtonationReporter", "FrameLogReporter"]
 
@@ -441,7 +441,7 @@ class ProtonationReporter:
                 raise ValueError(f"'{self.path}' has the format {existing['format']!r}, which is "
                                  f"not that of a protonation log ({PROTONATION_LOG_FORMAT!r}); it "
                                  f"cannot be continued as one.")
-            if existing["residues"] != header["residues"]:
+            if not _sameResidues(existing["residues"], header["residues"]):
                 raise ValueError(f"The protonation log '{self.path}' was written for other "
                                  f"titratable residues than this simulation has.")
             writer = CpHMDLogWriter.openExisting(self.path, sync=self._sync)
@@ -651,7 +651,7 @@ class FrameLogReporter:
             raise ValueError(f"'{self.path}' is not a frame log (its format is "
                              f"{existing['format']!r}); a protonation log cannot be "
                              f"continued as one.")
-        if existing["residues"] != header["residues"]:
+        if not _sameResidues(existing["residues"], header["residues"]):
             raise ValueError(f"The frame log '{self.path}' was written for other titratable "
                              f"residues than this simulation has.")
         # So is the trajectory: a log that does not fit it is refused as it was found, with a

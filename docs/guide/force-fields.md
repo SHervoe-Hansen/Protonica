@@ -67,14 +67,9 @@ print(simulation.getReferenceEnergies())
 # ReferenceEnergies(forcefield='ff19sb', waterModel='opc', ...)
 ```
 
-The analysis needs the name of the force field, since only this one has states for the chain ends. Without it they are
-left out of the table, and a warning says so:
-
-```python
-curves = TitrationCurves.fromLogs("states_pH_*.pro", forcefieldXML="ff19SB-constph.xml")
-```
-
-In a shell it is `protonica analyze "states_pH_*.pro" --forcefield ff19SB-constph.xml`.
+The analysis is that of any run: a log says how many protons each state of its sites has. (Logs from before the first release do not.
+They need the name of the force field, `forcefieldXML="ff19SB-constph.xml"` or `--forcefield ff19SB-constph.xml`, or the chain ends are left out, with a
+warning.)
 
 ### Chain ends
 

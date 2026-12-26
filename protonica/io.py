@@ -3,7 +3,7 @@ io.py: A crash-safe, append-only binary log for the per-frame protonation states
 during constant-pH molecular dynamics (CpHMD) simulations.
 
 The on-disk format is a fixed, checksummed header -- system metadata plus the titratable
-residues and the protonation states each may occupy -- followed by an open-ended stream of
+residues, the protonation states each may occupy and the protons it has in them -- followed by an open-ended stream of
 records. Each record holds one output frame (step, time, pH, and the per-residue state
 index) framed by a magic marker, a length, a CRC32, and a trailing commit marker; the record
 counts as valid only once the commit marker reaches disk. A writer that dies mid-append
@@ -576,8 +576,8 @@ def _encode_header_payload(data: Dict[str, Any]) -> bytes:
     ``ionic_strength_M``) followed by the residue table: a count, then per residue the id,
     name, chain, ``resSeq``, and the list of possible state indices. Residues are written in
     ``data["residues"]`` iteration order, which fixes the residue order used by every record.
-    What only some logs have follows as a JSON object: the insertion codes of the residues, and that
-    the log was sorted by pH. A log that has neither ends with the table.
+    What only some logs have follows as a JSON object: the protons of each state, the insertion codes of the
+    residues, and that the log was sorted by pH. A log that has none of them ends with the table.
 
     Parameters
     ----------
@@ -618,11 +618,28 @@ def _encode_header_payload(data: Dict[str, Any]) -> bytes:
 
     codes = {str(residueId): residue["insertionCode"] for residueId, residue in residues.items()
              if residue.get("insertionCode")}
-    more = {**({"insertionCodes": codes} if codes else {}), **({"sortedByPH": True} if data.get("sortedByPH") else {})}
+    protons = {str(residueId): [int(count) for count in residue["protonCounts"]] for residueId, residue in residues.items()
+               if residue.get("protonCounts") is not None}
+    for residueId, counts in protons.items():
+        if len(counts) != len(residues[residueId]["possible_states"]):
+            raise ValueError(f"Residue {residueId} has {len(residues[residueId]['possible_states'])} states, and protonCounts for {len(counts)}.")
+    more = {**({"insertionCodes": codes} if codes else {}), **({"protonCounts": protons} if protons else {}),
+            **({"sortedByPH": True} if data.get("sortedByPH") else {})}
     if more:
         _write_string(buf, json.dumps(more, sort_keys=True))
 
     return buf.getvalue()
+
+
+def _sameResidues(one: Dict[str, Any], other: Dict[str, Any]) -> bool:
+    """
+    Whether the residue tables of two logs are the same. A log that was written before they had the protons of each state is not
+    another one for that.
+    """
+    def told(residue: Dict[str, Any], beside: Dict[str, Any]) -> Dict[str, Any]:
+        silent = residue.get("protonCounts") is None or beside.get("protonCounts") is None
+        return {key: value for key, value in residue.items() if key != "protonCounts" or not silent}
+    return one.keys() == other.keys() and all(told(one[residueId], other[residueId]) == told(other[residueId], one[residueId]) for residueId in one)
 
 
 def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
@@ -686,12 +703,13 @@ def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
             raise ValueError("Header payload has trailing bytes") from None
     if f.read(1) != b"":
         raise ValueError("Header payload has trailing bytes")
-    unknown = sorted(set(more) - {"insertionCodes", "sortedByPH"})
+    unknown = sorted(set(more) - {"insertionCodes", "protonCounts", "sortedByPH"})
     if unknown:                                         # (what it says could change how the records are to be read)
         raise ValueError(f"The header says {', '.join(unknown)}, which this version of Protonica does not know")
 
     for residueId, residue in residues.items():
         residue["insertionCode"] = more.get("insertionCodes", {}).get(residueId, "")
+        residue["protonCounts"] = more.get("protonCounts", {}).get(residueId)            # (older logs do not say it)
     data["sortedByPH"] = bool(more.get("sortedByPH", False))
     data["residues"] = residues
 
@@ -1195,9 +1213,10 @@ class CpHMDLogWriter:
         headerData : dict
             The header fields: ``format``, ``system_name``, ``temperature_K``,
             ``ionic_strength_M``, and ``residues`` (a mapping of residue id to
-            ``{"name", "chain", "resSeq", "possible_states"}``, and ``"insertionCode"`` where the
-            residue has one). ``sortedByPH`` is true of a log that ``protonica demux`` wrote. Any
-            ``records`` present are ignored.
+            ``{"name", "chain", "resSeq", "possible_states"}``, with ``"protonCounts"``, the protons
+            in each of these states, by which the log is analyzed without its force field, and
+            ``"insertionCode"`` where the residue has one). ``sortedByPH`` is true of a log that ``protonica demux``
+            wrote. Any ``records`` present are ignored.
         overwrite : bool, default=False
             Replace an existing file when ``True``; otherwise fail if ``path`` exists. A file
             that is replaced is removed and a new one made, so a writer that still has the old

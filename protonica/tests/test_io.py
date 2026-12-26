@@ -44,6 +44,7 @@ from protonica.io import (
     U64,
     _decode_header_payload,
     _encode_header_payload,
+    _sameResidues,
 )
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
@@ -510,12 +511,29 @@ def test_insertion_codes_and_the_sorting_are_kept_in_the_header(tmp_path):
     header, ids = _decode_header_payload(_encode_header_payload(_header(residues=with_code, sortedByPH=True)))
     assert ids == ["0", "1"] and header["sortedByPH"] is True
     assert [residue["insertionCode"] for residue in header["residues"].values()] == ["A", ""]
-    assert header["residues"]["0"] == with_code["0"]
+    assert header["residues"]["0"] == {**with_code["0"], "protonCounts": None}
     # A log that has neither is written as it was before there were any.
     plain = _encode_header_payload(_header())
     assert plain == _encode_header_payload(_header(residues={key: {**own, "insertionCode": ""} for key, own in residues.items()},
                                                    sortedByPH=False))
     assert _decode_header_payload(plain)[0]["sortedByPH"] is False and b"{" not in plain
+
+
+def test_the_protons_of_each_state_are_kept_in_the_header():
+    residues = _header()["residues"]
+    with_counts = {"0": residues["0"], "1": {**residues["1"], "protonCounts": [2, 1, 1]}}
+    header, _ = _decode_header_payload(_encode_header_payload(_header(residues=with_counts)))
+    assert [residue["protonCounts"] for residue in header["residues"].values()] == [None, [2, 1, 1]]
+    with pytest.raises(ValueError, match="Residue 1 has 3 states, and protonCounts for 2"):
+        _encode_header_payload(_header(residues={"0": residues["0"], "1": {**residues["1"], "protonCounts": [2, 1]}}))
+    # A log from before they were kept is of the same residues, one with other numbers is not.
+    older, other = _decode_header_payload(_encode_header_payload(_header()))[0], _header(residues={**with_counts, "1": {**with_counts["1"], "protonCounts": [1, 0, 0]}})
+    other = _decode_header_payload(_encode_header_payload(other))[0]
+    tables = [own["residues"] for own in (header, older, other)]
+    assert [[_sameResidues(one, two) for two in tables] for one in tables] == [[True, True, False], [True, True, True], [False, True, True]]
+    assert not _sameResidues(tables[0], {"1": tables[0]["1"]}) and not _sameResidues({}, tables[0])
+    renamed = {**tables[1], "0": {**tables[1]["0"], "resSeq": 11}}
+    assert not _sameResidues(tables[0], renamed) and not _sameResidues(renamed, tables[1])
 
 
 def test_decode_header_payload_rejects_trailing_bytes():
@@ -1798,8 +1816,10 @@ def test_a_reporters_log_gets_its_header_from_the_sites(tmp_path):
 
     residues = header["residues"]
     assert set(residues) == {"0", "1"}                        # keyed by residueIndex
-    assert residues["0"] == {"name": "AS4", "chain": "B", "resSeq": 7, "insertionCode": "", "possible_states": [0, 1]}
-    assert residues["1"] == {"name": "HIP", "chain": "B", "resSeq": 42, "insertionCode": "A", "possible_states": [0, 1, 2]}
+    assert residues["0"] == {"name": "AS4", "chain": "B", "resSeq": 7, "insertionCode": "", "possible_states": [0, 1],
+                             "protonCounts": [state.protonCount for state in sim.titrationSites[0].protonationStates]}
+    assert residues["1"] == {"name": "HIP", "chain": "B", "resSeq": 42, "insertionCode": "A", "possible_states": [0, 1, 2],
+                             "protonCounts": [state.protonCount for state in sim.titrationSites[1].protonationStates]}
 
 
 def test_topology_less_header_falls_back_to_residue_index(tmp_path):

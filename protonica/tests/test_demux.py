@@ -275,7 +275,7 @@ def test_protonation_logs_are_sorted_into_one_log_per_ph(tmp_path):
         assert [r["states"]["3"] for r in log["records"]] == _REPLICA_AT[:, k].tolist()
         assert [r["time"] for r in log["records"]] == pytest.approx([0.002 * s for s in _STEPS])
         assert log["format"] == PROTONATION_LOG_FORMAT and log["system_name"] == "HEWL"
-        assert log["residues"] == {"3": {**_HEADER["residues"]["3"], "insertionCode": ""}}
+        assert log["residues"] == {"3": {**_HEADER["residues"]["3"], "insertionCode": "", "protonCounts": None}}
         assert log["sortedByPH"] and not loadLog(logs[0])["sortedByPH"]
 
     with pytest.raises(FileExistsError, match="already exist"):

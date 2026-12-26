@@ -469,6 +469,30 @@ def test_a_continued_log_has_to_be_this_simulations_protonation_log(tmp_path):
         sim.run(5)
 
 
+def test_logs_from_before_the_protons_were_kept_are_continued(tmp_path, monkeypatch):
+    states, frames, xtc = tmp_path / "states.pro", tmp_path / "run.frames.pro", str(tmp_path / "run.xtc")
+    make = CpHSimulation._buildLogHeader
+
+    def older(self, *arguments):
+        header = make(self, *arguments)
+        for residue in header["residues"].values():
+            assert len(residue.pop("protonCounts")) == len(residue["possible_states"])
+        return header
+    sim = _verbs_simulation(titrationInterval=5)
+    for append in (False, True):
+        with monkeypatch.context() as patched:
+            if not append:
+                patched.setattr(CpHSimulation, "_buildLogHeader", older)
+            sim.reporters[:] = [ProtonationReporter(states, 5, append=append),
+                                FrameLogReporter(app.XTCReporter(xtc, 5, append=append), str(frames), append=append)]
+            sim.run(10)
+            for reporter in sim.reporters:
+                reporter.close()
+    for log in (states, frames):
+        assert [record["step"] for record in loadLog(str(log))["records"]] == [5, 10, 15, 20]
+        assert loadLog(str(log))["residues"]["0"]["protonCounts"] is None
+
+
 def test_one_protonation_reporter_serves_one_simulation(tmp_path):
     reporter = ProtonationReporter(tmp_path / "states.pro", 5)
     first = _verbs_simulation(titrationInterval=5)
