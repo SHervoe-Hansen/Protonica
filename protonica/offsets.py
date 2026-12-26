@@ -200,7 +200,7 @@ class ProtonationLambdas:
         parameter names silently. Registering twice on one force (which happens when the same
         ``System`` is handed to two ``CpHSimulation`` builds) would therefore leave it quietly
         carrying two copies of every global and offset. Build each simulation from its own
-        ``System``, deep-copying or re-deserializing it if necessary.
+        ``System``.
         """
         if self._registered:
             raise RuntimeError("ProtonationLambdas.register has already been called.")
@@ -213,8 +213,7 @@ class ProtonationLambdas:
             raise ValueError(
                 f"The NonbondedForce already defines {len(clashes)} of this map's global "
                 f"parameters (e.g. {clashes[0]!r}), so parameter offsets have already been "
-                f"registered on it. Each CpHSimulation needs its own System; deep-copy or "
-                f"re-deserialize it rather than sharing one across builds."
+                f"registered on it. A System serves one simulation: make another with createSystem()."
             )
 
         for siteIndex, site in enumerate(self.titrationSites):

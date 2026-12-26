@@ -44,8 +44,9 @@ state lacks are there without a charge. (An aspartate has four, at the places wh
 atoms therefore never changes. `pH=` says in which state each site starts, that of pH 7.0 if it is not given; the
 pH of the simulation is set on the simulation.
 
-**Solvent.** A box whose sites titrate has no fixed net charge, so it is not exactly neutral at every moment,
-whatever ions it is given. `neutralize=False` leaves the whole charge to the uniform background of Ewald's method,
+**Solvent.** The water is explicit. A `System` with an implicit solvent (`implicit/obc2.xml` among the files, say) is
+refused, because a titration move does not switch the charges that its generalized Born force holds. A box whose sites
+titrate has no fixed net charge, so it is not exactly neutral at every moment, whatever ions it is given. `neutralize=False` leaves the whole charge to the uniform background of Ewald's method,
 as the reference energies were calibrated ({doc}`net-charge`). `addSolvent` also takes `model="opc"` and
 `model="opc3"`, which OpenMM has no box for.
 

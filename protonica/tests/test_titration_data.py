@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from protonica.titration_data import TitrationData, TitrationSite, ProtonationState, Atom, NonBondedParams
+from protonica.titration_data import TitrationSite, ProtonationState, Atom, NonBondedParams
 
 
 @pytest.fixture
@@ -138,24 +138,3 @@ def test_get_random_state_never_returns_current_with_many_states():
     drawn = {site.getRandomState(rng).protonCount for _ in range(60)}
     assert 2 not in drawn                 # current state (protonCount=2) never chosen
     assert drawn == {0, 1, 3}             # every other state is reachable
-
-
-# =========================================================
-# TitrationData indexed accessors
-# =========================================================
-
-def test_titration_data_accessors(site: TitrationSite):
-    data = TitrationData([site])
-    assert data.getNumSites() == 1
-    assert data.getAtomIndices(0) == [0, 1, 2]
-    assert data.getCharges(0, 0) == [0.0, 0.1, -0.1]
-    assert data.getCharges(0, 1) == [0.1, 0.2, -0.2]
-    assert data.getProtonCount(0, 0) == 0
-    assert data.getProtonCount(0, 1) == 1
-
-
-def test_titration_data_get_reference_energy(site: TitrationSite):
-    # The per-state reference energy accessor (g_k), indexed by (site, state).
-    data = TitrationData([site])
-    assert data.getReferenceEnergy(0, 0) == pytest.approx(0.0)   # state0 fixture referenceEnergy
-    assert data.getReferenceEnergy(0, 1) == pytest.approx(1.0)   # state1 fixture referenceEnergy

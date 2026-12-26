@@ -263,7 +263,7 @@ def _bound_context(system, topology, sites):
     """The Context as CpHSimulation builds it: terms attached, exceptions bound, offsets registered."""
     replaced = attachStateDependentTerms(system, topology, sites)
     nb = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
-    bindNonbondedExceptions(nb, topology, sites)
+    bindNonbondedExceptions(nb, topology, sites, moved=replaced.movedExceptions())
     lambdas = ProtonationLambdas(sites)
     lambdas.register(nb)
     ctx = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtosecond), REFERENCE)
@@ -1093,6 +1093,54 @@ def test_adjacent_lysines_reproduce_every_combination(schemes, scheme, pairs):
         _vertex_matches(ctx, lambdas, system, plain, topology, positions, [(1, "LYS", sa), (2, "LYS", sb)])
 
 
+@pytest.mark.parametrize("without", [("CA",), None], ids=["one", "all"])
+def test_a_charge_of_zero_in_the_template_is_one_like_any_other(schemes, without):
+    # The states bring their own charges, so what the template has does not matter. The charge product of
+    # a 1-4 pair is zero then, as that of an exclusion: a pair of two sites must not pass for one.
+    ff, plain = schemes["native"]
+    topology, positions = _chain_from_templates(plain, ["ACE", "LYS", "LYS", "NME"])
+    energies = []
+    for zeroed in (False, True):
+        built, x, system, sites = _build(ff, "LYS", source=app.Modeller(topology, positions), indices=(1, 2),
+                                         addHydrogens=False)
+        if zeroed:
+            atoms = {a.index for a in built.atoms() if a.residue.name == "LYS" and (without is None or a.name in without)}
+            nb = _force(system, mm.NonbondedForce)
+            for i in atoms:
+                nb.setParticleParameters(i, 0.0, *nb.getParticleParameters(i)[1:])
+            for e in range(nb.getNumExceptions()):
+                i, j, _, sigma, epsilon = nb.getExceptionParameters(e)
+                if i in atoms or j in atoms:
+                    nb.setExceptionParameters(e, i, j, 0.0, sigma, epsilon)
+        ctx, lambdas, replaced = _bound_context(system, built, sites)
+        assert _cross_site_pairs(replaced) == 10
+        ctx.setPositions(x)
+        energies.append([])
+        for vector in itertools.product(range(2), range(2)):
+            lambdas.setStateVector(ctx, vector)
+            energies[-1].append(ctx.getState(getEnergy=True).getPotentialEnergy()._value)
+    assert energies[1] == pytest.approx(energies[0], abs=1e-6)
+
+
+def test_a_custom_force_is_in_the_force_group_of_the_force_whose_terms_it_takes(schemes):
+    # An energy by force groups would be split in the wrong way otherwise, and an integrator that leaves a
+    # group out, or takes it at another step, would treat a site's terms as those of another kind.
+    ff, plain = schemes["native"]
+    topology, positions = _chain_from_templates(plain, ["ACE", "ASP", "ASP", "NME"])
+    topology, positions, system, sites = _build(ff, "AS4", source=app.Modeller(topology, positions), indices=(1, 2))
+    groups = {}
+    for group, force in enumerate(system.getForces(), 1):
+        force.setForceGroup(group)
+        groups[type(force).__name__] = group
+    attachStateDependentTerms(system, topology, sites)
+    origin = {"bonds": "HarmonicBondForce", "angles": "HarmonicAngleForce", "torsions": "PeriodicTorsionForce",
+              "cmap": "CMAPTorsionForce", "coulomb14": "NonbondedForce"}
+    found = [(force.getName().split("_")[2], force.getForceGroup()) for force in system.getForces()
+             if force.getName().startswith("protonica_state_")]
+    assert {kind for kind, _ in found} == set(origin)
+    assert all(group == groups[origin[kind]] for kind, group in found)
+
+
 @pytest.mark.parametrize("scheme, pairs", [("frozen", 0), ("native", 4)])
 @pytest.mark.parametrize("order", [(1, 2), (2, 1)])
 def test_histidine_next_to_cysteine_reproduces_every_combination(schemes, scheme, pairs, order):
@@ -1146,7 +1194,7 @@ def test_solvated_pme_vertices_match_the_templates(plain, kind):
     # under HBonds the proton bonds are constraints; the reconcile step keeps them so
     assert all(action[0] == "torsion" for action in replaced.reconciled[0])
     nb = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
-    bindNonbondedExceptions(nb, topology, sites)
+    bindNonbondedExceptions(nb, topology, sites, moved=replaced.movedExceptions())
     lambdas = ProtonationLambdas(sites)
     lambdas.register(nb)
     residue = list(topology.residues())[sites[0].residueIndex]
@@ -1364,7 +1412,7 @@ def test_attaching_twice_is_refused(ff):
     attachStateDependentTerms(system, topology, sites)
     with pytest.raises(RuntimeError, match="already run"):
         attachStateDependentTerms(system, topology, sites)
-    with pytest.raises(RuntimeError, match="already run"):
+    with pytest.raises(ValueError, match=r"made for another simulation.*call createSystem\(\) again"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                       moveSet=MoveSet(pairProbability=0.0), referenceEnergies=_gref("HIP"))
 

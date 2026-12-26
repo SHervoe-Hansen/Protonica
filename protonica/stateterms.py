@@ -89,6 +89,7 @@ import openmm as mm
 from openmm import app
 from openmm import unit as u
 
+from .nonbondedexceptions import _bond_adjacency, _distances_within, _extract_nonbonded_14_scales
 from .offsets import ProtonationLambdas
 from .titration_data import TitrationSite, bondedTermTables, orientedKey, stateDependentTerms
 
@@ -110,6 +111,11 @@ class ReplacedTerms:
     crossSiteForces: List[mm.Force] = field(default_factory=list)
     # site -> (kind, atom names, action) of every state-independent term set, added or zeroed
     reconciled: Dict[int, List[Tuple[str, Tuple[str, ...], str]]] = field(default_factory=dict)
+
+    def movedExceptions(self) -> List[int]:
+        """The exceptions whose Coulomb part a custom force carries, for
+        :func:`~protonica.nonbondedexceptions.bindNonbondedExceptions`."""
+        return sorted(entry for entries in self.crossSite.values() for entry in entries)
 
     def isEmpty(self) -> bool:
         return (not (self.forces and any(self.forces.values())) and not self.crossSiteForces
@@ -192,8 +198,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
         state; the System has no force of the kind a term needs, or no entry for a
         state-dependent CMAP term; a CMAP term's two dihedrals do not share their middle atoms; a
         site has no neighbour for a term that needs one; a bond of the System has parameters in
-        no state; or the 1-4 pairs shared by two sites do not carry one Coulomb scale, or none
-        can be recovered from their charges.
+        no state; or two sites share 1-4 pairs and the force has no one Coulomb scale for such pairs.
     NotImplementedError
         If a 1-4 pair shared by two sites changes a Lennard-Jones parameter on either atom.
     """
@@ -300,6 +305,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
                     per += [ks, length]
                 force.addBond(idx[0], idx[1], per)
             force.setName(f"protonica_state_bonds_{siteIndex}")
+            force.setForceGroup(bond_force.getForceGroup())
             system.addForce(force)
             added.append(force)
             replaced.bonds[siteIndex] = zeroed
@@ -336,6 +342,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
                     per += [ks, angle]
                 force.addAngle(idx[0], idx[1], idx[2], per)
             force.setName(f"protonica_state_angles_{siteIndex}")
+            force.setForceGroup(angle_force.getForceGroup())
             system.addForce(force)
             added.append(force)
             replaced.angles[siteIndex] = zeroed
@@ -369,6 +376,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
                         per += [k, ph]
                     force.addTorsion(idx[0], idx[1], idx[2], idx[3], per)
             force.setName(f"protonica_state_torsions_{siteIndex}")
+            force.setForceGroup(torsion_force.getForceGroup())
             system.addForce(force)
             added.append(force)
             replaced.torsions[siteIndex] = zeroed
@@ -397,6 +405,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
             add_globals(force)
             force.addBond([idx[0], idx[1], idx[2], idx[3], idx[7]], [])   # -C, N, CA, C, +N
             force.setName(f"protonica_state_cmap_{siteIndex}")
+            force.setForceGroup(cmap_force.getForceGroup())
             system.addForce(force)
             added.append(force)
             replaced.cmap[siteIndex] = entry
@@ -404,7 +413,7 @@ def attachStateDependentTerms(system: mm.System, topology: app.Topology,
         replaced.reconciled[siteIndex] = _reconcileConstantTerms(
             system, site, residue, tables, keys, (bond_force, angle_force, torsion_force),
             (bond_entries, angle_entries, torsion_entries), constrained_pairs)
-    _attachCrossSiteCoulomb(system, titrationSites, lambdas, replaced)
+    _attachCrossSiteCoulomb(system, topology, titrationSites, lambdas, replaced)
     return replaced
 
 
@@ -637,7 +646,7 @@ def _reconcileConstantTerms(system: mm.System, site: TitrationSite, residue, tab
     return actions
 
 
-def _attachCrossSiteCoulomb(system: mm.System, sites: Sequence[TitrationSite],
+def _attachCrossSiteCoulomb(system: mm.System, topology: app.Topology, sites: Sequence[TitrationSite],
                             lambdas: ProtonationLambdas, replaced: ReplacedTerms) -> None:
     """
     Scaled 1-4 pairs whose two atoms belong to two different sites and both change charge: the
@@ -659,32 +668,24 @@ def _attachCrossSiteCoulomb(system: mm.System, sites: Sequence[TitrationSite],
                 charges.setdefault(atom.index, []).append(atom.nonbondedParams.charge)
                 lj.setdefault(atom.index, set()).add((atom.nonbondedParams.sigma, atom.nonbondedParams.epsilon))
     shared = []
+    adjacency = _bond_adjacency(topology)
     for e in range(nb.getNumExceptions()):
         p1, p2, qq, sigma, epsilon = nb.getExceptionParameters(e)
         if p1 not in site_of or p2 not in site_of or site_of[p1] == site_of[p2]:
             continue
         if len(set(charges[p1])) == 1 or len(set(charges[p2])) == 1:
             continue                                            # one site's state only
-        qq = qq.value_in_unit(u.elementary_charge ** 2)
-        if abs(qq) < 1e-12:
-            continue                                            # an exclusion, or already moved
-        shared.append((e, p1, p2, qq, sigma, epsilon))
+        if _distances_within(adjacency, p1).get(p2) != 3:
+            continue                                            # an exclusion (not told by its zero charge
+        shared.append((e, p1, p2, sigma, epsilon))              # product: a 1-4 pair of the template may have it too)
     if not shared:
         return
-    # the force field's 1-4 Coulomb scale, recovered from the pairs' build-state charge products
-    scales = []
-    for e, p1, p2, qq, sigma, epsilon in shared:
-        q1 = nb.getParticleParameters(p1)[0].value_in_unit(u.elementary_charge)
-        q2 = nb.getParticleParameters(p2)[0].value_in_unit(u.elementary_charge)
-        if abs(q1 * q2) > 1e-6:
-            scales.append(qq / (q1 * q2))
-    if not scales:
-        raise ValueError("the 1-4 Coulomb scale cannot be recovered from the shared pairs' charges")
-    scale = scales[0]
-    if max(scales) - min(scales) > 1e-6:
-        raise ValueError(f"the shared 1-4 pairs do not carry one Coulomb scale ({min(scales)} to {max(scales)})")
+    particles = [[value._value for value in nb.getParticleParameters(i)] for i in range(nb.getNumParticles())]
+    scale, _ = _extract_nonbonded_14_scales(nb, particles, tolerance=1e-5)
+    if scale is None:
+        raise ValueError("no 1-4 pair of the NonbondedForce has the charges to tell its 1-4 Coulomb scale from")
     forces: Dict[Tuple[int, int], mm.CustomBondForce] = {}
-    for e, p1, p2, qq, sigma, epsilon in shared:
+    for e, p1, p2, sigma, epsilon in shared:
         if len(lj[p1]) > 1 or len(lj[p2]) > 1:
             raise NotImplementedError(
                 f"the 1-4 pair of atoms {p1} and {p2} is shared by two sites and changes its "
@@ -709,6 +710,7 @@ def _attachCrossSiteCoulomb(system: mm.System, sites: Sequence[TitrationSite],
                 for name in lambdas.siteNames(siteIndex):
                     force.addGlobalParameter(name, defaults[name])
             force.setName(f"protonica_state_coulomb14_{a}_{b}")
+            force.setForceGroup(nb.getForceGroup())
             system.addForce(force)
             forces[key] = force
             replaced.crossSiteForces.append(force)

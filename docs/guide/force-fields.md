@@ -97,8 +97,8 @@ such as the `<HarmonicAngleForce>` entry that keeps the two dummies on a carboxy
 ## What switches with the state
 
 The charges, sigma and epsilon of every state become parameter offsets of the `NonbondedForce`
-on the site's lambda globals ({mod}`protonica.offsets`), 1-4 exceptions included; that is all the
-shipped force field needs, because its states differ in their charges only.
+on the site's lambda globals ({mod}`protonica.offsets`), 1-4 exceptions included; that is all
+`amber10-constph.xml` needs, because its states differ in their charges only.
 
 When a residue's atoms change `type` between states, more than the charges differ: the bonded
 terms among the atoms whose type changes, and the residue's CMAP map, where the force field
@@ -108,7 +108,8 @@ state as a residue template with its own types and reading every term off the ca
 ACE-X-NME, and {mod}`protonica.stateterms` moves the terms whose parameters differ into custom
 forces that blend the per-state values on the same lambda globals: one `CustomBondForce`,
 `CustomAngleForce` and `CustomTorsionForce` per site, and a `CustomCompoundBondForce` for a CMAP
-map that differs. A proton that a state lacks is a dummy: zero charge, zero epsilon, and the
+map that differs. A proton that a state lacks is a dummy: zero charge, zero epsilon (in
+`amber10-constph.xml` those of histidine, lysine and cysteine keep their Lennard-Jones well), and the
 bonded terms of a state in which it is real, the same in every state. Those terms stay in the
 energy, so a vertex of a switch is the force field's residue of that state plus the dummies'
 bonded terms. Where they are redundant with the residue's own geometry (two angles at a ring
@@ -133,8 +134,9 @@ device and accumulates the work from the total energy, custom forces included, s
 of a switch is the force field's residue of that state plus the dummies' bonded terms. For two
 titratable residues next to each other, the Coulomb part of every scaled 1-4 pair they share whose
 two atoms both change charge goes into a custom force that reads both sites' globals. The charges
-of `ff19SB-constph.xml` leave no such pair (below); with ff19SB's own charges, which switch the
-backbone too, two lysines share ten, a histidine followed by a cysteine four.
+of `ff19SB-constph.xml` leave no such pair between two side chains (below), and one, CA with CA, in a dipeptide that
+is titrated at both ends; with ff19SB's own charges, which switch the backbone too, two lysines share ten, a
+histidine followed by a cysteine four.
 
 ## Amber ff19SB
 
@@ -231,9 +233,9 @@ partner carries the torsions of a placement in which it is real, so its odd-peri
 torsion terms are those of the real proton with the opposite sign and cancel them, while the
 even terms add up. Within a protonated state the real proton's syn/anti balance is therefore
 Amber's constant-pH one rather than ff19SB's. For ACE-ASH-NME at the built geometry, turning the
-pair from syn to anti costs about 22 kJ/mol in the alchemical system, of which about 6.5 kJ/mol
-come from ff19SB's ASH and 15.6 kJ/mol from the dummy partner's torsions; the shipped force field
-gives the same. The vertex identity holds at every geometry, but the dummy terms depend on where
+pair from syn to anti costs about 19 kJ/mol in the alchemical system, of which 3.4 kJ/mol
+come from the acid itself and 15.6 kJ/mol from the dummy partner's torsions; with `amber10-constph.xml` it costs
+22 kJ/mol. The vertex identity holds at every geometry, but the dummy terms depend on where
 the real proton sits, so they do not drop out of the syn/anti populations.
 
 Reference free energies for this parameter set are bundled for OPC water, for the six side chains and the

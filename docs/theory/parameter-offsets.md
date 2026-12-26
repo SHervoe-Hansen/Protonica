@@ -156,11 +156,16 @@ through offsets is therefore handled correctly, which matters because a titratio
 change (see {doc}`../guide/net-charge` for the convention and its consequences).
 
 The one term OpenMM does not recompute from offsets is the Lennard-Jones long-range dispersion
-correction, which is evaluated once from the base parameters. This omission is immaterial for the
-shipped model, in which protonation changes only charge and never sigma or epsilon. The correction is
-then identical in every state and cancels from every energy difference, from every work increment, and
-hence from the acceptance. A future model that made the Lennard-Jones parameters state-dependent would
-need to disable the correction on the offset path.
+correction. It is evaluated once, when the context is created, from the parameters of the states that the
+sites start in. The states of `amber10-constph.xml` differ in charge alone, so the correction is identical in
+every state and cancels from every energy difference, from every work increment, and hence from the
+acceptance. In `ff19SB-constph.xml` a few atoms change sigma or epsilon as well, and the correction stays that of
+the initial states. It is then off by at most 0.05 kJ/mol per site at a 0.9 nm cutoff, and the calibration of the
+reference energies is off by the same amount (see {doc}`../guide/force-fields`).
+
+Offsets carry nonbonded parameters only. Where the states differ in bonded terms too, as those of ff19SB do,
+{mod}`protonica.stateterms` puts these terms into custom forces that read the same globals, so that one setting of
+$\boldsymbol\lambda$ moves everything that depends on the protonation state.
 
 ## Practical consequences
 
@@ -194,13 +199,16 @@ $$
 
 This holds for every term a protonation change touches, the real-space Coulomb sum, the PME reciprocal
 sum, the Ewald self-energy, the exclusion corrections, and the neutralizing-plasma term, because each is
-a quadratic form in the charges. It relies on protonation changing only charge: were sigma or epsilon
-$\lambda$-dependent, the Lennard-Jones terms would make $U$ a degree-13 polynomial instead. In the
-shipped model no state of any site differs from its reference in sigma or epsilon, for particles or for
-1-4 exceptions, so the quadratic form is exact and measurably so: a quadratic fit to $U(\lambda)$ on
+a quadratic form in the charges. It relies on protonation changing only charge, as it does in
+`amber10-constph.xml`: no state of any site differs from its reference in sigma or epsilon, for particles or for
+1-4 exceptions, so the quadratic form is exact and measurably so. A quadratic fit to $U(\lambda)$ on
 solvated lysozyme leaves a residual of $10^{-4}$ kJ/mol, which is mixed-precision noise.
 
-The corollary is that the work of one segment of width $d$ is exactly $d\,U'(\lambda) + d^2 C$, so the
+With `ff19SB-constph.xml` the Lennard-Jones and bonded parameters of a few atoms change too, and $U$ is a polynomial
+of higher degree. It stays close to a parabola: in solvated model compounds the largest distance from one along an
+edge is 0.4 kJ/mol for aspartate and 0.05 kJ/mol for histidine, cysteine and lysine.
+
+The corollary is that the work of one segment of width $d$ is $d\,U'(\lambda) + d^2 C$, so the
 price of a coarse $\lambda$ grid is $O(1/M)$ in the number of segments $M$ and nothing else about the
 split enters. The $\lambda$ grid therefore stops mattering once $M$ is large, and a perturbation step
 being cheap does *not* mean a switch should be divided into ever more segments. Measured across 4000
@@ -217,10 +225,12 @@ practical question, taken up in {doc}`../guide/titration-settings`.
 Those three evaluations are a property of where the segment runs rather than of the delivery. Driven
 from the host, the two energies the work increment needs are separate reads whose forces are then
 discarded, and the propagation that follows cannot reuse them. Executed inside the switching
-propagator's own program they are instead the evaluations the propagation performs anyway: the segment
-reads $U(\lambda_k, \mathbf{x}_k)$, which the previous segment's last force evaluation already
-computed, advances every switching global, reads $U(\lambda_{k+1}, \mathbf{x}_k)$, which is the
-evaluation the first velocity kick requires, and accumulates the difference. The work accumulation and
+propagator's own program they are instead the evaluations the propagation performs anyway. A perturbation
+at the coordinates $\mathbf{x}$ reads $U(\lambda_k, \mathbf{x})$, which the last force evaluation of the
+propagation before it already computed, advances every switching global, reads
+$U(\lambda_{k+1}, \mathbf{x})$, which is the evaluation that the first velocity kick of the propagation after it
+requires, and accumulates the difference. (That holds in the middle of a segment, where the default order has the
+perturbation, as well as at its start.) The work accumulation and
 the $\lambda$ advance then cost nothing measurable, and a switch costs what its own dynamics costs:
 measured on solvated lysozyme it runs at 617 microseconds per MD step against 611 for the bare
 velocity-Verlet propagator.

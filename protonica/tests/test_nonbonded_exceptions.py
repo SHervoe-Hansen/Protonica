@@ -298,6 +298,13 @@ def test_bind_rejects_cross_site_14_coupling():
 
     with pytest.raises(NotImplementedError, match="two different"):
         bindNonbondedExceptions(nb, _chain_topology(), [site_a, site_d])
+    # a charge product of zero does not say that another force has the pair; the caller does
+    a, d, _, sigma, epsilon = nb.getExceptionParameters(k14)
+    nb.setExceptionParameters(k14, a, d, 0.0, sigma, epsilon)
+    with pytest.raises(NotImplementedError, match="two different"):
+        bindNonbondedExceptions(nb, _chain_topology(), [site_a, site_d])
+    bindNonbondedExceptions(nb, _chain_topology(), [site_a, site_d], moved=[k14])
+    assert all(not state.exceptions for site in (site_a, site_d) for state in site.protonationStates)
 
 
 # ===========================================================================

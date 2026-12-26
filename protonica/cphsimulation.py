@@ -394,6 +394,67 @@ def _checkFreezeAgainstConstraints(freeze, system, topology, titrationSites):
                 f"fixed: freeze='solute'.")
 
 
+def _refuseUsedSystem(system) -> None:
+    """
+    Refuse a System that another simulation has prepared: its sites, their states and the globals that select
+    them are written into its forces, and into every copy made of it since.
+
+    Raises
+    ------
+    ValueError
+        If it is one.
+    """
+    for force in system.getForces():
+        if not hasattr(force, "getNumGlobalParameters"):
+            continue
+        names = [force.getGlobalParameterName(i) for i in range(force.getNumGlobalParameters())]
+        if any(name == SITES_PARAMETER or name.startswith(GLOBAL_PREFIX) for name in names):
+            raise ValueError(
+                "This System was made for another simulation, which has written its titration sites into it. A "
+                "System serves one simulation, and so does a copy that was made of it afterwards: call "
+                "createSystem() again.")
+
+
+def _refuseOtherCharges(system, titrationSites) -> None:
+    """
+    Refuse a System in which the charges of the titration sites stand in a second force.
+
+    A simulation switches the parameters of the System's first ``NonbondedForce``. A generalized Born force, or a
+    second nonbonded one, would keep those of the states that the System was built in, and the energy of every
+    other state would be wrong.
+
+    Raises
+    ------
+    NotImplementedError
+        If there is such a force.
+    """
+    atoms = {atom.index for site in titrationSites for state in site.protonationStates for atom in state.atoms}
+    switched = False
+    for force in system.getForces():
+        if isinstance(force, mm.NonbondedForce):
+            if not switched:
+                switched = True                          # the one that the simulation switches
+                continue
+            columns = (0, 2)                             # charge, sigma, epsilon
+        elif isinstance(force, mm.GBSAOBCForce):
+            columns = (0,)
+        elif isinstance(force, (mm.CustomGBForce, mm.CustomNonbondedForce)):
+            columns = [i for i in range(force.getNumPerParticleParameters())
+                       if force.getPerParticleParameterName(i).lower() in ("charge", "q")]
+        else:
+            continue
+        values = (force.getParticleParameters(atom)[column] for atom in atoms for column in columns)
+        if any(getattr(value, "_value", value) != 0 for value in values):
+            implicit = isinstance(force, (mm.GBSAOBCForce, mm.CustomGBForce))
+            raise NotImplementedError(
+                f"The System has a {type(force).__name__} that holds charges of the titration sites, besides its "
+                f"NonbondedForce. A simulation switches the NonbondedForce alone, so this force would keep the "
+                f"protonation states that the System was built in. " + (
+                    "Implicit solvent is not supported: leave its file out of the force field, and solvate the "
+                    "structure in explicit water." if implicit else
+                    "Put the charges and Lennard-Jones parameters of the sites into one NonbondedForce."))
+
+
 def _checkFreezeAgainstMoveSet(freeze, moveSet):
     """Reject ``freeze=None`` when the move set can propose a geometry-dependent transfer.
 
@@ -993,12 +1054,17 @@ class CpHSimulation(Simulation):
             if ``seed`` is negative or ``titrationInterval`` is less than one;
             if ``platformProperties`` come without a ``platform``, or the device of the platform that is
             named computes in single precision only (a GPU of Apple) and they do not ask for that;
+            if ``system`` was made for another simulation, or is a copy of one that was;
             if a titration site does not fit ``topology``: its residue index is no residue of the
             topology, an atom of one of its states is not the atom of that name in that residue (the
             sites were taken before the structure was last changed), the residue holds an atom that
             the states do not name, or one name for two atoms, or a state names an atom twice; if a
             titration site is one that another simulation was given; if the simulation cannot start
             from ``state`` (see :meth:`loadState`).
+        NotImplementedError
+            If ``system`` holds charges or Lennard-Jones parameters of the titration sites in a second force
+            besides its ``NonbondedForce``, the generalized Born force of an implicit solvent above all: the
+            simulation switches the ``NonbondedForce`` alone.
         """
         seed = _resolveSeed(seed)
         decisions, dynamicsSeed = _seedStreams(seed)
@@ -1035,6 +1101,8 @@ class CpHSimulation(Simulation):
             _checkSitesAgainstTopology(topology, titrationSites)
         _checkFreezeAgainstConstraints(freeze, system, topology, titrationSites)
         _refuseTakenSites(titrationSites)
+        _refuseUsedSystem(system)
+        _refuseOtherCharges(system, titrationSites)
         if not len(titrationSites):
             warnings.warn(
                 "This simulation is given no titration site, so its sweeps change nothing. "
@@ -1059,17 +1127,6 @@ class CpHSimulation(Simulation):
                     "The titration sites switch bonded terms or Lennard-Jones parameters with "
                     "their state; the hybrid engine decides its moves on the solute's nonbonded "
                     "energy alone and supports charge-only protonation states.")
-            for i in range(system.getNumForces()):
-                force = system.getForce(i)
-                if isinstance(force, mm.NonbondedForce) or not hasattr(force, "getNumGlobalParameters"):
-                    continue
-                if any(force.getGlobalParameterName(j).startswith(GLOBAL_PREFIX)
-                       for j in range(force.getNumGlobalParameters())):
-                    raise NotImplementedError(
-                        f"{force.getName() or type(force).__name__} carries state-dependent terms "
-                        "of the protonation states (protonica.stateterms); the hybrid engine decides "
-                        "its moves on the solute's nonbonded energy alone and does not support "
-                        "them.")
             for site in titrationSites:
                 for atom_index in {a.index for s in site.protonationStates for a in s.atoms
                                    if a.index is not None}:
@@ -1139,12 +1196,11 @@ class CpHSimulation(Simulation):
         # pairs shared by two sites, move into custom forces that read the same globals as the
         # offsets below (a no-op for a force field whose states differ in their charges only).
         if topology is not None:
-            attachStateDependentTerms(system, topology, titrationSites)
+            replaced = attachStateDependentTerms(system, topology, titrationSites)
+            bindNonbondedExceptions(nonbondedForce, topology, titrationSites, moved=replaced.movedExceptions())
         elif hasStateDependentTerms(titrationSites):
             raise ValueError("The titration sites switch bonded terms with their state, which needs "
                              "the topology; pass topology=.")
-        if topology is not None:
-            bindNonbondedExceptions(nonbondedForce, topology, titrationSites)
         lambdas = ProtonationLambdas(titrationSites)
         lambdas.register(nonbondedForce)
         # Beside the globals that hold the states, one that says whose states they are: a number

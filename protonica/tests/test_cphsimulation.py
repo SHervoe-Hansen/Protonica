@@ -1,3 +1,4 @@
+import copy
 import dataclasses
 import math
 import warnings
@@ -409,6 +410,48 @@ def test_a_constraint_between_an_atom_that_is_held_and_one_that_moves_is_refused
         assert mm.XmlSerializer.serialize(system) == before
     else:
         build()
+
+
+def _forceOfCharges(kind, charges):
+    """A force besides the NonbondedForce, over the particles of ``dummy_system``, that holds ``charges``."""
+    if kind == "wells":                                   # a second Lennard-Jones part, without charges
+        force = mm.NonbondedForce()
+        add = lambda q: force.addParticle(0.0, 1.0, abs(q))
+    elif kind == "NonbondedForce":
+        force = mm.NonbondedForce()
+        add = lambda q: force.addParticle(q, 1.0, 0.0)
+    elif kind == "GBSAOBCForce":
+        force = mm.GBSAOBCForce()
+        add = lambda q: force.addParticle(q, 0.15, 0.8)
+    else:
+        force = mm.CustomGBForce() if kind == "CustomGBForce" else mm.CustomNonbondedForce("charge1*charge2/r")
+        force.addPerParticleParameter("radius")           # which no state changes
+        force.addPerParticleParameter("charge" if kind == "CustomNonbondedForce" else "q")
+        add = lambda q: force.addParticle([0.15, q])
+    for charge in charges:
+        add(charge)
+    return force
+
+
+@pytest.mark.parametrize("kind, advice", [
+    ("GBSAOBCForce", "Implicit solvent is not supported"), ("CustomGBForce", "Implicit solvent is not supported"),
+    ("NonbondedForce", "into one NonbondedForce"), ("CustomNonbondedForce", "into one NonbondedForce"),
+    ("wells", "into one NonbondedForce")])
+def test_a_second_force_that_holds_the_charges_of_a_site_is_refused(dummy_system, dummy_titration_sites, kind, advice):
+    # The simulation switches the NonbondedForce alone. The other one would stay in the states that the
+    # System was built in, and nothing would tell.
+    def build(system):
+        return CpHSimulation(None, system, createCpHMDIntegrator(), dummy_titration_sites,
+                             platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
+
+    system = copy.deepcopy(dummy_system)
+    system.addForce(_forceOfCharges(kind, [0.0, -0.4, 0.0, 0.0]))       # atom 1 is one of the site
+    before = mm.XmlSerializer.serialize(system)
+    with pytest.raises(NotImplementedError, match=f"a {'NonbondedForce' if kind == 'wells' else kind} that holds.*{advice}"):
+        build(system)
+    assert mm.XmlSerializer.serialize(system) == before
+    dummy_system.addForce(_forceOfCharges(kind, [0.0, 0.0, 0.3, -0.3]))  # and these are not
+    build(dummy_system)
 
 
 def test_cphsimulation_gives_a_plain_integrator_the_on_device_switch():

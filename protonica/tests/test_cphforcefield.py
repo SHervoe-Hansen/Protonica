@@ -297,6 +297,8 @@ import xml.etree.ElementTree as ET             # noqa: E402
 
 from openmm import app                         # noqa: E402
 
+import protonica                               # noqa: E402
+
 from protonica.cphforcefield import _dataDirectories   # noqa: E402
 
 _DATA = os.path.join(_ROOT, "protonica", "data")
@@ -1025,3 +1027,22 @@ def test_a_state_names_every_atom_of_its_template_and_no_other(tmp_path):
         for residue in shipped.listTitratableResidues():
             atoms = {atom.name for atom in shipped._templates[residue].atoms}
             assert all({atom.name for atom in state.atoms} == atoms for state in shipped.getResidueStates(residue))
+
+
+def test_bonds_that_a_file_gives_by_the_numbers_of_the_atoms_are_read_too(tmp_path):
+    # OpenMM's older Amber files have them so, amber99sbildn.xml and those of its time: a titratable residue
+    # added to one of them needs the bonds for the terms of its states.
+    root = ET.parse(os.path.join(os.path.dirname(protonica.__file__), "data", "ff19SB-constph.xml")).getroot()
+    for residue in root.find("Residues"):
+        number = {atom.get("name"): str(i) for i, atom in enumerate(residue.findall("Atom"))}
+        for bond in residue.findall("Bond"):
+            bond.attrib = {"from": number[bond.get("atomName1")], "to": number[bond.get("atomName2")]}
+        for bond in residue.findall("ExternalBond"):
+            bond.attrib = {"from": number[bond.get("atomName")]}
+    ET.ElementTree(root).write(tmp_path / "numbered.xml")
+    numbered, named = CpHForceField(str(tmp_path / "numbered.xml")), CpHForceField("ff19SB-constph.xml")
+    for residue in ("AS4", "CYS"):
+        for one, other in zip(numbered.getResidueStates(residue), named.getResidueStates(residue), strict=True):
+            assert one.torsions and one.cmap is not None
+            assert ([one.atoms, one.bonds, one.angles, one.torsions, repr(one.cmap)]
+                    == [other.atoms, other.bonds, other.angles, other.torsions, repr(other.cmap)])

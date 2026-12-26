@@ -171,7 +171,7 @@ def _bound_context(system, topology, sites, replaced=None):
     if replaced is not None:
         replaced.append(terms)
     nb = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
-    bindNonbondedExceptions(nb, topology, sites)
+    bindNonbondedExceptions(nb, topology, sites, moved=terms.movedExceptions())
     lambdas = ProtonationLambdas(sites)
     lambdas.register(nb)
     ctx = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtosecond), REFERENCE)

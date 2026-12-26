@@ -203,15 +203,15 @@ class ProtonationState:
         that define no such exceptions. Kept in the same order across every state of a site,
         so the writers can zip the from/to lists during an NCMC switch.
     referenceEnergy : float
-        Reference free energy ``g_k`` for this state (from the XML force field).
-        Note: these values are not yet calibrated for the explicit-solvent model and
-        are currently all ``0.0``; see the project notes on reference energies.
+        The ``g_k`` of the ``<State>`` in the force-field file, ``0.0`` in both bundled ones. Nothing
+        reads it: the reference energies that decide the moves come from a table
+        (:class:`~protonica.referenceenergies.ReferenceEnergies`).
     protonCount : int
         Number of titratable protons present in this state.
     bonds, angles, torsions : list of BondTerm / AngleTerm / TorsionTerm
         The bonded terms the residue's atoms take part in while in this state, by atom names.
-        Empty for a force field whose states differ in their charges only (the shipped
-        constant-pH force field); filled by the force field when a state changes atom types
+        Empty for a force field whose states differ in their charges only
+        (``amber10-constph.xml``); filled by the force field when a state changes atom types
         (see :meth:`protonica.cphforcefield.CpHForceField.getResidueStates`), in which case the
         terms whose parameters differ between states are switched along with the charges
         (:mod:`protonica.stateterms`).
@@ -588,115 +588,22 @@ class TitrationSite:
 
 class TitrationData:
     """
-    Lightweight, indexed accessor over a collection of :class:`TitrationSite` objects.
-
-    ``TitrationData`` wraps a list of titration sites (those of
-    :meth:`protonica.modeller.CpHModeller.getTitrationSites`, say) and
-    exposes convenient ``(siteIndex, stateIndex)`` lookups of the per-state charges,
-    reference energies, proton counts, and atom indices. It is a thin metadata accessor
-    over the same sites the Monte Carlo proposal and NCMC kernels use -- those read the
-    ``protonationStates`` directly rather than through these accessors. It does not modify
-    the OpenMM ``System``; it only organizes existing metadata for fast access.
+    The titration sites of a simulation, as a move set is given them.
 
     Parameters
     ----------
     titrationSites : list of TitrationSite
-        The titratable residues (with their protonation states) to manage.
+        The titratable residues with their protonation states (those of
+        :meth:`protonica.modeller.CpHModeller.getTitrationSites`, say).
 
     Attributes
     ----------
     titrationSites : list of TitrationSite
-        The wrapped titration sites, in the order supplied.
+        The same, in the order supplied.
     """
 
     def __init__(self, titrationSites: List[TitrationSite]) -> None:
         self.titrationSites = titrationSites
-
-    def getNumSites(self) -> int:
-        """
-        Return the number of titration sites.
-
-        Returns
-        -------
-        int
-            ``len(self.titrationSites)``.
-        """
-        return len(self.titrationSites)
-
-    def getAtomIndices(self, siteIndex: int) -> List[Optional[int]]:
-        """
-        Return the topology atom indices for a site.
-
-        Parameters
-        ----------
-        siteIndex : int
-            Index of the titration site.
-
-        Returns
-        -------
-        list of int
-            Atom indices for the site (``None`` entries until bound to a topology).
-        """
-        return self.titrationSites[siteIndex].getAtomIndices()
-
-    def getCharges(self, siteIndex: int, stateIndex: int) -> List[float]:
-        """
-        Return the per-atom partial charges of a given state of a site.
-
-        Parameters
-        ----------
-        siteIndex : int
-            Index of the titration site.
-        stateIndex : int
-            Index of the protonation state within that site.
-
-        Returns
-        -------
-        list of float
-            Partial charges, in the site's atom order.
-        """
-        state = self.titrationSites[siteIndex].protonationStates[stateIndex]
-        return [atom.nonbondedParams.charge for atom in state.atoms]
-
-    def getReferenceEnergy(self, siteIndex: int, stateIndex: int) -> float:
-        """
-        Return the per-state ``g_k`` carried on the constant-pH force-field XML ``<State>``.
-
-        Parameters
-        ----------
-        siteIndex : int
-            Index of the titration site.
-        stateIndex : int
-            Index of the protonation state within that site.
-
-        Returns
-        -------
-        float
-            The state's ``g_k`` as read from the force-field XML. This is a placeholder
-            (``0.0`` for every shipped state) and is **not** the calibrated reference free
-            energy the sampler applies: the acceptance criterion uses the per-proton
-            ``Delta G_ref`` loaded from ``data/reference_energies/`` by
-            :class:`~protonica.titration.TitrationManager`, not this field.
-        """
-        return self.titrationSites[siteIndex].protonationStates[stateIndex].referenceEnergy
-
-    def getProtonCount(self, siteIndex: int, stateIndex: int) -> int:
-        """
-        Return the proton count of a given state of a site.
-
-        Parameters
-        ----------
-        siteIndex : int
-            Index of the titration site.
-        stateIndex : int
-            Index of the protonation state within that site.
-
-        Returns
-        -------
-        int
-            Number of titratable protons in the state.
-        """
-        return self.titrationSites[siteIndex].protonationStates[stateIndex].protonCount
 
 
 # ---------------------------------------------------------------------------
@@ -811,8 +718,7 @@ def favouredState(site: TitrationSite, pKaMap: Dict[str, Any], pH: float) -> int
     return weights.index(max(weights))
 
 
-#: The shipped constant-pH force field (the name of its XML file), which the shipped reference free
-#: energies are calibrated for.
+#: The bundled constant-pH force field whose states differ in their charges only (the name of its XML file).
 SHIPPED_FORCE_FIELD = "amber10-constph.xml"
 
 #: What the file name of a bundled constant-pH force field ends with. A state read from one of

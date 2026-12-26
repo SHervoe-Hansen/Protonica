@@ -915,8 +915,10 @@ class CpHForceField(ForceField):
         atom_elems = element.findall('Atom')
         names = [a.get('name') for a in atom_elems]
         template_types = {a.get('name'): a.get('type') for a in atom_elems}
-        bonds = [(b.get('atomName1'), b.get('atomName2')) for b in element.findall('Bond')]
-        external = [b.get('atomName') for b in element.findall('ExternalBond')]
+        # The older files of OpenMM name the atoms of a bond by their numbers.
+        bonds = [(b.get('atomName1') or names[int(b.get('from'))], b.get('atomName2') or names[int(b.get('to'))])
+                 for b in element.findall('Bond')]
+        external = [b.get('atomName') or names[int(b.get('from'))] for b in element.findall('ExternalBond')]
         if not external or not set(external) <= {"C", "N"} or len(set(external)) != len(external):
             raise NotImplementedError(
                 f"{resName}: per-state bonded terms are derived in a peptide-capped compound, which "

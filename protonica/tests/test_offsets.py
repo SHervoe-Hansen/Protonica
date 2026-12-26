@@ -21,6 +21,7 @@ parameters baked in (Reference platform = double precision = exact). Coverage:
   energy matches a freshly built context, an NCMC switch's work telescopes to Delta U, and
   the titration sweeps run.
 """
+import copy
 import math
 
 import numpy as np
@@ -366,17 +367,20 @@ def test_register_rejects_a_force_that_already_carries_the_globals():
 
 
 def test_sharing_one_system_across_two_simulations_is_refused():
-    # The user-facing form of the same mistake. Built without a topology, so the second build
-    # reaches the offset registration; with a topology it fails even earlier, because the first
-    # build left the base parameters on the reference state and the 1-4 scale can no longer be
-    # recovered from them. Either way, sharing a System across builds is rejected, not silently
-    # double-registered.
+    # The user-facing form of the same mistake. A copy is no way around it: the sites are written into the
+    # forces. It is said before anything else is looked at or changed.
     system, _ = _make_system(_SITE_STATES[0])
     CpHSimulation(None, system, createCpHMDIntegrator(), [_site()], platform=_REF,
                   referenceEnergies=ReferenceEnergies())
-    with pytest.raises(ValueError, match="own System"):
-        CpHSimulation(None, system, createCpHMDIntegrator(), [_site()], platform=_REF,
-                      referenceEnergies=ReferenceEnergies())
+    byHand, nb = _make_system(_SITE_STATES[0])
+    ProtonationLambdas([_site()]).register(nb)
+    without, _ = _make_system(_SITE_STATES[0])                  # one of a simulation that titrates nothing
+    with pytest.warns(UserWarning, match="no titration site"):
+        CpHSimulation(None, without, createCpHMDIntegrator(), [], platform=_REF, referenceEnergies=ReferenceEnergies())
+    for used in (system, copy.deepcopy(system), byHand, without):
+        with pytest.raises(ValueError, match=r"made for another simulation.*call createSystem\(\) again"):
+            CpHSimulation(None, used, createCpHMDIntegrator(), [_site()], platform=_REF,
+                          referenceEnergies=ReferenceEnergies())
 
 
 # ---------------------------------------------------------------------------

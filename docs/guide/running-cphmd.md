@@ -118,8 +118,8 @@ belong to the temperature they were calibrated at (see {doc}`titration-settings`
 
 The `System`, the integrator and the titration sites serve one simulation. A second one in the same script, a replicate
 or one at another pH, gets new ones: `createSystem(...)`, `LangevinMiddleIntegrator(...)` and
-`modeller.getTitrationSites()` are called again. (A copy of a `System` that was in a simulation is one to be careful
-with: a random number seed that the script set on the integrator is on its thermostat and its barostat too.)
+`modeller.getTitrationSites()` are called again. (A `System` that was in a simulation is refused, and so is a copy of
+it: the states of the sites are written into its forces.)
 
 (platform-and-precision)=
 A script that names no platform gets the fastest one there is, as in any OpenMM simulation. What differs is the
