@@ -58,6 +58,7 @@ Protonica is an early version: names and defaults may still change from one rele
   $\Delta G_\text{ref}$ calibration.
 - The {doc}`api/index`, generated from the source, documents the classes and functions that a script uses, by
   task.
+- {doc}`changelog` lists what is new in each version and what is not there yet. For questions and problems see {doc}`contributing`.
 - To cite Protonica, see the file [`CITATION`](https://github.com/SHervoe-Hansen/Protonica/blob/main/CITATION).
 
 ```{toctree}
@@ -96,4 +97,12 @@ theory/index
 
 api/index
 internals/index
+```
+
+```{toctree}
+:hidden:
+:caption: About
+
+changelog
+contributing
 ```

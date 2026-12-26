@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 #: Protonica version.
-__version__ = "0.1.0"
+__version__ = "0.9.0.dev0"
 
 #: Absolute path to the bundled data directory, holding the constant-pH force field, the
 #: model-compound PDBs, the experimental reference pKa, and the calibrated reference energies.

@@ -49,6 +49,7 @@ setup(
     author="Stefan Hervø-Hansen",
     author_email="stefan@cheng.es.osaka-u.ac.jp",
     url=_url,
+    project_urls={"Issues": f"{_url}/issues", "Changelog": f"{_url}/blob/main/CHANGELOG.md"},
     license="MIT",
     packages=find_packages(include=["protonica", "protonica.*"],
                            exclude=["protonica.tests", "protonica.tests.*"]),
@@ -69,11 +70,12 @@ setup(
     # TitrationCurves.plot() draws with matplotlib.
     extras_require={"remd": ["mpi4py"], "plot": ["matplotlib"]},
     classifiers=[
-        "Development Status :: 3 - Alpha",
+        "Development Status :: 4 - Beta",
         "Intended Audience :: Science/Research",
         "License :: OSI Approved :: MIT License",
         "Programming Language :: Python :: 3",
         "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.14",
         "Topic :: Scientific/Engineering :: Chemistry",
         "Topic :: Scientific/Engineering :: Physics",
     ],

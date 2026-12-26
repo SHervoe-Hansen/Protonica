@@ -194,6 +194,12 @@ Among them are the *anniversary systems*: each year, on the anniversary of the p
 version of the code. The first of these (2026) is a constant-pH titration of hen egg-white lysozyme
 (HEWL) across the range pH 0–10, from which the per-residue p*K*ₐ are recovered.
 
+## Questions and problems
+
+Please open an [issue](https://github.com/SHervoe-Hansen/Protonica/issues). [`CONTRIBUTING.md`](CONTRIBUTING.md) says what to
+put into it, and how to work on the code. [`CHANGELOG.md`](CHANGELOG.md) lists what is new in each version, and what is
+not there yet.
+
 ## Citing
 
 Protonica has no paper of its own yet. Until it has one, please cite the software, and OpenMM with it:

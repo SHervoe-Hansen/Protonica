@@ -13,7 +13,10 @@ Two force fields with protonation states ship with Protonica, each with referenc
 
 ff19SB is the recent one of the two. Its authors made it for OPC, and its chain ends titrate. amber10 with TIP3P is what the
 examples use, and what Amber's own constant-pH residues were made for. The {doc}`hybrid engine <hybrid-solvent>` needs it, and
-it is the faster of the two, because a water has three particles instead of four.
+it is the faster of the two, because a water has three particles instead of four. ff19SB has been calibrated and checked with model
+compounds, and no protein has been titrated with it so far.
+
+Arginine does not titrate in either: its pKa is near 14, so it is charged at every pH at which a protein is studied.
 
 ```python
 from protonica import CpHForceField
