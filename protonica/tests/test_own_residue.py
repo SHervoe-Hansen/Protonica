@@ -81,8 +81,9 @@ def test_the_hydrogens_of_a_residue_are_those_of_the_force_field_in_use(own):
 def test_definitions_of_the_hydrogens_that_were_loaded_are_used(own, monkeypatch):
     import protonica.modeller as modeller
     monkeypatch.setattr(app.Modeller, "_residueHydrogens", dict(app.Modeller._residueHydrogens))
-    monkeypatch.setattr(modeller, "_KNOWN_FROM_TEMPLATES", set())
+    monkeypatch.setattr(modeller, "_KNOWN_FROM_TEMPLATES", {})
     app.Modeller._residueHydrogens.pop("XYZ", None)
+    _capped().addTitratableHydrogens(CpHForceField(str(own / "my_ff.xml")), pH=None, platform=_REFERENCE)      # (from the template, until they are loaded)
     app.Modeller.loadHydrogenDefinitions(io.StringIO('<Residues><Residue name="XYZ"><H name="H" parent="N"/><H name="HA" parent="CA"/></Residue></Residues>'))
     with pytest.raises(ValueError, match="XYZ"):                     # (they lack three of the residue's)
         _capped().addTitratableHydrogens(CpHForceField(str(own / "my_ff.xml")), pH=None, platform=_REFERENCE)
@@ -97,7 +98,7 @@ def test_the_hydrogens_that_openmm_knows_are_left_to_it():
     assert {"DG", "DT", "G", "U", "CYS", "LYS"} <= names and "XYZ" not in modeller._knownToOpenMM()
     before = {name: app.Modeller._residueHydrogens.get(name) for name in names}
     modeller._defineHydrogens(CpHForceField("amber10-constph.xml"), names)
-    assert {name: app.Modeller._residueHydrogens.get(name) for name in names} == before and not names & modeller._KNOWN_FROM_TEMPLATES
+    assert {name: app.Modeller._residueHydrogens.get(name) for name in names} == before and not names & set(modeller._KNOWN_FROM_TEMPLATES)
 
 
 def test_a_name_that_no_one_knows_is_refused_with_those_that_are_known(own):

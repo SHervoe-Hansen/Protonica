@@ -122,8 +122,8 @@ def _isNucleotide(atoms: Iterable[Any]) -> bool:
     return any(atom.name == "C4'" for atom in atoms)
 
 
-# The residues whose hydrogens Modeller knows from the template of a force field and not from a file: another force field may have others.
-_KNOWN_FROM_TEMPLATES: Set[str] = set()
+# The hydrogens that Modeller has from the template of a force field and not from a file, by residue: another force field may have others.
+_KNOWN_FROM_TEMPLATES: Dict[str, Any] = {}
 
 
 @functools.lru_cache(maxsize=None)
@@ -136,13 +136,13 @@ def _knownToOpenMM() -> FrozenSet[str]:
 def _defineHydrogens(forcefield: CpHForceField, names: Iterable[str]) -> None:
     """Tell ``Modeller.addHydrogens`` of the hydrogens of residues that it has no definitions for, as their templates have them."""
     for name in sorted(set(names) - _knownToOpenMM()):
-        if name in app.Modeller._residueHydrogens and name not in _KNOWN_FROM_TEMPLATES:
+        if name in app.Modeller._residueHydrogens and app.Modeller._residueHydrogens[name] is not _KNOWN_FROM_TEMPLATES.get(name):
             continue
         atoms = forcefield._templates[name].atoms
         hydrogens = "".join(f"<H name={quoteattr(atom.name)} parent={quoteattr(atoms[atom.bondedTo[0]].name)}/>"
                             for atom in atoms if atom.element is not None and atom.element.symbol == "H" and atom.bondedTo)
         app.Modeller.loadHydrogenDefinitions(StringIO(f"<Residues><Residue name={quoteattr(name)}>{hydrogens}</Residue></Residues>"))
-        _KNOWN_FROM_TEMPLATES.add(name)
+        _KNOWN_FROM_TEMPLATES[name] = app.Modeller._residueHydrogens[name]
 
 # The constant-pH name every histidine maps to (the doubly-protonated form). Histidine needs
 # special handling when its hydrogens are added: OpenMM's hydrogen definitions are keyed on the
