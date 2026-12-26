@@ -118,9 +118,9 @@ def calibrateReferenceEnergies(
     Calibrate the reference deprotonation free energies of several model compounds.
 
     For each structure it builds a fresh solvated model-compound simulation
-    (:func:`buildSolvatedModelCompound`), runs the estimator (:func:`calibrateSite`, step
-    B) on every titratable site and -- when ``validate`` is set -- the validator (titration at
-    ``pH = pKa``, step A, which refines the value too if ``refineRounds`` is set). What comes back is
+    (:func:`buildSolvatedModelCompound`), estimates the free energies of every titratable site
+    (:func:`calibrateSite`) and, when ``validate`` is set, titrates each channel at ``pH = pKa``
+    (which moves its value too if ``refineRounds`` is set). What comes back is
     the table of reference energies that :class:`~protonica.cphsimulation.CpHSimulation` takes as
     ``referenceEnergies=``, by the key of each site (``AS4``, ``HIP``, ``NTERM``): the refined
     value of a channel if it has one, else the estimate. ``table.save("my.json")`` writes
@@ -132,11 +132,8 @@ def calibrateReferenceEnergies(
     and the model from the engine. ``forcefield=``, ``waterModel=`` and ``model=`` give a label
     where the data has none, for a constant-pH force field of your own above all.
 
-    The interface is deliberately a plain ``{name: structure}`` mapping and a per-site loop, so
-    it generalizes beyond amino acids: a small molecule / ligand with one or more titratable
-    groups slots in as another entry once the modeller can make its site(s). The free-energy
-    machinery is already species-agnostic; only the model-compound build is residue-specific
-    today.
+    A residue of your own is an entry like the others, once the force field has its states: give its
+    model pKa with ``pKas=``.
 
     Parameters
     ----------
@@ -150,9 +147,9 @@ def calibrateReferenceEnergies(
     protocol : CalibrationProtocol or str, optional
         The schedule, or the name of a :meth:`~CalibrationProtocol.preset`. The default is ``"standard"``.
     validate : bool, default=False
-        Also run the validator (A): titrate each channel at ``pH = pKa``, where a right reference
+        Titrate each channel at ``pH = pKa`` as well, where a right reference
         energy gives ``fractionProtonated`` 0.5. Adds a full constant-pH run per channel, or one for
-        each round of ``refineRounds``, so it is much more expensive than the estimator alone.
+        each round of ``refineRounds``, so it is much more expensive than the estimate alone.
     refineRounds : int, default=0
         With ``validate``, the number of rounds in which a channel is titrated and its value moved by
         what the titration finds. ``0`` titrates it once and keeps the estimate, so the titration only
@@ -245,7 +242,7 @@ def calibrateReferenceEnergies(
     from ..cphsimulation import _checkedEngine                 # local: no top-level cphsimulation cycle
     from ..hybrid import HybridGBEngine
 
-    protocol, pKas = _protocolOf(protocol), _checkedPKas(pKas)
+    protocol, pKas = _protocolOf(protocol), _checkedPKas(pKas, forcefieldFiles)
     solvation = dict(solvation or {})
     twice = [name for name in ("neutralize", "temperature", "pressure", "ionicStrength", "platform",
                                "platformProperties") if name in solvation]
@@ -281,7 +278,7 @@ def calibrateReferenceEnergies(
 
     for name, path in structures.items():
         if verbose:
-            print(f"[calibrate] {name}: building and solvating {path} ...")
+            print(f"[calibrate] {name}: building and solvating {path} ...", flush=True)
         forcefield_obj = CpHForceField(forcefieldFiles[0])
         simulation = buildSolvatedModelCompound(
             _structureIn(path), forcefield_obj,
@@ -322,13 +319,13 @@ def calibrateReferenceEnergies(
                     f"holds one value for {residue}: that of the site which is calibrated last. "
                     f"Calibrate them apart to have both.", UserWarning, stacklevel=2)
             compounds[residue] = name
-        # Step B for every site first: a validation run (step A) proposes moves on every site of
+        # The estimates of every site first: a titration proposes moves on every site of
         # the structure, so each must have a value by then. The table starts blank; each channel
         # takes its fresh estimate, and only a value the caller supplied is left alone. The
-        # validator then injects the channel under test.
+        # titration then injects the channel under test.
         site_estimates = []
         for siteIndex, site in enumerate(simulation.titrationSites):
-            estimates = calibrateSite(simulation, protocol, siteIndex=siteIndex)  # step B
+            estimates = calibrateSite(simulation, protocol, siteIndex=siteIndex)
             waters = len(_watersOf(simulation.topology))
             boxes.update({(site.referenceKey, key): (waters / getattr(estimate, "volumeMean", math.nan), answers["waterModel"][-1])
                           for key, estimate in estimates.items()})
@@ -346,7 +343,7 @@ def calibrateReferenceEnergies(
 
             channels: Dict[str, ChannelCalibration] = {}
             for key, (deltaG, std) in estimates.items():
-                if validate:                                                          # step A
+                if validate:
                     channels[key] = _validate_and_refine(
                         simulation, transforms[key], deltaG, std,
                         simulation.getReferencePKa(site.referenceKey, proton=key),
@@ -359,14 +356,17 @@ def calibrateReferenceEnergies(
                 else:
                     channels[key] = ChannelCalibration(deltaG, std)
                 if verbose:
+                    from ..analysis import _ENOUGH_TRANSITIONS           # local: the analysis imports what a run does not need
                     cal = channels[key]
                     line = (f"[calibrate]   {site.referenceKey}:{key} = "
-                            f"{cal.deltaG:.2f} +/- {cal.std:.2f} kJ/mol (B)")
+                            f"{cal.deltaG:.2f} +/- {cal.std:.2f} kJ/mol")
                     if cal.fractionProtonated is not None:
-                        line += f"; f={cal.fractionProtonated:.3f} @pH=pKa"
+                        line += f"; {cal.fractionProtonated:.3f} protonated at pH = pKa"
+                        if cal.numTransitions is not None and cal.numTransitions < _ENOUGH_TRANSITIONS:
+                            line += f" (UNDER-SAMPLED: {cal.numTransitions} transitions)"
                     if cal.deltaGRefined is not None:
-                        line += f" -> refined {cal.deltaGRefined:.2f} kJ/mol (A)"
-                    print(line)
+                        line += f" -> refined {cal.deltaGRefined:.2f} kJ/mol"
+                    print(line, flush=True)
             results[site.referenceKey] = channels
 
     _tellStrangePKas(pKas, results)
@@ -396,5 +396,5 @@ def calibrateReferenceEnergies(
             for residue, channels in results.items():
                 for key, cal in channels.items():
                     print(f"[calibrate]   {residue}:{key} = {cal.value:.2f} kJ/mol")
-        print(f"[calibrate] {table!r}")
+        print(f"[calibrate] {table!r}", flush=True)
     return table

@@ -8,7 +8,7 @@ what differs; {doc}`../quickstart` shows it in one piece.
 |---|---|---|
 | Import | `from openmm.app import *` | `from protonica import *` as well |
 | Force field | `ForceField("amber14-all.xml", ...)` | `CpHForceField("amber10-constph.xml", "tip3p.xml")` |
-| Hydrogens | `modeller.addHydrogens(forcefield)` | `modeller.addTitratableHydrogens(forcefield)` |
+| Hydrogens | `addHydrogens(forcefield)` | `addTitratableHydrogens(forcefield)` |
 | Solvent, `System` | `addSolvent(...)`, `createSystem(...)` | the same; ions need a file of their own (below) |
 | Titration sites | | `modeller.getTitrationSites()`, after the last change to the structure |
 | Integrator | `LangevinMiddleIntegrator(...)` | the same; no other kind is taken |

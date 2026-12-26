@@ -6,8 +6,8 @@ The ``protonica`` command, for what is done with the files of a run once it is o
 
     protonica analyze "replica_*.pro" --out-prefix lysozyme  # titration curves, pKa values
     protonica demux "replica_*.xtc"                          # one trajectory per pH
-    protonica exchanges exchange.log                         # swap acceptance and round trips
-    protonica calibrate settings.toml                        # reference energies of a force field, as many jobs
+    protonica exchanges exchange.log                         # swap acceptance, round trips
+    protonica calibrate settings.toml                        # reference free energies
 
 ``protonica <command> --help`` describes a command. ``python -m protonica`` is the same, where the script is
 not on the path. Each of them is also a function: :meth:`protonica.analysis.TitrationCurves.fromLogs`,
@@ -17,6 +17,7 @@ not on the path. Each of them is also a function: :meth:`protonica.analysis.Titr
 
 import argparse
 import sys
+import warnings
 from importlib import import_module
 from typing import Optional, Sequence
 
@@ -40,7 +41,12 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "protonica") -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] in _COMMANDS:
         module, _ = _COMMANDS[argv[0]]
-        return import_module(f".{module}", __package__).main(argv[1:], prog=f"{prog} {argv[0]}")
+        # A warning is for the person at the terminal here, to whom the file and the line that it comes from say nothing.
+        usual, warnings.formatwarning = warnings.formatwarning, lambda message, *_, **__: f"warning: {message}\n"
+        try:
+            return import_module(f".{module}", __package__).main(argv[1:], prog=f"{prog} {argv[0]}")
+        finally:
+            warnings.formatwarning = usual
 
     parser = argparse.ArgumentParser(
         prog=prog, description="What is done with the files of a constant-pH run once it is over, and the calibration of a force field.",

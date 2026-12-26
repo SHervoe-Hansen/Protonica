@@ -13,6 +13,7 @@ import math
 import os
 import subprocess
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -493,6 +494,50 @@ def test_two_tables_are_equal_when_their_energies_and_their_metadata_are():
     assert twin == table and twin is not table
     twin.setReferenceEnergy("AS4", 5.0)
     assert twin != table and table.getReferenceEnergy("AS4") == -160.8
+
+
+def test_a_table_takes_over_the_values_of_another_for_its_own_water_density(tmp_path):
+    from protonica.calibration import ChannelCalibration
+    bundled = ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json")
+    own = ReferenceEnergies({"SEP": {"HA": 10.0, "HB": 20.0}, "CYS": -300.0}, forcefield="mine", waterModel="tip3p", model="charge_accumulation", temperature=298.15,
+                            waterDensity=bundled.waterDensity - 2.0, description="by hand")
+    own._calibrations = {"SEP": {"HA": ChannelCalibration(10.0, 0.1), "HB": ChannelCalibration(21.0, 0.2, 0.4, 20.0)}}
+    table, before = bundled.copy(), own.copy()
+    table.update(own)
+    # A deprotonation costs 2.2235 kJ/mol less for each water molecule more in a nm^3: those boxes held two less than the ones of the table.
+    assert table.getReferenceEnergy("SEP", "HA") == pytest.approx(10.0 - 4.447) and table.getReferenceEnergy("SEP", "HB") == pytest.approx(20.0 - 4.447)
+    assert table.getReferenceEnergy("CYS") == pytest.approx(-300.0 - 4.447) and table.getReferenceEnergy("LYS") == bundled.getReferenceEnergy("LYS")
+    measured = table.getChannelCalibration("SEP", "HB")
+    assert (measured.deltaG, measured.std, measured.deltaGRefined, measured.fractionProtonated) == (pytest.approx(21.0 - 4.447), 0.2, pytest.approx(20.0 - 4.447), 0.4)
+    assert table.getChannelCalibration("SEP", "HA").deltaGRefined is None
+    assert own == before and own.getChannelCalibration("SEP", "HB").deltaG == 21.0 and table.waterDensity == bundled.waterDensity
+    table.save(tmp_path / "both.json")
+    record, = ReferenceEnergies.load(tmp_path / "both.json").asDict()["metadata"]["updates"]
+    assert record == {"residues": ["SEP", "CYS"], "forcefield": "mine", "description": "by hand", "water_density": bundled.waterDensity - 2.0,
+                      "added_kJ_per_mol": pytest.approx(-4.447)}
+    # The sign is that of the offset of a box: at one density or the other, a run is corrected to one pKa.
+    from protonica.calibration._tables import _atOneDensity
+    assert _atOneDensity([(own.waterDensity, "tip3p"), (own.waterDensity + 4.0, "tip3p")])[1][0] == pytest.approx(-4.447)
+
+
+def test_a_table_does_not_take_what_belongs_to_another_run():
+    table = ReferenceEnergies({"CYS": -380.0}, waterModel="tip3p", model="charge_accumulation", temperature=298.15, waterDensity=32.0)
+    for name, other in (("waterModel is tip3p in this one, and opc", {"waterModel": "opc"}), ("model is charge_accumulation in", {"model": "hybrid_obc1"}),
+                        ("temperature is 298.15 in this one, and 310.0", {"temperature": 310.0})):
+        with pytest.raises(ValueError, match=f"One run cannot have both tables: {name}"):
+            table.update(ReferenceEnergies({"SEP": 1.0}, **other))
+    with pytest.raises(TypeError, match=r"update\(\) takes a table, not a str: ReferenceEnergies.load\(\) reads one"):
+        table.update("other.json")
+    assert table.getResidues() == ["CYS"]
+    with pytest.warns(UserWarning, match="Only one of the two tables says how much water") as caught:
+        table.update(ReferenceEnergies({"SEP": 1.0}))
+    assert table.getReferenceEnergy("SEP") == 1.0 and caught[0].filename == __file__
+    # (Those of the hybrid engine do not depend on the water of the box, and say nothing of it.)
+    hybrid = ReferenceEnergies.load("amber10_tip3p/hybrid_obc1.json")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        hybrid.update(ReferenceEnergies({"SEP": 1.0}, model=hybrid.model))
+    assert hybrid.getReferenceEnergy("SEP") == 1.0
 
 
 def test_the_residues_of_a_table_and_what_each_has_values_under_are_listed():

@@ -66,13 +66,22 @@ that is higher by the offset. A ladder of pH values is moved in the same way:
 ```python
 from protonica.calibration import boxOffset
 
-offset = boxOffset(simulation)      # once the box has settled at its density
+volumes = []                                     # once the box has settled
+for _ in range(100):
+    simulation.step(500)
+    volume = simulation.context.getState().getPeriodicBoxVolume()
+    volumes.append(volume.value_in_unit(nanometer**3))
+offset = boxOffset(simulation, volume=sum(volumes)/len(volumes))
 simulation.pH = 7.0 + offset
 ```
 
+(In the box of a protein the volume of one moment, `boxOffset(simulation)`, would do as well, to some hundredths. In that of a small compound it
+fluctuates by 1.3 %, which is worth 0.16 pH units.)
+
 **Logs that say nothing of the box** are not corrected, and a line under the table says that. Give them the offset:
 `TitrationCurves.fromLogs("*.pro", boxOffset=1.1)`, or `--box-offset 1.1`. For a simulation built as the run was it is
-`boxOffset(simulation, volume=...)`, with the mean volume of the run. By hand it is `0.390*(32.3 - waters/volume)` with
+`boxOffset(simulation, volume=...)`, with the mean volume of the run, which is in the output of a `StateDataReporter(..., volume=True)` and
+in the box vectors of the trajectory. By hand it is `0.390*(32.3 - waters/volume)` with
 amber10 in TIP3P, and the volume in nm³. For a run with the {doc}`hybrid engine <hybrid-solvent>` it is 0: that engine decides
 its moves by energies in implicit solvent, which have no such offset.
 

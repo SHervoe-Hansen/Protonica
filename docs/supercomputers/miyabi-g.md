@@ -148,7 +148,7 @@ three minutes. Give it a directory of its own: the driver goes on with a run tha
 cd "$PBS_O_WORKDIR"                   # PBS starts the job in $HOME
 source ~/.bashrc                      # conda's init block
 conda activate protonica
-export UCX_WARN_UNUSED_ENV_VARS=n     # silences a harmless UCX warning every rank prints otherwise
+export UCX_WARN_UNUSED_ENV_VARS=n     # silences a harmless warning of UCX on every rank
 
 NODES=$(wc -l < "$PBS_NODEFILE")      # one line per node with mpiprocs=1
 echo "$NODES node(s) x 1 GH200 -> $NODES replicas, one per node:"; cat "$PBS_NODEFILE"
@@ -171,9 +171,10 @@ sed -e 's/^ladder = .*/ladder = [2, 6]/' \
 ( sleep 45; echo "=== compute apps on $(hostname) at 45 s ==="
   nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv ) &
 SECONDS=0
-mpirun -n "$NODES" python -m mpi4py run_ph_remd_test.py | tee mpirun.out     # same line as production
+# the launch line of the production job
+mpirun -n "$NODES" python -m mpi4py run_ph_remd_test.py | tee mpirun.out
 wait
-echo "=== replica -> GPU/node (must be $NODES different lines, one per node); the run took $SECONDS s ==="
+echo "=== the GPUs of the replicas: $NODES different lines, one per node ($SECONDS s) ==="
 grep -o 'GPU 0 of [^ ,]*' mpirun.out | sort | uniq -c
 ```
 

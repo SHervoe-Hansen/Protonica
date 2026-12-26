@@ -53,9 +53,9 @@ why. Logs that were written before Protonica recorded the offset have to be told
 
 - The reference energies are supplied with Protonica, calibrated for the amber10/TIP3P force field
   (`protonica/data/reference_energies/amber10_tip3p/charge_accumulation.json`). To substitute your own,
-  whether from a longer calibration or for a different force field or water model, generate a table with
-  `dev/calibration/run_calibration.py` and pass it to the simulation in `run_hewl.py`:
-  `CpHSimulation(..., referenceEnergies="reference_energies.json")`.
+  whether from a longer calibration or for a different force field or water model, make a table with
+  `protonica calibrate` (the user guide's page on calibration, `docs/guide/calibration.md`) and pass it to the
+  simulation in `run_hewl.py`: `CpHSimulation(..., referenceEnergies="reference_energies.json")`.
 - The 18 titratable sites (7 Asp, 2 Glu, 1 His, 5 Lys, 3 Tyr) are located automatically; the eight
   disulfide-bonded cysteines are excluded, and so is Lys1, at the N-terminus, whose side chain Protonica
   has no states for (it stays charged, as do the termini, which are not treated as titratable).

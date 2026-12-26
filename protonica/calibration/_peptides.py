@@ -37,7 +37,8 @@ def buildPeptide(sequence: Sequence[str], *, residueFiles: Optional[Mapping[str,
     begins with, adds the hydrogens, and the minimization in water relaxes the rest. A residue of your own needs a structure file that
     has it (an entry of the Protein Data Bank, say) and its bonds, from that file or from the force field::
 
-        peptide = buildPeptide(["ACE", "SEP", "NME"], residueFiles={"SEP": "1abc.pdb"}, forcefield=CpHForceField("my_ff.xml"))
+        peptide = buildPeptide(["ACE", "SEP", "NME"], residueFiles={"SEP": "1abc.pdb"},
+                               forcefield=CpHForceField("my_ff.xml"))
         with open("ACE-SEP-NME.pdb", "w") as file:
             PDBFile.writeFile(peptide.topology, peptide.positions, file, keepIds=True)
 

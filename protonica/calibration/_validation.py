@@ -3,6 +3,7 @@ The validator: a model compound titrated at its pKa, where half of it should be 
 """
 import dataclasses
 import math
+import re
 import sys
 import warnings
 from dataclasses import dataclass
@@ -19,7 +20,7 @@ from ._box import _boxOf
 from ._channels import Transformation, _channelKeys, identifyTransformations
 from ._charging import CalibrationProtocol, _protocolOf
 from ._compounds import _checkedPKas, _setPKas, _structureIn, _tellStrangePKas, buildSolvatedModelCompound
-from ._windows import KeptPieces, fingerprintOf
+from ._windows import KeptPieces, fingerprintOf, fixedVolumeOf
 
 if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
     from ..cphsimulation import CpHSimulation
@@ -75,13 +76,19 @@ def titrationFraction(simulation: "CpHSimulation", transform: Transformation,
     float
         The fraction, in ``[0, 1]``, or ``nan`` if the site was in neither form at any sample.
     """
+    held = _heldAt(simulation, transform, referenceEnergy, pH, protocol, siteIndex)
+    return sum(held) / len(held) if held else math.nan
+
+
+def _heldAt(simulation: "CpHSimulation", transform: Transformation, referenceEnergy: float, pH: float, protocol: CalibrationProtocol, siteIndex: int) -> List[bool]:
+    """Whether the compound held the proton, at each sample of :func:`titrationFraction` that counts."""
     site = simulation.titrationSites[siteIndex]
     simulation.setReferenceEnergy(site.referenceKey, float(referenceEnergy), proton=transform.key)
 
     simulation.pH = pH
     protonated, deprotonated = _formsOf(site, transform)
 
-    held = lost = 0
+    held = []
     # States set by hand since the last sweep reach the Context here, as at the start of any
     # run; step() below would run the first dynamics without them.
     simulation.run(0)
@@ -89,9 +96,9 @@ def titrationFraction(simulation: "CpHSimulation", transform: Transformation,
         # Its own cadence, whatever the simulation's titrationInterval is: dynamics, then a sweep.
         simulation.step(protocol.validationMDSteps)
         simulation.titrate()
-        held += site.currentState in protonated
-        lost += site.currentState in deprotonated
-    return held / (held + lost) if held + lost else math.nan
+        if site.currentState in protonated or site.currentState in deprotonated:
+            held.append(site.currentState in protonated)
+    return held
 
 
 def refineReferenceEnergy(referenceEnergy: float, fractionProtonated: float,
@@ -142,27 +149,28 @@ def refineReferenceEnergy(referenceEnergy: float, fractionProtonated: float,
 @dataclass
 class ChannelCalibration:
     """
-    The calibration of one titratable channel: the estimator result and, when run, the
-    titration validation and refined value.
+    The calibration of one titratable channel: the estimate and, if it was titrated, what came of that.
 
     Attributes
     ----------
     deltaG : float
-        Estimator (B) macrostate charging free energy ``G(A-) - G(AH)``, in kJ/mol. In a table it is given for the
+        The estimate of ``G(A-) - G(AH)``, in kJ/mol. In a table it is given for the
         water density that the table names, and not for that of the compound's own box.
     std : float
         Propagated bootstrap standard error of ``deltaG`` in kJ/mol (``nan`` if not bootstrapped). It
         is the estimate's, not that of ``deltaGRefined``.
     fractionProtonated : float, optional
-        Validator (A) result: the protonated fraction of the channel's two forms at ``pH = pKa`` in
-        the last validation round (:func:`titrationFraction`; target 0.5, ``nan`` if the run was in
-        neither form). ``None`` if not validated.
+        The protonated fraction of the channel's two forms at ``pH = pKa`` in
+        the last round of titration (:func:`titrationFraction`; it should be 0.5, and is ``nan`` if the run
+        was in neither form). ``None`` if it was not titrated.
     deltaGRefined : float, optional
         ``deltaG`` after the self-consistent refine toward 50/50, in kJ/mol; ``None`` if it was not
         refined, or could not be because the titration found one form only. It has the noise of the
         titration it comes from.
     pKa : float, optional
         The experimental pKa the channel was validated against.
+    numTransitions : int, optional
+        How often the last round of titration changed between the two forms. With fewer than thirty the fraction says little.
     """
 
     deltaG: float
@@ -170,6 +178,7 @@ class ChannelCalibration:
     fractionProtonated: Optional[float] = None
     deltaGRefined: Optional[float] = None
     pKa: Optional[float] = None
+    numTransitions: Optional[int] = None
 
     @property
     def value(self) -> float:
@@ -205,7 +214,7 @@ def _validate_and_refine(simulation: "CpHSimulation", transform: Transformation,
     transform : Transformation
         The channel being validated.
     deltaG, std : float
-        The estimator (B) charging free energy and its standard error (kJ/mol).
+        The estimated free energy and its standard error (kJ/mol).
     pKa : float
         Experimental pKa to titrate at.
     temperature : openmm.unit.Quantity or float
@@ -225,11 +234,11 @@ def _validate_and_refine(simulation: "CpHSimulation", transform: Transformation,
     """
     residue = simulation.titrationSites[siteIndex].referenceKey
     refined: Optional[float] = None
-    fraction = 0.0  # always overwritten below: the loop runs at least once (range >= 1)
+    fraction, held = 0.0, []  # always overwritten below: the loop runs at least once (range >= 1)
     for _ in range(refineRounds if refineRounds > 0 else 1):
         inForce = deltaG if refined is None else refined
-        fraction = titrationFraction(simulation, transform, inForce, pH=pKa,
-                                      protocol=protocol, siteIndex=siteIndex)
+        held = _heldAt(simulation, transform, inForce, pKa, protocol, siteIndex)
+        fraction = sum(held) / len(held) if held else math.nan
         if refineRounds > 0 and 0.0 < fraction < 1.0:
             refined = refineReferenceEnergy(inForce, fraction, temperature)
         elif refineRounds > 0:
@@ -242,7 +251,7 @@ def _validate_and_refine(simulation: "CpHSimulation", transform: Transformation,
                 f"off. Take more of them (CalibrationProtocol.validationIterations), or a better estimate.",
                 RuntimeWarning, stacklevel=3)
     simulation.setReferenceEnergy(residue, deltaG if refined is None else refined, proton=transform.key)
-    return ChannelCalibration(deltaG, std, fraction, refined, pKa)
+    return ChannelCalibration(deltaG, std, fraction, refined, pKa, sum(one != other for one, other in zip(held, held[1:])))
 
 
 @dataclass(frozen=True)
@@ -336,7 +345,7 @@ def _titrate(simulation: "CpHSimulation", pH: float, protocol: CalibrationProtoc
     pieces: List[Dict[str, np.ndarray]] = []
     if kept is not None:
         pieces = kept.read({
-            "system": fingerprintOf(simulation), "pH": pH, "sweeps": sweeps, "stepsPerSweep": protocol.validationMDSteps,
+            "system": fingerprintOf(simulation), "volume": fixedVolumeOf(simulation), "pH": pH, "sweeps": sweeps, "stepsPerSweep": protocol.validationMDSteps,
             "referenceEnergies": simulation.getReferenceEnergies().asDict()["residues"], "pKas": simulation.getReferencePKas()})
         if pieces:
             simulation.setProtonationStates([int(state) for state in pieces[-1]["states"][-1]])
@@ -389,15 +398,18 @@ def _judged(simulation: "CpHSimulation", compound: str, siteIndex: int, states: 
 
 
 def _printValidation(found: Sequence[ChannelValidation], file: Any = None) -> None:
-    """The result of a validation as a table."""
+    """The result of a validation as a table, for a terminal of ninety columns."""
     file = file or sys.stdout
-    print(f"  {'':<16}{'pKa (model)':>11}{'pKa (titrated)':>18}{'off by':>8}{'in kJ/mol':>16}{'transitions':>13}   sampling", file=file)
-    for one in found:
-        name = one.residue + ("" if one.channel == "default" else f":{one.channel}")
+    names = [one.residue + ("" if one.channel == "default" else f":{one.channel}") for one in found]
+    width = max(8, *map(len, names)) + 2
+    print(f"  {'':<{width}}{'pKa (model)':>11}{'pKa (titrated)':>16}{'off by':>8}{'in kJ/mol':>15}{'transitions':>13}  sampling", file=file)
+    for name, one in zip(names, found):
         pKa = f"{one.pKa:.2f} ± {one.pKaSD:.2f}" if math.isfinite(one.pKa) else "--"
         off = f"{one.deviation:+.2f}" if math.isfinite(one.pKa) else "--"
         energy = f"{one.impliedReferenceEnergy - one.referenceEnergy:+.2f} ± {one.impliedReferenceEnergySD:.2f}" if math.isfinite(one.pKa) else "--"
-        print(f"  {name:<16}{one.referencePKa:>11.2f}{pKa:>18}{off:>8}{energy:>16}{one.numTransitions:>13}   {one.verdict}", file=file)
+        # (Of the verdict its first words: the number of transitions, and the errors, stand beside it.)
+        sampling = re.split(r" \(| within", one.verdict)[0]
+        print(f"  {name:<{width}}{one.referencePKa:>11.2f}{pKa:>16}{off:>8}{energy:>15}{one.numTransitions:>13}  {sampling}", file=file)
     for reason in dict.fromkeys(one.note for one in found if one.note):
         print(f"  {', '.join(dict.fromkeys(one.compound for one in found if one.note == reason))}: not corrected for the box, because {reason}.", file=file)
     offsets = [one.boxOffset for one in found if not one.note]
@@ -473,7 +485,7 @@ def validateReferenceEnergies(
     """
     from ..analysis import _checkBurnin
     _checkBurnin(burnin)
-    protocol, solvation, pKas = _protocolOf(protocol), dict(solvation or {}), _checkedPKas(pKas)
+    protocol, solvation, pKas = _protocolOf(protocol), dict(solvation or {}), _checkedPKas(pKas, forcefieldFiles)
     twice = [name for name in ("referenceEnergies", "neutralize", "temperature", "pressure", "ionicStrength", "platform",
                                "platformProperties") if name in solvation]
     if twice:

@@ -1,46 +1,38 @@
 """
-protonica.calibration: Estimate the model-compound reference deprotonation free energies
-(``Delta G_ref``) that constant-pH MD needs, and validate them by titration.
+protonica.calibration: Measure the reference free energies of a force field, and test what a constant-pH run rests on.
 
-Every titratable-proton term in the semi-grand acceptance carries a reference free energy
-``Delta G_ref(A-,i) = G_ref(A-) - G_ref(AH)`` -- the force field's free energy of the
-DEPROTONATED model compound relative to the PROTONATED one, in explicit solvent (see
-``protonica/data/reference_energies``). With the correct value, the model compound titrates at its
-experimental pKa (Henderson-Hasselbalch): ``Delta G_ref`` exactly cancels the force field's
-intrinsic protonation free energy, so the macrostate populations are governed by pKa and pH
-alone. Until calibrated these are placeholder ``0.0``.
+The acceptance of a protonation move needs the free energy of the deprotonation in the force field, ``Delta G_ref =
+G(A-) - G(AH)``, measured on a model compound: the residue between caps, alone in water. With the right value the
+force field's own free energy cancels, and the compound titrates at its experimental pKa. Protonica comes with the values
+for amber10 in TIP3P and for ff19SB in OPC. Here are the tools for any other force field, and for the tests:
 
-Everything is imported from here (``from protonica.calibration import boxOffset``); the files behind it are divided by
-subject. There are two halves:
+* **The energies of a force field**: :class:`CalibrationCampaign`, or ``protonica calibrate settings.toml``, measures them in
+  tasks that many jobs share, and :func:`calibrateReferenceEnergies` in one call. :class:`CalibrationProtocol` is the schedule of
+  both. :func:`discoverModelCompounds` has the compounds that come with Protonica, and :func:`buildPeptide` builds others.
+* **Is a table right?** :func:`validateReferenceEnergies` titrates the compounds with it, and compares the pKa that come out with
+  those that should.
+* **Is a switch right, and how long should it be?** :func:`crooksTest` puts it to the test of Crooks' theorem, and
+  :func:`scanSwitch` compares switches of different length.
+* **What does the box do?** :func:`boxOffset` tells by how many pH units the pKa of a protein come out too high in its box.
+* **Step by step**: :func:`buildSolvatedModelCompound` prepares a compound, :func:`channelEdges` names the pairs of states
+  whose free energies a channel needs, and :func:`channelChargingFreeEnergy` samples and combines them. The estimators
+  :func:`bar` and :func:`mbar` take works and energies of any origin.
 
-* **Estimator (B)** -- :func:`calibrateSite`, built on :func:`chargingFreeEnergyMBAR` and
-  :func:`macrostateChargingFreeEnergy` (with :func:`chargingFreeEnergy` / :func:`bar` as a
-  lower-level cross-check). The dummy-proton model keeps every atom in every state, so the
-  transformation is a change of parameters along the SAME linear path the NCMC switch uses (the
-  site's globals, :meth:`protonica.offsets.ProtonationLambdas.interpolated`, scaled 1-4 exceptions
-  included): of the charges alone in amber10, and in ff19SB of the Lennard-Jones parameters and the
-  bonded terms of the few atoms whose type changes as well. There is no softcore and no endpoint
-  singularity. The free energy is estimated by equilibrium sampling at a ladder of lambda
-  windows and the multistate Bennett acceptance ratio (:func:`mbar`); a channel represented by
-  several protonated microstates (a carboxylate's four syn/anti x OD1/OD2 rotamers) is
-  Boltzmann-combined into one macrostate reference energy. ``Delta G_ref`` is that charging free
-  energy from the protonated to the deprotonated charge set, referenced -- for multi-proton sites
-  -- to the fully protonated form (e.g. HIP->HIE gives HD1, HIP->HID gives HE2).
+The guide has a page for the energies, "Calibrating reference free energies", and one for the switch, "Testing the switch".
 
-* **Validator + fine-tune (A)** -- :func:`titrationFraction` / :func:`refineReferenceEnergy`.
-  Run constant-pH MD on the model compound at ``pH = pKa`` and confirm that it spends as long in the
-  protonated as in the deprotonated form of the channel; any residual bias is removed by a single
-  self-consistent update.
+What is measured is the free energy of a change of parameters. The proton that leaves stays in its place as a dummy atom, so no
+atom appears or vanishes: in amber10 the charges change, in ff19SB the Lennard-Jones and bonded parameters of a few
+atoms as well, along the same straight path that the switch of a run takes. The energy is sampled at equilibrium in windows along
+that path, and estimated by MBAR. A form that has several states is combined into one value: the acid of a carboxylate has its
+proton on either oxygen, syn or anti. The two protons of histidine have a value each, counted from the doubly protonated form:
+``HD1`` for HIP to HIE, and ``HE2`` for HIP to HID.
 
-Scope note: the net charge changes by +-1 in every transformation, so the estimate depends on the
-box that it was made in: on the size of the box, and on the number of water molecules per volume of
-the whole box, which sets the potential of the water under a lattice sum. A table records the second
-(:attr:`~protonica.referenceenergies.ReferenceEnergies.waterDensity`), and :func:`boxOffset` tells
-from it by how many pH units a run in another box comes out too high, which
-:class:`~protonica.analysis.TitrationCurves` corrects. The first is not corrected for ("Net-charge
-treatment" in the documentation gives the sizes). :func:`buildSolvatedModelCompound` prepares the solvated model-compound
-:class:`~protonica.cphsimulation.CpHSimulation` end-to-end (build sites -> solvate -> PME ->
-minimize) on any platform, so the whole workflow is runnable on a GPU.
+The charge of the box changes by one with each of these, so a value belongs to boxes like the one that it was measured in, above
+all with the same number of water molecules per volume. A table records that number
+(:attr:`~protonica.referenceenergies.ReferenceEnergies.waterDensity`), and :class:`~protonica.analysis.TitrationCurves`
+corrects the pKa of a run in another box for it. "Net-charge treatment", in the guide, has the sizes.
+
+Everything is imported from here: ``from protonica.calibration import boxOffset``.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.

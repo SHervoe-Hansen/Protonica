@@ -3,6 +3,7 @@ Reference energies put to the proof: a model compound is titrated at the pH wher
 """
 import math
 import random
+import re
 import types
 import warnings
 
@@ -73,7 +74,7 @@ def test_the_pka_that_a_compound_has_is_found(titrated, capsys):
     assert [round(pH, 2) for pH in dict.fromkeys(pH for pH, _ in titrated.seen)] == [8.5, 6.4] and len(titrated.seen) == 12000
     assert set(titrated.steps) == {7} and len(titrated.steps) == 12000
     printed = capsys.readouterr().out
-    assert "  HIP:HD1                6.50" in printed and "Corrected for the box, by " in printed
+    assert re.search(r"^  HIP:HD1 +6\.50 +\d\.\d\d ± 0\.\d\d ", printed, re.M) and "Corrected for the box, by " in printed
 
 
 def test_each_site_of_a_compound_is_titrated_at_its_own_ph(titrated, tmp_path):
@@ -115,7 +116,7 @@ def test_a_compound_that_keeps_its_proton_has_no_pka(titrated, capsys):
     titrated.law = {"CYS": lambda pH: [1.0, 0.0]}
     one, = _found(("CYS",), sweeps=50, verbose=True)
     assert math.isnan(one.pKa) and math.isnan(one.pKaSD) and one.fraction == 1.0 and one.verdict.startswith("UNDER-SAMPLED")
-    assert "  CYS                    8.50                --" in capsys.readouterr().out
+    assert re.search(r"^  CYS +8\.50 +-- +-- +-- +0  UNDER-SAMPLED$", capsys.readouterr().out, re.M)
 
 
 def test_the_pka_is_corrected_for_the_box_by_the_density_of_the_table(titrated):
@@ -185,9 +186,11 @@ def test_a_pka_that_no_site_takes_is_not_ignored(titrated):
     titrated.law = {"CYS": lambda pH: [1.0, 1.0]}
     with pytest.raises(ValueError, match="pKas= goes by the keys of the titration sites, and that of ASP is AS4"):
         _found(("CYS",), pKas={"ASP": 3.7})
+    with pytest.raises(ValueError, match="pKas= names CYZ, and the sites of this force field go by .*CYS, HIP"):
+        _found(("CYS",), pKas={"CYS": 8.0, "CYZ": 3.7})
     assert titrated.made == []
-    with pytest.warns(UserWarning, match="pKas= names XYZ, and the sites of the structures go by CYS") as caught:
-        _found(("CYS",), sweeps=10, pKas={"XYZ": 3.7})
+    with pytest.warns(UserWarning, match="pKas= names HIP, and the sites of the structures go by CYS") as caught:
+        _found(("CYS",), sweeps=10, pKas={"HIP": 3.7})
     assert [one.filename for one in caught if "pKas=" in str(one.message)] == [__file__]
 
 

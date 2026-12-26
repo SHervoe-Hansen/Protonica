@@ -47,9 +47,11 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 import copy
+import dataclasses
 import json
 import math
 import os
+import warnings
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ._quantities import inUnit
@@ -771,6 +773,51 @@ class ReferenceEnergies:
         name = _channel(proton)
         value = _energy(energy, "energy")
         self._residues.setdefault(residue, {})[name] = value
+
+    def update(self, other: "ReferenceEnergies") -> None:
+        """
+        Take over the values of another table, as ``dict.update`` does: a residue that both have gets those of the other.
+
+        A run needs the energies of all its sites in one table. This puts those of a residue of your own, which you have calibrated,
+        beside the bundled ones of the others. The energies of the NCMC engine depend on how much of a box is water, so each value
+        is given for the :attr:`waterDensity` of this table. What was taken from where is kept in the metadata (``"updates"``).
+
+        Parameters
+        ----------
+        other : ReferenceEnergies
+            The table to take from. It is not changed.
+
+        Raises
+        ------
+        ValueError
+            If the two say that they are for different water models, neutralization schemes or temperatures.
+
+        Warns
+        -----
+        UserWarning
+            If one of them names its water density and the other does not: the values are then taken as they are.
+        """
+        if not isinstance(other, ReferenceEnergies):
+            raise TypeError(f"update() takes a table, not a {type(other).__name__}: ReferenceEnergies.load() reads one from a file.")
+        for name in ("waterModel", "model", "temperature"):
+            here, there = getattr(self, name), getattr(other, name)
+            if None not in (here, there) and here != there:
+                raise ValueError(f"One run cannot have both tables: {name} is {here} in this one, and {there} in the other.")
+        shift, densities = 0.0, (self.waterDensity, other.waterDensity)
+        if None not in densities:
+            shift = WATER_POTENTIALS.get(self.waterModel or other.waterModel or "", 0.0) * (densities[1] - densities[0])
+        elif densities != (None, None):
+            warnings.warn("Only one of the two tables says how much water the boxes of its calibration held (waterDensity), so the values of the other are taken "
+                          "as they are. They can be off by some hundredths of a pH unit.", UserWarning, stacklevel=2)
+        for residue, channels in other._residues.items():
+            self._residues[residue] = {proton: energy + shift for proton, energy in channels.items()}
+            self._calibrations.pop(residue, None)
+        for residue, measured in other._calibrations.items():
+            self._calibrations[residue] = {proton: dataclasses.replace(
+                own, deltaG=own.deltaG + shift, deltaGRefined=None if own.deltaGRefined is None else own.deltaGRefined + shift) for proton, own in measured.items()}
+        self._metadata.setdefault("updates", []).append({
+            "residues": other.getResidues(), "forcefield": other.forcefield, "description": other.description, "water_density": other.waterDensity,
+            "added_kJ_per_mol": shift})
 
     def getResidues(self) -> List[str]:
         """The residues the table holds, by the keys of their sites, in the order it got them."""

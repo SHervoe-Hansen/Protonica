@@ -17,7 +17,7 @@ from ._channels import (_channelKeys, _checkKeys, boltzmannCombineReferenceEnerg
                         combineChannel)
 from ._estimators import (_BLOCKS, _LOW_OVERLAP, MbarChargingResult, _bar_point, _blockResample,
                           _changeToSolution, _integrated_autocorr_time, _window_delta, bar, mbar, mbarOverlaps, mbarWeights)
-from ._windows import KeptPieces, fingerprintOf
+from ._windows import KeptPieces, fingerprintOf, fixedVolumeOf
 
 if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
     from ..cphsimulation import CpHSimulation
@@ -26,22 +26,20 @@ if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
 @dataclass
 class CalibrationProtocol:
     """
-    Sampling protocol for a charging free-energy estimate and its titration validation.
+    The schedule of a charging free energy, and of the titration that validates it.
 
-    The defaults are modest starting points sized for quick smoke runs, NOT converged
-    production values -- reference energies need well-equilibrated explicit-solvent sampling,
-    so scale ``equilibrationSteps`` / ``productionSteps`` up (and check the reported
-    uncertainty) for real calibration.
+    The defaults are those of ``"standard"``: 24 windows of 1 ns, for a value to a few tenths of a kJ/mol. :meth:`preset`
+    has a longer schedule and a shorter one, and changes single fields of them.
 
     Attributes
     ----------
-    numWindows : int, default=12
+    numWindows : int, default=24
         Number of lambda windows spanning the protonated (lambda=0) to deprotonated
-        (lambda=1) state, evenly spaced. The path is smooth, so a dozen windows is usually
+        (lambda=1) state, evenly spaced. The path is smooth, so two dozen windows are
         plenty; raise if the overlap of neighboring windows is poor.
-    equilibrationSteps : int, default=5000
+    equilibrationSteps : int, default=10000
         MD steps discarded at each window before sampling.
-    productionSteps : int, default=20000
+    productionSteps : int, default=500000
         MD steps sampled at each window; ``productionSteps // sampleInterval`` samples are
         collected, and one where that is zero.
     sampleInterval : int, default=500
@@ -63,21 +61,21 @@ class CalibrationProtocol:
         default 1 ps interval sits a comfortable factor above it. The assumption is not load-bearing
         either way: if it fails, the block bootstrap sees the correlation and widens the error bar,
         as long as a window is several correlation times long (a warning says where one is not).
-    validationIterations : int, default=2000
-        Number of titration sweeps sampled by :func:`titrationFraction`.
-    validationMDSteps : int, default=250
+    validationIterations : int, default=500
+        Number of titration sweeps of a validation.
+    validationMDSteps : int, default=5000
         MD steps between titration sweeps during validation.
     """
 
-    numWindows: int = 12
-    equilibrationSteps: int = 5000
-    productionSteps: int = 20000
+    numWindows: int = 24
+    equilibrationSteps: int = 10_000
+    productionSteps: int = 500_000
     sampleInterval: int = 500
     numBootstrap: int = 200
     seed: Optional[int] = None
     mbarStride: int = 1
-    validationIterations: int = 2000
-    validationMDSteps: int = 250
+    validationIterations: int = 500
+    validationMDSteps: int = 5_000
 
     def __post_init__(self) -> None:
         for name, value in vars(self).items():
@@ -96,8 +94,8 @@ class CalibrationProtocol:
         """
         One of three schedules by its name, with ``changes`` to single fields.
 
-        ``"quick"`` is 8 windows of 0.1 ns, to see that everything runs. ``"standard"`` is 24 windows of 1 ns, for a value to
-        a few tenths of a kJ/mol. ``"production"`` is 24 windows of 100 ns, the schedule of the tables that come with
+        ``"quick"`` is 8 windows of 0.1 ns, to see that everything runs. ``"standard"``, the defaults of the class, is 24 windows of
+        1 ns, for a value to a few tenths of a kJ/mol. ``"production"`` is 24 windows of 100 ns, the schedule of the tables that come with
         Protonica: 0.02 kJ/mol, for 2.4 microseconds of each protonation state. A validation has 100, 500 and 10 000
         titration sweeps. (The times are for steps of 2 fs.)
 
@@ -136,16 +134,18 @@ class CalibrationProtocol:
 _PRESETS: Dict[str, Dict[str, int]] = {
     "quick": {"numWindows": 8, "equilibrationSteps": 2_000, "productionSteps": 50_000, "sampleInterval": 500, "numBootstrap": 50,
               "validationIterations": 100, "validationMDSteps": 2_000},
-    "standard": {"numWindows": 24, "equilibrationSteps": 10_000, "productionSteps": 500_000, "sampleInterval": 500,
-                 "validationIterations": 500, "validationMDSteps": 5_000},
-    "production": {"numWindows": 24, "equilibrationSteps": 20_000, "productionSteps": 50_000_000, "sampleInterval": 500,
-                   "validationIterations": 10_000, "validationMDSteps": 5_000},
+    "standard": {},                                                  # (the defaults of the class)
+    "production": {"equilibrationSteps": 20_000, "productionSteps": 50_000_000, "validationIterations": 10_000},
 }
 
 
 def _protocolOf(protocol: Union[None, str, CalibrationProtocol]) -> CalibrationProtocol:
-    """A schedule that is given as such, or by the name of a preset; ``"standard"`` if none is given."""
-    return CalibrationProtocol.preset(protocol or "standard") if protocol is None or isinstance(protocol, str) else protocol
+    """A schedule that is given as such, or by the name of a preset; ``"standard"`` if none is given. One without a sample in its windows is refused."""
+    protocol = CalibrationProtocol.preset(protocol or "standard") if protocol is None or isinstance(protocol, str) else protocol
+    if protocol.sampleInterval > protocol.productionSteps:
+        raise ValueError(f"A window of {protocol.productionSteps} steps (productionSteps) has no sample in it, with one in every {protocol.sampleInterval} "
+                         f"(sampleInterval).")
+    return protocol
 
 
 def _lambda_driver(simulation, siteIndex: int, fromState: int, toState: int):
@@ -382,7 +382,8 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
     kept = KeptPieces(directory) if isinstance(directory, (str, os.PathLike)) else directory
     if kept is not None:
         windows = kept.read({
-            "system": fingerprintOf(simulation), "site": siteIndex, "states": [int(protonatedState), int(deprotonatedState)],
+            "system": fingerprintOf(simulation), "volume": fixedVolumeOf(simulation), "site": siteIndex, "states": [int(protonatedState), int(deprotonatedState)],
+            "otherSites": [int(site.currentState) for k, site in enumerate(simulation.titrationSites) if k != siteIndex],
             "lambdas": lambdas, "equilibrationSteps": protocol.equilibrationSteps, "samples": numSamples,
             "sampleInterval": protocol.sampleInterval, "stride": stride, "RT": rt})
         samples = [own["energies"] for own in windows]
@@ -872,8 +873,8 @@ def calibrateSite(simulation: "CpHSimulation", protocol: CalibrationProtocol, *,
 
     Returns
     -------
-    dict of {str: (float, float)}
-        ``{key: (Delta G_ref_kJ_per_mol, std_kJ_per_mol)}`` -- the macrostate charging free
+    dict
+        ``{key: (Delta G_ref, standard error)}`` in kJ/mol: the macrostate charging free
         energies (Boltzmann-combined over each channel's protonated microstates).
 
     Raises

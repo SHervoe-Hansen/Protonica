@@ -87,12 +87,26 @@ the force field has a template of its name with a `<Protons>` block. What Proton
 from protonica.calibration import buildPeptide
 
 forcefield = CpHForceField("my_ff.xml")
-peptide = buildPeptide(["ACE", "SEP", "NME"], residueFiles={"SEP": "1abc.pdb"}, forcefield=forcefield)
+peptide = buildPeptide(["ACE", "SEP", "NME"], residueFiles={"SEP": "1abc.pdb"},
+                       forcefield=forcefield)
 with open("ACE-SEP-NME.pdb", "w") as file:
     PDBFile.writeFile(peptide.topology, peptide.positions, file, keepIds=True)
 ```
 
 A residue inside a chain needs the bonds to its neighbors: `PDBFile` makes them for the names it knows and from the `CONECT` records of the file.
+
+A run needs the energies of all its sites in one table, those of the ordinary residues as well.
+{meth}`~protonica.referenceenergies.ReferenceEnergies.update` puts yours beside the bundled ones:
+
+```python
+table = ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json")
+table.update(ReferenceEnergies.load("my_sep/reference_energies.json"))
+
+simulation = CpHSimulation(..., referenceEnergies=table)
+simulation.setReferencePKa("SEP", 6.0)
+```
+
+Its analysis is that of any run. The logs say how many protons each state has, so nothing has to be told about the force field.
 
 ## What switches with the state
 

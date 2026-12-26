@@ -122,7 +122,7 @@ about three minutes. Give it a directory of its own: the driver goes on with a r
 cd "$PBS_O_WORKDIR"
 # batch shells may lack the module command
 type module >/dev/null 2>&1 || source /etc/profile.d/modules.sh
-module load BaseCPU/2026              # Intel MPI 2021.11, the one mpi4py was built against
+module load BaseCPU/2026              # Intel MPI 2021.11, which mpi4py was built against
 source ~/.bashrc                      # conda's init block
 conda activate protonica
 export OMP_NUM_THREADS=1
@@ -130,7 +130,8 @@ export OMP_NUM_THREADS=1
 NODES=$(wc -l < "$PBS_NODEFILE")      # one line per node
 NP=$((NODES * 8))
 echo "$NODES node(s) x 8 GPUs -> $NP replicas, 8 per node"
-nvidia-smi --query-gpu=index,name,driver_version,compute_mode,mig.mode.current --format=csv
+nvidia-smi --format=csv \
+    --query-gpu=index,name,driver_version,compute_mode,mig.mode.current
 python -c "
 import openmm as mm
 print('OpenMM', mm.__version__, [mm.Platform.getPlatform(i).getName()
@@ -152,7 +153,7 @@ SECONDS=0
 mpirun -hostfile "$PBS_NODEFILE" -np $NP -ppn 8 \
     python -m mpi4py run_ph_remd_test.py | tee mpirun.out
 wait
-echo "=== replica -> GPU/node (must be $NP different lines, 8 per node); the run took $SECONDS s ==="
+echo "=== the GPUs of the replicas: $NP different lines, 8 per node ($SECONDS s) ==="
 grep -o 'GPU [0-9] of [^ ]*' mpirun.out | sort | uniq -c
 ```
 

@@ -2,11 +2,13 @@
 The calibration that many jobs share: its tasks and its table, how the tasks are shared out, what a job that is stopped leaves,
 and the command with its file of settings.
 """
+import io
 import json
 import math
 import os
 import pathlib
 import random
+import re
 import shutil
 import signal
 import subprocess
@@ -25,16 +27,21 @@ from openmm import unit as u
 
 import protonica.calibration._campaign as campaigns
 import protonica.calibration._claims as claims
+import protonica.calibration._windows as windows
 from protonica.calibration import (
     CalibrationCampaign,
     CalibrationProtocol,
     MbarChargingResult,
+    buildPeptide,
+    buildSolvatedModelCompound,
     calibrateReferenceEnergies,
     chargingFreeEnergyMBAR,
     combineChannel,
     discoverModelCompounds,
 )
+from protonica.calibration._charging import _protocolOf
 from protonica.calibration._compounds import _structureToDict, _solvatedCompound, _structureFromDict
+from protonica.calibration._validation import _titrate
 from protonica.calibration._windows import KeptPieces, writeWhole
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
@@ -494,6 +501,11 @@ def test_the_presets_are_schedules_with_names():
     assert CalibrationProtocol.preset("production").productionSteps == 50_000_000
     own = CalibrationProtocol.preset("quick", numWindows=12, seed=4)
     assert (own.numWindows, own.productionSteps, own.numSamples, own.seed) == (12, 50_000, 100, 4)
+    # A schedule that is made by hand differs from the one that a calibration has without any by what is given, and by nothing else.
+    assert CalibrationProtocol() == CalibrationProtocol.preset("standard") == _protocolOf(None)
+    standard = CalibrationProtocol(numWindows=32)
+    assert (standard.productionSteps, standard.equilibrationSteps, standard.numSamples, standard.validationIterations, standard.validationMDSteps) == (
+        500_000, 10_000, 1000, 500, 5_000)
     assert CalibrationProtocol(productionSteps=0).numSamples == CalibrationProtocol(productionSteps=3, sampleInterval=0).numSamples - 2 == 1
 
 
@@ -888,7 +900,7 @@ def test_a_task_says_how_long_it_will_take(quick, monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(campaigns.time, "monotonic", lambda: clock[0])
     claim = claims.Claim(quick._folder(quick.tasks[0]))
-    progress = quick._telling(claim, before=10, ns=0.5)
+    progress = quick._telling(claim, 0.5, lambda done: (done - 10) * 0.5, "CUDA")
     read = lambda: json.load(open(os.path.join(claim.folder, "progress.json")))
     clock[0] += 3600.0
     progress(30, 110)                                                # 20 of its own in an hour: 240 ns a day, and 40 ns to go
@@ -899,7 +911,60 @@ def test_a_task_says_how_long_it_will_take(quick, monkeypatch):
     progress(110, 110)
     assert read()["done"] == 110 and read()["hoursLeft"] == 0.0
     status = quick.getStatus()[0]
-    assert (status.state, status.progress, status.note.startswith("on ")) == ("running", 1.0, True)
+    assert (status.state, status.progress, status.note) == ("running", 1.0, f"on {claims.whoAmI()['host']} with CUDA")
+
+
+def test_the_speed_of_a_task_is_that_of_the_windows_of_this_process(quick, monkeypatch):
+    # Two of the windows are from the process before.
+    clock, asked = [0.0], []
+    monkeypatch.setattr(campaigns.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(campaigns, "_TELLING", 0.0)
+    monkeypatch.setattr(KeptPieces, "count", lambda self: 2)
+    protocol, claim = quick.protocol, claims.Claim(quick._folder(quick.tasks[0]))
+    perWindow = protocol.equilibrationSteps + protocol.productionSteps
+
+    def estimate(simulation, protonated, deprotonated, protocol, *, siteIndex, directory, progress):
+        clock[0] += 86400.0
+        progress(3 * perWindow, protocol.numWindows * perWindow)
+        asked.append(json.load(open(os.path.join(claim.folder, "progress.json"))))
+        raise ZeroDivisionError
+    monkeypatch.setattr(campaigns, "chargingFreeEnergyMBAR", estimate)
+    with pytest.raises(ZeroDivisionError):
+        quick._work(quick.tasks[0], _CPU["platform"], _CPU["platformProperties"], claim)
+    ns = perWindow * 2e-6                                            # (one window in a day)
+    assert asked[0]["nsPerDay"] == pytest.approx(ns) and asked[0]["hoursLeft"] == pytest.approx(24.0 * (protocol.numWindows - 3)) and asked[0]["platform"] == "CPU"
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+def test_the_speed_of_a_titration_is_that_of_what_it_has_computed(titrating, monkeypatch):
+    # Half of the sweeps run a switch, which is eight times as long as the dynamics between them. The first ones do not here: they are done in no time, and
+    # the speed was told as if they had run their share.
+    clock, told = [0.0], []
+    monkeypatch.setattr(campaigns.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(campaigns, "_TELLING", 0.0)
+    counts = types.SimpleNamespace(numSwitches=0)
+    monkeypatch.setattr(CpHSimulation, "getTitrationStatistics", lambda self: counts)
+
+    def titrate(self):
+        switched = clock[0] >= 100.0
+        counts.numSwitches += switched
+        clock[0] += 10.0 + 40000.0 * switched                        # (5 steps, and 20 000: 2 steps a second)
+        titrated(self)
+    titrated = CpHSimulation.titrate
+    monkeypatch.setattr(CpHSimulation, "titrate", titrate)
+    monkeypatch.setattr(campaigns, "writeWhole", lambda path, write, **_: told.append(json.loads(_written(write))) if path.endswith("progress.json") else
+                        writeWhole(path, write, **_))
+    titrating.validate("CYS", verbose=False, **_CPU)
+    speed = 86400.0 * 0.5 * 2e-6                                      # (ns/day)
+    assert len(told) == 1000 and told[4]["nsPerDay"] == pytest.approx(speed) and told[-1]["nsPerDay"] == pytest.approx(speed)
+    assert counts.numSwitches > 900 and told[500]["nsPerDay"] == pytest.approx(speed)
+    assert told[4]["hoursLeft"] == pytest.approx(995 * 10005 * 2e-6 / speed * 24.0) and told[4]["platform"] == "CPU"
+
+
+def _written(write):
+    file = io.StringIO()
+    write(file)
+    return file.getvalue()
 
 
 def test_the_status_can_be_read_by_those_who_may_not_write(quick, monkeypatch):
@@ -953,7 +1018,7 @@ def test_the_compounds_of_a_campaign_are_titrated_with_its_table(titrating, caps
         assert abs(one.pKa - pKa) < 5.0 * one.pKaSD and one.numSamples == 900          # (its box did not relax, so nothing is corrected)
         assert one.referenceEnergy == pytest.approx(table.getReferenceEnergy(one.residue))
     said = capsys.readouterr().out
-    assert "titration 1: ASP (pH 4.00)" in said and "  AS4                    4.00" in said and "not corrected for the box, because" in said
+    assert "titration 1: ASP (pH 4.00)" in said and re.search(r"^  AS4 +4\.00 ", said, re.M) and "not corrected for the box, because" in said
     assert repr(CalibrationCampaign(titrating.directory).getValidation()) == repr(found)       # (an offset that is not known is no number)
     titrating.printStatus()
     assert "titrated with the table: 2 of 2 compounds" in capsys.readouterr().out
@@ -995,10 +1060,44 @@ def test_what_a_campaign_cannot_titrate_is_refused_before_anything_is_done(titra
         warnings.simplefilter("ignore")
         titrating.validate("LYS", **_CPU)
     titrating._record["compounds"]["ASP"]["pKas"] = [None]
-    with pytest.raises(ValueError, match="ASP: there is no model pKa for it.*Make the campaign with pKas="), warnings.catch_warnings():
+    with pytest.raises(ValueError, match=r"ASP: there is no model pKa for it.*Give it with the settings of the campaign \(pKas="), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         titrating.validate(**_CPU)
     assert not os.path.exists(titrating._sites()["CYS", 0])
+
+
+def test_a_pka_that_was_forgotten_is_taken_later(tmp_path):
+    # The free energies do not depend on it. It is missed when the campaign is made, and not when the free energies are there and the titrations begin.
+    template = re.search(r'<Residue name="CYS">.*?</Residue>', open(CpHForceField._resolveXmlPath("amber10-constph.xml"), encoding="utf-8").read(), re.S)[0]
+    (tmp_path / "xyz.xml").write_text(f"<ForceField><Residues>{template.replace('CYS', 'XYZ')}</Residues></ForceField>")
+    (tmp_path / "source.pdb").write_text(open(discoverModelCompounds()["CYS"], encoding="utf-8").read().replace("CYS", "XYZ"))
+    files = ["amber10-constph.xml", "tip3p.xml", str(tmp_path / "xyz.xml")]
+    peptide = buildPeptide(["ACE", "XYZ", "NME"], residueFiles={"XYZ": str(tmp_path / "source.pdb")}, forcefield=CpHForceField(*files))
+    with open(tmp_path / "xyz.pdb", "w") as file:
+        app.PDBFile.writeFile(peptide.topology, peptide.positions, file, keepIds=True)
+
+    def opened(**settings):
+        return CalibrationCampaign(tmp_path / "c", {"CYS": discoverModelCompounds()["CYS"], "XYZ": str(tmp_path / "xyz.pdb")}, files,
+                                   **{"protocol": _TINY, "solvation": _BOX, "seed": 7, **settings})
+    with pytest.warns(UserWarning, match=r'Protonica has no model pKa for XYZ, and none was given.*pKas=\{"XYZ": 4.5\}.*It can be given later as well') as caught:
+        campaign = opened()
+    assert [one.filename for one in caught if "model pKa" in str(one.message)] == [__file__] and campaign._record["compounds"]["XYZ"]["pKas"] == [None]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                               # (it is told when the campaign is made, and not again)
+        opened()
+        # Channels of its protons would have tasks of their own, and nothing else may change with the pKa.
+        for settings, said in (({"pKas": {"XYZ": {"HG": 4.5}}}, "XYZ is not set there"), ({"pKas": {"XYZ": 4.5}, "seed": 8}, "seed is 7 there"),
+                               ({"pKas": {"XYZ": 4.5, "CYS": 8.0}}, "CYS is not set there")):
+            with pytest.raises(ValueError, match=said):
+                opened(**settings)
+        assert CalibrationCampaign(tmp_path / "c")._record["settings"]["pKas"] == {}
+        opened(pKas={"XYZ": 4.5})
+        campaign = CalibrationCampaign(tmp_path / "c")
+        assert campaign._record["settings"]["pKas"] == {"XYZ": 4.5} and campaign._halfPoint("XYZ", 0) == 4.5
+        assert campaign._simulation("XYZ", start=False).getReferencePKas()["XYZ"] == {"default": 4.5}
+        for other in ({}, {"XYZ": 5.0}):                             # (one that was given stays)
+            with pytest.raises(ValueError, match="XYZ is 4.5 there"):
+                opened(pKas=other)
 
 
 def test_a_process_whose_titrations_fail_stops(titrating):
@@ -1066,6 +1165,62 @@ def test_windows_of_another_calculation_are_refused(tmp_path):
                 numWindows=3, equilibrationSteps=2, productionSteps=16, sampleInterval=2, numBootstrap=0), "samples is 4 there, and 8 here")):
         with pytest.raises(ValueError, match="holds window files of another calculation .*" + said):
             chargingFreeEnergyMBAR(_toy_charge_sim(**make, r=0.4)[0], *states, other, directory=str(tmp_path))
+
+
+def test_windows_are_those_of_a_box_and_of_the_states_of_the_other_sites(monkeypatch):
+    # A box at constant volume has one free energy, and one of another size another. So has a site beside one that has lost its proton.
+    class Asked(Exception):
+        pass
+
+    def asked(simulation, siteIndex=0):
+        def read(self, settings):
+            raise Asked(json.dumps(settings))
+        monkeypatch.setattr(KeptPieces, "read", read)
+        with pytest.raises(Asked) as found:
+            chargingFreeEnergyMBAR(simulation, 1, 0, _TINY, siteIndex=siteIndex, directory="x")
+        return json.loads(str(found.value))
+    assert asked(_toy_charge_sim()[0])["volume"] is None             # (it has no box)
+    for pressure in (None, 1.0):
+        boxed = buildSolvatedModelCompound(app.PDBFile(discoverModelCompounds()["CYS"]), CpHForceField(*_FILES), padding=0.7, nonbondedCutoff=0.6, minimize=False,
+                                           pressure=pressure, referenceEnergies=ReferenceEnergies(), platform=Platform.getPlatformByName("Reference"))
+        volume = boxed.context.getState().getPeriodicBoxVolume().value_in_unit(u.nanometer**3)
+        kept = types.SimpleNamespace(read=lambda settings: (_ for _ in ()).throw(Asked(json.dumps(settings))))
+        with pytest.raises(Asked) as titration:                      # (and so is a titration)
+            _titrate(boxed, 8.5, _TINY, kept)
+        for settings in (asked(boxed), json.loads(str(titration.value))):
+            assert settings["volume"] == (None if pressure else pytest.approx(volume)) and volume > 3.0
+    from protonica.tests.test_calibration_switching import _CHARGES, _chargeInAWell
+    three = _chargeInAWell(charges=(_CHARGES, _CHARGES, _CHARGES))
+    three.setProtonationStates([1, 0, 0])
+    assert [asked(three, k)["otherSites"] for k in range(3)] == [[0, 0], [1, 0], [1, 0]]
+    system = mm.System()
+    system.addParticle(1.0)
+    system.setDefaultPeriodicBoxVectors(*np.diag([2.0, 3.0, 4.0]))
+    force, barostat = mm.NonbondedForce(), mm.MonteCarloBarostat(1.0, 300.0)
+    force.addParticle(0.0, 1.0, 0.0)
+    force.setNonbondedMethod(force.CutoffPeriodic)
+    system.addForce(force)
+    simulation = types.SimpleNamespace(system=system, context=mm.Context(system, mm.VerletIntegrator(0.001), Platform.getPlatformByName("Reference")))
+    simulation.context.setPeriodicBoxVectors(*np.diag([2.0, 3.0, 5.0]))
+    assert windows.fixedVolumeOf(simulation) == pytest.approx(30.0)
+    system.addForce(barostat)
+    assert windows.fixedVolumeOf(simulation) is None
+    barostat.setFrequency(0)                                         # (as in a box that was pinned)
+    assert windows.fixedVolumeOf(simulation) == pytest.approx(30.0)
+
+
+def test_a_box_that_each_job_pins_for_itself_is_one_box(tmp_path):
+    simulation = _toy_charge_sim((0.3, 0.3), (0.0, 0.0), r=0.4)[0]
+    KeptPieces(str(tmp_path)).read({"volume": 10.0})
+    first = KeptPieces(str(tmp_path))
+    first.read({"volume": 10.0, "RT": 2.0})
+    first.write(0, simulation.context, energies=np.zeros(3))
+    for volume in (10.0, 10.05, 9.95):
+        assert len(KeptPieces(str(tmp_path)).read({"volume": volume, "RT": 2.0})) == 1
+    for settings, said in (({"volume": 10.2, "RT": 2.0}, "volume is 10.0 there, and 10.2 here"), ({"volume": 9.8, "RT": 2.0}, "volume is 10.0"),
+                           ({"volume": None, "RT": 2.0}, "volume is 10.0 there, and None here"), ({"volume": 10.0, "RT": 2.001}, "RT is 2.0 there")):
+        with pytest.raises(ValueError, match=said):
+            KeptPieces(str(tmp_path)).read(settings)
 
 
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")
@@ -1225,6 +1380,85 @@ def test_the_command_says_what_there_is_to_do_and_how_far_it_is(tmp_path, capsys
     assert signal.getsignal(signal.SIGTERM) is before
 
 
+def test_the_plan_and_the_status_say_what_the_campaign_is_made_with(tmp_path, capsys):
+    settings = tmp_path / "small.toml"
+    settings.write_text(_SETTINGS.replace("seed = 3", "seed = 3\ntemperature = 310.0"))
+    assert campaigns.main([str(settings), "--plan"]) == 0
+    planned = capsys.readouterr().out
+    assert re.search(r"small: 1 tasks of 0.004848 ns, 0.004848 ns in all ━━━\n  310 K, 1 bar, no salt, tip3p, boxes of \d\d\d atoms\n", planned)
+    assert [campaigns._long(ns) for ns in (0.004848, 24.48, 999.9, 1000.4, 69629.0)] == ["0.004848 ns", "24.48 ns", "999.9 ns", "1,000 ns", "69,629 ns"]
+    assert "How long it takes is said here as soon as a task has begun." in planned
+    campaign = CalibrationCampaign(tmp_path / "small")
+    with open(os.path.join(claims.Claim(campaign._folder(campaign.tasks[0])).folder, "progress.json"), "w") as file:
+        json.dump({"done": 1, "total": 2, "nsPerDay": 0.004848, "hoursLeft": 12.0, "platform": "CUDA"}, file)
+    campaigns.main([str(settings), "--plan"])
+    assert "it takes 1 day" in capsys.readouterr().out.replace("24 h", "1 day")
+    campaigns.main([str(settings), "--status"])
+    said = capsys.readouterr().out
+    assert "\n  310 K, 1 bar, no salt, tip3p, boxes of " in said and " with CUDA" in said
+    record = campaign._record
+    record["settings"].update(pressure=None, ionicStrength=0.15)
+    record["compounds"]["CYS"].update(water=None)
+    record["compounds"]["other"] = {"atoms": 12345, "water": "opc"}
+    assert re.fullmatch(r"310 K, the boxes as they were packed, 0.15 mol/L of salt, a water of your own and opc, boxes of \d\d\d to 12,345 atoms", campaign._conditions())
+
+
+@pytest.mark.parametrize("setting, said", [
+    ("temperature = 25", "temperature = 25: a number without a unit is in K here, and this can hardly be meant. Is it in degrees Celsius"),
+    ("pressure = 101325.0", "pressure = 101325: .* is in bar here.* Is it in Pa"), ("ionicStrength = 150", "ionicStrength = 150: .* is in mol/L here.* Is it in mmol/L"),
+    ("[solvation]\npadding = 12", "padding = 12: .* is in nm here.* Is it in angstrom"), ("[solvation]\ntimestep = 2", "timestep = 2: .* is in ps here.* Is it in fs"),
+    ("[solvation]\nnonbondedCutoff = 9", "nonbondedCutoff = 9: .* is in nm here")])
+def test_a_number_that_can_hardly_be_meant_is_refused(tmp_path, capsys, monkeypatch, setting, said):
+    monkeypatch.setattr(campaigns, "_solvatedCompound", lambda *_, **__: pytest.fail("a box of any size is built"))
+    (tmp_path / "s.toml").write_text('forcefieldFiles = ["amber10-constph.xml", "tip3p.xml"]\nstructures = ["CYS"]\n' + setting + "\n")
+    assert campaigns.main([str(tmp_path / "s.toml"), "--plan"]) == 1
+    assert re.search(f"error: {said}", capsys.readouterr().err) and not (tmp_path / "s").exists()
+
+
+def test_a_number_with_its_unit_is_meant(monkeypatch):
+    import protonica.calibration._compounds as compounds
+    from protonica.calibration._compounds import _checkNumbers
+    monkeypatch.setattr(compounds, "_solvatedCompound", lambda *_, **__: pytest.fail("a box is built, and sampled for hours"))
+    _checkNumbers(temperature=25.0 * u.kelvin, padding=12.0 * u.nanometer, pressure=None, timestep=0.004, waterModel="opc", minimize=True, ionicStrength=0)
+    for name, value in (("temperature", 199.0), ("temperature", 801), ("pressure", -1.0), ("ionicStrength", 10.5), ("padding", -0.1)):
+        with pytest.raises(ValueError, match=f"{name} = "):
+            _checkNumbers(**{name: value})
+    with pytest.raises(ValueError, match="temperature = 25"):
+        calibrateReferenceEnergies({"CYS": discoverModelCompounds()["CYS"]}, _FILES, temperature=25)
+
+
+def test_a_window_without_a_sample_is_refused(tmp_path):
+    empty = CalibrationProtocol(productionSteps=100)
+    for ask in (lambda: _campaign(tmp_path / "c", protocol=empty), lambda: calibrateReferenceEnergies({}, _FILES, protocol=empty)):
+        with pytest.raises(ValueError, match=r"A window of 100 steps \(productionSteps\) has no sample in it, with one in every 500 \(sampleInterval\)"):
+            ask()
+    assert not (tmp_path / "c").exists() and _protocolOf(CalibrationProtocol(productionSteps=500)).numSamples == 1
+
+
+def test_a_person_who_stops_the_command_is_told_that_nothing_is_lost(tmp_path, monkeypatch, capsys):
+    (tmp_path / "small.toml").write_text(_SETTINGS)
+    monkeypatch.setattr(CalibrationCampaign, "run", lambda self, task=None, **settings: (_ for _ in ()).throw(KeyboardInterrupt))
+    try:
+        assert campaigns.main([str(tmp_path / "small.toml")]) == 130
+    except KeyboardInterrupt:                                        # (it would end the tests)
+        pytest.fail("a traceback")
+    assert capsys.readouterr().err == "\nstopped. The task is given back, and the next start goes on behind its last finished window.\n"
+
+
+def test_a_process_says_where_it_computes(tmp_path, capsys, monkeypatch):
+    campaign = _campaign(tmp_path / "c")
+    monkeypatch.setattr(campaign, "_share", lambda *_: None)
+    campaign.run(platform=_CPU["platform"])
+    assert "0 of 1 tasks are done. This process computes with CPU.\n" in capsys.readouterr().out
+    monkeypatch.setattr(campaigns, "inMixedPrecision", lambda platform, properties: (_CPU["platform"] if platform is None else platform, {}))
+    campaign.run()
+    assert "computes with CPU. (No GPU works here. A platform that is named, as with --platform CUDA, has to.)" in capsys.readouterr().out
+    gpu = types.SimpleNamespace(getName=lambda: "CUDA")
+    monkeypatch.setattr(campaigns, "inMixedPrecision", lambda platform, properties: (gpu, {}))
+    campaign.run()
+    assert "This process computes with CUDA.\n" in capsys.readouterr().out
+
+
 def test_a_job_that_is_told_twice_to_end_gives_its_task_back_all_the_same(tmp_path, monkeypatch):
     (tmp_path / "small.toml").write_text(_SETTINGS)
     seen = []
@@ -1309,8 +1543,10 @@ def test_the_example_of_the_command_is_a_file_of_settings(tmp_path, capsys):
     # What it has in comments are settings as well.
     lines = text.splitlines()
     hidden = "\n".join(line[2:] for line in lines if line.startswith("# ") and ("=" in line or line.startswith("# [")))
-    shown = "\n".join(line for line in lines if not line.startswith("structures"))
+    shown = "\n".join(line for line in lines if not line.startswith(("structures", "protocol")))
     whole = tomllib.loads(shown + "\n" + hidden)
+    path.write_text(text.replace('\nprotocol = "production"', "\n# the other").replace("\n# protocol = {", "\nprotocol = {"))
+    assert campaigns._settingsFrom(str(path))["protocol"] == CalibrationProtocol.preset("production", numWindows=32)
     assert set(whole["structures"]) == {"XYZ", "TAIL"} and whole["pKas"] == {"XYZ": 4.5} and set(whole["solvation"]) <= set(campaigns._SOLVATION)
 
 
@@ -1326,6 +1562,8 @@ def test_the_settings_are_read_as_their_file_means_them(tmp_path, monkeypatch):
         "directory": str(tmp_path / "s"), "forcefieldFiles": [str(tmp_path / "mine.xml"), "tip3p.xml"], "pressure": None,
         "structures": {"A": str(tmp_path / "a.pdb"), "B": {"file": str(tmp_path / "a.pdb"), "residues": ["3"], "termini": True}},
         "protocol": CalibrationProtocol.preset("quick", seed=5)}
+    path.write_text(head + 'structures = ["CYS"]\n[protocol]\nnumWindows = 32\n')
+    assert campaigns._settingsFrom(str(path))["protocol"] == CalibrationProtocol.preset("standard", numWindows=32)
     path.write_text('forcefieldFiles = "mine.xml"\nstructures = "CYS"\n')
     assert campaigns._settingsFrom(str(path))["forcefieldFiles"] == [str(tmp_path / "mine.xml")]
     (tmp_path / "elsewhere").mkdir()

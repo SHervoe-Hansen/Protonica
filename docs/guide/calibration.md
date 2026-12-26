@@ -29,31 +29,49 @@ per volume, and, less, the size: between boxes of 2.3 and of 6 nm, $\Delta G_\te
 (calibration-campaign)=
 ## A force field, as many jobs
 
-The six residues of a force field are 13 free energies, and each takes a GH200 about a day and a half with the schedule of the bundled
-tables. `protonica calibrate` makes one task of each of them, in a directory that any number of jobs share, and puts the results together in one table. The
+The six residues of a force field are 13 free energies, and with the schedule of the bundled amber10 table each takes a GH200 a day and a
+half. `protonica calibrate` makes one task of each of them, in a directory that any number of jobs share, and puts the results together in one table. The
 settings go into a file (`protonica calibrate --example` prints one to start from):
 
 ```toml
 # my_ff.toml
-forcefieldFiles = ["my_ff.xml", "tip3p.xml"]    # the constant-pH force field, and the water
+forcefieldFiles = ["my_ff.xml", "tip3p.xml"]    # the constant-pH force field, the water
 forcefield = "my_ff"                            # what the table calls it
 structures = ["ASP", "CYS", "GLU", "HIS", "LYS", "TYR"]
-protocol = "production"                         # "quick" to try, "standard" for a few tenths of a kJ/mol
+protocol = "production"                         # the schedule of the amber10 table
 ```
 
-and one command does the rest:
+| `protocol` | A task is | A GH200 needs | Good for |
+|---|---|---|---|
+| `"quick"` | 8 windows of 0.1 ns | a minute | seeing that everything runs |
+| `"standard"` | 24 windows of 1 ns | half an hour | a value to a few tenths of a kJ/mol |
+| `"production"` | 24 windows of 100 ns | a day and a half | a table to publish, to 0.02 kJ/mol |
+
+(The times are for a capped residue in TIP3P. In OPC, which has four sites, they are a fifth longer, and for the chain ends, whose compounds have twice as
+many atoms, twice as long. `--plan` and `--status` tell them for your GPU as soon as a task has begun.)
+
+With changes to single fields of the schedule ({class}`~protonica.calibration.CalibrationProtocol`), the line is
+`protocol = {preset = "production", numWindows = 32}`.
+
+One command does the rest:
 
 ```bash
-protonica calibrate my_ff.toml --plan           # make the campaign and list its tasks
-protonica calibrate my_ff.toml                  # work on them: this line goes into the job script
-protonica calibrate my_ff.toml --status         # how far they are, at any time and from anywhere
-protonica calibrate my_ff.toml --validate       # and titrate each compound with the table
+protonica calibrate my_ff.toml --plan        # make the campaign and list its tasks
+protonica calibrate my_ff.toml               # work on them: the line for the job script
+protonica calibrate my_ff.toml --status      # how far they are, at any time
+protonica calibrate my_ff.toml --validate    # and titrate each compound with the table
 ```
+
+The first line also prints the conditions and the size of the boxes, where a number in the wrong unit is seen. A number without a unit
+is in K, bar, mol/L, nm and ps.
 
 Start the second line as often as you have GPUs, together or one by one. Each process takes one unfinished task after the other, and
 nobody has to tell it which. The samples of every finished $\lambda$ window are kept, so a job that reaches its time limit loses the
 window that it was in, and the next job goes on behind it: submit the same script until the status says that all tasks are
 done. The last process writes the table, `my_ff/reference_energies.json`.
+
+With `--validate` in the script the titrations follow in the same way, one for each compound. A process that finds no task left ends, while
+others still work on the last ones, so submit the script once more for the titrations. With `"production"` each is some 300 ns, five hours on a GH200.
 
 A job script is this line and what the scheduler asks for, here as an array of eight jobs with SLURM
 
@@ -63,7 +81,9 @@ A job script is this line and what the scheduler asks for, here as an array of e
 #SBATCH --gres=gpu:1
 #SBATCH --time=24:00:00
 
-protonica calibrate my_ff.toml
+source ~/.bashrc
+conda activate protonica
+protonica calibrate my_ff.toml --platform CUDA
 ```
 
 and with PBS:
@@ -75,8 +95,12 @@ and with PBS:
 #PBS -l walltime=24:00:00
 
 cd "$PBS_O_WORKDIR"
-protonica calibrate my_ff.toml
+source ~/.bashrc
+conda activate protonica
+protonica calibrate my_ff.toml --platform CUDA
 ```
+
+With `--platform CUDA` a node whose GPU does not work is an error. Without it such a node goes on with its CPU, a hundred times slower.
 
 On a node with several GPUs start a process for each, `mpirun -n 4 protonica calibrate my_ff.toml --gpus-per-node 4`.
 
@@ -89,6 +113,7 @@ What can go wrong in the weeks of a calibration is provided for:
 | A task fails | The traceback is written beside the task, which is tried once more on another node and then left until `--retry` |
 | A node is broken | A GPU that does not work is found before a task is taken. A process stops when two tasks have failed in a row, before it has tried them all |
 | A file of yours or a setting changes | The campaign has copies of the files. Asked for with other settings it is refused, and the differences are named: these need a directory of their own. With its directory in place of the settings, `protonica calibrate my_ff/`, it goes on with what it was made with |
+| A pKa was forgotten | A warning says so when the campaign is made. The free energies do not depend on it: add it to the settings at any time before the titrations |
 | Another version of OpenMM or Protonica makes another `System` | The campaign stops and says so, and the results of two force fields never get into one table |
 
 In Python it is one object, {class}`~protonica.calibration.CalibrationCampaign`. Its `run()` gives the table to the process that did the last
@@ -97,8 +122,9 @@ task and `None` to the others, and the campaign is opened again by its directory
 ```python
 from protonica.calibration import CalibrationCampaign, CalibrationProtocol
 
-campaign = CalibrationCampaign("my_ff", ["CYS", "HIS"], ["my_ff.xml", "tip3p.xml"], forcefield="my_ff",
-                               protocol=CalibrationProtocol.preset("production", numWindows=32))
+campaign = CalibrationCampaign(
+    "my_ff", ["CYS", "HIS"], ["my_ff.xml", "tip3p.xml"], forcefield="my_ff",
+    protocol=CalibrationProtocol.preset("production", numWindows=32))
 campaign.run()
 
 campaign = CalibrationCampaign("my_ff")                 # later, or in another process
@@ -130,7 +156,7 @@ carboxylic acid, which are the same by symmetry, with different free energies.
 without a `waterDensity`: such energies are for runs in boxes like these, which are not
 [corrected for the box](protein-box-offset).) With `validate=True` it also titrates every channel at `pH = pKa`
 and keeps the fraction of the samples in which the compound held the channel's proton, which is one half when the
-reference energy is right:
+reference energy is right and the titration long enough:
 
 ```python
 from protonica.calibration import calibrateReferenceEnergies, discoverModelCompounds
@@ -143,6 +169,7 @@ table.save("my_HIS.json")
 
 measured = table.getChannelCalibration("HIP", proton="HD1")
 print(measured.deltaG, measured.std, measured.fractionProtonated)
+print(measured.numTransitions)            # with fewer than 30, the fraction says little
 ```
 
 The table is there when the last compound is done, and a job that is killed before has nothing to show for its time. For more than a try
@@ -175,18 +202,21 @@ the calibration:
 from protonica.calibration import validateReferenceEnergies
 
 found = validateReferenceEnergies(
-    discoverModelCompounds(), ["amber10-constph.xml", "tip3p.xml"], "my_reference_energies.json",
-    protocol="standard")
+    discoverModelCompounds(), ["amber10-constph.xml", "tip3p.xml"],
+    "my_reference_energies.json", protocol="standard")
 ```
+
+(A campaign titrates with the switch that a run has by default. If yours have another one, give it to this call:
+`solvation={"engine": NCMCEngine(propagationSteps=100)}`.)
 
 Each compound is titrated once, at the pH where half of it should hold its proton, and what comes out is compared with what went in. The table that is
 printed at the end looks like this (the numbers are made up):
 
 ```text
-                  pKa (model)    pKa (titrated)  off by       in kJ/mol  transitions   sampling
-  CYS                    8.50       8.45 ± 0.07   -0.05    -0.29 ± 0.40          118   equilibrated within error
-  HIP:HD1                6.50       6.55 ± 0.08   +0.05    +0.29 ± 0.46          131   equilibrated within error
-  HIP:HE2                7.10       6.98 ± 0.12   -0.12    -0.68 ± 0.68           52   equilibrated within error
+            pKa (model)  pKa (titrated)  off by      in kJ/mol  transitions  sampling
+  CYS              8.50     8.45 ± 0.07   -0.05   -0.29 ± 0.40          118  equilibrated
+  HIP:HD1          6.50     6.55 ± 0.08   +0.05   +0.29 ± 0.46          131  equilibrated
+  HIP:HE2          7.10     6.98 ± 0.12   -0.12   -0.68 ± 0.68           52  equilibrated
   Corrected for the box, by -0.04 to -0.01 pH units.
 ```
 
@@ -336,17 +366,19 @@ edges, side = channelEdges(site, "default")           # [(0, 1), (0, 2)], "depro
 result = channelChargingFreeEnergy(simulation, edges, side, protocol)
 waters = [residue for residue in simulation.topology.residues() if residue.name == "HOH"]
 table = ReferenceEnergies({site.referenceKey: result.deltaG},  # the key is "NTERM_PRO"
-                          forcefield="ff19sb", waterModel="opc", model="charge_accumulation",
-                          temperature=298.15*kelvin, waterDensity=len(waters)/result.volumeMean)
+                          forcefield="ff19sb", waterModel="opc",
+                          model="charge_accumulation", temperature=298.15*kelvin,
+                          waterDensity=len(waters)/result.volumeMean)
 ```
 
-For OPC, add `extraForcefieldFiles=["amber19/opc.xml"]` and `waterModel="tip4pew"`. `addSolvent` places
-four-site water with the TIP4P-Ew geometry, and the OPC file supplies its parameters.
+For OPC, add `extraForcefieldFiles=["amber19/opc.xml"]`. The box is filled with water of as many sites as that of the force field has
+(`waterModel=` names another), and the OPC file supplies its parameters and its geometry.
 
 ## How the bundled tables were made
 
-With the schedule that is called `"production"` here, by the drivers in `dev/` of the source repository, which the command has taken the place of. This file is a
-calibration of ff19SB in OPC like the bundled one, with the chain ends, in 29 tasks:
+By the drivers in `dev/` of the source repository, which the command has taken the place of. The table of amber10 in TIP3P has the schedule that is
+called `"production"` here. That of ff19SB in OPC has shorter windows, 69 ns for the residues and 42 ns for the chain ends, and took 960 GPU hours. This file
+is a calibration like it, in 29 tasks and with the longer windows, for which GH200s need 1700 hours:
 
 ```toml
 # ff19sb_opc.toml
@@ -354,9 +386,6 @@ forcefieldFiles = ["ff19SB-constph.xml", "amber19/opc.xml"]
 structures = ["ASP", "CYS", "GLU", "HIS", "LYS", "TYR",
               "NTERM", "NTERM_GLY", "NTERM_PRO", "CTERM", "CTERM_GLY", "CTERM_PRO"]
 protocol = "production"
-
-[solvation]
-waterModel = "tip4pew"                          # the geometry by which addSolvent places water of four sites
 ```
 
 ```{seealso}

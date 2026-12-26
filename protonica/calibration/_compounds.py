@@ -1,10 +1,12 @@
 """
 The model compounds: the structures that the package has, and a compound in its box of water, ready to be sampled.
 """
+import contextlib
 import glob
 import os
+import re
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, Mapping, Optional, Sequence
 
 import numpy as np
 import openmm as mm
@@ -25,7 +27,7 @@ def buildSolvatedModelCompound(
     extraForcefieldFiles: Sequence[str] = (),
     residues=None,
     termini=False,
-    waterModel: str = "tip3p",
+    waterModel: Optional[str] = None,
     padding: u.Quantity = 1.2 * u.nanometers,
     ionicStrength: u.Quantity = 0.0 * u.molar,
     neutralize: bool = False,
@@ -79,9 +81,9 @@ def buildSolvatedModelCompound(
         The chain termini to titrate, as the same method takes them: ``False`` for none, ``True``
         for every terminus the force field titrates, or a list of ``(residue, "N" or "C")`` with
         ``Residue`` objects of ``source.topology``.
-    waterModel : str, default="tip3p"
-        Water model passed to :meth:`~protonica.modeller.CpHModeller.addSolvent` (``"opc"`` for
-        OPC, with the water's own XML among ``extraForcefieldFiles``).
+    waterModel : str, optional
+        The box of water that :meth:`~protonica.modeller.CpHModeller.addSolvent` takes. Left out, it is the one with as
+        many sites as the water of the force field: ``"tip3p"`` for three, ``"tip4pew"`` for four (OPC), ``"tip5p"`` for five.
     padding : openmm.unit.Quantity or float, default=1.2 nm
         Solvent padding; a bare number is in nm. Must keep the box edge above
         ``2 * nonbondedCutoff``.
@@ -181,6 +183,8 @@ def buildSolvatedModelCompound(
     engine = _checkedEngine(engine)
 
     # Quantities or bare numbers at the door, before a file is loaded, and plain numbers from here on.
+    _checkNumbers(temperature=temperature, pressure=pressure, ionicStrength=ionicStrength, padding=padding, nonbondedCutoff=nonbondedCutoff,
+                  timestep=timestep)
     padding = inUnit(padding, "nanometer", "padding")
     nonbondedCutoff = inUnit(nonbondedCutoff, "nanometer", "nonbondedCutoff")
     ionicStrength = inUnit(ionicStrength, "molar", "ionicStrength")
@@ -204,6 +208,45 @@ def buildSolvatedModelCompound(
         platform=platform, platformProperties=platformProperties, seed=seed, engine=engine)
 
 
+#: For numbers without a unit: the one that they are taken in, the lowest and the highest that can be meant, and what else a number beyond is likely to be in.
+_PLAUSIBLE = {
+    "temperature": ("K", 200.0, 800.0, "degrees Celsius"),
+    "pressure": ("bar", 0.0, 2.0e4, "Pa"),
+    "ionicStrength": ("mol/L", 0.0, 10.0, "mmol/L"),
+    "padding": ("nm", 0.0, 6.0, "angstrom"),
+    "nonbondedCutoff": ("nm", 0.0, 4.0, "angstrom"),
+    "timestep": ("ps", 0.0, 0.02, "fs"),
+}
+
+
+def _checkNumbers(**values: Any) -> None:
+    """Refuse a number without a unit that can hardly be meant in the one that it is taken in. (One that comes with its unit is meant.)"""
+    for name, value in values.items():
+        if name in _PLAUSIBLE and isinstance(value, (int, float)):
+            unit, lowest, highest, other = _PLAUSIBLE[name]
+            if not lowest <= value <= highest:
+                raise ValueError(f"{name} = {value:g}: a number without a unit is in {unit} here, and this can hardly be meant. Is it in {other}?")
+
+
+def _waterBoxFor(forcefield: CpHForceField) -> str:
+    """The box of water with as many sites as the water of a force field, which is its template for a HOH."""
+    water = forcefield._templates.get("HOH")
+    return "tip3p" if water is None else {4: "tip4pew", 5: "tip5p"}.get(len(water.atoms), "tip3p")
+
+
+@contextlib.contextmanager
+def _adviceOnWater(waterModel: str) -> Iterator[None]:
+    """What to do about water that OpenMM finds no template for. (It speaks of extra particles, or of another water that is a little like it.)"""
+    try:
+        yield
+    except ValueError as error:
+        if re.search(r"No template found for residue \d+ \(HOH\)", str(error)) is None:
+            raise
+        raise ValueError(f"The force field has no template for the water that the box was filled with ({waterModel}). Give the file of a water model as well, "
+                         f"\"tip3p.xml\" with amber10-constph.xml and \"amber19/opc.xml\" with ff19SB-constph.xml, and leave waterModel= out: the box is then "
+                         f"filled with that water.") from error
+
+
 def _structureIn(path: Any) -> Any:
     """The structure in a file, PDB or mmCIF by its ending."""
     path = os.fspath(path)
@@ -211,10 +254,11 @@ def _structureIn(path: Any) -> Any:
 
 
 def _solvatedCompound(source: Any, forcefield: CpHForceField, *, residues: Any = None, termini: Any = False,
-                     waterModel: str = "tip3p", padding: Any = 1.2, ionicStrength: Any = 0.0, neutralize: bool = False,
+                     waterModel: Optional[str] = None, padding: Any = 1.2, ionicStrength: Any = 0.0, neutralize: bool = False,
                      positiveIon: str = "Na+", negativeIon: str = "Cl-", platform: Any = None) -> CpHModeller:
     """The structure of a compound with its titratable hydrogens, in water: the first half of :func:`buildSolvatedModelCompound`."""
     padding, ionicStrength = inUnit(padding, "nanometer", "padding"), inUnit(ionicStrength, "molar", "ionicStrength")
+    waterModel = waterModel or _waterBoxFor(forcefield)
     modeller = CpHModeller(source.topology, source.positions)
     # (in the first state of each site, for a force field whose sites have no model pKa yet as well)
     modeller.addTitratableHydrogens(forcefield, residues=residues, termini=termini, pH=None, platform=platform)
@@ -226,11 +270,12 @@ def _solvatedCompound(source: Any, forcefield: CpHForceField, *, residues: Any =
             f"termini={termini!r} nothing in the structure titrates under this force field. A side "
             f"chain inside a chain titrates when the force field has protonation states for its residue, "
             f"and a chain terminus only when termini= asks for it.")
-    modeller.addSolvent(
-        forcefield, model=waterModel, padding=padding * u.nanometers,
-        ionicStrength=ionicStrength * u.molar, neutralize=neutralize,
-        positiveIon=positiveIon, negativeIon=negativeIon,
-    )
+    with _adviceOnWater(waterModel):
+        modeller.addSolvent(
+            forcefield, model=waterModel, padding=padding * u.nanometers,
+            ionicStrength=ionicStrength * u.molar, neutralize=neutralize,
+            positiveIon=positiveIon, negativeIon=negativeIon,
+        )
     return modeller
 
 
@@ -353,7 +398,7 @@ def discoverModelCompounds(directory: Optional[str] = None,
 
     Returns
     -------
-    dict of {str: str}
+    dict
         ``{residueName: structure_path}``, sorted by name.
     """
     if directory is None:
@@ -371,12 +416,21 @@ def discoverModelCompounds(directory: Optional[str] = None,
     return found
 
 
-def _checkedPKas(pKas: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
-    """``pKas=`` as a dict. A name that a residue has in structures, and its site not, is refused: nobody would look for it."""
+def _checkedPKas(pKas: Optional[Mapping[str, Any]], forcefieldFiles: Sequence[str] = ()) -> Dict[str, Any]:
+    """
+    ``pKas=`` as a dict. A name that a residue has in structures, and its site not, is refused, and so is one that no site of a force field goes by: nobody
+    would look for it.
+    """
     for residue in pKas or {}:
         key = TITRATABLE_NAME_MAP.get(residue, residue)
         if key != residue:
             raise ValueError(f"pKas= goes by the keys of the titration sites, and that of {residue} is {key}.")
+    if pKas and forcefieldFiles:
+        forcefield = CpHForceField(*forcefieldFiles)
+        known = dict.fromkeys(forcefield.getResidueFamily(name) or name for name in forcefield.listTitratableResidues())
+        strange = [residue for residue in pKas if residue not in known]
+        if strange:
+            raise ValueError(f"pKas= names {', '.join(strange)}, and the sites of this force field go by {', '.join(known)}.")
     return dict(pKas or {})
 
 

@@ -7,6 +7,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import warnings
 
 import pytest
 
@@ -91,6 +92,21 @@ def test_a_file_that_cannot_be_used_is_an_error_in_one_line(tmp_path, capsys, na
     printed = capsys.readouterr()
     assert printed.err.startswith("error: ") and printed.err.count("\n") == 1 and "replica_0.pro" in printed.err
     assert printed.out == ""
+
+
+def test_a_warning_of_a_command_is_a_sentence(monkeypatch, capsys):
+    # The file and the line that it comes from say nothing to the person at the terminal, and the source of that line even less.
+    def warns(argv, prog):
+        print(warnings.formatwarning("The windows are too short.", UserWarning, "deep/inside.py", 12, "value, other = inside(**settings)"), file=sys.stderr, end="")
+        if argv:
+            raise ZeroDivisionError
+        return 0
+    monkeypatch.setattr(importlib.import_module("protonica.calibration"), "main", warns)
+    usual = warnings.formatwarning
+    assert main(["calibrate"]) == 0 and capsys.readouterr().err == "warning: The windows are too short.\n"
+    with pytest.raises(ZeroDivisionError):
+        main(["calibrate", "x"])
+    assert warnings.formatwarning is usual                           # (for whoever calls the command from Python)
 
 
 def test_the_installed_script_is_this_command():

@@ -21,8 +21,16 @@ so the left side against the work is a line of slope 1 that crosses zero at the 
 does this for two states of a site:
 
 ```python
-from protonica.calibration import channelEdges, crooksTest
+from openmm.app import PDBFile
+from openmm.unit import bar
+from protonica import DATA_DIR, CpHForceField
+from protonica.calibration import (buildSolvatedModelCompound, channelEdges,
+                                   crooksTest)
 
+simulation = buildSolvatedModelCompound(
+    PDBFile(str(DATA_DIR / "pdbs" / "ACE-CYS-NME.pdb")),
+    CpHForceField("amber10-constph.xml", "tip3p.xml"),
+    pressure=1.0*bar, equilibrationSteps=50000)      # a box that has relaxed
 edges, side = channelEdges(simulation.titrationSites[0], "default")
 protonated, deprotonated = edges[0]
 works = crooksTest(simulation, protonated, deprotonated)
@@ -30,8 +38,9 @@ works.printReport()
 works.plot("crooks.png")
 ```
 
-The simulation is one with an NCMC engine and a relaxed box, as {func}`~protonica.calibration.buildSolvatedModelCompound` makes it, and is put back as
-it was at the end. No move is made, so the pH and the reference energies do not matter. This is what comes out for a system whose free
+Any simulation with an NCMC engine will do, that of a protein as well. Its box has to have relaxed at constant pressure, or the free energy is that of another
+density than the table's. It is put back as it was at the end. No move is made, so the pH and the reference energies do not matter. The test is 20 ns of dynamics, half
+an hour on a GH200 for a compound. This is what comes out for a system whose free
 energy is known exactly, a charge that changes in a harmonic well beside a fixed one ($-120.94$ kJ/mol):
 
 ```text
@@ -84,19 +93,25 @@ counts, the accepted moves for the dynamics that they cost. Every engine starts 
 ```python
 from protonica.calibration import scanSwitch
 
-engines = {f"{steps // 10} ps": NCMCEngine(perturbationSteps=steps) for steps in (100, 200, 400, 800)}
+engines = {f"{0.8 * steps:g} ps": NCMCEngine(propagationSteps=steps)
+           for steps in (12, 24, 50, 100)}
 
 def make(engine):
-    system = forcefield.createSystem(modeller.topology, nonbondedMethod=PME, constraints=HBonds)
+    system = forcefield.createSystem(modeller.topology, nonbondedMethod=PME,
+                                     constraints=HBonds)
     system.addForce(MonteCarloBarostat(1*bar, 298.15*kelvin))
-    simulation = CpHSimulation(modeller.topology, system, LangevinMiddleIntegrator(298.15*kelvin, 1/picosecond, 2*femtosecond),
+    integrator = LangevinMiddleIntegrator(298.15*kelvin, 1/picosecond, 2*femtosecond)
+    simulation = CpHSimulation(modeller.topology, system, integrator,
                                modeller.getTitrationSites(), engine=engine)
-    simulation.context.setPeriodicBoxVectors(*box)                 # of a run in which the box has relaxed
+    simulation.context.setPeriodicBoxVectors(*box)    # of a run whose box has relaxed
     simulation.context.setPositions(positions)
     return simulation
 
-scan = scanSwitch(make, engines, protonated, deprotonated, numSites=10)
+scan = scanSwitch(make, engines, protonated, deprotonated)
 ```
+
+(The length of a switch is set by `propagationSteps`. The 400 `perturbationSteps` of the default stay, see
+[the switch and the acceptance rate](titration-settings.md#the-switch-and-the-acceptance-rate).)
 
 It prints a line for each engine and returns a {class}`~protonica.calibration.CrooksTest` for each. For the charge in the well, with the lengths of a small
 system:
@@ -108,7 +123,11 @@ system:
   160 steps   0.32 ps         0.27,   0.32      80 ± 1 %  1547.2    0.83 ± 0.15
 ```
 
-`per ns` is the number of changes of state that a run accepts in a nanosecond of computed dynamics, at the pH where both states are equally likely. It depends on
-the run: on the steps between two sweeps (`titrationInterval`) and on the sites that share them (`numSites`), because the more dynamics there is between
-two switches anyway, the longer a switch may be. The switch with the highest number is worth most. A switch that dissipates almost nothing has works that are all
-alike, and they say little of its slope: look at the error.
+`per ns` is the number of changes of state that a run accepts in a nanosecond of computed dynamics, at the pH where both states are equally likely. The switch with the
+highest number is worth most. The number is that of a run of the simulations that `make` gives: with their steps between two sweeps (`titrationInterval`) and their number
+of sites, which share these steps. The more dynamics there is between two switches anyway, the longer a switch may be. For a run of another kind, say so:
+`scanSwitch(..., titrationInterval=1000, numSites=18)`.
+
+A switch that dissipates almost nothing has works that are all
+alike, and they say little of its slope: look at the error. A switch with too long a time step can come apart. It counts as refused, and both functions
+say how many did; a run ends at the first of them.

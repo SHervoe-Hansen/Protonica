@@ -55,7 +55,7 @@ from protonica.calibration import (
     titrationFraction,
 )
 from protonica.calibration._box import _boxOfRun
-from protonica.calibration._compounds import _equilibrateAndPin
+from protonica.calibration._compounds import _adviceOnWater, _equilibrateAndPin
 from protonica.calibration._estimators import (_blockResample, _changeToSolution, _integrated_autocorr_time, _logmeanexp,
                                                _window_delta)
 from protonica.calibration._validation import _validate_and_refine
@@ -471,7 +471,7 @@ def test_calibrate_reference_energies_driver_end_to_end(tmp_path):
 
 @pytest.mark.slow
 def test_calibrate_reference_energies_with_validation():
-    # Both steps: estimator (B) + validation/refine (A). Tiny protocol -> this checks the B+A
+    # Both steps: the estimate, and the titration that refines it. Tiny protocol -> this checks the
     # wiring populates the table (not convergence).
     pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
     protocol = CalibrationProtocol(numWindows=3, equilibrationSteps=2, productionSteps=4,
@@ -642,6 +642,56 @@ def test_a_channel_is_judged_by_the_samples_in_its_own_two_forms(recwarn, residu
         assert found.value == pytest.approx(2.0 + rounds * step) and simulation.inForce == {key: found.value}
         assert (found.deltaGRefined is None) == (rounds == 0 or math.isnan(fraction))
     assert bool(recwarn.list) == math.isnan(fraction)                         # (what: in the next test)
+
+
+def test_the_transitions_of_a_titration_are_counted_between_the_two_forms_of_its_channel():
+    # A histidine that has lost its other proton is in neither form of the channel: going there and back is no change of it. That of the last round counts.
+    rounds = [[0, 2, 0, 2], [0, 1, 0, 2, 2, 1, 2, 0]]
+    simulation = _Titrated("HIP", lambda _simulation: rounds.pop(0))
+    transform, = identifyTransformations(simulation.titrationSites[0], ["HD1"])
+    kept = {0, transform.deprotonatedState}
+    expected = [state for state in rounds[1] if state in kept]
+    found = _validate_and_refine(simulation, transform, 2.0, 0.1, 6.5, 298.15 * u.kelvin, CalibrationProtocol(validationIterations=4), 0, 1)
+    assert found.numTransitions == (3 if transform.deprotonatedState == 2 else 0)
+    protocol = CalibrationProtocol(validationIterations=8)
+    found = _validate_and_refine(simulation, transform, 2.0, 0.1, 6.5, 298.15 * u.kelvin, protocol, 0, 0)
+    assert found.numTransitions == sum(one != other for one, other in zip(expected, expected[1:])) and 0 < found.numTransitions < 8
+    assert found.fractionProtonated == expected.count(0) / len(expected) and ChannelCalibration(1.0, 0.1).numTransitions is None
+
+
+@pytest.mark.parametrize("count, told", [(0, " (UNDER-SAMPLED: 0 transitions)"), (29, " (UNDER-SAMPLED: 29 transitions)"), (30, "")])
+def test_a_titration_with_few_transitions_is_told_as_that(monkeypatch, capsys, count, told):
+    # The proton of a compound that accepted no move was "protonated 1.000 of the time", as if its reference energy were wrong.
+    import protonica.calibration._tables as tables
+    monkeypatch.setattr(tables, "_validate_and_refine", lambda *_arguments: ChannelCalibration(2.0, 0.1, 1.0, None, 8.5, count))
+    _calibrated(monkeypatch, validate=True, verbose=True)
+    assert f"CYS:default = 2.00 +/- 0.10 kJ/mol; 1.000 protonated at pH = pKa{told}\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("files, box, sites", [((_XML, "tip3p.xml"), "tip3p", 3), (("ff19SB-constph.xml", "amber19/opc.xml"), "tip4pew", 4),
+                                               ((_XML, "tip5p.xml"), "tip5p", 5)])
+def test_the_box_is_filled_with_the_water_of_the_force_field(monkeypatch, files, box, sites):
+    # (OPC was asked for by the name of another water, and without it the message was one of OpenMM's about extra particles.)
+    from protonica.modeller import CpHModeller
+    asked, fill = [], CpHModeller.addSolvent
+    monkeypatch.setattr(CpHModeller, "addSolvent", lambda self, forcefield, model, **settings: asked.append(model) or fill(self, forcefield, model=model, **settings))
+    settings = dict(extraForcefieldFiles=files[1:], padding=0.6, nonbondedCutoff=0.6, minimize=False, referenceEnergies=ReferenceEnergies(),
+                    platform=Platform.getPlatformByName("Reference"))
+    source = app.PDBFile(discoverModelCompounds()["CYS"])
+    simulation = buildSolvatedModelCompound(source, CpHForceField(files[0]), **settings)
+    water = next(residue for residue in simulation.topology.residues() if residue.name == "HOH")
+    assert asked == [box] and len(list(water.atoms())) == sites
+    if sites == 3:
+        buildSolvatedModelCompound(source, CpHForceField(files[0]), waterModel="spce", **settings)
+        assert asked[-1] == "spce"                                   # (one that is named is taken)
+        for salt in (0.0, 0.3):
+            with pytest.raises(ValueError, match=r'no template for the water that the box was filled with \(tip3p\). Give the file of a water model as well, "tip3p.xml"'):
+                buildSolvatedModelCompound(source, CpHForceField(files[0]), ionicStrength=salt, **{**settings, "extraForcefieldFiles": []})
+        with pytest.raises(ValueError, match=r"^No template found for residue 1 \(SEP\)$"), _adviceOnWater("tip3p"):      # (what is not about water stays)
+            raise ValueError("No template found for residue 1 (SEP)")
+    if sites == 4:
+        with pytest.raises(ValueError, match="filled with \\(tip3p\\).*leave waterModel= out"):
+            buildSolvatedModelCompound(source, CpHForceField(files[0]), waterModel="tip3p", **settings)
 
 
 @pytest.mark.parametrize("state, form", [(0, "the protonated form alone"), (1, "the deprotonated form alone")])
@@ -893,9 +943,14 @@ def test_a_residue_is_calibrated_by_the_pka_that_it_is_given(monkeypatch):
         seen.append(simulation.getReferencePKas()[simulation.titrationSites[siteIndex].referenceKey])
         return {key: (2.0, 0.1) for key in seen[-1]}
     table, said, _ = _calibrated(monkeypatch, [{"res": "HIP"}, {}], estimates=estimates,
-                                 pKas={"HIP": {"HD1": 5.0, "HE2": 5.5}, "LYS": 11.0, "LSY": 9.0})
+                                 pKas={"HIP": {"HD1": 5.0, "HE2": 5.5}, "LYS": 11.0, "TYR": 9.0})
     assert seen == [{"HD1": 5.0, "HE2": 5.5}, {"default": 11.0}] and table.getResidues() == ["HIP", "LYS"]
-    assert said == ["pKas= names LSY, and the sites of the structures go by HIP, LYS."]
+    assert said == ["pKas= names TYR, and the sites of the structures go by HIP, LYS."]
+    # A name that no site can have is told of before the hours of sampling.
+    seen.clear()
+    with pytest.raises(ValueError, match="pKas= names LSY, and the sites of this force field go by .*HIP, LYS"):
+        _calibrated(monkeypatch, [{"res": "HIP"}, {}], estimates=estimates, pKas={"LYS": 11.0, "LSY": 9.0})
+    assert seen == []
 
 
 @pytest.mark.parametrize("given, bar_", [({}, 1.0), ({"pressure": 2.0 * u.atmosphere}, 2.0265), ({"pressure": 0.5}, 0.5),
@@ -963,11 +1018,10 @@ def test_a_compound_is_built_in_the_first_state_of_its_sites(monkeypatch):
 def test_a_validation_moves_no_value_unless_it_is_asked_to(monkeypatch):
     import protonica.calibration._validation as calibration
     titrated = []
-    monkeypatch.setattr(calibration, "titrationFraction",
-                        lambda _simulation, _transform, energy, **_settings: titrated.append(energy) or 0.4)
+    monkeypatch.setattr(calibration, "_heldAt", lambda _simulation, _transform, energy, *_settings: titrated.append(energy) or [True, False, False, True, False])
     table, _, _ = _calibrated(monkeypatch, validate=True)
     assert titrated == [2.0] and table.getReferenceEnergy("CYS") == 2.0
-    assert table.getChannelCalibration("CYS") == ChannelCalibration(2.0, 0.1, fractionProtonated=0.4, pKa=8.5)
+    assert table.getChannelCalibration("CYS") == ChannelCalibration(2.0, 0.1, fractionProtonated=0.4, pKa=8.5, numTransitions=3)
     titrated.clear()
     table, _, _ = _calibrated(monkeypatch, validate=True, refineRounds=2)
     assert len(titrated) == 2 and titrated[0] == 2.0 > titrated[1] > table.getReferenceEnergy("CYS")
@@ -1169,7 +1223,7 @@ def test_a_calibration_says_what_it_returns(monkeypatch, capsys):
     table, _, _ = _calibrated(monkeypatch, verbose=True)
     told = capsys.readouterr().out.splitlines()
     assert told[0].startswith("[calibrate] compound 0: building and solvating ")
-    assert told[1:] == ["[calibrate]   CYS:default = 2.00 +/- 0.10 kJ/mol (B)", f"[calibrate] {table!r}"]
+    assert told[1:] == ["[calibrate]   CYS:default = 2.00 +/- 0.10 kJ/mol", f"[calibrate] {table!r}"]
 
 
 def test_everything_is_imported_from_the_package_and_patched_where_it_is_looked_up():

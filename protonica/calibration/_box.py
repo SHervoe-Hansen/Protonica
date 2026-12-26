@@ -10,6 +10,7 @@ from .._quantities import inUnit
 from ..integrator import WATER_RESIDUE_NAMES
 from ..referenceenergies import WATER_DENSITIES, WATER_POTENTIALS, _methodWithoutLatticeSum, waterModelOf
 from ._charging import _isHybrid
+from ._windows import fixedVolumeOf
 
 if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
     from ..cphsimulation import CpHSimulation
@@ -88,11 +89,8 @@ def _contentsOf(topology: Any) -> _Contents:
 
 def _boxOfRun(simulation: "CpHSimulation") -> Tuple[Optional[_Box], str]:
     """:func:`_boxOf` for a run that begins now. A barostat lets the box relax, and one that has none is judged as it is."""
-    from ..ncmc import _BAROSTAT_TYPES
-    if any(isinstance(force, _BAROSTAT_TYPES) and force.getFrequency() > 0 for force in simulation.system.getForces()):
-        return _boxOf(simulation)
-    volume = simulation.context.getState().getPeriodicBoxVolume().value_in_unit(u.nanometer**3)
-    return _boxOf(simulation, volume, ofOneMoment=True)
+    volume = fixedVolumeOf(simulation)
+    return _boxOf(simulation) if volume is None else _boxOf(simulation, volume, ofOneMoment=True)
 
 
 def _boxOf(simulation: "CpHSimulation", volume: Optional[float] = None, ofOneMoment: bool = False,
@@ -123,17 +121,34 @@ def _boxOf(simulation: "CpHSimulation", volume: Optional[float] = None, ofOneMom
         return None, (f"{100 * contents.others:.0f} % of its mass is neither water, ions, protein nor nucleic acid, and the part of "
                       f"such molecules in the potential is not known (a membrane, a cosolvent)")
     if volume is not None:
-        warmer = simulation.temperature - 298.15
-        expected = contents.waters / WATER_DENSITIES[water] * (1.0 + _EXPANSION * warmer) + contents.volume
-        allowed = _LIKE_1_BAR + _EXPANSIONS_DIFFER * abs(warmer)
-        if ofOneMoment:                                     # (three standard deviations of it, beside what the mean may be off)
-            allowed = math.hypot(allowed, 3.0 * math.sqrt(_FLUCTUATION / expected))
-        if not abs(volume / expected - 1.0) <= allowed:
-            return None, (f"at 1 bar its contents take up about {expected:.4g} nm^3, and not {volume:.4g} nm^3. The offset is that of "
+        unlike = _unlike1Bar(contents, water, volume, simulation.temperature, ofOneMoment)
+        if unlike:
+            return None, (f"{unlike}. The offset is that of "
                           f"water that is missing, and not of water that is thin, as in a box that addSolvent has just packed: let the "
                           f"box relax at constant pressure"
                           + (", or give the mean volume of a run in which it did (volume=)" if ofOneMoment else ""))
     return _Box(contents.waters, density, WATER_POTENTIALS[water]), ""
+
+
+def _unlike1Bar(contents: _Contents, water: str, volume: float, temperature: float, ofOneMoment: bool) -> str:
+    """What is to be said of a volume (nm^3) that is not the one which the contents of the box have at 1 bar, and nothing of one that is."""
+    warmer = temperature - 298.15
+    expected = contents.waters / WATER_DENSITIES[water] * (1.0 + _EXPANSION * warmer) + contents.volume
+    allowed = _LIKE_1_BAR + _EXPANSIONS_DIFFER * abs(warmer)
+    if ofOneMoment:                                         # (three standard deviations of it, beside what the mean may be off)
+        allowed = math.hypot(allowed, 3.0 * math.sqrt(_FLUCTUATION / expected))
+    if abs(volume / expected - 1.0) <= allowed:
+        return ""
+    return f"at 1 bar its contents take up about {expected:.4g} nm^3, and not {volume:.4g} nm^3"
+
+
+def _packedLoosely(simulation: "CpHSimulation") -> str:
+    """What is to be said of a box that stays at another volume than the one at 1 bar. Nothing where that is not known, or with a barostat at work."""
+    volume = fixedVolumeOf(simulation)
+    if volume is None or simulation.topology is None:
+        return ""
+    water, _ = waterModelOf(simulation.topology, simulation.system)
+    return "" if water is None else _unlike1Bar(_contentsOf(simulation.topology), water, volume, simulation.temperature, True)
 
 
 def boxOffset(simulation: "CpHSimulation", volume: Any = None) -> float:
@@ -155,7 +170,8 @@ def boxOffset(simulation: "CpHSimulation", volume: Any = None) -> float:
         The simulation, with its positions set, in a box that has relaxed at constant pressure.
     volume : openmm.unit.Quantity or float, optional
         The volume of the box: its mean over the run, at constant pressure (a bare number is in nm^3). Left out, it is the
-        volume at this moment, which fluctuates by some tenths of a percent in the box of a protein.
+        volume at this moment, which fluctuates: by some tenths of a percent in the box of a protein, worth some hundredths of a pH unit,
+        and by 1.3 % in that of a compound, worth 0.16.
 
     Returns
     -------
