@@ -69,10 +69,10 @@ one rank then ends all of them. Under a plain `python run.py` the others would w
 round or for what it was to hand them, until the queue ends the job. `mpi4py` must be built against the MPI
 that launches it (the {doc}`../supercomputers/index` pages have a launch line and job scripts for each machine).
 
-A simulation that is told nothing runs on the first GPU of its node, in single
-precision, and so would every rank on that node. {func}`~protonica.replica_exchange.replicaPlatform` gives the
-ranks on a node its GPUs in turn, in mixed precision. It stops the run, on every rank, where a node has fewer
-GPUs than ranks, which is what a wrong launch line does, and says so where several share the one GPU of a node.
+A simulation that is told nothing runs on the first GPU of its node, and so would every rank on that node.
+{func}`~protonica.replica_exchange.replicaPlatform` gives the ranks on a node its GPUs in turn. It stops the run, on
+every rank, where a node has fewer GPUs than ranks, which is what a wrong launch line does, and says so where
+several share the one GPU of a node.
 
 The replicas have to be copies of one system. What is known of a pH is put together from every replica that
 held it, so {class}`~protonica.replica_exchange.PHReplicaExchange` compares them when it is made, and refuses,

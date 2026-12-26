@@ -148,10 +148,9 @@ Precision matters for the work, for a specific and avoidable reason.
 The work is a sum of *differences* of large PME energies, so the quantity of interest is small compared
 with the numbers from which it is computed. In single precision those differences are dominated by
 round-off, which biases the work, the acceptance, and consequently the calibrated
-$\Delta G_\text{ref}$. Production and calibration on a GPU should therefore use mixed or double
-precision, set with `platformProperties={"Precision": "mixed"}` (together with `platform=`) when the
-simulation is built. OpenMM's own default there is single precision, and a simulation with an NCMC engine that
-computes in it warns when it is built.
+$\Delta G_\text{ref}$. OpenMM's own default on a GPU is single precision. A `CpHSimulation` therefore computes
+in mixed precision there, unless its `platformProperties=` name another one, and one with an NCMC engine that is
+asked for single precision warns when it is built.
 `test_cuda_platform.py` asserts that mixed precision tracks double, and prints the single-precision gap
 that motivates the recommendation.
 ```
@@ -171,7 +170,6 @@ because it is not a property the method possesses or requires.
 ```{seealso}
 The switching propagator and its constraint handling are in {mod}`protonica.integrator`. The snapshot,
 restore, and momentum-flip machinery is in {mod}`protonica.ncmc`. The timestep and the switch length are
-set through the driver (see {doc}`../guide/titration-settings`). Precision is a platform property, set
-with `platformProperties={"Precision": "mixed"}` when the simulation is built (see
-{doc}`../guide/running-cphmd`).
+set through the driver (see {doc}`../guide/titration-settings`). The precision is a platform property, mixed
+unless another is named when the simulation is built ({ref}`Running constant-pH MD <platform-and-precision>`).
 ```

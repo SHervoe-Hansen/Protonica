@@ -822,7 +822,9 @@ def favouredState(site: TitrationSite, pKaMap: Dict[str, Any], pH: float) -> int
                 pKa = entry.get(atom.name, entry.get("default"))
                 if pKa is None:
                     raise ValueError(f"No model pKa is known for the proton {atom.name} of {site.referenceKey}, so "
-                                     f"the state that a pH favours is not known either.")
+                                     f"the state that a pH favours is not known either. With pH=None, "
+                                     f"addTitratableHydrogens() starts every site in the first state that the force "
+                                     f"field lists for it.")
                 weight += pKa - pH
         weights.append(weight)
     return weights.index(max(weights))

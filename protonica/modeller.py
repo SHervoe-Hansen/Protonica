@@ -1595,7 +1595,7 @@ class CpHModeller(app.Modeller):
 
     # ------------------------------------------------------------------ making it titratable
     def addTitratableHydrogens(self, forcefield: CpHForceField, residues=None, termini=False,
-                               pH: Optional[float] = None, platform: Optional[Platform] = None, variants=None,
+                               pH: Optional[float] = 7.0, platform: Optional[Platform] = None, variants=None,
                                residueTemplates=None) -> None:
         """
         Make residues and chain termini titratable, and add the hydrogens of the whole structure.
@@ -1641,17 +1641,20 @@ class CpHModeller(app.Modeller):
             C terminus needs its second carboxyl oxygen (OXT). A residue carries one site, so the
             two termini of a one-residue chain cannot both titrate: ``True`` leaves them out with a
             warning, and warns if it finds no terminus that titrates.
-        pH : float, optional
+        pH : float or None, default=7.0
             The pH that the structure is prepared for. The residues that do not titrate get the
             hydrogens that ``Modeller.addHydrogens`` gives them at it, and each titration site
             starts in the protonation state that its model pKa favours at it
             (``protonica/data/pKa.json``): at pH 7 an aspartate and a glutamate deprotonated, a
             lysine, a cysteine and a tyrosine protonated, a histidine as HIE. The structure holds
-            every proton of a site's states whatever the pH is. With ``None`` (the default) the
-            residues that do not titrate get the hydrogens of pH 7, and each site starts in the
-            first state the force field lists for it: as at pH 7, but a histidine doubly
-            protonated. This is where a run starts and not the pH it runs at, which is the ``pH=``
-            of :class:`~protonica.cphsimulation.CpHSimulation`.
+            every proton of a site's states whatever the pH is. This is where a run starts and not
+            the pH it runs at, which is the ``pH=`` of
+            :class:`~protonica.cphsimulation.CpHSimulation`.
+
+            ``None`` asks no pKa. The residues that do not titrate get the hydrogens of pH 7, and
+            each site starts in the first state that the force field lists for it, which for the
+            bundled force fields is that of pH 7 but for a histidine: it starts doubly protonated.
+            A force field of your own whose sites have no model pKa needs it.
         platform : openmm.Platform, optional
             The platform on which the hydrogens are placed. ``Modeller.addHydrogens`` makes a
             Context on it (on the fastest one there is, if none is given) and the relaxation of the

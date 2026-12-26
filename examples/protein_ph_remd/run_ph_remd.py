@@ -75,7 +75,7 @@ if rank == 0 and not continued:
 elif rank == 0:
     pdb = PDBFile("solvated.pdb")
     modeller = CpHModeller(pdb.topology, pdb.positions)
-    modeller.addTitratableHydrogens(forcefield, residues=titrated)              # they are there: finds the sites
+    modeller.addTitratableHydrogens(forcefield, residues=titrated, pH=5.0)      # they are there: finds the sites
 modeller = comm.bcast(modeller)
 
 # The system, under the conditions the reference energies were calibrated for: PME with a cutoff of 1 nm,

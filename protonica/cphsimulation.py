@@ -77,6 +77,7 @@ from .nonbondedexceptions import bindNonbondedExceptions
 from .io import PROTONATION_LOG_FORMAT
 from .offsets import GLOBAL_PREFIX, SITES_PARAMETER, ProtonationLambdas
 from ._quantities import checkedCount, checkedPH as _checkedPH, inUnit
+from ._platforms import inMixedPrecision
 from .hybrid import HybridGBEngine
 
 # What a protonation global is set to before a checkpoint of unknown layout is loaded, so that one
@@ -702,9 +703,9 @@ def _checkedClockTime(time: Any, checkpointFile: Any, stateFile: Any, checkpoint
 
 def _runsInSinglePrecision(context: mm.Context) -> bool:
     """
-    Whether a Context computes in single precision, which is what CUDA, HIP and OpenCL do unless
-    they are asked for something else. The CPU and Reference platforms offer no choice, and to ask
-    them for the value of a property that they do not have is an error, so the names are asked first.
+    Whether a Context computes in single precision, as CUDA, HIP and OpenCL do if they are asked to.
+    The CPU and Reference platforms offer no choice, and to ask them for the value of a property that
+    they do not have is an error, so the names are asked first.
     """
     platform = context.getPlatform()
     return ("Precision" in platform.getPropertyNames()
@@ -922,13 +923,14 @@ class CpHSimulation(Simulation):
             compound integrator the caller assembled is left as it is, and ``seed`` then covers
             the Monte Carlo side only. Python's ``random.seed`` does not reach the simulation.
         platform : openmm.Platform, optional
-            Compute platform (CUDA, HIP, OpenCL, CPU). ``None`` (the default) leaves the choice to
-            OpenMM, which takes the fastest there is, and a GPU then in single precision.
+            Compute platform (CUDA, HIP, OpenCL, CPU). ``None`` (the default) takes the one that
+            OpenMM would take, the fastest that works.
         platformProperties : dict, optional
-            Platform-specific configuration; OpenMM takes it together with ``platform`` only. On a
-            GPU the switches of the :class:`~protonica.ncmc.NCMCEngine` need
-            ``{"Precision": "mixed"}`` (or ``"double"``): a :class:`UserWarning` says so where the
-            simulation computes in single precision.
+            Platform-specific configuration, for the ``platform`` that is named with it. On a GPU the
+            simulation computes in mixed precision, and not in single, OpenMM's default, unless a
+            precision is named here (``{"Precision": "double"}``): in single precision round-off
+            biases the switches of the :class:`~protonica.ncmc.NCMCEngine`, and a
+            :class:`UserWarning` says so where that engine is to run in it.
         state : str, os.PathLike or file, optional
             A file that :meth:`saveState` wrote. The simulation starts from it as after
             :meth:`loadState`: with its positions, velocities, box, step count and time, and with
@@ -959,6 +961,8 @@ class CpHSimulation(Simulation):
             another simulation, or a ``CompoundIntegrator`` that does not hold two integrators or whose
             propagator cannot hold atoms fixed where the engine's ``freeze`` names some;
             if ``seed`` is negative or ``titrationInterval`` is less than one;
+            if ``platformProperties`` come without a ``platform``, or the device of the platform that is
+            named computes in single precision only (a GPU of Apple) and they do not ask for that;
             if a titration site does not fit ``topology``: its residue index is no residue of the
             topology, an atom of one of its states is not the atom of that name in that residue (the
             sites were taken before the structure was last changed), the residue holds an atom that
@@ -1085,6 +1089,12 @@ class CpHSimulation(Simulation):
         if nonbondedForce is None:
             raise ValueError("No NonbondedForce found in system!")
 
+        # The last that can refuse the call while the System is as it was handed in: a platform that does
+        # not work here. The program of the switch, below, is chosen by the platform as well.
+        platform, platformProperties = inMixedPrecision(platform, platformProperties, system, stacklevel=3)
+        if hybrid is not None and (hybrid.platform is not None or hybrid.platformProperties):
+            inMixedPrecision(hybrid.platform, hybrid.platformProperties)            # (and once more for the GB model)
+
         # Reconstruct each state's scaled 1-4 exceptions from the force's build state (so the 1-4
         # electrostatics/LJ track each residue's charge as it (de)protonates), then register the
         # parameter offsets that drive the switching. Both happen BEFORE the Context is built:
@@ -1165,13 +1175,11 @@ class CpHSimulation(Simulation):
         # The hybrid engine decides its moves on two energies of the solute alone, and not on the
         # work of a switch, a sum of small differences between energies of the whole box.
         if hybrid is None and _runsInSinglePrecision(self.context):
-            name = self.context.getPlatform().getName()
             warnings.warn(
-                f"This simulation computes in single precision, OpenMM's default on a GPU. The work "
-                f"of a titration switch is a sum of small differences between large energies, and in "
-                f"single precision its round-off biases the acceptance of the moves, and the "
-                f"reference energies of a calibration. Pass platform=Platform.getPlatformByName("
-                f"\"{name}\") and platformProperties={{\"Precision\": \"mixed\"}}.",
+                "This simulation computes in single precision. The work of a titration switch is a sum "
+                "of small differences between large energies, and in single precision its round-off "
+                "biases the acceptance of the moves, and the reference energies of a calibration. Leave "
+                "\"Precision\" out of platformProperties= for mixed precision.",
                 UserWarning, stacklevel=2)
         self.nonbondedForce = nonbondedForce
         self._lambdas = lambdas

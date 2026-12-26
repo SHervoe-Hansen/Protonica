@@ -46,8 +46,6 @@ sim = buildSolvatedModelCompound(
     # match between a calibration and the runs that use it is the DENSITY: the solvation step packs
     # the box a few percent short, which is worth several kJ/mol in every anionic reference energy.
     pressure=1.0*bar, equilibrationSteps=50000,
-    # On a GPU also: platform=Platform.getPlatformByName("CUDA"), platformProperties={"Precision": "mixed"}.
-    # Single precision, OpenMM's default there, biases the estimate.
     # Start from a blank table: the estimator never reads it, and a simulation that is given none
     # is not built where no table is bundled for its force field and its water.
     referenceEnergies=ReferenceEnergies())
@@ -117,7 +115,7 @@ from protonica.calibration import calibrateReferenceEnergies, discoverModelCompo
 table = calibrateReferenceEnergies(
     discoverModelCompounds(),                     # the six capped residues in protonica/data/pdbs
     ["amber10-constph.xml", "tip3p.xml"],
-    protocol=protocol, validate=True, refineRounds=0,
+    protocol=protocol, validate=True,
     solvation={"pressure": 1.0*bar, "equilibrationSteps": 50000})
 table.save("my_reference_energies.json")
 
@@ -130,10 +128,9 @@ The fraction is taken of the samples in the channel's own two forms, which matte
 leaves as well, but it is found in HIP as often as in HIE. At pH 7.1, that of `HE2`, it is doubly
 protonated for 17 % of the run, and in HIP as often as in HID.
 
-`refineRounds=0` keeps the estimates and lets the titration only say whether they are right. Without it
-(two rounds are the default) each value is moved by what its titration finds. A value that was refined
-has the noise of the titration, a few tenths of a kJ/mol for 2000 sweeps, which is more than the
-standard error of a converged estimate.
+The titration only says whether the estimates are right. With `refineRounds=2` each value is also moved by
+what its titration finds, twice. A value that was refined has the noise of the titration, a few tenths of a
+kJ/mol for 2000 sweeps, which is more than the standard error of a converged estimate.
 
 The table comes back labelled, and the labels are read from what was built: the force field from the
 file the protonation states came from, the water model from the water in the box, the model from the

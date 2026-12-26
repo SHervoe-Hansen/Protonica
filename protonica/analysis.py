@@ -146,7 +146,7 @@ def _average(parts: Sequence[Sequence[int]], blocks: int = 10) -> Dict[str, Any]
         n_blocks = min(blocks, max(2, len(kept) // 2))
         size = len(kept) // n_blocks
         fractions = [sum(kept[i * size:(i + 1) * size]) / size for i in range(n_blocks)]
-        sem = statistics.pstdev(fractions) / math.sqrt(len(fractions))
+        sem = statistics.stdev(fractions) / math.sqrt(len(fractions))
         # The two halves of an equilibrated series differ by twice the error of its mean. A drift is
         # itself in the spread of all blocks; in the differences of neighbouring blocks it hardly is.
         neighbours = sum((a - b) ** 2 for a, b in zip(fractions, fractions[1:]))
@@ -386,6 +386,9 @@ def hill(pH, pKa: float, n: float):
 #: Between which values the Hill coefficient is fitted.
 _HILL_BOUNDS = (0.1, 5.0)
 
+#: What :func:`fitHill` says of a pKa that is extrapolated: the points do not have the pH at which the curve falls.
+_BARELY, _OUTSIDE = "barely titrates in range", "pKa outside sampled pH (extrapolated)"
+
 
 def fitHill(pH: Sequence[float], fraction: Sequence[float],
              sem: Sequence[float]) -> Tuple[float, float, float, str]:
@@ -394,7 +397,13 @@ def fitHill(pH: Sequence[float], fraction: Sequence[float],
 
     A grid seed over (pKa, n) followed by a damped Gauss-Newton refine. Each point is weighted by its
     inverse variance, floored so an exact 0 or 1 (zero error) does not dominate. The pKa standard
-    error is the weighted-least-squares one scaled by the reduced chi-square.
+    error is what the errors of the points, without that floor, make of it through the fit, and larger by the
+    square root of the reduced chi-square where the points scatter more than their errors say. It is not made
+    smaller where they scatter less: one or two points in the range in which the curve falls lie on it whatever
+    their errors are. So few points hardly tell *n*, and not at all where it is at its bound (0.1 or 5). But where
+    the first fractions are above one half by twice their errors, and the last ones below it, the pKa is between
+    those points, and its error is at most that of a pKa which may be anywhere between them: their distance over
+    the square root of 12. A pKa that is extrapolated has none.
 
     Returns
     -------
@@ -410,9 +419,8 @@ def fitHill(pH: Sequence[float], fraction: Sequence[float],
     sem = np.asarray(sem, float)[ok]
     if pH.size < 3:
         return float("nan"), float("nan"), float("nan"), "too few pH points"
-    w = 1.0 / np.clip(np.where(np.isfinite(sem), sem, 0.05), 0.02, None) ** 2
-    span = f.max() - f.min()
-    crosses = f.min() < 0.5 < f.max()
+    error = np.where(np.isfinite(sem), sem, 0.05)
+    w = 1.0 / np.clip(error, 0.02, None) ** 2
 
     best, best_sse = (float(np.median(pH)), 1.0), np.inf
     for pk in np.arange(pH.min() - 3.0, pH.max() + 3.0 + 1e-9, 0.1):
@@ -447,20 +455,28 @@ def fitHill(pH: Sequence[float], fraction: Sequence[float],
 
     fm = hill(pH, pka, n)
     g = fm * (1.0 - fm) * ln10
-    j_pka, j_n = g * n, -g * (pH - pka)
-    jtwj = np.array([[np.sum(w * j_pka * j_pka), np.sum(w * j_pka * j_n)],
-                     [np.sum(w * j_pka * j_n), np.sum(w * j_n * j_n)]])
+    slopes = np.stack([g * n, -g * (pH - pka)])
     chi2_red = float(np.sum(w * (f - fm) ** 2)) / max(1, pH.size - 2)
-    try:
-        pka_sd = float(math.sqrt(abs((np.linalg.inv(jtwj) * chi2_red)[0, 0])))
-    except np.linalg.LinAlgError:
-        pka_sd = float("nan")
+    pka_sd = float("nan")
+    if n not in _HILL_BOUNDS:
+        try:
+            moved = np.linalg.solve((w * slopes) @ slopes.T, w * slopes)[0]     # how far each point moves the pKa
+            carried = float(math.sqrt(np.sum((moved * error) ** 2) * max(1.0, chi2_red)))
+            pka_sd = carried or float("nan")                # (0 where no point has an error)
+        except np.linalg.LinAlgError:
+            pass
+    before = pH[pH < min(pH[f - 2.0 * error <= 0.5], default=math.inf)]
+    after = pH[pH > max(pH[f + 2.0 * error >= 0.5], default=-math.inf)]
+    if before.size and after.size:
+        pka_sd = float(np.fmin(pka_sd, (after.min() - before.max()) / math.sqrt(12.0)))
 
     note = ""
-    if span < 0.3:
-        note = "barely titrates in range"
-    elif not crosses:
-        note = "pKa outside sampled pH (extrapolated)"
+    if f.max() - f.min() < 0.3:
+        note = _BARELY
+    elif not pH.min() <= pka <= pH.max():
+        note = _OUTSIDE
+    if note:                                                # how far off an extrapolation is, the points do not tell
+        pka_sd = float("nan")
     return float(pka), pka_sd, float(n), note
 
 
@@ -485,6 +501,8 @@ class SiteCurve:
     """
     The titration curve of one site and, once fitted, its Hill parameters.
 
+    ``pKaSD`` is the standard error of the pKa, and NaN where there is none to give: the pKa is extrapolated, or no
+    point lies where the curve falls.
     ``numChanges`` is how often the site was protonated or deprotonated along the logs. In a pH replica
     exchange that is not the sum of the transitions at every pH: two replicas in different states that swap
     their pH make a transition at both without a change of state. ``None`` where it is not known.
@@ -506,6 +524,16 @@ class SiteCurve:
         """``"AS4 52 (A)"`` style label."""
         chain = self.chain.strip()                     # a PDB file writes a chain without a name as a blank
         return f"{self.resname} {self.resSeq}" + (f" ({chain})" if chain else "")
+
+    @property
+    def _bracketed(self) -> bool:
+        """Whether there is a pKa and it is not extrapolated: the curve falls within the pH that was sampled."""
+        return math.isfinite(self.pKa) and not self.note.startswith((_BARELY, _OUTSIDE))
+
+    def _deviation(self, reference: Optional[Mapping[int, Optional[float]]]) -> Optional[float]:
+        """The pKa less the one of ``reference``. None if that has none, or if the pKa is not :attr:`_bracketed`."""
+        ref = reference.get(self.resSeq) if reference is not None else None
+        return self.pKa - ref if ref is not None and self._bracketed else None
 
     def _judge(self) -> None:
         """
@@ -639,21 +667,24 @@ class TitrationCurves:
         """``{label: fitted pKa}``."""
         return {site.label: site.pKa for site in self.sites}
 
-    def compare(self, reference: Mapping[int, Optional[float]]) -> Dict[str, float]:
+    def compare(self, reference: Mapping[int, Optional[float]]) -> Dict[str, Any]:
         """
         Compare the fitted pKa with reference values keyed by residue number.
+
+        A site whose curve does not fall within the pH values that were sampled has an extrapolated pKa, or none. It
+        is left out of the averages and named beside them: the pKa may be far off, and by how much is not known.
 
         Returns
         -------
         dict
-            ``{"n": sites compared, "mae": ..., "rmse": ...}`` in pKa units.
+            ``{"n": sites compared, "mae": ..., "rmse": ..., "leftOut": [label, ...]}``, the errors in pKa units.
         """
-        deltas = [site.pKa - reference[site.resSeq] for site in self.sites
-                  if reference.get(site.resSeq) is not None and math.isfinite(site.pKa)]
-        if not deltas:
-            return {"n": 0, "mae": float("nan"), "rmse": float("nan")}
-        return {"n": len(deltas), "mae": float(np.mean(np.abs(deltas))),
-                "rmse": float(math.sqrt(np.mean(np.square(deltas))))}
+        deltas = {site.label: site._deviation(reference) for site in self.sites
+                  if reference.get(site.resSeq) is not None}
+        known = [delta for delta in deltas.values() if delta is not None]
+        return {"n": len(known), "mae": float(np.mean(np.abs(known))) if known else float("nan"),
+                "rmse": float(math.sqrt(np.mean(np.square(known)))) if known else float("nan"),
+                "leftOut": [label for label, delta in deltas.items() if delta is None]}
 
     # ------------------------------------------------------------------ output
 
@@ -666,13 +697,12 @@ class TitrationCurves:
         print(f"  {'residue':<14}{'pKa (fit)':>14}{ref_head}{'Hill n':>8}   note", file=file)
         for site in self.sites:
             pka = f"{site.pKa:.2f}" if math.isfinite(site.pKa) else "--"
-            sd = f"±{site.pKaSD:.2f}" if math.isfinite(site.pKaSD) and site.pKaSD < 10 else ""
+            sd = f"±{site.pKaSD:.2f}" if math.isfinite(site.pKaSD) else ""
             row = f"  {site.label:<14}{(pka + ' ' + sd).strip():>14}"
             if reference is not None:
-                ref = reference.get(site.resSeq)
+                ref, delta = reference.get(site.resSeq), site._deviation(reference)
                 row += f"{ref:>11.2f}" if ref is not None else f"{'--':>11}"
-                row += (f"{site.pKa - ref:>+8.2f}" if ref is not None and math.isfinite(site.pKa)
-                        else f"{'':>8}")
+                row += f"{delta:>+8.2f}" if delta is not None else f"{'':>8}"
             hillN = f"{site.hillN:.2f}" if math.isfinite(site.hillN) else "--"
             print(f"{row}{hillN:>8}   {site.note}", file=file)
         if reference is not None:
@@ -680,6 +710,9 @@ class TitrationCurves:
             if stats["n"]:
                 print(f"\n  vs reference over {stats['n']} sites:  MAE {stats['mae']:.2f}  ·  "
                       f"RMSE {stats['rmse']:.2f} pKa units", file=file)
+            if stats["leftOut"]:
+                print(f"\n  not compared, for want of a pKa within the sampled pH:  {', '.join(stats['leftOut'])}",
+                      file=file)
 
     def printFractions(self, file=None) -> None:
         """Print the protonated fraction of every site at every pH, with its block error, its transitions
@@ -718,10 +751,9 @@ class TitrationCurves:
             sites.append({
                 "residue": site.label, "resname": site.resname, "resSeq": site.resSeq,
                 "chain": site.chain, "pka_fit": clean(site.pKa, 2),
-                "pka_sd": clean(site.pKaSD, 2) if site.pKaSD < 10 else None,
+                "pka_sd": clean(site.pKaSD, 2),
                 "hill_n": clean(site.hillN, 2), "pka_ref": ref,
-                "delta": (round(site.pKa - ref, 2) if ref is not None and math.isfinite(site.pKa)
-                          else None),
+                "delta": clean(site._deviation(reference), 2),
                 "note": site.note, "n_changes": site.numChanges,
                 "curve": [{"pH": p.pH, "f": clean(p.fraction), "sem": clean(p.sem),
                            "n_transitions": p.numTransitions, "verdict": p.verdict} for p in site.points],
@@ -736,49 +768,86 @@ class TitrationCurves:
     def plot(self, path: str, reference: Optional[Mapping[int, Optional[float]]] = None,
              title: str = "Titration curves", columns: int = 4) -> bool:
         """
-        One panel per site: the data with error bars, the Hill fit, and the fitted (and reference)
-        pKa. Returns False, writing nothing, if matplotlib is not installed.
+        Draw the curves into a file, one panel per site.
+
+        A panel shows the protonated fraction at each pH with its error, the Hill fit, and the fitted pKa,
+        beside the one of ``reference`` if that is given. All panels have the same axes, those of the pH that
+        was sampled. A site whose curve does not fall within that range has the reason in place of the pKa.
+
+        Returns
+        -------
+        bool
+            False, with a warning and without a file, if matplotlib is not installed.
         """
         try:
-            import matplotlib
-            matplotlib.use("Agg")
-            import matplotlib.pyplot as plt
-        except Exception:
+            figure = self._figure(reference, title, columns)
+        except ImportError:
+            warnings.warn("matplotlib is not installed, so the titration curves are not drawn "
+                          "(pip install matplotlib).", UserWarning, stacklevel=2)
             return False
-        rows = math.ceil(len(self.sites) / columns)
-        fig, axes = plt.subplots(rows, columns, figsize=(3.4 * columns, 2.5 * rows), squeeze=False)
-        all_pH = [p.pH for s in self.sites for p in s.points]
-        grid = np.linspace(min(all_pH) - 0.5, max(all_pH) + 0.5, 200)
-        for i, site in enumerate(self.sites):
-            ax = axes[i // columns][i % columns]
-            ax.errorbar([p.pH for p in site.points], [p.fraction for p in site.points],
-                        yerr=[p.sem if math.isfinite(p.sem) else 0.0 for p in site.points],
-                        fmt="o", ms=4, color="#1f77b4", capsize=2, zorder=3)
-            if math.isfinite(site.hillN):
-                ax.plot(grid, hill(grid, site.pKa, site.hillN), "-", color="#1f77b4", lw=1.5)
-            if math.isfinite(site.pKa):
-                ax.axvline(site.pKa, color="#1f77b4", ls="--", lw=0.8, alpha=0.7)
-            ref = reference.get(site.resSeq) if reference is not None else None
-            if ref is not None:
-                ax.axvline(ref, color="#d62728", ls=":", lw=1.0, alpha=0.8)
-            ax.set_title(site.label + (f"  pKa {site.pKa:.1f}" if math.isfinite(site.pKa) else ""),
-                         fontsize=9)
-            ax.set_ylim(-0.05, 1.05)
-            ax.axhline(0.5, color="0.7", lw=0.6, zorder=0)
-            ax.tick_params(labelsize=7)
-            if i % columns == 0:
-                ax.set_ylabel("prot. frac.", fontsize=8)
-            if i // columns == rows - 1:
-                ax.set_xlabel("pH", fontsize=8)
-        for i in range(len(self.sites), rows * columns):
-            axes[i // columns][i % columns].axis("off")
-        fig.suptitle(title + "  (blue = fit, dashed = fitted pKa"
-                     + (", red dotted = reference pKa)" if reference is not None else ")"),
-                     fontsize=11)
-        fig.tight_layout(rect=(0, 0, 1, 0.98))
-        fig.savefig(path, dpi=150)
-        plt.close(fig)
+        figure.savefig(path, dpi=150)
         return True
+
+    def _figure(self, reference: Optional[Mapping[int, Optional[float]]], title: str, columns: int) -> Any:
+        """The figure of :meth:`plot`. It is made without ``pyplot``, whose backend and open figures are the
+        session's (a notebook's, say)."""
+        from matplotlib.figure import Figure
+        from matplotlib.lines import Line2D
+        blue, ink, grey, faint = "#257de0", "#191919", "#666666", "#dcdcdc"
+        dashed = {"color": grey, "linestyle": (0, (4, 2.5)), "linewidth": 1.1}
+        dot = {"color": blue, "marker": "o", "markersize": 5.5, "markeredgecolor": "white", "markeredgewidth": 0.8}
+        pKaName = r"p$K_\mathrm{a}$"
+
+        number = len(self.sites)
+        columns = max(1, min(columns, number))
+        rows = max(1, math.ceil(number / columns))
+        width, height = (2.9, 2.0) if number > 1 else (4.6, 3.0)
+        figure = Figure(figsize=(width * columns + 0.4, height * rows + 0.9), layout="constrained")
+        figure.get_layout_engine().set(w_pad=0.1, h_pad=0.06)               # (inches; nothing touches the edge of the file)
+        panels = figure.subplots(rows, columns, sharex=True, sharey=True, squeeze=False)
+        sampled = [p.pH for site in self.sites for p in site.points] or [0.0, 14.0]
+        grid = np.linspace(min(sampled) - 0.5, max(sampled) + 0.5, 400)
+        panels[0][0].set(xlim=(grid[0], grid[-1]), ylim=(-0.08, 1.08), yticks=(0.0, 0.5, 1.0))
+        for k, panel in enumerate(panels.flat):
+            if k >= number:
+                panel.set_axis_off()
+                continue
+            site, points = self.sites[k], sorted(self.sites[k].points, key=lambda p: p.pH)
+            if math.isfinite(site.hillN):
+                panel.plot(grid, hill(grid, site.pKa, site.hillN), color=blue, linewidth=1.5, zorder=2)
+            panel.errorbar([p.pH for p in points], [p.fraction for p in points],
+                           yerr=[p.sem if math.isfinite(p.sem) else 0.0 for p in points],
+                           linestyle="", elinewidth=1.2, zorder=3, **dot)
+            ref = reference.get(site.resSeq) if reference is not None else None
+            if ref is not None and grid[0] <= ref <= grid[-1]:
+                panel.axvline(ref, zorder=1, **dashed)
+            if site._bracketed:
+                panel.vlines(site.pKa, -0.08, 0.5, color=blue, linewidth=1.1, zorder=1)
+                found = f"{pKaName} {site.pKa:.2f}" + (f" ± {site.pKaSD:.2f}" if math.isfinite(site.pKaSD) else "")
+            else:
+                found = site.note.split(";")[0].split(" (")[0]
+            panel.set_title(site.label, loc="left", fontsize=9, fontweight="bold", color=ink)
+            panel.set_title(found, loc="right", fontsize=8, color=grey)
+            panel.grid(axis="y", color=faint, linewidth=0.8)
+            panel.set_axisbelow(True)
+            panel.spines[["top", "right"]].set_visible(False)
+            panel.spines[["left", "bottom"]].set_color(grey)
+            lowest = k + columns >= number                              # the last one of its column
+            panel.tick_params(labelsize=8, length=3, color=grey, labelcolor=ink, labelbottom=lowest)
+            if lowest:
+                panel.set_xlabel("pH", fontsize=8, color=ink)
+            if k % columns == 0:
+                panel.set_ylabel("protonated fraction", fontsize=8, color=ink)
+        keys = [Line2D([], [], linestyle="", label="sampled, ± standard error", **dot),
+                Line2D([], [], color=blue, linewidth=1.5, label="Hill fit"),
+                Line2D([], [], color=blue, linestyle="", marker="|", markersize=9, markeredgewidth=1.1,
+                       label=f"fitted {pKaName}")]
+        if reference is not None:
+            keys.append(Line2D([], [], label=f"reference {pKaName}", **dashed))
+        figure.legend(handles=keys, loc="outside upper left", ncols=len(keys) if columns > 2 else 2, frameon=False,
+                      fontsize=8, labelcolor=ink, title=title, title_fontproperties={"size": 11, "weight": "bold"},
+                      alignment="left", columnspacing=1.6, handlelength=1.8)
+        return figure
 
 
 # ============================================================

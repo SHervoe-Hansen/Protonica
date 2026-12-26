@@ -63,8 +63,6 @@ def main(argv=None):
     wrote = [f"{prefix}_titration.csv", f"{prefix}_pka.json"]
     if curves.plot(f"{prefix}_titration_curves.png", REFERENCE_PKA, title="HEWL titration curves"):
         wrote.append(f"{prefix}_titration_curves.png")
-    else:
-        print("matplotlib not available -- skipping the PNG (pip install matplotlib for the plot).")
     print("\nwrote " + ", ".join(wrote))
     return 0
 

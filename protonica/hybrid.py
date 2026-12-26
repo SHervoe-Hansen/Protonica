@@ -77,6 +77,7 @@ import openmm.app as app
 from openmm import unit as u
 from openmm.app.internal import customgbforces
 
+from ._platforms import inMixedPrecision
 from ._quantities import checkedCount, checkedNumber, inUnit
 from .integrator import FREEZE_SELECTIONS, WATER_RESIDUE_NAMES
 from .ncmc import NCMCDriver, NCMCMove, PropagationKernel, SEGMENT_ORDER_PERTURB_FIRST
@@ -232,7 +233,8 @@ class HybridGBEngine:
         second, small Context on the same device and at the same precision (see
         :func:`defaultGBPlatform`).
     platformProperties : dict, optional
-        Properties for that platform (e.g. ``{"Threads": "4"}`` on CPU).
+        Properties for that platform (e.g. ``{"Threads": "4"}`` on CPU). A GPU that is named here, or
+        whose device is, computes in mixed precision unless they name another.
     freeze : {"solute", "titratable", None}, default="solute"
         What is held fixed while the solvent relaxes after an accepted move (see
         :func:`~protonica.integrator.selectFrozenAtoms`), under the name the NCMC engine has for
@@ -639,10 +641,7 @@ class GBSoluteModel:
             except Exception:
                 platform = mm.Platform.getPlatformByName("Reference")
         integrator = mm.VerletIntegrator(1.0 * u.femtoseconds)   # never stepped
-        if properties:
-            self.context = mm.Context(gb_system, integrator, platform, dict(properties))
-        else:
-            self.context = mm.Context(gb_system, integrator, platform)
+        self.context = mm.Context(gb_system, integrator, *inMixedPrecision(platform, properties))
         self._lambdas.setStateVector(self.context, self._states)
 
         # Energies of the current positions, keyed by state vector; cleared whenever the solute

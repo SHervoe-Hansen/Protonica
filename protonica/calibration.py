@@ -303,8 +303,8 @@ def buildSolvatedModelCompound(
     platform : openmm.Platform, optional
         Compute platform (e.g. the CUDA platform) for hydrogen addition and the simulation.
     platformProperties : dict, optional
-        Platform-specific properties. On a GPU, ``{"Precision": "mixed"}``: in OpenMM's default,
-        single precision, round-off biases the switches and a calibration (the simulation warns).
+        Properties of the platform that is named. On a GPU the simulation computes in mixed precision
+        unless they name another (see :class:`~protonica.cphsimulation.CpHSimulation`).
     engine : NCMCEngine or HybridGBEngine, optional
         How a titration move is carried out (see :class:`~protonica.cphsimulation.CpHSimulation`,
         to which it is forwarded): an :class:`~protonica.ncmc.NCMCEngine` with the length of the
@@ -351,7 +351,8 @@ def buildSolvatedModelCompound(
         forcefield.loadFile(xml)
 
     modeller = CpHModeller(source.topology, source.positions)
-    modeller.addTitratableHydrogens(forcefield, residues=residues, termini=termini, platform=platform)
+    # (in the first state of each site, for a force field whose sites have no model pKa yet as well)
+    modeller.addTitratableHydrogens(forcefield, residues=residues, termini=termini, pH=None, platform=platform)
     # A model compound is built to be titrated. Without a site, calibrateReferenceEnergies would go
     # through the structure and give back nothing for it, without a word.
     if not modeller.getTitrationSites():
@@ -2164,7 +2165,7 @@ class ChannelCalibration:
     @property
     def value(self) -> float:
         """
-        The best reference-energy estimate: the refined value if validated, else the estimator.
+        The value that the table takes: the refined one if there is one, else the estimate.
 
         Returns
         -------
@@ -2272,7 +2273,7 @@ def calibrateReferenceEnergies(
     *,
     protocol: Optional[CalibrationProtocol] = None,
     validate: bool = False,
-    refineRounds: int = 2,
+    refineRounds: int = 0,
     neutralize: bool = False,
     temperature: u.Quantity = 298.15 * u.kelvin,
     ionicStrength: u.Quantity = 0.0 * u.molar,
@@ -2290,10 +2291,10 @@ def calibrateReferenceEnergies(
     For each structure it builds a fresh solvated model-compound simulation
     (:func:`buildSolvatedModelCompound`), runs the estimator (:func:`calibrateSite`, step
     B) on every titratable site and -- when ``validate`` is set -- the validator (titration at
-    ``pH = pKa`` + self-consistent refine, step A). What comes back is the table of reference
-    energies that :class:`~protonica.cphsimulation.CpHSimulation` takes as
+    ``pH = pKa``, step A, which refines the value too if ``refineRounds`` is set). What comes back is
+    the table of reference energies that :class:`~protonica.cphsimulation.CpHSimulation` takes as
     ``referenceEnergies=``, by the key of each site (``AS4``, ``HIP``, ``NTERM``): the refined
-    value of a channel when it was validated, else the estimate. ``table.save("my.json")`` writes
+    value of a channel if it has one, else the estimate. ``table.save("my.json")`` writes
     it, and ``table.getChannelCalibration("AS4")`` is what was measured for a channel.
 
     The table is labelled with what it was calibrated for, which is what a simulation finds a
@@ -2320,15 +2321,15 @@ def calibrateReferenceEnergies(
     protocol : CalibrationProtocol, optional
         Sampling schedule (defaults to :class:`CalibrationProtocol`).
     validate : bool, default=False
-        Also run the validator (A): titrate each channel at ``pH = pKa`` and refine the
-        reference energy. Adds a full constant-pH run per channel per round, so it is much more
-        expensive than the estimator alone.
-    refineRounds : int, default=2
-        Number of validate-then-refine rounds when ``validate`` is set; ``0`` validates the
-        estimator (records the fraction) without changing it. Increase until the reported
-        ``fractionProtonated`` approaches 0.5. A refined value takes the place of the estimate, and
-        its noise is the titration's: a few tenths of a kJ/mol for 2000 sweeps, which is more than
-        the standard error of a converged estimate.
+        Also run the validator (A): titrate each channel at ``pH = pKa``, where a right reference
+        energy gives ``fractionProtonated`` 0.5. Adds a full constant-pH run per channel, or one for
+        each round of ``refineRounds``, so it is much more expensive than the estimator alone.
+    refineRounds : int, default=0
+        With ``validate``, the number of rounds in which a channel is titrated and its value moved by
+        what the titration finds. ``0`` titrates it once and keeps the estimate, so the titration only
+        says whether it is right. A refined value takes the place of the estimate, and its noise is the
+        titration's: a few tenths of a kJ/mol for 2000 sweeps, which is more than the standard error of
+        a converged estimate.
     neutralize : bool, default=False
         Passed to solvation: ``False`` = uniform-background scheme, ``True`` = explicit co-ion.
     temperature : openmm.unit.Quantity, default=298.15 K
@@ -2341,8 +2342,8 @@ def calibrateReferenceEnergies(
     platform : openmm.Platform, optional
         Compute platform (e.g. the CUDA platform).
     platformProperties : dict, optional
-        Platform properties: ``{"Precision": "mixed"}`` on a GPU, whose default in OpenMM, single
-        precision, biases the energies (every simulation of the calibration warns of it).
+        Properties of the platform that is named. On a GPU every simulation computes in mixed
+        precision unless they name another.
     solvation : dict, optional
         Extra keyword arguments for :func:`buildSolvatedModelCompound` (``padding``,
         ``nonbondedCutoff``, ``positiveIon``, ``minimize``, ``engine``, ...). Do not

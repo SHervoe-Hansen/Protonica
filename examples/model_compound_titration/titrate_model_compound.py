@@ -34,17 +34,9 @@ system = forcefield.createSystem(modeller.topology, nonbondedMethod=PME,
 system.addForce(MonteCarloBarostat(1.0*bar, temperature))
 integrator = LangevinMiddleIntegrator(temperature, 1.0/picosecond, 2.0*femtoseconds)
 
-# A GPU has to compute in mixed precision. In single precision, OpenMM's default, round-off
-# biases a titration.
-try:
-    platform, properties = Platform.getPlatformByName("CUDA"), {"Precision": "mixed"}
-except OpenMMException:                 # no CUDA here: OpenMM chooses the platform
-    platform, properties = None, None
-
 # The simulation. Every 1000 steps (2 ps) of run(), the sites try to change their state.
 simulation = CpHSimulation(modeller.topology, system, integrator, sites, pH=pH,
-                           titrationInterval=1000, platform=platform,
-                           platformProperties=properties)
+                           titrationInterval=1000)
 simulation.context.setPositions(modeller.positions)
 
 simulation.minimizeEnergy()

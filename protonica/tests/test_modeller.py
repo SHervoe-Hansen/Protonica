@@ -149,7 +149,7 @@ def test_a_side_chain_is_made_titratable_under_each_name_it_arrives_with(amber10
     modeller = CpHModeller(given.topology, given.positions)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        modeller.addTitratableHydrogens(amber10, platform=REFERENCE)
+        modeller.addTitratableHydrogens(amber10, pH=None, platform=REFERENCE)
     sites = modeller.getTitrationSites()
     assert [(s.residueIndex, s.residueName, s.currentState) for s in sites] == [(1, constph, 0)]
     residue = list(modeller.topology.residues())[1]
@@ -184,17 +184,18 @@ def _all_kinds():
                          _pdb("ACE-ALA.pdb"))
 
 
-@pytest.mark.parametrize("pH, states", [
+@pytest.mark.parametrize("asked, states", [
     # ALA's amine, ASP, GLU, HIS, LYS, CYS, TYR, ALA's carboxyl
-    (None, [0, 0, 0, 0, 0, 0, 0, 0]),
-    (2.0, [0, 1, 1, 0, 0, 0, 0, 1]),
-    (7, [0, 0, 0, 2, 0, 0, 0, 0]),                       # the histidine as HIE, its favoured tautomer
-    (12.0, [1, 0, 0, 2, 1, 1, 1, 0]),
+    ({}, [0, 0, 0, 2, 0, 0, 0, 0]),                      # of pH 7: the histidine as HIE, its favoured tautomer
+    ({"pH": 7}, [0, 0, 0, 2, 0, 0, 0, 0]),
+    ({"pH": None}, [0, 0, 0, 0, 0, 0, 0, 0]),            # the first of each list: the histidine doubly protonated
+    ({"pH": 2.0}, [0, 1, 1, 0, 0, 0, 0, 1]),
+    ({"pH": 12.0}, [1, 0, 0, 2, 1, 1, 1, 0]),
 ])
-def test_each_site_starts_in_the_state_its_model_pka_favours(ff, pH, states):
+def test_each_site_starts_in_the_state_its_model_pka_favours(ff, asked, states):
     given = _all_kinds()
     modeller = CpHModeller(given.topology, given.positions)
-    modeller.addTitratableHydrogens(ff, termini=True, pH=pH, platform=REFERENCE)
+    modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE, **asked)
     sites = modeller.getTitrationSites()
     assert [s.referenceKey for s in sites] == ["NTERM", "AS4", "GL4", "HIP", "LYS", "CYS", "TYR", "CTERM"]
     assert [s.currentState for s in sites] == states
@@ -366,10 +367,11 @@ def test_a_proton_without_a_model_pka_leaves_the_modeller_as_it_was(ff, monkeypa
     modeller = CpHModeller(given.topology, given.positions)
     before = _described(modeller.topology)
     monkeypatch.setattr(modeller_module, "modelPKas", lambda: {"residues": {"HIP": {"HD1": 6.5}}})
-    with pytest.raises(ValueError, match="No model pKa is known for the proton HE2 of HIP"):
-        modeller.addTitratableHydrogens(ff, pH=7.0, platform=REFERENCE)
-    assert _described(modeller.topology) == before
-    modeller.addTitratableHydrogens(ff, platform=REFERENCE)              # without a pH none is asked for
+    for asked in ({"pH": 7.0}, {}):
+        with pytest.raises(ValueError, match="No model pKa is known for the proton HE2 of HIP.*With pH=None, "):
+            modeller.addTitratableHydrogens(ff, platform=REFERENCE, **asked)
+        assert _described(modeller.topology) == before
+    modeller.addTitratableHydrogens(ff, pH=None, platform=REFERENCE)     # as the message says: none is asked for
     assert [s.currentState for s in modeller.getTitrationSites()] == [0]
 
 
@@ -436,10 +438,10 @@ def test_the_force_field_is_handed_on_as_it_is_where_every_site_starts_in_its_fi
     given = _side_by_side(_capped("ASP"), _capped("HIS"))
     modeller = CpHModeller(given.topology, given.positions)
     assert asked(modeller) == [ff] * 4                     # nothing titrates yet
-    modeller.addTitratableHydrogens(ff, platform=REFERENCE)
+    modeller.addTitratableHydrogens(ff, pH=None, platform=REFERENCE)
     assert asked(modeller) == [ff] * 4
     modeller = CpHModeller(given.topology, given.positions)
-    modeller.addTitratableHydrogens(ff, pH=7.0, platform=REFERENCE)            # the histidine as HIE
+    modeller.addTitratableHydrogens(ff, platform=REFERENCE)                    # the histidine as HIE
     for counting in asked(modeller):
         assert counting is not ff and counting.protonationStates is ff.protonationStates
         for topology, charge in ((modeller.topology, -1.0), (_capped("LYS").topology, 1.0)):
@@ -653,7 +655,7 @@ def test_without_a_selection_every_residue_that_titrates_is_made_titratable(ff, 
             [(1, "AS4"), (4, "GL4"), (7, "HIP"), (10, "LYS"), (13, "CYS"), (16, "TYR")]
         assert [r.name for r in modeller.topology.residues()][1::3] == ["AS4", "GL4", "HIP", "LYS", "CYS", "TYR"]
         assert _fit(modeller, sites)
-        assert all(s.currentState == 0 for s in sites)
+        assert [s.currentState for s in sites] == [0, 0, 2, 0, 0, 0]           # those of pH 7: the histidine as HIE
         # every site holds every atom of its residue's states, the dummies among them
         names = {a.name for a in list(modeller.topology.residues())[1].atoms()}
         assert {"HD11", "HD12", "HD21", "HD22"} <= names

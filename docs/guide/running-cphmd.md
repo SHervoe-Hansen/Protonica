@@ -115,17 +115,21 @@ or one at another pH, gets new ones: `createSystem(...)`, `LangevinMiddleIntegra
 with: a random number seed that the script set on the integrator is on its thermostat and its barostat too.)
 
 (platform-and-precision)=
-A script that names no platform gets the fastest one there is, and a GPU then computes in single precision,
-as in any OpenMM simulation. The work of a titration switch is a sum of small differences between large
-energies, whose round-off in single precision biases the acceptance of the moves (see
-{doc}`../theory/finite-precision`); the simulation says so with a warning. On a GPU, name the platform and ask
-for mixed precision:
+A script that names no platform gets the fastest one there is, as in any OpenMM simulation. What differs is the
+precision. The work of a titration switch is a sum of small differences between large energies, whose round-off
+in single precision, OpenMM's default on a GPU, biases the acceptance of the moves (see
+{doc}`../theory/finite-precision`). So a `CpHSimulation` computes in mixed precision, unless
+`platformProperties=` name another one. They are given together with the platform that they belong to:
 
 ```python
 sim = CpHSimulation(modeller.topology, system, integrator, sites, pH=7.0,
-                    platform=Platform.getPlatformByName("CUDA"),          # or "HIP", "OpenCL"
-                    platformProperties={"Precision": "mixed"})
+                    platform=Platform.getPlatformByName("CUDA"),          # or "HIP", "OpenCL", "CPU"
+                    platformProperties={"DeviceIndex": "1"})              # the second GPU, in mixed precision
 ```
+
+With `"Precision": "double"` among them it computes in double precision, and with `"single"` it warns. Mixed
+precision needs a GPU that can compute in double precision, which those of Apple cannot: a script that names no
+platform then runs on the CPU, with a warning, and one that names OpenCL gets an error that says what to do.
 
 The replicas of a pH replica exchange get theirs from {func}`~protonica.replica_exchange.replicaPlatform`. The CPU
 platform has no such choice to make.
@@ -265,7 +269,7 @@ sim.reporters.append(ProtonationReporter("states.pro", 1000, append=True))
 sim.run(2_000_000)
 ```
 
-What `addTitratableHydrogens` was given in the first job (`residues=`, `termini=`) it is given again.
+What `addTitratableHydrogens` was given in the first job (`pH=`, `residues=`, `termini=`) it is given again.
 
 `loadState("run.xml")` does the same for a simulation that is built already, `saveCheckpoint` and
 `loadCheckpoint` are there for a restart on the same machine, and a `CheckpointReporter` among the reporters
@@ -287,9 +291,11 @@ Context and come from the file, as they do in any OpenMM simulation.
 To equilibrate without titration, call `sim.step(n)`, which makes no moves: every site keeps its state. `state=`
 and `loadState` also take a state that a plain OpenMM `Simulation` of the same `System` saved. Such a file holds
 no protonation states: the sites keep the ones they have, and a warning says so. But the plain simulation ran
-with every site in the first state that the force field lists, a histidine doubly protonated. Where the sites
-start in others (`pH=` of `addTitratableHydrogens`), its water was equilibrated around other charges, and the
-box may have carried a net one.
+with every site in the first state that the force field lists (a carboxylate deprotonated, the other side chains
+protonated), and a site need not start in that one: it starts in the state that is favoured at the pH of
+`addTitratableHydrogens`. At its default, 7.0, every histidine differs, and at 2.0 every carboxylate. The water of
+such a site was then equilibrated around other charges, and a box that its ions make neutral was charged. With
+`pH=None` every site starts in that first state, and the two agree.
 
 A file the run cannot be continued from is refused before anything is loaded, and the simulation is left
 as it was (`state=` refuses it before the `System` is touched, so the call can be made again): a state
@@ -338,7 +344,9 @@ for site in curves.sites:
 For each site and pH the protonated fraction is the share of records spent in the site's most
 protonated macrostate, after a burn-in (`burnin=0.4`, the first 40 % of the run, by default), with a block-averaged
 standard error and a convergence verdict. The curves are fitted to the Hill equation
-$f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$.
+$f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$. The error of a pKa is the one that the errors of the
+fractions give it. Where the curve is so steep that one or two points decide, it is at most that of a pKa which may
+lie anywhere between the pH values on either side.
 
 The burn-in is over when 40 % of the records at that pH are behind, and 40 % of the MD steps from the first of them to
 the last. A job that went on from the files of a killed one is part of the same run, though it made the last steps
@@ -373,7 +381,7 @@ The last column of the table is a note, and a pKa with a note is not one to quot
 | `under-sampled: 12 changes of state in all logs` | in a replica exchange the swaps make transitions at a pH too, and so few of them were changes of the site's state |
 | `no change of state in any log` | the fractions are those of the states that the runs began with, so no pKa is given |
 | `Hill n at its bound` | the points are steeper, or flatter, than any curve that is fitted (*n* from 0.1 to 5) |
-| `barely titrates in range`, `pKa outside sampled pH (extrapolated)` | the curve falls beyond the pH values that were run |
+| `barely titrates in range`, `pKa outside sampled pH (extrapolated)` | the curve falls beyond the pH values that were run. The pKa is a guess: it has no error, and is left out of a comparison with reference values |
 
 ### Is it converged?
 

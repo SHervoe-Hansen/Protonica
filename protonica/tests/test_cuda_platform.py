@@ -179,20 +179,38 @@ def test_cuda_precision_energy_difference_mixed_tracks_double():
     assert abs(d_mixed - d_double) < 1.0
 
 
-@pytest.mark.parametrize("properties, warned", [
-    (None, True), ({"Precision": "single"}, True), ({"Precision": "mixed"}, False), ({"Precision": "double"}, False)])
-def test_cuda_simulation_says_that_it_computes_in_single_precision(properties, warned):
-    # What the tests above are the reason for: a script that names no precision gets OpenMM's
-    # default, single, and is told so.
+@pytest.mark.parametrize("asked, precision", [
+    ({}, "mixed"), ({"platform": CUDA}, "mixed"), ({"platform": CUDA, "platformProperties": {"DeviceIndex": "0"}}, "mixed"),
+    *(({"platform": CUDA, "platformProperties": {"Precision": each}}, each) for each in ("single", "mixed", "double"))])
+def test_cuda_simulation_computes_in_mixed_precision_unless_another_is_named(asked, precision):
+    # What the tests above are the reason for. A Context that is reinitialized is made anew from the
+    # properties that it was given, and takes a checkpoint of the same precision only.
     from protonica.moves import MoveSet
     from protonica.tests.test_cphsimulation import _as4_pieces
     system, topology, site = _as4_pieces()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        CpHSimulation(topology, system, createCpHMDIntegrator(), [site], platform=CUDA, platformProperties=properties,
-                      moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies())
+        sim = CpHSimulation(topology, system, createCpHMDIntegrator(), [site], pH=4.0,
+                            moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies(), **asked)
     said = [str(w.message) for w in caught if "computes in single precision" in str(w.message)]
-    assert len(said) == warned and all('getPlatformByName("CUDA")' in message for message in said)
+    assert len(said) == (precision == "single")
+    for preserve in (True, False):
+        platform = sim.context.getPlatform()
+        assert platform.getName() == "CUDA" and platform.getPropertyValue(sim.context, "Precision") == precision
+        sim.context.reinitialize(preserveState=preserve)
+    assert platform.getPropertyValue(sim.context, "Precision") == precision
+
+
+@pytest.mark.parametrize("own", [{}, {"platform": CUDA}, {"platformProperties": {"DeviceIndex": "0"}}])
+def test_cuda_gb_model_computes_in_mixed_precision(own):
+    # The moves of the hybrid engine are decided in this Context.
+    from protonica.hybrid import HybridGBEngine
+    from protonica.tests.test_hybrid import _vacuum_compound
+    system, topology, _, sites = _vacuum_compound("AS4")
+    sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, pH=4.0, platform=CUDA,
+                        engine=HybridGBEngine(**own), referenceEnergies=ReferenceEnergies({"AS4": 0.0}))
+    context = sim.titration.move.gbModel.context
+    assert context.getPlatform().getPropertyValue(context, "Precision") == "mixed"
 
 
 def test_cuda_charge_update_matches_fresh_pme_context():

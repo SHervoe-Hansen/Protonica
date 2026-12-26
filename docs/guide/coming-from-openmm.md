@@ -41,8 +41,8 @@ one and the cerium ion in the other, and OpenMM refuses to load a name twice.
 `addHydrogens`. Every residue that the force field has states for titrates, or those named with
 `residues=["ASP", "GLU"]`. A titratable residue holds the protons of all its states at once, and those that a
 state lacks are there without a charge. (An aspartate has four, at the places where one can bind.) The number of
-atoms therefore never changes. `pH=` says in which state each site starts; the pH of the simulation is set on the
-simulation.
+atoms therefore never changes. `pH=` says in which state each site starts, that of pH 7.0 if it is not given; the
+pH of the simulation is set on the simulation.
 
 **Solvent.** A box whose sites titrate has no fixed net charge, so it is not exactly neutral at every moment,
 whatever ions it is given. `neutralize=False` leaves the whole charge to the uniform background of Ewald's method,
@@ -61,8 +61,8 @@ object. `integrator.setTemperature(...)` heats the system as usual, and the titr
 its step size. What carries the moves out is an integrator beside it, in `simulation.compoundIntegrator`.
 
 **Simulation.** What follows the sites is given by keyword, `platform=` and `platformProperties=` as well. A GPU
-has to compute in mixed precision, `platformProperties={"Precision": "mixed"}`: a titration move is decided on
-small differences between large energies ({ref}`why <platform-and-precision>`).
+computes in mixed precision unless `platformProperties=` name another. (OpenMM's default is single precision, but a
+titration move is decided on small differences between large energies: {ref}`why <platform-and-precision>`.)
 
 **Running.** `step(n)` stays what it is in OpenMM, so a script can equilibrate with it as before. `run(n)`
 titrates. The sweeps come at the multiples of `titrationInterval` in the simulation's step count, wherever a call

@@ -758,6 +758,35 @@ def test_the_table_holds_the_refined_value_of_a_channel_that_was_validated(monke
     assert table.getReferenceEnergy("CYS") == 3.0 and table.getChannelCalibration("CYS") is refined
 
 
+def test_a_compound_is_built_in_the_first_state_of_its_sites(monkeypatch):
+    # No pKa is asked for: a force field that is being calibrated may have sites without one.
+    from openmm import app
+    from protonica.modeller import CpHModeller
+
+    class Asked(Exception):
+        pass
+
+    def asked(_modeller, _forcefield, **settings):
+        raise Asked(settings["pH"])
+
+    monkeypatch.setattr(CpHModeller, "addTitratableHydrogens", asked)
+    with pytest.raises(Asked, match="^None$"):
+        buildSolvatedModelCompound(app.PDBFile(discoverModelCompounds()["HIS"]), CpHForceField(_XML, "tip3p.xml"))
+
+
+def test_a_validation_moves_no_value_unless_it_is_asked_to(monkeypatch):
+    import protonica.calibration as calibration
+    titrated = []
+    monkeypatch.setattr(calibration, "titrationFraction",
+                        lambda _simulation, _transform, energy, **_settings: titrated.append(energy) or 0.4)
+    table, _, _ = _calibrated(monkeypatch, validate=True)
+    assert titrated == [2.0] and table.getReferenceEnergy("CYS") == 2.0
+    assert table.getChannelCalibration("CYS") == ChannelCalibration(2.0, 0.1, fractionProtonated=0.4, pKa=8.5)
+    titrated.clear()
+    table, _, _ = _calibrated(monkeypatch, validate=True, refineRounds=2)
+    assert len(titrated) == 2 and titrated[0] == 2.0 > titrated[1] > table.getReferenceEnergy("CYS")
+
+
 def _two_sites(**settings):
     """A simulation of an acid (AS4) and a histidine (HIP) in one structure, both made by hand."""
     from protonica.tests.test_cphsimulation import _acid_and_histidine

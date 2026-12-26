@@ -77,7 +77,7 @@ def _run(script, folder, *arguments, **environment):
 def test_the_model_compound_script_runs(tmp_path, residue):
     script = _shortened(_COMPOUND, tmp_path, {
         'residue = "ASP"': f'residue = "{residue}"',
-        "titrationInterval=1000,": "titrationInterval=5, engine=NCMCEngine(perturbationSteps=2, propagationSteps=2),",
+        "titrationInterval=1000)": "titrationInterval=5, engine=NCMCEngine(perturbationSteps=2, propagationSteps=2))",
         "minimizeEnergy()": "minimizeEnergy(maxIterations=100)",
         "step(50_000)": "step(10)", "run(20_000)": "run(10)", "run(500_000)": "run(200)",
         'ProtonationReporter("states.pro", 1000)': 'ProtonationReporter("states.pro", 5)'})

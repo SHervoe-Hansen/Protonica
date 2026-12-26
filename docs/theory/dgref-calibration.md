@@ -141,8 +141,8 @@ per-microstate comparisons need no offset.
 
 $\Delta G_\text{ref}$ is calibrated so that, at $\mathrm{pH} = \mathrm{p}K_a$, the model compound sits at
 50% protonated. That choice makes $\Delta G_\text{ref}$ cancel the force field's own protonation free
-energy, so the model compound obeys Henderson-Hasselbalch exactly. A refinement step then moves the
-estimate toward the fixed point,
+energy, so the model compound obeys Henderson-Hasselbalch exactly. A refinement step (`refineRounds=`, of
+which there is none by default) moves the estimate toward the fixed point,
 
 $$
 \Delta G_\text{ref}' \;=\; \Delta G_\text{ref} \;+\; k_\mathrm{B}T \,\ln\!\frac{f}{1-f},

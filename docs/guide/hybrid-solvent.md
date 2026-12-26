@@ -97,7 +97,8 @@ barostat is held off for its duration exactly as during an NCMC switch.
 
 The GB solute gets its own small OpenMM Context. By default it runs on the simulation's platform, with
 the same device and precision, which is where an all-pairs evaluation pays off for a protein. On a CPU
-simulation it runs on CPU. Override it with `HybridGBEngine(platform=..., platformProperties=...)`.
+simulation it runs on CPU. Override it with `HybridGBEngine(platform=..., platformProperties=...)`; a GPU named
+there computes in mixed precision too, unless the properties name another.
 Within a sweep the solute does not move while the moves are evaluated (nor, with the default freeze,
 during a relaxation), so each attempt's starting energy is usually reused from the previous attempt and
 most attempts cost a single GB evaluation.
@@ -157,8 +158,9 @@ channel by {func}`~protonica.calibration.hybridChargingFreeEnergy`: the model co
 explicit solvent in each end state, the GB energy of switching to the other end state is recorded at
 every sample, and the two sets are combined by the Bennett acceptance ratio. No lambda windows are
 needed, because the perturbation is a charge swap in continuum solvent. Degenerate microstates are
-combined as for NCMC (the degeneracy-free log-mean-exp convention). The estimate is then validated by
-titrating at $\text{pH} = \text{p}K_\text{a}$ and refined, which measures the chain that actually runs:
+combined as for NCMC (the degeneracy-free log-mean-exp convention). Titrating at
+$\text{pH} = \text{p}K_\text{a}$ then validates the estimate on the chain that actually runs, as for NCMC. The
+estimate itself:
 
 ```python
 from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompound,

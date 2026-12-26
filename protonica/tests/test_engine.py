@@ -452,20 +452,19 @@ def test_single_precision_is_read_from_the_context(properties, single):
     assert cphsimulation._runsInSinglePrecision(context) is single
 
 
-def test_a_simulation_in_single_precision_says_what_to_ask_for(monkeypatch):
+def test_a_simulation_in_single_precision_says_so(monkeypatch):
     # Nothing is said on the platforms there are here (asked of real Contexts) ...
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         _as4()
-    # ... and on a GPU that was asked for nothing, at the line that builds the simulation.
+    # ... and on a GPU that was asked for it, at the line that builds the simulation.
     asked = []
     monkeypatch.setattr(cphsimulation, "_runsInSinglePrecision", lambda context: asked.append(context) or True)
     with pytest.warns(UserWarning, match="computes in single precision") as caught:
         sim = _as4(engine=NCMCEngine(perturbationSteps=4, propagationSteps=2))
     warning, = caught
     assert warning.filename == __file__ and asked == [sim.context]
-    assert ('Pass platform=Platform.getPlatformByName("Reference") and '
-            'platformProperties={"Precision": "mixed"}.') in str(warning.message)
+    assert 'Leave "Precision" out of platformProperties= for mixed precision.' in str(warning.message)
 
 
 def test_the_hybrid_engine_is_not_told_about_single_precision(monkeypatch):

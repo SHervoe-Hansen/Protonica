@@ -43,19 +43,12 @@ system = forcefield.createSystem(modeller.topology, nonbondedMethod=PME,
 system.addForce(MonteCarloBarostat(1.0*bar, temperature))
 integrator = LangevinMiddleIntegrator(temperature, 1.0/picosecond, 2.0*femtoseconds)
 
-# A GPU has to compute in mixed precision. Round-off biases a titration in single precision, OpenMM's default.
-try:
-    platform, properties = Platform.getPlatformByName("CUDA"), {"Precision": "mixed"}
-except OpenMMException:                 # no CUDA here: OpenMM chooses the platform
-    platform, properties = None, None
-
 # The simulation. All atoms move while a switch changes the charges of a site (freeze=None), which gives the
 # highest acceptance. It is exact for moves of one site, so the moves that pass a proton between two sites are
 # off (pairProbability=0.0). Reference energies of your own would be given as referenceEnergies="my_table.json".
 sites = modeller.getTitrationSites()
 simulation = CpHSimulation(modeller.topology, system, integrator, sites, pH=pH, titrationInterval=titrationInterval,
-                           engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0),
-                           platform=platform, platformProperties=properties)
+                           engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0))
 simulation.context.setPositions(modeller.positions)
 print(f"Lysozyme at pH {pH:g}: {system.getNumParticles()} atoms, {len(sites)} titratable sites, seed {simulation.seed}")
 

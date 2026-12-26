@@ -8,6 +8,8 @@ log per pH, and from replica-exchange logs whose records switch pH from sweep to
 import json
 import math
 import os
+import re
+import sys
 import warnings
 
 import numpy as np
@@ -53,6 +55,9 @@ def test_block_average_flags_undersampling_and_measures_the_fraction():
     stats = blockAverage([0, 1] * 500, burnin=0.0)
     assert stats["f"] == pytest.approx(0.5) and stats["n_transitions"] == 999
     assert stats["verdict"] == "equilibrated within error"
+    # Ten blocks whose fractions are 0.6 and 0.4 by turns, about a mean that is known from these ten only.
+    by_turns = blockAverage(([1] * 6 + [0] * 4 + [1] * 4 + [0] * 6) * 5, burnin=0.0)
+    assert by_turns["f"] == 0.5 and by_turns["sem"] == pytest.approx(0.1 / math.sqrt(9))
     assert blockAverage([1] * 100)["verdict"].startswith("UNDER-SAMPLED")
     assert blockAverage([0, 1] * 14 + [1], burnin=0.0)["verdict"] == "UNDER-SAMPLED (27 transitions)"
     assert blockAverage([0, 1] * 15 + [0], burnin=0.0)["n_transitions"] == 30
@@ -94,6 +99,69 @@ def test_hill_fit_recovers_an_exact_curve():
     assert pka == pytest.approx(4.3, abs=1e-3) and n == pytest.approx(0.8, abs=1e-3)
     assert note == ""
     assert fitHill([1.0, 2.0], [0.9, 0.1], [0.01, 0.01])[3] == "too few pH points"
+
+
+@pytest.mark.stochastic
+@pytest.mark.parametrize("pH, pKa, n, size", [
+    (np.arange(0.0, 14.0), 4.3, 1.0, 0.24),              # most of the points are on the plateaus
+    (np.arange(0.0, 14.0), 4.3, 1.0, 0.04),              # after a long run: errors of 0.02 and less
+    (np.arange(0.0, 14.0), 4.45, 2.0, 0.24),             # one or two of them on the slope
+    (np.arange(3.0, 5.6, 0.5), 4.2, 1.0, 0.12),
+])
+def test_the_error_of_a_pka_is_the_scatter_of_repeated_runs(pH, pKa, n, size):
+    # A fraction has the error that a run gives it: the largest at the pKa, and none where a site never changes.
+    rng, fraction = np.random.default_rng(5), hill(pH, pKa, n)
+    error = size * np.sqrt(fraction * (1.0 - fraction))
+    runs = [fitHill(pH, np.clip(fraction + rng.normal(size=pH.size) * error, 0.0, 1.0), error) for _ in range(40)]
+    found, told = np.array([run[0] for run in runs]), np.array([run[1] for run in runs])
+    assert np.median(told) == pytest.approx(np.std(found), rel=0.3)
+    assert np.mean(abs(found - pKa) < 2.0 * told) >= 0.85
+    assert np.max(told) < 0.6                            # none is more than that of a pKa between two pH values
+
+
+def test_the_error_of_a_pka_grows_with_the_error_of_the_points_and_with_their_scatter():
+    pH = np.arange(1.0, 9.0)
+    on_the_curve = hill(pH, 4.5, 1.0)
+    tiny, small, large = (fitHill(pH, on_the_curve, [error] * len(pH))[1] for error in (0.003, 0.03, 0.06))
+    assert large == pytest.approx(2.0 * small, rel=0.01) and small > 0.02         # though every point is on it
+    assert tiny == pytest.approx(0.1 * small, rel=0.35)  # (a point weighs no more than one with an error of 0.02)
+    off = on_the_curve + 0.2 * np.where(np.arange(len(pH)) % 2, 1.0, -1.0) * (abs(pH - 4.5) < 2)
+    assert fitHill(pH, off, [0.03] * len(pH))[1] > 2.0 * small
+
+
+@pytest.mark.parametrize("fractions, errors, width", [
+    ([1.0, 1.0, 0.9, 0.0, 0.0], [0.0, 0.0, 0.03, 0.0, 0.0], 1.0),     # pKa 4.2 if n is 5, and 4.95 if it is 1
+    ([1.0, 1.0, 0.95, 0.04, 0.0], [0.0, 0.0, 0.2, 0.01, 0.0], 1.0),
+    ([1.0, 1.0, 0.6, 0.0, 0.0], [0.0, 0.0, 0.1, 0.0, 0.0], 2.0),      # the one point may be on either side of it
+    ([1.0, 1.0, 0.4, 0.0, 0.0], [0.0, 0.0, 0.1, 0.0, 0.0], 2.0),
+])
+def test_the_error_of_a_pka_is_no_larger_than_the_gap_it_is_in(fractions, errors, width):
+    pKa, error, n, note = fitHill([2.0, 3.0, 4.0, 5.0, 6.0], fractions, errors)
+    assert 3.9 < pKa < 5.0 and n > 2.5 and note == ""
+    assert error == pytest.approx(width / math.sqrt(12.0))            # anywhere in it with the same probability
+
+
+def test_a_pka_is_extrapolated_where_it_is_outside_the_sampled_ph():
+    # Whatever the points do: one of these is below one half by chance, and none of those is.
+    pH = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    pKa, _, _, note = fitHill(pH, [1.0, 1.0, 1.0, 1.0, 1.0, 0.95, 0.48, 0.75], [0.05] * 8)
+    assert pKa > 8.0 and note == "pKa outside sampled pH (extrapolated)"
+    pKa, _, _, note = fitHill(pH, [1.0, 1.0, 1.0, 0.98, 0.93, 0.85, 0.6, 0.52], [0.05] * 8)
+    assert 7.0 < pKa < 8.0 and note == ""
+
+
+def test_no_error_is_given_where_the_points_do_not_tell_it():
+    # A site that is protonated at every pH that was run: the pKa of the fit is as good as any other above them.
+    pKa, error, _, note = fitHill([1.0, 2.0, 3.0, 4.0], [1.0] * 4, [0.0] * 4)
+    assert pKa > 4.0 and math.isnan(error) and note == "barely titrates in range"
+    # What is extrapolated has the error of the Hill curve at best, and nobody saw that the curve is one.
+    pKa, error, _, note = fitHill([1.0, 2.0, 3.0, 4.0], [1.0, 0.95, 0.8, 0.6], [0.01] * 4)
+    assert pKa > 4.0 and math.isnan(error) and note == "pKa outside sampled pH (extrapolated)"
+    # Each is all or nothing, and none has an error to make one of. (The gap they are around tells more.)
+    assert fitHill([1.0, 2.0, 3.0, 4.0], [1.0, 1.0, 0.0, 0.0], [0.0] * 4)[1] == pytest.approx(1.0 / math.sqrt(12.0))
+    # Nor has any of a short run whose blocks happen to agree, and that is no pKa without an error.
+    _, error, n, _ = fitHill([1.0, 2.0, 3.0, 4.0, 5.0], [1.0, 0.9, 0.5, 0.1, 0.0], [0.0] * 5)
+    assert 0.8 < n < 1.2 and error == pytest.approx(2.0 / math.sqrt(12.0))
 
 
 def _write(path, sweeps, **header):
@@ -525,6 +593,126 @@ def _curve(*points, resname="AS4", chain="A", changes=None):
     return TitrationCurves([site], [p.pH for p in site.points], len(site.points), 0.4).sites[0]
 
 
+def _titrated(number, pKa=4.5, n=1.0, pH=tuple(range(1, 9))):
+    """The curves of ``number`` sites that titrate as they should."""
+    sites = [SiteCurve(str(k), "AS4", 10 + k, "A", [CurvePoint(float(at), float(hill(at, pKa, n)), 0.02, 40, 1000,
+                                                              "equilibrated within error") for at in pH])
+             for k in range(number)]
+    return TitrationCurves(sites, [float(at) for at in pH], len(pH), 0.4)
+
+
+@pytest.mark.parametrize("number, rows, columns", [(1, 1, 1), (3, 1, 3), (4, 1, 4), (6, 2, 4)])
+def test_the_figure_has_one_panel_for_each_site_on_the_same_axes(number, rows, columns):
+    pytest.importorskip("matplotlib")
+    figure = _titrated(number)._figure({10: 4.0}, "My protein", 4)
+    figure.draw_without_rendering()
+    drawn = [panel for panel in figure.axes if panel.axison]
+    assert len(drawn) == number and len(figure.axes) == rows * columns        # no row or column without a site
+    assert [panel.get_title("left") for panel in drawn] == [f"AS4 {10 + k} (A)" for k in range(number)]
+    assert all(re.search(r" 4\.50 ± 0\.0[1-9]$", panel.get_title("right")) for panel in drawn)
+    assert {(panel.get_xlim(), panel.get_ylim()) for panel in drawn} == {((0.5, 8.5), (-0.08, 1.08))}
+    # The axes are named and numbered where they can be read off: below each column, and left of each row.
+    below = [k for k, panel in enumerate(figure.axes) if panel.get_xlabel() == "pH"]
+    assert below == [k for k in range(number) if k + columns >= number]
+    assert [k for k, panel in enumerate(drawn) if panel.xaxis.get_ticklabels()] == below     # (it lists those that are shown)
+    assert [panel.get_ylabel() for panel in drawn] == ["protonated fraction" if k % columns == 0 else "" for k in range(number)]
+    legend, = figure.legends
+    assert legend.get_title().get_text() == "My protein" and len(legend.get_texts()) == 4
+    assert len(_titrated(number)._figure(None, "", 4).legends[0].get_texts()) == 3           # no reference to explain
+    # Nothing is drawn over the names of the panels.
+    top = max(panel.get_tightbbox().y1 for panel in drawn)
+    assert legend.get_window_extent().y0 >= top - 1.0
+
+
+def test_a_pka_that_was_not_sampled_is_neither_drawn_nor_named():
+    pytest.importorskip("matplotlib")
+    curves = _sampledAtTheEdge()
+    figure = curves._figure(None, "", 5)
+    assert [panel.get_title("right") for panel in figure.axes][1:] == [
+        "barely titrates in range", "pKa outside sampled pH", "pKa outside sampled pH", "barely titrates in range"]
+    assert {panel.get_xlim() for panel in figure.axes} == {(0.5, 8.5)}                       # and stretches no axis
+    marked = [len([c for c in panel.collections if len(c.get_paths()) == 1]) for panel in figure.axes]
+    assert [marked[0] - count for count in marked] == [0, 1, 1, 1, 1]                        # the line of the fitted pKa
+
+
+def _sampledAtTheEdge():
+    """The curves of a site that titrates as it should and of four whose pKa the points do not bracket."""
+    curves = _titrated(5)
+    for site, fractions in zip(curves.sites[1:], [
+            [1.0] * 7 + [0.98],                                             # it hardly begins to fall
+            [1.0] * 5 + [0.95, 0.8, 0.6],                                   # not half of it is seen
+            [1.0] * 7 + [0.7],                                              # nor of one as steep as the fit goes
+            [0.62, 0.6, 0.58, 0.55, 0.5, 0.48, 0.45, 0.42]]):               # half way at pH 5, and hardly falls
+        for point, fraction in zip(site.points, fractions):
+            point.fraction, point.sem = fraction, 0.01
+    curves = TitrationCurves(curves.sites, curves.pHValues, 8, 0.4)
+    assert [site.pKa > 8.0 for site in curves.sites] == [False, True, True, True, False]
+    return curves
+
+
+def test_the_table_the_file_and_the_figure_give_the_same_errors(tmp_path, capsys):
+    curves = _sampledAtTheEdge()
+    assert curves.sites[3].note == "pKa outside sampled pH (extrapolated); Hill n at its bound"
+    curves.printTable()
+    curves.writeJSON(str(tmp_path / "pka.json"))
+    printed = [line for line in capsys.readouterr().out.splitlines() if "AS4" in line]
+    written = json.loads((tmp_path / "pka.json").read_text())["sites"]
+    for site, line, entry in zip(curves.sites, printed, written):
+        assert ("±" in line) == (entry["pka_sd"] is not None) == math.isfinite(site.pKaSD)
+        assert f"{site.pKa:.2f}" in line and entry["pka_fit"] == round(site.pKa, 2)
+    assert [math.isfinite(site.pKaSD) for site in curves.sites] == [True, False, False, False, False]
+
+
+def test_a_comparison_leaves_out_and_names_what_was_not_sampled(tmp_path, capsys):
+    curves = _sampledAtTheEdge()
+    reference = {10: 4.0, 11: 9.0, 12: 8.5, 14: 5.0, 15: None, 99: 3.0}      # (13 has none, and 99 is not there)
+    stats = curves.compare(reference)
+    assert stats["n"] == 1 and stats["mae"] == stats["rmse"] == pytest.approx(0.5, abs=0.01)
+    assert stats["leftOut"] == ["AS4 11 (A)", "AS4 12 (A)", "AS4 14 (A)"]
+    curves.printTable(reference)
+    printed = capsys.readouterr().out
+    assert "vs reference over 1 sites:  MAE 0.50" in printed
+    assert "not compared, for want of a pKa within the sampled pH:  AS4 11 (A), AS4 12 (A), AS4 14 (A)\n" in printed
+    assert [("+" in line.split("note")[0].split("barely")[0]) for line in printed.splitlines() if line.startswith("  AS4")] == \
+        [True, False, False, False, False]
+    curves.writeJSON(str(tmp_path / "pka.json"), reference)
+    written = json.loads((tmp_path / "pka.json").read_text())["sites"]
+    assert [entry["delta"] for entry in written] == [0.5, None, None, None, None]
+    assert [entry["pka_ref"] for entry in written] == [4.0, 9.0, 8.5, None, 5.0]
+    # None of them can be compared, or all can: one of the two lines.
+    assert curves.compare({11: 9.0}) == {"n": 0, "mae": pytest.approx(math.nan, nan_ok=True),
+                                         "rmse": pytest.approx(math.nan, nan_ok=True), "leftOut": ["AS4 11 (A)"]}
+    curves.printTable({11: 9.0})
+    assert "vs reference" not in capsys.readouterr().out
+    curves.printTable({10: 4.0})
+    assert "not compared" not in capsys.readouterr().out
+
+
+def test_drawing_leaves_the_plots_of_the_session_alone(tmp_path):
+    matplotlib = pytest.importorskip("matplotlib")
+    from matplotlib import pyplot
+    before = matplotlib.get_backend()
+    try:
+        pyplot.switch_backend("svg")                      # (as the one of a notebook, or a window, would be)
+        pyplot.figure()
+        shown = pyplot.get_fignums()
+        assert _titrated(1).plot(str(tmp_path / "curves.png")) is True
+        assert matplotlib.get_backend() == "svg" and pyplot.get_fignums() == shown
+    finally:
+        pyplot.close("all")
+        pyplot.switch_backend(before)
+    with open(tmp_path / "curves.png", "rb") as written:
+        assert written.read(8) == b"\x89PNG\r\n\x1a\n"
+
+
+def test_without_matplotlib_no_figure_is_written_and_a_warning_says_why(tmp_path, monkeypatch):
+    for name in ("matplotlib", "matplotlib.figure", "matplotlib.lines"):
+        monkeypatch.setitem(sys.modules, name, None)      # its import fails
+    with pytest.warns(UserWarning, match="matplotlib is not installed") as caught:
+        assert _titrated(1).plot(str(tmp_path / "curves.png")) is False
+    assert caught[0].filename == __file__ and not (tmp_path / "curves.png").exists()
+
+
 def test_a_pka_that_no_point_decides_is_said_to_lie_between_two(tmp_path, capsys):
     # Each of the four runs came to its state in the burn-in, and stayed.
     site = _curve((3.2, 1.0, 0), (3.6, 1.0, 0), (4.4, 0.0, 0), (4.8, 0.0, 0), changes=4)
@@ -597,9 +785,10 @@ def test_the_note_names_the_points_that_decide_the_pka_and_are_not_sampled():
         "barely titrates in range; under-sampled at pH 6"
     assert _curve((2.0, 0.19, 5), (4.0, 0.05, 40), (6.0, 0.01, 0)).note == \
         "barely titrates in range; under-sampled at pH 2"
-    # As steep as the fit goes: an error of the pKa from such a fit says nothing.
+    # As steep as the fit goes: how steep the curve is, the points do not tell, and its pKa is anywhere between two.
     steep = _curve((3.0, 1.0, 900), (4.0, 0.95, 900), (4.4, 0.05, 900), (5.0, 0.0, 900))
     assert steep.hillN == 5.0 and steep.note == "Hill n at its bound"
+    assert steep.pKaSD == pytest.approx(0.4 / math.sqrt(12.0))
 
 
 def test_a_site_without_a_chain_name_has_none_in_its_label():

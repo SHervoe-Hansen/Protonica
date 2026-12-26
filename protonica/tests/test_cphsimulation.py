@@ -699,9 +699,18 @@ def test_an_integrator_serves_one_simulation():
     second = _on_a_stock_integrator(integrator=createCpHMDIntegrator())
     assert _on_a_stock_integrator(integrator=second.compoundIntegrator).compoundIntegrator is not second.compoundIntegrator
     failed = mm.LangevinMiddleIntegrator(300, 1, 0.002)
-    with pytest.raises(Exception, match="(?i)property"):
-        _on_a_stock_integrator(integrator=failed, platformProperties={"NoSuchProperty": "1"})
+    broken, itsTop, itsSite = _as4_pieces()
+    broken.addForce(mm.CustomExternalForce("no_such_parameter*x"))
+    broken.getForce(1).addParticle(0, [])
+    with pytest.raises(mm.OpenMMException, match="no_such_parameter"):
+        CpHSimulation(itsTop, broken, failed, [itsSite], platform=Platform.getPlatformByName("Reference"),
+                      referenceEnergies=ReferenceEnergies())
     refuses(failed)
+    # What is refused before there is a Context of the System leaves the integrator as it was, a wrong property too.
+    integrator = mm.LangevinMiddleIntegrator(300, 1, 0.002)
+    with pytest.raises(mm.OpenMMException, match="(?i)property"):
+        _on_a_stock_integrator(integrator=integrator, platformProperties={"NoSuchProperty": "1"})
+    assert _on_a_stock_integrator(integrator=integrator).integrator is integrator
     # One whose plain Simulation is gone looks free, until OpenMM is to make the Context. (OpenMM knows the old one by
     # its place in memory, and takes a new one in the same place for it. So another is put there.)
     used, place = plain.integrator, int(plain.context.this)

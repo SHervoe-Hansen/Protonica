@@ -60,19 +60,19 @@ log at every report (see {doc}`running-cphmd`).
 
 ## Setting the initial state
 
-A site starts in the first state of its list (the table above) unless it is told otherwise. The usual
-way is to prepare the structure for a pH: each site then starts in the state that its model p$K_\mathrm{a}$
-favours at it, a histidine as HIE at pH 7, and the residues that do not titrate get the hydrogens of that
-pH. The ions of `addSolvent(neutralize=True)` then neutralize the box in those states (see
+The structure is prepared for a pH, 7.0 if none is given. Each site starts in the state that its model
+p$K_\mathrm{a}$ favours at it, a histidine as HIE at pH 7, and the residues that do not titrate get the
+hydrogens of that pH. The ions of `addSolvent(neutralize=True)` then neutralize the box in those states (see
 {doc}`net-charge`):
 
 ```python
-modeller.addTitratableHydrogens(forcefield, pH=7.0)
+modeller.addTitratableHydrogens(forcefield, pH=4.5)
 ```
 
 This is only where the run starts. The pH it runs at is the simulation's (`pH=` of
 {class}`~protonica.cphsimulation.CpHSimulation`), and what the environment does to a site is for the run to
-find. The state of a single site is chosen on the site object before the simulation is constructed, since
+find. With `pH=None` every site starts in the first state of its list (the table above), a histidine doubly
+protonated. The state of a single site is chosen on the site object before the simulation is constructed, since
 the simulation is built in the states its sites hold:
 
 ```python
