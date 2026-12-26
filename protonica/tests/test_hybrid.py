@@ -482,6 +482,40 @@ def test_a_solute_is_loaded_again_after_an_interruption(monkeypatch, where):
             assert told == pytest.approx(energy)
 
 
+@pytest.mark.parametrize("before", [True, False], ids=["before", "after"])
+@pytest.mark.parametrize("owner, call", [("_lambdas", "setState"), ("_gb_force", "updateParametersInContext")])
+def test_the_states_are_set_again_after_an_interruption(monkeypatch, owner, call, before):
+    # They counted as set as soon as the first of the two forces had them.
+    system, topology, positions, box, sites = _two_molecule_solute()
+    gb = GBSoluteModel(system, topology, sites, HybridGBEngine(), platform=REFERENCE)
+    gb.setPositions(positions, box)
+    old, new, groups = [0], [1], {NONBONDED_GROUP, GB_GROUP}                      # (the energies of groups are not kept)
+    right = []
+    for states in (new, old):
+        gb.setStates(states)
+        right.append(gb.energy(groups))
+    assert right[0] != pytest.approx(right[1], abs=1.0)
+    real = getattr(gb, owner)
+
+    class Interrupted:
+        def __getattr__(self, name):
+            return interrupted if name == call else getattr(real, name)
+
+    def interrupted(*arguments):
+        if not before:
+            getattr(real, call)(*arguments)
+        raise KeyboardInterrupt
+
+    for states, energy in zip((new, old), right):
+        gb.setStates(old)
+        with monkeypatch.context() as patch:
+            patch.setattr(gb, owner, Interrupted())
+            with pytest.raises(KeyboardInterrupt):
+                gb.setStates(new)
+        gb.setStates(states)
+        assert gb.states == states and gb.energy(groups) == pytest.approx(energy)
+
+
 @pytest.mark.parametrize("sizes, compared", [((10, 20), (10, 20)), ((30_000, 1), (15_000, 1)), ((1, 30_000), (1, 15_000)),
                                              ((290, 290), (145, 145)), ((1960, 14), (980, 14)), ((3000, 3000), (150, 150))])
 def test_of_large_molecules_every_so_many_atoms_are_compared(monkeypatch, sizes, compared):

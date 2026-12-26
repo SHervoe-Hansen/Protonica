@@ -102,7 +102,7 @@ _Reference = Mapping[Union[int, str, Tuple[str, Union[int, str]]], Optional[floa
 _States = Dict[str, int]                                          # one record: {residueId: state index}
 _Record = Tuple[int, float, _States]                              # (MD step, pH, states)
 _At = Tuple[int, int]                                             # (MD step, which of the records of that step)
-_Kept = Tuple[_States, int]                                       # the states of a record, and the number of its log
+_Kept = Tuple[_States, int]                                       # the states of a record, and which replica wrote it
 _Piece = Tuple[int, List[Tuple[_At, _Kept]]]                      # of a run at one pH: (its last step, records)
 
 
@@ -237,6 +237,27 @@ class _Log:
         self.pHs = {pH for stretch in self.stretches for _, pH, _ in stretch}
         self.first = self.stretches[0][0][0] if self.stretches else 0           # the step at which it was begun
         self.last = max((stretch[-1][0] for stretch in self.stretches), default=0)              # the highest
+        self.replica = 0                                                                        # (see _numberReplicas)
+
+
+def _numberReplicas(logs: Sequence[_Log]) -> None:
+    """
+    Give every log the number of the replica, or the run, that wrote it.
+
+    Each job of an exchange may have written a log for each replica. The logs that begin at the same step are then those of
+    one job, and the first of every job, in the order of the names of the files, are from one replica. In a job with
+    more or fewer logs than the others (one that died at once, or whose files are not all there) each counts for itself.
+    """
+    jobs: Dict[int, List[_Log]] = {}
+    for log in logs:
+        jobs.setdefault(log.first, []).append(log)
+    sizes = Counter(len(job) for job in jobs.values())
+    usual = max(sizes, key=lambda size: size * sizes[size], default=0)                      # (that of the most logs)
+    others = 0
+    for job in jobs.values():
+        for place, log in enumerate(job):
+            log.replica = place if len(job) == usual else usual + others
+            others += len(job) != usual
 
 
 class _Part:
@@ -266,7 +287,7 @@ def _joinStretches(logs: Sequence[_Log]) -> List[_Part]:
         for step, pH, states in logs[which].stretches[number]:
             nth = nth + 1 if step == before else 0                     # (sweeps without dynamics between them)
             before = step
-            records.setdefault(pH, {})[step, nth] = states, which
+            records.setdefault(pH, {})[step, nth] = states, logs[which].replica
         for part in parts:
             if part.begin == begin and all(part.records[pH].keys().isdisjoint(records[pH])
                                            for pH in part.records.keys() & records.keys()):
@@ -308,6 +329,7 @@ def _readRuns(files: List[str]
                              f"{os.path.basename(other.path)} was not. Both kinds hold the same records: give the logs "
                              f"that the replicas wrote, and not the sorted ones.")
         logs.append(log)
+    _numberReplicas(logs)
     parts = _joinStretches(logs)
 
     series: Dict[float, List[_Piece]] = {}
@@ -592,7 +614,7 @@ class SiteCurve:
     # The pH values that an all-or-nothing curve falls between, and whether another site has the same name, number and chain.
     _between: Optional[Tuple[float, float]] = field(default=None, init=False, repr=False)
     _namesake: bool = field(default=False, init=False, repr=False)
-    # Of each log, in how many more of its records than the average of their pH the site was protonated.
+    # Of each replica, in how many more of its records than the average of their pH the site was protonated.
     _beyond: Sequence[float] = field(default=(), init=False, repr=False)
 
     @property
@@ -652,18 +674,18 @@ class SiteCurve:
 
     def _spreadError(self) -> float:
         """
-        The error of the pKa that the logs show by how far each is from the average of all.
+        The error of the pKa that the replicas show by how far each is from the average of all.
 
         A replica whose protein has another shape than the others is protonated more often than they are, or
         less, at each pH that it visits. If the shape changes slowly and the site fast, this is seen neither in
         the number of changes nor in the blocks of time, for which all replicas are averaged. The replicas are
-        independent, so their sum is as uncertain as they are different. (Where every pH has one log, each is
+        independent, so their sum is as uncertain as they are different. (Where every pH has one run, each is
         the average. What such runs differ by, the scatter of the points around the curve shows.)
         """
-        logs = len(self._beyond)
-        if logs < 2 or not self._weight:
+        number = len(self._beyond)
+        if number < 2 or not self._weight:
             return 0.0
-        return math.sqrt(logs / (logs - 1) * sum(more * more for more in self._beyond)) / (math.log(10.0) * self._weight)
+        return math.sqrt(number / (number - 1) * sum(more * more for more in self._beyond)) / (math.log(10.0) * self._weight)
 
     def _judge(self, burnin: float) -> None:
         """
@@ -678,7 +700,8 @@ class SiteCurve:
         The error is at least the one that follows from the number of changes (:meth:`_countingError`): the few
         blocks of a site that changes its state slowly look alike, and do not show how little it was sampled.
         A handful of changes gives no error at all. And it is at least the one that follows from the differences
-        between the logs (:meth:`_spreadError`).
+        between the replicas (:meth:`_spreadError`). Both are reckoned for a Hill coefficient of 1. A steeper curve,
+        of sites that take up their protons together, moves less, and its error comes out too large by up to *n*.
         """
         notes = [self.note] if self.note else []
         if self.numChanges == 0:
@@ -698,7 +721,7 @@ class SiteCurve:
             notes.append("Hill n at its bound")
         few, drifting = ([f"{p.pH:g}" for p in deciding if p.verdict.startswith(verdict)]
                          for verdict in ("UNDER-SAMPLED", "STILL DRIFTING"))
-        if self._rare and math.isfinite(self.pKaSD):
+        if self._rare and self._bracketed:
             self.pKaSD = float("nan")
             notes.append(f"{self.numChanges} change{'s' * (self.numChanges > 1)} of state in all logs, too few for "
                          f"an error")
@@ -782,8 +805,9 @@ class TitrationCurves:
                           "change of state, so a site that never changed its state gets a pKa like any other. Give the "
                           "logs that the replicas wrote.", stacklevel=2)
         left = {pH: _afterBurnin(pieces, burnin) for pH, pieces in series.items()}
-        writers = {pH: np.array([log for piece in pieces for _, log in piece], dtype=int) for pH, pieces in left.items()}
-        heard = sorted({int(log) for own in writers.values() for log in np.unique(own)})
+        writers = {pH: np.array([replica for piece in pieces for _, replica in piece], dtype=int)
+                   for pH, pieces in left.items()}
+        heard = sorted({int(replica) for own in writers.values() for replica in np.unique(own)})
         flags = protonatedFlags(forcefieldXML)
         unknown = sorted({meta["name"] for meta in residues.values() if meta["name"] not in flags})
         if unknown:
@@ -933,7 +957,7 @@ class TitrationCurves:
 
         A panel shows the protonated fraction at each pH with its error, the Hill fit over the pH that was sampled,
         and the fitted pKa, beside the one of ``reference`` (as :meth:`compare` takes it) if that is given. All
-        panels have the same axes. A site whose curve does not fall within the pH that was sampled has the reason in
+        panels have the same axes. An error that is not known is a question mark. A site whose curve does not fall within the pH that was sampled has the reason in
         place of the pKa, and one that is all or nothing at every pH the two between which it lies.
 
         Returns
@@ -975,7 +999,7 @@ class TitrationCurves:
             if site._between is not None:
                 return f"{pKaName} {site._between[0]:g} to {site._between[1]:g}"
             if site._bracketed:
-                return f"{pKaName} {site.pKa:.2f}" + (f" ± {site.pKaSD:.2f}" if math.isfinite(site.pKaSD) else "")
+                return f"{pKaName} {site.pKa:.2f} ± " + (f"{site.pKaSD:.2f}" if math.isfinite(site.pKaSD) else "?")
             return site.note.split(";")[0].split(" (")[0]
         # What was found stands beside the name of the site, or below it if a name is long.
         below = any(len(site.label) + len(found(site)) > (38 if number > 1 else 60) for site in self.sites)

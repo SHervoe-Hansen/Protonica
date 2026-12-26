@@ -390,8 +390,10 @@ Two more things are looked at, and the error is never smaller than either allows
   for 75. With fewer than six changes in all logs no error is given.
 - **How much the logs differ.** A site can change its state all the time while the protein around it hardly ever changes
   its shape. If the proton is held better in one shape than in another, the pKa is as uncertain as the time spent in
-  each. The replicas of an exchange then differ from one another, and so do replicates. A single run at each pH does not
-  show it: its error can be several times too small, and no note says so.
+  each. The replicas of an exchange then differ from one another, and so do replicates. (If every job wrote a log for
+  each replica, those of one replica are found by the order of their names: name them alike in every job, as
+  `job2_replica_0.pro`.) A single run at each pH does not show it: its error can be several times too small, and no note
+  says so.
 
 The burn-in is over when 40 % of the records at that pH are behind, and 40 % of the MD steps from the first of them to
 the last. A job that went on from the files of a killed one is part of the same run, though it made the last steps

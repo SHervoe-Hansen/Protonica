@@ -243,17 +243,19 @@ def test_the_error_of_a_pka_is_no_smaller_than_the_number_of_changes_allows():
     assert _curve(*points, changes=1).note == "1 change of state in all logs, too few for an error"
 
 
-def _exchange(folder, shares, records=2000, seed=5):
+def _exchange(folder, shares, records=2000, seed=5, jobs=1):
     """
     The logs of an exchange whose replicas go through all pH values, and at each of them hold the proton of the acid
     in the share of the records that ``shares`` has for that replica and that pH. A new state is drawn for every record.
+    Every job writes a log for each replica.
     """
     rng = np.random.default_rng(seed)
     replicas, ladder = len(shares), len(shares[0])
     for replica in range(replicas):
         at = [(replica + step // 20) % ladder for step in range(records)]
-        _write(folder / f"replica_{replica}.pro", [(step + 1, 2.0 + rung, {"3": int(rng.random() < shares[replica][rung]), "7": 0})
-                                                   for step, rung in enumerate(at)])
+        own = [(step + 1, 2.0 + rung, {"3": int(rng.random() < shares[replica][rung]), "7": 0}) for step, rung in enumerate(at)]
+        for job in range(jobs):
+            _write(folder / f"job{job}_replica_{replica}.pro", own[job * records // jobs:(job + 1) * records // jobs])
     return next(site for site in TitrationCurves.fromLogs(str(folder / "*.pro"), burnin=0.0).sites if site.residueId == "3")
 
 
@@ -269,6 +271,25 @@ def test_the_error_of_a_pka_knows_that_the_replicas_differ(tmp_path):
     assert apart.pKaSD == pytest.approx(math.sqrt(0.4 * 0.6 / 4), rel=0.25)
     assert alike.numChanges > 1000 and apart.numChanges > 1000 and not apart.note
     assert apart.pKa == pytest.approx(alike.pKa, abs=0.2)
+
+
+def test_the_logs_of_all_jobs_of_a_replica_are_one_replica(tmp_path, recwarn):
+    # Cut into four jobs, the logs of a replica looked like four that happen to be alike, and the error was half as large.
+    # (With eleven replicas the names are not in the order of the numbers.)
+    shares = [hill(np.arange(2.0, 13.0), 6.5 + replica % 2, 1.0) for replica in range(11)]
+    (tmp_path / "one").mkdir(), (tmp_path / "four").mkdir()
+    one, four = _exchange(tmp_path / "one", shares), _exchange(tmp_path / "four", shares, jobs=4)
+    assert one.pKaSD > 0.1 and four.pKaSD == pytest.approx(one.pKaSD)
+    assert len(one._beyond) == 11 and four._beyond == pytest.approx(one._beyond) and not recwarn
+    # A job that died at once left one record of two replicas. Which ones is not known, so each counts for itself.
+    for replica in (2, 7):
+        _write(tmp_path / "four" / f"job4_replica_{replica}.pro", [(2001, 2.0 + replica, {"3": 1, "7": 0})])
+    curves = TitrationCurves.fromLogs(str(tmp_path / "four" / "*.pro"), burnin=0.0)
+    assert len(curves.sites[0]._beyond) == 13 and curves.sites[0].pKaSD == pytest.approx(one.pKaSD, rel=0.03)
+    # The same for the ten logs of a job that has lost one.
+    (tmp_path / "four" / "job3_replica_7.pro").unlink()
+    curves = TitrationCurves.fromLogs(str(tmp_path / "four" / "*.pro"), burnin=0.0)
+    assert len(curves.sites[0]._beyond) == 11 + 10 + 2 and 0.7 < curves.sites[0].pKaSD / one.pKaSD < 0.95
 
 
 def test_the_error_from_the_replicas_is_that_of_the_sum_of_what_each_has_more():
@@ -958,6 +979,9 @@ def test_a_comparison_leaves_out_a_site_that_hardly_ever_changed_its_state():
     assert [math.isfinite(site.pKa) for site in curves.sites] == [True] * 3
     assert curves.compare({10: 2.5, 11: 4.0, 12: 4.0}) == {"n": 2, "mae": pytest.approx(0.5), "rmse": pytest.approx(0.5),
                                                            "leftOut": ["AS4 10 (A)"]}
+    pytest.importorskip("matplotlib")
+    titles = [panel.get_title(loc="right") for panel in curves._figure(None, "", 3).axes]
+    assert titles[0].endswith(" 4.50 ± ?") and not any(title.endswith("?") for title in titles[1:])
 
 
 def test_drawing_leaves_the_plots_of_the_session_alone(tmp_path):
@@ -989,7 +1013,8 @@ def test_a_pka_that_no_point_decides_is_said_to_lie_between_two(tmp_path, capsys
     # Each of the four runs came to its state in the burn-in, and stayed.
     site = _curve((3.2, 1.0, 0), (3.6, 1.0, 0), (4.4, 0.0, 0), (4.8, 0.0, 0), changes=4)
     assert 3.6 < site.pKa < 4.4 and math.isnan(site.pKaSD) and math.isnan(site.hillN)
-    assert site.note == "all or nothing at every pH: the pKa is between 3.6 and 4.4; under-sampled at pH 3.6, 4.4"
+    assert site.note == ("all or nothing at every pH: the pKa is between 3.6 and 4.4; "
+                         "4 changes of state in all logs, too few for an error")
     curves = TitrationCurves([site], [3.2, 3.6, 4.4, 4.8], 4, 0.4)
     curves.printTable()
     assert capsys.readouterr().out.splitlines()[-1].split()[:6] == ["AS4", "52", "(A)", "4.00", "--", "all"]

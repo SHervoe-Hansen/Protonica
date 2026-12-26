@@ -746,7 +746,7 @@ class GBSoluteModel:
             raise ValueError(
                 f"stateVector has {len(stateVector)} entries but there are {len(self._sites)} "
                 f"sites.")
-        changed = False
+        changed: Dict[int, int] = {}
         for siteIndex, stateIndex in enumerate(stateVector):
             stateIndex = int(stateIndex)
             if stateIndex == self._states[siteIndex]:
@@ -756,16 +756,18 @@ class GBSoluteModel:
                 raise ValueError(
                     f"state {stateIndex} out of range for site {siteIndex} "
                     f"({len(site.protonationStates)} states).")
+            self._states[siteIndex] = -1                        # (until the Context has it: that can be interrupted)
             self._lambdas.setState(self.context, siteIndex, stateIndex)
             for atom in site.protonationStates[stateIndex].atoms:
                 self._charges[atom.index] = atom.nonbondedParams.charge
                 params = list(self._gb_force.getParticleParameters(atom.index))
                 params[0] = atom.nonbondedParams.charge
                 self._gb_force.setParticleParameters(atom.index, params)
-            self._states[siteIndex] = stateIndex
-            changed = True
+            changed[siteIndex] = stateIndex
         if changed:
             self._gb_force.updateParametersInContext(self.context)
+            for siteIndex, stateIndex in changed.items():
+                self._states[siteIndex] = stateIndex
 
     # ------------------------------------------------------------------ positions and energy
 
