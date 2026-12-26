@@ -497,7 +497,8 @@ def test_a_report_interval_that_is_no_number_of_steps_is_refused(tmp_path, inter
 
 def _frames(path, **options):
     """A FrameLogReporter around an XTC reporter that writes next to ``path``, every two steps."""
-    return FrameLogReporter(app.XTCReporter(str(path) + ".xtc", 2), path, **options)
+    trajectory = app.XTCReporter(str(path) + ".xtc", 2, append=options.get("append", False))
+    return FrameLogReporter(trajectory, path, **options)
 
 
 def _torn(path):
@@ -602,6 +603,26 @@ def test_a_new_log_is_written_through_a_symbolic_link(tmp_path, make):
     assert dangling.is_symlink() and len(loadLog(str(tmp_path / "elsewhere" / "later.pro"))["records"]) > 0
 
 
+@pytest.mark.parametrize("kind", [app.XTCReporter, app.DCDReporter])
+def test_a_frame_log_begins_and_goes_on_with_its_trajectory(tmp_path, kind):
+    # One of the two going on without the other leaves frames without records, or records without frames, and
+    # demux would give the frames of the second job the steps and the pH of the first job's.
+    trajectory, log = str(tmp_path / "run.traj"), tmp_path / "run.frames.pro"
+    sim = _simulation()
+    sim.pH = 4.0
+    sim.reporters.append(FrameLogReporter(kind(trajectory, 2), log))
+    sim.step(4)
+    sim.reporters.pop().close()
+    before = log.read_bytes()
+    with pytest.raises(ValueError, match=r"append=True and its frame log '.*run\.frames\.pro' append=False\. The records "
+                                         r"of the frames that are there would be lost: give both the same\.$"):
+        FrameLogReporter(kind(trajectory, 2, append=True), log)
+    with pytest.raises(ValueError, match=r"append=False and its frame log .* append=True\. The log would keep the "
+                                         r"records of frames that are no longer there: give both the same\.$"):
+        FrameLogReporter(kind(str(tmp_path / "other.traj"), 2), log, append=True)
+    assert log.read_bytes() == before
+
+
 @pytest.mark.parametrize("make", [lambda path, **options: ProtonationReporter(path, 5, **options), _frames],
                          ids=["protonation", "frames"])
 def test_what_is_no_file_is_not_replaced_by_a_log(tmp_path, make):
@@ -626,7 +647,8 @@ def test_what_is_no_file_is_not_replaced_by_a_log(tmp_path, make):
         for append in (False, True):
             with pytest.raises(ValueError, match="log '.*' names no file"):
                 if make is _frames:                        # its trajectory has a name of its own here
-                    FrameLogReporter(app.XTCReporter(str(tmp_path / "run.xtc"), 2), nameless, append=append)
+                    FrameLogReporter(app.XTCReporter(str(tmp_path / "run.xtc"), 2, append=append), nameless,
+                                     append=append)
                 else:
                     make(nameless, append=append)
     assert (tmp_path / "is.pro").read_text() == "kept" and not (tmp_path / "new.pro").exists()

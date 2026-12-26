@@ -1,7 +1,9 @@
 import copy
 import dataclasses
+import gc
 import math
 import warnings
+import weakref
 from io import StringIO
 
 import numpy as np
@@ -187,7 +189,7 @@ def test_buildLogHeader_metadata_topology_less(dummy_simulation):
     assert header["system_name"] == "MySystem"
     assert header["ionic_strength_M"] == pytest.approx(0.15)
     assert header["temperature_K"] == pytest.approx(
-        dummy_simulation.temperature.value_in_unit(unit.kelvin))
+        dummy_simulation.temperature)
     assert set(header["residues"]) == {str(s.residueIndex) for s in dummy_simulation.titrationSites}
     for site in dummy_simulation.titrationSites:
         entry = header["residues"][str(site.residueIndex)]
@@ -499,7 +501,7 @@ def test_cphsimulation_rebuild_preserves_the_integrator_settings():
     assert md.getConstraintTolerance() == 1e-7
     assert ncmc.getStepSize() == 0.5 * unit.femtosecond
     assert ncmc.getConstraintTolerance() == 1e-8
-    assert sim.temperature == 310.0 * unit.kelvin
+    assert sim.temperature == 310.0
 
 
 _LINE = [mm.Vec3(0, 0, 0), mm.Vec3(0.4, 0, 0), mm.Vec3(0.8, 0, 0)] * unit.nanometer
@@ -524,7 +526,7 @@ def test_cphsimulation_takes_a_stock_langevin_integrator():
     assert md.getConstraintTolerance() == ncmc.getConstraintTolerance() == 1e-7
     assert md.getRandomNumberSeed() == ncmc.getRandomNumberSeed() == 12345
     assert md.getIntegrationForceGroups() == ncmc.getIntegrationForceGroups() == 0b1001
-    assert sim.temperature == 310.0 * unit.kelvin
+    assert sim.temperature == 310.0
     assert ncmcOnDeviceSwitch(ncmc) is not None              # the switch runs on the device
     sim.setReferenceEnergy("AS4", 0.0)
     sim.context.setPositions(_LINE)
@@ -659,7 +661,8 @@ def test_what_a_script_sets_on_its_integrator_is_in_force(verb):
     assert [tuple(found) for found in seen] == expected
     # It is the integrator that the dynamics run with, and what the log and the seeds are read from.
     kelvin = expected[-1][-1].value_in_unit(unit.kelvin)
-    assert compound.getIntegrator(MD_INTEGRATOR_INDEX).getTemperature() == sim.temperature == kelvin * unit.kelvin
+    assert compound.getIntegrator(MD_INTEGRATOR_INDEX).getTemperature() == kelvin * unit.kelvin
+    assert sim.temperature == kelvin and type(sim.temperature) is float
     assert sim._buildLogHeader("s", 0.0)["temperature_K"] == kelvin
     before = sim.currentStep
     integrator.step(3)
@@ -1022,6 +1025,87 @@ def test_a_ph_assigned_under_a_misspelt_name_is_refused(name):
     assert sim.pH == 7.0 and not hasattr(sim, name)
     sim.pH = 4.0
     assert sim.pH == 4.0
+
+
+@pytest.mark.parametrize("name, value, advice", [
+    ("referenceEnergies", ReferenceEnergies({"AS4": 0.0}), r"setReferenceEnergy\(\)"),
+    ("moveSet", MoveSet(pairProbability=0.0), "made with"), ("prescreen", None, "as the simulation was made"),
+    ("platform", None, "where it was made"), ("platformProperties", {}, "as it was made"),
+    ("state", "run.xml", r"loadState\(\)")])
+def test_what_is_given_to_the_constructor_alone_is_not_taken_by_assignment(name, value, advice):
+    # The attribute would be made, nothing would read it, and the run would go on as before.
+    sim = _live_as4_sim()
+    with pytest.raises(AttributeError, match=f"^{name} is given to the constructor, {name}=, and assigning "
+                                             f"simulation.{name} would change nothing\\. .*{advice}"):
+        setattr(sim, name, value)
+    assert not hasattr(sim, name)
+
+    class Own(CpHSimulation):
+        pass
+
+    setattr(Own, name, None)                               # a subclass may have a use for the name
+    system, top, site = _as4_pieces()
+    own = Own(top, system, createCpHMDIntegrator(), [site], platform=Platform.getPlatformByName("Reference"),
+              moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies())
+    setattr(own, name, 3)
+    assert getattr(own, name) == 3
+
+
+@pytest.mark.parametrize("virtual, most", [(False, 1), (True, 50)])
+def test_a_switch_is_asked_for_in_small_calls(monkeypatch, virtual, most):
+    # Python answers Ctrl-C between two calls of OpenMM only, and a switch of 40 ps in one call is minutes on a CPU.
+    system, top, site = _as4_pieces()
+    if virtual:
+        system.addParticle(0.0)
+        system.getForce(0).addParticle(0.0, 1.0, 0.0)
+        system.setVirtualSite(3, mm.TwoParticleAverageSite(0, 2, 0.5, 0.5))
+        top.addAtom("M", None, list(top.residues())[-1])
+    sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=Platform.getPlatformByName("Reference"),
+                        moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies({"AS4": 0.0}),
+                        engine=NCMCEngine(perturbationSteps=60, propagationSteps=2, freeze=None), pH=4.0)
+    sim.context.setPositions([[0, 0, 0], [0.1, 0, 0], [1, 0, 0]] + virtual * [[0.5, 0, 0]])
+    asked, step = [], mm.CompoundIntegrator.step
+    monkeypatch.setattr(mm.CompoundIntegrator, "step", lambda self, n: (asked.append(n), step(self, n))[1])
+    while not asked:                                        # a move may propose the state that the site is in
+        sim.titrate()
+    switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(1))
+    assert switch.stepped is virtual
+    assert max(asked) == most and sum(asked) == switch.calls(60)
+
+
+def test_a_simulation_that_nothing_refers_to_is_gone_at_once():
+    # With its Context, and the memory of the GPU: a script that makes one simulation after another would
+    # hold them all until Python looks for objects that refer to each other.
+    sim = _live_as4_sim()
+    sim.titrate()
+    assert sim.titration.simulation is sim
+    seen = weakref.ref(sim)
+    gc.disable()
+    try:
+        del sim
+        assert seen() is None
+    finally:
+        gc.enable()
+
+
+@pytest.mark.parametrize("place, value, message", [
+    (3, Platform.getPlatformByName("Reference"), "fourth argument of a CpHSimulation is the titration sites.*platform="),
+    (1, "system.xml", r"system has to be an openmm\.System, not 'system\.xml'\. XmlSerializer\.deserialize"),
+    (1, None, r"system has to be an openmm\.System, not None\.$"),
+    ("platform", "CPU", r"platform has to be an openmm\.Platform, not 'CPU'\. Platform\.getPlatformByName\('CPU'\)"),
+    ("platform", 3, r"platform has to be an openmm\.Platform, not 3\.$")])
+def test_an_argument_of_another_kind_is_told_for_what_it_is(place, value, message):
+    # What a script for OpenMM's Simulation may have there: the platform in the fourth place, a file's name.
+    system, top, site = _as4_pieces()
+    untouched = mm.XmlSerializer.serialize(system)
+    given, named = [top, system, createCpHMDIntegrator(), [site]], {"moveSet": MoveSet(pairProbability=0.0)}
+    if isinstance(place, int):
+        given[place] = value
+    else:
+        named[place] = value
+    with pytest.raises(TypeError, match=message):
+        CpHSimulation(*given, **named)
+    assert mm.XmlSerializer.serialize(system) == untouched
 
 
 def test_a_simulation_that_cannot_take_its_state_over_leaves_the_sites_free(tmp_path, monkeypatch):
@@ -2021,7 +2105,7 @@ def test_a_table_that_is_found_is_used_at_another_temperature_and_the_simulation
     # Nothing is said before the simulation titrates: a script may heat it first.
     sim = _made(*_in_water(), kelvin=50.0, pH=7.0)
     assert sim.getReferenceEnergies() == ReferenceEnergies.load(_BUNDLED)
-    assert sim.temperature == 50 * unit.kelvin
+    assert sim.temperature == 50
     assert not [w for w in recwarn.list if issubclass(w.category, UserWarning)]
     sim.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX).setTemperature(kelvin * unit.kelvin)
     warnings.simplefilter("always")

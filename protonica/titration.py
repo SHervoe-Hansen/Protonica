@@ -45,6 +45,7 @@ __author__ = "Stefan Hervø-Hansen"
 
 import math
 import warnings
+import weakref
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 from openmm import unit as u
@@ -287,6 +288,12 @@ class TitrationManager:
         The inherent-pKa pre-screen in force, if any.
     """
 
+    @property
+    def simulation(self) -> Any:
+        """The simulation that this belongs to. It is not kept alive from here: a ``del simulation`` would leave its
+        Context, and the memory of the GPU, to Python's garbage collector otherwise."""
+        return self._simulation()
+
     def __init__(self, simulation: Any, moveSet: Optional[MoveSet] = None,
                  referenceEnergies: Optional[ReferenceEnergies] = None,
                  prescreen: Optional[InherentPKaPrescreen] = None) -> None:
@@ -329,7 +336,7 @@ class TitrationManager:
             :meth:`getTitrationStatistics` reports, and nothing about the ensemble.
             ``None`` (the default) runs every switch.
         """
-        self.simulation = simulation
+        self._simulation = weakref.ref(simulation)
         self.prescreen = prescreen
         engine = simulation.engine
         hybrid = engine if isinstance(engine, HybridGBEngine) else None
@@ -384,7 +391,7 @@ class TitrationManager:
             lambdas=simulation._lambdas,
             driver=simulation._driver,
             rejectionVelocities="reverse" if hybrid is not None else engine.rejectionVelocities,
-            temperature=simulation.temperature,
+            temperature=simulation.temperature * u.kelvin,
             rng=simulation.random,
         )
 
@@ -403,7 +410,7 @@ class TitrationManager:
                 properties = properties if properties is not None else default_properties
             gbModel = GBSoluteModel(
                 simulation.system, simulation.topology, self.titrationData.titrationSites,
-                hybrid, temperature=simulation.temperature,
+                hybrid, temperature=simulation.temperature * u.kelvin,
                 platform=platform, platformProperties=properties,
             )
             self.move = HybridGBMove(simulation.context, gbModel,

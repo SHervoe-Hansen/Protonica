@@ -885,11 +885,8 @@ class PHReplicaExchange:
     def _kelvin(simulation: Any) -> Optional[float]:
         """The temperature of a replica in K, without the last digits, which a computed one is off in; ``None``
         for a stand-in that has none."""
-        temperature = getattr(simulation, "temperature", None)
-        if temperature is None:
-            return None
-        from openmm import unit
-        return round(temperature.value_in_unit(unit.kelvin), 6)
+        kelvin = getattr(simulation, "temperature", None)
+        return None if kelvin is None else round(kelvin, 6)
 
     @staticmethod
     def _describe(simulation: Any) -> Dict[str, Dict[str, Any]]:

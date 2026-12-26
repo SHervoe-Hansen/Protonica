@@ -1661,7 +1661,7 @@ def test_combine_channel_rejects_an_unknown_side():
 def test_channel_charging_free_energy_combines_the_deprotonated_invertomers():
     sim, site = _invertomer_sim()
     e0, e1, e2 = _state_energies(sim, [0, 1, 2])
-    temperature = sim.temperature.value_in_unit(u.kelvin)
+    temperature = sim.temperature
     edges, side = channelEdges(site, "default")
     m = channelChargingFreeEnergy(sim, edges, side, _fixed_config_protocol())
     want = combineChannel([e1 - e0, e2 - e0], [0.0, 0.0], temperature, "deprotonated")[0]
@@ -1692,7 +1692,7 @@ def test_channel_charging_free_energy_refuses_edges_that_do_not_share_the_other_
 def test_calibrate_site_combines_a_deprotonated_degenerate_default_channel():
     sim, _site = _invertomer_sim()
     e0, e1, e2 = _state_energies(sim, [0, 1, 2])
-    temperature = sim.temperature.value_in_unit(u.kelvin)
+    temperature = sim.temperature
     dg, _std = calibrateSite(sim, _fixed_config_protocol(), keys=["default"])["default"]
     want = combineChannel([e1 - e0, e2 - e0], [0.0, 0.0], temperature, "deprotonated")[0]
     assert dg == pytest.approx(want, abs=1e-2)

@@ -1349,7 +1349,8 @@ def setFrozenAtoms(
     ncmcIntegrator : openmm.CustomIntegrator
         The switching propagator, e.g.
         ``compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)``. It must expose the
-        ``mobile`` per-DOF variable and its Context must already exist.
+        ``mobile`` per-DOF variable. What is written before the integrator has a Context is what
+        ``Context.reinitialize()`` goes back to.
     frozenIndices : iterable of int
         Atom indices to pin (``mobile = 0``); every other atom relaxes (``mobile = 1``).
     numParticles : int

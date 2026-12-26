@@ -12,6 +12,10 @@ field, the modeller and the simulation are Protonica's. This one is
 The aspartate is simulated at its pKa, 4.0, where it holds its proton half of the time. The protonated
 fraction that the script prints should come out near one half, with the scatter of a run this short.
 
+Most of the work is in the titration moves. Each is a switch of 40 ps of its own, and the script makes about 360 of
+them, so that the nanosecond of dynamics takes nearly eight million steps in all. That is about twenty minutes on a
+fast GPU and some hours on a few CPU cores. To see it run first, take a zero off the last two `run()` calls.
+
 ## What is new in it
 
 If you know OpenMM, you know most of this script; {doc}`guide/coming-from-openmm` goes through the differences

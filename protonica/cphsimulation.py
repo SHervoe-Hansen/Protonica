@@ -51,7 +51,7 @@ import warnings
 import weakref
 from collections import Counter
 from time import monotonic as _monotonic
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 import numpy as np
 from openmm.app import Simulation
 import openmm as mm
@@ -293,6 +293,19 @@ def _checkpointParameters(data: bytes) -> Optional[Dict[str, float]]:
         return parameters
     except (struct.error, ValueError, UnicodeDecodeError):
         return None
+
+
+def _checkKinds(system: Any, titrationSites: Any, platform: Any) -> None:
+    """Refuse what a script that was written for OpenMM's ``Simulation`` may give in the place of another thing."""
+    if isinstance(titrationSites, mm.Platform):
+        raise TypeError("The fourth argument of a CpHSimulation is the titration sites, "
+                        "modeller.getTitrationSites(). The platform is given by keyword, platform=.")
+    if not isinstance(system, mm.System):
+        raise TypeError(f"system has to be an openmm.System, not {system!r}." + (
+            " XmlSerializer.deserialize(open(file).read()) makes one from a file." if isinstance(system, str) else ""))
+    if platform is not None and not isinstance(platform, mm.Platform):
+        raise TypeError(f"platform has to be an openmm.Platform, not {platform!r}." + (
+            f" Platform.getPlatformByName({platform!r}) returns it." if isinstance(platform, str) else ""))
 
 
 def _checkedEngine(engine: Any) -> Any:
@@ -622,6 +635,13 @@ def _switchOnDevice(compoundIntegrator, titrationSites, driver, thermostat=False
     return compoundIntegrator if rebuilt is None else rebuilt
 
 
+def _holdFixed(compoundIntegrator: mm.CompoundIntegrator, atoms: Optional[Iterable[int]], system: mm.System) -> None:
+    """Have the propagator of the switches hold ``atoms`` fixed, if it can (``None``: it stays as it is)."""
+    propagator = compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+    if atoms is not None and hasFreezeMask(propagator):
+        setFrozenAtoms(propagator, atoms, system.getNumParticles())
+
+
 def _compoundTemperature(compoundIntegrator: mm.CompoundIntegrator) -> u.Quantity:
     """
     The temperature of a simulation: that of the integrator of its dynamics.
@@ -783,6 +803,10 @@ def _checkedClockTime(time: Any, checkpointFile: Any, stateFile: Any, checkpoint
             raise ValueError(f"checkpointInterval has to be a clock time above zero, not {checkpointInterval!r}.")
     checkpointFile = _checkedSaveTarget(checkpointFile, "checkpointFile", b"")
     stateFile = _checkedSaveTarget(stateFile, "stateFile", "")
+    for name, file in (("checkpointFile", checkpointFile), ("stateFile", stateFile)):
+        if every is not None and file is not None and not isinstance(file, str):
+            raise ValueError(f"checkpointInterval= needs {name} by its name, not as an open file: an open file would "
+                             f"get one writing behind the other, and the first, the oldest, is what is loaded from it.")
     if _savedInOnePlace(checkpointFile, stateFile):
         if isinstance(checkpointFile, str) and isinstance(stateFile, str):
             raise ValueError(f"checkpointFile and stateFile are the same file, '{stateFile}': the "
@@ -790,6 +814,18 @@ def _checkedClockTime(time: Any, checkpointFile: Any, stateFile: Any, checkpoint
         raise ValueError(f"checkpointFile and stateFile are the same file ({checkpointFile!r} and "
                          f"{stateFile!r}): what is saved to one would be lost to the other.")
     return seconds, every, checkpointFile, stateFile
+
+
+#: The arguments of the constructor that a simulation keeps under no attribute of the same name, and what a
+#: script that assigns one may be after.
+_GIVEN_TO_THE_CONSTRUCTOR = {
+    "referenceEnergies": "One energy is changed with setReferenceEnergy(), and getReferenceEnergies() returns all.",
+    "moveSet": "The moves are those of the move set that the simulation was made with.",
+    "prescreen": "The moves are screened, or not, as the simulation was made.",
+    "platform": "The simulation computes where it was made.",
+    "platformProperties": "The simulation computes as it was made.",
+    "state": "A saved state is loaded with loadState().",
+}
 
 
 def _runsInSinglePrecision(context: mm.Context) -> bool:
@@ -1040,6 +1076,7 @@ class CpHSimulation(Simulation):
         TypeError
             If ``integrator`` is neither a ``LangevinMiddleIntegrator`` nor a ``CompoundIntegrator``,
             ``seed`` or ``titrationInterval`` is not a whole number, or ``engine`` is not an engine;
+            if ``system`` is no ``System`` (the name of a file, say) or ``platform`` no ``Platform``;
             if ``referenceEnergies`` is a mapping (:meth:`ReferenceEnergies.fromDict
             <protonica.referenceenergies.ReferenceEnergies.fromDict>` makes a table of one) or
             anything else that is neither a table nor a path.
@@ -1066,6 +1103,7 @@ class CpHSimulation(Simulation):
             besides its ``NonbondedForce``, the generalized Born force of an implicit solvent above all: the
             simulation switches the ``NonbondedForce`` alone.
         """
+        _checkKinds(system, titrationSites, platform)
         seed = _resolveSeed(seed)
         decisions, dynamicsSeed = _seedStreams(seed)
         pH = _checkedPH(pH)
@@ -1241,9 +1279,22 @@ class CpHSimulation(Simulation):
             integratorSeed = dynamicsSeed
             for index in range(rebuilt.getNumIntegrators()):
                 rebuilt.getIntegrator(index).setRandomNumberSeed(integratorSeed)
+        madeHere = rebuilt is not compoundIntegrator
         compoundIntegrator = rebuilt
         seedAndersenThermostats(system, integratorSeed)
         seedBarostats(system, integratorSeed)
+
+        # Freeze the chosen selection during each NCMC switch so only the complement (by default
+        # the solvent water) relaxes. The mask lives on the NCMC integrator (index 1) alone, so
+        # regular MD at index 0 still moves every atom. freeze=None pins nothing, which is legal
+        # only for a move set that never reads the geometry (checked above). Without a topology there
+        # is nothing to resolve the selection against, and nothing is frozen (synthetic test systems).
+        # The mask is written before there is a Context, because it is then what Context.reinitialize()
+        # goes back to; but not on a compound that the caller assembled, which may have had a Context
+        # that is gone (OpenMM would look into it, and only making another one tells).
+        frozenAtoms = None if topology is None else selectFrozenAtoms(topology, freeze, titrationSites=titrationSites)
+        if madeHere:
+            _holdFixed(compoundIntegrator, frozenAtoms, system)
 
         try:
             super().__init__(topology, system, compoundIntegrator, platform, platformProperties)
@@ -1298,20 +1349,9 @@ class CpHSimulation(Simulation):
         self._builtTemperature = temperature
         self._saidOfTemperature = False
 
-        # Freeze the chosen selection during each NCMC switch so only the complement (by default
-        # the solvent water) relaxes. The mask lives on the NCMC integrator (index 1) alone, so
-        # regular MD at index 0 still moves every atom. freeze=None pins nothing, which is legal
-        # only for a move set that never reads the geometry -- checked just below. A topology-less
-        # context can't resolve a named selection, so nothing is frozen there (only meaningful for
-        # synthetic test systems).
-        self.frozenAtoms = None
-        if topology is not None:
-            # (Without a topology there is nothing to resolve the selection against, and nothing is
-            # frozen; the engine has checked the selection itself when it was built.)
-            self.frozenAtoms = selectFrozenAtoms(topology, freeze, titrationSites=titrationSites)
-            propagator = self.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
-            if hasFreezeMask(propagator):
-                setFrozenAtoms(propagator, self.frozenAtoms, system.getNumParticles())
+        if not madeHere:
+            _holdFixed(compoundIntegrator, frozenAtoms, system)
+        self.frozenAtoms = frozenAtoms
 
         # store protonation control in a dedicated object
         self.protonation  = ProtonationController(self, titrationSites)
@@ -1351,11 +1391,11 @@ class CpHSimulation(Simulation):
         return self.titration.titrationData.titrationSites
 
     @property
-    def temperature(self) -> u.Quantity:
-        """The temperature of the simulation, read from the integrator of its dynamics
+    def temperature(self) -> float:
+        """The temperature of the simulation in kelvin, read from the integrator of its dynamics
         (``integrator.getTemperature()``), where it is changed as well: ``integrator.setTemperature()``
         is in force from the next step on, and for every sweep after it."""
-        return self.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX).getTemperature()
+        return self.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX).getTemperature().value_in_unit(u.kelvin)
 
     @temperature.setter
     def temperature(self, value: Any) -> None:
@@ -1484,7 +1524,8 @@ class CpHSimulation(Simulation):
         ValueError
             If the file is a state (:meth:`loadState` loads it), or no checkpoint, or one that breaks
             off within its head; if the checkpoint was written for other titration sites than this
-            simulation's, or if a site sits between two states in it.
+            simulation's, if it holds the parameter of a force that the System does not have (a barostat's),
+            or if a site sits between two states in it.
 
         Warns
         -----
@@ -1493,6 +1534,9 @@ class CpHSimulation(Simulation):
 
         Notes
         -----
+        A checkpoint that was cut short behind its head, by a copy that broke off say, is not recognized:
+        OpenMM takes what is there. (:meth:`saveCheckpoint` puts a file in its place when it is whole.)
+
         ``openmm.app.Simulation.loadCheckpoint(simulation, file)`` loads a checkpoint as it is,
         without the checks and without touching the sites' states.
         """
@@ -1507,6 +1551,15 @@ class CpHSimulation(Simulation):
         held = _checkpointParameters(data)
         if held is not None:
             carried = _carriesStates(held, "checkpoint", self._lambdas, stacklevel=2)     # nothing is loaded yet
+            there = set(self.context.getParameters().keys())
+            unknown = sorted(name for name in held if name not in there and name != SITES_PARAMETER
+                             and not name.startswith(GLOBAL_PREFIX))
+            if unknown:
+                raise ValueError(
+                    f"{shown} holds {', '.join(unknown)}, which no force of the System has (MonteCarloPressure is a "
+                    f"barostat's; that of a restraint has the name it was given). A checkpoint is continued with the "
+                    f"System that it was written with: add the force, or go on from a state (saveState), from which "
+                    f"the name can be deleted.")
         kept = self._switchSettings()
         backup = self.context.createCheckpoint()
         if held is None and _checkpointParameters(backup) is not None:
@@ -1947,11 +2000,14 @@ class CpHSimulation(Simulation):
                 and name.replace("_", "").lower() == "titrationinterval" and not hasattr(type(self), name)):
             raise AttributeError(f"The interval between two sweeps is assigned as "
                                  f"simulation.titrationInterval, not as simulation.{name}.")
+        if name in _GIVEN_TO_THE_CONSTRUCTOR and not hasattr(type(self), name):
+            raise AttributeError(f"{name} is given to the constructor, {name}=, and assigning simulation.{name} "
+                                 f"would change nothing. {_GIVEN_TO_THE_CONSTRUCTOR[name]}")
         super().__setattr__(name, value)
 
     def _RT(self) -> u.Quantity:
         """Return the thermal energy RT of the system (an energy Quantity, kJ/mol)."""
-        return u.MOLAR_GAS_CONSTANT_R * self.temperature
+        return u.MOLAR_GAS_CONSTANT_R * (self.temperature * u.kelvin)
 
     # ----------------------------------------------------------------------
     # Protonation-state logging
@@ -2013,7 +2069,7 @@ class CpHSimulation(Simulation):
         return {
             "format": str(log_format),
             "system_name": str(systemName),
-            "temperature_K": float(self.temperature.value_in_unit(u.kelvin)),
+            "temperature_K": self.temperature,
             "ionic_strength_M": inUnit(ionicStrength, "molar", "ionicStrength"),
             "residues": residues,
         }
@@ -2078,8 +2134,8 @@ class CpHSimulation(Simulation):
                 f"simulation.protonation.pullCurrentState() first, or load with "
                 f"simulation.loadState() or simulation.loadCheckpoint(), which do. The same call "
                 f"may have replaced the freeze mask and the variables of the switching propagator "
-                f"(a Context reinitialized without preserveState=True has every atom mobile "
-                f"again); check them, or put the mask back with protonica.integrator.setFrozenAtoms.",
+                f"by those of another simulation; check them, or put the mask back with "
+                f"protonica.integrator.setFrozenAtoms.",
                 UserWarning, stacklevel=3)
         self.protonation.pushCurrentState()
 
@@ -2220,7 +2276,8 @@ class CpHSimulation(Simulation):
         checkpointFile : str, path-like or file, optional
             Written with ``saveCheckpoint()`` when the run ends, and before that at every
             ``checkpointInterval`` if one is given. A checkpoint is bytes: a file given open has
-            to be opened for them (``open(name, "wb")``).
+            to be opened for them (``open(name, "wb")``). It is written to from where it stands, once, and is
+            not taken with a ``checkpointInterval``.
         stateFile : str, path-like or file, optional
             Written with ``saveState()`` at the same moments. A state is text (XML): a file given
             open has to be opened for it (``open(name, "w")``).
@@ -2235,7 +2292,8 @@ class CpHSimulation(Simulation):
             neither a name nor an object to write to, or an open file of the other kind (text for
             the checkpoint, bytes for the state).
         ValueError
-            If ``time`` is negative or not a number, or ``checkpointInterval`` is not positive; if
+            If ``time`` is negative or not a number, or ``checkpointInterval`` is not positive, or is
+            given with an open file; if
             a file's name names no file, an open file cannot be written to (it is closed, or
             opened for reading), or both files are the same one (the same name in the same
             directory, two open files on one file, or a name and that file opened).

@@ -890,7 +890,7 @@ def test_the_sampler_reaches_the_proline_invertomers_in_their_proportions(ff):
                         referenceEnergies=_gref({"NTERM_PRO": 0.0}), seed=7)
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 2)
-    rt = (u.MOLAR_GAS_CONSTANT_R * sim.temperature).value_in_unit(u.kilojoule_per_mole)
+    rt = (u.MOLAR_GAS_CONSTANT_R * sim.temperature * u.kelvin).value_in_unit(u.kilojoule_per_mole)
 
     def energy(k):
         sim.protonation.setStateVector([k])
@@ -926,7 +926,7 @@ def test_bookkeeping_stays_consistent_through_the_moves(ff):
     sim.context.setPositions(positions)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 2)
     lambdas = sim._lambdas
-    rt = (u.MOLAR_GAS_CONSTANT_R * sim.temperature).value_in_unit(u.kilojoule_per_mole)
+    rt = (u.MOLAR_GAS_CONSTANT_R * sim.temperature * u.kelvin).value_in_unit(u.kilojoule_per_mole)
     ph = 6.0
 
     def energy(vector):

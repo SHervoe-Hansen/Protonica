@@ -883,6 +883,27 @@ def test_the_parameters_that_the_system_has_come_from_the_file(tmp_path):
     assert started.context.getParameter("k_inner") == 0.5
 
 
+def test_a_checkpoint_of_a_system_with_a_barostat_is_refused_without_one(tmp_path):
+    # OpenMM takes it, and raises where the parameter is next asked for: at the first step, with everything
+    # of the checkpoint in the Context.
+    def atPressure(pressure):
+        system, topology = _pieces()
+        system.setDefaultPeriodicBoxVectors([5, 0, 0], [0, 5, 0], [0, 0, 5])
+        system.getForce(0).setNonbondedMethod(mm.NonbondedForce.CutoffPeriodic)
+        system.addForce(mm.MonteCarloBarostat(pressure, 300.0))
+        return _built(topology, system, _sites())
+    path = _save(atPressure(1.0), "checkpoint", tmp_path)
+    with_one = atPressure(2.0)
+    with_one.loadCheckpoint(path)
+    assert with_one.context.getParameter("MonteCarloPressure") == 1.0
+    simulation = _simulation(states=[1, 1])
+    before = _fingerprint(simulation)
+    with pytest.raises(ValueError, match=r"saved\.chk' holds MonteCarloPressure, MonteCarloTemperature, which no force "
+                                         r"of the System has \(.*add the force, or go on from a state \(saveState\)"):
+        simulation.loadCheckpoint(path)
+    assert _fingerprint(simulation) == before
+
+
 def test_a_system_that_the_probe_cannot_take_is_left_to_openmm(tmp_path):
     from protonica.cphsimulation import _contextParameters
     system, _ = _pieces()
@@ -1168,6 +1189,21 @@ def test_a_reinitialized_context_is_put_back_on_the_simulations_states():
     with pytest.warns(UserWarning, match="did not put there"):
         simulation.run(0)
     assert simulation.protonation.getContextStateVector() == [1, 2]
+
+
+def test_a_reinitialized_context_holds_the_same_atoms_fixed():
+    # What a switch holds fixed is a variable of the propagator, which reinitialize() resets to what it was
+    # when the Context was made. With every atom mobile, a proton transfer would be proposed with one
+    # probability before its switch and with another one after it, and nothing would tell.
+    simulation = _simulation()
+    propagator = simulation.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX)
+
+    def held():
+        return {i for i, mobile in enumerate(propagator.getPerDofVariableByName("mobile")) if mobile[0] == 0}
+
+    assert held() == set(simulation.frozenAtoms) != set()
+    simulation.context.reinitialize()
+    assert held() == set(simulation.frozenAtoms)
 
 
 # ---------------------------------------------------------------------------

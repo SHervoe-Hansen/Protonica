@@ -536,6 +536,13 @@ class FrameLogReporter:
             trajectory = getattr(reporter, "_fileName", None)
         self._trajectory = os.fspath(trajectory) if isinstance(trajectory, (str, os.PathLike)) else None
         self.writer: Optional[CpHMDLogWriter] = None
+        continues = getattr(reporter, "_append", None)      # OpenMM's reporters keep the argument here
+        if continues is not None and bool(continues) != self._append:
+            raise ValueError(
+                f"The trajectory reporter has append={bool(continues)} and its frame log '{self.path}' append="
+                f"{self._append}. " + ("The records of the frames that are there would be lost" if continues else
+                                       "The log would keep the records of frames that are no longer there")
+                + ": give both the same.")
         # The wrapped reporter starts its trajectory afresh, so a log left by an earlier run
         # would describe frames that no longer exist: it is removed here, not at the first frame.
         _prepareLogFile(self.path, "frame log", self._append)

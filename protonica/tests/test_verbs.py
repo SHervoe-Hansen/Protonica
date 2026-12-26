@@ -4,6 +4,7 @@ The verbs of a constant-pH simulation: ``step()`` is dynamics, ``titrate()`` is 
 ``titrationInterval``.
 """
 import inspect
+import io
 import os
 import pathlib
 import warnings
@@ -501,6 +502,16 @@ def test_run_for_clock_time_takes_a_path_and_an_open_file(monkeypatch, tmp_path)
     with open(tmp_path / "open.chk", "wb") as binary, open(tmp_path / "open.xml", "w") as text:
         sim.runForClockTime(0.5 * unit.second, binary, text)
     assert (tmp_path / "open.chk").stat().st_size > 0 and 'stepCount="15"' in (tmp_path / "open.xml").read_text()
+
+
+@pytest.mark.parametrize("which, file", [("checkpointFile", io.BytesIO()), ("stateFile", io.StringIO())])
+def test_an_open_file_is_not_taken_for_several_writings(monkeypatch, which, file):
+    # They would stand one behind the other in it, and what is loaded from it is the first.
+    _tickingClock(monkeypatch)
+    sim = _simulation(titrationInterval=5)
+    with pytest.raises(ValueError, match=f"checkpointInterval= needs {which} by its name, not as an open file"):
+        sim.runForClockTime(1.5 * unit.second, **{which: file}, checkpointInterval=0.5 * unit.second)
+    assert sim.currentStep == 0 and file.tell() == 0
 
 
 @pytest.mark.parametrize("which", ["checkpointFile", "stateFile"])

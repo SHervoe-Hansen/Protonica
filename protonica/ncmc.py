@@ -679,8 +679,8 @@ class NCMCDriver:
     def _run_on_device(self, context: mm.Context, compoundIntegrator: mm.CompoundIntegrator,
                        applyAt, arm) -> u.Quantity:
         """
-        Run the whole switch inside the propagator, as a single ``step()`` call of
-        :meth:`~protonica.integrator.OnDeviceSwitch.calls` steps.
+        Run the whole switch inside the propagator, in
+        :meth:`~protonica.integrator.OnDeviceSwitch.calls` of its steps.
 
         Same protocol as :meth:`run`'s loop -- propagate, perturb at fixed coordinates and
         accumulate ``U_new - U_old`` as work, propagate at the new lambda -- but expressed as the
@@ -708,8 +708,13 @@ class NCMCDriver:
                 armNCMCSwitch(propagator, arm(), self.numSegments)
 
                 # One integrator step is one whole segment (or, for a System with virtual sites, one
-                # propagation step; see OnDeviceSwitch.calls), so the entire protocol is this call.
-                compoundIntegrator.step(ncmcOnDeviceSwitch(propagator).calls(self.numSegments))
+                # propagation step; see OnDeviceSwitch.calls). They are asked for in small numbers, as
+                # Simulation.step() does it, because Python answers an interrupt between two calls only.
+                switch = ncmcOnDeviceSwitch(propagator)
+                left, atOnce = switch.calls(self.numSegments), 50 if switch.stepped else 1
+                while left > 0:
+                    compoundIntegrator.step(min(left, atOnce))
+                    left -= atOnce
 
                 work = readNCMCWork(propagator)
             finally:

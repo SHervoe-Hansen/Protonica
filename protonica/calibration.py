@@ -1558,7 +1558,7 @@ def macrostateChargingFreeEnergy(
     if commonEquilibrationSteps:
         simulation.step(commonEquilibrationSteps)
     start = context.getState(getPositions=True, getVelocities=True)
-    temperature = simulation.temperature.value_in_unit(u.kelvin)
+    temperature = simulation.temperature
 
     micro: List[Tuple[int, MbarChargingResult]] = []
     for state in protonatedStates:
@@ -1599,7 +1599,7 @@ def channelChargingFreeEnergy(
     if commonEquilibrationSteps:
         simulation.step(commonEquilibrationSteps)
     start = context.getState(getPositions=True, getVelocities=True)
-    temperature = simulation.temperature.value_in_unit(u.kelvin)
+    temperature = simulation.temperature
     micro: List[Tuple[int, MbarChargingResult]] = []
     for prot, deprot in edges:
         context.setPeriodicBoxVectors(*start.getPeriodicBoxVectors())   # the barostat moved it
@@ -1788,7 +1788,7 @@ def hybridChargingFreeEnergy(simulation: "CpHSimulation", protonatedState: int,
 
     gbModel = simulation.titration.move.gbModel
     context = simulation.context
-    kt = (u.MOLAR_GAS_CONSTANT_R * simulation.temperature).value_in_unit(u.kilojoule_per_mole)
+    kt = (u.MOLAR_GAS_CONSTANT_R * simulation.temperature * u.kelvin).value_in_unit(u.kilojoule_per_mole)
     saved = simulation.protonation.getStateVector()
 
     works: Dict[int, np.ndarray] = {}
@@ -1876,7 +1876,7 @@ def hybridMacrostateFreeEnergy(
     if commonEquilibrationSteps:
         simulation.step(commonEquilibrationSteps)
     start = context.getState(getPositions=True, getVelocities=True)
-    temperature = simulation.temperature.value_in_unit(u.kelvin)
+    temperature = simulation.temperature
 
     micro: List[Tuple[int, float, float]] = []
     for state in protonatedStates:

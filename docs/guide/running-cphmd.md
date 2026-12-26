@@ -107,6 +107,7 @@ step size and constraint tolerance. What the script sets on it later is in force
 next step on and for the switches from the next sweep on. A structure is heated as in OpenMM:
 
 ```python
+sim.minimizeEnergy()
 for T in (50, 100, 150, 200, 250, 298.15):
     integrator.setTemperature(T*kelvin)
     sim.context.setParameter(MonteCarloBarostat.Temperature(), T*kelvin)   # the barostat's
@@ -289,6 +290,8 @@ Not saved are the solution pH and the interval, which are set as for a new run, 
 which a new simulation counts from zero, and the random numbers that decide the moves. A run that is given the
 `seed=` of the one it continues repeats those, so leave `seed=` out or change it; {doc}`titration-settings`
 tells how to go on in the same sequence. (Those of the dynamics are in a checkpoint and not in a state.)
+A `CheckpointReporter` writes before the sweep of its step, as every reporter does, and a run makes no sweep where it
+starts. So a run that goes on from such a file leaves that one sweep out, which does no harm.
 
 The switch the simulation runs stays the one it ran before the load, whatever the file was written under:
 its engine, its engine's `freeze` selection and switch length, the temperature of its integrators. The
@@ -318,8 +321,8 @@ and `sim.context.loadCheckpoint(...)`. After either, `sim.protonation.pullCurren
 protonation states over; otherwise the next `run` or `titrate` continues from the states the simulation
 had before, and warns that it does. The states are all it takes over: the freeze selection and the switch
 length are then the file's, so load through the simulation whenever the file may have been written
-under another protocol. `sim.context.reinitialize()` resets both as well, to the states the simulation
-was built in and to every atom mobile, unless it is called with `preserveState=True`.
+under another protocol. `sim.context.reinitialize()` puts every site into the state that the simulation was built in,
+unless it is called with `preserveState=True`; the next `run` or `titrate` puts the simulation's own states back.
 
 ## Reading the results
 
@@ -449,6 +452,12 @@ together. To tie the states to the frames themselves, write the trajectory throu
 
 ```python
 sim.reporters.append(FrameLogReporter(XTCReporter("traj.xtc", 5000), "traj.frames.pro"))
+```
+
+A run that goes on with both files gives `append=True` to both:
+
+```python
+sim.reporters.append(FrameLogReporter(XTCReporter("traj.xtc", 5000, append=True), "traj.frames.pro", append=True))
 ```
 
 The wrapped reporter writes the trajectory as it always does, and each time it writes a frame, one
