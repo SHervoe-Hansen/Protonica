@@ -89,12 +89,13 @@ from ._charging import (CalibrationProtocol, HybridMacrostateReference, Macrosta
                         hybridMacrostateFreeEnergy, macrostateChargingFreeEnergy)
 from ._compounds import buildSolvatedModelCompound, discoverModelCompounds
 from ._estimators import MbarChargingResult, bar, mbar, mbarOverlaps, mbarWeights
+from ._peptides import buildPeptide
 from ._tables import calibrateReferenceEnergies
 from ._validation import ChannelCalibration, refineReferenceEnergy, titrationFraction
 
 __all__ = [
     # From structures to a table
-    "calibrateReferenceEnergies", "discoverModelCompounds", "buildSolvatedModelCompound", "CalibrationProtocol",
+    "calibrateReferenceEnergies", "discoverModelCompounds", "buildPeptide", "buildSolvatedModelCompound", "CalibrationProtocol",
     "ChannelCalibration",
     # The same as many jobs
     "CalibrationCampaign", "CalibrationTask", "CalibrationTaskStatus",

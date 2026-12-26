@@ -3,7 +3,8 @@ The model compounds: the structures that the package has, and a compound in its 
 """
 import glob
 import os
-from typing import Any, Dict, Optional, Sequence
+import warnings
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, Optional, Sequence
 
 import numpy as np
 import openmm as mm
@@ -14,6 +15,9 @@ from .._quantities import inUnit
 from ..cphforcefield import CpHForceField
 from ..integrator import createCpHMDIntegrator
 from ..modeller import TITRATABLE_NAME_MAP, CpHModeller
+
+if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
+    from ..cphsimulation import CpHSimulation
 
 
 def buildSolvatedModelCompound(
@@ -200,6 +204,12 @@ def buildSolvatedModelCompound(
         platform=platform, platformProperties=platformProperties, seed=seed, engine=engine)
 
 
+def _structureIn(path: Any) -> Any:
+    """The structure in a file, PDB or mmCIF by its ending."""
+    path = os.fspath(path)
+    return app.PDBxFile(path) if path.lower().endswith((".cif", ".mmcif", ".pdbx")) else app.PDBFile(path)
+
+
 def _solvatedCompound(source: Any, forcefield: CpHForceField, *, residues: Any = None, termini: Any = False,
                      waterModel: str = "tip3p", padding: Any = 1.2, ionicStrength: Any = 0.0, neutralize: bool = False,
                      positiveIon: str = "Na+", negativeIon: str = "Cl-", platform: Any = None) -> CpHModeller:
@@ -214,8 +224,8 @@ def _solvatedCompound(source: Any, forcefield: CpHForceField, *, residues: Any =
         raise ValueError(
             f"The model compound has no titration site: with residues={residues!r} and "
             f"termini={termini!r} nothing in the structure titrates under this force field. A side "
-            f"chain titrates when its residue is one of {sorted(TITRATABLE_NAME_MAP)} and the force "
-            f"field has protonation states for it, and a chain terminus only when termini= asks for it.")
+            f"chain inside a chain titrates when the force field has protonation states for its residue, "
+            f"and a chain terminus only when termini= asks for it.")
     modeller.addSolvent(
         forcefield, model=waterModel, padding=padding * u.nanometers,
         ionicStrength=ionicStrength * u.molar, neutralize=neutralize,
@@ -361,7 +371,23 @@ def discoverModelCompounds(directory: Optional[str] = None,
     return found
 
 
-def _setPKas(simulation: "CpHSimulation", pKas: Dict[str, Any]) -> None:
+def _checkedPKas(pKas: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """``pKas=`` as a dict. A name that a residue has in structures, and its site not, is refused: nobody would look for it."""
+    for residue in pKas or {}:
+        key = TITRATABLE_NAME_MAP.get(residue, residue)
+        if key != residue:
+            raise ValueError(f"pKas= goes by the keys of the titration sites, and that of {residue} is {key}.")
+    return dict(pKas or {})
+
+
+def _tellStrangePKas(pKas: Mapping[str, Any], keys: Iterable[str], stacklevel: int = 3) -> None:
+    """Warn of a pKa that no site has taken."""
+    strange = [residue for residue in pKas if residue not in keys]
+    if strange:
+        warnings.warn(f"pKas= names {', '.join(strange)}, and the sites of the structures go by {', '.join(keys)}.", UserWarning, stacklevel=stacklevel)
+
+
+def _setPKas(simulation: "CpHSimulation", pKas: Mapping[str, Any]) -> None:
     """Give a simulation the model pKa of those residues that are among its sites: a number for each, or ``{proton: number}``."""
     keys = {site.referenceKey for site in simulation.titrationSites}
     for residue, own in pKas.items():

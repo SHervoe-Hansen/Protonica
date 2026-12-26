@@ -80,7 +80,17 @@ the force field has a template of its name with a `<Protons>` block. What Proton
   there. If OpenMM has other definitions under that name (`Modeller.loadHydrogenDefinitions`), these are used.
 - **Its model pKa** is set on the simulation, `simulation.setReferencePKa("SEP", 6.0)`, with `proton=` for each proton that leaves at a pKa of
   its own. Prepare the structure with `addTitratableHydrogens(forcefield, pH=None)`: which state a pH favors is not known yet.
-- **Its reference energy** is calibrated on a model compound, the residue between caps ({doc}`calibration`).
+- **Its reference energy** is calibrated on a model compound, the residue between caps, in a {ref}`campaign <calibration-campaign>`.
+  {func}`~protonica.calibration.buildPeptide` builds the compound from any structure that has the residue in it:
+
+```python
+from protonica.calibration import buildPeptide
+
+forcefield = CpHForceField("my_ff.xml")
+peptide = buildPeptide(["ACE", "SEP", "NME"], residueFiles={"SEP": "1abc.pdb"}, forcefield=forcefield)
+with open("ACE-SEP-NME.pdb", "w") as file:
+    PDBFile.writeFile(peptide.topology, peptide.positions, file, keepIds=True)
+```
 
 A residue inside a chain needs the bonds to its neighbors: `PDBFile` makes them for the names it knows and from the `CONECT` records of the file.
 
