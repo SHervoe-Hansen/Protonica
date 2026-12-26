@@ -7,7 +7,7 @@ Reference energies are shipped for its default settings (OBC1, `saltcon` 0.1 M, 
 ```
 
 Protonica titrates by nonequilibrium candidate Monte Carlo (NCMC) by default: the charges are switched
-gradually while the solvent relaxes, and the move is accepted on the work that switch does. The hybrid
+gradually while all atoms relax, and the move is accepted on the work that switch does. The hybrid
 engine is the alternative Amber uses for explicit-solvent constant-pH MD (Swails, York and Roitberg,
 *J. Chem. Theory Comput.* 2014, **10**, 1341). Structural sampling stays in explicit solvent, but each
 protonation move is decided in a Generalized Born (GB) model of the solute alone:
@@ -38,7 +38,9 @@ simulation = CpHSimulation(topology, system, integrator, sites,
                            titrationInterval=250, engine=engine)
 ```
 
-These are the defaults, so `HybridGBEngine()` is the same. A sweep costs little, so there can be many. To run the
+These are the defaults, so `HybridGBEngine()` is the same. (Amber also changes two neighbors at once, in a quarter of its
+attempts. The nearest thing here is a proton that one passes to the other, which is asked for with
+`moveSet=MoveSet(pairProbability=0.25)`.) A sweep costs little, so there can be many. To run the
 script of the {doc}`../quickstart` with this engine, add the import and change the lines that set the pace:
 
 ```python
@@ -68,7 +70,7 @@ rejected hybrid move leaves positions and velocities untouched.
 | `solventDielectric` | `78.5` | `extdiel` | Solvent dielectric. |
 | `relaxationSteps` | `200` | `ntrelax` | Steps of solvent relaxation after an accepted move; `0` switches without relaxing. |
 | `relaxationThermostat` | `True` | | Relax under the MD integrator's Langevin thermostat; `False` for velocity Verlet. |
-| `freeze` | `"solute"` | | What stays fixed while the solvent relaxes: `"solute"`, `"titratable"` or `None`. `None` needs a move set that pairs no sites (`MoveSet(pairProbability=0.0)`), as with the NCMC engine. |
+| `freeze` | `"solute"` | | What stays fixed while the solvent relaxes: `"solute"`, `"titratable"` or `None`. `None` needs a move set that pairs no sites, as the default one. |
 | `platform` | the simulation's | | Platform of the GB Context (see below). |
 
 The GB model has no cutoff and no surface-area term (it depends on the radii alone, so it cancels from

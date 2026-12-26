@@ -237,8 +237,8 @@ def createCpHMDIntegrator(
           ``step()`` per MD step.
         - Carries a per-DOF ``mobile`` freeze mask (default: all mobile). Pinning atoms
           via :func:`setFrozenAtoms` holds them fixed for the whole switch so only the
-          chosen complement (the solvent) relaxes; the mask lives on this integrator only,
-          so regular MD at index 0 is unaffected.
+          others relax; the mask lives on this integrator only, so regular MD at index 0 is
+          unaffected.
         - Deliberately omits ``addUpdateContextState``, so neither a barostat nor an
           Andersen thermostat can act during a switch (see the note under
           :func:`_createNCMCPropagator`).

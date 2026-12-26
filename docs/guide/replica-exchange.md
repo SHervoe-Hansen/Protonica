@@ -63,8 +63,7 @@ dynamics.
 
 `examples/protein_ph_remd/run_ph_remd.py` is a complete script, for lysozyme. It uses the legacy
 {doc}`hybrid engine <hybrid-solvent>`, whose attempts cost a small part of a switch, and goes at that engine's pace: a sweep
-and a round of swaps every 250 steps, for 150 ns. Its comments say what to change for NCMC switches, there with
-`freeze=None`, so that the protein relaxes in them as well.
+and a round of swaps every 250 steps, for 150 ns. Its comments say what to change for NCMC switches.
 
 `remd.run(n)` is the simulation's own `run(n)` with the swaps added: `n` steps of dynamics, a
 titration sweep whenever the step count reaches a multiple of the simulation's `titrationInterval`,

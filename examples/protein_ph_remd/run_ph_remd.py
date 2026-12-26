@@ -86,12 +86,14 @@ system.addForce(MonteCarloBarostat(1.0*bar, temperature))
 integrator = LangevinMiddleIntegrator(temperature, 1.0/picosecond, timestep)
 
 # A simulation for each replica. The hybrid engine decides a move in Generalized Born, as Amber does, and then
-# lets the water relax. For switches in explicit solvent, which are exact and take longer, write
-# engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0) instead. A sweep is then some 200 ps of
-# switches, so raise titrationInterval and lower frameInterval, to 5000 each, say.
+# lets the water relax. In a quarter of the sweeps two neighbors try to pass a proton to each other (moveSet), which
+# comes nearest to Amber's moves of two sites. For switches in explicit solvent, which are exact and take longer,
+# leave out engine= and moveSet=. A sweep is then some 200 ps of switches, so raise titrationInterval and lower
+# frameInterval, to 5000 each, say.
 sites = modeller.getTitrationSites()
 simulation = CpHSimulation(modeller.topology, system, integrator, sites, titrationInterval=titrationInterval,
-                           engine=HybridGBEngine(), platform=platform, platformProperties=properties)
+                           engine=HybridGBEngine(), moveSet=MoveSet(pairProbability=0.25),
+                           platform=platform, platformProperties=properties)
 where = f"GPU {properties['DeviceIndex']}" if properties else "the CPU"
 print(f"[replica {rank:2d}] job {job}: {system.getNumParticles()} atoms, {len(sites)} titratable sites, "
       f"seed {simulation.seed}, {where} of {MPI.Get_processor_name()}", flush=True)

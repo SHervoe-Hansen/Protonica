@@ -13,7 +13,7 @@ The aspartate is simulated at its pKa, 4.0, where it holds its proton half of th
 fraction that the script prints should come out near one half, with the scatter of a run this short.
 
 Most of the work is in the attempts to change the state. Each is a switch of 40 ps of its own, in which the charges
-change step by step while the water follows ({doc}`concepts`). The script makes about 360 of them in its 520 sweeps: at
+change step by step while the residue and the water follow ({doc}`concepts`). The script makes about 360 of them in its 520 sweeps: at
 the others the state that is drawn is the one that the aspartate has, and nothing is run. The nanosecond of dynamics
 therefore takes nearly eight million steps in all. That is about twenty minutes on a fast GPU and some hours on a few CPU
 cores. To see it run first, take a zero off the last two `run()` calls.

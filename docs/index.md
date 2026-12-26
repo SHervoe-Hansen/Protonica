@@ -39,8 +39,8 @@ Protonica is an early version: names and defaults may still change from one rele
 - **It titrates proteins.** Aspartate, glutamate, histidine, cysteine, lysine and tyrosine are found in the structure,
   each with all its tautomers and places for a proton. With ff19SB the chain ends titrate as well.
 - **It gives titration curves and pKa**, with their errors, from runs at several pH values.
-- **It works in explicit solvent.** Each change of state is a short nonequilibrium switch in which the water follows the
-  new charges, and it is accepted or refused so that detailed balance holds.
+- **It works in explicit solvent.** Each change of state is a short nonequilibrium switch in which the protein and the
+  water follow the new charges, and it is accepted or refused so that detailed balance holds.
 - **It is calibrated** for two force fields, amber10 in TIP3P water and ff19SB in OPC. The reference energies for another
   one are calculated with the same package.
 - **It couples the pH values** by replica exchange, with a GPU for each, and sorts the trajectories by pH.

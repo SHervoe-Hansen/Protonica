@@ -231,11 +231,16 @@ class TitrationStatistics:
         (:class:`~protonica.prescreen.InherentPKaPrescreen`).
     numAccepted : int
         Those that were accepted.
+    numPairAttempts, numPairAccepted : int
+        How many of the attempted and of the accepted moves changed two sites at once: the proton
+        transfers of a :class:`~protonica.moves.MoveSet` with a ``pairProbability``.
     """
 
     numAttempts: int = 0
     numSwitches: int = 0
     numAccepted: int = 0
+    numPairAttempts: int = 0
+    numPairAccepted: int = 0
 
     @property
     def acceptanceRate(self) -> float:
@@ -259,6 +264,8 @@ class TitrationStatistics:
         if not self.numAttempts:
             return "no titration move attempted"
         text = f"{self.numAccepted} of {self.numAttempts} titration moves accepted ({100 * self.acceptanceRate:.1f} %)"
+        if self.numPairAttempts:
+            text += f", {self.numPairAccepted} of {self.numPairAttempts} proton transfers"
         if self.numSwitches < self.numAttempts:
             text += f"; {self.numSwitches} switches run"
             if self.numSwitches:
@@ -284,6 +291,8 @@ class TitrationManager:
         through with one.
     numAccepted : int
         Those accepted.
+    numPairAttempts, numPairAccepted : int
+        How many of the attempted and of the accepted moves changed two sites.
     prescreen : InherentPKaPrescreen or None
         The inherent-pKa pre-screen in force, if any.
     """
@@ -315,11 +324,10 @@ class TitrationManager:
             and the driver the simulation made from it for its own moves.
         moveSet : MoveSet, optional
             The move set that builds each NCMC stage's sweep. Defaults to
-            ``MoveSet()`` -- the two-move base: single-site moves plus proton transfers
-            between neighboring sites at a 25% pair probability (``runNCMCStage`` feeds it
-            the context positions). Pass a configured ``MoveSet`` to change the move base
-            or its probability, e.g. ``MoveSet(pairProbability=0.0)`` for single-site
-            only, or ``MoveSet(pairProbability=0.4, cutoff=0.25)``.
+            ``MoveSet()`` -- the single-site base. Pass a configured ``MoveSet`` for proton
+            transfers between neighboring sites as well (``runNCMCStage`` feeds it the context
+            positions), e.g. ``MoveSet(pairProbability=0.25)``, with an engine that holds the
+            titrating residues fixed.
         referenceEnergies : ReferenceEnergies, optional
             The table of reference energies, used as it is; the manager keeps a copy
             (:attr:`referenceEnergies`). ``None`` (the default) finds the bundled table that
@@ -425,9 +433,7 @@ class TitrationManager:
         # health diagnostic of a running simulation. Counters accumulate until they are reset.
         # numSwitches counts the moves that ran their switch (every attempt without a pre-screen),
         # so numAttempts - numSwitches is the number of switches the pre-screen saved.
-        self.numAttempts = 0
-        self.numAccepted = 0
-        self.numSwitches = 0
+        self.resetTitrationStatistics()
 
     # ------------------------------------------------------------------
     # Reference energies and model pKa values
@@ -529,14 +535,14 @@ class TitrationManager:
     def getTitrationStatistics(self) -> TitrationStatistics:
         """The counts as they stand now (:meth:`CpHSimulation.getTitrationStatistics
         <protonica.cphsimulation.CpHSimulation.getTitrationStatistics>`)."""
-        return TitrationStatistics(self.numAttempts, self.numSwitches, self.numAccepted)
+        return TitrationStatistics(self.numAttempts, self.numSwitches, self.numAccepted, self.numPairAttempts,
+                                   self.numPairAccepted)
 
     def resetTitrationStatistics(self) -> None:
-        """Set the three counters to zero (:meth:`CpHSimulation.resetTitrationStatistics
+        """Set the counters to zero (:meth:`CpHSimulation.resetTitrationStatistics
         <protonica.cphsimulation.CpHSimulation.resetTitrationStatistics>`)."""
-        self.numAttempts = 0
-        self.numAccepted = 0
-        self.numSwitches = 0
+        self.numAttempts = self.numSwitches = self.numAccepted = 0
+        self.numPairAttempts = self.numPairAccepted = 0
 
     # ------------------------------------------------------------------
     # NCMC stage: sweep every site once
@@ -563,9 +569,9 @@ class TitrationManager:
 
         Notes
         -----
-        During each NCMC switch the chosen selection (by default the non-water solute) is held
-        FROZEN by the NCMC integrator's per-DOF mask, so only the complement relaxes; the
-        selection is the engine's ``freeze`` (:class:`~protonica.ncmc.NCMCEngine`). The whole
+        During each NCMC switch the selection of the engine's ``freeze``
+        (:class:`~protonica.ncmc.NCMCEngine`; by default nothing) is held FROZEN by the NCMC
+        integrator's per-DOF mask, so only the complement relaxes. The whole
         sweep is proposed up front, from one reading of the positions, which is sound because
         neither proposal changes underneath itself: SingleSiteMove's ``log_q`` is
         position-independent, and the neighbor pairing reads only geometry (never the protonation
@@ -574,8 +580,8 @@ class TitrationManager:
         (PairTransferMove's ``log_q`` has no term for it).
 
         With ``freeze=None`` nothing is pinned and that last argument lapses, so a transfer may
-        no longer be proposed; :meth:`_checkProposalsAgainstFreeze` enforces it on every sweep.
-        Single-site moves remain valid, because their proposal reads no geometry at all.
+        not be proposed; :meth:`_checkProposalsAgainstFreeze` enforces it on every sweep.
+        Single-site moves are valid all the same, because their proposal reads no geometry at all.
 
         Returns
         -------
@@ -691,7 +697,7 @@ class TitrationManager:
                 # passes, its logarithm being minus infinity).
                 u = self.simulation.random.random()
                 if u > 0.0 and math.log(u) >= log_g:
-                    self.numAttempts += 1
+                    self._count(proposal, switched=False)
                     # The NCMC move's rejected-move protocol acts on the cached velocities; the
                     # hybrid move's rejection is a no-op and needs no state read back.
                     self.move.reject(cacheState(self.simulation.context)
@@ -731,21 +737,24 @@ class TitrationManager:
                 # The move was accepted and the Context holds the acceptance already (the new states
                 # and, for the hybrid move, the solvent relaxed around them): finish the bookkeeping.
                 self._applyProposal(proposal)
-                self._countSwitch(accepted=True)
+                self._count(proposal, accepted=True)
             else:
                 # Undecided, or rejected and not yet reverted: leave the simulation as the move
                 # found it, states and coordinates.
                 self.protonation.setStateVector(state_vector_snapshot)
                 self.move.abandon(cached_context)
             raise
-        self._countSwitch(accepted)
+        self._count(proposal, accepted=accepted)
         return accepted
 
-    def _countSwitch(self, accepted: bool) -> None:
-        """Count a move that ran its switch and was decided."""
+    def _count(self, proposal: Proposal, switched: bool = True, accepted: bool = False) -> None:
+        """Count a move that was decided, after its switch or (not ``switched``) before it."""
+        pair = len(proposal.sites) > 1
         self.numAttempts += 1
-        self.numSwitches += 1
+        self.numSwitches += int(switched)
         self.numAccepted += int(accepted)
+        self.numPairAttempts += int(pair)
+        self.numPairAccepted += int(pair and accepted)
 
     def _acceptMove(self, proposal: Proposal, work: Any, log_correction: float = 0.0) -> bool:
         """

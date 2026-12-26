@@ -28,12 +28,12 @@ forming a pair is identical forward and reverse and cancels in the acceptance, a
 no graph-formation correction (a transfer's only ``log_q`` term is the macrostate-selection
 asymmetry within the chosen pair, nonzero only for histidine).
 
-That cancellation assumes the graph is the same at both ends of the switch, which holds because
-the titrating hydrogens are held fixed while it runs (``CpHSimulation``'s ``freeze``). It is the
-one thing in Protonica that depends on freezing, and it is why ``freeze=None`` is accepted only
-for a move set that cannot pair -- ``pairProbability=0.0``, whose partition never reads the
-positions at all. ``SingleSiteMove`` is unaffected either way: it reads only the site's own
-protonation states.
+That cancellation assumes the graph is the same at both ends of the switch, which holds only if
+the titrating hydrogens are held fixed while it runs (the engine's ``freeze``). It is the one thing
+in Protonica that depends on freezing. The default engine holds nothing, so the default move set
+pairs nothing (``pairProbability=0.0``, whose partition never reads the positions at all), and one
+that pairs is refused with it. ``SingleSiteMove`` is unaffected either way: it reads only the site's
+own protonation states.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -412,11 +412,12 @@ class MoveSet:
     The move base and its probability are the knobs, set here and reachable from
     ``CpHSimulation(..., moveSet=...)`` / ``TitrationManager``:
 
-    * ``pairProbability = 0`` -- single-site base: every site gets a SingleSiteMove
+    * ``pairProbability = 0`` (the default) -- single-site base: every site gets a SingleSiteMove
       (no geometry needed).
     * ``pairProbability > 0`` -- two-move base: each site that has a titrating neighbor
       co-titrates with one, as a PairTransferMove, with this probability; the rest get a
-      SingleSiteMove. Needs atom ``positions``.
+      SingleSiteMove. Needs atom ``positions``, and an engine that holds the titrating residues
+      fixed during a switch (``NCMCEngine(freeze="titratable")``).
 
     **Neighbor pairing.** Two sites are neighbors when the minimum distance between any of their titrating
     hydrogens is within ``cutoff`` (default 0.2 nm = 2 A) -- close enough to hydrogen-
@@ -429,18 +430,18 @@ class MoveSet:
     -- never the protonation state -- so the probability of forming any given pair is the
     same forward and reverse and cancels in the acceptance. No graph-formation
     (Swendsen-Wang) correction is needed in PairTransferMove's log_q. This holds
-    because a switch holds at least the residues of the sites fixed (the engine's ``freeze``, ``"solute"`` or
-    ``"titratable"``). With ``freeze=None`` they move, and a simulation refuses a move set that forms pairs.
+    where a switch holds at least the residues of the sites fixed (the engine's ``freeze``, ``"titratable"`` or
+    ``"solute"``). With ``freeze=None``, the default, they move, and a simulation refuses a move set that forms pairs.
 
     Parameters
     ----------
-    pairProbability : float, default=0.25
+    pairProbability : float, default=0.0
         Probability, in ``[0, 1]``, that a site with an available titrating neighbor
-        co-titrates as a pair (the move-probability knob for the two-move base). Zero gives
-        the single-site base.
+        co-titrates as a pair (the move-probability knob for the two-move base; Amber attempts its
+        moves of two sites with 0.25). Zero gives the single-site base.
     cutoff : openmm.unit.Quantity or float, default=0.2 nm
         Neighbor cutoff on the minimum titrating-hydrogen--hydrogen distance (0.2 nm =
-        2 Angstrom). A bare number is in nm.
+        2 Angstrom), read only where ``pairProbability`` is above zero. A bare number is in nm.
 
     Attributes
     ----------
@@ -450,7 +451,7 @@ class MoveSet:
         The neighbor cutoff as a plain number, in nm.
     """
 
-    def __init__(self, pairProbability: float = 0.25, cutoff: Any = 0.2):
+    def __init__(self, pairProbability: float = 0.0, cutoff: Any = 0.2):
         if not 0.0 <= pairProbability <= 1.0:
             raise ValueError("pairProbability must be in [0, 1].")
         cutoff = inUnit(cutoff, "nanometer", "cutoff")

@@ -23,7 +23,7 @@ switched on again.
 
 The water around a charged group is turned towards the charge, and if that changed at once, the change would hardly ever be
 accepted. A change is therefore a *switch*. Within 40 ps the charges go from their old values to the new ones, in small
-steps, and the water follows. At the end the change is accepted or refused. That depends on the pH, on the work that the
+steps, and the residue and its surroundings follow. At the end the change is accepted or refused. That depends on the pH, on the work that the
 switch took, and on the pKa and the reference energy of the site's model compound (below). The method is called
 nonequilibrium candidate Monte Carlo, NCMC; {doc}`theory/ncmc-switching` has a picture of a switch.
 

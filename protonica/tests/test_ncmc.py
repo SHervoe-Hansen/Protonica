@@ -1099,15 +1099,17 @@ def test_ncmc_move_reinitializes_the_velocities_whatever_is_decided(decided):
     assert np.array_equal(_positions(ctx), end if decided == "accept" else start)
 
 
-def _exact_occupancy_simulation(engine, seed):
+def _exact_occupancy_simulation(engine, seed, siteMoves=False):
     """
     A site of two states with one mobile charge in a harmonic well beside it, and the exact probability
-    of its protonated state, from a numerical integral over the distance of the two.
+    of its protonated state, from a numerical integral over the distance of the two. The site has no mass,
+    or it is in a well of its own (their distance is then as in one well with the two springs in series).
     """
     import math
     import openmm.app as app
     from protonica.referenceenergies import ReferenceEnergies
     T, k, distance, mobile, bias, coulomb = 300.0, 2500.0, 0.6, 0.9, 1.2, 138.93545764438198
+    springs = (5000.0, 5000.0) if siteMoves else (0.0, k)
     charges = (0.325, -0.325)
     kT = (u.MOLAR_GAS_CONSTANT_R * T * u.kelvin).value_in_unit(u.kilojoule_per_mole)
     r = np.linspace(0.05, 1.3, 40001)
@@ -1122,12 +1124,18 @@ def _exact_occupancy_simulation(engine, seed):
     for name, element, residue in (("SG", app.element.sulfur, cys), ("HG", app.element.hydrogen, cys),
                                    ("O", app.element.oxygen, water)):
         top.addAtom(name, element, residue)
-    for mass, parameters in ((0.0, (0, 0.1, 0)), (0.0, (0, 0.1, 0)), (2.0, (mobile, 0.25, 0.5))):
+    masses = (2.0, 1.0, 2.0) if siteMoves else (0.0, 0.0, 2.0)
+    for mass, parameters in zip(masses, ((0, 0.1, 0), (0, 0.1, 0), (mobile, 0.25, 0.5))):
         system.addParticle(mass)
         nb.addParticle(*parameters)
     nb.addException(0, 1, 0, 0.1, 0)
-    well = mm.CustomExternalForce(f"0.5*{k}*((x-{distance})^2+y^2+z^2)")
-    well.addParticle(2, [])
+    if siteMoves:
+        system.addConstraint(0, 1, 0.1)
+    well = mm.CustomExternalForce("0.5*spring*((x-center)^2+y^2+z^2)")
+    well.addPerParticleParameter("spring")
+    well.addPerParticleParameter("center")
+    well.addParticle(0, [springs[0], 0.0])
+    well.addParticle(2, [springs[1], distance])
     system.addForce(nb)
     system.addForce(well)
     site = TitrationSite(residueIndex=0, residueName="CYS", currentState=0, protonationStates=[
@@ -1136,21 +1144,23 @@ def _exact_occupancy_simulation(engine, seed):
     # The bundled pKa of cysteine is 8.5: at pH 9 this reference makes the protonated state cost 1.2 kT.
     reference = free[0] - free[1] + bias * kT - math.log(10) * kT * 0.5
     sim = CpHSimulation(top, system, mm.LangevinMiddleIntegrator(T, 1.0, 0.002), [site], pH=9.0, seed=seed,
-                        moveSet=MoveSet(pairProbability=0.0), engine=engine,
-                        referenceEnergies=ReferenceEnergies({"CYS": reference}),
+                        engine=engine, referenceEnergies=ReferenceEnergies({"CYS": reference}),
                         platform=mm.Platform.getPlatformByName("Reference"))
     sim.context.setPositions([(0, 0, 0), (0, 0, 0.1), (distance, 0, 0)])
     sim.context.setVelocitiesToTemperature(T, 1)
     return sim, 1 / (1 + math.exp(bias))
 
 
-@pytest.mark.stochastic
-@pytest.mark.parametrize("rejectionVelocities", ["reverse", "reinitialize"])
-def test_the_populations_are_the_exact_ones_whatever_the_velocities_do(rejectionVelocities):
+@pytest.mark.parametrize("rejectionVelocities, siteMoves",
+                         [("reverse", False), ("reinitialize", False), ("reverse", True)])
+def test_the_populations_are_the_exact_ones_whatever_the_velocities_do(rejectionVelocities, siteMoves):
     # Four of five moves are rejected here, and the velocities live on between the moves: with new ones
-    # after the rejections alone, the protonated state has 0.32 of the time instead of 0.23.
+    # after the rejections alone, the protonated state has 0.32 of the time instead of 0.23. In the last case the
+    # titrating group itself moves during the switch, as in every run with the default engine. (The seed is given, so
+    # the numbers are drawn once for a machine and a version of OpenMM. Five errors leave room for that.)
     sim, exact = _exact_occupancy_simulation(
-        NCMCEngine(perturbationSteps=10, propagationSteps=4, rejectionVelocities=rejectionVelocities), seed=11)
+        NCMCEngine(perturbationSteps=10, propagationSteps=4, rejectionVelocities=rejectionVelocities), seed=11,
+        siteMoves=siteMoves)
     sweeps, blocks = 12000, 30
     occupied = np.zeros(sweeps)
     for i in range(sweeps):
@@ -1159,7 +1169,78 @@ def test_the_populations_are_the_exact_ones_whatever_the_velocities_do(rejection
         occupied[i] = sim.titrationSites[0].currentState
     means = occupied.reshape(blocks, -1).mean(axis=1)
     error = means.std(ddof=1) / np.sqrt(blocks)
-    assert error < 0.016 and abs(means.mean() - exact) < 4 * error
+    assert error < 0.016 and abs(means.mean() - exact) < 5 * error
+
+
+@pytest.mark.parametrize("pairProbability, states", [(0.5, [(0, 0), (0, 1), (1, 0), (1, 1)]), (1.0, [(1, 0), (0, 1)])])
+def test_two_sites_that_pass_a_proton_to_each_other_have_the_exact_populations(pairProbability, states):
+    # Two thiols fixed on a line with their hydrogens 0.14 nm apart, and a mobile charge in a harmonic well beyond the
+    # second: the free energies of the four states are integrals over the place of that charge. At a pair probability
+    # of 1 every move is a transfer, so that there is one proton all along.
+    import math
+    import openmm.app as app
+    from protonica.referenceenergies import ReferenceEnergies
+    T, k, center, mobile, coulomb = 300.0, 2500.0, 0.75, 0.3, 138.93545764438198
+    places = (0.0, 0.12, 0.26, 0.38)                                         # of S, H, H, S
+    charges = ((-0.05, 0.0), (0.0, 0.04))                                    # of S and H: without the proton, with it
+    reference = -7.6                                                         # (gives each state a fair share)
+    kT = (u.MOLAR_GAS_CONSTANT_R * T * u.kelvin).value_in_unit(u.kilojoule_per_mole)
+    along, away = np.meshgrid(np.linspace(center - 0.25, center + 0.25, 501), np.linspace(0, 0.25, 251), indexing="ij")
+    r = np.hypot(along - places[3], away)
+    well = 0.5 * k * ((along - center) ** 2 + away ** 2) + 2.0 * ((0.25 / r) ** 12 - (0.25 / r) ** 6)
+
+    def freeEnergy(first, second):
+        q = (*charges[first], *charges[second][::-1])
+        between = sum(coulomb * q[i] * q[j] / (places[j] - places[i]) for i in (0, 1) for j in (2, 3))
+        field = sum(coulomb * mobile * charge / np.hypot(along - place, away) for place, charge in zip(places, q))
+        return between + (first + second) * reference - kT * math.log(np.sum(away * np.exp(-(well + field) / kT)))
+
+    weights = np.array([math.exp(-(freeEnergy(*state) - freeEnergy(1, 0)) / kT) for state in states])
+    exact = weights / weights.sum()
+
+    system, top, nb = mm.System(), app.Topology(), mm.NonbondedForce()
+    chain, sites = top.addChain(), []
+    for number, names in enumerate((("SG", "HG"), ("HG", "SG"))):
+        residue = top.addResidue("CYS", chain)
+        for name in names:
+            top.addAtom(name, app.element.sulfur if name == "SG" else app.element.hydrogen, residue)
+            system.addParticle(0.0)
+            nb.addParticle(0.0, 0.1, 0.0)
+        S, H = (2 * number + names.index(name) for name in ("SG", "HG"))
+        nb.addException(S, H, 0, 0.1, 0)
+        forms = [ProtonationState(atoms=[_atom("SG", S, q, 0.25, 0.5), _atom("HG", H, h, 0.1, 0.0)], protonCount=count)
+                 for count, (q, h) in enumerate(charges)]
+        sites.append(TitrationSite(number, "CYS", currentState=states[0][number], protonationStates=forms))
+    top.addAtom("O", app.element.oxygen, top.addResidue("HOH", chain))
+    system.addParticle(2.0)
+    nb.addParticle(mobile, 0.25, 0.5)
+    external = mm.CustomExternalForce(f"0.5*{k}*((x-{center})^2+y^2+z^2)")
+    external.addParticle(4, [])
+    system.addForce(nb)
+    system.addForce(external)
+    sim = CpHSimulation(top, system, mm.LangevinMiddleIntegrator(T, 10.0, 0.002), sites, seed=5,
+                        pH=8.5,                                              # (the bundled pKa of cysteine)
+                        engine=NCMCEngine(perturbationSteps=4, propagationSteps=4, freeze="titratable"),
+                        moveSet=MoveSet(pairProbability=pairProbability),
+                        referenceEnergies=ReferenceEnergies({"CYS": reference}),
+                        platform=mm.Platform.getPlatformByName("Reference"))
+    sim.context.setPositions([(place, 0, 0) for place in places] + [(center, 0, 0)])
+    sim.context.setVelocitiesToTemperature(T, 1)
+    seen, transfers = [], 0
+    for _ in range(9000):
+        sim.step(5)
+        sim.titrate()
+        seen.append(tuple(site.currentState for site in sim.titrationSites))
+        transfers += len(seen) > 1 and seen[-1] != seen[-2] and sum(seen[-1]) == sum(seen[-2])
+    assert set(seen) == set(states) and transfers > 300
+    means = np.array([[seen[start:start + 300].count(state) / 300 for state in states] for start in range(0, 9000, 300)])
+    error = means.std(axis=0, ddof=1) / np.sqrt(len(means))
+    assert (error < 0.02).all() and (abs(means.mean(axis=0) - exact) < 5 * error).all()
+    statistics = sim.getTitrationStatistics()
+    if pairProbability == 1.0:
+        assert statistics.numPairAttempts == statistics.numAttempts and statistics.numPairAccepted == transfers
+    else:
+        assert 300 < statistics.numPairAccepted < statistics.numAccepted
 
 
 def test_ncmc_move_reject_reinitializes_velocities():

@@ -10,8 +10,8 @@ The defaults run a sensible constant-pH simulation. These are the settings that 
 | [`setReferencePKa(...)`](#pka-values) | the model pKa: those of `protonica/data/pKa.json` | a comparison with a program that uses other values |
 | [`titrationInterval=`](running-cphmd.md#setting-the-ph-and-running) | the MD steps from one sweep to the next: 500 | a sweep costs far more than the dynamics between two: 1000 to 5000 |
 | [`NCMCEngine(perturbationSteps, propagationSteps)`](#the-switch-and-the-acceptance-rate) | the length of a switch: 400 × 50 MD steps, which is 40 ps at 2 fs | few moves are accepted: more `propagationSteps` |
-| [`NCMCEngine(freeze)`](#what-relaxes-during-the-switch) | what a switch holds fixed: `"solute"`, every atom but the water | to let the protein relax with the charges |
-| [`MoveSet(pairProbability, cutoff)`](#the-move-set) | proton transfers between neighbors: probability 0.25, within 0.2 nm | `pairProbability=0.0` proposes none |
+| [`NCMCEngine(freeze)`](#what-relaxes-during-the-switch) | what a switch holds fixed: nothing (`None`) | proton transfers need `"titratable"` |
+| [`MoveSet(pairProbability, cutoff)`](#the-move-set) | proton transfers between neighbors: none (`pairProbability=0.0`) | two sites that share a proton |
 | [`prescreen=`](#pre-screening-on-the-inherent-pka) | a test before each switch: none | `InherentPKaPrescreen()` leaves out most of the switches that have little chance |
 | [the integrator](#what-the-integrator-contributes) | the temperature, and the step size of the dynamics and of the switch | another temperature, with reference energies of its own |
 | [`seed=`](#random-number-seeds) | the random numbers: a seed is drawn, and kept as `simulation.seed` | to repeat a run |
@@ -147,27 +147,33 @@ the deprotonation in the force field, which knows no p$K_\mathrm{a}$.
 
 ## The move set
 
-Each sweep proposes one move per site. A site with no titrating neighbor is given a single-site move,
-which changes that residue's protonation state on its own. Two nearby sites may instead be given a
-proton-transfer move, which relocates one proton from a donor to an acceptor and thereby conserves the
-total charge. Both are constructed to satisfy detailed balance without a bias from the number of
-representational microstates.
+Each sweep proposes one move per site. By default that is a single-site move, which changes the residue's
+protonation state on its own. Two nearby sites may instead be given a proton-transfer move, which relocates
+one proton from a donor to an acceptor and thereby conserves the total charge. Both are constructed to
+satisfy detailed balance without a bias from the number of representational microstates.
 
-The mixture is controlled by a {class}`~protonica.moves.MoveSet` passed to the simulation:
+Transfers are asked for with a {class}`~protonica.moves.MoveSet`, and they need an engine that holds the titrating
+residues fixed during a switch ([below](#what-relaxes-during-the-switch)):
 
 ```python
 from openmm.unit import nanometers
-from protonica import MoveSet
+from protonica import MoveSet, NCMCEngine
 
 simulation = CpHSimulation(topology, system, integrator, sites,
+                           engine=NCMCEngine(freeze="titratable"),
                            moveSet=MoveSet(pairProbability=0.25, cutoff=0.2*nanometers))
 ```
 
 `pairProbability` is the chance that a site with an eligible, still-unpaired neighbor titrates as a pair
 rather than singly, and `cutoff` sets how close two titrating hydrogens must be for their sites to
-count as neighbors. Setting `pairProbability=0.0` disables proton-transfer moves entirely and runs a
-pure single-site titration, which requires no geometry. The two move types themselves are fixed, and the
-move set tunes only how often pairs are attempted and how a neighbor is defined.
+count as neighbors. (Without a `pairProbability` the `cutoff` is not read.) The two move types themselves are
+fixed, and the move set tunes only how often pairs are attempted and how a neighbor is defined.
+
+Transfers have a price: the engine that they need holds the titrating residues in every switch, that of a single
+site as well, and each then takes more work. For a capped aspartate it took as much as with the whole solute held.
+So ask for them where two sites share a proton, and look whether they come about: the statistics count them
+(`numPairAttempts` and `numPairAccepted` of `simulation.getTitrationStatistics()`). None means that there was no proton to pass
+when the two were paired. They did not come within the `cutoff`, or both held a proton, or neither did.
 
 ## What relaxes during the switch
 
@@ -180,11 +186,19 @@ changed afterwards, the same one can be given to several simulations, and the on
 built with is read back as `simulation.engine`. (The other engine, the legacy explicit/implicit hybrid, is
 the subject of {doc}`hybrid-solvent`.)
 
-During each nonequilibrium switch, part of the system is held fixed while the rest relaxes around the
-changing charges, and the engine's `freeze` argument chooses which part. The default, `"solute"`, holds
-every non-water atom fixed so that only the solvent responds. Setting it to `"titratable"` freezes only
-the residues that host a titrating site and lets the bulk protein, the ions, and the water all relax.
-The choice affects the switch alone, since ordinary structural MD always moves every atom.
+During each nonequilibrium switch the system relaxes around the changing charges, and the engine's `freeze`
+argument can hold a part of it fixed. By default nothing is held (`None`): the residue, the protein and the
+water all move. `"titratable"` holds the residues that host a titrating site, and `"solute"` every atom that
+is not water, so that only the solvent responds. The choice affects the switch alone, since ordinary
+structural MD always moves every atom.
+
+Holding less costs nothing, because the forces are calculated on every atom either way, and it dissipates less.
+On solvated lysozyme, a switch of Glu7 took 37 kJ/mol less work with nothing held than with the solute held, and
+its work varied seven times less. That is fifteen times the thermal energy, which can decide whether a site inside
+a protein ever changes its state.
+
+An accepted switch leaves the atoms where it took them, 40 ps of dynamics further, while the clock and the step
+count of the simulation stand still. In a trajectory that is a jump between two frames.
 
 It does not affect what is sampled. $\Delta G_\text{ref}$ is a thermodynamic quantity, obtained from
 alchemical $\lambda$-window BAR calculations on a model compound rather than from any switch (see
@@ -200,19 +214,9 @@ sites on the distance between their titrating hydrogens, and that pairing probab
 the forward and reverse moves only if the neighbor graph is the same at both ends of the switch.
 `"titratable"` is therefore the smallest freeze that keeps a transfer valid.
 
-`freeze=None` pins nothing at all, and is accepted only for a move set that cannot propose a transfer:
-
-```python
-from protonica import MoveSet, NCMCEngine
-
-simulation = CpHSimulation(topology, system, integrator, sites,
-                           engine=NCMCEngine(freeze=None),
-                           moveSet=MoveSet(pairProbability=0.0))
-```
-
-A single-site proposal never reads the geometry, so nothing is left to invalidate. Combining
-`freeze=None` with a move set that pairs is refused when the simulation is built, and again on every
-sweep against the proposals actually produced — which also catches a `pairProbability` raised after
+A single-site proposal never reads the geometry, so with the default move set there is nothing to invalidate.
+A move set that pairs is refused beside an engine that holds nothing when the simulation is built, and again on
+every sweep against the proposals actually produced — which also catches a `pairProbability` raised after
 construction, or a move set of your own that pairs by another rule.
 
 ## The switch and the acceptance rate
@@ -253,7 +257,8 @@ product of the two counts, and they do different things:
 
 - **`propagationSteps` sets the length.** Where few moves are accepted, this is the number to raise. On solvated
   lysozyme each doubling of the length still lowered the mean work by 4.4 kJ/mol at the default of 40 ps, and paid for
-  itself in accepted moves. The gain ends once many moves are accepted: for a model compound the default is long enough.
+  itself in accepted moves (measured with the solute held fixed). The gain ends once many moves are accepted: for a
+  model compound the default is long enough.
 - **`perturbationSteps` stays at 400.** Fewer than about 100 make the path of the charges so coarse that it costs
   accepted moves, and more than 400 gain nothing and add their own cost ({ref}`measured <segments-of-a-switch>` on a
   protein and on a model compound).
@@ -330,7 +335,8 @@ then run at one step size and one constraint tolerance. A compound from
 dynamics and `vvStepSize` for the switch, and each has its own default of 2 fs: with
 `langevinStepSize=4 * femtoseconds` alone the dynamics run at 4 fs and the switches still at 2 fs,
 where the stock integrator at 4 fs runs both at 4 fs. Pass `vvStepSize` as well to have the two
-routes agree at a step other than 2 fs.
+routes agree at a step other than 2 fs. A system that needs a shorter step, one without constraints say,
+needs it in the switches too, for they move every atom.
 
 The temperature of the integrator is also the one that enters the acceptance criterion. It is read before every
 sweep, so `integrator.setTemperature(...)` changes both. The reference energies do not follow it: they are those of the

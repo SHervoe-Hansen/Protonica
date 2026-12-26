@@ -387,15 +387,21 @@ def _groups_of(proposals):
     return sorted(tuple(sorted(p.sites)) for p in proposals)
 
 
-@pytest.mark.stochastic
-def test_move_set_default_is_the_two_move_base():
-    # The no-arg default is the two-move base at the 25% multisite spec: it must keep the
-    # documented parameters AND actually behave as a two-move base -- pairing neighbors some of
-    # the time and leaving them single the rest (0 < p < 1), i.e. neither single-only nor
-    # always-pair.
+def test_move_set_default_moves_single_sites():
+    # What the default engine, which holds nothing fixed, can go with. It asks for no positions.
     moveSet = MoveSet()
-    assert moveSet.pairProbability == 0.25          # user's 25% multisite spec
-    assert moveSet.cutoff == pytest.approx(0.2)   # 0.2 nm = 2 Angstrom
+    assert moveSet.pairProbability == 0.0 and moveSet.cutoff == pytest.approx(0.2)
+    data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
+    pos = np.array([[0.0, 0.0, 0.0], [0.1, 0.0, 0.0]])  # neighbors, 1 Angstrom apart
+    for positions in (pos, None):
+        assert all(_groups_of(moveSet.proposeSweep(data, positions=positions)) == [(0,), (1,)] for _ in range(20))
+
+
+@pytest.mark.stochastic
+def test_a_move_set_with_a_pair_probability_is_the_two_move_base():
+    # It pairs neighbors some of the time and leaves them single the rest (0 < p < 1), i.e. neither
+    # single-only nor always-pair.
+    moveSet = MoveSet(pairProbability=0.25)
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
     pos = np.array([[0.0, 0.0, 0.0], [0.1, 0.0, 0.0]])  # neighbors, 1 Angstrom apart
     grouped = [_groups_of(moveSet.proposeSweep(data, positions=pos)) for _ in range(400)]

@@ -150,8 +150,8 @@ $\log q = 0$ like the single-site move, and histidine is the case that genuinely
 
 A move set turns these two moves into one sweep per NCMC stage, covering every titratable site exactly
 once. It partitions the sites into singletons and neighbor pairs. A site with a titrating neighbor is
-paired with one and handed to a transfer move, with a set probability, while every other site is handed
-a single-site move. Two sites count as neighbors when the closest approach of their titrating hydrogens
+paired with one and handed to a transfer move, with a set probability (none by default), while every other
+site is handed a single-site move. Two sites count as neighbors when the closest approach of their titrating hydrogens
 falls within a cutoff, 0.2 nm (2 Å) by default, which is close enough to hydrogen-bond and is the only
 geometry in which a transfer stands any chance of being accepted.
 
@@ -165,12 +165,12 @@ rests on the titrating residues being held fixed during the NCMC switch. That is
 *proposal*, and it is the only place in the method where freezing is load-bearing: the
 {doc}`detailed-balance derivation <ncmc-detailed-balance>` itself needs the switch to be a
 deterministic, volume-preserving, time-reversible map, which it is whichever atoms are pinned. The
-engine's default `freeze="solute"` pins the whole solute and lets only the solvent relax, while
-`freeze="titratable"` pins no more than the residues hosting a site, which is the least that leaves the
-pairing geometry the same at both ends of the move. Letting a titrating hydrogen move mid-switch, or
-letting the pairing depend on the protonation state, would break the symmetry and demand an explicit
-correction — which is why `freeze=None` is admitted only for a move set that proposes no transfers at
-all, where there is no pairing probability left to cancel.
+engine's `freeze="titratable"` pins no more than the residues hosting a site, which is the least that leaves
+the pairing geometry the same at both ends of the move, and `freeze="solute"` pins the whole solute. Letting a
+titrating hydrogen move mid-switch, or letting the pairing depend on the protonation state, would break the
+symmetry and demand an explicit correction — which is why the default engine, which pins nothing, is admitted
+only with a move set that proposes no transfers at all, as the default one, where there is no pairing
+probability left to cancel.
 
 ```{seealso}
 The transfer move is {class}`~protonica.moves.PairTransferMove` and the sweep is

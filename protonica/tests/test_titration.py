@@ -8,6 +8,7 @@ import json
 import math
 import os
 import random
+import types
 
 import numpy as np
 import pytest
@@ -150,6 +151,24 @@ def test_attempt_counters_track_accept_and_reject_and_reset(dummy_simulation, mo
     assert tm.getTitrationStatistics() == TitrationStatistics()
 
 
+def test_the_moves_of_two_sites_are_counted_apart(monkeypatch):
+    sim = _stub_sim(2)
+    tm = sim.titration
+    there, back = Proposal(sites=[0, 1], oldStates=[0, 0], newStates=[1, 1]), Proposal(sites=[0, 1], oldStates=[1, 1], newStates=[0, 0])
+    for proposal, accepted, counts in ((there, True, (1, 1, 1, 1, 1)), (back, False, (2, 2, 1, 2, 1)),
+                                       (Proposal(sites=[0], oldStates=[1], newStates=[0]), True, (3, 3, 2, 2, 1))):
+        monkeypatch.setattr(tm, "_acceptMove", lambda proposal, work, log_correction=0.0: accepted)
+        assert tm._run_proposal(proposal) is accepted
+        assert tm.getTitrationStatistics() == TitrationStatistics(*counts)
+    # One that a pre-screen stops before its switch.
+    sim.pH = 7.0
+    monkeypatch.setattr(tm, "prescreen", types.SimpleNamespace(inherentBiasKT=lambda *_: 0.0, logStage1=lambda _: (-1e9, 0.0)))
+    assert tm._run_proposal(there) is False
+    assert tm.getTitrationStatistics() == TitrationStatistics(4, 3, 2, 3, 1)
+    tm.resetTitrationStatistics()
+    assert tm.getTitrationStatistics() == TitrationStatistics()
+
+
 def test_the_rates_of_the_moves():
     statistics = TitrationStatistics(numAttempts=40, numSwitches=10, numAccepted=4)
     assert statistics.acceptanceRate == pytest.approx(0.1)
@@ -168,6 +187,8 @@ def test_the_rates_of_the_moves():
     ((2000, 2000, 412), "412 of 2000 titration moves accepted (20.6 %)"),
     ((2000, 500, 412), "412 of 2000 titration moves accepted (20.6 %); 500 switches run, 82.4 % of them accepted"),
     ((20, 0, 0), "0 of 20 titration moves accepted (0.0 %); 0 switches run"),
+    ((2000, 2000, 412, 40, 3), "412 of 2000 titration moves accepted (20.6 %), 3 of 40 proton transfers"),
+    ((2000, 500, 412, 40, 3), "412 of 2000 titration moves accepted (20.6 %), 3 of 40 proton transfers; 500 switches run, 82.4 % of them accepted"),
 ])
 def test_the_statistics_print_as_one_line(counts, line):
     assert str(TitrationStatistics(*counts)) == line

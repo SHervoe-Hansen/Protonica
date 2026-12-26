@@ -109,19 +109,17 @@ def _solute_water_topology():
     return top
 
 
-def test_freeze_none_rejected_with_a_pairing_move_set(dummy_system, dummy_titration_sites):
-    # freeze=None lets the titrating hydrogens move during the switch, so the MoveSet's
+def test_a_move_set_that_pairs_is_refused_where_nothing_is_held_fixed(dummy_system, dummy_titration_sites):
+    # With freeze=None the titrating hydrogens move during the switch, so the MoveSet's
     # neighbor graph -- and with it a transfer's pairing probability -- differs between the
-    # forward and reverse moves. The DEFAULT move set pairs (25%), so this is the easy way to
-    # get it wrong and it must fail at construction, not silently sample the wrong ensemble.
+    # forward and reverse moves. The DEFAULT engine holds nothing, so asking for transfers and no more
+    # is the easy way to get it wrong, and it must fail at construction, not silently sample the wrong ensemble.
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
-    with pytest.raises(ValueError, match="pair"):
-        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
-                      engine=NCMCEngine(freeze=None))
-    with pytest.raises(ValueError, match="pair"):
-        CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
-                      engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.25))
+    for engine in (None, NCMCEngine(), NCMCEngine(freeze=None)):
+        with pytest.raises(ValueError, match=r"pairProbability=0\.25.*give an engine with freeze='titratable'"):
+            CpHSimulation(None, dummy_system, integrator, dummy_titration_sites, platform=platform,
+                          engine=engine, moveSet=MoveSet(pairProbability=0.25))
 
 
 def test_freeze_none_allowed_for_a_pure_single_site_titration(dummy_system,
@@ -217,13 +215,14 @@ def test_freeze_titratable_masks_only_titratable_residue(dummy_system, dummy_tit
     assert sim.frozenAtoms == {0, 1}          # only ASP; ALA (2) and water (3) relax
 
 
-def test_freeze_defaults_to_solute(dummy_system, dummy_titration_sites):
+@pytest.mark.parametrize("engine, held", [({}, set()), ({"engine": NCMCEngine(freeze="solute")}, {0, 1, 2})])
+def test_nothing_is_held_fixed_by_default(dummy_system, dummy_titration_sites, engine, held):
     integrator = createCpHMDIntegrator()
     platform = Platform.getPlatformByName("Reference")
     sim = CpHSimulation(_solute_water_topology(), dummy_system, integrator,
-                        dummy_titration_sites, platform=platform, referenceEnergies=ReferenceEnergies())
-    assert sim.engine.freeze == "solute"
-    assert sim.frozenAtoms == {0, 1, 2}
+                        dummy_titration_sites, platform=platform, referenceEnergies=ReferenceEnergies(), **engine)
+    assert sim.engine.freeze == ("solute" if held else None)
+    assert set(sim.frozenAtoms or ()) == held
 
 
 def test_freeze_applies_mask_to_the_ncmc_integrator(dummy_system, dummy_titration_sites):
@@ -1600,7 +1599,7 @@ def test_a_caller_assembled_compound_keeps_its_seeds_and_force_groups(dummy_syst
     dummy_system.addForce(thermostat)
     barostat = mm.MonteCarloBarostat(1 * unit.bar, 300 * unit.kelvin)
     _periodic(dummy_system).addForce(barostat)
-    sim = CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
+    sim = CpHSimulation(None, dummy_system, compound, dummy_titration_sites, engine=NCMCEngine(freeze="solute"),
                         platform=Platform.getPlatformByName("Reference"), seed=7, referenceEnergies=ReferenceEnergies())
     assert sim.compoundIntegrator is compound
     assert compound.getIntegrator(MD_INTEGRATOR_INDEX).getRandomNumberSeed() == 5
@@ -1689,7 +1688,7 @@ def test_cphsimulation_leaves_a_caller_assembled_compound_alone(dummy_system,
     compound.addIntegrator(
         mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1 / unit.picosecond, 1 * unit.femtosecond))
     compound.addIntegrator(mm.VerletIntegrator(1 * unit.femtosecond))
-    sim = CpHSimulation(None, dummy_system, compound, dummy_titration_sites,
+    sim = CpHSimulation(None, dummy_system, compound, dummy_titration_sites, engine=NCMCEngine(freeze="solute"),
                         platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
     assert sim.compoundIntegrator is compound
     assert ncmcOnDeviceSwitch(compound.getIntegrator(NCMC_INTEGRATOR_INDEX)) is None
@@ -1731,10 +1730,11 @@ def test_a_callers_propagator_that_can_hold_atoms_fixed_is_used_as_it_is(tmp_pat
     compound = _compound_of(_langevin(), _masked_leapfrog())
     propagator = compound.getIntegrator(NCMC_INTEGRATOR_INDEX)
     program = [propagator.getComputationStep(i) for i in range(propagator.getNumComputations())]
-    sim = _on_a_stock_integrator(integrator=compound)
+    sim = _on_a_stock_integrator(integrator=compound, engine=NCMCEngine(
+        perturbationSteps=2, propagationSteps=2, freeze="solute", rejectionVelocities="reinitialize"))
     assert sim.compoundIntegrator is compound
     assert [propagator.getComputationStep(i) for i in range(propagator.getNumComputations())] == program
-    assert sim.frozenAtoms == {0, 1}                         # the solute, by default
+    assert sim.frozenAtoms == {0, 1}                         # the solute
     held = propagator.getPerDofVariableByName("mobile")
     assert held == [mm.Vec3(0, 0, 0), mm.Vec3(0, 0, 0), mm.Vec3(1, 1, 1)]
 
@@ -1786,7 +1786,7 @@ def test_a_compound_that_cannot_run_is_refused_before_the_system_is_touched(make
     untouched = mm.XmlSerializer.serialize(system)
 
     def simulation(integrator):
-        return CpHSimulation(topology, system, integrator, [site], pH=7.0, moveSet=MoveSet(pairProbability=0.0),
+        return CpHSimulation(topology, system, integrator, [site], pH=7.0, engine=NCMCEngine(freeze="solute"),
                              platform=Platform.getPlatformByName("Reference"),
                              referenceEnergies=ReferenceEnergies({"AS4": 0.0}))
 

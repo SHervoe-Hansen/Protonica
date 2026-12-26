@@ -213,7 +213,7 @@ edge is 0.4 kJ/mol for aspartate and 0.05 kJ/mol for histidine, cysteine and lys
 price of a coarse $\lambda$ grid is $O(1/M)$ in the number of segments $M$ and nothing else about the
 split enters. The $\lambda$ grid therefore stops mattering once $M$ is large, and a perturbation step
 being cheap does *not* mean a switch should be divided into ever more segments. Measured across 4000
-switches on a 20627-atom build of the same protein and on a model compound (`dev/protocol_scan/`), the
+switches on a 20627-atom build of the same protein and on a model compound, with the solute held fixed, the
 excess is about $170\ \mathrm{kJ/mol}\,/\,M$, and the same in both although their values of $C$ differ
 3.4-fold, so the $d^2C$ term sets the scale while the surviving contribution is the discretization
 error of the $d\,U'(\lambda)$ sum along the trajectory. That is $0.2\,k_\mathrm{B}T$ at the default of

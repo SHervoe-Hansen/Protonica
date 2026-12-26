@@ -405,7 +405,7 @@ def _checkFreezeAgainstConstraints(freeze, system, topology, titrationSites):
                 f"constraint of the System joins one of them to an atom that moves ({held.name} of {held.residue.name} "
                 f"{held.residue.id} and {moving.name} of {moving.residue.name} {moving.residue.id}). It would not be "
                 f"kept, and a switch could not be run backwards. Make the System with constraints=HBonds, or hold the "
-                f"whole solute fixed: freeze='solute'.")
+                f"whole solute fixed (freeze='solute'), or nothing (freeze=None, for moves of single sites).")
 
 
 def _refuseUsedSystem(system) -> None:
@@ -496,19 +496,14 @@ def _checkFreezeAgainstMoveSet(freeze, moveSet):
         return
     # A move set of the caller's own may not expose pairProbability at all; there is nothing to
     # check here then, and runNCMCStage will catch it on the first sweep.
-    pairProbability = (MoveSet().pairProbability if moveSet is None
-                        else getattr(moveSet, "pairProbability", 0.0))
+    pairProbability = getattr(moveSet, "pairProbability", 0.0)               # (None is MoveSet(), which pairs none)
     if pairProbability:
         raise ValueError(
-            f"An engine with freeze=None lets the whole system relax during the switch, which moves the "
-            f"titrating hydrogens the MoveSet pairs sites by, so a proton transfer's pairing "
-            f"probability no longer cancels between the forward and reverse moves. This "
-            f"move set pairs with probability {pairProbability}"
-            f"{' (the default)' if moveSet is None else ''}. Either pass "
-            f"MoveSet(pairProbability=0.0) for a pure single-site titration, whose proposal "
-            f"never reads the geometry, or give the engine freeze='titratable', which pins only the "
-            f"residues hosting a site and so leaves the neighbor graph fixed while the rest of "
-            f"the system relaxes."
+            f"This move set proposes proton transfers (pairProbability={pairProbability}), and the engine holds nothing "
+            f"fixed during a switch (freeze=None, as in a simulation that is given no engine). The titrating hydrogens, "
+            f"by whose distance the sites are paired, move then, and the probability of a pair no longer cancels between "
+            f"the forward and the reverse move. For transfers give an engine with freeze='titratable', which holds only "
+            f"the residues hosting a site. For moves of single sites leave out the move set, or its pairProbability."
         )
 
 
@@ -988,21 +983,21 @@ class CpHSimulation(Simulation):
             How a titration move is carried out, as one object. An
             :class:`~protonica.ncmc.NCMCEngine` holds the length of the nonequilibrium switch, what
             is held fixed while it runs and what a rejection does to the velocities; ``None`` (the
-            default) is ``NCMCEngine()``, 400 perturbation steps of 50 MD steps each with the
-            solute held fixed. An engine that holds nothing fixed (``freeze=None``) is accepted
-            only when ``moveSet`` cannot propose a transfer (``pairProbability=0.0``), because
-            with the titrating hydrogens free the pairing probability no longer cancels forward
-            against reverse. The legacy :class:`~protonica.hybrid.HybridGBEngine` titrates by
+            default) is ``NCMCEngine()``, 400 perturbation steps of 50 MD steps each, in which every
+            atom moves. Such an engine (``freeze=None``) is refused with a ``moveSet`` that proposes
+            proton transfers, because with the titrating hydrogens free the pairing probability no
+            longer cancels forward against reverse. The legacy
+            :class:`~protonica.hybrid.HybridGBEngine` titrates by
             Amber's hybrid explicit/implicit-solvent scheme instead (see :mod:`protonica.hybrid`):
             each move is decided on the Generalized Born energy change of the solute stripped of
             its solvent, and only an accepted move touches the explicit system. It needs
             ``topology``. The engine in force is :attr:`engine`.
         moveSet : MoveSet, optional
             The moves a titration sweep is made of (:class:`~protonica.moves.MoveSet`). ``None``
-            (the default) is ``MoveSet()``: every site attempts a single-site move, and neighboring
-            sites a proton transfer between them with a probability of 25 %.
-            ``MoveSet(pairProbability=0.0)`` is the titration by single-site moves alone, the only
-            one an engine that holds nothing fixed accepts. Forwarded to :class:`TitrationManager`.
+            (the default) is ``MoveSet()``: every site attempts a move of its own. With
+            ``MoveSet(pairProbability=0.25)`` neighboring sites attempt a proton transfer between
+            them with that probability, which takes an engine that holds them fixed during a switch
+            (``NCMCEngine(freeze="titratable")``). Forwarded to :class:`TitrationManager`.
         prescreen : InherentPKaPrescreen, optional
             Pre-screen every titration move on its inherent pKa before the switch is run, the
             two-step scheme of Chen and Roux (see :mod:`protonica.prescreen`). ``None`` (the
@@ -1285,10 +1280,10 @@ class CpHSimulation(Simulation):
         seedAndersenThermostats(system, integratorSeed)
         seedBarostats(system, integratorSeed)
 
-        # Freeze the chosen selection during each NCMC switch so only the complement (by default
-        # the solvent water) relaxes. The mask lives on the NCMC integrator (index 1) alone, so
-        # regular MD at index 0 still moves every atom. freeze=None pins nothing, which is legal
-        # only for a move set that never reads the geometry (checked above). Without a topology there
+        # Freeze the chosen selection during each NCMC switch so only the complement relaxes. The
+        # mask lives on the NCMC integrator (index 1) alone, so regular MD at index 0 still moves
+        # every atom. freeze=None, the default, pins nothing, which is legal only for a move set
+        # that never reads the geometry (checked above). Without a topology there
         # is nothing to resolve the selection against, and nothing is frozen (synthetic test systems).
         # The mask is written before there is a Context, because it is then what Context.reinitialize()
         # goes back to; but not on a compound that the caller assembled, which may have had a Context
@@ -1361,7 +1356,7 @@ class CpHSimulation(Simulation):
         self._titration_data = TitrationData(titrationSites)
 
         # store titration control (the move set builds each NCMC stage's proposal sweep;
-        # defaults to the two-move base -- single-site + 25% neighbor pair transfers)
+        # defaults to the single-site base)
         self._engine = engine
         self._driver = driver
         self.titration = TitrationManager(self, moveSet=moveSet,

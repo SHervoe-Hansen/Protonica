@@ -293,11 +293,8 @@ def buildSolvatedModelCompound(
         volume of a compound's box fluctuates by 1.3 %, worth 0.9 kJ/mol for cysteine, and its mean
         over 50 ps is still off by 0.3 %, over 250 ps by 0.14 %. Ignored without ``pressure``.
     moveSet : MoveSet, optional
-        The move set forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
-        Required in practice for an engine that holds nothing fixed (``freeze=None``): the default
-        move set pairs sites (``pairProbability=0.25``), which the constructor rejects with mobile
-        hydrogens -- pass ``MoveSet(pairProbability=0.0)`` for the single-site-only titration that
-        ``freeze=None`` is legal with.
+        The move set forwarded to :class:`~protonica.cphsimulation.CpHSimulation`. The default moves
+        single sites, which is all that a compound with one site can do.
     referenceEnergies : ReferenceEnergies, str or os.PathLike, optional
         The table of reference energies, or the path of its file. Forwarded to
         :class:`~protonica.cphsimulation.CpHSimulation`, which without one finds the bundled

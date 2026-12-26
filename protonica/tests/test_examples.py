@@ -96,7 +96,7 @@ def test_the_lysozyme_script_and_its_analysis_run(tmp_path):
         "equilibrationSweeps = 20 ": "equilibrationSweeps = 1 ",
         "productionSweeps = 2000 ": "productionSweeps = int(environ['SWEEPS']) ",
         "padding=1.2*nanometers": "padding=0.6*nanometers",
-        "NCMCEngine(freeze=None)": "NCMCEngine(freeze=None, perturbationSteps=2, propagationSteps=2)",
+        "state=restart if continued": "engine=NCMCEngine(perturbationSteps=2, propagationSteps=2), state=restart if continued",
         "minimizeEnergy()": "minimizeEnergy(maxIterations=50)",
         "StateDataReporter(stdout, 10*": "StateDataReporter(stdout, 2*"})
     printed = _run(script, tmp_path, PH="3.5", SWEEPS="4")

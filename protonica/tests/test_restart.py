@@ -489,10 +489,10 @@ def test_a_state_file_openmm_refuses_part_way_is_taken_back(tmp_path):
 # ---------------------------------------------------------------------------
 
 ENGINES = {
-    "ncmc": lambda: NCMCEngine(perturbationSteps=2, propagationSteps=2),
+    "ncmc": lambda: NCMCEngine(perturbationSteps=2, propagationSteps=2, freeze="solute"),
     "ncmc, perturb first": lambda: NCMCEngine(perturbationSteps=3, propagationSteps=3, freeze=None,
                                               segmentOrder=SEGMENT_ORDER_PERTURB_FIRST),
-    "ncmc, a step per call": lambda: NCMCEngine(perturbationSteps=2, propagationSteps=2),   # (see below)
+    "ncmc, a step per call": lambda: NCMCEngine(perturbationSteps=2, propagationSteps=2, freeze="solute"),   # (see below)
     "hybrid": lambda: HybridGBEngine(relaxationSteps=2),
     "hybrid, no thermostat": lambda: HybridGBEngine(relaxationSteps=2, relaxationThermostat=False),
 }

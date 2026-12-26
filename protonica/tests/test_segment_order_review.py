@@ -517,11 +517,11 @@ def test_default_switch_is_crooks_consistent_on_the_cluster():
 # A live CpHSimulation with the default order, constraints and the freeze mask it sets itself
 # ---------------------------------------------------------------------------
 
-def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4, seed=None):
+def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4, seed=None, freeze=None):
     """
     A titratable 'AS4' residue (two atoms, rigid) in a confined cluster of rigid three-site
-    'HOH' molecules. freeze defaults to 'solute', so CpHSimulation pins the residue and the waters
-    relax during every switch, with RATTLE on the water constraints.
+    'HOH' molecules. Everything moves during a switch, with RATTLE on the constraints; with
+    freeze='solute' CpHSimulation pins the residue, and the waters alone relax.
     """
     system = mm.System()
     nb = mm.NonbondedForce()
@@ -574,8 +574,8 @@ def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4, seed=N
     compound.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(17)
     sim = CpHSimulation(top, system, compound, [site], platform=_REFERENCE,
                         engine=NCMCEngine(perturbationSteps=perturbationSteps,
-                                          propagationSteps=propagationSteps),
-                        moveSet=MoveSet(pairProbability=0.0), seed=seed,
+                                          propagationSteps=propagationSteps, freeze=freeze),
+                        seed=seed,
                         referenceEnergies=bundledEnergies())
     sim.context.setPositions(positions * _NM)
     sim.context.applyConstraints(_TOL)
@@ -585,11 +585,12 @@ def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4, seed=N
     return sim, site
 
 
-def test_live_cphsimulation_titrates_with_the_default_order_and_constraints():
-    sim, site = _live_simulation(seed=4321)
+@pytest.mark.parametrize("freeze, held", [(None, set()), ("solute", {0, 1})])          # (AS4 is all of the solute)
+def test_live_cphsimulation_titrates_with_the_default_order_and_constraints(freeze, held):
+    sim, site = _live_simulation(seed=4321, freeze=freeze)
     switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert switch.segmentOrder == SEGMENT_ORDER_SYMMETRIC and switch.stepsPerSegment == 4
-    assert sim.frozenAtoms == {0, 1}                                  # freeze='solute' pins AS4 only
+    assert set(sim.frozenAtoms or ()) == held
     # A pH at which the site is undecided: the chemical bias of 0 -> 1 (one proton gained) is
     # ln10*RT*(pH - pKa) + dG_ref, so the pH is chosen to cancel the instantaneous energy change
     # of the move at the starting configuration, leaving the sweeps to accept and reject by the work.
@@ -611,18 +612,20 @@ def test_live_cphsimulation_titrates_with_the_default_order_and_constraints():
     # The Context sits exactly on the vertex of the state the bookkeeping says it is in.
     state = sim.protonation.getStateVector()[0]
     assert {name: sim.context.getParameter(name) for name in sim._lambdas.names()} == sim._lambdas.vertex(0, state)
-    # Water constraints survived the switches.
+    # The constraints survived the switches.
     x = _phase(sim.context)[0]
+    assert np.linalg.norm(x[0] - x[1]) == pytest.approx(0.1, abs=1e-6)
     for i in range(6):
         o = 2 + 3 * i
         assert np.linalg.norm(x[o] - x[o + 1]) == pytest.approx(0.1, abs=1e-6)
         assert np.linalg.norm(x[o + 1] - x[o + 2]) == pytest.approx(0.16, abs=1e-6)
 
 
-def test_cphsimulation_move_round_trip_is_exact_with_its_own_mask_and_program():
+@pytest.mark.parametrize("freeze", [None, "solute"])
+def test_cphsimulation_move_round_trip_is_exact_with_its_own_mask_and_program(freeze):
     # The production object graph end to end: the program CpHSimulation built (symmetric, on the
-    # device), the mask it set (the titrating residue pinned), rigid solvent under RATTLE.
-    sim, site = _live_simulation(propagationSteps=6, perturbationSteps=4)
+    # device), the mask it set (nothing, or the titrating residue pinned), rigid solvent under RATTLE.
+    sim, site = _live_simulation(propagationSteps=6, perturbationSteps=4, freeze=freeze)
     sim.pH = 4.0
     sim.compoundIntegrator.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
     sim.compoundIntegrator.step(100)
@@ -630,7 +633,7 @@ def test_cphsimulation_move_round_trip_is_exact_with_its_own_mask_and_program():
     sim.context.applyVelocityConstraints(_TOL)
     move = sim.titration.ncmcMove
     dx, dv, dw, x0, x2 = _round_trip(move, sim.context)
-    assert np.array_equal(x2[:2], x0[:2])                              # the pinned residue
+    assert np.array_equal(x2[:2], x0[:2]) or freeze is None            # the pinned residue
     assert dx < 1e-9 and dv < 1e-7 and abs(dw) < 1e-7                  # RATTLE at 1e-10 tolerance
 
 

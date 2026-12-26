@@ -221,7 +221,7 @@ any switch, from a single instantaneous jump to an arbitrarily slow drive. The s
 changes only the acceptance rate, never the sampled distribution. The magnitude of the improvement is
 quantified by the Jarzynski relation $\langle e^{-\beta W}\rangle = e^{-\beta\Delta F}$ and the Crooks
 theorem behind it, in which $\Delta F$ is the equilibrium free-energy difference between the two
-protonation states at the fixed solute geometry. A slower switch concentrates the work near $\Delta F$,
+protonation states (at the fixed positions of what the switch holds, if it holds anything). A slower switch concentrates the work near $\Delta F$,
 lowering both $\langle W \rangle$ and its variance and thereby raising acceptance, whereas a faster
 switch is cheaper per attempt. The exactness of the sampling does not rest on these relations, since it follows already
 from the detailed balance above.
@@ -229,10 +229,10 @@ from the detailed balance above.
 Two requirements complete the picture. First, a rejected move returns the system to the
 momentum-reversed starting point rather than discarding the switch, which is the reason the default
 protocol reverses the momenta on rejection. (New velocities from the Maxwell-Boltzmann distribution do as
-well, but only if they are drawn after the accepted moves too.) Second, the titrating residues are held fixed during the
-switch, so the neighbor geometry that defines the proposal is identical in the forward and reverse
-directions, keeping the proposal ratio symmetric as assumed in the {doc}`acceptance criterion
-<acceptance-criterion>`.
+well, but only if they are drawn after the accepted moves too.) Second, the proposal has to be as likely backwards as
+forwards, as the {doc}`acceptance criterion <acceptance-criterion>` assumes. That of a single site does not depend on the
+geometry, so every atom may move. A proton transfer pairs neighbors: it needs the titrating residues held fixed during the
+switch, so that the geometry that defines the pair is identical in the two directions.
 
 ```{seealso}
 The deterministic switch integrator and its momentum handling are in {mod}`protonica.integrator`. The

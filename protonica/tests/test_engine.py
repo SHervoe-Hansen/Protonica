@@ -14,11 +14,11 @@ from protonica.integrator import (FREEZE_SELECTIONS, SEGMENT_ORDER_PERTURB_FIRST
 from protonica.ncmc import NCMCDriver, NCMCEngine, PropagationKernel
 
 
-def test_the_defaults_are_the_validated_switch_with_the_solute_frozen():
+def test_the_defaults_are_the_validated_switch_with_nothing_held_fixed():
     engine = NCMCEngine()
     assert (engine.perturbationSteps, engine.propagationSteps) == (400, 50)
     assert engine.segmentOrder == SEGMENT_ORDER_SYMMETRIC
-    assert engine.freeze == "solute" and engine.rejectionVelocities == "reverse"
+    assert engine.freeze is None and engine.rejectionVelocities == "reverse"
     assert engine.driver is None
     # They are the defaults of the driver and its kernel, which the keywords of CpHSimulation
     # have led to so far.
@@ -112,13 +112,13 @@ def test_the_freeze_selections_are_the_ones_the_mask_is_built_from():
 
 def test_an_engine_cannot_be_changed_once_it_is_built():
     engine = NCMCEngine(perturbationSteps=10, propagationSteps=2)
-    for name, value in (("perturbationSteps", 5), ("freeze", None), ("rejectionVelocities", "reinitialize"),
+    for name, value in (("perturbationSteps", 5), ("freeze", "solute"), ("rejectionVelocities", "reinitialize"),
                         ("driver", NCMCDriver()), ("somethingElse", 1), ("_numSegments", 5)):
         with pytest.raises(AttributeError, match="cannot be changed"):
             setattr(engine, name, value)
     with pytest.raises(AttributeError, match="cannot be changed"):
         del engine.freeze
-    assert (engine.perturbationSteps, engine.freeze) == (10, "solute")
+    assert (engine.perturbationSteps, engine.freeze) == (10, None)
 
 
 def test_an_engine_can_be_copied_and_sent_to_another_process():
@@ -142,7 +142,7 @@ def test_an_engine_can_be_copied_and_sent_to_another_process():
 def test_engines_compare_by_what_they_describe_and_show_it():
     assert NCMCEngine() == NCMCEngine(perturbationSteps=400, propagationSteps=50)
     assert hash(NCMCEngine()) == hash(NCMCEngine(perturbationSteps=400))
-    assert NCMCEngine() != NCMCEngine(freeze=None) and NCMCEngine() != NCMCEngine(perturbationSteps=2)
+    assert NCMCEngine() != NCMCEngine(freeze="solute") and NCMCEngine() != NCMCEngine(perturbationSteps=2)
     assert NCMCEngine() != NCMCEngine(rejectionVelocities="reinitialize") and NCMCEngine() != "solute"
     driver = NCMCDriver(numSegments=3)
     assert NCMCEngine(driver=driver) == NCMCEngine(driver=driver)
@@ -199,11 +199,11 @@ def _run(sim):
 
 
 @pytest.mark.parametrize("arguments, frozen", [
-    ({}, {0, 1}),                                                   # the solute: the site's two atoms
-    ({"perturbationSteps": 4, "propagationSteps": 2}, {0, 1}),
+    ({}, set()),
+    ({"perturbationSteps": 4, "propagationSteps": 2, "freeze": "solute"}, {0, 1}),                 # the site's two atoms
     ({"perturbationSteps": 3, "freeze": None, "rejectionVelocities": "reinitialize"}, set()),
     ({"propagationSteps": 6, "freeze": "titratable"}, {0, 1}),
-    ({"perturbationSteps": 2, "propagationSteps": 3, "segmentOrder": SEGMENT_ORDER_PERTURB_FIRST}, {0, 1}),
+    ({"perturbationSteps": 2, "propagationSteps": 3, "segmentOrder": SEGMENT_ORDER_PERTURB_FIRST}, set()),
 ])
 def test_a_simulation_is_built_and_runs_as_its_engine_says(arguments, frozen):
     engine = NCMCEngine(**arguments)
@@ -344,11 +344,10 @@ def test_the_hybrid_engine_with_nothing_fixed_refuses_a_move_set_that_pairs():
     from protonica.tests.test_hybrid import _vacuum_compound
     system, topology, _positions, sites = _vacuum_compound("AS4")
     untouched = mm.XmlSerializer.serialize(system)
-    for moveSet in (None, MoveSet(pairProbability=0.25)):
-        with pytest.raises(ValueError, match="give the engine freeze='titratable'") as refused:
-            CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=_REFERENCE,
-                          moveSet=moveSet, engine=HybridGBEngine(relaxationSteps=2, freeze=None))
-        assert "NCMCEngine" not in str(refused.value)
+    with pytest.raises(ValueError, match="give an engine with freeze='titratable'") as refused:
+        CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=_REFERENCE,
+                      moveSet=MoveSet(pairProbability=0.25), engine=HybridGBEngine(relaxationSteps=2, freeze=None))
+    assert "NCMCEngine" not in str(refused.value)
     assert mm.XmlSerializer.serialize(system) == untouched
 
 
@@ -403,11 +402,12 @@ def test_the_model_compound_builder_takes_an_engine():
     driver = sim.titration.ncmcMove.driver
     assert sim.engine is engine and not sim.frozenAtoms
     assert (driver.numSegments, driver.propagationKernel.stepsPerSegment) == (4, 2)
-    # Without one it is the default engine, with the solute (the capped cysteine) held fixed.
+    # Without one it is the default engine, which holds nothing. The solute is the capped cysteine.
     default = cysteine()
-    assert default.engine == NCMCEngine()
-    solute = {atom.index for atom in default.topology.atoms() if atom.residue.name != "HOH"}
-    assert default.frozenAtoms == solute and 0 < len(solute) < default.system.getNumParticles()
+    assert default.engine == NCMCEngine() and not default.frozenAtoms
+    held = cysteine(engine=NCMCEngine(freeze="solute"))
+    solute = {atom.index for atom in held.topology.atoms() if atom.residue.name != "HOH"}
+    assert held.frozenAtoms == solute and 0 < len(solute) < held.system.getNumParticles()
     # What is not an engine is refused before anything is built: neither the structure nor the
     # force field is looked at.
     with pytest.raises(TypeError, match="engine has to be an NCMCEngine or a HybridGBEngine"):

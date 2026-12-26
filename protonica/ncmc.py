@@ -751,22 +751,23 @@ class NCMCEngine:
         The MD steps that go with each perturbation step (the kernel's ``stepsPerSegment``).
         Default 50, which with 400 perturbation steps is the 40 ps switch at 2 fs. Even, under the
         symmetric order; zero switches without relaxing anything.
-    freeze : {"solute", "titratable", None}, default="solute"
+    freeze : {None, "titratable", "solute"}, default=None
         What is held fixed while a switch runs, so that only the rest relaxes around the changing
-        charges (see :func:`~protonica.integrator.selectFrozenAtoms`). ``"solute"`` holds every
-        atom that is not water. ``"titratable"`` holds only the residues that host a titratable
-        site, the least that keeps a proton transfer's proposal valid (the move set pairs sites
-        on the positions of their titrating hydrogens), and lets the rest of the protein, the
-        ions and the water relax. ``None`` holds nothing, and is accepted by
-        :class:`~protonica.cphsimulation.CpHSimulation` only with a move set that cannot propose
-        a transfer (``pairProbability=0.0``).
+        charges (see :func:`~protonica.integrator.selectFrozenAtoms`). ``None`` holds nothing: the
+        residue, the protein and the water all relax, which dissipates the least work. It goes with
+        moves of single sites, and :class:`~protonica.cphsimulation.CpHSimulation` refuses it with a
+        move set that proposes proton transfers (``pairProbability`` above zero). ``"titratable"``
+        holds only the residues that host a titratable site, the least that keeps a transfer's
+        proposal valid (the move set pairs sites on the positions of their titrating hydrogens).
+        ``"solute"`` holds every atom that is not water.
 
         The choice does not affect what is sampled and never calls for a recalibration: the
         reference energies come from alchemical free energy calculations on a model compound, not
         from a switch. It changes how far from reversible the switch runs, and so the work it
         dissipates and how often it is accepted. The dynamics between the moves always move every
-        atom. Without a topology a simulation has nothing to resolve the selection against, and
-        nothing is held fixed.
+        atom. An accepted move leaves the atoms that are not held where its switch took them, for
+        which the clock of the simulation stands still. Without a topology a simulation has nothing
+        to resolve the selection against, and nothing is held fixed.
     rejectionVelocities : {"reverse", "reinitialize"}, default="reverse"
         How the moves leave the velocities in equilibrium: a rejected move reverses them (the momentum
         flip of NCMC), or every move, an accepted one too, draws new ones from the Maxwell-Boltzmann
@@ -794,7 +795,7 @@ class NCMCEngine:
     __slots__ = ("_numSegments", "_kernel", "_driver", "_freeze", "_rejectionVelocities")
 
     def __init__(self, perturbationSteps: Optional[int] = None, propagationSteps: Optional[int] = None,
-                 freeze: Optional[str] = "solute", rejectionVelocities: str = "reverse",
+                 freeze: Optional[str] = None, rejectionVelocities: str = "reverse",
                  segmentOrder: Optional[str] = None, driver: Optional["NCMCDriver"] = None) -> None:
         if not (freeze is None or isinstance(freeze, str)) or freeze not in FREEZE_SELECTIONS:
             raise ValueError(f"Unknown freeze selection {freeze!r}; expected 'solute', 'titratable', or None.")

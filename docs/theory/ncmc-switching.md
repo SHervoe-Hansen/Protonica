@@ -28,7 +28,7 @@ can respond. A switch alternates between two operations:
 1. **Perturbation.** Advance $\lambda_k \to \lambda_{k+1}$ and update the parameters, holding the
    coordinates fixed at $x_k$.
 2. **Propagation.** Run a few steps of molecular dynamics at the new $\lambda_{k+1}$, relaxing the
-   coordinates $x_k \to x_{k+1}$ (by default only the solvent moves, while the solute is held fixed).
+   coordinates $x_k \to x_{k+1}$ (all of them, unless the engine is told to hold a part of the system fixed).
 
 It begins and ends with half a propagation, so that it is the same sequence when it is read backwards.
 (`segmentOrder="perturb-first"` begins with a perturbation instead; the equations below hold for both.)
@@ -102,9 +102,10 @@ its momenta reversed, so the reverse switch is the exact time-reversal of the fo
 conversions and the reversal in the structural integrator's variables are in {doc}`ncmc-detailed-balance`). Second, each segment propagates half its steps before the perturbation and half
 after it, so that the sequence of propagations read backwards is the same sequence and the reversed
 protocol retraces the forward switch exactly; a segment that perturbs first retraces it only up to one
-propagation block shifted by one segment (see {doc}`ncmc-detailed-balance`). Third, the titrating
-residues are held fixed throughout the switch, so the geometry that defines the proposal is identical
-in the forward and reverse directions. With all three in place, the switch length is only a question
+propagation block shifted by one segment (see {doc}`ncmc-detailed-balance`). Third, the proposal is as likely in
+the one direction as in the other. That of a single site does not depend on the geometry. A proton transfer pairs
+neighbors, so it is proposed only where the titrating residues are held fixed throughout the switch
+({doc}`move-selection`). With all three in place, the switch length is only a question
 of efficiency. A longer switch dissipates less work and
 is accepted more often, a shorter switch is cheaper, and both sample the same constant-pH ensemble.
 The full detailed-balance derivation, for the deterministic switch used here, is set out in

@@ -4,8 +4,8 @@
 
 A constant-pH run interleaves two samplers. Structural MD propagates ordinary dynamics at fixed
 protonation, using integrator 0 with all atoms mobile. An NCMC titration sweep then lets every titratable
-site attempt one change of protonation state, each through a short nonequilibrium switch during which,
-by default, only the solvent relaxes. (With the {doc}`hybrid engine <hybrid-solvent>` each attempt is
+site attempt one change of protonation state, each through a short nonequilibrium switch in which the
+protein and the solvent relax with the charges. (With the {doc}`hybrid engine <hybrid-solvent>` each attempt is
 decided instead in Generalized Born and applied instantly; everything on this page holds for both.)
 
 Each sampler has a verb of its own, and a third alternates them:
@@ -45,8 +45,8 @@ in a loop, is a sweep every 250 steps counted from wherever the loop starts.
 </figure>
 ```
 
-A sweep visits every site exactly once. A site with no titrating neighbor changes state on its own,
-whereas a neighboring pair may instead exchange a proton (see {doc}`titration-settings`). Each attempt is
+A sweep visits every site exactly once, and each changes state on its own. (Neighbors can exchange a proton
+instead, if they are asked to: see {doc}`titration-settings`.) Each attempt is
 accepted or rejected by the semi-grand {doc}`acceptance criterion <../theory/acceptance-criterion>`. The
 protonation states are written to the protonation log by a reporter, described
 [below](#setting-the-ph-and-running).
@@ -165,9 +165,8 @@ p$K_\mathrm{a}$ favors (see {doc}`protonation-states`); it is not the pH of the 
 {meth}`~protonica.modeller.CpHModeller.getTitrationSites` returns the sites in the order of the
 residues, each with the atom indices of the structure as it is at the call, which is why it comes after
 the last change to the structure, here after `addSolvent`. The simulation
-is built with the default engine, `NCMCEngine()`, which holds the protein fixed during each switch so
-that only the water responds (`freeze="solute"`). The engine's other settings, and how to pass one,
-are described in {doc}`titration-settings`.
+is built with the default engine, `NCMCEngine()`, whose switches take 40 ps and let every atom relax. The
+engine's settings, and how to pass one, are described in {doc}`titration-settings`.
 
 ## Setting the pH and running
 

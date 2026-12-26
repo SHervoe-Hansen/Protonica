@@ -52,12 +52,10 @@ system = forcefield.createSystem(modeller.topology, nonbondedMethod=PME,
 system.addForce(MonteCarloBarostat(1.0*bar, temperature))
 integrator = LangevinMiddleIntegrator(temperature, 1.0/picosecond, 2.0*femtoseconds)
 
-# The simulation. All atoms move while a switch changes the charges of a site (freeze=None), which gives the
-# highest acceptance. It is exact for moves of one site, so the moves that pass a proton between two sites are
-# off (pairProbability=0.0). Reference energies of your own would be given as referenceEnergies="my_table.json".
+# The simulation. In every sweep each site attempts a switch to another state, 40 ps in which its charges change and
+# all atoms follow. Reference energies of your own would be given as referenceEnergies="my_table.json".
 sites = modeller.getTitrationSites()
 simulation = CpHSimulation(modeller.topology, system, integrator, sites, pH=pH, titrationInterval=titrationInterval,
-                           engine=NCMCEngine(freeze=None), moveSet=MoveSet(pairProbability=0.0),
                            state=restart if continued else None)
 print(f"Lysozyme at pH {pH:g}: {system.getNumParticles()} atoms, {len(sites)} titratable sites, "
       f"seed {simulation.seed}, from step {simulation.currentStep}")
