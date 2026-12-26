@@ -62,9 +62,10 @@ why. Logs that were written before Protonica recorded the offset have to be told
 - `4LYT_cphmd.pdb` uses the AMBER constant-pH residue names (`AS4`, `GL4`, `HIP`). OpenMM's `PDBFile` does not
   know the first two and leaves such residues without bonds; `CpHModeller` gives them theirs. A structure with
   the usual names (`ASP`, `GLU`, `HIS`) works as well: `addTitratableHydrogens` renames what it titrates.
-- The experimental reference pKa in `REFERENCE_PKA` (`analyze_hewl.py`) are approximate literature
-  values. Check them before you draw conclusions, those of the acids and His15 for example against Webb et al.
-  (*Proteins* 2011, **79**, 685).
+- The experimental pKa in `REFERENCE_PKA` (`analyze_hewl.py`) are those of Webb et al. (*Proteins* 2011, **79**,
+  685), measured by NMR, for the acids and His15, and those of Kuramitsu and Hamaguchi (*J. Biochem.* 1980, **87**,
+  1215) for the tyrosines. The lysines are left without one: they titrate above the last pH of these runs, as do Tyr20
+  and Tyr53, and a pKa that is fitted out there says little.
 - All 18 sites are visited in every sweep, which runs about ten switches of 40 ps. The 2000 sweeps of
   `run_hewl.py` are therefore 0.8 µs of dynamics at each pH, and take more than a day on a GH200 GPU. For a
   first try, lower `productionSweeps` at the top of the script, and look at the acceptance rate that it reports

@@ -196,7 +196,8 @@ version of the code. The first of these (2026) is a constant-pH titration of hen
 
 ## Citing
 
-If you use Protonica, please cite it (see [`CITATION`](CITATION)).
+Protonica has no paper of its own yet. Until it has one, please cite the software, and OpenMM with it:
+[`CITATION`](CITATION) has the text for both, and a BibTeX entry.
 
 ## License
 

@@ -24,12 +24,10 @@ import sys
 
 from protonica import TitrationCurves
 
-# Experimental HEWL pKa -- APPROXIMATE literature values, keyed by residue sequence number. They are a
-# convenience reference for the comparison table/plot ONLY: check or replace them before drawing
-# conclusions. Those of the acids and His15 are NMR values, the ones that ../protein_ph_remd/README.md
-# lists as well; a paper to check them against is Webb et al., Proteins 2011, 79, 685. Values above ~10
-# (Tyr20, Tyr53) are at or beyond the last pH of the runs and are especially uncertain; Lys per-residue
-# pKa are not reliably resolved individually and are left as None. Edit freely.
+# Experimental pKa of hen egg-white lysozyme by residue number, for the table and the plot. Those of the acids
+# and of His15 were measured by NMR: Webb et al., Proteins 2011, 79, 685. Those of the tyrosines are from
+# Kuramitsu and Hamaguchi, J. Biochem. 1980, 87, 1215. Tyr20, Tyr53 and the lysines (10.3 to 10.8 in the second
+# paper) titrate above the last pH of the runs, where a fitted pKa says little; the lysines have no value here.
 REFERENCE_PKA = {
     7: 2.6, 15: 5.5, 18: 2.8, 20: 10.3, 23: 9.8, 35: 6.1, 48: 1.4, 52: 3.6,
     53: 12.1, 66: 1.2, 87: 2.2, 101: 4.5, 119: 3.5,
@@ -59,8 +57,8 @@ def main(argv=None):
     curves.writeCSV(f"{prefix}_titration.csv")
     curves.writeJSON(f"{prefix}_pka.json", REFERENCE_PKA,
                       report="Protonica HEWL titration -- fitted pKa",
-                      reference_pKa_note="APPROXIMATE NMR-literature values; verify/replace "
-                                         "(see REFERENCE_PKA).")
+                      reference_pKa_note="Webb et al., Proteins 2011, 79, 685 (acids, His15); Kuramitsu and "
+                                         "Hamaguchi, J. Biochem. 1980, 87, 1215 (tyrosines)")
     wrote = [f"{prefix}_titration.csv", f"{prefix}_pka.json"]
     if curves.plot(f"{prefix}_titration_curves.png", REFERENCE_PKA, title="HEWL titration curves"):
         wrote.append(f"{prefix}_titration_curves.png")
