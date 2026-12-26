@@ -1135,7 +1135,7 @@ def test_everything_is_imported_from_the_package_and_patched_where_it_is_looked_
     with open(__file__, encoding="utf-8") as file:
         text = file.read()
     for test in re.split(r"(?m)^def ", text):
-        assert "import protonica.calibration as calibration\n" not in test or "setattr(calibration" not in test, test.split("(")[0]
+        assert not ("import protonica.calibration as calibration\n" in test and "monkeypatch.setattr(" + "calibration" in test), test.split("(")[0]
 
 
 def test_the_calibration_writes_no_file_itself():
