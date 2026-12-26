@@ -24,11 +24,12 @@ the subscript so that the direction stays visible where its sign enters an accep
 denote one number and are used interchangeably below, with the subscript retained wherever the direction
 is at issue.
 
-In this model the (de)protonation is a pure charge transformation. The Lennard-Jones $\sigma$ and
-$\epsilon$ are identical across states, because the dummy protons are charge-free point sites, so there
-is no softcore and no endpoint singularity. Consequently $\Delta G_\text{ref}$ is the clean
-electrostatic *charging* free energy along the same linear-charge path the {doc}`NCMC switch
-<ncmc-switching>` drives.
+In this model every atom exists in every state, a proton that has left as a dummy without charge, so the
+(de)protonation is a change of parameters. In amber10 only the charges change. In ff19SB a few atoms change their type
+as well, and with it their Lennard-Jones and bonded parameters. A proton that gains or loses its Lennard-Jones well sits
+inside that of the atom it is bonded to, so there is no softcore and no endpoint singularity.
+$\Delta G_\text{ref}$ is the free energy of that change along the straight path the {doc}`NCMC switch
+<ncmc-switching>` drives. As the charges make up nearly all of it, it is called the *charging* free energy below.
 
 ## The environmental correction and the acceptance criterion
 
@@ -71,9 +72,10 @@ overlap and an honestly large error rather than as a deceptively tight pairwise 
 BAR estimate on the same frames is returned as a cross-check.
 
 Because a single proton carries charge, the $\lambda$ path changes the net charge of the box, and the
-value therefore depends on how that net charge is treated under particle-mesh Ewald. The shipped
-calibration uses the uniform Ewald neutralizing background, the treatment described in
-{doc}`../guide/net-charge`.
+value therefore depends on how that net charge is treated under particle-mesh Ewald, and on the box: on the number of
+water molecules per volume in it above all. The shipped calibration uses the uniform Ewald neutralizing background, in
+boxes of 2.3 nm. {doc}`../guide/net-charge` describes the treatment, and the offset that it has in the box of a
+protein.
 
 ## Combining microstates under one experimental pKa
 
@@ -155,8 +157,7 @@ $\mathrm{p}K_a$ of the channel whatever the populations of the other forms are.
 
 Because $\Delta G_\text{ref}$ depends on the solvent model, it must be calibrated per force field and
 water model. Protonica ships values calibrated for amber10/TIP3P and for ff19SB/OPC under the default
-Ewald-background scheme, so runs on those combinations are quantitative as delivered. Any other force field or water model
-is calibrated in the same way.
+Ewald-background scheme. Any other force field or water model is calibrated in the same way.
 
 ```{note}
 For the side chains the oxygen-swap check is an exact null and therefore the calibration's sharpest

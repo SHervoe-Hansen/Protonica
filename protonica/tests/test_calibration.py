@@ -52,6 +52,7 @@ from protonica.calibration import (
     titratableProtonName,
     titrationFraction,
     _block_resample,
+    _equilibrateAndPin,
     _integrated_autocorr_time,
     _validate_and_refine,
     _window_delta,
@@ -103,6 +104,44 @@ def test_bar_forward_only_falls_back_to_zwanzig():
     estimate, std = bar(w, [], numBootstrap=0)
     assert math.isnan(std)
     assert estimate == pytest.approx(-math.log(float(np.mean(np.exp(-w)))))
+
+
+def test_bar_weighs_the_two_sides_by_their_numbers_of_samples():
+    # Every sample of one side against a few of the other: the equation has ln(n_f/n_r) in it, and
+    # without that the estimate would be off by half of it, 2.3 here.
+    rng = np.random.default_rng(11)
+    dF, s = 2.0, 1.0
+    w_f = rng.normal(dF + 0.5 * s * s, s, size=100000)
+    w_r = rng.normal(-dF + 0.5 * s * s, s, size=1000)
+    assert bar(w_f, w_r)[0] == pytest.approx(dF, abs=0.03)
+    assert bar(w_r, w_f)[0] == pytest.approx(-dF, abs=0.03)
+
+
+def test_bar_of_work_that_is_not_a_number_is_not_a_number(recwarn):
+    # (It was -1000, the edge of the bracket of the search.)
+    for forward, reverse in (([1.0, math.nan], [0.5]), ([1.0], [math.nan, 0.5])):
+        assert all(math.isnan(value) for value in bar(forward, reverse, numBootstrap=5))
+    assert not recwarn.list
+
+
+def test_bar_tells_of_states_that_do_not_overlap(recwarn):
+    # Every work 60 to 80 kT either way: each value between solves the equation, for the samples as
+    # for every resample of them, so what comes out is 0.0 +/- 0.0.
+    rng = np.random.default_rng(3)
+    apart = rng.uniform(60.0, 80.0, 40)
+    assert bar(apart, apart, numBootstrap=10, rng=rng) == (0.0, 0.0)
+    (told,) = recwarn.list
+    assert told.category is RuntimeWarning and told.filename == __file__
+    assert re.search(r"The two states hardly overlap \([\d.e-]+, on a scale from 0 to 1\)", str(told.message))
+    recwarn.clear()
+    bar(rng.normal(0.5, 1.0, 50), rng.normal(0.5, 1.0, 50), numBootstrap=10, rng=rng)
+    assert not recwarn.list
+
+
+def test_bar_has_no_error_for_one_sample_a_side():
+    # Every resample of one sample is that sample, and the spread of their estimates is zero.
+    assert math.isnan(bar([1.0], [0.0], numBootstrap=20)[1])
+    assert bar([1.0, 2.0], [0.0], numBootstrap=20, rng=np.random.default_rng(1))[1] > 0.0
 
 
 def test_bar_reverse_only_falls_back_to_zwanzig():
@@ -396,8 +435,9 @@ def test_calibrate_reference_energies_driver_end_to_end(tmp_path):
     solvation = {"padding": 1.0, "nonbondedCutoff": 1.0, "minimizeIterations": 15}
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)        # every label is found in the data
+        # (at the density of the built box: this one is too small to shrink around its cutoff)
         table = calibrateReferenceEnergies({"CYS": pdbs["CYS"]}, forcefieldFiles=[_XML, "tip3p.xml"],
-                                           protocol=protocol, solvation=solvation, verbose=False)
+                                           protocol=protocol, pressure=None, solvation=solvation, verbose=False)
     assert isinstance(table, ReferenceEnergies)
     assert table.getResidues() == ["CYS"] and table.getChannels("CYS") == ["default"]
     cal = table.getChannelCalibration("CYS")
@@ -430,7 +470,7 @@ def test_calibrate_reference_energies_with_validation():
     table = calibrateReferenceEnergies(
         {"CYS": pdbs["CYS"]},
         forcefieldFiles=[_XML, "tip3p.xml"],
-        protocol=protocol,
+        protocol=protocol, pressure=None,
         validate=True, refineRounds=1,
         # Pin a cheap NCMC switch (the shipped default is the ~40 ps 400x50 protocol) so this
         # wiring test stays fast; it checks the fraction/refine plumbing, not acceptance.
@@ -441,9 +481,10 @@ def test_calibrate_reference_energies_with_validation():
     cal = table.getChannelCalibration("CYS")
     assert math.isfinite(cal.deltaG)                                    # B
     assert cal.fractionProtonated is not None and 0.0 <= cal.fractionProtonated <= 1.0  # A
-    assert cal.deltaGRefined is not None and math.isfinite(cal.deltaGRefined)
+    # refined, unless the six samples were all in one form
+    assert (cal.deltaGRefined is None) == (cal.fractionProtonated in (0.0, 1.0))
     assert cal.pKa == pytest.approx(8.5)                                 # CYS pKa
-    assert table.getReferenceEnergy("CYS") == cal.value == cal.deltaGRefined      # refined is the answer
+    assert table.getReferenceEnergy("CYS") == cal.value                  # the answer
 
 
 def test_the_validation_run_is_dynamics_and_then_a_sweep_for_every_sample():
@@ -574,7 +615,7 @@ def test_each_channel_of_a_histidine_is_refined_to_its_right_value(off, order):
     ("HIP", "HE2", [0, 0, 0, 1, 1, 1, 1, 2], 3 / 7),       # HIP and HID; HIE is neither
     ("HIP", "HD1", [1, 1, 1], math.nan),
 ])
-def test_a_channel_is_judged_by_the_samples_in_its_own_two_forms(residue, key, states, fraction):
+def test_a_channel_is_judged_by_the_samples_in_its_own_two_forms(recwarn, residue, key, states, fraction):
     simulation = _Titrated(residue, lambda _simulation: states)
     transform, = identifyTransformations(simulation.titrationSites[0], [key])
     protocol = CalibrationProtocol(validationIterations=len(states))
@@ -589,7 +630,31 @@ def test_a_channel_is_judged_by_the_samples_in_its_own_two_forms(residue, key, s
         rt = (u.MOLAR_GAS_CONSTANT_R * kelvin * u.kelvin).value_in_unit(u.kilojoule_per_mole)
         step = 0.0 if math.isnan(fraction) else rt * math.log(fraction / (1.0 - fraction))
         assert found.value == pytest.approx(2.0 + rounds * step) and simulation.inForce == {key: found.value}
-        assert (found.deltaGRefined is None) == (rounds == 0)
+        assert (found.deltaGRefined is None) == (rounds == 0 or math.isnan(fraction))
+    assert bool(recwarn.list) == math.isnan(fraction)                         # (what: in the next test)
+
+
+@pytest.mark.parametrize("state, form", [(0, "the protonated form alone"), (1, "the deprotonated form alone")])
+def test_a_channel_found_in_one_form_only_is_not_called_refined(state, form):
+    # All or nothing does not say how far the estimate is off. The value was the estimate and was called
+    # refined all the same. A later round that finds both forms goes on from the estimate.
+    rounds = [[state] * 4, [0, 0, 0, 1]]
+    simulation = _Titrated("LYS", lambda _simulation: rounds.pop(0))
+    transform, = identifyTransformations(simulation.titrationSites[0], ["default"])
+    protocol = CalibrationProtocol(validationIterations=4)
+
+    def refined(numRounds):
+        return _validate_and_refine(simulation, transform, 2.0, 0.1, 5.0, 298.15 * u.kelvin, protocol, 0, numRounds)
+
+    with pytest.warns(RuntimeWarning, match=re.escape(
+            f"LYS:default was not refined: its titration at pH = pKa found {form} in 4 samples, which does not "
+            f"tell how far 2.00 kJ/mol is off.")):
+        found = refined(1)
+    assert found.deltaGRefined is None and found.value == 2.0 == simulation.inForce["default"]
+    assert found.fractionProtonated == 1.0 - state
+    found = refined(1)
+    rt = (u.MOLAR_GAS_CONSTANT_R * 298.15 * u.kelvin).value_in_unit(u.kilojoule_per_mole)
+    assert found.value == found.deltaGRefined == pytest.approx(2.0 + rt * math.log(3.0))
 
 
 _TINY = dict(numWindows=3, equilibrationSteps=2, productionSteps=4, sampleInterval=2, numBootstrap=0,
@@ -612,10 +677,10 @@ def test_calibrate_reference_energies_of_another_force_field(tmp_path):
         warnings.simplefilter("error", UserWarning)
         table = calibrateReferenceEnergies(
             {"CYS": pdbs["CYS"]}, forcefieldFiles=[str(other), "tip3p.xml"], forcefield="other",
-            protocol=CalibrationProtocol(**_TINY), validate=True, refineRounds=1,
+            protocol=CalibrationProtocol(**_TINY), pressure=None, validate=True, refineRounds=1,
             solvation=dict(_CHEAP_SOLVATION), verbose=False)
     cal = table.getChannelCalibration("CYS")
-    assert math.isfinite(cal.deltaG) and cal.deltaGRefined is not None
+    assert math.isfinite(cal.deltaG) and cal.fractionProtonated is not None
     assert (table.forcefield, table.waterModel) == ("other", "tip3p")
 
 
@@ -748,6 +813,45 @@ def test_the_table_of_a_calibration_says_what_it_was_calibrated_for(monkeypatch,
     assert table.asDict()["residues"] == {"CYS": {"default": 2.0}, "HIP": {"HD1": 2.0, "HE2": 2.0}}
     for residue, proton in (("CYS", None), ("HIP", "HD1"), ("HIP", "HE2")):
         assert table.getChannelCalibration(residue, proton) == ChannelCalibration(2.0, 0.1)
+
+
+@pytest.mark.parametrize("given, bar_", [({}, 1.0), ({"pressure": 2.0 * u.atmosphere}, 2.0265), ({"pressure": 0.5}, 0.5),
+                                         ({"pressure": None}, None)])
+def test_compounds_are_sampled_at_one_bar_unless_told_otherwise(monkeypatch, given, bar_):
+    # The box as addSolvent packs it is 6 to 8 % too loose, which a table that nobody warned of would have
+    # in it: 4.6 kJ/mol for cysteine.
+    import protonica.calibration as calibration
+
+    class Built(Exception):
+        pass
+
+    def build(_source, _forcefield, **settings):
+        raise Built(settings["pressure"])
+
+    monkeypatch.setattr(calibration, "buildSolvatedModelCompound", build)
+    with pytest.raises(Built) as asked:
+        calibrateReferenceEnergies({"CYS": discoverModelCompounds()["CYS"]}, [_XML, "tip3p.xml"], verbose=False,
+                                   **given)
+    assert asked.value.args == (bar_ if bar_ is None else pytest.approx(bar_),)
+
+
+@pytest.mark.parametrize("wrong, error, message", [
+    ({"solvation": {"pressure": 1.0}}, TypeError, "pressure: not in solvation=, but as an argument of "
+                                                  "calibrateReferenceEnergies itself."),
+    ({"solvation": {"ionicStrength": 0.1, "padding": 1.2, "neutralize": True, "temperature": 300.0, "platform": None,
+                    "platformProperties": {}}}, TypeError,
+     "neutralize, temperature, ionicStrength, platform, platformProperties: not in solvation="),
+    ({"refineRounds": 2}, ValueError, "refineRounds=2: a value is refined with what its titration finds, so it needs "
+                                      "validate=True."),
+    ({"refineRounds": -1, "validate": True}, ValueError, "refineRounds=-1: the number of rounds cannot be negative."),
+    ({"pressure": 300.0 * u.kelvin}, TypeError, "pressure"),
+])
+def test_a_calibration_refuses_what_it_would_ignore_before_it_builds_anything(monkeypatch, wrong, error, message):
+    import protonica.calibration as calibration
+    monkeypatch.setattr(calibration, "buildSolvatedModelCompound", None)
+    with pytest.raises(error, match=re.escape(message)):
+        calibrateReferenceEnergies({"CYS": discoverModelCompounds()["CYS"]}, [_XML, "tip3p.xml"], verbose=False,
+                                   **wrong)
 
 
 def test_the_table_holds_the_refined_value_of_a_channel_that_was_validated(monkeypatch):
@@ -1009,12 +1113,14 @@ def test_calibrate_reference_energies_of_a_structure_with_two_sites(tmp_path):
         app.PDBFile.writeFile(modeller.topology, modeller.positions, handle)
     table = calibrateReferenceEnergies(
         {"CYS_LYS": str(path)}, forcefieldFiles=[_XML, "tip3p.xml"],
-        protocol=CalibrationProtocol(**_TINY), validate=True, refineRounds=1,
+        protocol=CalibrationProtocol(**_TINY), pressure=None, validate=True, refineRounds=1,
         solvation=dict(_CHEAP_SOLVATION), verbose=False)
     assert table.getResidues() == ["CYS", "LYS"]
     for residue in ("CYS", "LYS"):
         cal = table.getChannelCalibration(residue)
-        assert math.isfinite(cal.deltaG) and cal.deltaGRefined is not None
+        assert math.isfinite(cal.deltaG)
+        # refined, unless the six samples were all in one form
+        assert (cal.deltaGRefined is None) == (cal.fractionProtonated in (0.0, 1.0))
 
 
 # --- which sites a model compound gets ------------------------------------------------------
@@ -1110,6 +1216,85 @@ def test_a_model_compound_without_a_site_is_refused_before_it_is_solvated(monkey
                 _sites_of(app.PDBFile(structure), **selection)
         assert len(told) == notes
     assert solvated == []
+
+
+def _pinned(volumes, steps, interval, box):
+    """
+    Two diatomic molecules in a box whose volume the ``step`` of a stand-in sets to each of ``volumes`` in
+    turn (after the first call, which is the first half of the equilibration), and what
+    ``_equilibrateAndPin`` makes of them: the Context, the barostat, the calls of ``step`` and the positions
+    before and after.
+    """
+    import types
+    system, cutoff = mm.System(), mm.NonbondedForce()
+    cutoff.setNonbondedMethod(mm.NonbondedForce.CutoffPeriodic)
+    for _ in range(4):
+        system.addParticle(16.0)
+        cutoff.addParticle(0.0, 0.1, 0.0)
+    for a, b in ((0, 1), (2, 3)):
+        system.addConstraint(a, b, 0.1)
+        cutoff.addException(a, b, 0.0, 0.1, 0.0)
+    system.addForce(cutoff)
+    barostat = mm.MonteCarloBarostat(1.0 * u.bar, 300.0 * u.kelvin, interval)
+    system.addForce(barostat)
+    box = np.array(box, dtype=float)
+    system.setDefaultPeriodicBoxVectors(*(box * u.nanometer))
+    context = mm.Context(system, mm.VerletIntegrator(0.001), Platform.getPlatformByName("Reference"))
+    before = np.array([[0.5, 0.5, 0.5], [0.6, 0.5, 0.5], [2.0, 1.0, -4.0], [2.0, 1.1, -4.0]])
+    context.setPositions(before * u.nanometer)
+    calls, left = [], [volumes[0], *volumes]
+
+    def step(count):
+        calls.append(count)
+        scale = (left.pop(0) / abs(np.linalg.det(box))) ** (1.0 / 3.0)
+        context.setPeriodicBoxVectors(*(scale * box * u.nanometer))
+
+    _equilibrateAndPin(types.SimpleNamespace(context=context, step=step), barostat, steps)
+    assert left == []
+    after = context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer)
+    return context, barostat, calls, before, after
+
+
+@pytest.mark.parametrize("box", [np.diag([3.0, 3.0, 3.0]), [[3.0, 0, 0], [1.0, 2.9, 0], [-1.0, 1.4, 2.6]]],
+                         ids=["cube", "triclinic"])
+def test_a_pinned_box_has_its_mean_volume_over_the_second_half_of_the_equilibration(box):
+    # It had the volume of the last step, one draw from a distribution that is 1.3 % wide in the box of a
+    # compound: 0.9 kJ/mol in the reference energy of cysteine, for the whole calibration.
+    context, barostat, calls, before, after = _pinned([30.0, 31.0, 35.0, 36.0], steps=31, interval=4, box=box)
+    assert calls == [16, 4, 4, 4, 3]                                    # what is left over is run as well
+    state = context.getState()
+    assert state.getPeriodicBoxVolume().value_in_unit(u.nanometer**3) == pytest.approx(33.0)
+    vectors = state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(u.nanometer)
+    assert vectors == pytest.approx(np.array(box) * (33.0 / abs(np.linalg.det(box))) ** (1 / 3))   # its shape
+    # Every molecule goes with the box as a whole: its centre is scaled from the last volume, its bond is not.
+    for a, b in ((0, 1), (2, 3)):
+        assert after[a] + after[b] == pytest.approx((before[a] + before[b]) * (33.0 / 36.0) ** (1 / 3))
+        assert after[b] - after[a] == pytest.approx(before[b] - before[a])
+    assert barostat.getFrequency() == 0
+
+
+def test_a_box_is_not_pinned_without_an_equilibration():
+    with pytest.raises(ValueError, match="pinBoxAfterEquilibration keeps the box at its mean volume over the equilibration, "
+                                         "so it needs equilibrationSteps"):
+        buildSolvatedModelCompound(object(), object(), pressure=1.0, pinBoxAfterEquilibration=True)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("pinned", [True, False])
+def test_the_box_of_a_compound_relaxes_and_can_be_pinned(pinned):
+    simulation = buildSolvatedModelCompound(
+        amber_input("CYS"), CpHForceField(_XML, "tip3p.xml"), minimizeIterations=25, seed=5,
+        pressure=1.0 * u.bar, barostatInterval=5, equilibrationSteps=300, pinBoxAfterEquilibration=pinned,
+        referenceEnergies=ReferenceEnergies())
+
+    def volume():
+        return simulation.context.getState().getPeriodicBoxVolume().value_in_unit(u.nanometer**3)
+
+    start = volume()
+    assert start < 0.999 * 2.4**3                                       # the box as addSolvent packs it
+    simulation.step(100)
+    assert (volume() == start) is pinned
+    assert math.isfinite(simulation.context.getState(getEnergy=True).getPotentialEnergy()._value)
 
 
 def test_the_hydrogens_of_a_model_compound_are_placed_on_its_platform(monkeypatch):
@@ -1292,6 +1477,25 @@ def test_mbar_recovers_multistate_free_energies():
     assert (f[-1] - f[0]) == pytest.approx(dF, abs=0.1)
 
 
+def test_mbar_weighs_every_state_by_its_number_of_samples():
+    # The windows of a ladder need not be equally long, and a state may have no samples at all: its
+    # free energy then comes from those of the others.
+    rng = np.random.default_rng(12)
+    counts, x_k, c_k = [20000, 200, 0, 6000], np.array([0.0, 1.0, 1.5, 2.0]), np.array([0.0, 1.0, 1.7, -0.5])
+    x = np.concatenate([rng.normal(x_k[k], 1.0, n) for k, n in enumerate(counts)])
+    u_kn = 0.5 * (x[None, :] - x_k[:, None]) ** 2 + c_k[:, None]
+    f = mbar(u_kn, counts)
+    assert f == pytest.approx(c_k, abs=0.05)
+    assert mbarWeights(u_kn, counts, f).sum(axis=1) == pytest.approx(np.ones(4), abs=1e-5)
+
+
+def test_mbar_of_one_sampled_state_is_the_exponential_average():
+    # The state that was not sampled counted as if it had been, once: 2.47 for 2.41 with 20 samples.
+    w = np.random.default_rng(0).normal(3.0, 1.0, 20)
+    f = mbar(np.array([np.zeros(20), w]), [20, 0])
+    assert f[1] == pytest.approx(-math.log(np.mean(np.exp(-w))), abs=1e-6) == pytest.approx(bar(w, [])[0], abs=1e-6)
+
+
 def test_mbar_gauge_and_weights_normalized():
     u_kn, N_k, _ = _gaussian_ladder(5, spread=2.0, tilt=1.0, n=3000, seed=2)
     f = mbar(u_kn, N_k)
@@ -1397,6 +1601,29 @@ def test_charging_free_energy_mbar_uncertainty_path_populates_diagnostics():
     assert res.nEffMin > 0.0
     assert 0.0 < res.overlapMin < 1.0                       # a genuine cosine overlap, not the 1.0 default
     assert res.barDeltaG == pytest.approx(res.deltaG, abs=5.0)   # BAR cross-check tracks MBAR
+
+
+@pytest.mark.parametrize("frames, block, told", [
+    (12, 3, None),
+    (11, 3, "The windows are too short for a standard error: 11 frames in each, in blocks of 3 that may be "
+            "correlated. The one reported is too small. Take more samples (CalibrationProtocol.productionSteps)."),
+    (1, 2, "The windows are too short for a standard error: 1 frames in each, in blocks of 2 that may be "
+           "correlated. The one reported is too small. Take more samples (CalibrationProtocol.productionSteps)."),
+])
+def test_a_window_too_short_for_its_standard_error_is_told_of(monkeypatch, recwarn, frames, block, told):
+    import protonica.calibration as calibration
+    monkeypatch.setattr(calibration, "_integrated_autocorr_time", lambda _series: block / 2.0)
+    sim, _nb = _toy_charge_sim(q_prot=(0.3, 0.3), q_deprot=(0.0, 0.0), r=0.4)
+    protocol = CalibrationProtocol(numWindows=4, equilibrationSteps=0, productionSteps=frames, sampleInterval=1,
+                                   numBootstrap=8, seed=1)
+    result = chargingFreeEnergyMBAR(sim, 0, 1, protocol)
+    assert (result.framesPerWindow, result.blockLength) == (frames, block)
+    assert math.isnan(result.std) if frames == 1 else result.std > 0.0       # (one frame: 0.00 before)
+    said = [(w.category, w.filename, str(w.message)) for w in recwarn.list if "too short" in str(w.message)]
+    assert said == ([] if told is None else [(RuntimeWarning, __file__, told)])
+    recwarn.clear()
+    chargingFreeEnergyMBAR(sim, 0, 1, protocol, numBootstrap=0)               # no error is asked for
+    assert not [w for w in recwarn.list if "too short" in str(w.message)]
 
 
 def test_windows_without_overlap_leave_the_free_energy_undetermined():

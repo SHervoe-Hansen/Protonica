@@ -11,7 +11,8 @@ of moves, and the nonequilibrium switch. {doc}`protonation-states` explains what
 read or preset them. {doc}`force-fields` explains how the protonation states are declared
 in any force field, with Amber ff19SB as the worked example. {doc}`calibration` fits $\Delta G_\text{ref}$ to a
 force field and water model, which is the prerequisite for quantitative pKa. {doc}`net-charge` covers how the
-net-charge change from (de)protonation is handled under Ewald. {doc}`hybrid-solvent` describes the alternative to
+net-charge change from (de)protonation is handled under Ewald, and the offset that it gives the pKa of a protein.
+{doc}`hybrid-solvent` describes the alternative to
 the nonequilibrium switch, Amber's hybrid scheme, which decides each move in Generalized Born and applies it
 instantaneously; it is a legacy engine. {doc}`anniversary` presents the systems put through the code
 each year on the project's birthday, of which year one is the HEWL titration.

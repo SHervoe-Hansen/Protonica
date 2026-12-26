@@ -1,15 +1,15 @@
 # Net-charge treatment
 
 ```{important}
-This page states the current default and the direction of development. The alternative scheme below is
-not yet implemented, and both will be documented more fully in a later release.
+The NCMC engine gives the pKa of a protein in explicit water too high, by about one unit for lysozyme with 1 nm of
+padding, unless the pH is corrected for the box. See [below](protein-box-offset) for the reason and the correction.
 ```
 
 Removing or adding a proton changes the net charge of the simulation box, and under particle-mesh Ewald
-that change must be accounted for. Protonica currently relies on the uniform Ewald neutralizing
-background. The net charge is left in place and the Ewald sum supplies a compensating uniform
-background, with no explicit ion added. This is the `charge_accumulation` scheme, and it is the
-calibrated default (see {doc}`calibration` and {doc}`titration-settings`).
+that change must be accounted for. Protonica relies on the uniform neutralizing background of the lattice
+sum: the net charge is left in place, and no ion is added for it. This is the `charge_accumulation` scheme,
+which the bundled reference energies were calibrated in (see {doc}`calibration` and
+{doc}`titration-settings`).
 
 The net charge that the box has when the run starts is set when it is built. With `neutralize=True`
 (OpenMM's default) {meth}`~protonica.modeller.CpHModeller.addSolvent` adds the ions that make it zero, and
@@ -19,7 +19,65 @@ prepared for (`pH=` of {meth}`~protonica.modeller.CpHModeller.addTitratableHydro
 carboxylates and its histidine start protonated, and eight at pH 7. With
 `neutralize=False` no such ions are added, and the background takes up the whole charge.
 
-A co-ion neutralization scheme, which keeps the box neutral with an explicit potassium ion that
-co-titrates as the proton is added or removed, is planned for a future version. Each approach has its
-own advantages and disadvantages, and both will be implemented and documented more fully in an upcoming
-release of Protonica.
+(protein-box-offset)=
+## The offset of a protein's box
+
+Under a lattice sum the electrostatic potential is zero on average over the whole box, whatever the box holds. The
+potential of a water molecule, averaged over the space around it, is negative, because its positive charges lie
+outside its negative one. The lattice sum makes up for that by raising the potential everywhere, the more so the
+more of the box is water. With $n$ water molecules per volume of the whole box, it is raised by
+
+$$
+\phi = \frac{\gamma\, n}{6\varepsilon_0}, \qquad \gamma = \sum_i q_i r_i^2 ,
+$$
+
+where the sum runs over the charges of the water model and $r_i$ is their distance from the oxygen.
+
+A deprotonation lowers the charge of the box by one, so its free energy contains $-\phi$. The reference energies come
+from small boxes that are almost all water. A protein takes the place of many water molecules, $n$ is smaller, and
+each deprotonation costs more than it should: the pKa of every site comes out too high, that of a base like that of
+an acid. As every proton costs the same too much, the result is that of a shifted pH. All the titration curves of
+the protein move along the pH axis by
+
+$$
+\Delta = \frac{\gamma\,(n_\text{cal} - n)}{6\varepsilon_0\, RT \ln 10} = c\,(n_\text{cal} - n),
+$$
+
+with $n_\text{cal}$ the value of $n$ in the boxes of the calibration, and keep their shape.
+
+| Bundled reference energies | $\gamma/6\varepsilon_0$ | $c$ at 298.15 K | $n_\text{cal}$ |
+|---|---|---|---|
+| amber10 in TIP3P | 2.224 kJ mol⁻¹ nm³ | 0.390 nm³ | 32.3 nm⁻³ |
+| ff19SB in OPC | 2.908 kJ mol⁻¹ nm³ | 0.509 nm³ | 32.6 nm⁻³ |
+
+A box of lysozyme with 1 nm of padding holds about 29.4 water molecules per nm³. Its pKa are 1.1 units too high, and a
+run at pH 7 shows the protein as it is at pH 5.9. The offset falls as the volume of the box grows, so twice the volume
+halves it. Protonica does not correct for it. In a box at its final density, it is
+
+```python
+waters = len([r for r in simulation.topology.residues() if r.name == "HOH"])
+volume = simulation.context.getState().getPeriodicBoxVolume().value_in_unit(nanometer**3)
+offset = 0.390*(32.3 - waters/volume)            # pH units; amber10 in TIP3P
+```
+
+Subtract it from the fitted pKa and from the pH of the curves, or run at a pH that is higher by it. The difference
+between the pKa of two sites in one box has none of it, nor has that of one site between two boxes of the same
+composition (a mutant, another salt concentration).
+
+The formula is the leading term. What it leaves out is the protein's own charges, the orientation of the water at its
+surface, and the size of the box. The last was measured for two compounds: between boxes of 2.3 nm, which the
+calibration has, and of 6 nm, the reference energy of cysteine rises by 1.9 kJ/mol beyond the formula and that of
+lysine falls by 0.7, which is 0.3 and 0.1 pKa units.
+
+The formula is that of Rocklin, Mobley, Dill and Hünenberger ([*J. Chem. Phys.* 2013, **139**,
+184103](https://doi.org/10.1063/1.4826261)), who call it the correction for discrete solvent. Huang, Chen, Wallace and
+Shen ([*J. Chem. Theory Comput.* 2016, **12**, 5411](https://pmc.ncbi.nlm.nih.gov/articles/PMC5713900)) apply it to
+constant-pH simulations in explicit water: with 1 nm of padding it lowers the pKa of the acids of lysozyme by 0.9 and
+that of its histidine by 0.8.
+
+The {doc}`hybrid engine <hybrid-solvent>` decides its moves by energies in implicit solvent, which have no such offset.
+
+## A co-ion
+
+A scheme that keeps the box neutral, with an ion that takes the opposite step in charge whenever a proton is added or
+removed, is planned. The offset is not in it, because the potential acts on the ion as it does on the site.

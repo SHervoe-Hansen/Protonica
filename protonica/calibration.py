@@ -14,11 +14,12 @@ This module implements the two halves of that calibration:
 
 * **Estimator (B)** -- :func:`calibrateSite`, built on :func:`chargingFreeEnergyMBAR` and
   :func:`macrostateChargingFreeEnergy` (with :func:`chargingFreeEnergy` / :func:`bar` as a
-  lower-level cross-check). Because the dummy-proton model changes only partial charges between
-  states (Lennard-Jones parameters are identical, verified per residue), the transformation is a
-  pure electrostatic charging along the SAME linear path the NCMC switch uses (the site's globals,
-  :meth:`protonica.offsets.ProtonationLambdas.interpolated`, scaled 1-4 exceptions included). No softcore, no
-  endpoint singularity. The free energy is estimated by equilibrium sampling at a ladder of lambda
+  lower-level cross-check). The dummy-proton model keeps every atom in every state, so the
+  transformation is a change of parameters along the SAME linear path the NCMC switch uses (the
+  site's globals, :meth:`protonica.offsets.ProtonationLambdas.interpolated`, scaled 1-4 exceptions
+  included): of the charges alone in amber10, and in ff19SB of the Lennard-Jones parameters and the
+  bonded terms of the few atoms whose type changes as well. There is no softcore and no endpoint
+  singularity. The free energy is estimated by equilibrium sampling at a ladder of lambda
   windows and the multistate Bennett acceptance ratio (:func:`mbar`); a channel represented by
   several protonated microstates (a carboxylate's four syn/anti x OD1/OD2 rotamers) is
   Boltzmann-combined into one macrostate reference energy. ``Delta G_ref`` is that charging free
@@ -30,11 +31,11 @@ This module implements the two halves of that calibration:
   protonated as in the deprotonated form of the channel; any residual bias is removed by a single
   self-consistent update.
 
-Scope note: net charge changes by +-1 in every transformation, so the estimate carries the
-usual periodic-box finite-size dependence. That is handled by using a large enough box -- or
-by matching the calibration and production boxes so the molecule-independent self-energy
-cancels in the pKa-relevant difference, or by the net-neutral co-ion scheme -- rather than by
-an explicit correction here. :func:`buildSolvatedModelCompound` prepares the solvated model-compound
+Scope note: the net charge changes by +-1 in every transformation, so the estimate depends on the
+box that it was made in: on the size of the box, and on the number of water molecules per volume of
+the whole box, which sets the potential of the water under a lattice sum. Neither is corrected for,
+here or in the simulation that uses the value ("Net-charge treatment" in the documentation gives the
+sizes). :func:`buildSolvatedModelCompound` prepares the solvated model-compound
 :class:`~protonica.cphsimulation.CpHSimulation` end-to-end (build sites -> solvate -> PME ->
 minimize) on any platform, so the whole workflow is runnable on a GPU.
 
@@ -92,7 +93,7 @@ from openmm import unit as u
 from ._quantities import inUnit
 from .cphforcefield import CpHForceField
 from .integrator import createCpHMDIntegrator
-from .modeller import CpHModeller
+from .modeller import TITRATABLE_NAME_MAP, CpHModeller
 from .moves import _macrostate_groups
 from .referenceenergies import ReferenceEnergies, forceFieldOf, waterModelOf
 from .titration_data import ProtonationState, TitrationSite, _toggling_protons
@@ -119,13 +120,13 @@ class CalibrationProtocol:
     ----------
     numWindows : int, default=12
         Number of lambda windows spanning the protonated (lambda=0) to deprotonated
-        (lambda=1) charge sets, evenly spaced. The pure-charge path is smooth, so a dozen
-        windows is usually plenty; raise if adjacent-window overlap (BAR uncertainty) is poor.
+        (lambda=1) state, evenly spaced. The path is smooth, so a dozen windows is usually
+        plenty; raise if the overlap of neighbouring windows is poor.
     equilibrationSteps : int, default=5000
         MD steps discarded at each window before sampling.
     productionSteps : int, default=20000
         MD steps sampled at each window; ``productionSteps // sampleInterval`` samples are
-        collected.
+        collected, and one where that is zero.
     sampleInterval : int, default=500
         MD steps between collected samples, i.e. the decorrelation gap. 500 steps is 1 ps at the
         2 fs timestep, comfortably above the 0.2 to 0.4 ps correlation time measured for a capped
@@ -143,8 +144,8 @@ class CalibrationProtocol:
         earns the assumption. For a capped residue in TIP3P the correlation time of the
         window-to-window energy difference is 0.2 to 0.4 ps, rising along the lambda path, so the
         default 1 ps interval sits a comfortable factor above it. The assumption is not load-bearing
-        either way: if it fails, the block bootstrap sees the correlation and widens the error bar
-        rather than reporting a confident wrong number.
+        either way: if it fails, the block bootstrap sees the correlation and widens the error bar,
+        as long as a window is several correlation times long (a warning says where one is not).
     validationIterations : int, default=2000
         Number of titration sweeps sampled by :func:`titrationFraction`.
     validationMDSteps : int, default=250
@@ -247,10 +248,11 @@ def buildSolvatedModelCompound(
     ionicStrength : openmm.unit.Quantity or float, default=0
         Added-salt ionic strength; a bare number is in mol/L.
     neutralize : bool, default=False
-        Whether ``addSolvent`` adds counter-ions to neutralize net charge. ``False`` suits the
-        uniform-background ("charge_accumulation") scheme, where the net charge is handled by
-        the Ewald background; set ``True`` (with ``positiveIon="K+"``) for the explicit co-ion
-        scheme.
+        Whether ``addSolvent`` adds ions for the net charge that the compound has in the first
+        state of its sites; one that starts neutral, as a protonated aspartic acid does, gets none.
+        The ions keep their charge when a site is titrated, so the charge of the box still changes
+        by one, and the uniform background of the lattice sum takes it up with either setting. (An
+        ion that takes the opposite step, the co-ion scheme, is not implemented.)
     positiveIon, negativeIon : str, default="Na+", "Cl-"
         Ion names for salt/neutralization.
     nonbondedCutoff : openmm.unit.Quantity or float, default=1.0 nm
@@ -269,12 +271,12 @@ def buildSolvatedModelCompound(
         ``maxIterations`` for the minimizer (``0`` = until convergence).
     pressure : openmm.unit.Quantity or float, optional
         Pressure (a bare number is in bar) for a ``MonteCarloBarostat`` added to the System before
-        the Context is built. ``None`` (the default) leaves the box at whatever density ``addSolvent``
-        packed, which is several percent under-packed and worth about 4.3 kJ/mol -- 0.75 pKa
-        units -- in the reference energy. Set it (1.0) to sample the lambda windows at constant
-        pressure. **A reference energy calibrated with a barostat is only comparable to a
-        production run that also has one**; the errors largely cancel when both sides carry
-        them, and fixing one alone is worse than fixing neither.
+        the Context is built. ``None`` (the default) leaves the box at the density that ``addSolvent``
+        packs, which is 6 to 8 % too low in the box of a compound. For a run at 1 bar the reference
+        energy of cysteine is then 4.6 kJ/mol (0.8 pKa units) too high, and that of lysine is not
+        changed. Set it (1.0) to sample the lambda windows at constant pressure; the density relaxes
+        in the first few picoseconds. **A reference energy calibrated at constant pressure is for
+        runs at constant pressure**, and one from a box as it was packed for runs in such a box.
     barostatInterval : int, default=25
         Steps between the barostat's volume-move attempts. Ignored without ``pressure``.
     equilibrationSteps : int, default=0
@@ -282,12 +284,12 @@ def buildSolvatedModelCompound(
         is relaxed and every lambda window starts from the same equilibrated box. With
         ``pressure`` set this is the constant-pressure relaxation; without it, plain NVT.
     pinBoxAfterEquilibration : bool, default=False
-        Disable the barostat once ``equilibrationSteps`` is done, so sampling runs at fixed
-        volume at the relaxed density. What must match between a calibration and the production
-        run that uses it is the density, not the ensemble -- at 1 bar the two free energies
-        differ by ``p dV``, about 0.0015 kJ/mol against a 4.3 kJ/mol density error -- so
-        relaxing at NPT and then pinning is a legitimate production protocol. Ignored without
-        ``pressure``.
+        Sample at constant volume: once ``equilibrationSteps`` is done, the box is set to its mean
+        volume over the second half of those steps and the barostat is switched off. What must match
+        between a calibration and the run that uses it is the density, not the ensemble (at 1 bar
+        the two free energies differ by ``p dV``, about 0.0015 kJ/mol). Give the mean some time: the
+        volume of a compound's box fluctuates by 1.3 %, worth 0.9 kJ/mol for cysteine, and its mean
+        over 50 ps is still off by 0.3 %, over 250 ps by 0.14 %. Ignored without ``pressure``.
     moveSet : MoveSet, optional
         The move set forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
         Required in practice for an engine that holds nothing fixed (``freeze=None``): the default
@@ -329,8 +331,9 @@ def buildSolvatedModelCompound(
     ValueError
         If the structure gets no titration site: ``residues`` and ``termini`` select nothing in it
         that titrates under the force field (a side chain the structure does not have, a terminus of
-        a force field without states for termini, or a terminus that was not asked for). It is
-        refused before anything is solvated.
+        a force field without states for termini, or a terminus that was not asked for), which is
+        refused before anything is solvated. If ``pinBoxAfterEquilibration`` is set with a
+        ``pressure`` and without ``equilibrationSteps``.
     TypeError
         If ``engine`` is not an engine, or ``residues`` or ``termini`` are not what
         :meth:`~protonica.modeller.CpHModeller.addTitratableHydrogens` takes.
@@ -346,6 +349,10 @@ def buildSolvatedModelCompound(
     nonbondedCutoff = inUnit(nonbondedCutoff, "nanometer", "nonbondedCutoff")
     ionicStrength = inUnit(ionicStrength, "molar", "ionicStrength")
     pressure = inUnit(pressure, "bar", "pressure", optional=True)
+    pinned = pinBoxAfterEquilibration and pressure is not None
+    if pinned and equilibrationSteps < 1:
+        raise ValueError("pinBoxAfterEquilibration keeps the box at its mean volume over the equilibration, so it "
+                         "needs equilibrationSteps; without them it would keep the density that addSolvent packs.")
 
     for xml in extraForcefieldFiles:
         forcefield.loadFile(xml)
@@ -359,8 +366,8 @@ def buildSolvatedModelCompound(
         raise ValueError(
             f"The model compound has no titration site: with residues={residues!r} and "
             f"termini={termini!r} nothing in the structure titrates under this force field. A side "
-            f"chain titrates when the force field has protonation states for its residue, and a "
-            f"chain terminus only when termini= asks for it.")
+            f"chain titrates when its residue is one of {sorted(TITRATABLE_NAME_MAP)} and the force "
+            f"field has protonation states for it, and a chain terminus only when termini= asks for it.")
     modeller.addSolvent(
         forcefield, model=waterModel, padding=padding * u.nanometers,
         ionicStrength=ionicStrength * u.molar, neutralize=neutralize,
@@ -375,8 +382,8 @@ def buildSolvatedModelCompound(
 
     # The barostat has to be on the System BEFORE the Context is built, and it is added here
     # rather than left to the caller because the density it fixes is not a detail: Modeller's
-    # addSolvent under-packs the box by several percent, which is worth ~4.3 kJ/mol (0.75 pKa
-    # units) in Delta G_ref and is the single largest systematic in a calibration. It stays out
+    # addSolvent under-packs the box by several percent, which is worth 4.6 kJ/mol (0.8 pKa
+    # units) in the Delta G_ref of cysteine. It stays out
     # of every NCMC switch -- the switching propagator omits addUpdateContextState and
     # protonica.ncmc.suspendBarostats pins the frequency to zero for the duration -- so the
     # switch remains the fixed-volume, volume-preserving map the work accounting assumes.
@@ -408,19 +415,41 @@ def buildSolvatedModelCompound(
     simulation.context.setVelocitiesToTemperature(temperature, simulation.random.randrange(1, 2**31))
     # Relax the density ONCE here, so every lambda window starts from the same equilibrated box
     # rather than each one paying its own transient.
-    if equilibrationSteps:
+    if pinned:
+        _equilibrateAndPin(simulation, barostat, equilibrationSteps)
+    elif equilibrationSteps:
         simulation.step(equilibrationSteps)
-    # Optionally stop sampling the box once it is relaxed. What has to match between a
-    # calibration and the production run that uses it is the DENSITY, not the ensemble: at 1 bar
-    # the two differ by p dV, and electrostriction on charging is of order 15 cm^3/mol, so
-    # p dV is about 0.0015 kJ/mol against a 4.3 kJ/mol density error. Relaxing at NPT and then
-    # pinning is therefore as good as sampling at NPT throughout, and slightly cleaner: the
-    # box-dependent lattice term in the reference energy (~ -197 dq^2 / L) becomes a constant
-    # rather than something that fluctuates with the volume. Frequency zero takes effect on the
-    # live Context, exactly as protonica.ncmc.suspendBarostats relies on.
-    if barostat is not None and pinBoxAfterEquilibration:
-        barostat.setFrequency(0)
     return simulation
+
+
+def _equilibrateAndPin(simulation: "CpHSimulation", barostat: mm.MonteCarloBarostat, steps: int) -> None:
+    """
+    Run ``steps`` of dynamics at constant pressure, set the box to its mean volume over the second
+    half of them, and switch the ``barostat`` off.
+
+    The volume at the last step would not do: it is one draw from a distribution that is 1.3 % wide
+    in the box of a compound. The box is scaled as the barostat scales it, with every molecule moved
+    as a whole.
+    """
+    context = simulation.context
+    simulation.step(steps - steps // 2)
+    left, volumes = steps // 2, []
+    while left > 0 or not volumes:
+        chunk = min(left, max(1, barostat.getFrequency()))
+        simulation.step(chunk)
+        left -= chunk
+        volumes.append(context.getState().getPeriodicBoxVolume().value_in_unit(u.nanometer**3))
+    state = context.getState(getPositions=True)
+    scale = (float(np.mean(volumes)) / volumes[-1]) ** (1.0 / 3.0)
+    positions = state.getPositions(asNumpy=True).value_in_unit(u.nanometer)
+    for molecule in map(list, context.getMolecules()):
+        positions[molecule] += (scale - 1.0) * positions[molecule].mean(axis=0)
+    vectors = state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(u.nanometer)
+    context.setPeriodicBoxVectors(*(scale * vectors * u.nanometer))
+    context.setPositions(positions * u.nanometer)
+    # Frequency zero takes effect on the live Context, exactly as protonica.ncmc.suspendBarostats
+    # relies on.
+    barostat.setFrequency(0)
 
 
 # ---------------------------------------------------------------------------
@@ -464,10 +493,11 @@ def _bar_point(workForward: np.ndarray, workReverse: np.ndarray,
     -------
     float
         The reduced free-energy difference ``beta (F_B - F_A)``. Falls back to the
-        exponential-average estimate when one side has no samples.
+        exponential-average estimate when one side has no samples; ``nan`` if neither has any, or
+        if a work value is ``nan``.
     """
     n_f, n_r = len(workForward), len(workReverse)
-    if n_f == 0 and n_r == 0:
+    if n_f + n_r == 0 or np.isnan(workForward).any() or np.isnan(workReverse).any():
         return float("nan")
     if n_f == 0:
         # Only reverse work: Zwanzig from B, Delta F = ln <exp(-w_r)>.
@@ -546,15 +576,32 @@ def bar(workForward: Sequence[float], workReverse: Sequence[float], *,
     Returns
     -------
     delta_f : float
-        Reduced free-energy difference ``beta (F_B - F_A)``.
+        Reduced free-energy difference ``beta (F_B - F_A)``; ``nan`` if a work value is.
     std : float
-        Bootstrap standard error (in reduced units), or ``nan`` when ``numBootstrap == 0``.
+        Bootstrap standard error (in reduced units), or ``nan`` when ``numBootstrap == 0`` or no
+        side has two samples. It takes the samples for independent.
+
+    Warns
+    -----
+    RuntimeWarning
+        If the two states hardly overlap: the samples then do not tell the free energy, and neither
+        value is to be trusted.
     """
     w_f = np.asarray(workForward, dtype=float)
     w_r = np.asarray(workReverse, dtype=float)
     delta_f = _bar_point(w_f, w_r)
+    if math.isnan(delta_f):
+        return delta_f, float("nan")
+    overlap = _workOverlap(w_f, w_r, delta_f)
+    if overlap < _LOW_OVERLAP:
+        # Without any overlap every value between the two sets of work solves the equation, for the
+        # samples as for each of their resamples.
+        warnings.warn(
+            f"The two states hardly overlap ({overlap:.2g}, on a scale from 0 to 1): the work does not tell "
+            f"the free energy between them, and the standard error does not show it.",
+            RuntimeWarning, stacklevel=2)
 
-    if numBootstrap <= 0:
+    if numBootstrap <= 0 or max(len(w_f), len(w_r)) < 2:
         return delta_f, float("nan")
 
     if rng is None:
@@ -565,6 +612,17 @@ def bar(workForward: Sequence[float], workReverse: Sequence[float], *,
         br = rng.choice(w_r, size=len(w_r), replace=True) if len(w_r) else w_r
         estimates[b] = _bar_point(bf, br)
     return delta_f, float(np.std(estimates))
+
+
+def _workOverlap(workForward: np.ndarray, workReverse: np.ndarray, deltaF: float) -> float:
+    """
+    How far two states overlap, on the scale of :func:`mbarOverlaps`, from the reduced work between
+    them and their free-energy difference.
+    """
+    potentials = np.array([np.concatenate([np.zeros(len(workForward)), workReverse]),
+                           np.concatenate([workForward, np.zeros(len(workReverse))])])
+    weights = mbarWeights(potentials, [len(workForward), len(workReverse)], np.array([0.0, deltaF]))
+    return float(mbarOverlaps(weights)[0])
 
 
 # ---------------------------------------------------------------------------
@@ -1037,7 +1095,8 @@ def mbar(u_kn: np.ndarray, N_k: Sequence[int], *, fGuess: Optional[np.ndarray] =
         states (``u_kn[k, n] = beta U_k(x_n)``).
     N_k : sequence of int, length K
         Number of samples drawn from each state, ordered to match the columns of ``u_kn``
-        (so ``sum(N_k) == N``).
+        (so ``sum(N_k) == N``). It may be 0: the free energy of such a state comes from the samples
+        of the others.
     fGuess : numpy.ndarray, optional
         Initial dimensionless free energies; a good guess (e.g. a bootstrap warm start from the
         full-data solution) sharply cuts the iteration count. Defaults to zeros.
@@ -1056,7 +1115,7 @@ def mbar(u_kn: np.ndarray, N_k: Sequence[int], *, fGuess: Optional[np.ndarray] =
     N_k = np.asarray(N_k, dtype=float)
     # A per-sample shift cancels exactly in the MBAR ratio; subtract it for numerical range.
     u_kn = u_kn - u_kn.min(axis=0, keepdims=True)
-    log_N = np.log(np.where(N_k > 0.0, N_k, 1.0))[:, None]
+    log_N = _logCounts(N_k)
     f = np.zeros(n_states) if fGuess is None else np.array(fGuess, dtype=float)
     f = f - f[0]
     delta = float("inf")
@@ -1078,6 +1137,11 @@ def mbar(u_kn: np.ndarray, N_k: Sequence[int], *, fGuess: Optional[np.ndarray] =
     return f
 
 
+def _logCounts(N_k: np.ndarray) -> np.ndarray:
+    """``log N_k`` as a column: ``-inf`` for a state without samples, which is no part of the mixture."""
+    return np.log(N_k, where=N_k > 0.0, out=np.full(len(N_k), -np.inf))[:, None]
+
+
 def mbarWeights(u_kn: np.ndarray, N_k: Sequence[int], f: np.ndarray) -> np.ndarray:
     """
     MBAR sample weights ``W[k, n]`` (each state's row sums to 1 over the pooled samples).
@@ -1087,8 +1151,7 @@ def mbarWeights(u_kn: np.ndarray, N_k: Sequence[int], f: np.ndarray) -> np.ndarr
     """
     u_kn = np.asarray(u_kn, dtype=float)
     u_kn = u_kn - u_kn.min(axis=0, keepdims=True)
-    N_k = np.asarray(N_k, dtype=float)
-    log_N = np.log(np.where(N_k > 0.0, N_k, 1.0))[:, None]
+    log_N = _logCounts(np.asarray(N_k, dtype=float))
     log_denom = _logsumexp_axis(log_N + f[:, None] - u_kn, axis=0)          # (N,)
     return np.exp(f[:, None] - u_kn - log_denom[None, :])                   # (K, N)
 
@@ -1111,6 +1174,8 @@ def mbarOverlaps(weights: np.ndarray) -> np.ndarray:
 
 # Below this overlap of two neighbouring windows the samples do not tell the free energy between them.
 _LOW_OVERLAP = 0.03
+# A window of fewer blocks of correlated frames than this does not tell the error of its estimate.
+_BLOCKS = 4
 
 
 def _integrated_autocorr_time(series: np.ndarray) -> float:
@@ -1164,7 +1229,7 @@ def _block_resample(rows: np.ndarray, blockLength: int, rng: np.random.Generator
 class MbarChargingResult:
     """Result of :func:`chargingFreeEnergyMBAR` -- the value plus overlap/quality diagnostics."""
     deltaG: float          # kJ/mol, G(deprotonated) - G(protonated)
-    std: float              # kJ/mol, block-bootstrap standard error (autocorrelation-aware)
+    std: float              # kJ/mol, block-bootstrap standard error (autocorrelation-aware); nan if not told
     overlapMin: float      # smallest adjacent-window weight overlap (0..1); low => hysteresis
     nEffMin: float        # smallest per-window effective sample size (Kish)
     framesPerWindow: int  # frames retained per window for the MBAR energy matrix
@@ -1215,7 +1280,7 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
         and error models be re-validated offline instead of re-running days of MD.
     numBootstrap : int, optional
         Block-bootstrap resamples for the uncertainty; defaults to ``protocol.numBootstrap``
-        (``0`` disables, returning ``nan``).
+        (``0`` disables, returning ``nan``, and so does one frame per window).
     progress : callable, optional
         Called ``progress(steps_done, total_steps)`` periodically as MD advances -- several times
         per lambda window, not just at window boundaries -- so a long window still streams a live
@@ -1227,6 +1292,12 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
     -------
     MbarChargingResult
         ``deltaG`` (kJ/mol) and its diagnostics.
+
+    Warns
+    -----
+    RuntimeWarning
+        If two neighbouring windows hardly overlap, or a window is too short for the standard error:
+        fewer than four blocks of correlated frames.
     """
     context = simulation.context
     # noinspection PyProtectedMember
@@ -1346,7 +1417,12 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
             rt_kJ_per_mol=np.float64(rt),
             stride=np.int64(stride), block_len=np.int64(blockLength))    # the keywords name the file's arrays
     std = float("nan")
-    if n_boot and n_boot > 0:
+    if n_boot and n_boot > 0 and _BLOCKS * blockLength > min(N_k):
+        warnings.warn(
+            f"The windows are too short for a standard error: {min(N_k)} frames in each, in blocks of "
+            f"{blockLength} that may be correlated. The one reported is too small. Take more samples "
+            f"(CalibrationProtocol.productionSteps).", RuntimeWarning, stacklevel=2)
+    if n_boot and n_boot > 0 and max(N_k) > 1:
         rng = np.random.default_rng(protocol.seed)
         boot = np.empty(n_boot)
         for b in range(n_boot):
@@ -2128,8 +2204,9 @@ class ChannelCalibration:
         the last validation round (:func:`titrationFraction`; target 0.5, ``nan`` if the run was in
         neither form). ``None`` if not validated.
     deltaGRefined : float, optional
-        ``deltaG`` after the self-consistent refine toward 50/50, in kJ/mol; ``None`` if not
-        refined. It has the noise of the titration it comes from.
+        ``deltaG`` after the self-consistent refine toward 50/50, in kJ/mol; ``None`` if it was not
+        refined, or could not be because the titration found one form only. It has the noise of the
+        titration it comes from.
     pKa : float, optional
         The experimental pKa the channel was validated against.
     """
@@ -2164,8 +2241,8 @@ def _validate_and_refine(simulation: "CpHSimulation", transform: Transformation,
     nudges the reference energy toward a 50/50 macrostate with :func:`refineReferenceEnergy`.
     ``refineRounds == 0`` validates the estimator without refining. A round whose fraction is
     exactly 0 or 1 (unconverged / far-off sampling), or ``nan``, cannot be refined and is left as
-    is. The simulation is left with the value that is returned in force, so that the site's other
-    channels are titrated beside it.
+    is, with a warning. The simulation is left with the value that is returned in force, so that the
+    site's other channels are titrated beside it.
 
     Parameters
     ----------
@@ -2192,16 +2269,24 @@ def _validate_and_refine(simulation: "CpHSimulation", transform: Transformation,
         The estimator value plus the last validation fraction and (when refining) the refined
         reference energy.
     """
-    referenceEnergy = deltaG
+    residue = simulation.titrationSites[siteIndex].referenceKey
+    refined: Optional[float] = None
     fraction = 0.0  # always overwritten below: the loop runs at least once (range >= 1)
     for _ in range(refineRounds if refineRounds > 0 else 1):
-        fraction = titrationFraction(simulation, transform, referenceEnergy, pH=pKa,
+        inForce = deltaG if refined is None else refined
+        fraction = titrationFraction(simulation, transform, inForce, pH=pKa,
                                       protocol=protocol, siteIndex=siteIndex)
         if refineRounds > 0 and 0.0 < fraction < 1.0:
-            referenceEnergy = refineReferenceEnergy(referenceEnergy, fraction, temperature)
-    simulation.setReferenceEnergy(simulation.titrationSites[siteIndex].referenceKey, referenceEnergy,
-                                  proton=transform.key)
-    refined = referenceEnergy if refineRounds > 0 else None
+            refined = refineReferenceEnergy(inForce, fraction, temperature)
+        elif refineRounds > 0:
+            found = ("neither form of the channel" if math.isnan(fraction) else
+                     f"the {'protonated' if fraction == 1.0 else 'deprotonated'} form alone")
+            warnings.warn(
+                f"{residue}:{transform.key} was not refined: its titration at pH = pKa found {found} in "
+                f"{protocol.validationIterations} samples, which does not tell how far {inForce:.2f} kJ/mol is "
+                f"off. Take more of them (CalibrationProtocol.validationIterations), or a better estimate.",
+                RuntimeWarning, stacklevel=3)
+    simulation.setReferenceEnergy(residue, deltaG if refined is None else refined, proton=transform.key)
     return ChannelCalibration(deltaG, std, fraction, refined, pKa)
 
 
@@ -2254,6 +2339,7 @@ def calibrateReferenceEnergies(
     refineRounds: int = 0,
     neutralize: bool = False,
     temperature: u.Quantity = 298.15 * u.kelvin,
+    pressure: Optional[u.Quantity] = 1.0 * u.bar,
     ionicStrength: u.Quantity = 0.0 * u.molar,
     platform=None,
     platformProperties=None,
@@ -2307,11 +2393,18 @@ def calibrateReferenceEnergies(
         what the titration finds. ``0`` titrates it once and keeps the estimate, so the titration only
         says whether it is right. A refined value takes the place of the estimate, and its noise is the
         titration's: a few tenths of a kJ/mol for 2000 sweeps, which is more than the standard error of
-        a converged estimate.
+        a converged estimate. A channel that was found in one form only keeps its estimate, with a
+        warning.
     neutralize : bool, default=False
-        Passed to solvation: ``False`` = uniform-background scheme, ``True`` = explicit co-ion.
+        Whether each box gets ions for the charge that its compound starts with (see
+        :func:`buildSolvatedModelCompound`).
     temperature : openmm.unit.Quantity, default=298.15 K
         Simulation temperature; also recorded in the table's metadata.
+    pressure : openmm.unit.Quantity or float, default=1.0 bar
+        The pressure at which the compounds are sampled (a bare number is in bar), which should be that
+        of the runs the table is for. ``None`` keeps each box at the density that ``addSolvent`` packs,
+        6 to 8 % too low, for runs in boxes that are kept so as well (see
+        :func:`buildSolvatedModelCompound`).
     ionicStrength : openmm.unit.Quantity or float, default=0
         Ionic strength of the salt added to the box (a bare number is in mol/L); also recorded in
         the metadata. A table of the hybrid engine records the salt of its GB energies there
@@ -2323,10 +2416,9 @@ def calibrateReferenceEnergies(
         Properties of the platform that is named. On a GPU every simulation computes in mixed
         precision unless they name another.
     solvation : dict, optional
-        Extra keyword arguments for :func:`buildSolvatedModelCompound` (``padding``,
-        ``nonbondedCutoff``, ``positiveIon``, ``minimize``, ``engine``, ...). Do not
-        include ``neutralize`` / ``temperature`` / ``ionicStrength`` (set via the dedicated
-        arguments above). Passing ``"engine": HybridGBEngine(...)`` here calibrates the hybrid
+        Extra keyword arguments for :func:`buildSolvatedModelCompound` (``equilibrationSteps``,
+        ``padding``, ``nonbondedCutoff``, ``minimize``, ``engine``, ...), but none of those that are
+        arguments of this function. Passing ``"engine": HybridGBEngine(...)`` here calibrates the hybrid
         engine's GB reference energies instead. A ``referenceEnergies`` here is what the
         simulations start from in place of a blank table: a value it holds for a channel is in
         force while the other channels are validated. It may not hold a value for a single proton
@@ -2341,7 +2433,7 @@ def calibrateReferenceEnergies(
         and the water file among ``forcefieldFiles``.)
     model : str, optional
         The label of the neutralization scheme. ``None`` takes the engine's, its
-        ``referenceModel``. A box that ``neutralize=True`` gives a co-ion is another scheme than
+        ``referenceModel``. Boxes with the ions of ``neutralize=True`` are another scheme than
         the NCMC engine's, which has no name until it is given one here.
     verbose : bool, default=True
         Print per-structure progress and results.
@@ -2357,12 +2449,14 @@ def calibrateReferenceEnergies(
     Raises
     ------
     ValueError
-        If a channel that is to be validated has no pKa, or a ``referenceEnergies`` of ``solvation``
+        If ``refineRounds`` is negative, or set without ``validate``; if a channel that is to be
+        validated has no pKa, or a ``referenceEnergies`` of ``solvation``
         holds a value for a single proton of a residue that is calibrated as a whole (either stops
         the calibration when the compound has been built, before it is sampled); if the estimate of
         a channel is not a finite number (it stops there, before anything is validated with it).
     TypeError
-        If the ``"engine"`` of ``solvation`` is not an engine.
+        If the ``"engine"`` of ``solvation`` is not an engine, or ``solvation`` holds an argument of
+        this function.
 
     Warns
     -----
@@ -2373,7 +2467,8 @@ def calibrateReferenceEnergies(
         before it is sampled, so that a long calibration can be stopped for it.
     RuntimeWarning
         If two neighbouring lambda windows hardly overlap (:func:`chargingFreeEnergyMBAR`): the
-        estimate is then not to be trusted, whatever its standard error.
+        estimate is then not to be trusted, whatever its standard error. If a window is too short for
+        a standard error, or a channel could not be refined.
     """
     from openmm.app import PDBFile
     from .cphsimulation import _checkedEngine                 # local: no top-level cphsimulation cycle
@@ -2381,6 +2476,16 @@ def calibrateReferenceEnergies(
 
     protocol = protocol or CalibrationProtocol()
     solvation = dict(solvation or {})
+    twice = [name for name in ("neutralize", "temperature", "pressure", "ionicStrength", "platform",
+                               "platformProperties") if name in solvation]
+    if twice:
+        raise TypeError(f"{', '.join(twice)}: not in solvation=, but as an argument of "
+                        f"calibrateReferenceEnergies itself.")
+    if refineRounds < 0 or (refineRounds and not validate):
+        raise ValueError(f"refineRounds={refineRounds}: " + (
+            "the number of rounds cannot be negative." if refineRounds < 0 else
+            "a value is refined with what its titration finds, so it needs validate=True."))
+    pressure = inUnit(pressure, "bar", "pressure", optional=True)
     engine = _checkedEngine(solvation.get("engine"))
     hybrid = isinstance(engine, HybridGBEngine)
     metadata = ({"gb": _gbRecord(engine, inUnit(ionicStrength, "molar", "ionicStrength"))}
@@ -2421,7 +2526,7 @@ def calibrateReferenceEnergies(
             PDBFile(path), forcefield_obj,
             extraForcefieldFiles=list(forcefieldFiles[1:]),
             neutralize=neutralize, temperature=temperature,
-            ionicStrength=ionicStrength,
+            pressure=pressure, ionicStrength=ionicStrength,
             platform=platform, platformProperties=platformProperties,
             **solvation,
         )

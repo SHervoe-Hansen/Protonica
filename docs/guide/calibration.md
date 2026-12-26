@@ -4,9 +4,8 @@ Every titratable proton carries a *reference free energy* $\Delta G_\text{ref}$,
 of (de)protonating the *model compound*, a capped single residue, in bulk solvent. It is the
 environmental term that, together with the experimental model-compound pKa, anchors the
 {doc}`acceptance criterion <../theory/acceptance-criterion>`. Protonica ships $\Delta G_\text{ref}$
-calibrated for the amber10/TIP3P and ff19SB/OPC combinations in `protonica/data/reference_energies/`, so runs
-that use them are quantitative as delivered. For any other force field or water model, calibration produces the
-values fitted to that explicit-solvent model.
+calibrated for the amber10/TIP3P and ff19SB/OPC combinations in `protonica/data/reference_energies/`. For any other
+force field or water model, calibration produces the values fitted to that explicit-solvent model.
 
 A new model cannot skip this step, because $\Delta G_\text{ref}$ is *solvent-model-specific*. The AMBER
 `cpin` constant-pH energies are calibrated for implicit (GB) solvent and do *not* transfer to an
@@ -16,10 +15,15 @@ reference free energies do not.
 ## The idea
 
 Calibrate $\Delta G_\text{ref}$ so that, at `pH = pKa`, the model compound sits at 50% protonated.
-Because the (de)protonation is a pure *charge* transformation, with sigma and epsilon identical across
-states since the dummy protons are charge-free point sites, the reference free energy is the clean
-electrostatic *charging* free energy along the same linear-charge path the NCMC switch drives. It is
+A proton that leaves stays in place as a dummy atom, so a (de)protonation is a change of parameters: of the charges
+in amber10, and in ff19SB of the Lennard-Jones and bonded parameters of a few atoms as well (see {doc}`force-fields`).
+The reference free energy is that of this change along the straight path the NCMC switch drives. It is
 estimated with a dependency-free BAR and MBAR implementation over $\lambda$ windows.
+
+A value holds for boxes like the one it was calibrated in. What matters is the density, the number of water molecules
+per volume, and, less, the size: between boxes of 2.3 and of 6 nm, $\Delta G_\text{ref}$ changes by $-2.2$ kJ/mol
+(0.39 pKa units) for lysine and by $+0.5$ kJ/mol (0.09) for cysteine. The bundled values were calibrated in boxes of
+2.3 nm, those of the chain ends of ff19SB in 2.9 nm. {doc}`net-charge` says what that means for the box of a protein.
 
 ## Calibrating one compound
 
@@ -42,9 +46,8 @@ forcefield = CpHForceField("amber10-constph.xml", "tip3p.xml")
 sim = buildSolvatedModelCompound(
     PDBFile(str(DATA_DIR / "pdbs" / f"ACE-{residue}-NME.pdb")), forcefield,
     temperature=298.15*kelvin, minimize=True,
-    # Relax the density at 1 bar before sampling, and keep the barostat on through it. What has to
-    # match between a calibration and the runs that use it is the DENSITY: the solvation step packs
-    # the box a few percent short, which is worth several kJ/mol in every anionic reference energy.
+    # Relax the density at 1 bar before sampling, and keep the barostat on through it: the solvation
+    # step packs the box 6 to 8 % too loosely, which is worth 4.6 kJ/mol in the value of cysteine.
     pressure=1.0*bar, equilibrationSteps=50000,
     # Start from a blank table: the estimator never reads it, and a simulation that is given none
     # is not built where no table is bundled for its force field and its water.
@@ -104,23 +107,38 @@ for key in ("HD1", "HE2"):
 
 ## Several compounds in one call
 
-{func}`~protonica.calibration.calibrateReferenceEnergies` does all of this for a set of structures and
-returns the table. With `validate=True` it also titrates every channel at `pH = pKa` and keeps the
-fraction of the samples in which the compound held the channel's proton, which is one half when the
+{func}`~protonica.calibration.calibrateReferenceEnergies` does all of this for a set of structures, at 1 bar unless
+`pressure=` says otherwise, and returns the table. With `validate=True` it also titrates every channel at `pH = pKa`
+and keeps the fraction of the samples in which the compound held the channel's proton, which is one half when the
 reference energy is right:
 
 ```python
 from protonica.calibration import calibrateReferenceEnergies, discoverModelCompounds
 
+compounds = discoverModelCompounds()              # the six capped residues in protonica/data/pdbs
 table = calibrateReferenceEnergies(
-    discoverModelCompounds(),                     # the six capped residues in protonica/data/pdbs
-    ["amber10-constph.xml", "tip3p.xml"],
-    protocol=protocol, validate=True,
-    solvation={"pressure": 1.0*bar, "equilibrationSteps": 50000})
-table.save("my_reference_energies.json")
+    {"HIS": compounds["HIS"]}, ["amber10-constph.xml", "tip3p.xml"],
+    protocol=protocol, validate=True, solvation={"equilibrationSteps": 50000})
+table.save("my_HIS.json")
 
 measured = table.getChannelCalibration("HIP", proton="HD1")
 print(measured.deltaG, measured.std, measured.fractionProtonated)
+```
+
+The table is there when the last compound is done, and a job that is killed before has nothing to show for its time. So
+calibrate one compound in a job, which also lets them run side by side, and put their tables together at the end:
+
+```python
+from glob import glob
+
+parts = [ReferenceEnergies.load(path) for path in sorted(glob("my_???.json"))]
+table = ReferenceEnergies(forcefield=parts[0].forcefield, waterModel=parts[0].waterModel, model=parts[0].model,
+                          temperature=parts[0].temperature, ionicStrength=parts[0].ionicStrength)
+for part in parts:
+    for residue in part.getResidues():
+        for channel in part.getChannels(residue):
+            table.setReferenceEnergy(residue, part.getReferenceEnergy(residue, proton=channel), proton=channel)
+table.save("my_reference_energies.json")
 ```
 
 The fraction is taken of the samples in the channel's own two forms, which matters for histidine. At pH

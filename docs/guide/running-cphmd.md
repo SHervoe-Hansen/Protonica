@@ -334,6 +334,12 @@ pH, each a job of its own, every run samples only the conformations that it happ
 residues that interact can come out ragged. In a {doc}`pH replica exchange <replica-exchange>`, the runs swap their
 pH, so conformations travel across the whole range; this is what we recommend for a protein.
 
+```{important}
+In explicit water the pKa of a protein come out too high, by about one unit for lysozyme with 1 nm of padding, because
+less of its box is water than of the calibration's. The offset is the same for every site and is known from the number of
+water molecules and the volume: see {ref}`protein-box-offset` before you compare with experiment.
+```
+
 {mod}`protonica.analysis` turns any set of protonation logs into titration curves and fitted pKa:
 runs at several pH values, one log each, or the replica logs of a {doc}`pH replica-exchange
 <replica-exchange>` run. Records are grouped by the pH stored in each record, so both kinds read the
