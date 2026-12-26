@@ -25,6 +25,7 @@ from protonica.referenceenergies import ReferenceEnergies
 
 from protonica.tests._offset_reads import effective_charge as _effective_charge
 from protonica.tests._one_water import bundledEnergies
+from protonica.tests._site_changes import changeAtoms, changeStates, setIndex
 
 
 @pytest.fixture
@@ -907,10 +908,13 @@ def test_titration_sites_serve_one_simulation():
     first = build([site])
     with pytest.raises(ValueError, match=refused):
         build([site])
-    with pytest.raises(ValueError, match=refused):           # a shallow copy has the same states
-        build([copy.copy(site)])
+    # A copy is a site of its own, a shallow one as well: its states are the same, and no simulation changes them.
+    states, twin = list(site.protonationStates), copy.copy(site)
+    second = build([twin])
+    second.setProtonationState(twin, 1)
+    assert site.currentState == 0 and all(a is b for a, b in zip(site.protonationStates, states))
     build(copy.deepcopy([site]))
-    del first
+    del first, second, twin
     gc.collect()
     with pytest.raises(ValueError, match=refused):           # in the states that the one before left them in
         build([site])
@@ -1184,8 +1188,8 @@ def _built(system, top, sites):
                          moveSet=MoveSet(pairProbability=0.0))
 
 
-def _atoms_of(site):
-    return [atom for state in site.protonationStates for atom in state.atoms]
+def _move_atoms(site, by):
+    changeAtoms(site, lambda _state, _place, atom: dataclasses.replace(atom, index=atom.index + by))
 
 
 def _with_another_atom(top, name):
@@ -1204,7 +1208,7 @@ def _with_another_atom(top, name):
 
 @pytest.mark.parametrize("change, message", [
     # an atom came in before the site's: every index is one too low for the topology
-    (lambda top, site: [setattr(atom, "index", atom.index + 1) for atom in _atoms_of(site)],
+    (lambda top, site: _move_atoms(site, by=1),
      r"The titration site AS4 of the residue with index 0 does not fit the topology: its atom 'OD1' has the "
      r"index 1, and that residue of the topology \(AS4 1\) holds that atom at index 0\. "),
     # a residue came in before the site's: its index names another residue
@@ -1221,21 +1225,20 @@ def _with_another_atom(top, name):
     (lambda top, site: setattr(site, "residueIndex", True),           # not the residue with index 1
      r"is of the residue with index True, and the topology has 2 residues"),
     # one atom of one state is enough, and it need not be of the first state
-    (lambda top, site: setattr(site.protonationStates[1].atoms[1], "index", 2),
+    (lambda top, site: setIndex(site, 1, 1, 2),
      r"its atom 'HD11' has the index 2, and that residue of the topology \(AS4 1\) holds that atom at index 1"),
-    (lambda top, site: setattr(site.protonationStates[1].atoms[0], "index", None),
+    (lambda top, site: setIndex(site, 1, 0, None),
      r"its atom 'OD1' has no index, and that residue of the topology \(AS4 1\) holds that atom at index 0"),
     # the atom at the index has another name in the topology
     (lambda top, site: setattr(list(top.atoms())[1], "name", "HD2"),
      r"its atom 'HD11' has the index 1, and that residue of the topology \(AS4 1\) holds no atom of that name"),
     # ... also where the site's atom has no index either: nothing is not the same as nothing
-    (lambda top, site: [setattr(list(top.atoms())[1], "name", "HD2"),
-                        setattr(site.protonationStates[0].atoms[1], "index", None)],
+    (lambda top, site: [setattr(list(top.atoms())[1], "name", "HD2"), setIndex(site, 0, 1, None)],
      r"its atom 'HD11' has no index, and that residue of the topology \(AS4 1\) holds no atom of that name\. "),
     # an index is a whole number: 1.0 and True are equal to 1 and are not it
-    (lambda top, site: setattr(site.protonationStates[1].atoms[1], "index", 1.0),
+    (lambda top, site: setIndex(site, 1, 1, 1.0),
      r"its atom 'HD11' has the index 1\.0, and that residue of the topology \(AS4 1\) holds that atom at index 1"),
-    (lambda top, site: setattr(site.protonationStates[0].atoms[1], "index", True),
+    (lambda top, site: setIndex(site, 0, 1, True),
      r"its atom 'HD11' has the index True, and that residue of the topology \(AS4 1\) holds that atom at index 1"),
     # the residue holds an atom that no state names: it is another residue than the site's, which
     # fits it atom for atom (the same residue at the end of its chain, with the second oxygen)
@@ -1248,7 +1251,8 @@ def _with_another_atom(top, name):
      r"The titration site AS4 of the residue with index 0 does not fit the topology: that residue of the "
      r"topology \(AS4 1\) holds two atoms named 'OD1', and a site finds its atoms by their names\.$"),
     # a state that names an atom twice gives it two charges, of which the second would be written
-    (lambda top, site: site.protonationStates[1].atoms.append(site.protonationStates[1].atoms[0]),
+    (lambda top, site: changeStates(site, atoms=lambda number: site.protonationStates[number].atoms
+                                    + site.protonationStates[number].atoms[:number]),
      r"The titration site AS4 of the residue with index 0 names the atoms \['OD1'\] more than once in its "
      r"state 1\. A state gives each atom of its residue one charge; of two entries for one atom the second "
      r"would be written\.$"),
@@ -1269,8 +1273,7 @@ def test_sites_that_are_not_those_of_the_topology_are_refused_before_the_system_
 def test_the_sites_are_compared_with_a_topology_only_and_a_whole_number_of_numpy_is_one():
     from protonica.cphsimulation import _checkSitesAgainstTopology
     system, top, site = _as4_pieces()
-    for atom in _atoms_of(site):
-        atom.index += 1
+    _move_atoms(site, by=1)
     # without a topology there is nothing to compare the sites with
     sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site], platform=Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0), referenceEnergies=ReferenceEnergies())
@@ -1278,8 +1281,7 @@ def test_the_sites_are_compared_with_a_topology_only_and_a_whole_number_of_numpy
     # the sites that fit are taken, also when a number of theirs is numpy's
     system, top, site = _as4_pieces()
     site.residueIndex = np.int64(0)
-    for atom in _atoms_of(site):
-        atom.index = np.int64(atom.index)
+    changeAtoms(site, lambda _state, _place, atom: dataclasses.replace(atom, index=np.int64(atom.index)))
     _checkSitesAgainstTopology(top, [site])
     _checkSitesAgainstTopology(top, [])
     # the second site is compared as the first is
@@ -2189,9 +2191,7 @@ def _by_hand():
 def _with_sources(*sources):
     """The compound in water with its states' sources replaced, in turn, by ``sources``."""
     topology, system, sites = _in_water()
-    states = sites[0].protonationStates
-    for index, state in enumerate(states):
-        state.source = sources[index % len(sources)]
+    changeStates(sites[0], source=lambda number: sources[number % len(sources)])
     return topology, system, sites
 
 

@@ -1,3 +1,4 @@
+import dataclasses
 import os
 
 import pytest
@@ -63,34 +64,18 @@ def test_get_states_unknown_residue_returns_empty(xmlFile):
     assert ff.getResidueStates("NOTARESIDUE") == []
 
 
-def test_get_states_returns_an_independent_copy_each_call(xmlFile):
-    """Each call owns its states: a ProtonationState is mutable and written in place.
-
-    assignMacrostates sets .macrostate and bindNonbondedExceptions fills .exceptions with
-    indices belonging to one specific System, so handing out the stored objects would alias
-    every site of a residue type onto one another -- the second site built would silently
-    inherit (and overwrite) the first's labels, exceptions and atom indices.
-    """
+def test_the_states_that_a_force_field_hands_out_are_its_own_and_cannot_be_changed(xmlFile):
+    # Every site of a residue type begins with the same states, so a change to one would be a change to all.
     ff = CpHForceField(xmlFile)
-    first = ff.getResidueStates("ASP")
-    second = ff.getResidueStates("ASP")
-    assert first is not second
-    assert all(a is not b for a, b in zip(first, second))                  # states not shared
-    assert all(a.atoms[0] is not b.atoms[0] for a, b in zip(first, second))  # nor their atoms
-
-    # Mutate a caller's copy the way the real writers do, then confirm nothing leaked.
-    first[0].macrostate = ("sentinel",)
-    first[0].exceptions.append("sentinel")
-    first[0].atoms[0].index = 12345
-    first[0].atoms[0].nonbondedParams.charge = 99.0
-
-    third = ff.getResidueStates("ASP")
-    assert third[0].macrostate is None
-    assert third[0].exceptions == []
-    assert third[0].atoms[0].index != 12345
-    assert third[0].atoms[0].nonbondedParams.charge == -0.8
-    assert second[0].macrostate is None                                    # nor into a live handle
-    assert ff.protonationStates["ASP"][0].macrostate is None              # nor the stored originals
+    first, second = ff.getResidueStates("ASP"), ff.getResidueStates("ASP")
+    assert first and all(a is b for a, b in zip(first, second))
+    for thing, name, value in ((first[0], "macrostate", ("sentinel",)), (first[0], "exceptions", ("sentinel",)),
+                               (first[0].atoms[0], "index", 12345), (first[0].atoms[0].nonbondedParams, "charge", 99.0)):
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(thing, name, value)
+    # The list is the caller's.
+    first.clear()
+    assert ff.getResidueStates("ASP") == second and isinstance(ff.protonationStates["ASP"], tuple)
 
 
 # Protons atom with neither explicit sigma/epsilon nor a resolvable type default.
@@ -835,16 +820,16 @@ def test_lennard_jones_parameters_another_file_redefines_reach_the_states(tmp_pa
 
 def test_a_derivation_that_fails_part_way_leaves_no_terms_behind(monkeypatch):
     forcefield = CpHForceField(FF19SB)
-    read = CpHForceField._readBondedTerms
+    read = CpHForceField._withBondedTerms
     calls = []
 
-    def fails_on_the_second_state(system, topology, residue, state):
-        read(system, topology, residue, state)
-        calls.append(state)
+    def fails_on_the_second_state(state, system, topology, residue):
+        calls.append(read(state, system, topology, residue))
         if len(calls) == 2:
             raise RuntimeError("interrupted")
+        return calls[-1]
 
-    monkeypatch.setattr(CpHForceField, "_readBondedTerms", staticmethod(fails_on_the_second_state))
+    monkeypatch.setattr(CpHForceField, "_withBondedTerms", staticmethod(fails_on_the_second_state))
     with pytest.raises(RuntimeError):
         forcefield.getResidueStates("CYS")
     assert calls[0].torsions                               # the first state's terms had been read

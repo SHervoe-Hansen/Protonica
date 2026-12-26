@@ -1,7 +1,12 @@
+import copy
+import pickle
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
-from protonica.titration_data import TitrationSite, ProtonationState, Atom, NonBondedParams
+from protonica.titration_data import (AngleTerm, Atom, BondTerm, CMAPTerm, ExceptionParams, NonBondedParams, ProtonationState,
+                                      TitrationSite, TorsionTerm)
 
 
 @pytest.fixture
@@ -138,3 +143,21 @@ def test_get_random_state_never_returns_current_with_many_states():
     drawn = {site.getRandomState(rng).protonCount for _ in range(60)}
     assert 2 not in drawn                 # current state (protonCount=2) never chosen
     assert drawn == {0, 1, 3}             # every other state is reachable
+
+
+def test_a_state_keeps_in_tuples_what_it_is_given_in_lists():
+    # (A list could be changed afterwards, by whoever has it.)
+    atoms, map_ = [Atom("A", 0), Atom("B", 1)], [0.0] * 4
+    state = ProtonationState(atoms=atoms, exceptions=[ExceptionParams(0)], bonds=[BondTerm(["A", "B"], 0.1, 1.0)],
+                             angles=[AngleTerm(["A", "B", "C"], 2.0, 1.0)], torsions=[TorsionTerm(["A", "B", "C", "D"], 2, 0.0, 1.0)],
+                             cmap=CMAPTerm(["A"] * 8, 2, map_))
+    atoms.pop()
+    map_[0] = 1.0
+    assert state.atoms == (Atom("A", 0), Atom("B", 1)) and state.getAtomNames() == ["A", "B"]
+    assert state.cmap.energies == (0.0,) * 4 and state.cmap.atoms == ("A",) * 8
+    assert state.bonds[0].atoms == ("A", "B") and state.angles[0].atoms == ("A", "B", "C") and state.torsions[0].atoms == ("A", "B", "C", "D")
+    assert all(isinstance(one, tuple) for one in (state.exceptions, state.bonds, state.angles, state.torsions))
+    # Another one that differs in something, and copies in every way, are states like it.
+    other = replace(state, protonCount=1)
+    assert other.protonCount == 1 and other.atoms is state.atoms and state.protonCount == 0
+    assert copy.deepcopy(state) == state == pickle.loads(pickle.dumps(state)) and hash(copy.copy(state)) == hash(state)

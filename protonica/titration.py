@@ -46,7 +46,7 @@ __author__ = "Stefan Hervø-Hansen"
 import math
 import warnings
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional
 from openmm import unit as u
 from .referenceenergies import ReferenceEnergies, findReferenceEnergies
@@ -85,13 +85,13 @@ def assignMacrostates(sites: List[TitrationSite], pKaMap: Dict[str, Any]) -> Non
     consistent. The values do not enter: two channels that hold the same pKa are still two
     (HID and HIE would each lose a factor of two against HIP if they were collapsed, since
     the moves leave the degeneracy inside a macrostate uncorrected), and a value that is changed
-    afterwards leaves the grouping as it is. The signature is written to
-    :attr:`~protonica.titration_data.ProtonationState.macrostate` in place.
+    afterwards leaves the grouping as it is. Each site is given states that hold their signature as
+    :attr:`~protonica.titration_data.ProtonationState.macrostate`.
 
     Parameters
     ----------
     sites : list of TitrationSite
-        The titratable sites to annotate; modified in place.
+        The titratable sites to annotate. Their states are replaced.
     pKaMap : dict
         The parsed ``pKa.json`` mapping, i.e. ``{"residues": {resname: {atom|default: pKa}}}``.
 
@@ -109,6 +109,7 @@ def assignMacrostates(sites: List[TitrationSite], pKaMap: Dict[str, Any]) -> Non
         if res is None or not titratable:
             continue  # no pKa data or no dummy protons: leave the proton-count fallback
 
+        labeled = []
         for state in site.protonationStates:
             signature = []
             resolved = True
@@ -119,7 +120,8 @@ def assignMacrostates(sites: List[TitrationSite], pKaMap: Dict[str, Any]) -> Non
                         resolved = False
                         break
                     signature.append(channel)
-            state.macrostate = tuple(sorted(signature)) if resolved else None
+            labeled.append(replace(state, macrostate=tuple(sorted(signature)) if resolved else None))
+        site.protonationStates = labeled
 
 
 def protonationBias(proposal: Proposal, titrationSites: List[TitrationSite],

@@ -572,8 +572,7 @@ def _checkSitesAgainstTopology(topology, titrationSites) -> None:
                 f"atom of its residue, also those that are the same in each. {advice}")
 
 
-# The titration sites that simulations have taken, and the protonation states of those sites (which a
-# shallow copy of a site shares), by identity: neither is hashable. An entry goes with its object.
+# The titration sites that simulations have taken, by identity: a site is not hashable. An entry goes with its object.
 _TAKEN: Dict[int, "weakref.ref[Any]"] = {}
 
 
@@ -584,22 +583,20 @@ def _refuseTakenSites(titrationSites) -> None:
     well. They are in the states it left them in, and when it goes is not for the script to say.
     """
     for site in titrationSites:
-        for piece in (site, *site.protonationStates):
-            taken = _TAKEN.get(id(piece))
-            if taken is not None and taken() is piece:
-                raise ValueError(
-                    f"The titration site {site.label} is one of a simulation that was made before, whose moves "
-                    f"change its state. Every simulation takes sites of its own: modeller.getTitrationSites() "
-                    f"makes new ones at every call, and sites made by hand are copied with "
-                    f"copy.deepcopy(sites).")
+        taken = _TAKEN.get(id(site))
+        if taken is not None and taken() is site:
+            raise ValueError(
+                f"The titration site {site.label} is one of a simulation that was made before, whose moves "
+                f"change its state. Every simulation takes sites of its own: modeller.getTitrationSites() "
+                f"makes new ones at every call, and sites made by hand are copied with "
+                f"copy.deepcopy(sites).")
 
 
 def _takeSites(titrationSites) -> None:
     """Note that a simulation has these titration sites now (:func:`_refuseTakenSites`)."""
     for site in titrationSites:
-        for piece in (site, *site.protonationStates):
-            # (Both names are bound in it: at the end of the interpreter the module's are gone.)
-            _TAKEN[id(piece)] = weakref.ref(piece, lambda gone, key=id(piece), taken=_TAKEN: taken.pop(key, None))
+        # (Both names are bound in it: at the end of the interpreter the module's are gone.)
+        _TAKEN[id(site)] = weakref.ref(site, lambda gone, key=id(site), taken=_TAKEN: taken.pop(key, None))
 
 
 def _isWholeNumber(value: Any) -> bool:

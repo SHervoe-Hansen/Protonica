@@ -40,6 +40,7 @@ Pinned here:
 - a force field whose states keep their types stays a charge-only definition, and states in a
   separate file loaded after OpenMM's ff19SB are the same states as in ff19SB-constph.xml.
 """
+import dataclasses
 import itertools
 import math
 import os
@@ -64,6 +65,7 @@ from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.referenceenergies import ReferenceEnergies
 from protonica.stateterms import attachStateDependentTerms
 from protonica.tests._one_water import addOneWater, underALatticeSum
+from protonica.tests._site_changes import changeStates
 from protonica.titration_data import TitrationSite, hasStateDependentTerms, stateDependentTerms
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
@@ -459,6 +461,30 @@ def _simulation(ff, kind, **kwargs):
     return sim, sites, positions
 
 
+def test_nothing_in_the_sites_of_a_simulation_can_be_changed_but_the_sites(ff):
+    """The states of ff19SB's cysteine in a simulation hold every kind of record: atoms, 1-4 exceptions, bonded terms and a CMAP map."""
+    _sim, sites, _positions = _simulation(ff, "CYS")
+    kinds, things = set(), list(sites[0].protonationStates)
+    for thing in things:                                        # (grows while it is walked)
+        if not dataclasses.is_dataclass(thing):
+            things += thing if isinstance(thing, tuple) else ()
+            assert isinstance(thing, (tuple, str, int, float, type(None))), thing
+            continue
+        kinds.add(type(thing).__name__)
+        hash(thing)
+        for field in dataclasses.fields(thing):
+            things.append(getattr(thing, field.name))
+            with pytest.raises(dataclasses.FrozenInstanceError):
+                setattr(thing, field.name, None)
+    assert kinds == {"ProtonationState", "Atom", "NonBondedParams", "ExceptionParams", "BondTerm", "AngleTerm", "TorsionTerm", "CMAPTerm"}
+    # What binds them to the simulation is in states of the site. Those of the force field, which every cysteine begins with, know nothing of it.
+    bound, plain = sites[0].protonationStates[0], ff.getResidueStates("CYS")[0]
+    assert bound.exceptions and bound.macrostate is not None and all(atom.index is not None for atom in bound.atoms)
+    assert plain.exceptions == () and plain.macrostate is None and all(atom.index is None for atom in plain.atoms)
+    assert bound.torsions is plain.torsions and bound.cmap is plain.cmap
+    assert isinstance(ff.protonationStates["CYS"], tuple)
+
+
 # ---------------------------------------------------------------------------
 # The shipped force field is untouched
 # ---------------------------------------------------------------------------
@@ -754,8 +780,7 @@ def test_states_without_a_source_find_no_table(ff):
     for kind in ("HIP", "TYR"):
         topology, positions, system, sites = _build(ff, kind)
         addOneWater(topology, system, positions)
-        for state in sites[0].protonationStates:
-            state.source = None
+        changeStates(sites[0], source=None)
         with pytest.raises(ValueError, match=rf"states made by hand, which record no file they were read from "
                                              rf"\(those of {kind}\)"):
             CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,

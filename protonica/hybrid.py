@@ -64,13 +64,12 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
-import copy
 import hashlib
 import heapq
 import itertools
 import math
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -659,15 +658,12 @@ class GBSoluteModel:
 
         # The sites again, with every index remapped into the solute, so a ProtonationLambdas of
         # their own drives this force exactly as the explicit one drives the explicit force.
-        self._sites = copy.deepcopy(self.titrationSites)
-        for site in self._sites:
-            for state in site.protonationStates:
-                for atom in state.atoms:
-                    atom.index = local[atom.index]
-                for exc in state.exceptions:
-                    exc.exceptionIndex = exception_map[exc.exceptionIndex]
-                    exc.particle1 = local[exc.particle1]
-                    exc.particle2 = local[exc.particle2]
+        self._sites = [replace(site, protonationStates=[
+            replace(state,
+                    atoms=[replace(atom, index=local[atom.index]) for atom in state.atoms],
+                    exceptions=[replace(one, exceptionIndex=exception_map[one.exceptionIndex], particle1=local[one.particle1],
+                                        particle2=local[one.particle2]) for one in state.exceptions])
+            for state in site.protonationStates]) for site in self.titrationSites]
         self._lambdas = ProtonationLambdas(self._sites)
         self._lambdas.register(nonbonded)
         gb_system.addForce(nonbonded)

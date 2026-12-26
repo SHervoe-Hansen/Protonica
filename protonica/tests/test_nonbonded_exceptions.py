@@ -157,7 +157,13 @@ def test_bind_is_noop_without_exceptions():
 
     bindNonbondedExceptions(nb, _chain_topology(), [site])
 
-    assert all(state.exceptions == [] for state in site.protonationStates)
+    assert all(state.exceptions == () for state in site.protonationStates)
+    # ... nor does a site keep those of the force that it was bound to before
+    itsSystem, chain, _k14 = _chain_force()                   # (a force lives as long as its System)
+    bindNonbondedExceptions(chain, _chain_topology(), [site])
+    assert all(len(state.exceptions) == 1 for state in site.protonationStates)
+    bindNonbondedExceptions(nb, _chain_topology(), [site])
+    assert all(state.exceptions == () for state in site.protonationStates)
 
 
 def test_bind_skips_sites_that_never_change():
@@ -174,7 +180,7 @@ def test_bind_skips_sites_that_never_change():
 
     bindNonbondedExceptions(nb, _chain_topology(), [site])
 
-    assert all(state.exceptions == [] for state in site.protonationStates)
+    assert all(state.exceptions == () for state in site.protonationStates)
 
 
 def _shared_site(charge=0.35):
@@ -193,7 +199,7 @@ def test_bind_rebases_an_atom_every_state_shares_onto_that_value():
     bindNonbondedExceptions(nb, _chain_topology(), [site])
     assert nb.getParticleParameters(0)[0].value_in_unit(unit.elementary_charge) == pytest.approx(0.35)
     assert _cp(nb, k14) == pytest.approx(SCEE * 0.35 * 0.2)
-    assert all(state.exceptions == [] for state in site.protonationStates)
+    assert all(state.exceptions == () for state in site.protonationStates)
     # exclusions untouched
     assert all(nb.getExceptionParameters(k)[2].value_in_unit(_E2) == 0.0 for k in range(nb.getNumExceptions()) if k != k14)
 
@@ -235,6 +241,19 @@ def test_the_rebase_refuses_an_exception_outside_the_14_model():
     nb.setExceptionParameters(k14, p1, p2, cp, 0.45, eps)
     with pytest.raises(ValueError, match="shares does not follow the uniform 1-4 scale"):
         bindNonbondedExceptions(nb, _chain_topology(), [_shared_site()])
+
+
+def test_a_binding_that_is_refused_leaves_the_sites_as_they_were():
+    system, nb, k14 = _chain_force()
+    site = _chain_site()
+    bindNonbondedExceptions(nb, _chain_topology(), [site])
+    states = list(site.protonationStates)
+    p1, p2, cp, sigma, eps = nb.getExceptionParameters(k14)
+    nb.setExceptionParameters(k14, p1, p2, 2 * cp, 0.45, eps)
+    with pytest.raises(ValueError, match="uniform 1-4 scale"):
+        bindNonbondedExceptions(nb, _chain_topology(), [site])
+    assert all(len(state.exceptions) == 1 for state in states)
+    assert all(a is b for a, b in zip(site.protonationStates, states))
 
 
 def test_bind_rejects_nonuniform_14_scale():

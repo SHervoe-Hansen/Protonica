@@ -66,6 +66,7 @@ from protonica.referenceenergies import WATER_DENSITIES, ReferenceEnergies
 from protonica.reporters import FrameLogReporter, ProtonationReporter
 from protonica.titration import assignMacrostates, protonationBias
 from ._amber_inputs import amber_input
+from ._site_changes import changeStates
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _XML = os.path.join(_ROOT, "protonica", "data", "amber10-constph.xml")
@@ -841,8 +842,8 @@ def _calibrated(monkeypatch, compounds=({},), estimates=None, **settings):
             return compound(referenceEnergies=referenceEnergies, engine=engine)
         source, family = compound.pop("source", None), compound.pop("family", None)
         topology, system, sites = _in_water(**compound)
-        for state in (state for site in sites for state in site.protonationStates if source is not None):
-            state.source = source
+        for site in sites if source is not None else ():
+            changeStates(site, source=source)
         sites[0].family = sites[0].family if family is None else family
         return _made(topology, system, sites, referenceEnergies=referenceEnergies, engine=engine)
 

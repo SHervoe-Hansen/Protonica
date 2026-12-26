@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import warnings
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -22,6 +23,7 @@ from openmm import unit as u
 from protonica import DATA_DIR
 from protonica.referenceenergies import ReferenceEnergies
 from protonica.tests._one_water import underALatticeSum
+from protonica.tests._site_changes import changeAtoms
 
 BUNDLED = sorted(str(path.relative_to(DATA_DIR / "reference_energies")).replace(os.sep, "/")
                  for path in (DATA_DIR / "reference_energies").glob("*/*.json"))
@@ -927,6 +929,6 @@ def test_a_table_is_found_only_if_it_holds_every_titratable_proton_of_the_sites(
     find(_site("NCYS", [_AMBER10] * 2, family="CYS"))
     # an atom that keeps its charge in every state is no titratable proton, and needs no value
     site = _site("DG", [_AMBER10] * 2, proton="H1")
-    site.protonationStates[1].atoms[0].nonbondedParams.charge = 0.4
+    changeAtoms(site, lambda _state, _place, atom: replace(atom, nonbondedParams=replace(atom.nonbondedParams, charge=0.4)))
     find(site)
 

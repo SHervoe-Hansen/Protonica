@@ -47,6 +47,7 @@ import os
 import re
 import warnings
 from collections import Counter
+from dataclasses import replace
 from io import StringIO
 from math import atan2, degrees
 from pathlib import Path
@@ -639,10 +640,8 @@ def _buildTitrationSite(forcefield: CpHForceField, residue: app.Residue,
     """
     Construct a single :class:`~protonica.titration_data.TitrationSite` from a residue of a topology.
 
-    The residue's protonation states are looked up in the force field, which returns a
-    fresh deep copy on every call, and each state atom is then bound to its concrete
-    topology index on that copy. The copy is what stops two sites of the same type (two
-    ASP, say) from aliasing one another's atom indices.
+    The site's states are those of the force field with the indices that their atoms have in the
+    topology. They are states of its own: two sites of one type share none.
 
     Parameters
     ----------
@@ -662,25 +661,23 @@ def _buildTitrationSite(forcefield: CpHForceField, residue: app.Residue,
         If the force field has no protonation states under the name, or if a state names an
         atom that the residue lacks.
     """
-    # getResidueStates deep-copies per call, so binding topology indices onto these states
-    # below cannot reach the force field or any site built earlier: each site owns its own.
     name = template or residue.name
     states: List[ProtonationState] = forcefield.getResidueStates(name)
     if len(states) == 0:
         raise ValueError(f"The force field has no protonation states for the residue template '{name}'.")
-    residue_atoms = {a.name: a for a in residue.atoms()}
+    indices = {atom.name: atom.index for atom in residue.atoms()}
     for state in states:
         for atom in state.atoms:
-            if atom.name not in residue_atoms:
+            if atom.name not in indices:
                 raise ValueError(
                     f"Residue {_label(residue)} lacks the atom '{atom.name}' that the protonation states "
                     f"of '{name}' name. Has the residue been changed since its hydrogens were added?"
                 )
-            atom.index = residue_atoms[atom.name].index
     return TitrationSite(
         residueIndex=residue.index,
         residueName=name,
-        protonationStates=states,
+        protonationStates=[replace(state, atoms=[replace(atom, index=indices[atom.name]) for atom in state.atoms])
+                           for state in states],
         currentState=currentState,
         family=forcefield.getResidueFamily(name),
         residueId=f"{residue.id}{str(residue.insertionCode).strip()}",

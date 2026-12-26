@@ -47,6 +47,7 @@ import os
 import re
 import warnings
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 import openmm as mm
 from openmm import app
@@ -278,8 +279,8 @@ class CpHForceField(ForceField):
 
     Attributes
     ----------
-    protonationStates : dict of {str: list of ProtonationState}
-        Mapping ``residueName -> [ProtonationState, ...]``. Each
+    protonationStates : dict of {str: tuple of ProtonationState}
+        Mapping ``residueName -> (ProtonationState, ...)``. Each
         :class:`~protonica.titration_data.ProtonationState` holds its atoms (with
         per-atom :class:`~protonica.titration_data.NonBondedParams` and atom types), its
         reference energy ``g_k``, and its proton count; its bonds, angles, torsions and CMAP
@@ -289,9 +290,9 @@ class CpHForceField(ForceField):
         ``residueName -> family`` for the residues whose ``<Protons>`` block names one.
     """
 
-    # residueName -> list of ProtonationState (declared at class level so the type is
+    # residueName -> its states (declared at class level so the type is
     # unambiguous to static analysis).
-    protonationStates: Dict[str, List[ProtonationState]]
+    protonationStates: Dict[str, Tuple[ProtonationState, ...]]
 
     def __init__(self, *xmlFiles) -> None:
         if not xmlFiles:
@@ -539,19 +540,9 @@ class CpHForceField(ForceField):
         """
         Retrieve the protonation states for a given residue type.
 
-        Every call returns a fresh deep copy, so the caller owns what it gets and may
-        bind topology indices, assign macrostate labels, or attach exceptions to it
-        without disturbing the force field or any site built earlier. This matters
-        because a :class:`~protonica.titration_data.ProtonationState` is mutable and
-        several of those writes happen in place: ``assignMacrostates`` sets
-        :attr:`~protonica.titration_data.ProtonationState.macrostate`, and
-        ``bindNonbondedExceptions`` fills
-        :attr:`~protonica.titration_data.ProtonationState.exceptions` with indices that
-        belong to one specific ``System``. Handing out the stored objects would alias
-        every site of a given residue type onto one another.
-
-        The copy costs roughly a millisecond per residue and is taken a handful of times
-        per site, which is immaterial against the rest of a build.
+        They are those that the force field holds. A state is immutable, so whoever gets one cannot
+        disturb the force field or another site: a site is built from states of its own, which have the
+        indices of its atoms in addition.
 
         Parameters
         ----------
@@ -561,12 +552,12 @@ class CpHForceField(ForceField):
         Returns
         -------
         list of ProtonationState
-            A fresh deep copy of the residue's protonation states, or an empty list if
-            the residue is not titratable (has no ``<Protons>`` block).
+            The residue's protonation states, or an empty list if the residue is not
+            titratable (has no ``<Protons>`` block).
         """
         if resName in self.protonationStates:
             self._ensureBondedTerms(resName)
-        return copy.deepcopy(self.protonationStates.get(resName, []))
+        return list(self.protonationStates.get(resName, ()))
 
     def getResidueFamily(self, resName: str) -> Optional[str]:
         """
@@ -725,7 +716,7 @@ class CpHForceField(ForceField):
             origins[resName] = (source, level, file_defaults, inside)
 
     def _buildStates(self, elements: Dict[str, ET.Element], origins: Dict[str, Tuple]
-                     ) -> Tuple[Dict[str, List[ProtonationState]], Dict[str, str]]:
+                     ) -> Tuple[Dict[str, Tuple[ProtonationState, ...]], Dict[str, str]]:
         """
         Read the protonation states and families of every residue in ``elements``.
 
@@ -748,7 +739,7 @@ class CpHForceField(ForceField):
             names one twice.
         """
         table = self._typeLennardJonesDefaults()
-        protonationStates: Dict[str, List[ProtonationState]] = {}
+        protonationStates: Dict[str, Tuple[ProtonationState, ...]] = {}
         protonationFamilies: Dict[str, str] = {}
         for resName, residue in elements.items():
             source, _level, file_defaults, _inside = origins[resName]
@@ -820,9 +811,8 @@ class CpHForceField(ForceField):
                 residue_states.append(p_state)
 
             if redefined:
-                for p_state in residue_states:
-                    p_state.source = (f"{source} (Lennard-Jones parameters of "
-                                      f"{', '.join(sorted(redefined))} from another file)")
+                changed = f"{source} (Lennard-Jones parameters of {', '.join(sorted(redefined))} from another file)"
+                residue_states = [replace(p_state, source=changed) for p_state in residue_states]
 
             # The states have to describe the template that is in force for the residue: each of
             # them every atom of it, and no other.
@@ -844,7 +834,7 @@ class CpHForceField(ForceField):
                             f"names every atom of its residue, with the charge the atom has in that state, "
                             f"also where the charge is the same in each.")
 
-            protonationStates[resName] = residue_states
+            protonationStates[resName] = tuple(residue_states)
             family = protons.get('family')
             if family is not None:
                 if not family.strip():
@@ -975,9 +965,9 @@ class CpHForceField(ForceField):
                     f"name (a force field loaded with resname_prefix has it under another, which "
                     f"the derivation does not follow).")
         index_of = {name: i for i, name in enumerate(names)}
-        # Derived on copies and stored at the end: a derivation that fails part way leaves the
-        # stored states without terms, to be derived again, and not with half of them.
-        states = copy.deepcopy(self.protonationStates[resName])
+        # Stored at the end: a derivation that fails part way leaves the states without terms, to be
+        # derived again, and not with half of them.
+        states = list(self.protonationStates[resName])
         for stateIndex, state in enumerate(states):
             state_types = {a.name: a.atomType for a in state.atoms}
             state_charges = {a.name: a.nonbondedParams.charge for a in state.atoms}
@@ -1011,8 +1001,8 @@ class CpHForceField(ForceField):
                     f"{resName}: the force field builds {others or ['a second HarmonicBondForce']}, "
                     "whose terms the per-state derivation does not read; only harmonic bonds and "
                     "angles, periodic torsions and the CMAP map switch with the state.")
-            self._readBondedTerms(system, topology, residue, state)
-        self._giveDummiesTheirRealTerms(resName, states)
+            states[stateIndex] = self._withBondedTerms(state, system, topology, residue)
+        states = self._giveDummiesTheirRealTerms(resName, states)
         from .titration_data import bondedTermTables
         tables = [bondedTermTables(s) for s in states]
         for kind in ("bonds", "angles", "torsions"):
@@ -1022,11 +1012,13 @@ class CpHForceField(ForceField):
                     if any(v != values[0] for v in values[1:]):
                         raise ValueError(
                             f"{resName}: term {key} reaching a neighbor differs between states")
-        self.protonationStates[resName] = states
+        self.protonationStates[resName] = tuple(states)
 
     @staticmethod
-    def _giveDummiesTheirRealTerms(resName: str, states: List[ProtonationState]) -> None:
+    def _giveDummiesTheirRealTerms(resName: str, states: Sequence[ProtonationState]) -> List[ProtonationState]:
         """
+        The states with the bonded terms of their dummies.
+
         A proton that is a dummy in a state (a hydrogen with zero charge there and a charge in
         another state) keeps the bonded terms of a state in which it is real, the same in every
         state. Derived from the state's own types, its terms would depend on the types its
@@ -1046,10 +1038,10 @@ class CpHForceField(ForceField):
         titratable = {n for n in names if is_hydrogen(n)
                       and any(q[n] == 0.0 for q in charge) and any(q[n] != 0.0 for q in charge)}
         dummies = [{n for n in titratable if q[n] == 0.0} for q in charge]
+        found = []
         for i, state in enumerate(states):
-            if not dummies[i]:
-                continue
-            for kind in ("bonds", "angles", "torsions"):
+            terms: Dict[str, list] = {}
+            for kind in ("bonds", "angles", "torsions") if dummies[i] else ():
                 kept = [t for t in getattr(state, kind) if not (set(t.atoms) & dummies[i])]
                 donor_of_key: Dict[tuple, int] = {}
                 for j, donor in enumerate(states):
@@ -1062,13 +1054,15 @@ class CpHForceField(ForceField):
                         key = orientedKey(t.atoms)
                         if donor_of_key.setdefault(key, j) != j:
                             continue                       # an earlier state already supplied this term
-                        kept.append(copy.deepcopy(t))
+                        kept.append(t)
                 missing = [n for n in dummies[i]
                            if not any(n in t.atoms for t in kept) and kind == "bonds"]
                 if missing:
                     raise ValueError(f"{resName} state {i}: no state has bonded terms for the dummy "
                                      f"proton(s) {missing}")
-                setattr(state, kind, kept)
+                terms[kind] = kept
+            found.append(replace(state, **terms))
+        return found
 
     @staticmethod
     def _cappedTopology(plain: ForceField, resName: str, names, template_types, bonds, caps=("ACE", "NME")):
@@ -1105,9 +1099,8 @@ class CpHForceField(ForceField):
         return topology, residue_x
 
     @staticmethod
-    def _readBondedTerms(system: mm.System, topology: app.Topology, residue,
-                         state: ProtonationState) -> None:
-        """Every bonded and CMAP term of ``system`` that touches ``residue``, written onto ``state``."""
+    def _withBondedTerms(state: ProtonationState, system: mm.System, topology: app.Topology, residue) -> ProtonationState:
+        """The state with every bonded and CMAP term of ``system`` that touches ``residue``."""
         tags: Dict[int, str] = {}
         own = set()
         for atom in topology.atoms():
@@ -1118,33 +1111,32 @@ class CpHForceField(ForceField):
                 tags[atom.index] = "-" + atom.name
             else:
                 tags[atom.index] = "+" + atom.name
-        state.bonds, state.angles, state.torsions, state.cmap = [], [], [], None
+        bonds, angles, torsions, cmap = [], [], [], None
         for force in system.getForces():
             if isinstance(force, mm.HarmonicBondForce):
                 for b in range(force.getNumBonds()):
                     p1, p2, r0, k = force.getBondParameters(b)
                     if p1 in own or p2 in own:
-                        state.bonds.append(BondTerm((tags[p1], tags[p2]), r0._value, k._value))
+                        bonds.append(BondTerm((tags[p1], tags[p2]), r0._value, k._value))
             elif isinstance(force, mm.HarmonicAngleForce):
                 for a in range(force.getNumAngles()):
                     p1, p2, p3, t0, k = force.getAngleParameters(a)
                     if p1 in own or p2 in own or p3 in own:
-                        state.angles.append(AngleTerm((tags[p1], tags[p2], tags[p3]), t0._value, k._value))
+                        angles.append(AngleTerm((tags[p1], tags[p2], tags[p3]), t0._value, k._value))
             elif isinstance(force, mm.PeriodicTorsionForce):
                 for t in range(force.getNumTorsions()):
                     p1, p2, p3, p4, n, phase, k = force.getTorsionParameters(t)
                     if any(p in own for p in (p1, p2, p3, p4)):
-                        state.torsions.append(TorsionTerm((tags[p1], tags[p2], tags[p3], tags[p4]),
-                                                          int(n), phase._value, k._value))
+                        torsions.append(TorsionTerm((tags[p1], tags[p2], tags[p3], tags[p4]), int(n), phase._value, k._value))
             elif isinstance(force, mm.CMAPTorsionForce):
                 for t in range(force.getNumTorsions()):
                     m, *atoms = force.getTorsionParameters(t)
                     if any(p in own for p in atoms):
-                        if state.cmap is not None:
+                        if cmap is not None:
                             raise ValueError(f"{residue.name}: more than one CMAP term touches the residue")
                         size, values = force.getMapParameters(m)
                         if isinstance(values, _unit.Quantity):
                             values = values.value_in_unit(_unit.kilojoule_per_mole)
-                        state.cmap = CMAPTerm(tuple(tags[p] for p in atoms), int(size),
-                                              [float(v) for v in values])
+                        cmap = CMAPTerm(tuple(tags[p] for p in atoms), int(size), tuple(float(v) for v in values))
+        return replace(state, bonds=bonds, angles=angles, torsions=torsions, cmap=cmap)
 

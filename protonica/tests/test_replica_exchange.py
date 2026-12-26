@@ -14,6 +14,7 @@ import os
 import threading
 import time
 import warnings
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -29,6 +30,7 @@ from protonica.reporters import ProtonationReporter
 from protonica import replica_exchange
 from protonica.replica_exchange import (LN10, ExchangeLog, PHReplicaExchange, attemptExchanges,
                                         exchangeLogProbability, loadExchangeLog, main, replicaPlatform)
+from protonica.tests._site_changes import changeAtoms
 from protonica.tests.test_hybrid import _vacuum_compound
 
 REFERENCE = mm.Platform.getPlatformByName("Reference")
@@ -1541,8 +1543,7 @@ def test_sites_that_differ_in_their_atoms_only_are_other_sites():
     def body(comm):
         sim = _single()
         if comm.rank == 1:
-            for state in sim.titrationSites[0].protonationStates:
-                state.atoms[0].index += 1
+            changeAtoms(sim.titrationSites[0], lambda _state, place, atom: replace(atom, index=atom.index + (place == 0)))
         return PHReplicaExchange(sim, [3.0, 4.0], comm=comm)
 
     results, errors = _run_as_ranks(2, body)

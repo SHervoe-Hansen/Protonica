@@ -49,7 +49,13 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 
 
-@dataclass
+def _inTuples(record: Any, *names: str) -> None:
+    """Keep the sequences that an immutable record was made with as tuples: through a list it could still be changed."""
+    for name in names:
+        object.__setattr__(record, name, tuple(getattr(record, name)))
+
+
+@dataclass(frozen=True)
 class NonBondedParams:
     """
     Nonbonded parameters of a single atom in one protonation state.
@@ -69,7 +75,7 @@ class NonBondedParams:
     epsilon: float = 0.0
 
 
-@dataclass
+@dataclass(frozen=True)
 class ExceptionParams:
     """
     Parameters of a single non-bonded exception (a scaled 1-4 pair) in one state.
@@ -109,7 +115,7 @@ class ExceptionParams:
     epsilon: float = 0.0
 
 
-@dataclass
+@dataclass(frozen=True)
 class Atom:
     """
     Identity and nonbonded parameters of a single atom within a protonation state.
@@ -119,10 +125,9 @@ class Atom:
     name : str
         Atom name as it appears in the topology (e.g. ``"OD1"``).
     index : int, optional
-        Zero-based index of the atom in the OpenMM ``Topology``/``System``. This is
-        left ``None`` in the force-field definition and is assigned once the state is
-        bound to a concrete topology (see
-        :meth:`protonica.modeller.CpHModeller.getTitrationSites`).
+        Zero-based index of the atom in the OpenMM ``Topology``/``System``. It is
+        ``None`` in the states of a force field, and known in those of a site, which are
+        bound to a topology (see :meth:`protonica.modeller.CpHModeller.getTitrationSites`).
     nonbondedParams : NonBondedParams
         Charge and Lennard-Jones parameters of this atom in the owning state.
     """
@@ -136,7 +141,7 @@ class Atom:
     atomType: Optional[str] = None
 
 
-@dataclass
+@dataclass(frozen=True)
 class BondTerm:
     """
     A harmonic bond of a protonation state, by atom names.
@@ -149,16 +154,22 @@ class BondTerm:
     length: float
     k: float
 
+    def __post_init__(self) -> None:
+        _inTuples(self, "atoms")
 
-@dataclass
+
+@dataclass(frozen=True)
 class AngleTerm:
     """A harmonic angle of a protonation state, by atom names; ``angle`` in rad, ``k`` in kJ/mol/rad^2."""
     atoms: Tuple[str, str, str]
     angle: float
     k: float
 
+    def __post_init__(self) -> None:
+        _inTuples(self, "atoms")
 
-@dataclass
+
+@dataclass(frozen=True)
 class TorsionTerm:
     """
     One periodic term of a proper or improper torsion of a protonation state, by atom names, in
@@ -169,8 +180,11 @@ class TorsionTerm:
     phase: float
     k: float
 
+    def __post_init__(self) -> None:
+        _inTuples(self, "atoms")
 
-@dataclass
+
+@dataclass(frozen=True)
 class CMAPTerm:
     """
     The CMAP correction of a protonation state: the eight atom names of its two dihedrals (the
@@ -179,10 +193,13 @@ class CMAPTerm:
     """
     atoms: Tuple[str, ...]
     size: int
-    energies: List[float]
+    energies: Tuple[float, ...]
+
+    def __post_init__(self) -> None:
+        _inTuples(self, "atoms", "energies")
 
 
-@dataclass
+@dataclass(frozen=True)
 class ProtonationState:
     """
     A single protonation microstate of a titratable residue.
@@ -191,24 +208,29 @@ class ProtonationState:
     the per-atom nonbonded parameters (partial charges, and Lennard-Jones terms if
     used), the reference free energy, and the proton count.
 
+    A state is immutable, and so are the atoms and terms in it. What a state gains when its residue
+    becomes a site of a system (the indices of its atoms, its macrostate, its 1-4 exceptions) is
+    in a new state that takes its place in :attr:`TitrationSite.protonationStates`. To make a
+    state that differs in something, use :func:`dataclasses.replace`. A sequence may be given
+    as a list, and is kept as a tuple.
+
     Attributes
     ----------
-    atoms : list of Atom
+    atoms : tuple of Atom
         The atoms whose parameters define this state, in force-field definition order.
-    exceptions : list of ExceptionParams
+    exceptions : tuple of ExceptionParams
         The scaled 1-4 non-bonded exceptions involving this residue's titratable atoms,
         with the ``chargeProd``/``sigma``/``epsilon`` they take in this state. Empty until
         the site is bound to a concrete ``NonbondedForce`` by
         :func:`protonica.nonbondedexceptions.bindNonbondedExceptions`; empty also for systems
-        that define no such exceptions. Kept in the same order across every state of a site,
-        so the writers can zip the from/to lists during an NCMC switch.
+        that define no such exceptions. In the same order in every state of a site.
     referenceEnergy : float
         The ``g_k`` of the ``<State>`` in the force-field file, ``0.0`` in both bundled ones. Nothing
         reads it: the reference energies that decide the moves come from a table
         (:class:`~protonica.referenceenergies.ReferenceEnergies`).
     protonCount : int
         Number of titratable protons present in this state.
-    bonds, angles, torsions : list of BondTerm / AngleTerm / TorsionTerm
+    bonds, angles, torsions : tuple of BondTerm / AngleTerm / TorsionTerm
         The bonded terms the residue's atoms take part in while in this state, by atom names.
         Empty for a force field whose states differ in their charges only
         (``amber10-constph.xml``); filled by the force field when a state changes atom types
@@ -241,16 +263,19 @@ class ProtonationState:
         table declares for a bundled file).
     """
 
-    atoms: List[Atom] = field(default_factory=list)
-    exceptions: List[ExceptionParams] = field(default_factory=list)
+    atoms: Sequence[Atom] = ()
+    exceptions: Sequence[ExceptionParams] = ()
     referenceEnergy: float = 0.0
     protonCount: int = 0
     macrostate: Optional[Any] = None
-    bonds: List[BondTerm] = field(default_factory=list)
-    angles: List[AngleTerm] = field(default_factory=list)
-    torsions: List[TorsionTerm] = field(default_factory=list)
+    bonds: Sequence[BondTerm] = ()
+    angles: Sequence[AngleTerm] = ()
+    torsions: Sequence[TorsionTerm] = ()
     cmap: Optional[CMAPTerm] = None
     source: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        _inTuples(self, "atoms", "exceptions", "bonds", "angles", "torsions")
 
     def getAtomNames(self) -> List[str]:
         """
@@ -341,7 +366,7 @@ class TitrationSite:
         Name of the residue template whose states the site has (e.g. ``"AS4"``, ``"GL4"``,
         ``"HIP"``; a terminus: ``"NALA"``, ``"CALA4"``).
     protonationStates : list of ProtonationState
-        All enumerated protonation states for this residue.
+        All enumerated protonation states for this residue. The states themselves are immutable.
     currentState : int, default=0
         Index into :attr:`protonationStates` of the currently active state.
     family : str, optional

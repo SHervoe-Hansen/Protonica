@@ -277,6 +277,39 @@ def test_switch_energy_is_the_state_difference_and_resyncs():
         energies[1] - energies[2], abs=1e-9)              # ... and resynced by the next call
 
 
+def test_a_solute_that_stands_behind_water_has_the_energies_of_one_that_stands_alone():
+    # The atoms of a site, and its 1-4 exceptions, have other numbers in the solute than in the system where water comes first.
+    system, topology, positions, sites = _vacuum_compound("AS4")
+    alone = GBSoluteModel(system, topology, sites, HybridGBEngine(), platform=REFERENCE)
+    alone.setPositions(positions)
+
+    water = app.Topology()
+    residue = water.addResidue("HOH", water.addChain())
+    oxygen, *hydrogens = [water.addAtom(name, element, residue) for name, element in (("O", app.element.oxygen), ("H1", app.element.hydrogen),
+                                                                                      ("H2", app.element.hydrogen))]
+    for hydrogen in hydrogens:
+        water.addBond(oxygen, hydrogen)
+    source, forcefield = amber_input("AS4"), CpHForceField(XML, "tip3p.xml")
+    modeller = CpHModeller(water, [mm.Vec3(4.0, 0.0, 0.0), mm.Vec3(4.09572, 0.0, 0.0), mm.Vec3(3.976, 0.0927, 0.0)] * u.nanometer)
+    modeller.add(source.topology, source.positions)
+    modeller._addTitratableHydrogens(forcefield, [2], addHydrogens=False, fixOrientation=False, relax=False)
+    sites = modeller.getTitrationSites()
+    system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.NoCutoff)
+    bindNonbondedExceptions(next(force for force in system.getForces() if isinstance(force, mm.NonbondedForce)), modeller.topology, sites)
+    states, sites[0].currentState = list(sites[0].protonationStates), 3
+    behind = GBSoluteModel(system, modeller.topology, sites, HybridGBEngine(), platform=REFERENCE)
+    behind.setPositions(modeller.positions)
+    # The numbers of the solute are in states of the model's own, and it begins in the state that the site has.
+    assert all(a is b for a, b in zip(sites[0].protonationStates, states)) and behind.states == [3]
+    alone.setStates([3])
+    assert behind.energy() == pytest.approx(alone.energy(), abs=1e-6)
+    assert behind.soluteAtoms.tolist() == list(range(3, 3 + len(alone.soluteAtoms))) and sites[0].protonationStates[1].exceptions
+    for state in range(5):
+        alone.setStates([state])
+        behind.setStates([state])
+        assert behind.energy() == pytest.approx(alone.energy(), abs=1e-6)
+
+
 def test_titratable_atoms_must_be_in_the_solute():
     system, topology, _positions, sites = _vacuum_compound("AS4")
     for residue in topology.residues():

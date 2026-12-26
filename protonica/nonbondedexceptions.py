@@ -40,6 +40,7 @@ For citation details, see the `CITATION` file in the root directory.
 """
 __author__ = "Stefan Hervø-Hansen"
 
+from dataclasses import replace
 from math import sqrt
 from typing import Collection, Dict, List, Tuple
 # openmm.unit defines its units dynamically, so static analysis cannot see these names
@@ -383,16 +384,16 @@ def bindNonbondedExceptions(nonbondedForce, topology, titrationSites,
     For each titration site this finds the ``NonbondedForce`` exceptions that (a) are scaled
     1-4 interactions (bond distance exactly three) and (b) involve an atom whose parameters
     change across the site's states, then reconstructs each such exception's
-    ``(chargeProd, sigma, epsilon)`` for every state and stores it on
+    ``(chargeProd, sigma, epsilon)`` for every state. Each site is given states that hold them as
     :attr:`~protonica.titration_data.ProtonationState.exceptions`.
     :meth:`~protonica.offsets.ProtonationLambdas.register` turns them into exception parameter
     offsets, so the discrete and NCMC switches, which drive the site's globals, keep the 1-4
     terms in sync with the particle parameters as a residue (de)protonates.
 
     Exclusions (1-2 and 1-3 pairs) are skipped: their ``chargeProd`` and ``epsilon`` are
-    zero in every state, so they never need updating. The function is idempotent -- each
-    call rebuilds the ``exceptions`` lists from scratch -- and a no-op for forces that define
-    no exceptions or sites whose atoms never change parameters.
+    zero in every state, so they never need updating. The function is idempotent: each
+    call finds the exceptions anew. For a force that defines none, and a site whose atoms never
+    change parameters, there are none.
 
     An atom that every state of its site gives the same parameters, but that the force was built
     with others (a residue template whose charges are no state's, as ff19SB-constph.xml's
@@ -411,7 +412,7 @@ def bindNonbondedExceptions(nonbondedForce, topology, titrationSites,
         Topology supplying the bond graph used to classify 1-2 / 1-3 / 1-4 pairs. Must index
         atoms consistently with ``nonbondedForce``.
     titrationSites : list of TitrationSite
-        Sites whose protonation states receive the reconstructed exceptions. Their atoms must
+        The sites that get states with the reconstructed exceptions. Their atoms must
         hold their indices in ``topology``, as the sites of
         :meth:`protonica.modeller.CpHModeller.getTitrationSites` do.
     tolerance : float, default=1e-5
@@ -432,12 +433,15 @@ def bindNonbondedExceptions(nonbondedForce, topology, titrationSites,
         If a scaled 1-4 exception couples titratable atoms of two different sites, so its
         parameters would depend on the joint state of both sites, and it is not among ``moved``.
     """
-    # Idempotent: discard any previous binding first.
-    for site in titrationSites:
-        for state in site.protonationStates:
-            state.exceptions = []
+    # Idempotent: a previous binding does not enter. (The states are replaced at the end, all or none.)
+    found: List[List[List[ExceptionParams]]] = [[[] for _ in site.protonationStates] for site in titrationSites]
+
+    def bind() -> None:
+        for site, ofStates in zip(titrationSites, found):
+            site.protonationStates = [replace(state, exceptions=own) for state, own in zip(site.protonationStates, ofStates)]
 
     if nonbondedForce.getNumExceptions() == 0:
+        bind()
         return
 
     # Build-state particle parameters as plain floats in OpenMM MD units (e, nm, kJ/mol).
@@ -547,11 +551,10 @@ def bindNonbondedExceptions(nonbondedForce, topology, titrationSites,
             for state in site.protonationStates
         ]
 
-        # Outer loop over sorted exceptions, inner over states, so every state's list ends
-        # up in the same order -- the NCMC writer relies on that to zip from/to lists.
+        # Outer loop over sorted exceptions, inner over states, so they are in the same order in every state.
         for exc_index in sorted(relevant):
             p1, p2 = relevant[exc_index]
-            for state, state_params in zip(site.protonationStates, state_param_maps):
+            for ofState, state_params in zip(found[site_id], state_param_maps):
                 charge_prod, sigma, epsilon = _reconstruct_14_exception(
                     p1, p2, particle_params, coulomb14scale, lj14scale, state_params)
                 # Floor epsilon so a proton-off exception (chargeProd == epsilon == 0) never
@@ -560,7 +563,7 @@ def bindNonbondedExceptions(nonbondedForce, topology, titrationSites,
                 # takes sigma 0, so the floor adds exactly nothing. See the constant.
                 if epsilon == 0.0:
                     sigma = 0.0
-                state.exceptions.append(ExceptionParams(
+                ofState.append(ExceptionParams(
                     exceptionIndex=exc_index,
                     particle1=p1,
                     particle2=p2,
@@ -568,3 +571,4 @@ def bindNonbondedExceptions(nonbondedForce, topology, titrationSites,
                     sigma=sigma,
                     epsilon=max(epsilon, _EXCEPTION_EPSILON_FLOOR),
                 ))
+    bind()
