@@ -176,10 +176,11 @@ coordinates a second time, and needs no trajectory library. Only the step and ti
 header are replaced, by those of the simulation. A run that was killed leaves the replicas with files
 of unequal length; the steps every replica has are kept, and the command says what it left out.
 
-The sorted protonation logs hold the same records as the replicas' logs in another order, so
-{mod}`protonica.analysis` gives the same curves from either set and should be given one of them. A
-pattern such as `"replica_*.pro"` also matches the frame logs; the analysis leaves those out and says
-so, since their records repeat moments the protonation logs already hold.
+The sorted protonation logs hold the same records as the replicas' logs in another order. Give
+{mod}`protonica.analysis` the logs of the replicas. In a sorted log the next record may come from another
+replica, so a site that never changed its state seems to change it, and gets a pKa like any other; the
+analysis warns when it reads one. A pattern such as `"replica_*.pro"` also matches the frame logs; the
+analysis leaves those out and says so, since their records repeat moments the protonation logs already hold.
 
 The frame log has the format of a protonation log (see {doc}`running-cphmd`), so the protonation
 states that go with a frame are read with {func}`~protonica.io.loadLog`:

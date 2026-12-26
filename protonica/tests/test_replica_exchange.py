@@ -379,6 +379,45 @@ def test_exchange_log_holds_the_ladder_position_of_every_replica_after_each_roun
     assert log.roundTrips().tolist() == [2, 1, 2]
 
 
+def test_no_round_is_made_after_the_exchange_log_was_closed(tmp_path):
+    # It would swap, and not be in the log, which a continued run reads its assignment from.
+    path = str(tmp_path / "exchange.log")
+
+    def body(comm):
+        remd = PHReplicaExchange(_Stub(), _LADDER, comm=comm, seed=3, exchangeLog=path)
+        remd.simulation.currentStep = 10
+        remd.exchange()
+        if comm.rank == 1:                                       # (one replica is enough)
+            remd.close()
+        before = remd.pHIndex, remd.numAttempted.tolist()
+        with pytest.raises(ValueError, match=r"^The exchange log '.*exchange\.log' has been closed, and this round would not "
+                                             r"be in it\. To go on, make another PHReplicaExchange with resume=True\.$"):
+            remd.exchange()
+        remd.close()
+        return before == (remd.pHIndex, remd.numAttempted.tolist())
+
+    assert _run_as_ranks(3, body) == ({0: True, 1: True, 2: True}, [])
+    # Without a log there is none that a round could be missing from.
+    def without(comm):
+        remd = PHReplicaExchange(_Stub(), _LADDER, comm=comm, seed=3)
+        remd.close()
+        remd.exchange()
+        return int(remd.numAttempted.sum())
+
+    assert _run_as_ranks(3, without) == ({0: 1, 1: 1, 2: 1}, [])
+
+
+@pytest.mark.parametrize("seed", [-1, 1.5, "3"])
+def test_a_seed_that_is_refused_leaves_the_log_of_the_run_before(tmp_path, seed):
+    path = tmp_path / "exchange.log"
+    _stub_run(str(path), 3)
+    before = path.read_text()
+    results, errors = _run_as_ranks(3, lambda comm: PHReplicaExchange(_Stub(), _LADDER, comm=comm, seed=seed,
+                                                                      exchangeLog=str(path), overwrite=True))
+    assert all(isinstance(error, (TypeError, ValueError)) and "seed" in str(error) for error in errors)
+    assert path.read_text() == before
+
+
 def test_a_step_belongs_to_the_round_before_it(tmp_path):
     path = str(tmp_path / "exchange.log")
     assert not _stub_run(path, 12)[1]

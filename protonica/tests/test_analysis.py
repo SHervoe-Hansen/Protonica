@@ -129,6 +129,31 @@ def test_the_error_of_a_pka_grows_with_the_error_of_the_points_and_with_their_sc
     assert fitHill(pH, off, [0.03] * len(pH))[1] > 2.0 * small
 
 
+@pytest.mark.stochastic
+def test_the_error_of_a_pka_knows_that_the_points_of_an_exchange_move_together(recwarn):
+    # The replicas take their states along to the next pH. For a while the fractions are too high at every pH, or too
+    # low, and the pKa is off by as much as they are, while the error of each point says nothing of the others.
+    pH, rng, found, alone, told = np.arange(2.0, 7.1, 0.5), np.random.default_rng(6), [], [], []
+    for _ in range(60):
+        blocks = np.array([np.clip(hill(pH, 4.5 + shift, 1.0) + rng.normal(0.0, 0.01, pH.size), 0.0, 1.0)
+                           for shift in rng.normal(0.0, 0.25, size=10)]).T
+        points = pH, blocks.mean(axis=1), blocks.std(axis=1, ddof=1) / math.sqrt(10)
+        found.append(fitHill(*points)[0])
+        alone.append(fitHill(*points)[1])
+        told.append(fitHill(*points, blocks)[1])
+    assert np.median(told) == pytest.approx(np.std(found), rel=0.25) and np.median(alone) < 0.6 * np.std(found)
+    # The points have to share the stretches of time, and one stretch tells nothing.
+    assert fitHill(*points, [list(own) for own in blocks[:-1]] + [list(blocks[-1][:5])]) == fitHill(*points)
+    assert fitHill(*points, blocks[:, :1]) == fitHill(*points) and not recwarn
+
+
+def test_the_points_on_the_plateaus_do_not_hide_the_scatter_of_the_others():
+    def error(pH):
+        fraction = hill(pH, 4.5, 1.0) + 0.07 * np.where(pH % 2, 1.0, -1.0) * (abs(pH - 4.5) < 2)
+        return fitHill(pH, np.clip(fraction, 0.0, 1.0), np.where(abs(pH - 4.5) < 2, 0.01, 0.0))[1]
+    assert error(np.arange(-4.0, 14.0)) == pytest.approx(error(np.arange(2.0, 8.0)), rel=0.1)
+
+
 @pytest.mark.parametrize("fractions, errors, width", [
     ([1.0, 1.0, 0.9, 0.0, 0.0], [0.0, 0.0, 0.03, 0.0, 0.0], 1.0),     # pKa 4.2 if n is 5, and 4.95 if it is 1
     ([1.0, 1.0, 0.95, 0.04, 0.0], [0.0, 0.0, 0.2, 0.01, 0.0], 1.0),
@@ -148,6 +173,24 @@ def test_a_pka_is_extrapolated_where_it_is_outside_the_sampled_ph():
     assert pKa > 8.0 and note == "pKa outside sampled pH (extrapolated)"
     pKa, _, _, note = fitHill(pH, [1.0, 1.0, 1.0, 0.98, 0.93, 0.85, 0.6, 0.52], [0.05] * 8)
     assert 7.0 < pKa < 8.0 and note == ""
+
+
+@pytest.mark.parametrize("at, stuck", [(4.0, 1.0), (4.0, 0.0), (5.0, 0.0)])
+def test_a_run_that_was_stuck_is_as_far_off_as_it_is_from_the_curve(at, stuck):
+    # Its fraction is all or nothing, and has no error of its own: it would be the best of all points.
+    pH = np.arange(2.0, 7.1, 0.5)
+    fraction, error = hill(pH, 4.5, 1.0), np.full(pH.size, 0.01)
+    good = fitHill(pH, fraction, error)[1]
+    pKa, told, _, _ = fitHill(pH, np.where(pH == at, stuck, fraction), np.where(pH == at, 0.0, error))
+    assert abs(pKa - 4.5) > 3.0 * good and told > 0.4 * abs(pKa - 4.5)
+
+
+def test_a_narrow_scan_around_the_pka_is_enough():
+    pH = np.array([4.25, 4.4, 4.6, 4.75])                             # the curve falls by 0.25 between them
+    pKa, error, n, note = fitHill(pH, hill(pH, 4.5, 0.9), [0.01] * 4)
+    assert (pKa, n) == (pytest.approx(4.5, abs=0.01), pytest.approx(0.9, abs=0.01)) and 0.0 < error < 0.1 and note == ""
+    # One that is as flat over many pH values is no curve.
+    assert fitHill(np.arange(1.0, 9.0), np.linspace(0.62, 0.42, 8), [0.01] * 8)[3] == "barely titrates in range"
 
 
 def test_no_error_is_given_where_the_points_do_not_tell_it():
@@ -239,8 +282,8 @@ def test_the_burn_in_is_taken_from_the_start_of_every_run(tmp_path, recwarn):
     # The first 40 % of each run is what it started from, and is protonated here. One run is three times the other.
     _write(tmp_path / "one.pro", _acid([1] * 40 + [0] * 60))
     _write(tmp_path / "two.pro", _acid([2] * 120 + [0] * 180))
-    assert _acidAt4(tmp_path).fraction == 0.0 and _acidAt4(tmp_path).numSamples == 400
-    assert _acidAt4(tmp_path, burnin=0.0).fraction == 0.4
+    assert _acidAt4(tmp_path).fraction == 0.0 and _acidAt4(tmp_path).numSamples == 60 + 180
+    assert _acidAt4(tmp_path, burnin=0.0).fraction == 0.4 and _acidAt4(tmp_path, burnin=0.0).numSamples == 400
     # No more than that is left out.
     _write(tmp_path / "one.pro", _acid([1] * 41 + [0] * 59))
     assert _acidAt4(tmp_path).fraction == pytest.approx(1 / (60 + 180))
@@ -253,7 +296,7 @@ def test_jobs_that_continue_one_another_are_one_run(tmp_path, recwarn):
     started, ran = [1] * 40, [0] * 60
     _write(tmp_path / "b_first.pro", _acid(started[:20]))
     _write(tmp_path / "a_second.pro", _acid(started[20:] + ran, first=21))
-    assert _acidAt4(tmp_path).fraction == 0.0 and _acidAt4(tmp_path).numSamples == 100
+    assert _acidAt4(tmp_path).fraction == 0.0 and _acidAt4(tmp_path).numSamples == 60
     # The log of one between them is missing: 40 % of the time from the first step to the last is step 120.
     _write(tmp_path / "b_first.pro", _acid([1] * 99 + [0]))
     _write(tmp_path / "a_second.pro", _acid([0] * 100, first=201))
@@ -285,11 +328,12 @@ def test_a_job_that_repeats_the_end_of_the_one_before_continues_its_run(tmp_path
         for number, job in enumerate(jobs):
             _write(tmp_path / f"job{number}.pro", job)
     point = _acidAt4(tmp_path)
-    assert (point.fraction, point.numTransitions, point.numSamples) == (0.0, 0, 300)
+    assert (point.fraction, point.numTransitions, point.numSamples) == (0.0, 0, 78 + 100)        # from step 113
     # The records that two jobs made of one step are both there, and what lies between them is no transition.
     residues, series = seriesByPH(str(tmp_path / "*.pro"))
     assert [states["3"] for states in series[4.0]] == whole[:100] + whole[90:190] + whole[180:]
-    assert _acidAt4(tmp_path, burnin=0.0).numTransitions == 1
+    point = _acidAt4(tmp_path, burnin=0.0)
+    assert (point.numTransitions, point.numSamples) == (1, 300)
 
 
 @pytest.mark.parametrize("files", ["one", "each"])
@@ -303,7 +347,7 @@ def test_a_job_that_dies_at_once_is_no_run_of_its_own(tmp_path, files, recwarn):
         for number, job in enumerate(jobs):
             _write(tmp_path / f"job{number}.pro", job)
     point = _acidAt4(tmp_path)
-    assert (point.fraction, point.numTransitions, point.numSamples) == (0.0, 0, 203)
+    assert (point.fraction, point.numTransitions, point.numSamples) == (0.0, 0, 24 + 3 + 100)    # from step 77
     assert _order(tmp_path) == whole[:100] + whole[90:93] + whole[90:] and not recwarn
 
 
@@ -331,7 +375,7 @@ def test_the_burn_in_of_an_exchange_is_that_of_all_its_jobs(tmp_path, recwarn, n
     records = write(79)                          # (of 200 steps; one that two jobs made can count twice in one log)
     acid = TitrationCurves.fromLogs(str(tmp_path / "*.pro")).sites[0]
     assert [(point.pH, point.fraction) for point in acid.points] == [(pH, 0.0) for pH in ladder]
-    assert sum(point.numSamples for point in acid.points) == len(records) and not recwarn
+    assert sum(len(_order(tmp_path, pH)) for pH in ladder) == len(records) and not recwarn
     if "job" in name or not silent:                          # (else one record is said to be of the next job)
         for pH in ladder:
             states = [states["3"] for _, at, states in records if at == pH]
@@ -356,7 +400,7 @@ def test_what_a_log_holds_is_one_run(tmp_path, recwarn):
     assert _acidAt4(tmp_path, burnin=0.5).fraction == (5 + 45) / (15 + 5 + 45)          # from step 16, and from 46
     # A run that was started from its first step again has a burn-in every time, however far it got the last time.
     _writeAll(tmp_path, a=_acid(started + ran) + _acid(started + ran) + _acid(started[:20]))
-    assert _acidAt4(tmp_path).fraction == 0.0 and _acidAt4(tmp_path).numSamples == 220
+    assert _acidAt4(tmp_path).fraction == 0.0 and _acidAt4(tmp_path).numSamples == 120
     # At every pH that it was at.
     _writeAll(tmp_path, a=_acid(started + ran) + [(step, 6.0, {"3": 0, "7": 0}) for step in range(51, 101)])
     assert sorted(seriesByPH(tmp_path / "a.pro")[1]) == [4.0, 6.0] and _acidAt4(tmp_path).fraction == 0.0
@@ -400,7 +444,7 @@ def test_runs_at_another_ph_have_no_part_in_the_burn_in(tmp_path, recwarn, other
     logs = {name: [(step, 6.0, {"3": 0, "7": 0}) for step in steps] for name, steps in at6.items()}
     _writeAll(tmp_path, a=_acid([0] * 1000), **short, **logs)
     point = _acidAt4(tmp_path)
-    assert (point.fraction, point.numSamples) == (360 / 960, 1600) and not recwarn
+    assert (point.fraction, point.numSamples) == (360 / 960, 960) and not recwarn
     # One run at pH 4, whose second job went on from older files: 60 records of the first, and all 40 of the second.
     _writeAll(tmp_path, a=_acid([1] * 40 + [0] * 60), b=_acid([1] * 40, first=51), **logs)
     assert _acidAt4(tmp_path).fraction == 40 / 100 and not recwarn
@@ -414,7 +458,7 @@ def test_which_replicate_a_later_job_continued_is_not_known(tmp_path, recwarn):
                                          r"them \(\S*a2\.pro and 1 more\)\. The shorter ones lose more ") as said:
         point = _acidAt4(tmp_path)
     assert len(said) == 1 and said[0].filename == __file__                  # the line that gave the logs
-    assert (point.fraction, point.numSamples) == (0.0, 50 + 50 + 150 + 160)                 # nothing of a burn-in
+    assert (point.fraction, point.numSamples) == (0.0, 30 + 160)               # from step 121: nothing of a burn-in
     # One such log is named once, though it holds two jobs. The short replicate has one log, and loses all of it.
     _writeAll(tmp_path, a=_acid([1] * 90), b1=_acid([1] * 100 + [0] * 50),
               b2=_acid([0] * 60, first=141) + _acid([0] * 60, first=191))
@@ -495,6 +539,24 @@ def test_the_runs_of_a_replica_exchange_are_kept_apart(tmp_path):
     residues, series = seriesByPH(str(tmp_path / "e_*.pro"))
     for pH in ladder:
         assert [states["3"] for states in series[pH]] == [0] * 10 + [1] * 2 + [2] * 7 + [3] * 7
+
+
+def test_logs_that_were_sorted_by_ph_are_told_from_those_of_the_replicas(tmp_path):
+    # In a sorted log another replica may hold the pH at the next record, so a site that never changed its state
+    # changes it there, and has a pKa like any other.
+    for pH, flags in ((3.0, [1, 1]), (4.0, [1, 0]), (5.0, [0, 0])):
+        _write(tmp_path / f"pH_{pH:g}.pro", [(k + 1, pH, {"3": flags[k % 2], "7": 0}) for k in range(200)], sortedByPH=True)
+    with pytest.warns(UserWarning, match=r"^These logs were sorted by pH \(protonica demux\)\..* Give the logs that the "
+                                         r"replicas wrote\.$") as said:
+        curves = TitrationCurves.fromLogs(str(tmp_path / "*.pro"))
+    assert len(said) == 1 and said[0].filename == __file__
+    assert [site.numChanges for site in curves.sites] == [None, None] and curves.sites[0].pKa == pytest.approx(4.0)
+    curves.writeJSON(str(tmp_path / "pka.json"))
+    assert json.loads((tmp_path / "pka.json").read_text())["sites"][0]["n_changes"] is None
+    # With the logs that they were made of, every record would count twice.
+    _write(tmp_path / "replica_0.pro", _acid([1, 0] * 100))
+    with pytest.raises(ValueError, match=r"^pH_3\.pro was sorted by pH \(protonica demux\) and replica_0\.pro was not\."):
+        TitrationCurves.fromLogs(str(tmp_path / "*.pro"))
 
 
 def test_frame_logs_among_protonation_logs_are_left_out(tmp_path, capsys):
@@ -601,7 +663,7 @@ def _titrated(number, pKa=4.5, n=1.0, pH=tuple(range(1, 9))):
     return TitrationCurves(sites, [float(at) for at in pH], len(pH), 0.4)
 
 
-@pytest.mark.parametrize("number, rows, columns", [(1, 1, 1), (3, 1, 3), (4, 1, 4), (6, 2, 4)])
+@pytest.mark.parametrize("number, rows, columns", [(1, 1, 1), (2, 1, 2), (3, 1, 3), (4, 1, 4), (6, 2, 4)])
 def test_the_figure_has_one_panel_for_each_site_on_the_same_axes(number, rows, columns):
     pytest.importorskip("matplotlib")
     figure = _titrated(number)._figure({10: 4.0}, "My protein", 4)
@@ -621,7 +683,7 @@ def test_the_figure_has_one_panel_for_each_site_on_the_same_axes(number, rows, c
     assert len(_titrated(number)._figure(None, "", 4).legends[0].get_texts()) == 3           # no reference to explain
     # Nothing is drawn over the names of the panels.
     top = max(panel.get_tightbbox().y1 for panel in drawn)
-    assert legend.get_window_extent().y0 >= top - 1.0
+    assert legend.get_window_extent().y0 >= top - 1.0 and legend.get_window_extent().x1 <= figure.bbox.width
 
 
 def test_a_pka_that_was_not_sampled_is_neither_drawn_nor_named():
@@ -633,6 +695,32 @@ def test_a_pka_that_was_not_sampled_is_neither_drawn_nor_named():
     assert {panel.get_xlim() for panel in figure.axes} == {(0.5, 8.5)}                       # and stretches no axis
     marked = [len([c for c in panel.collections if len(c.get_paths()) == 1]) for panel in figure.axes]
     assert [marked[0] - count for count in marked] == [0, 1, 1, 1, 1]                        # the line of the fitted pKa
+
+
+def test_the_figure_draws_no_curve_where_nothing_was_sampled():
+    pytest.importorskip("matplotlib")
+    curves = _titrated(2)
+    curves.sites[1].points = curves.sites[1].points[2:6]                                     # this one at pH 3 to 6
+    figure = curves._figure({10: 0.6, 11: 8.6}, "", 5)
+    drawn = [max(panel.lines, key=lambda line: len(line.get_xdata())).get_xdata() for panel in figure.axes]
+    assert [(line[0], line[-1]) for line in drawn] == [(1.0, 8.0), (3.0, 6.0)]
+    assert {panel.get_xlim() for panel in figure.axes} == {(0.5, 8.5)}
+
+
+def test_the_figure_says_between_which_ph_an_all_or_nothing_curve_falls():
+    pytest.importorskip("matplotlib")
+    points = [CurvePoint(pH, fraction, 0.0, 40, 1000, "equilibrated within error")
+              for pH, fraction in ((3.0, 1.0), (4.0, 1.0), (5.0, 0.0), (6.0, 0.0))]
+    name = SiteCurve("3", "AS4", 52, "A", points), SiteCurve("4", "AS4", 1052, "heavy chain", points, insertionCode="B")
+    figure = TitrationCurves([name[0]], [3.0, 4.0, 5.0, 6.0], 4, 0.4)._figure({52: 4.5}, "", 4)
+    panel, = figure.axes
+    assert panel.get_title("right").endswith(" 4 to 5") and "\n" not in panel.get_title("left")
+    assert not [line for line in panel.collections if len(line.get_paths()) == 1]             # no line of a fitted pKa,
+    assert [line.get_xdata() for line in panel.lines if len(line.get_xdata()) == 2] == [[4.5, 4.5]]      # and the reference
+    # What was found moves below the names where one of them is long: the two have one line of the panel.
+    figure = TitrationCurves(list(name), [3.0, 4.0, 5.0, 6.0], 4, 0.4)._figure(None, "", 4)
+    figure.draw_without_rendering()
+    assert [panel.get_title("left") for panel in figure.axes] == ["AS4 52 (A)\n", "AS4 1052B (heavy chain)\n"]
 
 
 def _sampledAtTheEdge():
@@ -796,6 +884,36 @@ def test_a_site_without_a_chain_name_has_none_in_its_label():
     assert _curve((3.0, 0.9, 99), (4.0, 0.5, 99), (5.0, 0.1, 99), chain="B").label == "AS4 52 (B)"
 
 
+def test_residues_with_the_same_number_are_told_apart(tmp_path, capsys):
+    # The numbers of an antibody, 52 and 52A in chain H, and two chains without a name that both have a 52.
+    acid = {"name": "AS4", "chain": "H", "resSeq": 52, "possible_states": [0, 1, 2, 3, 4]}
+    residues = {"10": {**acid, "insertionCode": "A"}, "9": acid, "200": {**acid, "chain": ""}, "100": {**acid, "chain": ""}}
+    for pH in (3.0, 4.0, 5.0):
+        states = [{key: int(k % 100 < 100 * hill(pH, pKa, 1.0)) for key, pKa in zip(residues, (3.6, 3.8, 4.2, 4.4))}
+                  for k in range(1000)]
+        _write(tmp_path / f"pH_{pH:g}.pro", [(k + 1, pH, own) for k, own in enumerate(states)], residues=residues)
+    curves = TitrationCurves.fromLogs(str(tmp_path / "*.pro"))
+    assert [site.label for site in curves.sites] == ["AS4 52 (index 200)", "AS4 52 (index 100)", "AS4 52 (H)", "AS4 52A (H)"]
+    assert [round(site.pKa, 1) for site in curves.sites] == [4.2, 4.4, 3.8, 3.6]
+    # A number stands for the residue in every chain that has none of its own.
+    reference = {52: 4.0, ("H", 52): 3.0, ("H", "52A"): 2.0, "52A": 9.0}
+    curves.writeJSON(str(tmp_path / "pka.json"), reference)
+    written = json.loads((tmp_path / "pka.json").read_text())["sites"]
+    assert [entry["pka_ref"] for entry in written] == [4.0, 4.0, 3.0, 2.0]
+    assert [entry["insertionCode"] for entry in written] == ["", "", "", "A"]
+    assert curves.compare({("H", 52): 3.0, ("L", 52): 1.0})["n"] == 1 and curves.compare({"52A": 3.6})["n"] == 1
+    curves.writeCSV(str(tmp_path / "titration.csv"))
+    rows = [line.split(",") for line in (tmp_path / "titration.csv").read_text().splitlines()]
+    assert rows[0][:5] == ["residue", "resname", "resSeq", "insertionCode", "chain"] and rows[-1][:5] == [
+        "AS4 52A (H)", "AS4", "52", "A", "H"]
+    # The same names in a file, for the command line.
+    (tmp_path / "reference.json").write_text('{"52": 4.0, "H:52": 3.0, "H:52A": 2.0, "-3": null}')
+    assert main([str(tmp_path / "*.pro"), "--reference", str(tmp_path / "reference.json"), "--out-prefix",
+                 str(tmp_path / "out")]) == 0
+    assert "AS4 52A (H)" in capsys.readouterr().out
+    assert [entry["pka_ref"] for entry in json.loads((tmp_path / "out_pka.json").read_text())["sites"]] == [4.0, 4.0, 3.0, 2.0]
+
+
 def test_command_line_prints_the_fractions_of_less_than_three_ph(tmp_path, capsys):
     # The log of the first run anybody makes. There is no pKa in it, but there is a fraction.
     log = tmp_path / "output.pro"
@@ -850,6 +968,7 @@ def test_command_line_says_what_it_cannot_use(tmp_path, capsys):
 
     reference = tmp_path / "reference.json"
     for text, why in (("[3.9, 8.5]", "'list'"), ('{"ASP52": 3.7}', "'ASP52'"), ('{"3": "acid"}', "'acid'"),
+                      ('{"A 52": 3.7}', "'A 52' is no residue number"), ('{"52AB": 3.7}', "'52AB'"), ('{"A:": 3.7}', "'A:'"),
                       ('{"3": [3.9]}', "'list'"), ("no JSON", "Expecting value")):
         reference.write_text(text)
         fails_with([log, "--reference", reference],
@@ -859,6 +978,8 @@ def test_command_line_says_what_it_cannot_use(tmp_path, capsys):
     fails_with([tmp_path / "begun.pro"], "no record in ")
     fails_with([log, "--burnin", "40"], "burnin is the fraction")
     fails_with([log, "--forcefield", "none.xml"], "none.xml")
+    (tmp_path / "README.md").write_text("# No force field")
+    fails_with([log, "--forcefield", tmp_path / "README.md"], "README.md is not a force field: ")
     # A residue without a reference value is given as null; the table has no deviation for it.
     reference.write_text('{"4": null, "8": 8.5}')
     assert main([str(log), "--reference", str(reference)]) == 0

@@ -378,7 +378,8 @@ def planDemux(logs: Sequence[PathOrPattern], *, limits: Optional[Sequence[int]] 
             + ("which is not each pH once." if t == 0 else
                f"not once at each of {', '.join(f'{v:g}' for v in ladder)} as at step "
                f"{int(set_steps[0])}.")
-            + " Give the logs of all replicas of one run, and nothing else." + hint)
+            + " Give the logs of all replicas of one job, and nothing else (a later job that wrote files of its "
+              "own is sorted by itself)." + hint)
     return DemuxPlan(logs, ladder, set_steps, full[0][1][records[:, 0]], records,
                      np.searchsorted(ladder, pH), numRecords, notes)
 
@@ -444,7 +445,7 @@ def _shared_header(logs: Sequence[str]) -> dict:
                           ("temperature_K", "was run at another temperature than")):
             if header[key] != headers[0][key]:
                 raise ValueError(f"{os.path.basename(path)} {what} {os.path.basename(logs[0])}.")
-    return headers[0]
+    return {**headers[0], "sortedByPH": True}
 
 
 def _write_frames(group: _Group, paths: Sequence[str]) -> None:

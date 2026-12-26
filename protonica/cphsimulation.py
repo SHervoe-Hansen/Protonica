@@ -2021,8 +2021,8 @@ class CpHSimulation(Simulation):
         One header residue is emitted per titration site, keyed by the site's topology
         residue index (as a string) and stored in site order, so the list that
         :meth:`getProtonationStates` returns lines up with the header's residue order.
-        ``chain`` and ``resSeq`` come from the OpenMM topology; a topology-less context
-        (synthetic test systems) falls back to an empty chain and the residue index as
+        ``chain``, ``resSeq`` and ``insertionCode`` come from the OpenMM topology; a topology-less
+        context (synthetic test systems) falls back to an empty chain and the residue index as
         ``resSeq``. ``possible_states`` is the full range of a site's state indices (e.g.
         ``[0, 1]`` for a carboxylate, ``[0, 1, 2]`` for histidine).
 
@@ -2048,8 +2048,10 @@ class CpHSimulation(Simulation):
 
         residues = {}
         for site in self.titrationSites:
+            code = ""
             if site.residueIndex in topo_residues:
                 res = topo_residues[site.residueIndex]
+                code = str(res.insertionCode).strip()
                 chain = res.chain.id or str(res.chain.index)
                 try:
                     res_seq = int(res.id)
@@ -2063,6 +2065,7 @@ class CpHSimulation(Simulation):
                 "name": site.residueName,
                 "chain": str(chain),
                 "resSeq": res_seq,
+                "insertionCode": code,
                 "possible_states": list(range(site.getNumStates())),
             }
 

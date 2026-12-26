@@ -336,7 +336,8 @@ pH, so conformations travel across the whole range; this is what we recommend fo
 {mod}`protonica.analysis` turns any set of protonation logs into titration curves and fitted pKa:
 runs at several pH values, one log each, or the replica logs of a {doc}`pH replica-exchange
 <replica-exchange>` run. Records are grouped by the pH stored in each record, so both kinds read the
-same way:
+same way. (Of an exchange, give it the logs that the replicas wrote, and not the ones that `protonica demux` sorted
+by pH: in those a swap of two replicas looks like a change of state.)
 
 ```python
 from protonica import TitrationCurves
@@ -348,22 +349,25 @@ curves.writeJSON("pka.json")                         # both
 curves.plot("titration.png")                         # needs matplotlib
 
 for site in curves.sites:
-    print(site.label, site.pKa, [(p.pH, p.fraction) for p in site.points])
+    print(site.label, site.pKa, site.note, [(p.pH, p.fraction) for p in site.points])
 ```
 
 ```{figure} ../_static/titration-curves-example.png
 :alt: Four titration curves side by side, for an aspartate, a glutamate, a histidine and a tyrosine. Each panel shows the protonated fraction at pH 1 to 9 as points with error bars, a Hill curve through them, a line at the fitted pKa, and its value; the tyrosine's says that it barely titrates in range.
 
-What `plot()` draws, here from made-up records of four sites. The tyrosine only begins to titrate at the highest pH
-that was run, so it has no pKa.
+What `plot(..., columns=2)` draws, here from made-up records of four sites. The names are those of the force field:
+AS4 and GL4 are aspartate and glutamate with their four places for a proton, HIP is histidine. The tyrosine only
+begins to titrate at the highest pH that was run, so it has no pKa.
 ```
 
 For each site and pH the protonated fraction is the share of records spent in the site's most
 protonated macrostate, after a burn-in (`burnin=0.4`, the first 40 % of the run, by default), with a block-averaged
 standard error and a convergence verdict. The curves are fitted to the Hill equation
 $f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$. The error of a pKa is the one that the errors of the
-fractions give it. Where the curve is so steep that one or two points decide, it is at most that of a pKa which may
-lie anywhere between the pH values on either side.
+fractions give it, and larger where the points scatter about the curve by more than those. In a replica exchange the
+fractions at neighbouring pH values rise and fall together, because the replicas take their states along, and the
+error allows for that. Where the curve is so steep that one or two points decide, it is at most that of a pKa which
+may lie anywhere between the pH values on either side.
 
 The burn-in is over when 40 % of the records at that pH are behind, and 40 % of the MD steps from the first of them to
 the last. A job that went on from the files of a killed one is part of the same run, though it made the last steps
@@ -388,6 +392,11 @@ It prints the table, and writes the fractions (`my_protein_titration.csv`), the 
 and, with matplotlib, the curves. With logs of one or two pH values, too few for a pKa, it prints the fractions
 instead. A run with another force field than the shipped amber10 one names it
 (`--forcefield ff19SB-constph.xml`).
+
+Values from an experiment can stand beside the fitted ones. `curves.printTable({35: 6.2, 52: 3.7})`, or `--reference`
+with a JSON file that holds `{"35": 6.2, "52": 3.7}`, adds the deviation of each site, and their mean and root mean
+square. A number stands for the residue in every chain. Where chains differ, name the chain as well: `("A", 52)` in
+Python, `"A:52"` in the file. With an insertion code the number is a text, `"52A"`.
 
 The last column of the table is a note, and a pKa with a note is not one to quote before you have looked at its curve:
 
@@ -414,8 +423,8 @@ Three things to look at, in this order.
    means a slow conformational change; pH replica exchange is the cure.
 3. **Independent replicates.** The error bars of a single run measure the noise *within* that run, and
    underestimate the real uncertainty. On lysozyme, two independent replica-exchange runs of 150 ns and 419 ns
-   (with the {doc}`hybrid engine <hybrid-solvent>`) differed by 0.3 pKa per site on average, while each run's own
-   error bars were five times smaller. For numbers you intend to publish, run at least two independent
+   (with the {doc}`hybrid engine <hybrid-solvent>`) differed by 0.2 pKa per site on average, and by 0.7 at Asp48:
+   twice as much as their own error bars say. For numbers you intend to publish, run at least two independent
    replicates and compare them, each analysed on its own.
 
 ### The raw log
@@ -428,7 +437,7 @@ requirement. {func}`~protonica.io.loadLog` reads the whole file into memory, whe
 from protonica.io import loadLog
 
 data = loadLog("states.pro")
-residues = data["residues"]         # {residueId: {"name", "chain", "resSeq", "possible_states"}}
+residues = data["residues"]         # {residueId: {"name", "chain", "resSeq", "insertionCode", "possible_states"}}
 records = data["records"]           # one entry per report
 
 for res_id, meta in residues.items():

@@ -348,11 +348,11 @@ def _layout_sizes(tmp_path):
     return header_size, os.path.getsize(rec) - header_size
 
 
-def test_open_existing_crc_recovery_truncates_bitrotted_record(tmp_path):
+def test_open_existing_crc_recovery_finds_a_bitrotted_record(tmp_path):
     # A COMMITTED record whose payload has silently bit-rotted (framing, declared length and
     # commit marker all still valid -- only the stored CRC no longer matches). checkCRCOnRecover
-    # must detect it during the recovery scan and truncate from that record on; the default
-    # framing-only scan cannot see it. The existing record-CRC test only exercises the *reader*.
+    # must detect it during the recovery scan; the default framing-only scan cannot see it. The
+    # existing record-CRC test only exercises the *reader*.
     header_size, record_size = _layout_sizes(tmp_path)
     path = str(tmp_path / "bitrot.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
@@ -360,24 +360,64 @@ def test_open_existing_crc_recovery_truncates_bitrotted_record(tmp_path):
             log.append(step=step, time=float(step), pH=7.0, states=[step % 2, step % 3])
     assert os.path.getsize(path) == header_size + 3 * record_size
 
-    # Bit-rot the first payload byte of record index 1 (leaves magic/length/commit intact).
-    corrupt_at = header_size + record_size + len(REC_MAGIC) + U64.size
-    with open(path, "r+b") as f:
-        f.seek(corrupt_at)
-        byte = f.read(1)
-        f.seek(corrupt_at)
-        f.write(bytes([byte[0] ^ 0xFF]))
+    # Bit-rot the first payload byte of one record (leaves magic/length/commit intact).
+    def rot(index):
+        with open(path, "r+b") as f:
+            f.seek(header_size + index * record_size + len(REC_MAGIC) + U64.size)
+            byte = f.read(1)
+            f.seek(-1, os.SEEK_CUR)
+            f.write(bytes([byte[0] ^ 0xFF]))
+    rot(2)
 
     # Framing-only recovery keeps all three frames (it never checks the CRC).
     with CpHMDLogWriter.openExisting(path, sync=False, recover=True, checkCRCOnRecover=False):
         pass
     assert os.path.getsize(path) == header_size + 3 * record_size
 
-    # CRC-aware recovery detects the bit-rot and truncates record 1 (and everything after it).
+    # CRC-aware recovery detects the bit-rot and truncates the last record.
     with CpHMDLogWriter.openExisting(path, sync=False, recover=True, checkCRCOnRecover=True) as log:
-        assert os.path.getsize(path) == header_size + record_size    # only record 0 survived
+        assert os.path.getsize(path) == header_size + 2 * record_size
         log.append(step=99, time=99.0, pH=7.0, states=[1, 0])
-    assert [r["step"] for r in loadLog(path, statesAsDict=False)["records"]] == [0, 99]
+    assert [r["step"] for r in loadLog(path, statesAsDict=False)["records"]] == [0, 1, 99]
+
+    # Before whole records it is not the end of a killed job, and cutting there would take those with it.
+    rot(1)
+    with open(path, "rb") as f:
+        before = f.read()
+    with pytest.raises(ValueError, match=f"is damaged at byte {header_size + record_size}, and to continue it would cut off"):
+        CpHMDLogWriter.openExisting(path, sync=False, recover=True, checkCRCOnRecover=True)
+    with open(path, "rb") as f:
+        assert f.read() == before
+
+
+def test_a_log_that_is_damaged_before_whole_records_is_not_read_as_a_short_one(tmp_path, recwarn):
+    header_size, record_size = _layout_sizes(tmp_path)
+    log_file = tmp_path / "damaged.logbin"
+    path = str(log_file)
+    with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
+        for step in range(5):
+            log.append(step=step, time=float(step), pH=7.0, states=[0, 0])
+    whole = log_file.read_bytes()
+
+    readers = lambda: loadLog(path)["records"], lambda: list(iterRecords(path))
+
+    # What a killed job leaves at the end is a part of a record: nothing is said of it.
+    log_file.write_bytes(whole[:-3])
+    assert [[r["step"] for r in read()] for read in readers] == [[0, 1, 2, 3]] * 2
+    CpHMDLogWriter.openExisting(path, sync=False).close()
+    assert os.path.getsize(path) == header_size + 4 * record_size and not recwarn
+    # A block of zeros in the middle, as a failing disk leaves one.
+    hole = header_size + 2 * record_size
+    log_file.write_bytes(whole[:hole + 4] + bytes(record_size) + whole[hole + record_size + 4:])
+    for read in readers:
+        with pytest.warns(UserWarning, match=r"damaged\.logbin' is damaged at its record 2\. It was read up to there, and "
+                                             r"the records behind that place are left out\.$") as said:
+            assert [r["step"] for r in read()] == [0, 1]
+        assert len(said) == 1 and not said[0].filename.startswith(os.path.dirname(cph_io.__file__))   # the caller's line
+    with pytest.raises(ValueError, match=r"Move it away and begin another log\. The two are analysed together\."):
+        CpHMDLogWriter.openExisting(path, sync=False)
+    with pytest.raises((EOFError, ValueError)):
+        loadLog(path, strict=True)
 
 
 def _torn_frame_offsets(record_size):
@@ -451,6 +491,20 @@ def test_corrupt_header_commit_marker_rejected(tmp_path):
         f.write(bytes([last[0] ^ 0xFF]))
     with pytest.raises(ValueError, match="commit marker"):
         readHeader(path)
+
+
+def test_insertion_codes_and_the_sorting_are_kept_in_the_header(tmp_path):
+    residues = _header()["residues"]
+    with_code = {"0": {**residues["0"], "insertionCode": "A"}, "1": residues["1"]}
+    header, ids = _decode_header_payload(_encode_header_payload(_header(residues=with_code, sortedByPH=True)))
+    assert ids == ["0", "1"] and header["sortedByPH"] is True
+    assert [residue["insertionCode"] for residue in header["residues"].values()] == ["A", ""]
+    assert header["residues"]["0"] == with_code["0"]
+    # A log that has neither is written as it was before there were any.
+    plain = _encode_header_payload(_header())
+    assert plain == _encode_header_payload(_header(residues={key: {**own, "insertionCode": ""} for key, own in residues.items()},
+                                                   sortedByPH=False))
+    assert _decode_header_payload(plain)[0]["sortedByPH"] is False and b"{" not in plain
 
 
 def test_decode_header_payload_rejects_trailing_bytes():
@@ -1654,7 +1708,7 @@ def _two_site_header_sim():
     as4 = top.addResidue("AS4", chain, id="7")
     top.addAtom("OD1", app.element.oxygen, as4)
     top.addAtom("HD11", app.element.hydrogen, as4)
-    his = top.addResidue("HIP", chain, id="42")
+    his = top.addResidue("HIP", chain, id="42", insertionCode="A")
     top.addAtom("ND1", app.element.nitrogen, his)
     top.addAtom("HD1", app.element.hydrogen, his)
     top.addAtom("NE2", app.element.nitrogen, his)
@@ -1733,8 +1787,8 @@ def test_a_reporters_log_gets_its_header_from_the_sites(tmp_path):
 
     residues = header["residues"]
     assert set(residues) == {"0", "1"}                        # keyed by residueIndex
-    assert residues["0"] == {"name": "AS4", "chain": "B", "resSeq": 7, "possible_states": [0, 1]}
-    assert residues["1"] == {"name": "HIP", "chain": "B", "resSeq": 42, "possible_states": [0, 1, 2]}
+    assert residues["0"] == {"name": "AS4", "chain": "B", "resSeq": 7, "insertionCode": "", "possible_states": [0, 1]}
+    assert residues["1"] == {"name": "HIP", "chain": "B", "resSeq": 42, "insertionCode": "A", "possible_states": [0, 1, 2]}
 
 
 def test_topology_less_header_falls_back_to_residue_index(tmp_path):

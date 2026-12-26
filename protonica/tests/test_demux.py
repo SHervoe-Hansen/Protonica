@@ -275,7 +275,8 @@ def test_protonation_logs_are_sorted_into_one_log_per_ph(tmp_path):
         assert [r["states"]["3"] for r in log["records"]] == _REPLICA_AT[:, k].tolist()
         assert [r["time"] for r in log["records"]] == pytest.approx([0.002 * s for s in _STEPS])
         assert log["format"] == PROTONATION_LOG_FORMAT and log["system_name"] == "HEWL"
-        assert log["residues"] == _HEADER["residues"]
+        assert log["residues"] == {"3": {**_HEADER["residues"]["3"], "insertionCode": ""}}
+        assert log["sortedByPH"] and not loadLog(logs[0])["sortedByPH"]
 
     with pytest.raises(FileExistsError, match="already exist"):
         demuxLogs(logs, prefix)
@@ -720,7 +721,7 @@ def test_command_line_says_what_it_cannot_sort(tmp_path, capsys):
     # Two trajectories with the frame log of the third: neither a set of pairs nor of logs.
     fails_with(trajectories[:2] + [str(tmp_path / "replica_2.frames.pro")],
                "frame logs without their trajectory")
-    fails_with(trajectories[:2], "Give the logs of all replicas of one run")
+    fails_with(trajectories[:2], "Give the logs of all replicas of one job, and nothing else")
     assert not [name for name in os.listdir(tmp_path) if name.startswith("pH_")]
 
     # What was left out is said on the way: here a frame the run did not finish writing.

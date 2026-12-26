@@ -424,6 +424,7 @@ class PHReplicaExchange:
         self.exchangeInterval = exchangeInterval
         self.exchangeLog = None if exchangeLog is None else os.fspath(exchangeLog)
         self._log: Optional[TextIO] = None
+        self._closed = False
         self._continued = ""                # what a continued log gets before its next round
         # Every rank sees every replica's seeds, so every rank refuses the same thing.
         gathered = comm.allgather(self._seedsOf(simulation))
@@ -448,6 +449,7 @@ class PHReplicaExchange:
         self._compare(comm.allgather(self._describe(simulation)))
         seed = comm.bcast(seed if seed is not None else int(np.random.SeedSequence().entropy % 2**63),
                           root=0)
+        seed = checkedCount(seed, "seed")                      # (before the log is opened, which may replace one)
 
         # Rank 0 opens the log and, on resume, reads from it where the run stood; every rank is told.
         outcome = None
@@ -523,11 +525,15 @@ class PHReplicaExchange:
         ------
         ValueError
             On every replica alike, if they are not at one temperature. They were when they were compared, and a
-            script may have set another since (``simulation.integrator.setTemperature()``).
+            script may have set another since (``simulation.integrator.setTemperature()``). Or if the exchange log
+            has been closed (:meth:`close`): the round would not be in it.
         """
         gathered = self.comm.allgather((self.pHIndex, self.simulation.protonation.getTotalProtons(),
-                                        self._kelvin(self.simulation)))
+                                        self._kelvin(self.simulation), self._closed))
         self._checkTemperatures([g[2] for g in gathered])
+        if self.exchangeLog is not None and any(g[3] for g in gathered):
+            raise ValueError(f"The exchange log '{self.exchangeLog}' has been closed, and this round would not be in it. "
+                             f"To go on, make another PHReplicaExchange with resume=True.")
         pHIndex = [g[0] for g in gathered]
         protons = [g[1] for g in gathered]
         new_index, outcomes = attemptExchanges(pHIndex, protons, self.ladder, self._round % 2,
@@ -845,7 +851,9 @@ class PHReplicaExchange:
             raise OSError(f"{what} ({'; '.join(problems)}). {then}")
 
     def close(self) -> None:
-        """Close the exchange log. Its lines are on disk as they are written; this frees the file."""
+        """Close the exchange log, after the last round. Its lines are on disk as they are written; this frees the
+        file. Another round is refused then."""
+        self._closed = True
         if self._log is not None:
             self._log.close()
             self._log = None

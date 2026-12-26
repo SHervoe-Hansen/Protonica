@@ -63,9 +63,11 @@ __author__ = "Yuming Sun"
 import errno
 import glob
 import io
+import json
 import os
 import stat
 import struct
+import warnings
 import zlib
 from typing import Any, BinaryIO, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
@@ -565,6 +567,8 @@ def _encode_header_payload(data: Dict[str, Any]) -> bytes:
     ``ionic_strength_M``) followed by the residue table: a count, then per residue the id,
     name, chain, ``resSeq``, and the list of possible state indices. Residues are written in
     ``data["residues"]`` iteration order, which fixes the residue order used by every record.
+    What only some logs have follows as a JSON object: the insertion codes of the residues, and that
+    the log was sorted by pH. A log that has neither ends with the table.
 
     Parameters
     ----------
@@ -603,6 +607,12 @@ def _encode_header_payload(data: Dict[str, Any]) -> bytes:
 
         _write_i16_array(buf, possible_states)
 
+    codes = {str(residueId): residue["insertionCode"] for residueId, residue in residues.items()
+             if residue.get("insertionCode")}
+    more = {**({"insertionCodes": codes} if codes else {}), **({"sortedByPH": True} if data.get("sortedByPH") else {})}
+    if more:
+        _write_string(buf, json.dumps(more, sort_keys=True))
+
     return buf.getvalue()
 
 
@@ -625,7 +635,7 @@ def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
     Raises
     ------
     ValueError
-        If the payload has trailing bytes after the residue table.
+        If the payload has trailing bytes after its last field.
     """
     f = io.BytesIO(raw)
 
@@ -659,9 +669,18 @@ def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
             "possible_states": possible_states,
         }
 
+    more: Dict[str, Any] = {}
+    if f.tell() < len(raw):
+        try:
+            more = json.loads(_read_string(f))
+        except (EOFError, ValueError):
+            raise ValueError("Header payload has trailing bytes") from None
     if f.read(1) != b"":
         raise ValueError("Header payload has trailing bytes")
 
+    for residueId, residue in residues.items():
+        residue["insertionCode"] = more.get("insertionCodes", {}).get(residueId, "")
+    data["sortedByPH"] = bool(more.get("sortedByPH", False))
     data["residues"] = residues
 
     return data, residueIds
@@ -1163,8 +1182,9 @@ class CpHMDLogWriter:
         headerData : dict
             The header fields: ``format``, ``system_name``, ``temperature_K``,
             ``ionic_strength_M``, and ``residues`` (a mapping of residue id to
-            ``{"name", "chain", "resSeq", "possible_states"}``). Any ``records`` present are
-            ignored.
+            ``{"name", "chain", "resSeq", "possible_states"}``, and ``"insertionCode"`` where the
+            residue has one). ``sortedByPH`` is true of a log that ``protonica demux`` wrote. Any
+            ``records`` present are ignored.
         overwrite : bool, default=False
             Replace an existing file when ``True``; otherwise fail if ``path`` exists. A file
             that is replaced is removed and a new one made, so a writer that still has the old
@@ -1248,7 +1268,8 @@ class CpHMDLogWriter:
             Whether every appended record is fsync'd.
         recover : bool, default=True
             If ``True``, truncate a torn trailing record (left by a crash mid-append) so new
-            records append cleanly; if ``False``, seek to the raw end of the file.
+            records append cleanly; if ``False``, seek to the raw end of the file. A log that is
+            damaged before whole records is refused, since they would be cut off with it.
         checkCRCOnRecover : bool, default=False
             If ``True``, verify each record's CRC while locating the valid end (see
             :func:`_find_valid_end`).
@@ -1263,6 +1284,12 @@ class CpHMDLogWriter:
             path,
             check_crc=checkCRCOnRecover,
         )
+        if recover:
+            with open(path, "rb") as f:
+                if _damagedAt(f, valid_end, residueIds):
+                    raise ValueError(f"'{os.fspath(path)}' is damaged at byte {valid_end}, and to continue it would "
+                                     f"cut off the whole records that stand behind that place. Move it away and begin "
+                                     f"another log. The two are analysed together.")
 
         # The writer is made before its file is opened. Of objects that are dropped together, in a
         # reference cycle, the collector finalizes the older first (CPython's order, no promise),
@@ -1695,6 +1722,34 @@ def _read_one_record(
     }
 
 
+def _damagedAt(f: BinaryIO, end: int, residueIds: List[str]) -> bool:
+    """
+    Whether a log is damaged at ``end``, the place at which reading it stopped, because whole records stand behind it.
+
+    What a job that was killed left there is a part of one record, with nothing after it.
+    """
+    frame = len(REC_MAGIC) + U64.size + RECORD_FIXED.size + U64.size + 2 * len(residueIds) + U32.size + len(REC_COMMIT)
+    size = f.seek(0, os.SEEK_END)
+    for start in range(end + frame, size - frame + 1, frame):
+        f.seek(start)
+        if _read_one_record(f, residueIds, statesAsDict=False, strict=False) is not None:
+            return True
+    return False
+
+
+def _records(path: str, f: BinaryIO, residueIds: List[str], statesAsDict: bool, strict: bool) -> Iterator[Dict[str, Any]]:
+    """The records from here on, up to the first that is not whole. If whole ones follow it, a warning says so."""
+    begin, number = f.tell(), 0
+    while (record := _read_one_record(f, residueIds, statesAsDict=statesAsDict, strict=strict)) is not None:
+        number += 1
+        yield record
+    frame = len(REC_MAGIC) + U64.size + RECORD_FIXED.size + U64.size + 2 * len(residueIds) + U32.size + len(REC_COMMIT)
+    if _damagedAt(f, begin + number * frame, residueIds):
+        warnings.warn(f"'{os.fspath(path)}' is damaged at its record {number}. It was read up to there, and the records "
+                      f"behind that place are left out.", UserWarning,
+                      skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)) + os.sep,))
+
+
 def readHeader(path: str) -> Dict[str, Any]:
     """
     Read just the header of a log file.
@@ -1785,19 +1840,7 @@ def iterRecords(
     """
     with open(path, "rb") as f:
         _, residueIds, _ = _read_header_of(f, path)
-
-        while True:
-            record = _read_one_record(
-                f,
-                residueIds,
-                statesAsDict=statesAsDict,
-                strict=strict,
-            )
-
-            if record is None:
-                break
-
-            yield record
+        yield from _records(path, f, residueIds, statesAsDict, strict)
 
 
 def loadLog(
@@ -1826,21 +1869,5 @@ def loadLog(
     """
     with open(path, "rb") as f:
         data, residueIds, _ = _read_header_of(f, path)
-        records = []
-
-        while True:
-            record = _read_one_record(
-                f,
-                residueIds,
-                statesAsDict=statesAsDict,
-                strict=strict,
-            )
-
-            if record is None:
-                break
-
-            records.append(record)
-
-        data["records"] = records
-
+        data["records"] = list(_records(path, f, residueIds, statesAsDict, strict))
         return data

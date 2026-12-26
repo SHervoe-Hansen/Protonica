@@ -81,10 +81,12 @@ import csv
 import json
 import math
 import os
+import re
 import statistics
 import sys
 import warnings
 from bisect import bisect_right
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
@@ -93,6 +95,9 @@ import numpy as np
 from .io import _expand, isFrameLog, isVoidRecord, loadLog, readHeader
 
 PathOrPattern = Union[str, os.PathLike]
+
+#: Reference pKa values by residue: its number, or its chain and number (see :meth:`TitrationCurves.compare`).
+_Reference = Mapping[Union[int, str, Tuple[str, Union[int, str]]], Optional[float]]
 
 _States = Dict[str, int]                                          # one record: {residueId: state index}
 _Record = Tuple[int, float, _States]                              # (MD step, pH, states)
@@ -142,6 +147,7 @@ def _average(parts: Sequence[Sequence[int]], blocks: int = 10) -> Dict[str, Any]
     # One record is a fraction without an error bar.
     sem = float("nan")
     limit = float("inf")
+    fractions: List[float] = []
     if len(kept) > 1:
         n_blocks = min(blocks, max(2, len(kept) // 2))
         size = len(kept) // n_blocks
@@ -161,7 +167,7 @@ def _average(parts: Sequence[Sequence[int]], blocks: int = 10) -> Dict[str, Any]
     else:
         verdict = "equilibrated within error"
     return {"f": f, "sem": sem, "n_kept": len(kept), "n_transitions": transitions,
-            "drift": drift, "verdict": verdict}
+            "drift": drift, "verdict": verdict, "blocks": tuple(fractions)}
 
 
 def blockAverage(sequence: Sequence[int], *, burnin: float = 0.4, blocks: int = 10) -> Dict[str, Any]:
@@ -212,6 +218,7 @@ class _Log:
     def __init__(self, path: str) -> None:
         data = loadLog(path)
         self.path, self.residues, self.empty = path, data["residues"], not data["records"]
+        self.sorted = data["sortedByPH"]
         self.stretches: List[List[_Record]] = []
         for record in data["records"]:
             if isVoidRecord(record):                  # a frame nothing is known about
@@ -266,7 +273,7 @@ def _joinStretches(logs: Sequence[_Log]) -> List[_Part]:
 
 
 def _readRuns(files: List[str]
-              ) -> Tuple[Dict[str, Dict[str, Any]], List[List[_States]], Dict[float, List[_Piece]]]:
+              ) -> Tuple[Dict[str, Dict[str, Any]], Optional[List[List[_States]]], Dict[float, List[_Piece]]]:
     """
     Read protonation logs, and put the records of each pH in order.
 
@@ -276,7 +283,8 @@ def _readRuns(files: List[str]
     may be from a later job of any of them. If there are several, a warning says so.
 
     Returns the logs' shared residue header; the records of every stretch, as they follow one another in the
-    log; and ``{pH: [(last step of the run, records), ...]}``, the records in the order of their steps.
+    log (None if the logs were sorted by pH: what follows a record is from another replica there); and
+    ``{pH: [(last step of the run, records), ...]}``, the records in the order of their steps.
     """
     if not files:
         raise ValueError("No protonation logs were given.")
@@ -286,6 +294,11 @@ def _readRuns(files: List[str]
             continue
         if logs and log.residues != logs[0].residues:
             raise ValueError(f"{os.path.basename(log.path)} titrates other residues than the other logs.")
+        if logs and log.sorted != logs[0].sorted:
+            one, other = (log, logs[0]) if log.sorted else (logs[0], log)
+            raise ValueError(f"{os.path.basename(one.path)} was sorted by pH (protonica demux) and "
+                             f"{os.path.basename(other.path)} was not. Both kinds hold the same records: give the logs "
+                             f"that the replicas wrote, and not the sorted ones.")
         logs.append(log)
     parts = _joinStretches(logs)
 
@@ -316,8 +329,8 @@ def _readRuns(files: List[str]
                       f"{more}). The shorter ones lose more than their own burn-in, and the errors can come out too "
                       f"small. Analyse one replicate at a time. If the first job at a pH failed and was started "
                       f"again, leave out what the failed one logged.", stacklevel=3)
-    return (logs[0].residues if logs else {},
-            [[states for _, _, states in stretch] for log in logs for stretch in log.stretches], series)
+    along = [[states for _, _, states in stretch] for log in logs for stretch in log.stretches]
+    return logs[0].residues if logs else {}, None if logs and logs[0].sorted else along, series
 
 
 def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
@@ -335,7 +348,7 @@ def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
     Returns
     -------
     residues : dict
-        The logs' shared residue header, ``{residueId: {name, chain, resSeq, possible_states}}``.
+        The logs' shared residue header, ``{residueId: {name, chain, resSeq, insertionCode, possible_states}}``.
     series : dict of {float: list of dict}
         ``{pH: [states, ...]}``, each ``states`` a ``{residueId: stateIndex}`` record, in the order of the
         MD steps. The runs of replicates, which count the same steps, follow one another. (A burn-in
@@ -365,7 +378,12 @@ def protonatedFlags(forcefieldXML: Optional[str] = None) -> Dict[str, List[int]]
     """
     from . import DATA_DIR
     from .cphforcefield import CpHForceField
-    forcefield = CpHForceField(forcefieldXML or os.path.join(str(DATA_DIR), "amber10-constph.xml"))
+    try:
+        forcefield = CpHForceField(forcefieldXML or os.path.join(str(DATA_DIR), "amber10-constph.xml"))
+    except (OSError, ValueError):
+        raise
+    except Exception as error:                                       # (what OpenMM raises for a file it cannot read)
+        raise ValueError(f"{forcefieldXML} is not a force field: {error}") from error
     flags = {}
     for name in forcefield.listTitratableResidues():
         counts = [state.protonCount for state in forcefield.getResidueStates(name)]
@@ -390,8 +408,8 @@ _HILL_BOUNDS = (0.1, 5.0)
 _BARELY, _OUTSIDE = "barely titrates in range", "pKa outside sampled pH (extrapolated)"
 
 
-def fitHill(pH: Sequence[float], fraction: Sequence[float],
-             sem: Sequence[float]) -> Tuple[float, float, float, str]:
+def fitHill(pH: Sequence[float], fraction: Sequence[float], sem: Sequence[float],
+            blocks: Optional[Sequence[Sequence[float]]] = None) -> Tuple[float, float, float, str]:
     """
     Weighted least-squares fit of the Hill equation.
 
@@ -400,10 +418,22 @@ def fitHill(pH: Sequence[float], fraction: Sequence[float],
     error is what the errors of the points, without that floor, make of it through the fit, and larger by the
     square root of the reduced chi-square where the points scatter more than their errors say. It is not made
     smaller where they scatter less: one or two points in the range in which the curve falls lie on it whatever
-    their errors are. So few points hardly tell *n*, and not at all where it is at its bound (0.1 or 5). But where
+    their errors are. A point whose error is 0, as one that is all or nothing, is not counted there; it is taken to
+    be off by its distance from the curve.
+    So few points hardly tell *n*, and not at all where it is at its bound (0.1 or 5). But where
     the first fractions are above one half by twice their errors, and the last ones below it, the pKa is between
     those points, and its error is at most that of a pKa which may be anywhere between them: their distance over
     the square root of 12. A pKa that is extrapolated has none.
+
+    Parameters
+    ----------
+    pH, fraction, sem : sequence of float
+        The points: the protonated fraction at each pH, and its standard error.
+    blocks : sequence of sequences of float, optional
+        The fraction of each point in stretches of time that all points share. The replicas of an exchange take
+        their states along to the next pH, so the fractions of neighbours rise and fall together, and the pKa with
+        them: by more than their errors say if they are taken for independent. With the blocks, the larger of the
+        two errors is given. They are not used if the points do not have the same number of them.
 
     Returns
     -------
@@ -417,6 +447,9 @@ def fitHill(pH: Sequence[float], fraction: Sequence[float],
     ok = np.isfinite(pH) & np.isfinite(f)
     pH, f = pH[ok], f[ok]
     sem = np.asarray(sem, float)[ok]
+    together = None
+    if blocks is not None and len({len(own) for own in blocks}) == 1 and len(blocks[0]) > 1:
+        together = np.asarray(blocks, float)[ok]
     if pH.size < 3:
         return float("nan"), float("nan"), float("nan"), "too few pH points"
     error = np.where(np.isfinite(sem), sem, 0.05)
@@ -456,13 +489,20 @@ def fitHill(pH: Sequence[float], fraction: Sequence[float],
     fm = hill(pH, pka, n)
     g = fm * (1.0 - fm) * ln10
     slopes = np.stack([g * n, -g * (pH - pka)])
-    chi2_red = float(np.sum(w * (f - fm) ** 2)) / max(1, pH.size - 2)
+    known = error > 0
+    scatter = (f - fm)[known] / np.clip(error[known], 0.002, None)
+    chi2_red = float(np.sum(scatter ** 2)) / max(1, scatter.size - 2)
+    # A point without an error of its own is all or nothing, as a rule. It is off by its distance from the curve: by
+    # next to nothing on a plateau, and by a lot if the run was stuck where the curve falls.
+    error = np.where(known, error, abs(f - fm))
     pka_sd = float("nan")
-    if n not in _HILL_BOUNDS:
+    if n not in _HILL_BOUNDS and known.any():
         try:
             moved = np.linalg.solve((w * slopes) @ slopes.T, w * slopes)[0]     # how far each point moves the pKa
-            carried = float(math.sqrt(np.sum((moved * error) ** 2) * max(1.0, chi2_red)))
-            pka_sd = carried or float("nan")                # (0 where no point has an error)
+            variance = float(np.sum((moved * error) ** 2))
+            if together is not None:
+                variance = max(variance, float(np.var(moved @ together, ddof=1)) / together.shape[1])
+            pka_sd = math.sqrt(variance * max(1.0, chi2_red))
         except np.linalg.LinAlgError:
             pass
     before = pH[pH < min(pH[f - 2.0 * error <= 0.5], default=math.inf)]
@@ -471,7 +511,8 @@ def fitHill(pH: Sequence[float], fraction: Sequence[float],
         pka_sd = float(np.fmin(pka_sd, (after.min() - before.max()) / math.sqrt(12.0)))
 
     note = ""
-    if f.max() - f.min() < 0.3:
+    # (A narrow scan around the pKa may fall by less, but from above one half to below it. So may a curve that is flat.)
+    if f.max() - f.min() < 0.3 and not (before.size and after.size and n > 0.5):
         note = _BARELY
     elif not pH.min() <= pka <= pH.max():
         note = _OUTSIDE
@@ -494,6 +535,7 @@ class CurvePoint:
     numTransitions: int
     numSamples: int
     verdict: str
+    blocks: Tuple[float, ...] = ()                                 # the fraction in each of the blocks behind ``sem``
 
 
 @dataclass
@@ -505,7 +547,8 @@ class SiteCurve:
     point lies where the curve falls.
     ``numChanges`` is how often the site was protonated or deprotonated along the logs. In a pH replica
     exchange that is not the sum of the transitions at every pH: two replicas in different states that swap
-    their pH make a transition at both without a change of state. ``None`` where it is not known.
+    their pH make a transition at both without a change of state. ``None`` where it is not known: in logs that
+    were sorted by pH.
     """
 
     residueId: str
@@ -518,21 +561,39 @@ class SiteCurve:
     hillN: float = float("nan")
     note: str = ""
     numChanges: Optional[int] = None
+    insertionCode: str = ""
+    # The pH values that an all-or-nothing curve falls between, and whether another site has the same name, number and chain.
+    _between: Optional[Tuple[float, float]] = field(default=None, init=False, repr=False)
+    _namesake: bool = field(default=False, init=False, repr=False)
 
     @property
     def label(self) -> str:
-        """``"AS4 52 (A)"`` style label."""
+        """``"AS4 52 (A)"`` style label, with the insertion code behind the number if the residue has one
+        (``"AS4 52A (H)"``), and with the residue's index in the topology if another site has the same one."""
         chain = self.chain.strip()                     # a PDB file writes a chain without a name as a blank
-        return f"{self.resname} {self.resSeq}" + (f" ({chain})" if chain else "")
+        return (f"{self.resname} {self._number}" + (f" ({chain})" if chain else "")
+                + (f" (index {self.residueId})" if self._namesake else ""))
+
+    @property
+    def _number(self) -> Union[int, str]:
+        """What a table of reference values calls the residue: its number, with its insertion code if it has one."""
+        return f"{self.resSeq}{self.insertionCode}" if self.insertionCode else self.resSeq
+
+    def _reference(self, reference: Optional[_Reference]) -> Optional[float]:
+        """The value of ``reference`` for this residue: the one for its chain, or else for its number in any chain."""
+        for key in ((self.chain.strip(), self._number), self._number):
+            if reference is not None and key in reference:
+                return reference[key]
+        return None
 
     @property
     def _bracketed(self) -> bool:
         """Whether there is a pKa and it is not extrapolated: the curve falls within the pH that was sampled."""
         return math.isfinite(self.pKa) and not self.note.startswith((_BARELY, _OUTSIDE))
 
-    def _deviation(self, reference: Optional[Mapping[int, Optional[float]]]) -> Optional[float]:
+    def _deviation(self, reference: Optional[_Reference]) -> Optional[float]:
         """The pKa less the one of ``reference``. None if that has none, or if the pKa is not :attr:`_bracketed`."""
-        ref = reference.get(self.resSeq) if reference is not None else None
+        ref = self._reference(reference)
         return self.pKa - ref if ref is not None and self._bracketed else None
 
     def _judge(self) -> None:
@@ -558,6 +619,7 @@ class SiteCurve:
         if before and after and all(min(p.fraction, 1 - p.fraction) <= 0.02 for p in points):
             notes.append(f"all or nothing at every pH: the pKa is between {before[-1]:g} and {after[0]:g}")
             self.pKaSD = self.hillN = float("nan")
+            self._between = before[-1], after[0]
         elif self.hillN in _HILL_BOUNDS:
             notes.append("Hill n at its bound")
         few, drifting = ([f"{p.pH:g}" for p in deciding if p.verdict.startswith(verdict)]
@@ -595,10 +657,13 @@ class TitrationCurves:
         self.pHValues = pHValues
         self.numLogs = numLogs
         self.burnin = burnin
+        labels = Counter(site.label for site in sites)
+        for site in [site for site in sites if labels[site.label] > 1]:
+            site._namesake = True
         for site in self.sites:
             site.pKa, site.pKaSD, site.hillN, site.note = fitHill(
                 [p.pH for p in site.points], [p.fraction for p in site.points],
-                [p.sem for p in site.points])
+                [p.sem for p in site.points], [p.blocks for p in site.points])
             if math.isfinite(site.pKa):
                 site._judge()
 
@@ -632,6 +697,10 @@ class TitrationCurves:
         if left_out:
             warnings.warn(left_out, stacklevel=2)
         residues, stretches, series = _readRuns(files)
+        if stretches is None:
+            warnings.warn("These logs were sorted by pH (protonica demux). In them a swap of two replicas looks like a "
+                          "change of state, so a site that never changed its state gets a pKa like any other. Give the "
+                          "logs that the replicas wrote.", stacklevel=2)
         left = {pH: _afterBurnin(pieces, burnin) for pH, pieces in series.items()}
         flags = protonatedFlags(forcefieldXML)
         unknown = sorted({meta["name"] for meta in residues.values() if meta["name"] not in flags})
@@ -650,15 +719,17 @@ class TitrationCurves:
                     f"{meta['name']} ({residueId}) logs states {list(meta['possible_states'])} "
                     f"but the force field {forcefieldXML or 'shipped with Protonica'} defines "
                     f"{len(protonated)}; pass the force field the run used.")
-            site = SiteCurve(residueId, meta["name"], int(meta["resSeq"]), meta.get("chain", ""))
-            along = [[protonated[states[residueId]] for states in stretch] for stretch in stretches]
-            site.numChanges = sum(1 for flagged in along for a, b in zip(flagged, flagged[1:]) if a != b)
-            for pH, pieces in series.items():
-                stats = _average([[protonated[states[residueId]] for states in piece] for piece in left[pH]])
+            site = SiteCurve(residueId, meta["name"], int(meta["resSeq"]), meta["chain"],
+                             insertionCode=meta["insertionCode"])
+            if stretches is not None:
+                along = [[protonated[states[residueId]] for states in stretch] for stretch in stretches]
+                site.numChanges = sum(1 for flagged in along for a, b in zip(flagged, flagged[1:]) if a != b)
+            for pH, pieces in left.items():
+                stats = _average([[protonated[states[residueId]] for states in piece] for piece in pieces])
                 site.points.append(CurvePoint(pH, stats["f"], stats["sem"], stats["n_transitions"],
-                                              sum(len(records) for _, records in pieces), stats["verdict"]))
+                                              stats["n_kept"], stats["verdict"], stats["blocks"]))
             sites.append(site)
-        ordered = sorted(sites, key=lambda s: (s.chain, s.resSeq))
+        ordered = sorted(sites, key=lambda s: (s.chain, s.resSeq, s.insertionCode))
         return cls(ordered, sorted(series), len(files), burnin)
 
     # ------------------------------------------------------------------ results
@@ -667,9 +738,13 @@ class TitrationCurves:
         """``{label: fitted pKa}``."""
         return {site.label: site.pKa for site in self.sites}
 
-    def compare(self, reference: Mapping[int, Optional[float]]) -> Dict[str, Any]:
+    def compare(self, reference: _Reference) -> Dict[str, Any]:
         """
-        Compare the fitted pKa with reference values keyed by residue number.
+        Compare the fitted pKa with reference values, ``{52: 3.7}``.
+
+        A residue is named by its number, which stands for the residue of that number in every chain, or by its chain
+        and its number, ``{("A", 52): 3.7}``, which comes first where both are given. With an insertion code the
+        number is a text: ``"52A"``. A site that the reference has no value for, or ``None``, is not compared.
 
         A site whose curve does not fall within the pH values that were sampled has an extrapolated pKa, or none. It
         is left out of the averages and named beside them: the pKa may be far off, and by how much is not known.
@@ -680,7 +755,7 @@ class TitrationCurves:
             ``{"n": sites compared, "mae": ..., "rmse": ..., "leftOut": [label, ...]}``, the errors in pKa units.
         """
         deltas = {site.label: site._deviation(reference) for site in self.sites
-                  if reference.get(site.resSeq) is not None}
+                  if site._reference(reference) is not None}
         known = [delta for delta in deltas.values() if delta is not None]
         return {"n": len(known), "mae": float(np.mean(np.abs(known))) if known else float("nan"),
                 "rmse": float(math.sqrt(np.mean(np.square(known)))) if known else float("nan"),
@@ -688,9 +763,8 @@ class TitrationCurves:
 
     # ------------------------------------------------------------------ output
 
-    def printTable(self, reference: Optional[Mapping[int, Optional[float]]] = None,
-                    title: str = "pKa", file=None) -> None:
-        """Print the fitted pKa (and, given ``reference``, the deviation from it)."""
+    def printTable(self, reference: Optional[_Reference] = None, title: str = "pKa", file=None) -> None:
+        """Print the fitted pKa (and, given a ``reference`` as :meth:`compare` takes it, the deviation from it)."""
         file = file or sys.stdout
         print(f"\n━━━ {title} ━━━", file=file)
         ref_head = f"{'pKa (ref)':>11}{'Δ':>8}" if reference is not None else ""
@@ -700,7 +774,7 @@ class TitrationCurves:
             sd = f"±{site.pKaSD:.2f}" if math.isfinite(site.pKaSD) else ""
             row = f"  {site.label:<14}{(pka + ' ' + sd).strip():>14}"
             if reference is not None:
-                ref, delta = reference.get(site.resSeq), site._deviation(reference)
+                ref, delta = site._reference(reference), site._deviation(reference)
                 row += f"{ref:>11.2f}" if ref is not None else f"{'--':>11}"
                 row += f"{delta:>+8.2f}" if delta is not None else f"{'':>8}"
             hillN = f"{site.hillN:.2f}" if math.isfinite(site.hillN) else "--"
@@ -727,32 +801,31 @@ class TitrationCurves:
                       f"{p.numTransitions:>13}   {p.verdict}", file=file)
 
     def writeCSV(self, path: str) -> None:
-        """One row per site and pH: fraction, block error, transitions, samples, verdict."""
+        """One row per site and pH: fraction, block error, and the transitions and samples behind them (those after
+        the burn-in), and the verdict."""
         with open(path, "w", newline="", encoding="utf-8") as handle:
             writer = csv.writer(handle)
-            writer.writerow(["residue", "resname", "resSeq", "chain", "pH", "protonated_fraction",
+            writer.writerow(["residue", "resname", "resSeq", "insertionCode", "chain", "pH", "protonated_fraction",
                              "block_sem", "n_transitions", "n_samples", "verdict"])
             for site in self.sites:
                 for p in site.points:
-                    writer.writerow([site.label, site.resname, site.resSeq, site.chain, f"{p.pH:g}",
-                                     f"{p.fraction:.4f}",
+                    writer.writerow([site.label, site.resname, site.resSeq, site.insertionCode, site.chain,
+                                     f"{p.pH:g}", f"{p.fraction:.4f}",
                                      "" if not math.isfinite(p.sem) else f"{p.sem:.4f}",
                                      p.numTransitions, p.numSamples, p.verdict])
 
-    def writeJSON(self, path: str, reference: Optional[Mapping[int, Optional[float]]] = None,
-                   **metadata: Any) -> None:
+    def writeJSON(self, path: str, reference: Optional[_Reference] = None, **metadata: Any) -> None:
         """Fitted pKa, Hill n and the curve of every site (plus any ``metadata`` given)."""
         def clean(value, digits=4):
             return round(value, digits) if isinstance(value, float) and math.isfinite(value) else (
                 None if isinstance(value, float) else value)
         sites = []
         for site in self.sites:
-            ref = reference.get(site.resSeq) if reference is not None else None
             sites.append({
                 "residue": site.label, "resname": site.resname, "resSeq": site.resSeq,
-                "chain": site.chain, "pka_fit": clean(site.pKa, 2),
+                "insertionCode": site.insertionCode, "chain": site.chain, "pka_fit": clean(site.pKa, 2),
                 "pka_sd": clean(site.pKaSD, 2),
-                "hill_n": clean(site.hillN, 2), "pka_ref": ref,
+                "hill_n": clean(site.hillN, 2), "pka_ref": site._reference(reference),
                 "delta": clean(site._deviation(reference), 2),
                 "note": site.note, "n_changes": site.numChanges,
                 "curve": [{"pH": p.pH, "f": clean(p.fraction), "sem": clean(p.sem),
@@ -765,14 +838,15 @@ class TitrationCurves:
             json.dump(payload, handle, indent=2)
             handle.write("\n")
 
-    def plot(self, path: str, reference: Optional[Mapping[int, Optional[float]]] = None,
+    def plot(self, path: str, reference: Optional[_Reference] = None,
              title: str = "Titration curves", columns: int = 4) -> bool:
         """
         Draw the curves into a file, one panel per site.
 
-        A panel shows the protonated fraction at each pH with its error, the Hill fit, and the fitted pKa,
-        beside the one of ``reference`` if that is given. All panels have the same axes, those of the pH that
-        was sampled. A site whose curve does not fall within that range has the reason in place of the pKa.
+        A panel shows the protonated fraction at each pH with its error, the Hill fit over the pH that was sampled,
+        and the fitted pKa, beside the one of ``reference`` (as :meth:`compare` takes it) if that is given. All
+        panels have the same axes. A site whose curve does not fall within the pH that was sampled has the reason in
+        place of the pKa, and one that is all or nothing at every pH the two between which it lies.
 
         Returns
         -------
@@ -788,7 +862,7 @@ class TitrationCurves:
         figure.savefig(path, dpi=150)
         return True
 
-    def _figure(self, reference: Optional[Mapping[int, Optional[float]]], title: str, columns: int) -> Any:
+    def _figure(self, reference: Optional[_Reference], title: str, columns: int) -> Any:
         """The figure of :meth:`plot`. It is made without ``pyplot``, whose backend and open figures are the
         session's (a notebook's, say)."""
         from matplotlib.figure import Figure
@@ -806,35 +880,42 @@ class TitrationCurves:
         figure.get_layout_engine().set(w_pad=0.1, h_pad=0.06)               # (inches; nothing touches the edge of the file)
         panels = figure.subplots(rows, columns, sharex=True, sharey=True, squeeze=False)
         sampled = [p.pH for site in self.sites for p in site.points] or [0.0, 14.0]
-        grid = np.linspace(min(sampled) - 0.5, max(sampled) + 0.5, 400)
-        panels[0][0].set(xlim=(grid[0], grid[-1]), ylim=(-0.08, 1.08), yticks=(0.0, 0.5, 1.0))
+        lowest, highest = min(sampled) - 0.5, max(sampled) + 0.5
+        panels[0][0].set(xlim=(lowest, highest), ylim=(-0.08, 1.08), yticks=(0.0, 0.5, 1.0))
+
+        def found(site: SiteCurve) -> str:
+            if site._between is not None:
+                return f"{pKaName} {site._between[0]:g} to {site._between[1]:g}"
+            if site._bracketed:
+                return f"{pKaName} {site.pKa:.2f}" + (f" ± {site.pKaSD:.2f}" if math.isfinite(site.pKaSD) else "")
+            return site.note.split(";")[0].split(" (")[0]
+        # What was found stands beside the name of the site, or below it if a name is long.
+        below = any(len(site.label) + len(found(site)) > (38 if number > 1 else 60) for site in self.sites)
         for k, panel in enumerate(panels.flat):
             if k >= number:
                 panel.set_axis_off()
                 continue
             site, points = self.sites[k], sorted(self.sites[k].points, key=lambda p: p.pH)
             if math.isfinite(site.hillN):
+                grid = np.linspace(points[0].pH, points[-1].pH, 400)
                 panel.plot(grid, hill(grid, site.pKa, site.hillN), color=blue, linewidth=1.5, zorder=2)
             panel.errorbar([p.pH for p in points], [p.fraction for p in points],
                            yerr=[p.sem if math.isfinite(p.sem) else 0.0 for p in points],
                            linestyle="", elinewidth=1.2, zorder=3, **dot)
-            ref = reference.get(site.resSeq) if reference is not None else None
-            if ref is not None and grid[0] <= ref <= grid[-1]:
+            ref = site._reference(reference)
+            if ref is not None and lowest <= ref <= highest:
                 panel.axvline(ref, zorder=1, **dashed)
-            if site._bracketed:
+            if site._bracketed and site._between is None:
                 panel.vlines(site.pKa, -0.08, 0.5, color=blue, linewidth=1.1, zorder=1)
-                found = f"{pKaName} {site.pKa:.2f}" + (f" ± {site.pKaSD:.2f}" if math.isfinite(site.pKaSD) else "")
-            else:
-                found = site.note.split(";")[0].split(" (")[0]
-            panel.set_title(site.label, loc="left", fontsize=9, fontweight="bold", color=ink)
-            panel.set_title(found, loc="right", fontsize=8, color=grey)
+            panel.set_title(site.label + ("\n" if below else ""), loc="left", fontsize=9, fontweight="bold", color=ink)
+            panel.set_title(found(site), loc="right", fontsize=8, color=grey)
             panel.grid(axis="y", color=faint, linewidth=0.8)
             panel.set_axisbelow(True)
             panel.spines[["top", "right"]].set_visible(False)
             panel.spines[["left", "bottom"]].set_color(grey)
-            lowest = k + columns >= number                              # the last one of its column
-            panel.tick_params(labelsize=8, length=3, color=grey, labelcolor=ink, labelbottom=lowest)
-            if lowest:
+            last = k + columns >= number                                # of its column
+            panel.tick_params(labelsize=8, length=3, color=grey, labelcolor=ink, labelbottom=last)
+            if last:
                 panel.set_xlabel("pH", fontsize=8, color=ink)
             if k % columns == 0:
                 panel.set_ylabel("protonated fraction", fontsize=8, color=ink)
@@ -844,7 +925,7 @@ class TitrationCurves:
                        label=f"fitted {pKaName}")]
         if reference is not None:
             keys.append(Line2D([], [], label=f"reference {pKaName}", **dashed))
-        figure.legend(handles=keys, loc="outside upper left", ncols=len(keys) if columns > 2 else 2, frameon=False,
+        figure.legend(handles=keys, loc="outside upper left", ncols=len(keys), frameon=False,
                       fontsize=8, labelcolor=ink, title=title, title_fontproperties={"size": 11, "weight": "bold"},
                       alignment="left", columnspacing=1.6, handlelength=1.8)
         return figure
@@ -854,14 +935,21 @@ class TitrationCurves:
 # Command line
 # ============================================================
 
-def _read_reference(path: str) -> Dict[int, Optional[float]]:
-    """The reference pKa values of a JSON file, by residue number."""
+def _read_reference(path: str) -> _Reference:
+    """The reference pKa values of a JSON file, by residue: ``"52"``, ``"52A"``, or with its chain, ``"H:52A"``."""
+    def residue(key: str) -> Union[int, str, Tuple[str, Union[int, str]]]:
+        chain, colon, number = key.rpartition(":")
+        found = re.fullmatch(r"\s*(-?\d+)([^\W\d_]?)\s*", number)
+        if found is None:
+            raise ValueError(f"{key!r} is no residue number")
+        name = number.strip() if found[2] else int(found[1])
+        return (chain.strip(), name) if colon else name
     with open(path, encoding="utf-8") as handle:
         try:
-            return {int(number): None if pKa is None else float(pKa) for number, pKa in json.load(handle).items()}
+            return {residue(key): None if pKa is None else float(pKa) for key, pKa in json.load(handle).items()}
         except (ValueError, TypeError, AttributeError) as error:
             raise ValueError(f"{path}: not a JSON object of pKa values by residue number, as "
-                             f'{{"35": 6.2, "52": 3.7}} ({error}).') from None
+                             f'{{"35": 6.2, "A:52": 3.7}} ({error}).') from None
 
 
 def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.analysis") -> int:
@@ -877,7 +965,8 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.
                         help="write <prefix>_titration.csv, <prefix>_pka.json and, with "
                              "matplotlib, <prefix>_titration_curves.png")
     parser.add_argument("--reference", default=None,
-                        help="JSON {residue number: reference pKa} to compare against")
+                        help="JSON {residue: reference pKa} to compare against, a residue being its number "
+                             "(\"52\", \"52A\") or its chain and number (\"H:52\")")
     parser.add_argument("--forcefield", default=None, metavar="XML",
                         help="the constant-pH force field of the run, a file or the name of a bundled "
                              "one (default: amber10-constph.xml)")
