@@ -101,6 +101,11 @@ WATER_POTENTIALS: Dict[str, float] = {
 # the charge of the hydrogen.
 _WATER_TOLERANCE = 1e-4
 
+#: How many molecules of each water model a nm^3 of pure water holds at 298 K and 1 bar, as OpenMM simulates it (with PME).
+WATER_DENSITIES: Dict[str, float] = {
+    "tip3p": 32.9, "tip3pfb": 33.2, "spce": 33.4, "opc3": 33.2, "tip4pew": 33.2, "tip4pfb": 33.3, "opc": 33.3, "tip5p": 32.9,
+}
+
 # The model of the NCMC engine's tables. They hold where the electrostatics are a lattice sum, whose uniform
 # background neutralizes a box that a titration has charged: under one of these nonbonded methods.
 _CHARGE_ACCUMULATION = "charge_accumulation"

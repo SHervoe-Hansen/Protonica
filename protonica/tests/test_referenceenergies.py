@@ -761,8 +761,9 @@ def test_each_water_raises_the_potential_by_the_second_moment_of_its_charges(mod
     # sum(q r^2) / (6 eps0) of a molecule as the force field holds it, with 138.935 kJ/mol nm = 1 / (4 pi eps0).
     import openmm as mm
     from openmm import app, unit
-    from protonica.referenceenergies import WATER_MODELS, WATER_POTENTIALS, waterModelOf
-    assert list(WATER_POTENTIALS) == list(WATER_MODELS)
+    from protonica.referenceenergies import WATER_DENSITIES, WATER_MODELS, WATER_POTENTIALS, waterModelOf
+    assert list(WATER_POTENTIALS) == list(WATER_DENSITIES) == list(WATER_MODELS)
+    assert 0.97 < 18.015 * WATER_DENSITIES[model] / 602.214 < 1.01                          # g/cm^3
     forcefield = app.ForceField(file)
     modeller = app.Modeller(app.Topology(), [] * unit.nanometer)
     modeller.addSolvent(forcefield, model=packed, boxSize=mm.Vec3(1.9, 1.9, 1.9) * unit.nanometer)

@@ -81,9 +81,11 @@ its moves by energies in implicit solvent, which have no such offset.
 - in a box with a membrane or a cosolvent, whose molecules have a potential of their own. For a peptide beside a lipid
   bilayer, Radak et al. ([*J. Chem. Theory Comput.* 2017, **13**, 5933](https://doi.org/10.1021/acs.jctc.7b00875)) took the
   offset from the mean potential across the box, in a run of its own;
-- in a box that is held at another volume than the one at 1 bar, as one that `addSolvent` has just packed, which is 3 to 9 %
-  too large. The formula is for water that is missing, and not for water that is thin: in such a box the acids follow it and the
-  bases do not. Let it relax with a barostat first;
+- in a box that is held at another volume than the one at 1 bar, as one that `addSolvent` has just packed: that of lysozyme with
+  1 nm of padding is 9 % too large, and larger boxes are less so. The formula is for water that is missing, and not for water
+  that is thin: in such a box the acids follow it and the bases do not. Let it relax with a barostat first. (Up to 2 % too much
+  goes unnoticed in a mean volume, which is worth up to 0.3 pH units. The volume of one moment fluctuates, so there it is up to
+  2.3 % in the box of a protein and 4.5 % in the 2.4 nm of a compound.)
 - without a lattice sum, in a water model that Protonica does not know, and with reference energies of your own that do not
   record their [water density](calibration.md).
 

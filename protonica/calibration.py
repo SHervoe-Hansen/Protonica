@@ -97,8 +97,8 @@ from .cphforcefield import CpHForceField
 from .integrator import WATER_RESIDUE_NAMES, createCpHMDIntegrator
 from .modeller import TITRATABLE_NAME_MAP, CpHModeller
 from .moves import _macrostate_groups
-from .referenceenergies import (WATER_POTENTIALS, ReferenceEnergies, _methodWithoutLatticeSum, _watersOf, forceFieldOf,
-                                waterModelOf)
+from .referenceenergies import (WATER_DENSITIES, WATER_POTENTIALS, ReferenceEnergies, _methodWithoutLatticeSum, _watersOf,
+                                forceFieldOf, waterModelOf)
 from .titration_data import ProtonationState, TitrationSite, _toggling_protons
 
 if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
@@ -2357,11 +2357,17 @@ _OTHERS = 0.01
 #: molecules there may be), of nucleic acids, and of single ions.
 _PROTEIN, _NUCLEIC, _ION = 0.73, 0.55, 0.30
 
-#: Pure water holds this many times the molecules per nm^3 that the boxes of a calibration do, with a compound in each.
-_PURE = 1.02
+#: By what share the volume of water grows with each kelvin, and by how much the water models differ in that: OPC grows by
+#: 3e-4, TIP3P by 9e-4.
+_EXPANSION, _EXPANSIONS_DIFFER = 6e-4, 3e-4
 
-#: The volume of a box at 1 bar is that of its contents, to better than this. A box as addSolvent packs it is 3 to 9 % larger.
+#: The mean volume of a box at 1 bar is that of its contents, to better than 2 % at room temperature. (As addSolvent packs it, a box
+#: of lysozyme with 1 nm of padding is 9 % larger, and a larger one less so. What passes unrelaxed is worth up to 0.3 pH units.)
 _LIKE_1_BAR = 0.02
+
+#: From moment to moment the volume fluctuates with a variance of kT times the compressibility times the volume: for water, this
+#: many nm^3 times the volume.
+_FLUCTUATION = 0.0024
 
 
 class _Box(NamedTuple):
@@ -2413,14 +2419,21 @@ def _contentsOf(topology: Any) -> _Contents:
     return _Contents(waters, volume, others / total if total else 0.0)
 
 
-def _boxOf(simulation: "CpHSimulation", volume: Optional[float] = None) -> Tuple[Optional[_Box], str]:
+def _boxOfRun(simulation: "CpHSimulation") -> Tuple[Optional[_Box], str]:
+    """:func:`_boxOf` for a run that begins now. A barostat lets the box relax, and one that has none is judged as it is."""
+    from .ncmc import _BAROSTAT_TYPES
+    if any(isinstance(force, _BAROSTAT_TYPES) and force.getFrequency() > 0 for force in simulation.system.getForces()):
+        return _boxOf(simulation)
+    volume = simulation.context.getState().getPeriodicBoxVolume().value_in_unit(u.nanometer**3)
+    return _boxOf(simulation, volume, ofOneMoment=True)
+
+
+def _boxOf(simulation: "CpHSimulation", volume: Optional[float] = None, ofOneMoment: bool = False) -> Tuple[Optional[_Box], str]:
     """
     What the offset of a simulation's box comes from. Or ``None``, and why it is not known.
 
-    It is asked for one ``volume`` (nm^3), or without one for all that the box will have in a run: a barostat lets it relax, and a
-    box that has none is judged as it is.
+    A ``volume`` (nm^3) that is given has to be the one at 1 bar: the mean of a run, or ``ofOneMoment`` of it.
     """
-    from .ncmc import _BAROSTAT_TYPES
     topology, system = simulation.topology, simulation.system
     if _isHybrid(simulation):
         return _Box(0, 0.0, 0.0), ""                                    # (its energies do not come from the box)
@@ -2440,14 +2453,17 @@ def _boxOf(simulation: "CpHSimulation", volume: Optional[float] = None) -> Tuple
     if contents.others > _OTHERS:
         return None, (f"{100 * contents.others:.0f} % of its mass is neither water, ions, protein nor nucleic acid, and the part of "
                       f"such molecules in the potential is not known (a membrane, a cosolvent)")
-    if volume is None and not any(isinstance(force, _BAROSTAT_TYPES) and force.getFrequency() > 0 for force in system.getForces()):
-        volume = simulation.context.getState().getPeriodicBoxVolume().value_in_unit(u.nanometer**3)
     if volume is not None:
-        expected = contents.waters / (_PURE * density) + contents.volume
-        if abs(volume / expected - 1.0) > _LIKE_1_BAR:
+        warmer = simulation.temperature - 298.15
+        expected = contents.waters / WATER_DENSITIES[water] * (1.0 + _EXPANSION * warmer) + contents.volume
+        allowed = _LIKE_1_BAR + _EXPANSIONS_DIFFER * abs(warmer)
+        if ofOneMoment:                                     # (three standard deviations of it, beside what the mean may be off)
+            allowed = math.hypot(allowed, 3.0 * math.sqrt(_FLUCTUATION / expected))
+        if not abs(volume / expected - 1.0) <= allowed:
             return None, (f"at 1 bar its contents take up about {expected:.4g} nm^3, and not {volume:.4g} nm^3. The offset is that of "
                           f"water that is missing, and not of water that is thin, as in a box that addSolvent has just packed: let the "
-                          f"box relax at constant pressure")
+                          f"box relax at constant pressure"
+                          + (", or give the mean volume of a run in which it did (volume=)" if ofOneMoment else ""))
     return _Box(contents.waters, density, WATER_POTENTIALS[water]), ""
 
 
@@ -2475,7 +2491,8 @@ def boxOffset(simulation: "CpHSimulation", volume: Any = None) -> float:
     Returns
     -------
     float
-        The offset in pH units. It is 0 with the hybrid engine, whose energies do not come from the box.
+        The offset in pH units. It is below zero where the box holds more water than those of the calibration, as a small
+        compound with much water around it does, and 0 with the hybrid engine, whose energies do not come from the box.
 
     Raises
     ------
@@ -2486,10 +2503,11 @@ def boxOffset(simulation: "CpHSimulation", volume: Any = None) -> float:
         cosolvent (more than 1 % of the mass of the box), or a volume that is not the one at 1 bar, as that of a box that
         ``addSolvent`` has just packed.
     """
+    ofOneMoment = volume is None
     if volume is None:
         volume = simulation.context.getState().getPeriodicBoxVolume()
     volume = inUnit(volume, "nanometer**3", "volume")
-    box, reason = _boxOf(simulation, volume)
+    box, reason = _boxOf(simulation, volume, ofOneMoment)
     if box is None:
         raise ValueError(f"The offset of this simulation's box is not known: {reason}.")
     return box.offset(volume, simulation.temperature)

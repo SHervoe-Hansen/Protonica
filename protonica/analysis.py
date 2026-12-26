@@ -417,14 +417,16 @@ def _offsets(left: Mapping[float, List[List[_Kept]]], writers: Mapping[float, np
     # The box of a replica is judged by all its records: in an exchange it may have been at a pH for a few of them alone, and one
     # record says little, because the volume fluctuates (by 0.1 pH units in the box of a model compound).
     replicas, offsets = np.concatenate([writers[pH] for pH in said]), np.concatenate(list(said.values()))
-    means = np.bincount(replicas, offsets) / np.maximum(np.bincount(replicas), 1)
-    apart = {pH: means[np.unique(writers[pH])] for pH in said}
-    unlike = [pH for pH, own in apart.items() if np.ptp(own) > _ONE_BOX]
+    counts = np.maximum(np.bincount(replicas), 1)
+    means = np.bincount(replicas, offsets) / counts
+    errors = np.sqrt(np.maximum(np.bincount(replicas, offsets**2) / counts - means**2, 0.0) / counts)
+    here = {pH: np.unique(writers[pH]) for pH in said}
+    unlike = [pH for pH, own in here.items() if np.ptp(means[own]) > _ONE_BOX + 4.0 * errors[own].max()]
     if unlike:
-        worst = max(unlike, key=lambda pH: np.ptp(apart[pH]))
+        worst = max(unlike, key=lambda pH: np.ptp(means[here[pH]]))
         more = f" (and at {len(unlike) - 1} more values)" if len(unlike) > 1 else ""
-        warnings.warn(f"The runs at pH {worst:g}{more} were made in boxes that come out too high by {apart[worst].min():.2f} to "
-                      f"{apart[worst].max():.2f}: they show the protein at pH values that lie as far apart, and are averaged into "
+        warnings.warn(f"The runs at pH {worst:g}{more} were made in boxes whose offsets are {means[here[worst]].min():.2f} to "
+                      f"{means[here[worst]].max():.2f}: they show the protein at pH values that lie as far apart, and are averaged into "
                       f"one point. Analyze runs in such different boxes apart.", stacklevel=3)
     return {pH: float(np.mean(offsets)) for pH, offsets in said.items()}
 
@@ -963,36 +965,42 @@ class TitrationCurves:
                       file=file)
         self._printBox(file)
 
-    def _printBox(self, file: Any, corrected: bool = True) -> None:
-        """Print what the box does to these runs, unless it does nothing: under pKa, which are ``corrected`` for it, or under the pH
-        of the runs, which are not."""
-        offsets = sorted(round(p.boxOffset, 2) for site in self.sites for p in site.points)
+    @property
+    def _shifted(self) -> bool:
+        """Whether a fraction belongs to another pH than that of its run."""
+        return any(abs(p.boxOffset) >= 0.005 for site in self.sites for p in site.points)
+
+    def _printBox(self, file: Any, ofRuns: bool = False) -> None:
+        """Print what the box does to these runs, unless it does nothing: under pKa, or under the fractions at the pH ``ofRuns``."""
+        offsets = sorted((round(p.boxOffset, 2) for site in self.sites for p in site.points), reverse=True)
         if not offsets:
             return
-        shown = " to ".join(f"{offset:.2f}" for offset in dict.fromkeys((offsets[0], offsets[-1])))
+        shown = " to ".join(f"x {'-' if offset >= 0.0 else '+'} {abs(offset):.2f}" for offset in dict.fromkeys((offsets[0], offsets[-1])))
         if self.boxOffset is None:
             print("\n  Not corrected for the box, of which these logs say nothing. With NCMC switches it makes every pKa of a protein too\n"
                   "  high (\"Net-charge treatment\" in the guide): give its offset with boxOffset= or --box-offset. It is 0 for the\n"
                   "  hybrid engine.", file=file)
-        elif abs(self.boxOffset) >= 0.005 and corrected:
-            print(f"\n  Corrected for the box, in which the runs come out too high by {shown} pH units. (The errors do not hold that\n"
-                  f"  of the correction, some 0.1 to 0.3.)", file=file)
-        elif abs(self.boxOffset) >= 0.005:
-            print(f"\n  The pH is that of the runs. In their box they come out too high by {shown} pH units: a fraction belongs to a pH\n"
-                  f"  that is lower by as much.", file=file)
+        elif self._shifted and ofRuns:
+            print(f"\n  The pH is that of the runs, and a fraction belongs to the corrected one: in its box a run at pH x shows the protein\n"
+                  f"  as it is at {shown}.", file=file)
+        elif self._shifted:
+            print(f"\n  Corrected for the box, in which a run at pH x shows the protein as it is at {shown}. (The errors do not hold\n"
+                  f"  that of the correction, some 0.1 to 0.3.)", file=file)
 
     def printFractions(self, file=None) -> None:
         """Print the protonated fraction of every site at every pH, with its block error, its transitions
         and the verdict on its sampling: what there is to see before a pKa can be fitted."""
         file = file or sys.stdout
         print("\n━━━ protonated fraction ━━━", file=file)
-        print(f"  {'residue':<14}{'pH':>7}{'fraction':>17}{'transitions':>13}   sampling", file=file)
+        shifted = self._shifted
+        print(f"  {'residue':<14}{'pH':>7}{'corrected' if shifted else '':>{11 * shifted}}{'fraction':>17}{'transitions':>13}   sampling", file=file)
         for site in self.sites:
             for p in site.points:
                 error = f"±{p.sem:.3f}" if math.isfinite(p.sem) else ""
-                print(f"  {site.label:<14}{p.pH:>7g}{(f'{p.fraction:.3f} ' + error).strip():>17}"
+                corrected = f"{p.correctedPH:>11.2f}" if shifted else ""
+                print(f"  {site.label:<14}{p.pH:>7g}{corrected}{(f'{p.fraction:.3f} ' + error).strip():>17}"
                       f"{p.numTransitions:>13}   {p.verdict}", file=file)
-        self._printBox(file, corrected=False)
+        self._printBox(file, ofRuns=True)
 
     def writeCSV(self, path: str) -> None:
         """One row per site and pH: fraction, block error, and the transitions and samples behind them (those after
@@ -1111,7 +1119,7 @@ class TitrationCurves:
             last = k + columns >= number                                # of its column
             panel.tick_params(labelsize=8, length=3, color=grey, labelcolor=ink, labelbottom=last)
             if last:
-                panel.set_xlabel("pH, corrected for the box" if abs(self.boxOffset or 0.0) >= 0.005 else "pH",
+                panel.set_xlabel("pH, corrected for the box" if self._shifted else "pH",
                                  fontsize=8, color=ink)
             if k % columns == 0:
                 panel.set_ylabel("protonated fraction", fontsize=8, color=ink)

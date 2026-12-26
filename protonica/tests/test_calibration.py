@@ -27,7 +27,7 @@ from protonica.hybrid import HybridGBEngine
 from protonica.ncmc import NCMCEngine
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite, modelPKas
 from protonica.calibration import (
-    _boxOf,
+    _boxOfRun,
     boxOffset,
     CalibrationProtocol,
     ChannelCalibration,
@@ -64,7 +64,7 @@ from protonica.calibration import (
 from protonica.analysis import TitrationCurves
 from protonica.io import loadLog
 from protonica.moves import Proposal
-from protonica.referenceenergies import ReferenceEnergies
+from protonica.referenceenergies import WATER_DENSITIES, ReferenceEnergies
 from protonica.reporters import FrameLogReporter, ProtonationReporter
 from protonica.titration import assignMacrostates, protonationBias
 from ._amber_inputs import amber_input
@@ -2134,13 +2134,13 @@ def test_the_offset_of_a_box_is_that_of_the_water_it_lacks(cysteineInWater, tmp_
     simulation = cysteineInWater
     waters = sum(residue.name == "HOH" for residue in simulation.topology.residues())
     solute = sum(atom.element.mass._value for atom in simulation.topology.atoms() if atom.residue.name != "HOH")
-    atOneBar = waters / (1.02 * 32.3) + 0.73 * solute / 602.214                  # nm^3, of water and of cysteine
+    atOneBar = waters / WATER_DENSITIES["tip3p"] + 0.73 * solute / 602.214       # nm^3, of water and of cysteine
     perDensity = 2.2235 / (8.31446e-3 * 298.15 * math.log(10.0))                 # 0.390, as the guide has it
-    # As addSolvent has packed it the box is too large. The volume that it has when it is relaxed may be given.
+    # The mean volume of a run may be given. As addSolvent has packed it, the box is too large to be one.
     packed = simulation.context.getState().getPeriodicBoxVolume().value_in_unit(u.nanometer**3)
     assert packed > 1.03 * atOneBar
     with pytest.raises(ValueError, match="at 1 bar its contents take up about .* let the box relax at constant pressure"):
-        boxOffset(simulation)
+        boxOffset(simulation, volume=packed)
     for given in (atOneBar, atOneBar * u.nanometer**3, 1000 * atOneBar * u.angstrom**3):
         assert boxOffset(simulation, volume=given) == pytest.approx(perDensity * (32.3 - waters / atOneBar), rel=1e-5)
     assert boxOffset(simulation, volume=1.01 * atOneBar) > boxOffset(simulation, volume=atOneBar)     # less water, a higher pKa
@@ -2177,7 +2177,7 @@ def test_the_hybrid_engine_has_no_offset():
 
 
 # Molecules: the names of the residue and its atoms, their elements, and the volume (nm^3) that one takes up in water.
-_WATER = (("HOH", "O", "H1", "H2"), "OHH", 1 / (1.02 * 32.3))
+_WATER = (("HOH", "O", "H1", "H2"), "OHH", 1 / WATER_DENSITIES["tip3p"])
 _LIPID = (("POP", "P", "C1", "C2"), "PCC", 0.73 * 55.0 / 602.2)
 _PROTEIN = (("AS4", "N", "CA", "C", "OD1"), "NCCO", 0.73 * 54.03 / 602.2)
 _SODIUM = (("NA", "NA"), ["Na"], 0.30 * 22.99 / 602.2)
@@ -2185,7 +2185,7 @@ _NUCLEOTIDE = (("DA", "P", "C4'", "O4'"), "PCO", 0.55 * 58.98 / 602.2)
 _CAP = (("ACE", "C", "O", "CH3"), "COC", 0.73 * 40.02 / 602.2)
 
 
-def _boxed(*contents, table=None, method=mm.NonbondedForce.PME, size=1.0, barostat=True, oxygen=0.3150752):
+def _boxed(*contents, table=None, method=mm.NonbondedForce.PME, size=1.0, barostat=True, oxygen=0.3150752, temperature=298.15):
     """
     What boxOffset() asks of a simulation: a box with so many molecules of each kind, 2900 waters if none are named, ``size`` times
     as large as they are in water at 1 bar.
@@ -2207,7 +2207,7 @@ def _boxed(*contents, table=None, method=mm.NonbondedForce.PME, size=1.0, barost
     volume = size * sum(own * count for _, _, own, count in contents)
     state = types.SimpleNamespace(getPeriodicBoxVolume=lambda: volume * u.nanometer**3)
     return types.SimpleNamespace(
-        topology=topology, system=system, temperature=298.15, volume=volume, context=types.SimpleNamespace(getState=lambda: state),
+        topology=topology, system=system, temperature=temperature, volume=volume, context=types.SimpleNamespace(getState=lambda: state),
         getReferenceEnergies=lambda: ReferenceEnergies(waterDensity=32.3) if table is None else table)
 
 
@@ -2217,13 +2217,13 @@ def _boxed(*contents, table=None, method=mm.NonbondedForce.PME, size=1.0, barost
     ({"oxygen": 0.4}, "its water model is not known"),
     ({"contents": [(*_PROTEIN, 5)]}, "its water model is not known .no water"),
     ({"contents": [(*_WATER, 2900), (*_LIPID, 40)]}, "4 % of its mass is neither water, ions, protein nor nucleic acid"),
-    ({"size": 1.04, "barostat": False}, r"at 1 bar its contents take up about 88\.02 nm\^3, and not 91\.54 nm\^3"),
+    ({"size": 1.04, "barostat": False}, r"at 1 bar its contents take up about \d\d\.\d\d nm\^3, and not 9\d\.\d\d nm\^3"),
 ])
 def test_an_offset_that_is_not_known_is_refused_with_the_reason(settings, reason):
     simulation = _boxed(*settings.pop("contents", ()), **settings)
     with pytest.raises(ValueError, match="The offset of this simulation's box is not known: .*" + reason):
         boxOffset(simulation)
-    assert _boxOf(simulation)[0] is None                              # and its logs do not claim one
+    assert _boxOfRun(simulation)[0] is None                           # and its logs do not claim one
 
 
 @pytest.mark.parametrize("other", [(*_LIPID, 9), (*_SODIUM, 300), (*_PROTEIN, 400), (*_CAP, 40), (*_NUCLEOTIDE, 400)])
@@ -2242,16 +2242,35 @@ def test_a_box_is_judged_by_the_volume_of_what_it_holds(contents):
     for size, known in ((0.001, False), (0.975, False), (0.985, True), (1.015, True), (1.025, False), (1000.0, False)):
         if known:
             assert boxOffset(simulation, volume=size * simulation.volume) == pytest.approx(boxOffset(_boxed(*contents, size=size)))
-            assert _boxOf(_boxed(*contents, size=size, barostat=False))[0] is not None
             continue
         with pytest.raises(ValueError, match="at 1 bar its contents take up about"):
             boxOffset(simulation, volume=size * simulation.volume)
-        # A log that such a box is held in says nothing. One of a box that is about to relax does.
-        assert _boxOf(_boxed(*contents, size=size, barostat=False))[0] is None
-        assert _boxOf(_boxed(*contents, size=size))[0] is not None
-    # What counts is the volume that is asked for, and not the one that the box has now.
-    held = _boxed(*contents, size=1.05, barostat=False)
-    assert boxOffset(held, volume=held.volume / 1.05) == pytest.approx(boxOffset(simulation))
-    for nothing in (0.0, -88.0):
-        with pytest.raises(ValueError, match=f"and not {nothing:g} nm"):
+    for nothing in (0.0, -88.0, math.nan):
+        with pytest.raises(ValueError, match=rf"and not {nothing:g} nm.*let the box relax at constant pressure\.$"):
             boxOffset(simulation, volume=nothing)
+    # The volume of one moment is further from the mean: three standard deviations are 1.2 to 1.6 % in these boxes, 2.3 to 2.6 % with the 2 %.
+    far = math.hypot(0.02, 3 * math.sqrt(0.0024 / simulation.volume))
+    for size, known in ((0.998 - far, False), (1.002 - far, True), (0.998 + far, True), (1.002 + far, False)):
+        held = _boxed(*contents, size=size, barostat=False)
+        assert (_boxOfRun(held)[0] is not None) == known
+        assert _boxOfRun(_boxed(*contents, size=size))[0] is not None                      # a barostat lets it relax
+        assert boxOffset(held, volume=simulation.volume) == boxOffset(simulation)          # the mean, say
+        if known:
+            assert boxOffset(held) == pytest.approx(0.38954 * (32.3 - contents[0][3] / held.volume), abs=1e-3)
+        else:
+            with pytest.raises(ValueError, match=r"at 1 bar its contents take up about .*mean volume of a run in which it did \(volume=\)"):
+                boxOffset(held)
+
+
+def test_warm_water_takes_up_more_room():
+    warm, cold = (_boxed(size=1.025, temperature=temperature) for temperature in (340.0, 298.15))
+    assert boxOffset(warm, volume=warm.volume) == pytest.approx(0.38954 * 298.15 / 340 * (32.3 - 2900 / warm.volume), abs=1e-3)
+    with pytest.raises(ValueError, match="at 1 bar its contents take up about"):
+        boxOffset(cold, volume=cold.volume)
+    # The models differ in how much: at 340 K TIP3P takes up 3.8 % more than at 298 K, and OPC 1.2 %. Each may be 2 % off that.
+    for size, known in ((0.997, True), (1.012, True), (1.038, True), (1.055, True), (0.985, False), (1.065, False)):
+        if known:
+            boxOffset(warm, volume=size * warm.volume / 1.025)
+            continue
+        with pytest.raises(ValueError, match="at 1 bar its contents take up about"):
+            boxOffset(warm, volume=size * warm.volume / 1.025)
