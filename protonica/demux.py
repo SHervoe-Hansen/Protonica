@@ -445,7 +445,10 @@ def _shared_header(logs: Sequence[str]) -> dict:
                           ("temperature_K", "was run at another temperature than")):
             if not (_sameResidues(header[key], headers[0][key]) if key == "residues" else header[key] == headers[0][key]):
                 raise ValueError(f"{os.path.basename(path)} {what} {os.path.basename(logs[0])}.")
-    return {**headers[0], "sortedByPH": True}
+    # (The protons of the states are in the newer logs, and what one of them says is so for all.)
+    residues = {residueId: next((header["residues"][residueId] for header in headers if header["residues"][residueId].get("protonCounts") is not None), own)
+                for residueId, own in headers[0]["residues"].items()}
+    return {**headers[0], "residues": residues, "sortedByPH": True}
 
 
 def _write_frames(group: _Group, paths: Sequence[str]) -> None:

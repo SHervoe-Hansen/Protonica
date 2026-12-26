@@ -244,7 +244,8 @@ def _adviceOnWater(waterModel: str) -> Iterator[None]:
             raise
         raise ValueError(f"The force field has no template for the water that the box was filled with ({waterModel}). Give the file of a water model as well, "
                          f"\"tip3p.xml\" with amber10-constph.xml and \"amber19/opc.xml\" with ff19SB-constph.xml, and leave waterModel= out: the box is then "
-                         f"filled with that water.") from error
+                         f"filled with that water. (If its file has another name for it than HOH, name the box by the number of its sites: \"tip3p\" for three, "
+                         f"\"tip4pew\" for four, \"tip5p\" for five.)") from error
 
 
 def _structureIn(path: Any) -> Any:

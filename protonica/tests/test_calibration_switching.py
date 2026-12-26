@@ -215,7 +215,7 @@ def test_the_works_of_several_jobs_are_chains_of_one_test(tmp_path):
     # Those of two residues are not one test, though every other number is the same.
     for residue in ("CYS", "LYS"):
         crooksTest(_compound(residue=residue), 0, 1, **_SHORT).save(tmp_path / f"of_{residue}.npz")
-    assert re.match(r"LYS 2 of chain 1 \(index 1\), state 0 to 1, NCMCEngine\(.*\), molecules [0-9a-f]{12}$", CrooksTest.load(tmp_path / "of_LYS.npz").about)
+    assert re.match(r"LYS \(residue 1\), state 0 to 1, NCMCEngine\(.*\), in no water, molecules [0-9a-f]{12}$", CrooksTest.load(tmp_path / "of_LYS.npz").about)
     with pytest.raises(ValueError, match="of_LYS.npz is about something else"):
         CrooksTest.load(str(tmp_path / "of_*.npz"))
     with pytest.raises(FileNotFoundError, match="none"):
@@ -223,26 +223,54 @@ def test_the_works_of_several_jobs_are_chains_of_one_test(tmp_path):
 
 
 def test_jobs_that_begin_from_different_structures_are_one_test(tmp_path):
-    # Each is solvated for itself, and has a number of water molecules of its own. What they have in common are the molecule, the site, its states and the engine.
+    # Each is solvated for itself, and has a number of water molecules of its own. What they have in common are the molecule, the site, its states, the engine and
+    # the water. (By how the structure was made, its chain has a name or not.)
     from openmm import app
     from protonica.calibration import buildPeptide, buildSolvatedModelCompound, discoverModelCompounds
     from protonica.cphforcefield import CpHForceField
     compound, longer = app.PDBFile(discoverModelCompounds()["CYS"]), buildPeptide(["ACE", "ALA", "CYS", "NME"])
 
-    def job(name, source=compound, padding=0.8, perturbationSteps=2, **more):
-        simulation = buildSolvatedModelCompound(source, CpHForceField("amber10-constph.xml", "tip3p.xml"), padding=padding, nonbondedCutoff=0.7, minimizeIterations=5,
+    def job(name, source=compound, padding=0.8, perturbationSteps=2, water="tip3p.xml", **more):
+        simulation = buildSolvatedModelCompound(source, CpHForceField("amber10-constph.xml", water), padding=padding, nonbondedCutoff=0.7, minimizeIterations=5,
+                                                referenceEnergies=ReferenceEnergies(),
                                                 engine=NCMCEngine(perturbationSteps=perturbationSteps, propagationSteps=2), platform=Platform.getPlatformByName("CPU"),
                                                 platformProperties={"Threads": "1"}, **more)
         crooksTest(simulation, 0, 1, chains=1, numSamples=1, sampleInterval=2, equilibrationSteps=2).save(tmp_path / f"{name}.npz")
         return sum(residue.name == "HOH" for residue in simulation.topology.residues())
-    assert job("job_0") < job("job_1", padding=0.9) and job("salt_0", padding=0.9, extraForcefieldFiles=["ions_jc_tip3p.xml"], ionicStrength=0.2)
-    assert len(CrooksTest.load(str(tmp_path / "job_*.npz")).forward) == 2
-    assert len(CrooksTest.load([tmp_path / "job_0.npz", tmp_path / "salt_0.npz"]).forward) == 2
+    assert job("job_0") < job("job_1", padding=0.9) and job("job_2", source=buildPeptide(["ACE", "CYS", "NME"]))
+    assert len(CrooksTest.load(str(tmp_path / "job_*.npz")).forward) == 3
+    salt = {"extraForcefieldFiles": ["ions_jc_tip3p.xml"], "ionicStrength": 0.3}
+    assert job("salt_0", **salt) < job("salt_1", padding=1.0, **salt) and len(CrooksTest.load(str(tmp_path / "salt_*.npz")).forward) == 2
     job("other", source=longer)
     job("engine", perturbationSteps=3)
-    for name, what in (("other", "about is CYS 3"), ("engine", r"about is .*; switchTime is 0\.012, and 0\.008 in these")):
+    job("water", water="spce.xml")
+    for name, what in (("other", r"about is CYS \(residue 2\)"), ("engine", r"about is .*; switchTime is 0\.012, and 0\.008 in these"),
+                       ("water", "about is .* in spce, .* in tip3p, "), ("salt_0", "about is .* in tip3p with ions, .* in tip3p, ")):
         with pytest.raises(ValueError, match=f"{name}.npz is about something else than the files before it: {what}"):
             CrooksTest.load([tmp_path / "job_0.npz", tmp_path / f"{name}.npz"])
+
+
+def test_a_site_beside_another_that_has_lost_its_proton_is_another_test(tmp_path):
+    simulation = _chargeInAWell(charges=(_CHARGES, (0.05, 0.25)))
+    for k, state in enumerate((0, 1)):
+        simulation.setProtonationStates([0, state])
+        crooksTest(simulation, 0, 1, **_SHORT).save(tmp_path / f"{k}.npz")
+    with pytest.raises(ValueError, match="1.npz is about something else .* beside sites in state 1, .* beside sites in state 0, "):
+        CrooksTest.load(str(tmp_path / "?.npz"))
+
+
+def test_a_membrane_is_no_box_that_has_not_relaxed(monkeypatch):
+    # (Its volume is not known to better than a tenth. The packed box of a compound is told of.)
+    import protonica.calibration._box as box
+    from openmm import app
+    from protonica.calibration import buildSolvatedModelCompound, discoverModelCompounds
+    from protonica.cphforcefield import CpHForceField
+    packed = buildSolvatedModelCompound(app.PDBFile(discoverModelCompounds()["CYS"]), CpHForceField("amber10-constph.xml", "tip3p.xml"), padding=0.8,
+                                        nonbondedCutoff=0.7, minimize=False, platform=Platform.getPlatformByName("Reference"))
+    assert "at 1 bar its contents take up about" in box._packedLoosely(packed)
+    contents = box._contentsOf(packed.topology)
+    monkeypatch.setattr(box, "_contentsOf", lambda topology: contents._replace(others=0.5))
+    assert box._packedLoosely(packed) == ""
 
 
 def test_the_works_are_drawn(tmp_path, monkeypatch):

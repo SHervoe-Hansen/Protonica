@@ -113,7 +113,7 @@ What can go wrong in the weeks of a calibration is provided for:
 | A task fails | The traceback is written beside the task, which is tried once more on another node and then left until `--retry` |
 | A node is broken | A GPU that does not work is found before a task is taken. A process stops when two tasks have failed in a row, before it has tried them all |
 | A file of yours or a setting changes | The campaign has copies of the files. Asked for with other settings it is refused, and the differences are named: these need a directory of their own. With its directory in place of the settings, `protonica calibrate my_ff/`, it goes on with what it was made with |
-| A pKa was forgotten | A warning says so when the campaign is made. The free energies do not depend on it: add it to the settings at any time before the titrations |
+| A pKa was forgotten | A warning says so when the campaign is made. The free energies do not depend on it: add it to the settings at any time before the titrations. (One for each proton, as histidine has, makes tasks of its own and has to be there from the start) |
 | Another version of OpenMM or Protonica makes another `System` | The campaign stops and says so, and the results of two force fields never get into one table |
 
 In Python it is one object, {class}`~protonica.calibration.CalibrationCampaign`. Its `run()` gives the table to the process that did the last

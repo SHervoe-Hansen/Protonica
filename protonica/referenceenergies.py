@@ -381,6 +381,9 @@ def _hybridMismatches(table: "ReferenceEnergies", titrationSites: Sequence[Any],
 # temperature by the entropy of deprotonation.)
 _SAME_TEMPERATURE = 2.0
 
+#: The settings in the ``"gb"`` record of a table of the hybrid engine that its energies depend on.
+_OF_THE_GB_ENERGY = ("model", "saltcon_M", "carboxylate_radius_nm", "solute_dielectric", "solvent_dielectric")
+
 
 def _temperatureMismatch(table: "ReferenceEnergies", temperature: float) -> Optional[str]:
     """That a table was calibrated at another temperature than ``temperature``, in K, in words;
@@ -790,25 +793,40 @@ class ReferenceEnergies:
         Raises
         ------
         ValueError
-            If the two say that they are for different water models, neutralization schemes or temperatures.
+            If the two say that they are for different water models, neutralization schemes, temperatures (by more than 2 K), or settings of the
+            hybrid engine.
 
         Warns
         -----
         UserWarning
             If one of them names its water density and the other does not: the values are then taken as they are.
+
+        Notes
+        -----
+        A blank table becomes one like the other, with its labels and its conditions.
         """
         if not isinstance(other, ReferenceEnergies):
             raise TypeError(f"update() takes a table, not a {type(other).__name__}: ReferenceEnergies.load() reads one from a file.")
-        for name in ("waterModel", "model", "temperature"):
-            here, there = getattr(self, name), getattr(other, name)
-            if None not in (here, there) and here != there:
+        records = [{"waterModel": table.waterModel, "model": table.model, "temperature": table.temperature, **{
+            f"{name} of the Generalized Born model": value for name, value in (table._metadata.get("gb") or {}).items() if name in _OF_THE_GB_ENERGY}}
+            for table in (self, other)]
+        for name, here in records[0].items():
+            there = records[1].get(name)
+            if None not in (here, there) and (abs(here - there) > _SAME_TEMPERATURE if name == "temperature" else here != there):
                 raise ValueError(f"One run cannot have both tables: {name} is {here} in this one, and {there} in the other.")
+        if not self._residues:
+            own, conditions = ({name: value for name, value in record.items() if value is not None}
+                               for record in ({name: self._metadata.get(name) for name in ("forcefield", "water_model", "model")}, self._metadata.get("conditions", {})))
+            self._metadata = {**copy.deepcopy(other._metadata), **own}
+            self._metadata["conditions"] = {**self._metadata.get("conditions", {}), **conditions}
         shift, densities = 0.0, (self.waterDensity, other.waterDensity)
         if None not in densities:
             shift = WATER_POTENTIALS.get(self.waterModel or other.waterModel or "", 0.0) * (densities[1] - densities[0])
         elif densities != (None, None):
-            warnings.warn("Only one of the two tables says how much water the boxes of its calibration held (waterDensity), so the values of the other are taken "
-                          "as they are. They can be off by some hundredths of a pH unit.", UserWarning, stacklevel=2)
+            warnings.warn("Only one of the two tables says how much water the boxes of its calibration held (waterDensity), so the values of the other are taken as "
+                          "they are. They can be off by some hundredths of a pH unit, and by up to 0.8 if its boxes had not relaxed at constant pressure (pressure=None)."
+                          + (" The pKa of runs with this table are not corrected for their box, because it is this one that does not say it."
+                             if self.waterDensity is None else ""), UserWarning, stacklevel=2)
         for residue, channels in other._residues.items():
             self._residues[residue] = {proton: energy + shift for proton, energy in channels.items()}
             self._calibrations.pop(residue, None)

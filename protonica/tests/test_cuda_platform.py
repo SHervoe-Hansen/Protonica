@@ -165,6 +165,26 @@ def test_cuda_switch_obeys_crooks_theorem():
     assert works.numFailed == 0 and works.obeyed is not False and abs(works.deltaG + 382.0) < 6.0
 
 
+def test_cuda_switch_that_comes_apart_is_counted():
+    """A step of 12 fs in the switch alone: OpenMM finds a coordinate that is no number in the middle of it, and the dynamics goes on from where it was."""
+    from protonica.calibration import crooksTest
+    base, forcefield = _cys_model_compound(precision="mixed"), CpHForceField(_XML, "tip3p.xml")
+    state = base.context.getState(getPositions=True)
+    base.topology.setPeriodicBoxVectors(state.getPeriodicBoxVectors())
+    modeller = CpHModeller(base.topology, state.getPositions())
+    modeller.addTitratableHydrogens(forcefield, pH=None)
+    system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME, nonbondedCutoff=0.9 * u.nanometer, constraints=app.HBonds)
+    simulation = CpHSimulation(modeller.topology, system, createCpHMDIntegrator(langevinStepSize=2.0 * u.femtoseconds, vvStepSize=12.0 * u.femtoseconds),
+                               modeller.getTitrationSites(), engine=NCMCEngine(perturbationSteps=20, propagationSteps=20), platform=CUDA)
+    simulation.context.setPositions(modeller.positions)
+    works = crooksTest(simulation, 0, 1, chains=2, numSamples=2, sampleInterval=50, equilibrationSteps=100)
+    works.printReport()
+    assert works.numFailed == 8 and works.acceptance == 0.0
+    simulation.step(100)
+    energy = simulation.context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
+    assert math.isfinite(energy) and energy < 0.0
+
+
 def test_cuda_precision_energy_difference_mixed_tracks_double():
     # Build one solvated, minimized configuration; then evaluate a small-lambda-step energy
     # difference (one NCMC-like perturbation) at each precision on the SAME configuration and

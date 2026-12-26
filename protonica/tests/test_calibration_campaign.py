@@ -1059,14 +1059,16 @@ def test_what_a_campaign_cannot_titrate_is_refused_before_anything_is_done(titra
     with pytest.raises(ValueError, match="The campaign has no compound LYS. It has CYS, ASP"), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         titrating.validate("LYS", **_CPU)
-    titrating._record["compounds"]["ASP"]["pKas"] = [None]
+    record = titrating._read("campaign.json")
+    record["compounds"]["ASP"]["pKas"] = [None]
+    writeWhole(titrating._path("campaign.json"), lambda file: json.dump(record, file))
     with pytest.raises(ValueError, match=r"ASP: there is no model pKa for it.*Give it with the settings of the campaign \(pKas="), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         titrating.validate(**_CPU)
     assert not os.path.exists(titrating._sites()["CYS", 0])
 
 
-def test_a_pka_that_was_forgotten_is_taken_later(tmp_path):
+def test_a_pka_that_was_forgotten_is_taken_later(tmp_path, monkeypatch):
     # The free energies do not depend on it. It is missed when the campaign is made, and not when the free energies are there and the titrations begin.
     template = re.search(r'<Residue name="CYS">.*?</Residue>', open(CpHForceField._resolveXmlPath("amber10-constph.xml"), encoding="utf-8").read(), re.S)[0]
     (tmp_path / "xyz.xml").write_text(f"<ForceField><Residues>{template.replace('CYS', 'XYZ')}</Residues></ForceField>")
@@ -1092,12 +1094,18 @@ def test_a_pka_that_was_forgotten_is_taken_later(tmp_path):
                 opened(**settings)
         assert CalibrationCampaign(tmp_path / "c")._record["settings"]["pKas"] == {}
         opened(pKas={"XYZ": 4.5})
+        # A process that has opened it before asks again when its titrations begin.
+        assert campaign._record["compounds"]["XYZ"]["pKas"] == [None]
+        monkeypatch.setattr(CalibrationCampaign, "getReferenceEnergies", lambda self: None)
+        monkeypatch.setattr(CalibrationCampaign, "_share", lambda self, jobs, *_: shared.extend(job.what for job in jobs))
+        shared = []
+        assert campaign.validate(verbose=False, **_CPU) is None and shared == ["CYS (pH 8.50)", "XYZ (pH 4.50)"]
         campaign = CalibrationCampaign(tmp_path / "c")
         assert campaign._record["settings"]["pKas"] == {"XYZ": 4.5} and campaign._halfPoint("XYZ", 0) == 4.5
         assert campaign._simulation("XYZ", start=False).getReferencePKas()["XYZ"] == {"default": 4.5}
-        for other in ({}, {"XYZ": 5.0}):                             # (one that was given stays)
-            with pytest.raises(ValueError, match="XYZ is 4.5 there"):
-                opened(pKas=other)
+        with pytest.raises(ValueError, match="XYZ is 4.5 there, and 5.0 here"):
+            opened(pKas={"XYZ": 5.0})
+        assert opened()._record["settings"]["pKas"] == {"XYZ": 4.5}  # (a job whose settings do not have it goes on)
 
 
 def test_a_process_whose_titrations_fail_stops(titrating):
@@ -1218,9 +1226,12 @@ def test_a_box_that_each_job_pins_for_itself_is_one_box(tmp_path):
     for volume in (10.0, 10.05, 9.95):
         assert len(KeptPieces(str(tmp_path)).read({"volume": volume, "RT": 2.0})) == 1
     for settings, said in (({"volume": 10.2, "RT": 2.0}, "volume is 10.0 there, and 10.2 here"), ({"volume": 9.8, "RT": 2.0}, "volume is 10.0"),
-                           ({"volume": None, "RT": 2.0}, "volume is 10.0 there, and None here"), ({"volume": 10.0, "RT": 2.001}, "RT is 2.0 there")):
+                           ({"volume": None, "RT": 2.0}, "volume is 10.0 there, and None here"), ({"volume": 10.0, "RT": 2.001}, "RT is 2.0 there"),
+                           ({"RT": 2.0}, "volume is 10.0 there, and None here")):
         with pytest.raises(ValueError, match=said):
             KeptPieces(str(tmp_path)).read(settings)
+    # One that was kept before a setting was written into it does not contradict it.
+    assert len(KeptPieces(str(tmp_path)).read({"volume": 10.0, "RT": 2.0, "otherSites": [1]})) == 1
 
 
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")

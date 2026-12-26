@@ -262,6 +262,19 @@ def test_ph_values_are_spelled_exactly_in_file_names():
     assert frameLogPath("replica.3.xtc", ".log") == "replica.3.log"
 
 
+def test_sorted_logs_have_the_protons_that_any_of_the_logs_has(tmp_path):
+    # Those of an exchange that was begun before the logs had them, and went on with new logs for some of its replicas.
+    logs = _replica_logs(tmp_path)
+    data = loadLog(logs[1])
+    data["residues"]["3"]["protonCounts"] = [0, 1, 1, 1, 1]
+    with CpHMDLogWriter.create(logs[1], data, overwrite=True) as log:
+        for record in data["records"]:
+            log.append(**{name: record[name] for name in ("step", "time", "pH", "states")})
+    os.mkdir(tmp_path / "sorted")
+    for path in demuxLogs(logs, str(tmp_path / "sorted" / "pH_"))[1]:
+        assert loadLog(path)["residues"]["3"]["protonCounts"] == [0, 1, 1, 1, 1]
+
+
 def test_protonation_logs_are_sorted_into_one_log_per_ph(tmp_path):
     logs = _replica_logs(tmp_path, system_name="HEWL")
     prefix = str(tmp_path / "sorted" / "pH_")

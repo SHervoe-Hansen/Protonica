@@ -110,7 +110,7 @@ class KeptPieces:
         for path, content in self._pieces():
             there = json.loads(str(content.pop("settings")))
             different = [f"{key} is {there.get(key)} there, and {here.get(key)} here"
-                         for key in sorted({*there, *here}) if not _same(key, there.get(key), here.get(key))]
+                         for key in sorted(there) if not _same(key, there[key], here.get(key))]        # (an older one may not say all that this one asks)
             if different:
                 raise ValueError(f"{os.path.dirname(path)} holds {self.name} files of another calculation ({'; '.join(different)}). Give this one a "
                                  f"folder of its own.")

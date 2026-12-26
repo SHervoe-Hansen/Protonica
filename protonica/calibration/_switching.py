@@ -21,6 +21,7 @@ from openmm import unit as u
 from .._quantities import inUnit
 from ..integrator import NCMC_INTEGRATOR_INDEX, WATER_RESIDUE_NAMES
 from ..moves import Proposal
+from ..referenceenergies import waterModelOf
 from ._box import _packedLoosely
 from ._charging import _isHybrid
 from ._estimators import _bar_point
@@ -154,7 +155,7 @@ class CrooksTest:
 
         That is what a switch is worth: a longer one is accepted more often, and costs more. A sweep gives each site one move, half of the
         moves of a site with two forms propose to stay as it is and run no switch, and all sites share the dynamics between two sweeps. So a switch
-        goes with ``2 * titrationInterval / numSites`` steps of dynamics.
+        goes with ``2 * titrationInterval / numSites`` steps of dynamics. (Of a histidine's moves, which has three forms, it is a third. That makes some percent.)
 
         Parameters
         ----------
@@ -213,7 +214,7 @@ class CrooksTest:
         Raises
         ------
         ValueError
-            If the files are of different molecules, sites, states or engines, or of switches of another length or temperature.
+            If the files are of different molecules, sites, states, engines or waters, or of switches of another length or temperature.
         """
         given = [paths] if isinstance(paths, (str, os.PathLike)) else list(paths)
         files = [file for path in map(os.fspath, given) for file in ([path] if os.path.exists(path) else sorted(glob.glob(path)))]
@@ -495,16 +496,22 @@ def _sampledWorks(simulations: Sequence["CpHSimulation"], protonatedState: int, 
 
 def _aboutSwitch(simulation: "CpHSimulation", siteIndex: int, protonatedState: int, deprotonatedState: int) -> str:
     """
-    What the works of a switch are of: the site, its two states, the engine, and a number for the molecules in the box and the parameters of the states.
+    What the works of a switch are of: the site, its two states, those of the other sites, the engine, the water, whether there are ions, and a number for the
+    molecules in the box and the parameters of the states.
 
-    Water and ions do not count. Jobs that begin from different structures of one molecule have a different number of them each, and say the same here.
+    How many waters and ions there are does not count. Jobs that begin from different structures of one molecule have a different number of them each, and say
+    the same here.
     """
-    site = simulation.titrationSites[siteIndex]
-    molecules = [] if simulation.topology is None else [residue.name for residue in simulation.topology.residues()
-                                                        if residue.name not in WATER_RESIDUE_NAMES and len(list(residue.atoms())) > 1]
+    site, residues = simulation.titrationSites[siteIndex], [] if simulation.topology is None else list(simulation.topology.residues())
+    others = [str(other.currentState) for k, other in enumerate(simulation.titrationSites) if k != siteIndex]
+    solutes = [residue for residue in residues if residue.name not in WATER_RESIDUE_NAMES]
+    molecules = [residue.name for residue in solutes if len(list(residue.atoms())) > 1]
+    water, words = waterModelOf(simulation.topology, simulation.system) if len(solutes) < len(residues) else ("no water", "")
     parameters = [(atom.name, repr(atom.nonbondedParams)) for state in (protonatedState, deprotonatedState) for atom in site.protonationStates[state].atoms]
-    number = hashlib.sha256(repr((molecules, parameters)).encode("utf-8")).hexdigest()[:12]
-    return f"{site.label}, state {protonatedState} to {deprotonatedState}, {simulation.engine!r}, molecules {number}"
+    number = hashlib.sha256(repr((molecules, parameters, None if water else words)).encode("utf-8")).hexdigest()[:12]
+    return (f"{site.referenceKey} (residue {site.residueIndex}), state {protonatedState} to {deprotonatedState}"
+            + (f" beside sites in state {', '.join(others)}" if others else "") + f", {simulation.engine!r}, in {water or 'a water of its own'}"
+            + (" with ions" if len(molecules) < len(solutes) else "") + f", molecules {number}")
 
 
 @contextlib.contextmanager

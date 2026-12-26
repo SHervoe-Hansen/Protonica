@@ -260,6 +260,7 @@ class CalibrationCampaign:
                 there = self._read("campaign.json")
             else:
                 there = self._withPKas(there, settings)
+                settings["pKas"] = {**there["settings"]["pKas"], **settings["pKas"]}         # (one that is there and not given here stays)
             different = _differences(there["settings"], settings)
             if different:
                 raise ValueError(f"The campaign in {self.directory} was made with other settings: {'; '.join(different)}. Give this one "
@@ -360,7 +361,8 @@ class CalibrationCampaign:
             unknown = [site for own in compounds.values() for site, pKas in zip(own["keys"], own["pKas"]) if pKas is None]
             if unknown:
                 warnings.warn(f"Protonica has no model pKa for {', '.join(unknown)}, and none was given. The free energies do not need one, but the titration "
-                              f"that validates them does: pKas={{\"{unknown[0]}\": 4.5}}, or [pKas] in a file of settings. It can be given later as well.",
+                              f"that validates them does: pKas={{\"{unknown[0]}\": 4.5}}, or [pKas] in a file of settings. It can be given later as well. (Not one for each "
+                              f"proton, as histidine has: these make tasks of their own, and have to be given now.)",
                               UserWarning, stacklevel=3)
             strange = [residue for residue in settings["pKas"] if residue not in owner]
             if strange:
@@ -533,6 +535,7 @@ class CalibrationCampaign:
         RuntimeError
             As from :meth:`run`.
         """
+        self._record = self._read("campaign.json") or self._record       # (a pKa may have been added since it was opened)
         say, table = print if verbose else (lambda *_arguments, **_settings: None), self.getReferenceEnergies()
         sites = self._sites()
         if compound is not None and compound not in self._record["compounds"]:

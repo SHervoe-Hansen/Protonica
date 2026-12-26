@@ -147,8 +147,9 @@ def _packedLoosely(simulation: "CpHSimulation") -> str:
     volume = fixedVolumeOf(simulation)
     if volume is None or simulation.topology is None:
         return ""
-    water, _ = waterModelOf(simulation.topology, simulation.system)
-    return "" if water is None else _unlike1Bar(_contentsOf(simulation.topology), water, volume, simulation.temperature, True)
+    (water, _), contents = waterModelOf(simulation.topology, simulation.system), _contentsOf(simulation.topology)
+    # (The volume of a membrane or a cosolvent is not known to better than a tenth.)
+    return "" if water is None or contents.others > _OTHERS else _unlike1Bar(contents, water, volume, simulation.temperature, True)
 
 
 def boxOffset(simulation: "CpHSimulation", volume: Any = None) -> float:

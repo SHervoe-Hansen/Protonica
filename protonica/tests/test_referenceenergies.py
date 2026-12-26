@@ -526,18 +526,42 @@ def test_a_table_does_not_take_what_belongs_to_another_run():
                         ("temperature is 298.15 in this one, and 310.0", {"temperature": 310.0})):
         with pytest.raises(ValueError, match=f"One run cannot have both tables: {name}"):
             table.update(ReferenceEnergies({"SEP": 1.0}, **other))
+    table.update(ReferenceEnergies({"SEP": 1.0}, temperature=300.0, waterDensity=32.0))      # (as a run at 300 K takes this table)
+    table = ReferenceEnergies({"CYS": -380.0}, waterModel="tip3p", model="charge_accumulation", temperature=298.15, waterDensity=32.0)
     with pytest.raises(TypeError, match=r"update\(\) takes a table, not a str: ReferenceEnergies.load\(\) reads one"):
         table.update("other.json")
     assert table.getResidues() == ["CYS"]
-    with pytest.warns(UserWarning, match="Only one of the two tables says how much water") as caught:
+    with pytest.warns(UserWarning, match=r"Only one of the two tables says how much water.*by up to 0.8 if its boxes had not relaxed at constant pressure \(pressure=None\).$") as caught:
         table.update(ReferenceEnergies({"SEP": 1.0}))
     assert table.getReferenceEnergy("SEP") == 1.0 and caught[0].filename == __file__
+    with pytest.warns(UserWarning, match="The pKa of runs with this table are not corrected for their box, because it is this one that does not say it"):
+        ReferenceEnergies({"SEP": 1.0}).update(table)
     # (Those of the hybrid engine do not depend on the water of the box, and say nothing of it.)
     hybrid = ReferenceEnergies.load("amber10_tip3p/hybrid_obc1.json")
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         hybrid.update(ReferenceEnergies({"SEP": 1.0}, model=hybrid.model))
     assert hybrid.getReferenceEnergy("SEP") == 1.0
+    # The energies of the hybrid engine are those of its settings, and not of how long it relaxes the water.
+    gb = hybrid.asDict()["metadata"]["gb"]
+    hybrid.update(ReferenceEnergies({"SEP": 2.0}, model=hybrid.model, metadata={"gb": {**gb, "relaxation_steps": 7, "box_salt_M": 0.3}}))
+    for name, value in (("saltcon_M", 1.0), ("solute_dielectric", 2.0), ("carboxylate_radius_nm", 0.2)):
+        with pytest.raises(ValueError, match=f"One run cannot have both tables: {name} of the Generalized Born model is .* in this one, and {value} in the other"):
+            hybrid.update(ReferenceEnergies({"SEP": 3.0}, model=hybrid.model, metadata={"gb": {**gb, name: value}}))
+    assert hybrid.getReferenceEnergy("SEP") == 2.0
+
+
+def test_a_blank_table_becomes_one_like_the_other():
+    # It named no water density, so the runs with it were not corrected for their box.
+    bundled, blank = ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json"), ReferenceEnergies()
+    blank.update(bundled)
+    assert (blank.forcefield, blank.waterModel, blank.model, blank.temperature, blank.waterDensity) == (
+        "amber10", "tip3p", "charge_accumulation", 298.15, bundled.waterDensity) and blank.asDict()["residues"] == bundled.asDict()["residues"]
+    named = ReferenceEnergies(forcefield="mine", waterDensity=bundled.waterDensity + 1.0)                       # (what it says of itself stays)
+    named.update(bundled)
+    assert named.forcefield == "mine" and named.waterModel == "tip3p" and named.waterDensity == bundled.waterDensity + 1.0
+    assert named.getReferenceEnergy("CYS") == pytest.approx(bundled.getReferenceEnergy("CYS") - 2.2235)
+    assert bundled == ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json")
 
 
 def test_the_residues_of_a_table_and_what_each_has_values_under_are_listed():
