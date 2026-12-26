@@ -27,14 +27,13 @@ from protonica.hybrid import HybridGBEngine
 from protonica.ncmc import NCMCEngine
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite, modelPKas
 from protonica.calibration import (
-    _boxOfRun,
-    boxOffset,
     CalibrationProtocol,
     ChannelCalibration,
     MacrostateReference,
     MbarChargingResult,
     bar,
     boltzmannCombineReferenceEnergies,
+    boxOffset,
     buildSolvatedModelCompound,
     calibrateReferenceEnergies,
     calibrateSite,
@@ -43,8 +42,8 @@ from protonica.calibration import (
     channelEdges,
     channelMicrostates,
     chargingFreeEnergy,
-    combineChannel,
     chargingFreeEnergyMBAR,
+    combineChannel,
     discoverModelCompounds,
     identifyTransformations,
     macrostateChargingFreeEnergy,
@@ -54,13 +53,11 @@ from protonica.calibration import (
     refineReferenceEnergy,
     titratableProtonName,
     titrationFraction,
-    _block_resample,
-    _equilibrateAndPin,
-    _integrated_autocorr_time,
-    _validate_and_refine,
-    _window_delta,
-    _logmeanexp,
 )
+from protonica.calibration._box import _boxOfRun
+from protonica.calibration._compounds import _equilibrateAndPin
+from protonica.calibration._estimators import _block_resample, _integrated_autocorr_time, _logmeanexp, _window_delta
+from protonica.calibration._validation import _validate_and_refine
 from protonica.analysis import TitrationCurves
 from protonica.io import loadLog
 from protonica.moves import Proposal
@@ -233,7 +230,7 @@ def test_identify_transformations_unresolvable_channel_raises():
 
 def test_a_key_that_stands_for_no_one_proton_is_refused_before_anything_is_sampled(monkeypatch):
     import types
-    import protonica.calibration as calibration
+    import protonica.calibration._charging as calibration
     for name in ("channelChargingFreeEnergy", "hybridMacrostateFreeEnergy"):
         monkeypatch.setattr(calibration, name, lambda *_arguments, **_settings: pytest.fail("sampled"))
     protons = ("HA1", "HA2")
@@ -706,7 +703,7 @@ def test_states_that_another_file_brings_are_not_labelled_as_the_shipped_ones(tm
     # Every file's <Protons> are read, so a file after the shipped one can replace a titratable
     # residue with states of its own, and a table of those must not pass for the shipped one's.
     import xml.etree.ElementTree as ET
-    import protonica.calibration as calibration
+    import protonica.calibration._tables as calibration
     pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
     root = ET.parse(_XML).getroot()
     residue = next(r for r in root.find("Residues").findall("Residue") if r.get("name") == "CYS")
@@ -730,7 +727,7 @@ def test_a_calibration_gives_a_channel_its_estimate_unless_the_caller_supplied_a
     # A validation run proposes moves on every site of a structure, so each has a value by then:
     # its fresh estimate, or the value the caller's own table holds for the channel, which is left
     # alone. The table a calibration starts from is blank and names nothing.
-    import protonica.calibration as calibration
+    import protonica.calibration._tables as calibration
     pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
     seen = []
 
@@ -753,7 +750,7 @@ def test_a_calibration_gives_a_channel_its_estimate_unless_the_caller_supplied_a
 
 def test_a_calibration_stops_at_an_estimate_that_is_no_number(monkeypatch):
     # Before anything is validated with it, and with the compound and the channel in the message.
-    import protonica.calibration as calibration
+    import protonica.calibration._tables as calibration
     pdbs = discoverModelCompounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
     monkeypatch.setattr(calibration, "calibrateSite",
                         lambda *_arguments, **_settings: {"default": (float("nan"), 0.1)})
@@ -780,7 +777,7 @@ def _calibrated(monkeypatch, compounds=({},), estimates=None, **settings):
     its simulation itself. Returns the table, the warnings, and those of them that had come when
     each compound was sampled.
     """
-    import protonica.calibration as calibration
+    import protonica.calibration._tables as calibration
     from protonica.tests.test_cphsimulation import _in_water, _made
     waiting = [compound if callable(compound) else {"res": res, **compound}
                for compound, res in zip(compounds, ("CYS", "LYS", "TYR", "HIP"))]
@@ -839,7 +836,7 @@ def test_the_table_of_a_calibration_says_what_it_was_calibrated_for(monkeypatch,
 def test_the_table_says_how_much_of_the_boxes_of_a_calibration_was_water(monkeypatch, settings, density):
     # One water in each box here: a box of 20 nm^3 for cysteine's one channel, boxes of 25 and 40 for the two of histidine.
     # A box that is not relaxed holds thin water, for which the formula of the offset is not.
-    import protonica.calibration as calibration
+    import protonica.calibration._charging as calibration
     volumes = [20.0, 25.0, 40.0]
 
     def estimates(simulation, _protocol, siteIndex=0, **_settings):
@@ -857,7 +854,7 @@ def test_the_table_says_how_much_of_the_boxes_of_a_calibration_was_water(monkeyp
 def test_compounds_are_sampled_at_one_bar_unless_told_otherwise(monkeypatch, given, bar_):
     # The box as addSolvent packs it is 6 to 8 % too loose, which a table that nobody warned of would have
     # in it: 4.6 kJ/mol for cysteine.
-    import protonica.calibration as calibration
+    import protonica.calibration._tables as calibration
 
     class Built(Exception):
         pass
@@ -884,7 +881,7 @@ def test_compounds_are_sampled_at_one_bar_unless_told_otherwise(monkeypatch, giv
     ({"pressure": 300.0 * u.kelvin}, TypeError, "pressure"),
 ])
 def test_a_calibration_refuses_what_it_would_ignore_before_it_builds_anything(monkeypatch, wrong, error, message):
-    import protonica.calibration as calibration
+    import protonica.calibration._tables as calibration
     monkeypatch.setattr(calibration, "buildSolvatedModelCompound", None)
     with pytest.raises(error, match=re.escape(message)):
         calibrateReferenceEnergies({"CYS": discoverModelCompounds()["CYS"]}, [_XML, "tip3p.xml"], verbose=False,
@@ -892,7 +889,7 @@ def test_a_calibration_refuses_what_it_would_ignore_before_it_builds_anything(mo
 
 
 def test_the_table_holds_the_refined_value_of_a_channel_that_was_validated(monkeypatch):
-    import protonica.calibration as calibration
+    import protonica.calibration._tables as calibration
     refined = ChannelCalibration(2.0, 0.1, fractionProtonated=0.4, deltaGRefined=3.0, pKa=8.5)
     monkeypatch.setattr(calibration, "_validate_and_refine", lambda *_arguments: refined)
     table, _, _ = _calibrated(monkeypatch, validate=True)
@@ -915,7 +912,7 @@ def test_a_compound_is_built_in_the_first_state_of_its_sites(monkeypatch):
 
 
 def test_a_validation_moves_no_value_unless_it_is_asked_to(monkeypatch):
-    import protonica.calibration as calibration
+    import protonica.calibration._validation as calibration
     titrated = []
     monkeypatch.setattr(calibration, "titrationFraction",
                         lambda _simulation, _transform, energy, **_settings: titrated.append(energy) or 0.4)
@@ -947,7 +944,7 @@ def test_a_channel_is_validated_at_its_own_pka_beside_the_values_of_the_others(m
     # Of every site of the structure, each under its own key, at the temperature of the calibration.
     # Beside the channel under test are the estimates, the values that validated channels ended
     # with, and a value of the caller's, which is in force again after its own channel's validation.
-    import protonica.calibration as calibration
+    import protonica.calibration._tables as calibration
     seen = []
 
     def validate(simulation, transform, deltaG, std, pKa, temperature, _protocol, siteIndex, refineRounds):
@@ -1112,7 +1109,7 @@ def test_a_label_that_is_given_stands(monkeypatch, compounds, settings, told, la
     ({"forcefield": 19}, TypeError), ({"waterModel": b"opc"}, TypeError), ({"model": 1.0}, TypeError),
     ({"temperature": 1.0 * u.nanometer}, TypeError), ({"solvation": {"engine": "hybrid"}}, TypeError)])
 def test_what_no_table_can_say_of_itself_is_refused_before_anything_is_built(monkeypatch, settings, error):
-    import protonica.calibration as calibration
+    import protonica.calibration._tables as calibration
     monkeypatch.setattr(calibration, "buildSolvatedModelCompound", lambda *_a, **_s: pytest.fail("built"))
     with pytest.raises(error):
         calibrateReferenceEnergies({"CYS": discoverModelCompounds()["CYS"]}, [_XML, "tip3p.xml"],
@@ -1124,6 +1121,21 @@ def test_a_calibration_says_what_it_returns(monkeypatch, capsys):
     told = capsys.readouterr().out.splitlines()
     assert told[0].startswith("[calibrate] compound 0: building and solvating ")
     assert told[1:] == ["[calibrate]   CYS:default = 2.00 +/- 0.10 kJ/mol (B)", f"[calibrate] {table!r}"]
+
+
+def test_everything_is_imported_from_the_package_and_patched_where_it_is_looked_up():
+    import importlib
+    import pkgutil
+    import protonica.calibration as calibration
+    files = [importlib.import_module(f"protonica.calibration.{found.name}") for found in pkgutil.iter_modules(calibration.__path__)]
+    public = {name for file in files for name, thing in vars(file).items()
+              if not name.startswith("_") and getattr(thing, "__module__", None) == file.__name__}
+    assert public <= set(calibration.__all__) and all(hasattr(calibration, name) for name in calibration.__all__)
+    # A name that is patched on the package is still the old one for the functions that call it: such a test would pass whatever they do.
+    with open(__file__, encoding="utf-8") as file:
+        text = file.read()
+    for test in re.split(r"(?m)^def ", text):
+        assert "import protonica.calibration as calibration\n" not in test or "setattr(calibration" not in test, test.split("(")[0]
 
 
 def test_the_calibration_writes_no_file_itself():
@@ -1668,7 +1680,7 @@ def test_charging_free_energy_mbar_uncertainty_path_populates_diagnostics():
            "correlated. Take more samples (CalibrationProtocol.productionSteps)."),        # (there is none)
 ])
 def test_a_window_too_short_for_its_standard_error_is_told_of(monkeypatch, recwarn, frames, block, told):
-    import protonica.calibration as calibration
+    import protonica.calibration._charging as calibration
     monkeypatch.setattr(calibration, "_integrated_autocorr_time", lambda _series: block / 2.0)
     sim, _nb = _toy_charge_sim(q_prot=(0.3, 0.3), q_deprot=(0.0, 0.0), r=0.4)
     protocol = CalibrationProtocol(numWindows=4, equilibrationSteps=0, productionSteps=frames, sampleInterval=1,
@@ -1701,7 +1713,7 @@ def test_windows_without_overlap_leave_the_free_energy_undetermined():
                         "does not show it. Take more windows (CalibrationProtocol.numWindows)."),
     ((0.03, 0.5, 0.4), None)])
 def test_a_link_of_the_chain_that_hardly_overlaps_is_told_of(monkeypatch, recwarn, overlaps, told):
-    import protonica.calibration as calibration
+    import protonica.calibration._charging as calibration
     monkeypatch.setattr(calibration, "mbarOverlaps", lambda _weights: np.asarray(overlaps))
     sim, _nb = _toy_charge_sim(q_prot=(0.3, 0.3), q_deprot=(0.0, 0.0), r=0.4)
     protocol = CalibrationProtocol(numWindows=4, equilibrationSteps=0, productionSteps=4, sampleInterval=1,

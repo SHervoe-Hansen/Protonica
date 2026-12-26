@@ -100,7 +100,8 @@ def test_the_installed_script_is_this_command():
 def test_the_documentation_runs_commands_that_there_are():
     """In its shell blocks, and in the docstrings of the examples and of the package."""
     pages = [ROOT / "README.md", *(ROOT / "docs").rglob("*.md"), *(ROOT / "examples").rglob("*.md"),
-             *(ROOT / "examples").rglob("*.py"), *(ROOT / "protonica").glob("*.py")]
+             *(ROOT / "examples").rglob("*.py"), *(ROOT / "protonica").glob("*.py"),
+             *(ROOT / "protonica" / "calibration").glob("*.py")]
     named = set()
     for page in pages:
         text = page.read_text(encoding="utf-8")

@@ -97,7 +97,7 @@ def _offsetsOf(simulation: Callable[[], Any]) -> Callable[[Any], float]:
     as it is then (:func:`protonica.calibration.boxOffset`): not a number where that is not known.
     """
     from openmm import unit
-    from .calibration import _boxOfRun
+    from .calibration._box import _boxOfRun
 
     box, _ = _boxOfRun(simulation())
     if box is None:
