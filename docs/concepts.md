@@ -80,7 +80,7 @@ and the water of the run, and enough sampling.
 - **The way of the proton.** No proton moves through the water, and there is neither hydronium nor hydroxide in the box. A
   run tells how often each state is there, and not how fast or on which path a proton comes and goes.
 - **The charge that goes with it.** The box gains or loses a charge with every proton, and no ion makes up for it. In
-  the box of a protein this moves all pKa by an amount that is known and has to be subtracted
+  the box of a protein this moves all pKa by an amount that is known, and that the analysis takes off
   ({ref}`protein-box-offset`).
 - **What the force field gets wrong**, and what the run is too short to see. The pKa of a protein can be off by a unit. A
   residue whose pKa hangs on a slow motion takes long runs, or {doc}`replica exchange <guide/replica-exchange>`.

@@ -86,6 +86,16 @@ WATER_MODELS: Dict[str, Tuple[int, float, float, float]] = {
     "tip5p": (5, 0.241, 0.312, 0.66944),
 }
 
+#: By how much a molecule of each water model raises the electrostatic potential of a lattice sum, in kJ/mol nm^3 for a
+#: unit charge. The potential of a lattice sum is zero on average over the whole box, and that of a water molecule,
+#: averaged over the space around it, is negative, because its positive charges lie outside its negative one. So the
+#: potential is raised everywhere, by this number times the molecules per volume of the whole box. It is
+#: sum(q r^2) / (6 eps0) over the charges of a molecule, r being their distances from its oxygen.
+WATER_POTENTIALS: Dict[str, float] = {
+    "tip3p": 2.2235, "tip3pfb": 2.5275, "spce": 2.4664, "opc3": 2.4960,
+    "tip4pew": 2.7476, "tip4pfb": 2.7701, "opc": 2.9079, "tip5p": 0.5978,
+}
+
 # How closely a water has to agree with a row of the table, relative to the row's number. The
 # table is rounded to seven digits; its two closest models, tip3pfb and spce, are 1e-3 apart in
 # the charge of the hydrogen.
@@ -96,8 +106,9 @@ _WATER_TOLERANCE = 1e-4
 _CHARGE_ACCUMULATION = "charge_accumulation"
 _LATTICE_SUMS = ("Ewald", "PME", "LJPME")
 
-# The units of a table's temperature and ionic strength, as every file written here states them.
-_CONDITION_UNITS = {"temperature": "K", "ionic_strength": "mol/L"}
+# The units of a table's temperature, ionic strength and water density, as every file written here states them.
+_CONDITION_UNITS = {"temperature": "K", "ionic_strength": "mol/L", "water_density": "nm^-3"}
+
 
 # The records of a file's metadata that the keywords of the constructor write.
 _OWN_RECORDS = ("model", "model_description", "forcefield", "water_model", "units", "conditions")
@@ -171,6 +182,21 @@ def _energy(value: Any, what: str) -> float:
     return number
 
 
+def _wrongCondition(name: str, value: Any) -> Optional[str]:
+    """What a condition of a calibration has to be and is not, or ``None`` for one that is right."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return "a finite number"
+    if value < 0.0 or (value == 0.0 and name != "ionic_strength"):
+        return "above zero" if name != "ionic_strength" else "zero or more"
+    return None
+
+
+def _watersOf(topology: Any) -> List[Any]:
+    """The water residues of a topology."""
+    from .integrator import WATER_RESIDUE_NAMES
+    return [residue for residue in topology.residues() if residue.name in WATER_RESIDUE_NAMES]
+
+
 def waterModelOf(topology: Any, system: Any) -> Tuple[Optional[str], str]:
     """
     The water model of a solvated system, recognized from one of its water molecules.
@@ -200,8 +226,7 @@ def waterModelOf(topology: Any, system: Any) -> Tuple[Optional[str], str]:
         the table's or there is none; and what was found, in words, for a message.
     """
     import openmm as mm
-    from .integrator import WATER_RESIDUE_NAMES
-    waters = [residue for residue in topology.residues() if residue.name in WATER_RESIDUE_NAMES]
+    waters = _watersOf(topology)
     if not waters:
         return None, "no water (no residue of a water's name in the topology)"
     atoms = list(waters[0].atoms())
@@ -551,6 +576,10 @@ class ReferenceEnergies:
         The temperature of the calibration; a bare number is in K.
     ionicStrength : openmm.unit.Quantity or float, optional
         Its ionic strength; a bare number is in mol/L.
+    waterDensity : openmm.unit.Quantity or float, optional
+        How many water molecules its boxes held for each nm^3 of their whole volume (a bare number is in nm^-3).
+        The energies of the NCMC engine depend on it, and from it the pH of a run in a box with less water is
+        corrected (:func:`protonica.calibration.boxOffset`).
     description : str, optional
         A sentence on how the energies were obtained.
     metadata : mapping, optional
@@ -575,7 +604,7 @@ class ReferenceEnergies:
     def __init__(self, energies: Optional[Mapping[str, Any]] = None, *,
                  forcefield: Optional[str] = None, waterModel: Optional[str] = None,
                  model: Optional[str] = None, temperature: Any = None, ionicStrength: Any = None,
-                 description: Optional[str] = None,
+                 waterDensity: Any = None, description: Optional[str] = None,
                  metadata: Optional[Mapping[str, Any]] = None) -> None:
         description = _label(description, "description")
         self._metadata: Dict[str, Any] = {
@@ -588,9 +617,14 @@ class ReferenceEnergies:
             "conditions": {
                 "temperature": inUnit(temperature, "kelvin", "temperature", optional=True),
                 "ionic_strength": inUnit(ionicStrength, "molar", "ionicStrength", optional=True),
+                "water_density": inUnit(waterDensity, "nanometer**-3", "waterDensity", optional=True),
                 "units": dict(_CONDITION_UNITS),
             },
         }
+        for name in _CONDITION_UNITS:
+            value = self._condition(name)
+            if value is not None and _wrongCondition(name, value):
+                raise ValueError(f"The {name.replace('_', ' ')} has to be {_wrongCondition(name, value)}, and is {value!r}.")
         if metadata is not None:
             if not isinstance(metadata, Mapping):
                 raise TypeError(f"metadata must be a mapping of further records, got "
@@ -656,6 +690,11 @@ class ReferenceEnergies:
     def ionicStrength(self) -> Optional[float]:
         """The ionic strength of the calibration in mol/L, or ``None``."""
         return self._condition("ionic_strength")
+
+    @property
+    def waterDensity(self) -> Optional[float]:
+        """The water molecules per nm^3 of the whole box in the calibration, or ``None``."""
+        return self._condition("water_density")
 
     def _condition(self, name: str) -> Optional[float]:
         conditions = self._metadata.get("conditions")
@@ -931,9 +970,8 @@ class ReferenceEnergies:
                 if isinstance(declared, Mapping) and declared.get(name, unit) != unit:
                     raise ValueError(f"The {words} in {shown} is declared in {declared[name]!r}; it "
                                      f"is read in {unit!r}.")
-                if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
-                                          or not math.isfinite(value)):
-                    raise ValueError(f"The {words} in {shown} has to be a finite number, and is "
+                if value is not None and _wrongCondition(name, value):
+                    raise ValueError(f"The {words} in {shown} has to be {_wrongCondition(name, value)}, and is "
                                      f"{value!r}.")
         _checkRecords(payload["metadata"])
         table = cls.__new__(cls)

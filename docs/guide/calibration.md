@@ -72,10 +72,12 @@ print(f"dG_ref({site.residueName}) = {result.deltaG:.2f} +/- {result.std:.2f} kJ
 print(f"worst adjacent-window overlap: {result.overlapMin:.3f}")
 
 # 4. Keep it as a table, labelled with what it was calibrated for, and write it to a file.
+waters = [residue for residue in simulation.topology.residues() if residue.name == "HOH"]
 table = ReferenceEnergies({site.referenceKey: result.deltaG},
                           forcefield="amber10",   # of a force field of your own, its name
                           waterModel="tip3p", model="charge_accumulation",
-                          temperature=298.15*kelvin)
+                          temperature=298.15*kelvin,
+                          waterDensity=len(waters)/result.volumeMean)
 table.save("my_reference_energies.json")
 ```
 
@@ -111,7 +113,9 @@ for key in ("HD1", "HE2"):
 ## Several compounds in one call
 
 {func}`~protonica.calibration.calibrateReferenceEnergies` does all of this for a set of structures, at 1 bar unless
-`pressure=` says otherwise, and returns the table. With `validate=True` it also titrates every channel at `pH = pKa`
+`pressure=` says otherwise, and returns the table. (With `pressure=None` it leaves the boxes as they were packed, and the table
+without a `waterDensity`: such energies are for runs in boxes like these, which are not
+[corrected for the box](protein-box-offset).) With `validate=True` it also titrates every channel at `pH = pKa`
 and keeps the fraction of the samples in which the compound held the channel's proton, which is one half when the
 reference energy is right:
 
@@ -138,7 +142,7 @@ parts = [ReferenceEnergies.load(path) for path in sorted(glob("my_???.json"))]
 first = parts[0]
 table = ReferenceEnergies(forcefield=first.forcefield, waterModel=first.waterModel,
                           model=first.model, temperature=first.temperature,
-                          ionicStrength=first.ionicStrength)
+                          ionicStrength=first.ionicStrength, waterDensity=first.waterDensity)
 for part in parts:
     for residue in part.getResidues():
         for channel in part.getChannels(residue):
@@ -188,9 +192,10 @@ from protonica.calibration import channelChargingFreeEnergy, channelEdges
 
 edges, side = channelEdges(site, "default")           # [(0, 1), (0, 2)], "deprotonated"
 result = channelChargingFreeEnergy(simulation, edges, side, protocol)
+waters = [residue for residue in simulation.topology.residues() if residue.name == "HOH"]
 table = ReferenceEnergies({site.referenceKey: result.deltaG},  # the key is "NTERM_PRO"
-                          forcefield="ff19sb", waterModel="opc",
-                          model="charge_accumulation")
+                          forcefield="ff19sb", waterModel="opc", model="charge_accumulation",
+                          temperature=298.15*kelvin, waterDensity=len(waters)/result.volumeMean)
 ```
 
 For OPC, add `extraForcefieldFiles=["amber19/opc.xml"]` and `waterModel="tip4pew"`. `addSolvent` places

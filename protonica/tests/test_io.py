@@ -14,6 +14,7 @@ Two layers:
 """
 import errno
 import gc
+import json
 import math
 import os
 import stat
@@ -21,6 +22,7 @@ import struct
 import subprocess
 import sys
 import textwrap
+import zlib
 
 import pytest
 import openmm as mm
@@ -1837,3 +1839,64 @@ def test_ncmc_switch_does_not_advance_md_clock(tmp_path):
     assert [r["step"] for r in records] == [10, 20, 30]      # advances only with MD, by 10
     assert [r["time"] for r in records] == pytest.approx([0.02, 0.04, 0.06])
 
+
+# ---------------------------------------------------------------------------
+# By how much a run comes out too high in its box, in every record
+# ---------------------------------------------------------------------------
+
+def _oldLog(path, records):
+    """A log as version 1 of the format has it, whose records end with the pH."""
+    header = cph_io._encode_header_payload(_header())
+    with open(path, "wb") as f:
+        f.write(b"CPHMDLG1" + struct.pack("<IQ", 1, len(header)) + header + struct.pack("<I", zlib.crc32(header)) + b"HEND")
+        for record in records:
+            body = struct.pack("<qddQ2h", record["step"], record["time"], record["pH"], 2, *record["states"].values())
+            f.write(b"REC0" + struct.pack("<Q", len(body)) + body + struct.pack("<I", zlib.crc32(body)) + b"DONE")
+
+
+def _numbered(count, **more):
+    return [{"step": k, "time": 0.002 * k, "pH": 4.0, "states": {"0": 1, "1": 2}, **more} for k in range(count)]
+
+
+def test_a_record_holds_the_offset_of_its_box_where_it_is_known(tmp_path):
+    path = str(tmp_path / "states.pro")
+    written = [*_numbered(2, boxOffset=1.1), *_numbered(1)]
+    with CpHMDLogWriter.create(path, _header(), sync=False) as log:
+        for record in written:
+            log.appendRecord(record)
+        log.append(step=9, time=0.0, pH=4.0, states=[1, 2], boxOffset=math.nan)
+    assert readHeader(path)["version"] == 2
+    assert loadLog(path)["records"][:3] == list(iterRecords(path))[:3] == written
+    assert "boxOffset" not in loadLog(path)["records"][3]
+
+
+def test_a_log_of_the_first_version_is_read_and_continued_as_it_is(tmp_path):
+    path = str(tmp_path / "old.pro")
+    records = _numbered(3)
+    _oldLog(path, records)
+    size = os.path.getsize(path)
+    assert readHeader(path)["version"] == 1 and loadLog(path)["records"] == records
+    # Continued with a record that was cut short, it stays one of version 1: there is no place for an offset.
+    with open(path, "r+b") as handle:
+        handle.truncate(size - 5)
+    with CpHMDLogWriter.openExisting(path, sync=False) as log:
+        log.appendRecord({**records[2], "boxOffset": 1.1})
+    assert os.path.getsize(path) == size and loadLog(path)["records"] == records
+    # Damage before a whole record is found in it as in a new one, also far behind the header.
+    many = _numbered(10)
+    _oldLog(path, many)
+    record = (os.path.getsize(path) - size) // 7
+    with open(path, "r+b") as handle:
+        handle.seek(-2 * record + 20, os.SEEK_END)
+        handle.write(b"\xff\xff")
+    with pytest.warns(UserWarning, match="is damaged at its record 8"):
+        assert loadLog(path)["records"] == many[:8]
+
+
+def test_a_header_that_says_more_than_is_known_is_refused(tmp_path, monkeypatch):
+    # The records behind it may be made in another way. (They were read as none, and cut off when the log was continued.)
+    path = str(tmp_path / "newer.pro")
+    dumps = json.dumps
+    monkeypatch.setattr(cph_io.json, "dumps", lambda more, **settings: dumps({**more, "charges": True}, **settings))
+    with pytest.raises(ValueError, match="The header says charges, which this version of Protonica does not know"):
+        CpHMDLogWriter.create(path, _header(sortedByPH=True), sync=False)

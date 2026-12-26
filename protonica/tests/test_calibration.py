@@ -12,6 +12,7 @@ MD and are not computed here.
 import math
 import os
 import re
+import types
 import warnings
 
 import numpy as np
@@ -26,6 +27,8 @@ from protonica.hybrid import HybridGBEngine
 from protonica.ncmc import NCMCEngine
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite, modelPKas
 from protonica.calibration import (
+    _boxOf,
+    boxOffset,
     CalibrationProtocol,
     ChannelCalibration,
     MacrostateReference,
@@ -58,8 +61,11 @@ from protonica.calibration import (
     _window_delta,
     _logmeanexp,
 )
+from protonica.analysis import TitrationCurves
+from protonica.io import loadLog
 from protonica.moves import Proposal
 from protonica.referenceenergies import ReferenceEnergies
+from protonica.reporters import FrameLogReporter, ProtonationReporter
 from protonica.titration import assignMacrostates, protonationBias
 from ._amber_inputs import amber_input
 
@@ -423,6 +429,8 @@ def test_build_solvated_model_compound_and_calibrate():
     assert set(result) == {"default"}
     deltaG, _ = result["default"]
     assert math.isfinite(deltaG)
+    volume = sim.context.getState().getPeriodicBoxVolume().value_in_unit(u.nanometer**3)
+    assert result["default"].volumeMean == pytest.approx(volume)                 # (there is no barostat)
 
 
 @pytest.mark.slow
@@ -447,6 +455,7 @@ def test_calibrate_reference_energies_driver_end_to_end(tmp_path):
     assert table.getReferenceEnergy("CYS") == cal.value == cal.deltaG
     assert (table.forcefield, table.waterModel, table.model) == ("amber10", "tip3p", "charge_accumulation")
     assert (table.temperature, table.ionicStrength) == (298.15, 0.0)
+    assert table.waterDensity is None                           # (see the_boxes_of_a_calibration below)
 
     # It goes to a file and to a simulation, which finds nothing in it to warn of.
     table.save(tmp_path / "mine.json")
@@ -457,6 +466,9 @@ def test_calibrate_reference_energies_driver_end_to_end(tmp_path):
             amber_input("CYS"), CpHForceField(_XML), extraForcefieldFiles=["tip3p.xml"],
             referenceEnergies=tmp_path / "mine.json", **solvation)
     assert simulation.getReferenceEnergy("CYS") == cal.value
+    # Such a table is for boxes as addSolvent packs them, and there is no offset to give.
+    with pytest.raises(ValueError, match="do not say how much water the boxes of their calibration held"):
+        boxOffset(simulation)
 
 
 @pytest.mark.slow
@@ -819,6 +831,25 @@ def test_the_table_of_a_calibration_says_what_it_was_calibrated_for(monkeypatch,
     assert table.asDict()["residues"] == {"CYS": {"default": 2.0}, "HIP": {"HD1": 2.0, "HE2": 2.0}}
     for residue, proton in (("CYS", None), ("HIP", "HD1"), ("HIP", "HE2")):
         assert table.getChannelCalibration(residue, proton) == ChannelCalibration(2.0, 0.1)
+
+
+@pytest.mark.parametrize("settings, density", [
+    ({}, (1 / 20 + 1 / 25 + 1 / 40) / 3), ({"pressure": 2.0 * u.bar}, (1 / 20 + 1 / 25 + 1 / 40) / 3), ({"pressure": None}, None),
+    ({"solvation": {"engine": HybridGBEngine()}}, None)])
+def test_the_table_says_how_much_of_the_boxes_of_a_calibration_was_water(monkeypatch, settings, density):
+    # One water in each box here: a box of 20 nm^3 for cysteine's one channel, boxes of 25 and 40 for the two of histidine.
+    # A box that is not relaxed holds thin water, for which the formula of the offset is not.
+    import protonica.calibration as calibration
+    volumes = [20.0, 25.0, 40.0]
+
+    def estimates(simulation, _protocol, siteIndex=0, **_settings):
+        residue = simulation.titrationSites[siteIndex].referenceKey
+        made = {key: calibration._Estimate((2.0, 0.1)) for key in simulation.getReferencePKas()[residue]}
+        for estimate in made.values():
+            estimate.volumeMean = volumes.pop(0)
+        return made
+    table, _, _ = _calibrated(monkeypatch, [{}, {"res": "HIP"}], estimates=estimates, **settings)
+    assert volumes == [] and table.waterDensity == (density if density is None else pytest.approx(density))
 
 
 @pytest.mark.parametrize("given, bar_", [({}, 1.0), ({"pressure": 2.0 * u.atmosphere}, 2.0265), ({"pressure": 0.5}, 0.5),
@@ -2070,3 +2101,157 @@ def test_a_macrostate_reports_the_coarsest_stride_its_microstates_used():
     coarse = MbarChargingResult(-1.0, 0.1, 0.5, 100.0, 10, 4, -1.0, 7)
     assert MacrostateReference(-1.0, 0.1, [0.5, 0.5], [(0, fine), (1, fine)]).stride == 1
     assert MacrostateReference(-1.0, 0.1, [0.5, 0.5], [(0, fine), (1, coarse)]).stride == 7
+
+
+def test_a_macrostate_was_sampled_in_boxes_of_a_mean_volume():
+    results = [MbarChargingResult(-1.0, 0.1, 0.5, 100.0, 10, 2, -1.0, volumeMean=volume) for volume in (20.0, 30.0, 40.0)]
+    assert MacrostateReference(-1.0, 0.1, [0.8, 0.1, 0.1], list(enumerate(results))).volumeMean == pytest.approx(30.0)
+    assert math.isnan(MacrostateReference(-1.0, 0.1, [], []).volumeMean)
+
+
+# ---------------------------------------------------------------------------
+# The box: how much of it is water
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def cysteineInWater():
+    """Capped cysteine in a cube of 2.4 nm, as addSolvent packs it, with a barostat that will let it relax."""
+    return buildSolvatedModelCompound(amber_input("CYS"), CpHForceField(_XML, "tip3p.xml"), minimize=False, seed=5, pressure=1.0,
+                                      barostatInterval=10_000, platform=Platform.getPlatformByName("Reference"))
+
+
+def _resize(context, factor):
+    """Make a box ``factor`` times as wide, with its molecules as much further apart, as a barostat does."""
+    state = context.getState(getPositions=True)
+    positions = state.getPositions(asNumpy=True)._value.copy()
+    for molecule in map(list, context.getMolecules()):
+        positions[molecule] += (factor - 1.0) * positions[molecule].mean(axis=0)
+    context.setPeriodicBoxVectors(*(factor * state.getPeriodicBoxVectors(asNumpy=True)))
+    context.setPositions(positions)
+
+
+def test_the_offset_of_a_box_is_that_of_the_water_it_lacks(cysteineInWater, tmp_path):
+    simulation = cysteineInWater
+    waters = sum(residue.name == "HOH" for residue in simulation.topology.residues())
+    solute = sum(atom.element.mass._value for atom in simulation.topology.atoms() if atom.residue.name != "HOH")
+    atOneBar = waters / (1.02 * 32.3) + 0.73 * solute / 602.214                  # nm^3, of water and of cysteine
+    perDensity = 2.2235 / (8.31446e-3 * 298.15 * math.log(10.0))                 # 0.390, as the guide has it
+    # As addSolvent has packed it the box is too large. The volume that it has when it is relaxed may be given.
+    packed = simulation.context.getState().getPeriodicBoxVolume().value_in_unit(u.nanometer**3)
+    assert packed > 1.03 * atOneBar
+    with pytest.raises(ValueError, match="at 1 bar its contents take up about .* let the box relax at constant pressure"):
+        boxOffset(simulation)
+    for given in (atOneBar, atOneBar * u.nanometer**3, 1000 * atOneBar * u.angstrom**3):
+        assert boxOffset(simulation, volume=given) == pytest.approx(perDensity * (32.3 - waters / atOneBar), rel=1e-5)
+    assert boxOffset(simulation, volume=1.01 * atOneBar) > boxOffset(simulation, volume=atOneBar)     # less water, a higher pKa
+    volume = 0.985 * atOneBar
+    _resize(simulation.context, (volume / packed) ** (1 / 3))
+    assert boxOffset(simulation) == pytest.approx(perDensity * (32.3 - waters / volume), rel=1e-5)
+    # A run writes it down with every record, in the box and at the temperature of that step.
+    simulation.pH = 8.5
+    log, frames = str(tmp_path / "states.pro"), str(tmp_path / "frames.pro")
+    simulation.reporters += [ProtonationReporter(log, 1), FrameLogReporter(app.XTCReporter(str(tmp_path / "traj.xtc"), 1), frames)]
+    simulation.step(1)
+    first = boxOffset(simulation)
+    _resize(simulation.context, 1.01)
+    dynamics = simulation.compoundIntegrator.getIntegrator(0)
+    dynamics.setTemperature(330 * u.kelvin)
+    simulation.step(1)
+    second = boxOffset(simulation)
+    assert second == pytest.approx(perDensity * 298.15 / 330.0 * (32.3 - waters / (1.01**3 * volume)), rel=1e-4)
+    _resize(simulation.context, (packed / volume) ** (1 / 3) / 1.01)
+    dynamics.setTemperature(298.15 * u.kelvin)
+    while simulation.reporters:
+        simulation.reporters.pop().close()
+    assert abs(second - first) > 0.1
+    for path in (log, frames):
+        assert [record["boxOffset"] for record in loadLog(path)["records"]] == pytest.approx([first, second])
+    point = TitrationCurves.fromLogs(log, burnin=0.0).sites[0].points[0]
+    assert point.boxOffset == pytest.approx((first + second) / 2) and (point.pH, point.correctedPH) == (8.5, 8.5 - point.boxOffset)
+
+
+def test_the_hybrid_engine_has_no_offset():
+    simulation = buildSolvatedModelCompound(amber_input("CYS"), CpHForceField(_XML, "tip3p.xml"), minimize=False,
+                                            engine=HybridGBEngine(), platform=Platform.getPlatformByName("Reference"))
+    assert boxOffset(simulation) == boxOffset(simulation, volume=100.0) == 0.0
+
+
+# Molecules: the names of the residue and its atoms, their elements, and the volume (nm^3) that one takes up in water.
+_WATER = (("HOH", "O", "H1", "H2"), "OHH", 1 / (1.02 * 32.3))
+_LIPID = (("POP", "P", "C1", "C2"), "PCC", 0.73 * 55.0 / 602.2)
+_PROTEIN = (("AS4", "N", "CA", "C", "OD1"), "NCCO", 0.73 * 54.03 / 602.2)
+_SODIUM = (("NA", "NA"), ["Na"], 0.30 * 22.99 / 602.2)
+_NUCLEOTIDE = (("DA", "P", "C4'", "O4'"), "PCO", 0.55 * 58.98 / 602.2)
+_CAP = (("ACE", "C", "O", "CH3"), "COC", 0.73 * 40.02 / 602.2)
+
+
+def _boxed(*contents, table=None, method=mm.NonbondedForce.PME, size=1.0, barostat=True, oxygen=0.3150752):
+    """
+    What boxOffset() asks of a simulation: a box with so many molecules of each kind, 2900 waters if none are named, ``size`` times
+    as large as they are in water at 1 bar.
+    """
+    topology, system, force = app.Topology(), mm.System(), mm.NonbondedForce()
+    chain, contents = topology.addChain(), contents or ((*_WATER, 2900),)
+    for names, elements, _, count in contents:
+        for _ in range(count):
+            residue = topology.addResidue(names[0], chain)
+            for name, element in zip(names[1:], elements):
+                element = app.Element.getBySymbol(element)
+                topology.addAtom(name, element, residue)
+                system.addParticle(element.mass)
+                force.addParticle(-0.834 if name == "O" else 0.417, oxygen if name == "O" else 1.0, 0.635968 if name == "O" else 0.0)
+    force.setNonbondedMethod(method)
+    system.addForce(force)
+    if barostat:
+        system.addForce(mm.MonteCarloBarostat(1.0 * u.bar, 298.15 * u.kelvin))
+    volume = size * sum(own * count for _, _, own, count in contents)
+    state = types.SimpleNamespace(getPeriodicBoxVolume=lambda: volume * u.nanometer**3)
+    return types.SimpleNamespace(
+        topology=topology, system=system, temperature=298.15, volume=volume, context=types.SimpleNamespace(getState=lambda: state),
+        getReferenceEnergies=lambda: ReferenceEnergies(waterDensity=32.3) if table is None else table)
+
+
+@pytest.mark.parametrize("settings, reason", [
+    ({"table": ReferenceEnergies()}, "do not say how much water the boxes of their calibration held"),
+    ({"method": mm.NonbondedForce.CutoffPeriodic}, r"are no lattice sum \(CutoffPeriodic\)"),
+    ({"oxygen": 0.4}, "its water model is not known"),
+    ({"contents": [(*_PROTEIN, 5)]}, "its water model is not known .no water"),
+    ({"contents": [(*_WATER, 2900), (*_LIPID, 40)]}, "4 % of its mass is neither water, ions, protein nor nucleic acid"),
+    ({"size": 1.04, "barostat": False}, r"at 1 bar its contents take up about 88\.02 nm\^3, and not 91\.54 nm\^3"),
+])
+def test_an_offset_that_is_not_known_is_refused_with_the_reason(settings, reason):
+    simulation = _boxed(*settings.pop("contents", ()), **settings)
+    with pytest.raises(ValueError, match="The offset of this simulation's box is not known: .*" + reason):
+        boxOffset(simulation)
+    assert _boxOf(simulation)[0] is None                              # and its logs do not claim one
+
+
+@pytest.mark.parametrize("other", [(*_LIPID, 9), (*_SODIUM, 300), (*_PROTEIN, 400), (*_CAP, 40), (*_NUCLEOTIDE, 400)])
+def test_ligands_ions_and_chains_leave_the_offset_known(other):
+    simulation = _boxed((*_WATER, 2900), other)
+    offset = pytest.approx(0.38954 * (32.3 - 2900 / simulation.volume), abs=1e-3)
+    assert boxOffset(simulation) == offset and boxOffset(_boxed((*_WATER, 2900), other, barostat=False)) == offset
+    assert boxOffset(simulation) > boxOffset(_boxed())                            # (they take the place of water)
+
+
+@pytest.mark.parametrize("contents", [((*_WATER, 2900),), ((*_WATER, 1000), (*_PROTEIN, 1000)), ((*_WATER, 1000), (*_SODIUM, 5000)),
+                                      ((*_WATER, 1000), (*_NUCLEOTIDE, 1000)), ((*_WATER, 1000), (*_CAP, 1000))])
+def test_a_box_is_judged_by_the_volume_of_what_it_holds(contents):
+    """The formula is for water that is missing, not for thin water, nor for a volume in another unit."""
+    simulation = _boxed(*contents)
+    for size, known in ((0.001, False), (0.975, False), (0.985, True), (1.015, True), (1.025, False), (1000.0, False)):
+        if known:
+            assert boxOffset(simulation, volume=size * simulation.volume) == pytest.approx(boxOffset(_boxed(*contents, size=size)))
+            assert _boxOf(_boxed(*contents, size=size, barostat=False))[0] is not None
+            continue
+        with pytest.raises(ValueError, match="at 1 bar its contents take up about"):
+            boxOffset(simulation, volume=size * simulation.volume)
+        # A log that such a box is held in says nothing. One of a box that is about to relax does.
+        assert _boxOf(_boxed(*contents, size=size, barostat=False))[0] is None
+        assert _boxOf(_boxed(*contents, size=size))[0] is not None
+    # What counts is the volume that is asked for, and not the one that the box has now.
+    held = _boxed(*contents, size=1.05, barostat=False)
+    assert boxOffset(held, volume=held.volume / 1.05) == pytest.approx(boxOffset(simulation))
+    for nothing in (0.0, -88.0):
+        with pytest.raises(ValueError, match=f"and not {nothing:g} nm"):
+            boxOffset(simulation, volume=nothing)

@@ -9,6 +9,7 @@ reading one and writing it back changes nothing.
 import copy
 import io
 import json
+import math
 import os
 import subprocess
 import sys
@@ -42,9 +43,11 @@ AS_THE_WRITER_WROTE_IT = """{
     "conditions": {
       "temperature": 300.0,
       "ionic_strength": 0.15,
+      "water_density": 32.3,
       "units": {
         "temperature": "K",
-        "ionic_strength": "mol/L"
+        "ionic_strength": "mol/L",
+        "water_density": "nm^-3"
       }
     }
   },
@@ -146,7 +149,7 @@ def test_a_table_made_in_memory_is_written_as_the_writer_wrote_it(tmp_path):
     table = ReferenceEnergies({"CYS": {"default": 1.5}, "HIP": {"HD1": 2, "HE2": -3.25}},
                               forcefield="other", waterModel="tip3p", model="charge_accumulation",
                               temperature=300.0 * unit.kelvin, ionicStrength=150.0 * unit.millimolar,
-                              description="by hand")
+                              waterDensity=32.3, description="by hand")
     assert _written(table) == AS_THE_WRITER_WROTE_IT
     path = tmp_path / "written.json"
     table.save(path)
@@ -203,6 +206,8 @@ def test_a_file_that_is_not_in_the_schema_is_refused(payload, message):
     ({"temperature": "298.15"}, "The temperature in {} has to be a finite number, and is '298.15'."),
     ({"ionic_strength": True}, "The ionic strength in {} has to be a finite number, and is True."),
     ({"temperature": float("nan")}, "The temperature in {} has to be a finite number, and is nan."),
+    ({"water_density": 0.0}, "The water density in {} has to be above zero, and is 0.0."),
+    ({"ionic_strength": -1}, "The ionic strength in {} has to be zero or more, and is -1."),
 ])
 def test_the_conditions_of_a_file_are_numbers_in_the_units_they_are_read_in(conditions, message, tmp_path):
     # A simulation compares the temperature with its own: 25 "C" was read as 25 K.
@@ -295,7 +300,8 @@ def test_energies_go_in_as_quantities_or_numbers_and_come_out_as_numbers_in_kj_p
     conditions = ReferenceEnergies(temperature=300.0 * unit.kelvin, ionicStrength=100.0 * unit.millimolar)
     assert conditions.temperature == 300.0 and conditions.ionicStrength == pytest.approx(0.1)
     assert ReferenceEnergies(temperature=310, ionicStrength=0.15).asDict()["metadata"]["conditions"] == {
-        "temperature": 310.0, "ionic_strength": 0.15, "units": {"temperature": "K", "ionic_strength": "mol/L"}}
+        "temperature": 310.0, "ionic_strength": 0.15, "water_density": None,
+        "units": {"temperature": "K", "ionic_strength": "mol/L", "water_density": "nm^-3"}}
 
 
 @pytest.mark.parametrize("energy, error, message", [
@@ -719,6 +725,59 @@ def _site(key, sources, proton="H", family=None):
 def test_the_functions_that_find_a_table_are_public():
     import protonica.referenceenergies as module
     assert module.__all__ == ["ReferenceEnergies", "findReferenceEnergies", "forceFieldOf", "waterModelOf"]
+
+
+def test_a_table_records_how_much_of_its_boxes_was_water(tmp_path):
+    from openmm import unit
+    for given in (32.3, 32.3 / unit.nanometer**3, 0.0323 / unit.angstrom**3):
+        table = ReferenceEnergies({"AS4": -160.0}, waterDensity=given)
+        assert table.waterDensity == pytest.approx(32.3)
+        table.save(str(tmp_path / "table.json"))
+        assert ReferenceEnergies.load(str(tmp_path / "table.json")).waterDensity == pytest.approx(32.3)
+    assert ReferenceEnergies().waterDensity is None
+    with pytest.raises(TypeError, match="waterDensity must be a quantity compatible with nanometer"):
+        ReferenceEnergies(waterDensity=32.3 * unit.nanometer)
+    assert ReferenceEnergies(ionicStrength=0.0).ionicStrength == 0.0
+    for given, said in (({"waterDensity": math.nan}, "water density has to be a finite number, and is nan"),
+                        ({"waterDensity": 0}, "water density has to be above zero, and is 0"),
+                        ({"waterDensity": -32.3}, "water density has to be above zero, and is -32.3"),
+                        ({"temperature": 0.0}, "temperature has to be above zero"),
+                        ({"temperature": math.inf}, "temperature has to be a finite number"),
+                        ({"ionicStrength": -0.1}, "ionic strength has to be zero or more, and is -0.1")):
+        with pytest.raises(ValueError, match=said):
+            ReferenceEnergies(**given)
+    # The bundled ones of the NCMC engine say it. That of the hybrid engine does not depend on it.
+    assert ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json").waterDensity == 32.3
+    assert ReferenceEnergies.load("ff19sb_opc/charge_accumulation.json").waterDensity == 32.6
+    assert ReferenceEnergies.load("amber10_tip3p/hybrid_obc1.json").waterDensity is None
+
+
+@pytest.mark.parametrize("model, file, packed", [
+    ("tip3p", "tip3p.xml", "tip3p"), ("tip3pfb", "amber14/tip3pfb.xml", "tip3p"), ("spce", "amber14/spce.xml", "spce"),
+    ("opc3", "amber19/opc3.xml", "tip3p"), ("tip4pew", "amber14/tip4pew.xml", "tip4pew"), ("tip4pfb", "amber14/tip4pfb.xml", "tip4pew"),
+    ("opc", "amber19/opc.xml", "tip4pew"), ("tip5p", "tip5p.xml", "tip5p"),
+])
+def test_each_water_raises_the_potential_by_the_second_moment_of_its_charges(model, file, packed):
+    # sum(q r^2) / (6 eps0) of a molecule as the force field holds it, with 138.935 kJ/mol nm = 1 / (4 pi eps0).
+    import openmm as mm
+    from openmm import app, unit
+    from protonica.referenceenergies import WATER_MODELS, WATER_POTENTIALS, waterModelOf
+    assert list(WATER_POTENTIALS) == list(WATER_MODELS)
+    forcefield = app.ForceField(file)
+    modeller = app.Modeller(app.Topology(), [] * unit.nanometer)
+    modeller.addSolvent(forcefield, model=packed, boxSize=mm.Vec3(1.9, 1.9, 1.9) * unit.nanometer)
+    system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME, nonbondedCutoff=0.9 * unit.nanometer)
+    assert waterModelOf(modeller.topology, system)[0] == model
+    context = mm.Context(system, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName("Reference"))
+    context.setPositions(modeller.positions)
+    context.applyConstraints(1e-7)
+    context.computeVirtualSites()
+    positions = context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(unit.nanometer)
+    nonbonded = next(force for force in system.getForces() if isinstance(force, mm.NonbondedForce))
+    atoms = [atom.index for atom in next(modeller.topology.residues()).atoms()]
+    moment = sum(nonbonded.getParticleParameters(atom)[0]._value * float(((positions[atom] - positions[atoms[0]]) ** 2).sum())
+                 for atom in atoms)
+    assert WATER_POTENTIALS[model] == pytest.approx(moment * 138.935456 * 4.0 * math.pi / 6.0, rel=2e-4, abs=1e-4)
 
 
 def test_the_force_field_of_sites_is_the_bundled_file_all_their_states_were_read_from():

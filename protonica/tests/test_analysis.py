@@ -1223,3 +1223,158 @@ def test_from_logs_checks_the_logged_states_against_the_force_field(tmp_path):
             writer.append(step=step, time=float(step), pH=4.0, states=[step % 6])
     with pytest.raises(ValueError, match="defines 5"):
         TitrationCurves.fromLogs(path)
+
+
+# ---------------------------------------------------------------------------
+# The box of a protein, which holds less water than those of the calibration
+# ---------------------------------------------------------------------------
+
+def _runsTooHigh(folder, offset, pHs=range(2, 13), records=600, say=True, name="pH", seed=3):
+    """
+    Runs at every pH that come out too high by ``offset`` (a number, or one for each pH and record): given the pH x, they show
+    the two sites as they are at x less the offset. Their records say it, or do not.
+    """
+    rng = np.random.default_rng(seed)
+    for pH in pHs:
+        with CpHMDLogWriter.create(str(folder / f"{name}_{pH}.pro"), _HEADER, sync=False) as log:
+            for record in range(records):
+                own = offset(pH, record) if callable(offset) else offset
+                log.append(step=250 * (record + 1), time=0.0, pH=float(pH), states=_draw(rng, pH - own),
+                           **({"boxOffset": own} if say else {}))
+    return str(folder / "*.pro")
+
+
+def test_the_pka_is_corrected_for_the_box(tmp_path, capsys):
+    files = _runsTooHigh(tmp_path, 1.13)
+    curves, asRun = TitrationCurves.fromLogs(files), TitrationCurves.fromLogs(files, boxOffset=0)
+    assert curves.boxOffset == pytest.approx(1.13) and asRun.boxOffset == 0.0
+    assert curves.pHValues == asRun.pHValues == [float(pH) for pH in range(2, 13)]
+    for site, plain, pKa in zip(curves.sites, asRun.sites, (4.0, 8.5)):
+        assert site.pKa == pytest.approx(pKa, abs=0.12) and plain.pKa == pytest.approx(site.pKa + 1.13, abs=1e-4)
+        assert site.pKaSD == pytest.approx(plain.pKaSD, rel=1e-3) and site.hillN == pytest.approx(plain.hillN, rel=1e-3)
+        # The pH of a point is that of its run. What its fraction belongs to is lower.
+        assert [p.pH for p in site.points] == [p.pH for p in plain.points] == curves.pHValues
+        assert [p.correctedPH for p in site.points] == pytest.approx([pH - 1.13 for pH in curves.pHValues])
+        assert [p.correctedPH for p in plain.points] == curves.pHValues
+    curves.printTable()
+    assert "Corrected for the box, in which the runs come out too high by 1.13 pH units." in capsys.readouterr().out
+    curves.printFractions()                                                      # (these are at the pH of the runs)
+    printed = capsys.readouterr().out
+    assert re.search(r"AS4 4 \(A\) +2 +(0\.99|1\.00)", printed) and "orrected" not in printed
+    assert "The pH is that of the runs. In their box they come out too high by 1.13 pH units" in printed
+    curves.writeCSV(str(tmp_path / "curves.csv"))
+    head, first = [line.split(",") for line in (tmp_path / "curves.csv").read_text().splitlines()[:2]]
+    row = dict(zip(head, first))
+    assert row["pH"] == "2" and row["pH_corrected"] == "0.87"
+    curves.writeJSON(str(tmp_path / "pka.json"))
+    written = json.loads((tmp_path / "pka.json").read_text())
+    assert written["box_offset"] == pytest.approx(1.13) and written["pH_values"] == curves.pHValues
+    assert [written["sites"][0]["curve"][0][key] for key in ("pH", "pH_corrected")] == [2.0, 0.87]
+    asRun.printTable()
+    assert "box" not in capsys.readouterr().out
+    pytest.importorskip("matplotlib")
+    figures = [made._figure(None, "", 2).axes[0] for made in (curves, asRun)]
+    assert [panel.get_xlabel() for panel in figures] == ["pH, corrected for the box", "pH"]
+    assert [panel.get_xlim() for panel in figures] == [pytest.approx((0.37, 11.37)), pytest.approx((1.5, 12.5))]
+
+
+def test_the_offset_is_that_of_the_records_that_are_kept_and_of_each_run(tmp_path, capsys):
+    # The density settles in the burn-in (the first 40 %), and every run has a box of its own.
+    files = _runsTooHigh(tmp_path, lambda pH, record: 2.5 if record < 200 else 1.3 - 0.05 * pH)
+    curves = TitrationCurves.fromLogs(files)
+    for site, pKa in zip(curves.sites, (4.0, 8.5)):
+        assert [p.boxOffset for p in site.points] == pytest.approx([1.3 - 0.05 * pH for pH in range(2, 13)])
+        assert site.pKa == pytest.approx(pKa, abs=0.15)
+    assert curves.boxOffset == pytest.approx(0.95)
+    curves.printTable()
+    assert "come out too high by 0.70 to 1.20 pH units" in capsys.readouterr().out
+
+
+def test_logs_that_say_nothing_of_their_box_are_not_corrected_and_said_to_be(tmp_path, capsys):
+    files = _runsTooHigh(tmp_path, 1.13, say=False)
+    curves = TitrationCurves.fromLogs(files)
+    assert curves.boxOffset is None and [p.correctedPH for p in curves.sites[0].points] == curves.pHValues
+    for printed in (curves.printTable, curves.printFractions):
+        printed()
+        said = capsys.readouterr().out
+        assert "Not corrected for the box, of which these logs say nothing." in said and "It is 0 for the\n  hybrid engine." in said
+    curves.writeJSON(str(tmp_path / "pka.json"))
+    assert json.loads((tmp_path / "pka.json").read_text())["box_offset"] is None
+    # A number is taken for all of them, on the command line as well.
+    for given in (1.13, np.float32(1.13), np.array(1.13)):
+        byHand = TitrationCurves.fromLogs(files, boxOffset=given)
+        assert byHand.boxOffset == pytest.approx(1.13) and byHand.sites[0].pKa == pytest.approx(curves.sites[0].pKa - 1.13, abs=1e-4)
+        byHand.writeJSON(str(tmp_path / "pka.json"))
+        assert json.loads((tmp_path / "pka.json").read_text())["box_offset"] == pytest.approx(1.13)
+    assert main([files, "--box-offset", "1.13"]) == 0
+    assert "come out too high by 1.13 pH units" in capsys.readouterr().out
+    for wrong in (math.nan, math.inf):
+        with pytest.raises(ValueError, match="boxOffset is a number of pH units"):
+            TitrationCurves.fromLogs(files, boxOffset=wrong)
+
+
+def test_a_run_of_the_hybrid_engine_has_nothing_to_correct(tmp_path, capsys):
+    curves = TitrationCurves.fromLogs(_runsTooHigh(tmp_path, 0.0))
+    assert curves.boxOffset == 0.0
+    curves.printTable()
+    assert "box" not in capsys.readouterr().out
+
+
+def test_records_that_say_their_offset_are_not_mixed_with_others(tmp_path):
+    files = _runsTooHigh(tmp_path, 1.1, pHs=range(2, 8), records=50)
+    _runsTooHigh(tmp_path, 1.1, pHs=range(8, 10), records=50, say=False)
+    with pytest.raises(ValueError, match="Some of these records say by how much .*0 for no correction, and for runs with the hybrid"):
+        TitrationCurves.fromLogs(files)
+    assert TitrationCurves.fromLogs(files, boxOffset=1.1).boxOffset == pytest.approx(1.1)
+
+
+@pytest.mark.parametrize("settings", [{}, {"boxOffset": 1.1}, {"boxOffset": 0.0}])
+def test_logs_without_a_known_site_have_no_box_to_speak_of(tmp_path, capsys, settings):
+    header = {**_HEADER, "residues": {"1": {"name": "XYZ", "chain": "A", "resSeq": 1, "possible_states": [0, 1]}}}
+    with CpHMDLogWriter.create(str(tmp_path / "a.pro"), header, sync=False) as log:
+        for step in range(20):
+            log.append(step=step, time=0.0, pH=4.0, states=[step % 2], boxOffset=1.1)
+    with pytest.warns(UserWarning, match="XYZ"):
+        curves = TitrationCurves.fromLogs(str(tmp_path / "a.pro"), **settings)
+    for printed in (curves.printTable, curves.printFractions):
+        printed()
+        assert curves.sites == [] and "box" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("other, said", [(lambda pH: 1.05, []), (lambda pH: 0.7 if pH == 4 else 1.1, [""]),
+                                         (lambda pH: 0.9 if pH > 5 else 0.7 if pH == 4 else 1.1, [" (and at 2 more values)"])])
+def test_replicates_in_boxes_of_another_size_are_no_replicates(tmp_path, recwarn, other, said):
+    _runsTooHigh(tmp_path, 1.1, pHs=range(2, 8), records=100)
+    files = _runsTooHigh(tmp_path, lambda pH, record: other(pH), pHs=range(2, 8), records=100, name="again", seed=4)
+    curves = TitrationCurves.fromLogs(files)
+    assert curves.boxOffset == pytest.approx(np.mean([(1.1 + other(pH)) / 2 for pH in range(2, 8)]))
+    assert [str(warning.message).split(": they")[0] for warning in recwarn.list if "in boxes" in str(warning.message)] == \
+        [f"The runs at pH 4{more} were made in boxes that come out too high by 0.70 to 1.10" for more in said]
+
+
+def test_the_replicas_of_an_exchange_have_boxes_of_one_size(tmp_path, recwarn):
+    # The volume of a small box fluctuates by 0.11 pH units from record to record. A replica that was at a pH for three records
+    # has a mean there that is far from that of another, and their boxes are of one size all the same.
+    rng = np.random.default_rng(1)
+    for replica in range(4):
+        with CpHMDLogWriter.create(str(tmp_path / f"replica_{replica}.pro"), _HEADER, sync=False) as log:
+            for record in range(400):
+                pH = 4.0 + (replica if record % 100 > 2 else (replica + 1 + record // 100) % 4)
+                own = 0.5 + 0.11 * rng.standard_normal()
+                log.append(step=250 * (record + 1), time=0.0, pH=pH, states=_draw(rng, pH - own), boxOffset=own)
+    curves = TitrationCurves.fromLogs(str(tmp_path / "*.pro"), burnin=0.0)
+    assert curves.boxOffset == pytest.approx(0.5, abs=0.02)
+    assert [str(warning.message) for warning in recwarn.list if "in boxes" in str(warning.message)] == []
+
+
+def test_the_notes_name_a_run_by_its_ph_and_a_pka_by_the_corrected_one():
+    def curve(*points):
+        site = SiteCurve("3", "AS4", 52, "A", [
+            CurvePoint(pH, fraction, 0.01, transitions, 1000, f"UNDER-SAMPLED ({transitions} transitions)" if transitions < 30
+                       else "equilibrated within error", boxOffset=1.1) for pH, fraction, transitions in points])
+        return TitrationCurves([site], [point[0] for point in points], len(points), 0.4, 1.1)
+    assert curve((3.0, 0.95, 40), (4.0, 0.7, 12), (5.0, 0.2, 40), (6.0, 0.05, 40)).sites[0].note == "under-sampled at pH 4"
+    steep = curve((3.0, 1.0, 40), (3.6, 1.0, 40), (4.4, 0.0, 40), (5.0, 0.0, 40))
+    assert steep.sites[0].note == "all or nothing at every pH: the pKa is between 2.5 and 3.3"
+    pytest.importorskip("matplotlib")
+    assert steep._figure(None, "", 1).axes[0].get_title(loc="right").endswith(" 2.5 to 3.3")

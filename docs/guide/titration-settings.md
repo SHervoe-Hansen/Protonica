@@ -99,7 +99,8 @@ What such a table says of itself is compared with the run. A table that names it
 model, its model or its temperature (a file does, in its `metadata`) and is passed to a simulation whose
 data answer otherwise is used all the same, and a `UserWarning` says what differs. A table that names nothing claims
 nothing, and whether a table holds a value for every site is not asked before a move needs one, so that a
-calibration can start from an empty table (`ReferenceEnergies()`) and fill it.
+calibration can start from an empty table (`ReferenceEnergies()`) and fill it. Give a table of your own the `waterDensity` of its
+calibration as well: without it the pKa of a protein are not [corrected for its box](protein-box-offset).
 
 Neither a checkpoint nor a saved state holds the table, so a script that continues a run gives it
 again.

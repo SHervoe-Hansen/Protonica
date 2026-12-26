@@ -69,7 +69,7 @@ import math
 import os
 import warnings
 import weakref
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from ._quantities import checkedCount, inUnit
 from .io import (FRAME_LOG_FORMAT, PROTONATION_LOG_FORMAT, CpHMDLogWriter, _names_no_file,
@@ -89,6 +89,20 @@ def _recordOf(simulation: Any, state: Any) -> dict:
         pH=float(simulation.pH),
         states={str(site.residueIndex): int(site.currentState) for site in simulation.titrationSites},
     )
+
+
+def _offsetsOf(simulation: Callable[[], Any]) -> Callable[[Any], float]:
+    """
+    What tells for a State of a simulation (a weak reference to it) by how many pH units the run comes out too high in its box
+    as it is then (:func:`protonica.calibration.boxOffset`): not a number where that is not known.
+    """
+    from openmm import unit
+    from .calibration import _boxOf
+
+    box, _ = _boxOf(simulation())
+    if box is None:
+        return lambda state: math.nan
+    return lambda state: box.offset(state.getPeriodicBoxVolume().value_in_unit(unit.nanometer**3), simulation().temperature)
 
 
 def _requireCpHSimulation(simulation: Any, reporter: str) -> None:
@@ -206,8 +220,9 @@ class ProtonationReporter:
         simulation.reporters.append(ProtonationReporter("states.pro", 500))
         simulation.run(1_000_000)
 
-    Each report appends one record to the log: the simulation's step and time, its solution pH and
-    the state of every titratable site, as they stand at that step. In
+    Each report appends one record to the log: the simulation's step and time, its solution pH, the
+    state of every titratable site, and by how many pH units the run comes out too high in its box
+    (:func:`protonica.calibration.boxOffset`, where that is known), as they stand at that step. In
     :meth:`~protonica.cphsimulation.CpHSimulation.run` a reporter writes before the sweep of its
     step, so a record holds the states the dynamics up to that step ran in, and it describes the
     same instant as a trajectory frame written at that step. The log starts with the states the
@@ -307,6 +322,7 @@ class ProtonationReporter:
         self._set_back = False                          # whether it has gone back since the last record
         self._said_twice = False                        # whether the warning of steps in it twice was given
         self.writer: Optional[CpHMDLogWriter] = None
+        self._offset: Callable[[Any], float] = lambda state: math.nan            # (see _offsetsOf)
         _prepareLogFile(self.path, "protonation log", self._append)
 
     # ------------------------------------------------------------------ the reporter protocol
@@ -359,7 +375,7 @@ class ProtonationReporter:
         """
         if self.writer is None or self._simulation is None or self._simulation() is not simulation:
             self._open(simulation)
-        record = _recordOf(simulation, state)
+        record = {**_recordOf(simulation, state), "boxOffset": self._offset(state)}
         step = record["step"]
         self._see(step)
         # A simulation set back while the log was open writes steps the log already holds. (What
@@ -406,6 +422,7 @@ class ProtonationReporter:
                 f"This ProtonationReporter writes '{self.path}' for another simulation; a log holds "
                 f"the records of one. Give each simulation a reporter and a file of its own.")
         _requireCpHSimulation(simulation, "ProtonationReporter")
+        self._offset = _offsetsOf(weakref.ref(simulation))
         header = simulation._buildLogHeader(
             self._system_name if self._system_name is not None else "Protonica",
             self._ionic_strength_M if self._ionic_strength_M is not None else 0.0)
@@ -537,6 +554,7 @@ class FrameLogReporter:
             trajectory = getattr(reporter, "_fileName", None)
         self._trajectory = os.fspath(trajectory) if isinstance(trajectory, (str, os.PathLike)) else None
         self.writer: Optional[CpHMDLogWriter] = None
+        self._offset: Callable[[Any], float] = lambda state: math.nan            # (see _offsetsOf)
         continues = getattr(reporter, "_append", None)      # OpenMM's reporters keep the argument here
         if continues is not None and bool(continues) != self._append:
             raise ValueError(
@@ -594,7 +612,7 @@ class FrameLogReporter:
         # that cannot say its pH leaves no frame without a record behind.
         if self.writer is None:
             self._open(simulation)
-        record = _recordOf(simulation, state)
+        record = {**_recordOf(simulation, state), "boxOffset": self._offset(state)}
         self._reporter.report(simulation, state)
         self.writer.append(**record)
         self.writer.flush()
@@ -616,6 +634,7 @@ class FrameLogReporter:
     def _open(self, simulation: Any) -> None:
         """Create the frame log, or reopen it in step with the trajectory it continues."""
         _requireCpHSimulation(simulation, "FrameLogReporter")
+        self._offset = _offsetsOf(weakref.ref(simulation))
         header = simulation._buildLogHeader(
             self._system_name if self._system_name is not None else "Protonica",
             self._ionic_strength_M if self._ionic_strength_M is not None else 0.0,

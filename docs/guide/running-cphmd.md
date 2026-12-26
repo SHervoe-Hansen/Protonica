@@ -340,9 +340,9 @@ residues that interact can come out ragged. In a {doc}`pH replica exchange <repl
 pH, so conformations travel across the whole range; this is what we recommend for a protein.
 
 ```{important}
-In explicit water the pKa of a protein come out too high, by about one unit for lysozyme with 1 nm of padding, because
-less of its box is water than of the calibration's. The offset is the same for every site and is known from the number of
-water molecules and the volume: see {ref}`protein-box-offset` before you compare with experiment.
+In explicit water a protein titrates as if the pH were lower, by about one unit for lysozyme with 1 nm of padding, because
+less of its box is water than of the calibration's. The analysis corrects the pKa for that, and says so under the table. It
+knows the offset from the logs; older ones do not hold it: see {ref}`protein-box-offset`.
 ```
 
 {mod}`protonica.analysis` turns any set of protonation logs into titration curves and fitted pKa:
@@ -362,7 +362,7 @@ curves.plot("titration.png")                        # needs matplotlib
 
 for site in curves.sites:
     print(site.label, site.pKa, site.note)          # the note: what to make of the pKa
-    print([(p.pH, p.fraction) for p in site.points])
+    print([(p.correctedPH, p.fraction) for p in site.points])  # (p.pH is that of the run)
 ```
 
 ```{figure} ../_static/titration-curves-example.png
@@ -425,7 +425,8 @@ square. A pKa that is a guess, or rests on fewer than six changes, is left out o
 number stands for the residue in every chain. Where chains differ, name the chain as well: `("A", 52)` in
 Python, `"A:52"` in the file. With an insertion code the number is a text, `"52A"`.
 
-The last column of the table is a note, and a pKa with a note is not one to quote before you have looked at its curve:
+The last column of the table is a note, and a pKa with a note is not one to quote before you have looked at its curve. (A run is
+named by the pH that it was given. A pKa, and what it lies between, are corrected for the box.)
 
 | The note says | because |
 | --- | --- |
@@ -475,8 +476,9 @@ for res_id, meta in residues.items():
     print(meta["name"], meta["resSeq"], "->", series[:5])
 ```
 
-Each record carries the MD step, the simulation time, the pH, and the protonation-state index of every
-site at that step. The indices are small integers whose meaning is specific to each residue. That
+Each record carries the MD step, the simulation time, the pH, the protonation-state index of every
+site at that step, and, where it is known, by how many pH units the run comes out too high in its box
+(`"boxOffset"`, {ref}`protein-box-offset`). The indices are small integers whose meaning is specific to each residue. That
 mapping, and how to read or preset it, is the subject of {doc}`protonation-states`. The header
 additionally records the system name, the ionic strength, the temperature at which the run goes on once the
 reporter is appended (so append it after the system has been heated, not before), and, for each site, the residue

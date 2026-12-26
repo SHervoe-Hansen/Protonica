@@ -35,7 +35,7 @@ here, so no separate calibration step is required. Calibrating for another force
 
    This writes `hewl_titration.csv`, `hewl_pka.json`, and `hewl_titration_curves.png`.
 
-The pKa that come out are too high, all of them by about 0.7, because of the part of the box that the protein takes:
-{ref}`protein-box-offset` says why, and how to correct them.
+The pH of the curves is some 0.7 lower than that of the runs. The analysis corrects it for the part of the box that the
+protein takes: {ref}`protein-box-offset` says why.
 
 See `examples/anniversary_hewl/README.md` for the full details.

@@ -100,9 +100,9 @@ PathOrPattern = Union[str, os.PathLike]
 _Reference = Mapping[Union[int, str, Tuple[str, Union[int, str]]], Optional[float]]
 
 _States = Dict[str, int]                                          # one record: {residueId: state index}
-_Record = Tuple[int, float, _States]                              # (MD step, pH, states)
+_Record = Tuple[int, float, _States, float]                       # (MD step, pH, states, offset of the box)
 _At = Tuple[int, int]                                             # (MD step, which of the records of that step)
-_Kept = Tuple[_States, int]                                       # the states of a record, and which replica wrote it
+_Kept = Tuple[_States, int, float]                                # its states, which replica wrote it, its offset
 _Piece = Tuple[int, List[Tuple[_At, _Kept]]]                      # of a run at one pH: (its last step, records)
 
 
@@ -233,8 +233,9 @@ class _Log:
                 continue
             if not self.stretches or record["step"] < self.stretches[-1][-1][0]:
                 self.stretches.append([])
-            self.stretches[-1].append((record["step"], float(record["pH"]), record["states"]))
-        self.pHs = {pH for stretch in self.stretches for _, pH, _ in stretch}
+            self.stretches[-1].append((record["step"], float(record["pH"]), record["states"],
+                                       record.get("boxOffset", math.nan)))
+        self.pHs = {pH for stretch in self.stretches for _, pH, _, _ in stretch}
         self.first = self.stretches[0][0][0] if self.stretches else 0           # the step at which it was begun
         self.last = max((stretch[-1][0] for stretch in self.stretches), default=0)              # the highest
         self.replica = 0                                                                        # (see _numberReplicas)
@@ -284,10 +285,10 @@ def _joinStretches(logs: Sequence[_Log]) -> List[_Part]:
     for begin, last, number, which in order:
         records: Dict[float, Dict[_At, _Kept]] = {}
         before, nth = None, 0
-        for step, pH, states in logs[which].stretches[number]:
+        for step, pH, states, offset in logs[which].stretches[number]:
             nth = nth + 1 if step == before else 0                     # (sweeps without dynamics between them)
             before = step
-            records.setdefault(pH, {})[step, nth] = states, logs[which].replica
+            records.setdefault(pH, {})[step, nth] = states, logs[which].replica, offset
         for part in parts:
             if part.begin == begin and all(part.records[pH].keys().isdisjoint(records[pH])
                                            for pH in part.records.keys() & records.keys()):
@@ -359,7 +360,7 @@ def _readRuns(files: List[str]
                       f"{more}). The shorter ones lose more than their own burn-in, and the errors can come out too "
                       f"small. Analyze one replicate at a time. If the first job at a pH failed and was started "
                       f"again, leave out what the failed one logged.", stacklevel=3)
-    along = [[states for _, _, states in stretch] for log in logs for stretch in log.stretches]
+    along = [[states for _, _, states, _ in stretch] for log in logs for stretch in log.stretches]
     return logs[0].residues if logs else {}, None if logs and logs[0].sorted else along, series
 
 
@@ -396,8 +397,40 @@ def seriesByPH(paths: Union[PathOrPattern, Iterable[PathOrPattern]]
     if left_out:
         warnings.warn(left_out, stacklevel=2)
     residues, _, series = _readRuns(files)
-    return residues, {pH: [states for _, records in pieces for _, (states, _) in records]
+    return residues, {pH: [states for _, records in pieces for _, (states, _, _) in records]
                       for pH, pieces in series.items()}
+
+
+def _offsets(left: Mapping[float, List[List[_Kept]]], writers: Mapping[float, np.ndarray]) -> Optional[Dict[float, float]]:
+    """
+    By how much the runs at each pH come out too high in their box: the mean of what their records say. ``None`` if they say
+    nothing. ``left`` holds the records without the burn-in, and ``writers`` the replica that each of them is from.
+    """
+    said = {pH: np.array([offset for piece in pieces for _, _, offset in piece]) for pH, pieces in left.items()}
+    known = [bool(np.isfinite(offsets).all()) for offsets in said.values()]
+    if not any(np.isfinite(offsets).any() for offsets in said.values()):
+        return None
+    if not all(known):
+        raise ValueError("Some of these records say by how much their run comes out too high in its box, and some do not. "
+                         "Give one offset for all of them: boxOffset=, or --box-offset of the protonica analyze command "
+                         "(0 for no correction, and for runs with the hybrid engine).")
+    # The box of a replica is judged by all its records: in an exchange it may have been at a pH for a few of them alone, and one
+    # record says little, because the volume fluctuates (by 0.1 pH units in the box of a model compound).
+    replicas, offsets = np.concatenate([writers[pH] for pH in said]), np.concatenate(list(said.values()))
+    means = np.bincount(replicas, offsets) / np.maximum(np.bincount(replicas), 1)
+    apart = {pH: means[np.unique(writers[pH])] for pH in said}
+    unlike = [pH for pH, own in apart.items() if np.ptp(own) > _ONE_BOX]
+    if unlike:
+        worst = max(unlike, key=lambda pH: np.ptp(apart[pH]))
+        more = f" (and at {len(unlike) - 1} more values)" if len(unlike) > 1 else ""
+        warnings.warn(f"The runs at pH {worst:g}{more} were made in boxes that come out too high by {apart[worst].min():.2f} to "
+                      f"{apart[worst].max():.2f}: they show the protein at pH values that lie as far apart, and are averaged into "
+                      f"one point. Analyze runs in such different boxes apart.", stacklevel=3)
+    return {pH: float(np.mean(offsets)) for pH, offsets in said.items()}
+
+
+#: The offsets of the boxes of two runs may differ by this much for their records to make one point.
+_ONE_BOX = 0.1
 
 
 def protonatedFlags(forcefieldXML: Optional[str] = None) -> Dict[str, List[int]]:
@@ -576,7 +609,12 @@ def fitHill(pH: Sequence[float], fraction: Sequence[float], sem: Sequence[float]
 
 @dataclass
 class CurvePoint:
-    """One site at one pH: protonated fraction, its block error, and the sampling behind it."""
+    """
+    One site at one pH: protonated fraction, its block error, and the sampling behind it.
+
+    ``pH`` is the one that the run was given. Its box shows the protein as it is at :attr:`correctedPH`, which is
+    ``boxOffset`` lower: the curve is fitted to that, and it is the one to draw the fraction against.
+    """
 
     pH: float
     fraction: float
@@ -585,6 +623,12 @@ class CurvePoint:
     numSamples: int
     verdict: str
     blocks: Tuple[float, ...] = ()                                 # the fraction in each of the blocks behind ``sem``
+    boxOffset: float = 0.0
+
+    @property
+    def correctedPH(self) -> float:
+        """The pH that the fraction belongs to: that of the run less the offset of its box."""
+        return self.pH - self.boxOffset
 
 
 @dataclass
@@ -712,9 +756,10 @@ class SiteCurve:
         first = min((p.pH for p in points if p.fraction < 0.8), default=points[-1].pH)
         last = max((p.pH for p in points if p.fraction > 0.2), default=points[0].pH)
         deciding = [p for p in points if min(first, last) <= p.pH <= max(first, last)]
-        before, after = [p.pH for p in points if p.pH < first], [p.pH for p in points if p.pH > last]
+        before, after = [p.correctedPH for p in points if p.pH < first], [p.correctedPH for p in points if p.pH > last]
         if before and after and all(min(p.fraction, 1 - p.fraction) <= 0.02 for p in points):
-            notes.append(f"all or nothing at every pH: the pKa is between {before[-1]:g} and {after[0]:g}")
+            notes.append(f"all or nothing at every pH: the pKa is between {round(before[-1], 2):g} and "
+                         f"{round(after[0], 2):g}")
             self.pKaSD = self.hillN = float("nan")
             self._between = before[-1], after[0]
         elif self.hillN in _HILL_BOUNDS:
@@ -747,32 +792,37 @@ class TitrationCurves:
     sites : list of SiteCurve
         One per titratable site, ordered by residue number.
     pHValues : list of float
-        The pH values sampled.
+        The pH values sampled, as the runs were given them.
     numLogs : int
         Number of logs read.
     burnin : float
         Burn-in fraction discarded from the start of each run.
+    boxOffset : float or None
+        By how many pH units the runs come out too high, because their box holds less water than those of the calibration
+        (the mean, if their boxes differ). The pKa are corrected for it. ``None`` if it is not known, and they are not.
     """
 
     def __init__(self, sites: List[SiteCurve], pHValues: List[float], numLogs: int,
-                 burnin: float) -> None:
+                 burnin: float, boxOffset: Optional[float] = 0.0) -> None:
         self.sites = sites
         self.pHValues = pHValues
         self.numLogs = numLogs
         self.burnin = burnin
+        self.boxOffset = boxOffset
         labels = Counter(site.label for site in sites)
         for site in [site for site in sites if labels[site.label] > 1]:
             site._namesake = True
         for site in self.sites:
             site.pKa, site.pKaSD, site.hillN, site.note = fitHill(
-                [p.pH for p in site.points], [p.fraction for p in site.points],
+                [p.correctedPH for p in site.points], [p.fraction for p in site.points],
                 [p.sem for p in site.points], [p.blocks for p in site.points])
             if math.isfinite(site.pKa):
                 site._judge(burnin)
 
     @classmethod
     def fromLogs(cls, paths: Union[PathOrPattern, Iterable[PathOrPattern]], *,
-                  burnin: float = 0.4, forcefieldXML: Optional[str] = None) -> "TitrationCurves":
+                  burnin: float = 0.4, forcefieldXML: Optional[str] = None,
+                  boxOffset: Optional[float] = None) -> "TitrationCurves":
         """
         Read protonation logs (one per pH, pH-REMD replicas, or replicates of either) and fit every site.
 
@@ -794,8 +844,17 @@ class TitrationCurves:
             Constant-pH force field defining the states (the shipped one by default). A logged
             residue it has no states for (an ff19SB terminus, NALA or CALA4, read with the shipped
             amber10 file) is left out, with a warning.
+        boxOffset : float, optional
+            By how many pH units the runs come out too high, because their box holds less water than those of the
+            calibration (:func:`protonica.calibration.boxOffset`). The pKa are corrected for it; 0 for no correction. Left
+            out, it is what the logs say, and logs that do not say it are not corrected (older ones, and those of a
+            membrane).
         """
         _checkBurnin(burnin)
+        if boxOffset is not None:
+            if not math.isfinite(boxOffset):
+                raise ValueError(f"boxOffset is a number of pH units, not {boxOffset}.")
+            boxOffset = float(boxOffset)                             # (whatever kind it is: writeJSON writes it)
         files, left_out = _protonation_logs(_expand(paths))
         if left_out:
             warnings.warn(left_out, stacklevel=2)
@@ -805,8 +864,9 @@ class TitrationCurves:
                           "change of state, so a site that never changed its state gets a pKa like any other. Give the "
                           "logs that the replicas wrote.", stacklevel=2)
         left = {pH: _afterBurnin(pieces, burnin) for pH, pieces in series.items()}
-        writers = {pH: np.array([replica for piece in pieces for _, replica in piece], dtype=int)
+        writers = {pH: np.array([replica for piece in pieces for _, replica, _ in piece], dtype=int)
                    for pH, pieces in left.items()}
+        offsets = {pH: boxOffset for pH in left} if boxOffset is not None else _offsets(left, writers)
         heard = sorted({int(replica) for own in writers.values() for replica in np.unique(own)})
         flags = protonatedFlags(forcefieldXML)
         unknown = sorted({meta["name"] for meta in residues.values() if meta["name"] not in flags})
@@ -832,15 +892,17 @@ class TitrationCurves:
                 site.numChanges = sum(1 for flagged in along for a, b in zip(flagged, flagged[1:]) if a != b)
             beyond = np.zeros(len(files))
             for pH, pieces in left.items():
-                flagged = [[protonated[states[residueId]] for states, _ in piece] for piece in pieces]
+                flagged = [[protonated[states[residueId]] for states, _, _ in piece] for piece in pieces]
                 stats = _average(flagged)
                 site.points.append(CurvePoint(pH, stats["f"], stats["sem"], stats["n_transitions"],
-                                              stats["n_kept"], stats["verdict"], stats["blocks"]))
+                                              stats["n_kept"], stats["verdict"], stats["blocks"],
+                                              0.0 if offsets is None else offsets[pH]))
                 beyond += np.bincount(writers[pH], np.concatenate([*flagged, []]) - stats["f"], len(files))
             site._beyond = [float(more) for more in beyond[heard]]
             sites.append(site)
         ordered = sorted(sites, key=lambda s: (s.chain, s.resSeq, s.insertionCode))
-        return cls(ordered, sorted(series), len(files), burnin)
+        return cls(ordered, sorted(series), len(files), burnin,
+                   float(np.mean(list(offsets.values()))) if offsets else None)
 
     # ------------------------------------------------------------------ results
 
@@ -899,6 +961,25 @@ class TitrationCurves:
             if stats["leftOut"]:
                 print(f"\n  not compared, since nothing tells how far off they are:  {', '.join(stats['leftOut'])}",
                       file=file)
+        self._printBox(file)
+
+    def _printBox(self, file: Any, corrected: bool = True) -> None:
+        """Print what the box does to these runs, unless it does nothing: under pKa, which are ``corrected`` for it, or under the pH
+        of the runs, which are not."""
+        offsets = sorted(round(p.boxOffset, 2) for site in self.sites for p in site.points)
+        if not offsets:
+            return
+        shown = " to ".join(f"{offset:.2f}" for offset in dict.fromkeys((offsets[0], offsets[-1])))
+        if self.boxOffset is None:
+            print("\n  Not corrected for the box, of which these logs say nothing. With NCMC switches it makes every pKa of a protein too\n"
+                  "  high (\"Net-charge treatment\" in the guide): give its offset with boxOffset= or --box-offset. It is 0 for the\n"
+                  "  hybrid engine.", file=file)
+        elif abs(self.boxOffset) >= 0.005 and corrected:
+            print(f"\n  Corrected for the box, in which the runs come out too high by {shown} pH units. (The errors do not hold that\n"
+                  f"  of the correction, some 0.1 to 0.3.)", file=file)
+        elif abs(self.boxOffset) >= 0.005:
+            print(f"\n  The pH is that of the runs. In their box they come out too high by {shown} pH units: a fraction belongs to a pH\n"
+                  f"  that is lower by as much.", file=file)
 
     def printFractions(self, file=None) -> None:
         """Print the protonated fraction of every site at every pH, with its block error, its transitions
@@ -911,18 +992,20 @@ class TitrationCurves:
                 error = f"±{p.sem:.3f}" if math.isfinite(p.sem) else ""
                 print(f"  {site.label:<14}{p.pH:>7g}{(f'{p.fraction:.3f} ' + error).strip():>17}"
                       f"{p.numTransitions:>13}   {p.verdict}", file=file)
+        self._printBox(file, corrected=False)
 
     def writeCSV(self, path: str) -> None:
         """One row per site and pH: fraction, block error, and the transitions and samples behind them (those after
-        the burn-in), and the verdict."""
+        the burn-in), and the verdict. ``pH`` is that of the run, and ``pH_corrected`` the one that the fraction belongs
+        to (:attr:`CurvePoint.correctedPH`)."""
         with open(path, "w", newline="", encoding="utf-8") as handle:
             writer = csv.writer(handle)
-            writer.writerow(["residue", "resname", "resSeq", "insertionCode", "chain", "pH", "protonated_fraction",
-                             "block_sem", "n_transitions", "n_samples", "verdict"])
+            writer.writerow(["residue", "resname", "resSeq", "insertionCode", "chain", "pH", "pH_corrected",
+                             "protonated_fraction", "block_sem", "n_transitions", "n_samples", "verdict"])
             for site in self.sites:
                 for p in site.points:
                     writer.writerow([site.label, site.resname, site.resSeq, site.insertionCode, site.chain,
-                                     f"{p.pH:g}", f"{p.fraction:.4f}",
+                                     f"{p.pH:g}", f"{round(p.correctedPH, 3):g}", f"{p.fraction:.4f}",
                                      "" if not math.isfinite(p.sem) else f"{p.sem:.4f}",
                                      p.numTransitions, p.numSamples, p.verdict])
 
@@ -940,11 +1023,11 @@ class TitrationCurves:
                 "hill_n": clean(site.hillN, 2), "pka_ref": site._reference(reference),
                 "delta": clean(site._deviation(reference), 2),
                 "note": site.note, "n_changes": site.numChanges,
-                "curve": [{"pH": p.pH, "f": clean(p.fraction), "sem": clean(p.sem),
+                "curve": [{"pH": p.pH, "pH_corrected": clean(p.correctedPH, 3), "f": clean(p.fraction), "sem": clean(p.sem),
                            "n_transitions": p.numTransitions, "verdict": p.verdict} for p in site.points],
             })
         payload = {"model": "Hill fit  f_prot(pH) = 1 / (1 + 10^(n (pH - pKa)))",
-                   "pH_values": self.pHValues, "n_logs": self.numLogs,
+                   "pH_values": self.pHValues, "box_offset": clean(self.boxOffset), "n_logs": self.numLogs,
                    "analysis_burnin": self.burnin, **metadata, "sites": sites}
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2)
@@ -991,13 +1074,13 @@ class TitrationCurves:
         figure = Figure(figsize=(width * columns + 0.4, height * rows + 0.9), layout="constrained")
         figure.get_layout_engine().set(w_pad=0.1, h_pad=0.06)               # (inches; nothing touches the edge of the file)
         panels = figure.subplots(rows, columns, sharex=True, sharey=True, squeeze=False)
-        sampled = [p.pH for site in self.sites for p in site.points] or [0.0, 14.0]
+        sampled = [p.correctedPH for site in self.sites for p in site.points] or [0.0, 14.0]
         lowest, highest = min(sampled) - 0.5, max(sampled) + 0.5
         panels[0][0].set(xlim=(lowest, highest), ylim=(-0.08, 1.08), yticks=(0.0, 0.5, 1.0))
 
         def found(site: SiteCurve) -> str:
             if site._between is not None:
-                return f"{pKaName} {site._between[0]:g} to {site._between[1]:g}"
+                return f"{pKaName} {round(site._between[0], 2):g} to {round(site._between[1], 2):g}"
             if site._bracketed:
                 return f"{pKaName} {site.pKa:.2f} ± " + (f"{site.pKaSD:.2f}" if math.isfinite(site.pKaSD) else "?")
             return site.note.split(";")[0].split(" (")[0]
@@ -1007,11 +1090,11 @@ class TitrationCurves:
             if k >= number:
                 panel.set_axis_off()
                 continue
-            site, points = self.sites[k], sorted(self.sites[k].points, key=lambda p: p.pH)
+            site, points = self.sites[k], sorted(self.sites[k].points, key=lambda p: p.correctedPH)
             if math.isfinite(site.hillN):
-                grid = np.linspace(points[0].pH, points[-1].pH, 400)
+                grid = np.linspace(points[0].correctedPH, points[-1].correctedPH, 400)
                 panel.plot(grid, hill(grid, site.pKa, site.hillN), color=blue, linewidth=1.5, zorder=2)
-            panel.errorbar([p.pH for p in points], [p.fraction for p in points],
+            panel.errorbar([p.correctedPH for p in points], [p.fraction for p in points],
                            yerr=[p.sem if math.isfinite(p.sem) else 0.0 for p in points],
                            linestyle="", elinewidth=1.2, zorder=3, **dot)
             ref = site._reference(reference)
@@ -1028,7 +1111,8 @@ class TitrationCurves:
             last = k + columns >= number                                # of its column
             panel.tick_params(labelsize=8, length=3, color=grey, labelcolor=ink, labelbottom=last)
             if last:
-                panel.set_xlabel("pH", fontsize=8, color=ink)
+                panel.set_xlabel("pH, corrected for the box" if abs(self.boxOffset or 0.0) >= 0.005 else "pH",
+                                 fontsize=8, color=ink)
             if k % columns == 0:
                 panel.set_ylabel("protonated fraction", fontsize=8, color=ink)
         keys = [Line2D([], [], linestyle="", label="sampled, ± standard error", **dot),
@@ -1065,7 +1149,7 @@ def _read_reference(path: str) -> _Reference:
 
 
 def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.analysis") -> int:
-    """``protonica analyze LOGS... [--out-prefix P] [--burnin B] [--reference JSON] [--forcefield XML]``."""
+    """``protonica analyze LOGS... [--out-prefix P] [--burnin B] [--reference JSON] [--forcefield XML] [--box-offset D]``."""
     parser = argparse.ArgumentParser(
         prog=prog,
         description="Titration curves and Hill-fit pKa from Protonica protonation logs "
@@ -1082,6 +1166,9 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.
     parser.add_argument("--forcefield", default=None, metavar="XML",
                         help="the constant-pH force field of the run, a file or the name of a bundled "
                              "one (default: amber10-constph.xml)")
+    parser.add_argument("--box-offset", type=float, default=None, metavar="D",
+                        help="by how many pH units the box of the runs, which holds less water than those of the "
+                             "calibration, makes every pKa too high; 0 for no correction (default: what the logs say)")
     args = parser.parse_args(argv)
 
     try:
@@ -1090,7 +1177,8 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.
         logs, left_out = _protonation_logs(_expand(args.logs))
         if left_out:
             print(left_out)
-        curves = TitrationCurves.fromLogs(logs, burnin=args.burnin, forcefieldXML=args.forcefield)
+        curves = TitrationCurves.fromLogs(logs, burnin=args.burnin, forcefieldXML=args.forcefield,
+                                          boxOffset=args.box_offset)
         if not curves.pHValues:
             raise ValueError(f"no record in {', '.join(logs)}")
         print(f"{curves.numLogs} logs · pH {', '.join(f'{v:g}' for v in curves.pHValues)} · "

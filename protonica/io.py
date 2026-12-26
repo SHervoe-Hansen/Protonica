@@ -21,6 +21,10 @@ and protonation states afterwards (see :mod:`protonica.reporters` and :mod:`prot
 both, a record holds the states the dynamics up to its step ran in: at a step at which a titration
 sweep is made as well, the record is written first.
 
+A record also says by how many pH units the run comes out too high in the box as it is at that step
+(:func:`protonica.calibration.boxOffset`), where that is known. The analysis corrects the pH by it.
+A log of version 1 of the format has no place for that number. It is read, and continued, as it is.
+
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
 
@@ -64,6 +68,7 @@ import errno
 import glob
 import io
 import json
+import math
 import os
 import stat
 import struct
@@ -78,7 +83,7 @@ from typing import Any, BinaryIO, Dict, Iterable, Iterator, List, Optional, Tupl
 
 # noinspection SpellCheckingInspection
 FILE_MAGIC = b"CPHMDLG1"      # 8 bytes
-VERSION = 1
+VERSION = 2                   # the one that is written; 1 is read and continued as well
 
 #: The header's ``format`` string of a protonation log: records written at an interval of MD steps
 #: by a :class:`~protonica.reporters.ProtonationReporter`, each holding the states the dynamics up to
@@ -99,10 +104,14 @@ U64 = struct.Struct("<Q")
 I32 = struct.Struct("<i")
 F64 = struct.Struct("<d")
 
-RECORD_FIXED = struct.Struct("<qdd")
+RECORD_FIXED = struct.Struct("<qddd")
 # step: int64
 # time: float64
 # pH:   float64
+# boxOffset: float64 (not a number where it is not known)
+
+# The fixed numbers of a record, by the version of the format. Version 1 ends with the pH.
+_FIXED = {1: struct.Struct("<qdd"), VERSION: RECORD_FIXED}
 
 CHUNK_ITEMS = 65536
 
@@ -677,6 +686,9 @@ def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
             raise ValueError("Header payload has trailing bytes") from None
     if f.read(1) != b"":
         raise ValueError("Header payload has trailing bytes")
+    unknown = sorted(set(more) - {"insertionCodes", "sortedByPH"})
+    if unknown:                                         # (what it says could change how the records are to be read)
+        raise ValueError(f"The header says {', '.join(unknown)}, which this version of Protonica does not know")
 
     for residueId, residue in residues.items():
         residue["insertionCode"] = more.get("insertionCodes", {}).get(residueId, "")
@@ -938,7 +950,7 @@ def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]
     Returns
     -------
     data : dict
-        The decoded header.
+        The decoded header, with the ``version`` of the format.
     residueIds : list of str
         The residue ids in stored order.
     offset : int
@@ -961,7 +973,7 @@ def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]
 
     version = U32.unpack(_read_exact(f, 4))[0]
 
-    if version != VERSION:
+    if version not in _FIXED:
         raise ValueError(f"Unsupported version: {version}")
 
     payload_len = U64.unpack(_read_exact(f, 8))[0]
@@ -992,6 +1004,7 @@ def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]
         raise ValueError("Incomplete header commit marker")
 
     data, residueIds = _decode_header_payload(payload)
+    data["version"] = version
 
     return data, residueIds, f.tell()
 
@@ -1042,7 +1055,7 @@ def _find_valid_end(
         data, residueIds, header_end = _read_header_from_file(f)
 
         residue_count = len(residueIds)
-        expected_payload_len = RECORD_FIXED.size + U64.size + residue_count * 2
+        expected_payload_len = _FIXED[data["version"]].size + U64.size + residue_count * 2
 
         valid_end = header_end
 
@@ -1287,7 +1300,7 @@ class CpHMDLogWriter:
         )
         if recover:
             with open(path, "rb") as f:
-                if _damagedAt(f, valid_end, residueIds):
+                if _damagedAt(f, valid_end, residueIds, _FIXED[header["version"]]):
                     raise ValueError(f"'{os.fspath(path)}' is damaged at byte {valid_end}, and to continue it would "
                                      f"cut off the whole records that stand behind that place. "
                                      + ("Keep it with its trajectory, and begin another trajectory with a frame log of "
@@ -1323,27 +1336,29 @@ class CpHMDLogWriter:
         """
         Append one frame from a record dict.
 
-        A thin adapter over :meth:`append` that unpacks ``step``, ``time``, ``pH``, and
-        ``states`` from ``record``.
+        A thin adapter over :meth:`append` that unpacks ``step``, ``time``, ``pH``,
+        ``states`` and, where there is one, ``boxOffset`` from ``record``.
 
         Parameters
         ----------
         record : dict
-            A mapping with keys ``step``, ``time``, ``pH``, and ``states``.
+            A mapping with keys ``step``, ``time``, ``pH``, and ``states``, and ``boxOffset`` if it is
+            known.
         """
         self.append(
             step=record["step"],
             time=record["time"],
             pH=record["pH"],
             states=record["states"],
+            boxOffset=record.get("boxOffset", math.nan),
         )
 
-    def append(self, *, step: int, time: float, pH: float, states: Any) -> None:
+    def append(self, *, step: int, time: float, pH: float, states: Any, boxOffset: float = math.nan) -> None:
         """
         Append one committed record (a single output frame) to the log.
 
         Validates ``states`` against the header residues, then writes the framed record --
-        magic, length, the fixed ``(step, time, pH)`` block, the residue count, the state
+        magic, length, the fixed ``(step, time, pH, boxOffset)`` block, the residue count, the state
         vector, a CRC32, and the commit marker -- fsyncing when ``sync`` is set. The record
         becomes valid only once the commit marker is written, so a crash before that leaves a
         torn frame that recovery truncates.
@@ -1359,6 +1374,9 @@ class CpHMDLogWriter:
         states : dict or sequence
             The per-residue state indices, either keyed by residue id or as a dense sequence
             in header order.
+        boxOffset : float, optional
+            By how many pH units the run comes out too high in its box at this frame; not a number
+            (the default) where that is not known. A log of version 1 has no place for it.
 
         Raises
         ------
@@ -1369,7 +1387,7 @@ class CpHMDLogWriter:
             If ``states`` is a dictionary that lacks a residue of the header, or is neither a
             dictionary nor a list or tuple.
         TypeError, ValueError, struct.error
-            If ``step``, ``time`` or ``pH`` is no number, or ``step`` does not fit in 64 bits.
+            If ``step``, ``time``, ``pH`` or ``boxOffset`` is no number, or ``step`` does not fit in 64 bits.
         RuntimeError
             If the file no longer ends where this writer left it (something else has written to
             it or cut it), or has been removed or replaced by another file since this writer
@@ -1391,12 +1409,13 @@ class CpHMDLogWriter:
         # Packed before anything is written: a step, time or pH that is no number, or a step
         # that does not fit, raises here and leaves no half of a record in the buffer, behind
         # which the records that follow could not be read.
-        fixed = RECORD_FIXED.pack(int(step), float(time), float(pH))
+        numbers = (int(step), float(time), float(pH), float(boxOffset))
+        fixed = _FIXED[self.header["version"]].pack(*numbers[:3 if self.header["version"] == 1 else 4])
         self._refuseAChangedFile()
 
         residue_count = len(self.residueIds)
 
-        payload_len = RECORD_FIXED.size + U64.size + residue_count * 2
+        payload_len = len(fixed) + U64.size + residue_count * 2
 
         f = self._file
 
@@ -1584,6 +1603,7 @@ def _read_one_record(
     *,
     statesAsDict: bool,
     strict: bool,
+    fixed: struct.Struct = RECORD_FIXED,
 ) -> Optional[Dict[str, Any]]:
     """
     Read and validate a single record at the current file position.
@@ -1603,12 +1623,14 @@ def _read_one_record(
         dense list in header order.
     strict : bool
         If ``True``, raise on a malformed or truncated record instead of returning ``None``.
+    fixed : struct.Struct
+        The fixed numbers of a record of this log (:data:`_FIXED`).
 
     Returns
     -------
     dict or None
-        A record ``{"step", "time", "pH", "states"}``, or ``None`` at end-of-stream / on a
-        torn record when not ``strict``.
+        A record ``{"step", "time", "pH", "states"}``, with ``"boxOffset"`` where it is known, or
+        ``None`` at end-of-stream / on a torn record when not ``strict``.
 
     Raises
     ------
@@ -1637,7 +1659,7 @@ def _read_one_record(
     payload_len = U64.unpack(raw_len)[0]
 
     residue_count = len(residueIds)
-    expected_payload_len = RECORD_FIXED.size + U64.size + residue_count * 2
+    expected_payload_len = fixed.size + U64.size + residue_count * 2
 
     if payload_len != expected_payload_len:
         if strict:
@@ -1649,7 +1671,7 @@ def _read_one_record(
 
     crc = 0
 
-    fixed_raw = _try_read_exact(f, RECORD_FIXED.size)
+    fixed_raw = _try_read_exact(f, fixed.size)
 
     if fixed_raw is None:
         if strict:
@@ -1657,7 +1679,7 @@ def _read_one_record(
         return None
 
     crc = zlib.crc32(fixed_raw, crc)
-    step, time, pH = RECORD_FIXED.unpack(fixed_raw)
+    step, time, pH, *more = fixed.unpack(fixed_raw)
 
     count_raw = _try_read_exact(f, 8)
 
@@ -1722,10 +1744,11 @@ def _read_one_record(
         "time": time,
         "pH": pH,
         "states": states,
+        **({"boxOffset": more[0]} if more and not math.isnan(more[0]) else {}),
     }
 
 
-def _damagedAt(f: BinaryIO, end: int, residueIds: List[str]) -> bool:
+def _damagedAt(f: BinaryIO, end: int, residueIds: List[str], fixed: struct.Struct) -> bool:
     """
     Whether a log is damaged at ``end``, the place at which reading it stopped, because a whole record stands behind it.
 
@@ -1737,20 +1760,21 @@ def _damagedAt(f: BinaryIO, end: int, residueIds: List[str]) -> bool:
     found = behind.find(REC_MAGIC)
     while found >= 0:
         f.seek(end + 1 + found)
-        if _read_one_record(f, residueIds, statesAsDict=False, strict=False) is not None:
+        if _read_one_record(f, residueIds, statesAsDict=False, strict=False, fixed=fixed) is not None:
             return True
         found = behind.find(REC_MAGIC, found + 1)
     return False
 
 
-def _records(path: str, f: BinaryIO, residueIds: List[str], statesAsDict: bool, strict: bool) -> Iterator[Dict[str, Any]]:
+def _records(path: str, f: BinaryIO, residueIds: List[str], statesAsDict: bool, strict: bool,
+             fixed: struct.Struct) -> Iterator[Dict[str, Any]]:
     """The records from here on, up to the first that is not whole. If whole ones follow it, a warning says so."""
     begin, number = f.tell(), 0
-    while (record := _read_one_record(f, residueIds, statesAsDict=statesAsDict, strict=strict)) is not None:
+    while (record := _read_one_record(f, residueIds, statesAsDict=statesAsDict, strict=strict, fixed=fixed)) is not None:
         number += 1
         yield record
-    frame = len(REC_MAGIC) + U64.size + RECORD_FIXED.size + U64.size + 2 * len(residueIds) + U32.size + len(REC_COMMIT)
-    if _damagedAt(f, begin + number * frame, residueIds):
+    frame = len(REC_MAGIC) + U64.size + fixed.size + U64.size + 2 * len(residueIds) + U32.size + len(REC_COMMIT)
+    if _damagedAt(f, begin + number * frame, residueIds, fixed):
         warnings.warn(f"'{os.fspath(path)}' is damaged at its record {number}. It was read up to there, and the records "
                       f"behind that place are left out.", UserWarning,
                       skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)) + os.sep,))
@@ -1842,11 +1866,12 @@ def iterRecords(
     Yields
     ------
     dict
-        Each record ``{"step", "time", "pH", "states"}`` in file order.
+        Each record ``{"step", "time", "pH", "states"}`` in file order, with ``"boxOffset"`` where it is
+        known.
     """
     with open(path, "rb") as f:
-        _, residueIds, _ = _read_header_of(f, path)
-        yield from _records(path, f, residueIds, statesAsDict, strict)
+        header, residueIds, _ = _read_header_of(f, path)
+        yield from _records(path, f, residueIds, statesAsDict, strict, _FIXED[header["version"]])
 
 
 def loadLog(
@@ -1875,5 +1900,5 @@ def loadLog(
     """
     with open(path, "rb") as f:
         data, residueIds, _ = _read_header_of(f, path)
-        data["records"] = list(_records(path, f, residueIds, statesAsDict, strict))
+        data["records"] = list(_records(path, f, residueIds, statesAsDict, strict, _FIXED[data["version"]]))
         return data

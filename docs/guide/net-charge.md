@@ -2,7 +2,8 @@
 
 ```{important}
 The NCMC engine gives the pKa of a protein in explicit water too high, by about one unit for lysozyme with 1 nm of
-padding, unless the pH is corrected for the box. See [below](protein-box-offset) for the reason and the correction.
+padding. The analysis takes that off, from what the logs record of the box. The simulation does not: given pH 7, it shows
+that protein as it is at pH 5.9. [Below](protein-box-offset) are the reason, and what to do where the logs do not say it.
 ```
 
 Removing or adding a proton changes the net charge of the simulation box, and under particle-mesh Ewald
@@ -52,23 +53,47 @@ with $n_\text{cal}$ the value of $n$ in the boxes of the calibration, and keep t
 
 A truncated octahedron of lysozyme with 1 nm of padding holds about 29.4 water molecules per nm³. Its pKa are 1.1 units
 too high, and a run at pH 7 shows the protein as it is at pH 5.9. In a cube with 1.2 nm of padding it is 30.4 molecules
-and 0.7 units. The offset falls as the volume of the box grows, so twice the volume halves it. Protonica does not
-correct for it. In a box at its final density, it is
+and 0.7 units. The offset falls as the volume of the box grows, so twice the volume halves it.
+
+**The analysis corrects for it.** A {class}`~protonica.reporters.ProtonationReporter` writes the offset of the box into every
+record. {class}`~protonica.analysis.TitrationCurves` and `protonica analyze` fit the curve over the pH less that offset, and say
+so under the table. A point has both, the pH of its run (`pH`) and the one that its fraction belongs to (`correctedPH`,
+`pH_corrected` in the files). `boxOffset=0` leaves everything as it was run.
+
+**The simulation runs at the pH that it is given.** To see a protein at pH 7, or in the pH range of its acids, give it a pH
+that is higher by the offset. A ladder of pH values is moved in the same way:
 
 ```python
-waters = len([r for r in simulation.topology.residues() if r.name == "HOH"])
-volume = simulation.context.getState().getPeriodicBoxVolume().value_in_unit(nanometer**3)
-offset = 0.390*(32.3 - waters/volume)            # pH units; amber10 in TIP3P
+from protonica.calibration import boxOffset
+
+offset = boxOffset(simulation)      # once the box has settled at its density
+simulation.pH = 7.0 + offset
 ```
 
-Subtract it from the fitted pKa and from the pH of the curves, or run at a pH that is higher by it. The difference
-between the pKa of two sites in one box has none of it, nor has that of one site between two boxes of the same
-composition (a mutant, another salt concentration).
+**Logs that say nothing of the box** are not corrected, and a line under the table says that. Give them the offset:
+`TitrationCurves.fromLogs("*.pro", boxOffset=1.1)`, or `--box-offset 1.1`. For a simulation built as the run was it is
+`boxOffset(simulation, volume=...)`, with the mean volume of the run. By hand it is `0.390*(32.3 - waters/volume)` with
+amber10 in TIP3P, and the volume in nm³. For a run with the {doc}`hybrid engine <hybrid-solvent>` it is 0: that engine decides
+its moves by energies in implicit solvent, which have no such offset.
+
+**Where the formula does not hold**, `boxOffset()` says why, and the logs leave the offset out:
+
+- in a box with a membrane or a cosolvent, whose molecules have a potential of their own. For a peptide beside a lipid
+  bilayer, Radak et al. ([*J. Chem. Theory Comput.* 2017, **13**, 5933](https://doi.org/10.1021/acs.jctc.7b00875)) took the
+  offset from the mean potential across the box, in a run of its own;
+- in a box that is held at another volume than the one at 1 bar, as one that `addSolvent` has just packed, which is 3 to 9 %
+  too large. The formula is for water that is missing, and not for water that is thin: in such a box the acids follow it and the
+  bases do not. Let it relax with a barostat first;
+- without a lattice sum, in a water model that Protonica does not know, and with reference energies of your own that do not
+  record their [water density](calibration.md).
+
+The difference between the pKa of two sites in one box has none of the offset, nor has that of one site between two boxes
+of the same composition (a mutant, another salt concentration).
 
 The formula is the leading term. What it leaves out is the protein's own charges, the orientation of the water at its
 surface, and the size of the box. The last was measured for two compounds: between boxes of 2.3 nm, which the
-calibration has, and of 6 nm, the reference energy of cysteine rises by 1.9 kJ/mol beyond the formula and that of
-lysine falls by 0.7, which is 0.3 and 0.1 pKa units.
+calibration has, and of 6 nm, the reference energy of cysteine rises by 1.6 kJ/mol beyond the formula and that of
+lysine falls by 0.6, which is 0.3 and 0.1 pKa units. The errors of the pKa do not hold this.
 
 The formula is that of Rocklin, Mobley, Dill and Hünenberger ([*J. Chem. Phys.* 2013, **139**,
 184103](https://doi.org/10.1063/1.4826261)), who call it the correction for discrete solvent. Huang, Chen, Wallace and
@@ -76,9 +101,10 @@ Shen ([*J. Chem. Theory Comput.* 2016, **12**, 5411](https://pmc.ncbi.nlm.nih.go
 constant-pH simulations in explicit water: with 1 nm of padding it lowers the pKa of the acids of lysozyme by 0.9 and
 that of its histidine by 0.8.
 
-The {doc}`hybrid engine <hybrid-solvent>` decides its moves by energies in implicit solvent, which have no such offset.
-
 ## A co-ion
 
-A scheme that keeps the box neutral, with an ion that takes the opposite step in charge whenever a proton is added or
-removed, is planned. The offset is not in it, because the potential acts on the ion as it does on the site.
+Chen and Roux ([*J. Chem. Theory Comput.* 2015, **11**, 3919](https://doi.org/10.1021/acs.jctc.5b00261)) keep the box
+neutral: whenever a proton is added or removed, a water molecule far from the protein becomes an ion, or an ion becomes
+water. The offset is not in the result, because the potential acts on the ion as it does on the site, so this serves a
+membrane as well. Its price is longer switches, for their work varies more, and reference energies of its own. Protonica
+does not have it yet. It is planned as an option.

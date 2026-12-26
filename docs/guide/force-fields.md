@@ -95,7 +95,7 @@ released values, those of ACE-X-NME in a smaller box, Ac-AAXAA-NH2's differ by +
 HE2) and -0.31 (HD1). Two things have
 not been measured: how much the termini's values depend on the neighboring residue ({doc}`../theory/ff19sb-parameters`), and
 how far the switching CMAP map ties aspartate, glutamate and cysteine to the conformation of their own backbone. What the box
-of a protein adds is known, and has to be subtracted ({ref}`protein-box-offset`).
+of a protein adds is known, and the analysis takes it off ({ref}`protein-box-offset`).
 
 ## What is refused, and what is not
 

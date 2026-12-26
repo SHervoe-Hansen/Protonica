@@ -43,10 +43,11 @@ python analyze_hewl.py            # add --results-dir <dir> if you ran step 1 el
 `matplotlib`; the CSV and JSON are always written), together with a pKa table set against the
 experimental reference.
 
-In explicit water, the pKa of a protein come out too high, all of them by the same amount, which depends on
-how much of the box is water. In the box of this example it is about 0.7 pH units. The user guide's page on
-net charge (`docs/guide/net-charge.md`) says why and how to work it out. `analyze_hewl.py` does not subtract
-it, so do that before you compare with experiment.
+In explicit water, a protein titrates as if the pH were lower than the one that is given, by an amount that depends on how
+much of the box is water. In the box of this example it is about 0.7. The analysis corrects the pKa for it, so they can be
+compared with experiment, and says so under the table. The user guide's page on net charge (`docs/guide/net-charge.md`) says
+why. Logs that were written before Protonica recorded the offset have to be told:
+`protonica analyze "protonation_data_pH_*.pro" --box-offset 0.7`.
 
 ## Notes
 

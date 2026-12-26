@@ -16,9 +16,11 @@
     "conditions": {
       "temperature": 298.15,
       "ionic_strength": 0.0,
+      "water_density": 32.6,
       "units": {
         "temperature": "K",
-        "ionic_strength": "mol/L"
+        "ionic_strength": "mol/L",
+        "water_density": "nm^-3"
       }
     },
     "calibration": {

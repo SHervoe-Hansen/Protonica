@@ -866,3 +866,15 @@ def test_a_run_continued_from_its_exchange_log_is_sorted_as_one(tmp_path):
         for t, r in enumerate(held_by[:, k]):
             assert sorted_sweeps[t]["states"] == sweeps[r][t]["states"]
             assert sorted_frames[t]["states"] == frames[r][t]["states"]
+
+
+def test_sorted_logs_keep_the_offsets_of_the_boxes(tmp_path):
+    logs = [str(tmp_path / f"replica_{replica}.pro") for replica in range(3)]
+    for replica, path in enumerate(logs):
+        with CpHMDLogWriter.create(path, _HEADER, sync=False) as log:
+            for step, pH in _records(replica):
+                log.append(step=step, time=0.002 * step, pH=pH, states={"3": replica}, boxOffset=1.0 + 0.1 * replica + 0.001 * step)
+    _, outputs = demuxLogs(logs, str(tmp_path / "pH_"))
+    for place, path in enumerate(outputs):
+        assert [record["boxOffset"] for record in loadLog(path)["records"]] == pytest.approx(
+            [1.0 + 0.1 * _REPLICA_AT[t][place] + 0.001 * step for t, step in enumerate(_STEPS)])

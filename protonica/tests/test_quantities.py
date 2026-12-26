@@ -160,7 +160,7 @@ def test_reference_energies_record_their_conditions_in_kelvin_and_mol_per_litre(
         conditions = json.load(open(path))["metadata"]["conditions"]
         assert conditions["temperature"] == pytest.approx(300.0)
         assert conditions["ionic_strength"] == pytest.approx(0.1)
-        assert conditions["units"] == {"temperature": "K", "ionic_strength": "mol/L"}
+        assert conditions["units"] == {"temperature": "K", "ionic_strength": "mol/L", "water_density": "nm^-3"}
 
 
 def test_the_move_set_keeps_its_cutoff_as_a_number_in_nm():

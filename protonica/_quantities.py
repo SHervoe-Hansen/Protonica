@@ -31,8 +31,8 @@ def inUnit(value: Any, unit: str, name: str, optional: bool = False) -> Optional
         scalar, a zero-dimensional array), except a bool and a string.
     unit : str
         The name of the unit in :mod:`openmm.unit` that the package works in for this argument
-        (``"nanometer"``, ``"bar"``, ``"kelvin"``, ``"molar"``), which is also what a bare number
-        means.
+        (``"nanometer"``, ``"bar"``, ``"kelvin"``, ``"molar"``, or a power, ``"nanometer**-3"``), which
+        is also what a bare number means.
     name : str
         The argument's name, for the error.
     optional : bool, default=False
@@ -54,7 +54,8 @@ def inUnit(value: Any, unit: str, name: str, optional: bool = False) -> Optional
         raise TypeError(f"{name} has to be given: an openmm.unit quantity, or a number in {unit}.")
     if hasattr(value, "value_in_unit"):
         from openmm import unit as openmm_unit
-        target = getattr(openmm_unit, unit)
+        base, _, power = unit.partition("**")
+        target = getattr(openmm_unit, base) ** int(power or 1)
         if not value.unit.is_compatible(target):
             raise TypeError(f"{name} must be a quantity compatible with {unit}, or a bare number "
                             f"(taken to be in {unit}); got a quantity in {value.unit.get_name()}.")

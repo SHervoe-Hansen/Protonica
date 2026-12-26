@@ -88,5 +88,5 @@ With another structure the same script titrates a protein. Its last two lines pr
 `protonica analyze states.pro` prints them all. {doc}`guide/running-cphmd` explains the choices, and
 the `examples/` folder has two complete scripts for lysozyme, one for a run at each pH
 (`examples/anniversary_hewl/`) and one for {doc}`pH replica exchange <guide/replica-exchange>`
-(`examples/protein_ph_remd/`). In the box of a protein the pKa come out too high by an amount that is known and has to be
-subtracted (see {ref}`protein-box-offset`).
+(`examples/protein_ph_remd/`). In the box of a protein the pKa come out too high by an amount that is known, and that the
+analysis takes off (see {ref}`protein-box-offset`).
