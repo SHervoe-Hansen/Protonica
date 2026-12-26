@@ -41,7 +41,7 @@ at low pH let those residues titrate (see {doc}`protonation-states`). The states
 concerned.
 
 The file has states for the bases of nucleic acids too. Neither their pKa nor their reference energies ship with Protonica:
-both have to be given, and the energies calibrated first.
+both have to be given, and the energies calibrated first. So a base titrates only if `residues=` names it, as `"DG"`.
 
 ## ff19SB in OPC
 

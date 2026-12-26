@@ -71,6 +71,19 @@ dummy protons included, its bonded terms when the System is built (see below for
 reconciled with the states). The force field may also need terms of the representation itself,
 such as the `<HarmonicAngleForce>` entry that keeps the two dummies on a carboxyl oxygen apart.
 
+## A residue of your own
+
+A residue that Protonica has never heard of, a phosphoserine or a residue with a synthetic side chain, titrates like the others once
+the force field has a template of its name with a `<Protons>` block. What Protonica cannot know of it is given:
+
+- **Its hydrogens** are read from the template: each one, the titratable ones among them, is added to the heavy atom that it is bonded to
+  there. If OpenMM has other definitions under that name (`Modeller.loadHydrogenDefinitions`), these are used.
+- **Its model pKa** is set on the simulation, `simulation.setReferencePKa("SEP", 6.0)`, with `proton=` for each proton that leaves at a pKa of
+  its own. Prepare the structure with `addTitratableHydrogens(forcefield, pH=None)`: which state a pH favors is not known yet.
+- **Its reference energy** is calibrated on a model compound, the residue between caps ({doc}`calibration`).
+
+A residue inside a chain needs the bonds to its neighbors: `PDBFile` makes them for the names it knows and from the `CONECT` records of the file.
+
 ## What switches with the state
 
 The charges, sigma and epsilon of every state become parameter offsets of the `NonbondedForce`

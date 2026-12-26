@@ -47,9 +47,12 @@ import os
 import re
 import warnings
 from collections import Counter
+from io import StringIO
 from math import atan2, degrees
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
+from xml.etree import ElementTree
+from xml.sax.saxutils import quoteattr
 
 import numpy as np
 import openmm
@@ -102,6 +105,44 @@ TITRATABLE_NAME_MAP: Dict[str, str] = {
     # lysine: protonated (LYS) and neutral (LYN)
     "LYS": "LYS", "LYN": "LYS",
 }
+
+
+def _titratableNames(forcefield: CpHForceField) -> Dict[str, str]:
+    """
+    The names of the residues whose side chains titrate with a force field, each with the template that it titrates on: those of
+    :data:`TITRATABLE_NAME_MAP`, and under their own names all others that the force field has protonation states for. (The templates of
+    chain ends have states as well. They belong to a family.)
+    """
+    known = {*TITRATABLE_NAME_MAP, *TITRATABLE_NAME_MAP.values(), *forcefield.protonationFamilies}
+    return {**TITRATABLE_NAME_MAP, **{name: name for name in forcefield.protonationStates if name not in known}}
+
+
+def _isNucleotide(atoms: Iterable[Any]) -> bool:
+    """Whether the atoms are those of a nucleotide. The bundled amber10 has states for some, and Protonica no pKa: they titrate if they are named."""
+    return any(atom.name == "C4'" for atom in atoms)
+
+
+# The residues whose hydrogens Modeller knows from the template of a force field and not from a file: another force field may have others.
+_KNOWN_FROM_TEMPLATES: Set[str] = set()
+
+
+@functools.lru_cache(maxsize=None)
+def _knownToOpenMM() -> FrozenSet[str]:
+    """The residues that OpenMM has hydrogens for. ``Modeller`` does not tell before its first ``addHydrogens()``, which loads them."""
+    root = ElementTree.parse(os.path.join(os.path.dirname(app.__file__), "data", "hydrogens.xml")).getroot()
+    return frozenset(residue.get("name", "") for residue in root.findall("Residue"))
+
+
+def _defineHydrogens(forcefield: CpHForceField, names: Iterable[str]) -> None:
+    """Tell ``Modeller.addHydrogens`` of the hydrogens of residues that it has no definitions for, as their templates have them."""
+    for name in sorted(set(names) - _knownToOpenMM()):
+        if name in app.Modeller._residueHydrogens and name not in _KNOWN_FROM_TEMPLATES:
+            continue
+        atoms = forcefield._templates[name].atoms
+        hydrogens = "".join(f"<H name={quoteattr(atom.name)} parent={quoteattr(atoms[atom.bondedTo[0]].name)}/>"
+                            for atom in atoms if atom.element is not None and atom.element.symbol == "H" and atom.bondedTo)
+        app.Modeller.loadHydrogenDefinitions(StringIO(f"<Residues><Residue name={quoteattr(name)}>{hydrogens}</Residue></Residues>"))
+        _KNOWN_FROM_TEMPLATES.add(name)
 
 # The constant-pH name every histidine maps to (the doubly-protonated form). Histidine needs
 # special handling when its hydrogens are added: OpenMM's hydrogen definitions are keyed on the
@@ -586,10 +627,10 @@ def _missingStateAtoms(forcefield: CpHForceField, residue: app.Residue, template
     The atom names that a residue's protonation states name and the residue lacks.
 
     The states are those of ``template`` (a terminus), or of the template the residue's name
-    titrates on (:data:`TITRATABLE_NAME_MAP`), so the answer does not depend on whether the residue
+    titrates on (:func:`_titratableNames`), so the answer does not depend on whether the residue
     has been renamed yet. A residue that does not titrate lacks nothing.
     """
-    required = _stateAtomNames(forcefield, template or TITRATABLE_NAME_MAP.get(residue.name, ""))
+    required = _stateAtomNames(forcefield, template or _titratableNames(forcefield).get(residue.name, ""))
     return sorted(required - {a.name for a in residue.atoms()})
 
 
@@ -1208,26 +1249,27 @@ def _checkedSelection(topology: app.Topology, positions: Sequence[Vec3], forcefi
     graph = _bondGraph(topology)
     ends = _chainEnds(topology, positions, graph)
     bound = _boundCysteines(topology)
-    unknown = [(i, residues[i].name) for i in indices if residues[i].name not in TITRATABLE_NAME_MAP]
+    names = _titratableNames(forcefield)
+    unknown = [(i, residues[i].name) for i in indices if residues[i].name not in names]
     if unknown:
         raise ValueError(
             f"Cannot titrate the residues {unknown}: the side chains that titrate are those of "
-            f"{sorted(TITRATABLE_NAME_MAP)}.")
+            f"{sorted(names)}.")
     at_ends = [(i, residues[i].name) for i in indices if i in ends]
     if at_ends:
         raise ValueError(
             f"Cannot titrate the side chains of chain-terminal residues: {at_ends}. A residue at a "
             f"chain end has no side-chain states yet; titrate its terminus instead (termini=).")
     locked = [(i, residues[i].name) for i in indices
-              if TITRATABLE_NAME_MAP[residues[i].name] == "CYS" and i in bound]
+              if names[residues[i].name] == "CYS" and i in bound]
     if locked:
         raise ValueError(f"Cannot titrate the cysteines {locked}: their sulfur is bonded to another residue "
                          f"(a disulfide bond, or a ligand).")
-    stateless = sorted({TITRATABLE_NAME_MAP[residues[i].name] for i in indices} - set(forcefield.protonationStates))
+    stateless = sorted({names[residues[i].name] for i in indices} - set(forcefield.protonationStates))
     if stateless:
         raise ValueError(
             f"The force field has no protonation states for {stateless}, the residue templates on which "
-            f"{[(i, residues[i].name) for i in indices if TITRATABLE_NAME_MAP[residues[i].name] in stateless]} "
+            f"{[(i, residues[i].name) for i in indices if names[residues[i].name] in stateless]} "
             f"titrate. Is it a constant-pH force field (CpHForceField('ff19SB-constph.xml', ...))?")
 
     # (d) termini: titratable ones, each once, and one site per residue
@@ -1268,7 +1310,7 @@ def _checkedAtoms(topology: app.Topology, forcefield: CpHForceField, indices: Se
     template's in number: its second carboxyl oxygen may be named other than OXT, and takes the
     template's name when the residue is matched.
     """
-    residues = list(topology.residues())
+    residues, names = list(topology.residues()), _titratableNames(forcefield)
     internal = {a.residue.index for a, b in topology.bonds() if a.residue.index == b.residue.index}
     bound = _boundCysteines(topology)
     selected = [(i, None) for i in indices] + list(termini)
@@ -1287,7 +1329,7 @@ def _checkedAtoms(topology: app.Topology, forcefield: CpHForceField, indices: Se
                 f"knows, and those of CONECT records: give the residue a name it knows or its CONECT records "
                 f"in the file, or add its bonds to the topology (Topology.addBond).")
         if terminus is None:
-            template = TITRATABLE_NAME_MAP[residue.name]
+            template = names[residue.name]
         else:
             template = _terminalTemplates(forcefield, residue, terminus, bound)[0]
         heavy = _heavyStateAtoms(forcefield, template)
@@ -1326,7 +1368,7 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
     """
     indices, termini = _checkedSelection(topology, positions, forcefield, indices, termini)
     _checkedAtoms(topology, forcefield, indices, termini)
-    residues = list(topology.residues())
+    residues, names = list(topology.residues()), _titratableNames(forcefield)
     count = len(residues)
 
     # 1) Take off the protons that the dummies replace, and the dummies of the C termini and of the
@@ -1358,7 +1400,7 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
     #    template matches it; and without a variant such a hydrogen stands where a named one is
     #    then missing.
     for i in indices:
-        named = _stateAtomNames(forcefield, TITRATABLE_NAME_MAP[residues[i].name])
+        named = _stateAtomNames(forcefield, names[residues[i].name])
         strangers = sorted(a.name for a in residues[i].atoms() if _isHydrogen(a) and a.name not in named)
         if strangers:
             raise ValueError(
@@ -1366,7 +1408,7 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
                 f"{strangers}. Its states name {sorted(n for n in named if n.startswith('H'))}; rename the "
                 f"hydrogens, or take them out of the structure so that they are added.")
 
-    # 3) Rename the selected residues to the names they titrate under (TITRATABLE_NAME_MAP; a
+    # 3) Rename the selected residues to the names they titrate under (_titratableNames; a
     #    residue that has its name already is left as it is), and choose their variants.
     #
     #    Histidine is the exception (see HISTIDINE_CPH_NAME): renaming it to "HIP" up front would
@@ -1377,7 +1419,7 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
     variants: List[Optional[str]] = list(variants) if variants is not None else [None] * count
     histidines: List[int] = []
     for i in indices:
-        name = TITRATABLE_NAME_MAP[residues[i].name]
+        name = names[residues[i].name]
         variants[i] = _FORCED_VARIANTS.get(name)
         if name == HISTIDINE_CPH_NAME:
             residues[i].name = "HIS"                    # the name the hydrogen definitions are keyed on
@@ -1392,6 +1434,7 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
     given = residueTemplates or {}
     if addHydrogens:
         before = topology
+        _defineHydrogens(forcefield, {residue.name for residue in residues} & (set(names) - set(TITRATABLE_NAME_MAP)))
         named = {"residueTemplates": {residues[i]: name for i, name in given.items()}} if given else {}
         used = scratch.addHydrogens(forcefield, pH=pH, variants=variants, platform=platform, **named)
         # Modeller.addHydrogens passes over a residue that it has no hydrogen definitions for, and
@@ -1637,15 +1680,18 @@ class CpHModeller(app.Modeller):
         residues : list, optional
             The side chains to titrate.
 
-            - ``None`` (the default): every residue that Protonica titrates and the force field has
-              protonation states for.
+            - ``None`` (the default): every residue that the force field has protonation states for,
+              those of a name that only it knows (a residue of your own) among them. The nucleotides
+              are left out, whose states are in ``amber10-constph.xml`` and whose pKa Protonica does not
+              have: they titrate if they are named (``"DG"``).
             - A list of residue names and ``Residue`` objects of ``modeller.topology``. A name
               (``"ASP"``, ``"GLU"``, ``"HIS"``, ``"CYS"``, ``"TYR"``, ``"LYS"``) selects every
               residue that titrates as that one does, whatever the topology calls it: ``"ASP"`` also
               a residue named AS4 or ASH, ``"GLU"`` GL4 and GLH, ``"HIS"`` HID, HIE, HIP, HSD, HSE
               and HSP, ``"LYS"`` LYN, ``"CYS"`` CYM. Each of those other names may be given as well
               and selects the same residues: ``"HID"`` is every histidine, as ``"HIS"`` is, and not
-              the ones a file calls HID. An object selects that residue.
+              the ones a file calls HID. A residue of your own goes by the name of its template. An object
+              selects that residue.
             - An empty list: no side chain.
 
             The side chain of a residue at a chain end does not titrate (Protonica has no states
@@ -1942,7 +1988,7 @@ class CpHModeller(app.Modeller):
                         f"variants= takes the name of a variant or None for each residue; got {variant!r} for "
                         f"the residue {_label(own[i])}.")
                 if i in side_chains:
-                    forced = _FORCED_VARIANTS.get(TITRATABLE_NAME_MAP[copies[i].name])
+                    forced = _FORCED_VARIANTS.get(_titratableNames(forcefield)[copies[i].name])
                     if variant != forced:
                         raise ValueError(
                             f"variants= gives the variant {variant!r} for the residue {_label(own[i])}, whose "
@@ -2025,7 +2071,7 @@ class CpHModeller(app.Modeller):
         graph = _bondGraph(topology)
         chain_ends = _chainEnds(topology, positions, graph)
         bound = _boundCysteines(topology)
-        with_states = set(forcefield.protonationStates)
+        with_states, names = set(forcefield.protonationStates), _titratableNames(forcefield)
 
         # -- the side chains
         if residues is not None and not isinstance(residues, (list, tuple, set, frozenset)):
@@ -2038,48 +2084,48 @@ class CpHModeller(app.Modeller):
         chosen: Set[int] = set()
         by_name: Set[int] = set()
         if residues is None:
-            by_name = {r.index for r in copies if TITRATABLE_NAME_MAP.get(r.name) in with_states}
+            by_name = {r.index for r in copies if names.get(r.name) in with_states and not _isNucleotide(r.atoms())}
         else:
             for item in residues:
                 if isinstance(item, app.Residue):
                     index = indexOf(item)
                     name = copies[index].name
-                    if name not in TITRATABLE_NAME_MAP:
+                    if name not in names:
                         raise ValueError(
                             f"The residue {_label(item)} does not titrate: the side chains that titrate "
-                            f"are those of {sorted(TITRATABLE_NAME_MAP)}.")
-                    if TITRATABLE_NAME_MAP[name] not in with_states:
+                            f"are those of {sorted(names)}.")
+                    if names[name] not in with_states:
                         raise ValueError(
-                            f"The force field has no protonation states for {TITRATABLE_NAME_MAP[name]}, "
+                            f"The force field has no protonation states for {names[name]}, "
                             f"the residue template on which the residue {_label(item)} titrates.")
                     if index in chain_ends:
                         raise ValueError(
                             f"The residue {_label(item)} is at a chain end, and the side chain of a "
                             f"chain-terminal residue does not titrate (Protonica has no protonation states "
                             f"for it). Its terminus may: termini=.")
-                    if TITRATABLE_NAME_MAP[name] == "CYS" and index in bound:
+                    if names[name] == "CYS" and index in bound:
                         raise ValueError(
                             f"The residue {_label(item)} cannot titrate: its sulfur is bonded to another residue "
                             f"(a disulfide bond, or a ligand).")
                     chosen.add(index)
                 elif isinstance(item, str):
-                    if item not in TITRATABLE_NAME_MAP:
+                    if item not in names:
                         raise ValueError(
                             f"residues= names {item!r}, which is no residue that titrates: the names are "
-                            f"{sorted(TITRATABLE_NAME_MAP)}.")
-                    template = TITRATABLE_NAME_MAP[item]
+                            f"{sorted(names)}.")
+                    template = names[item]
                     if template not in with_states:
                         raise ValueError(
                             f"The force field has no protonation states for {template}, the residue "
                             f"template on which {item} titrates.")
-                    by_name |= {r.index for r in copies if TITRATABLE_NAME_MAP.get(r.name) == template}
+                    by_name |= {r.index for r in copies if names.get(r.name) == template}
                 else:
                     raise TypeError(
                         f"residues= takes residue names and Residue objects; got {item!r}"
                         + (f" ({hint})." if _isIndex(item) else "."))
         at_ends = sorted(i for i in by_name - chosen if i in chain_ends)
         locked = sorted(i for i in by_name - chosen
-                        if i not in chain_ends and TITRATABLE_NAME_MAP[copies[i].name] == "CYS" and i in bound)
+                        if i not in chain_ends and names[copies[i].name] == "CYS" and i in bound)
         indices = sorted(chosen | (by_name - set(at_ends) - set(locked)))
 
         # -- the termini
@@ -2138,8 +2184,9 @@ class CpHModeller(app.Modeller):
         #    has warned of nothing). A chain end that was given its plain name is named once, by that.
         notes: List[str] = []
         if not (chosen or by_name or ends) and (residues is None or len(residues)):
-            named = {template: name for name, template in reversed(TITRATABLE_NAME_MAP.items())}  # (its first name)
-            titrated = sorted(name for template, name in named.items() if template in with_states)
+            named = {template: name for name, template in reversed(names.items())}  # (its first name)
+            titrated = sorted(name for template, name in named.items() if template in with_states
+                              and not _isNucleotide(forcefield._templates[template].atoms))
             notes.append(
                 "No residue of this structure titrates: "
                 + (f"it has none of those that residues= names ({', '.join(sorted(set(residues)))})." if residues
