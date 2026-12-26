@@ -95,7 +95,7 @@ from .integrator import createCpHMDIntegrator
 from .modeller import CpHModeller
 from .moves import _macrostate_groups
 from .referenceenergies import ReferenceEnergies, forceFieldOf, waterModelOf
-from .titration_data import ProtonationState, TitrationSite
+from .titration_data import ProtonationState, TitrationSite, _toggling_protons
 
 if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
     from .cphsimulation import CpHSimulation
@@ -619,28 +619,6 @@ def _proton_on(state: ProtonationState, name: str) -> bool:
     return False
 
 
-def _toggling_between(a: ProtonationState, b: ProtonationState) -> Tuple[str, ...]:
-    """
-    Names of atoms whose charge toggles between zero and non-zero across two states.
-
-    Parameters
-    ----------
-    a, b : ProtonationState
-        The two states, matched by atom name.
-
-    Returns
-    -------
-    tuple of str
-        Sorted toggling atom names.
-    """
-    qa = {atom.name: atom.nonbondedParams.charge for atom in a.atoms}
-    qb = {atom.name: atom.nonbondedParams.charge for atom in b.atoms}
-    return tuple(sorted(
-        name for name in qa.keys() & qb.keys()
-        if (qa[name] == 0.0) != (qb[name] == 0.0)
-    ))
-
-
 def _checkKeys(site: TitrationSite, keys: Sequence[str]) -> None:
     """Refuse a ``"default"`` that does not stand for one proton of the site, whose value could be
     neither estimated nor validated: beside values by name, or for a site that loses several."""
@@ -703,7 +681,7 @@ def identifyTransformations(site: TitrationSite, keys: Sequence[str]) -> List[Tr
         if key == "default":
             protonated = fully_protonated
             deprotonated = proton_counts.index(min_pc)
-            toggling = _toggling_between(states[protonated], states[deprotonated])
+            toggling = tuple(name for name, _ in _toggling_protons(states[protonated], states[deprotonated]))
             if not toggling:
                 raise ValueError(
                     f"No proton toggles between states {protonated} and {deprotonated} "

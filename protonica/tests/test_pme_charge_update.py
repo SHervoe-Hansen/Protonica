@@ -1,9 +1,8 @@
 """
 Guards a correctness the NCMC switch and the calibration estimator used to rely on directly and
 their offset-driven successors still assume of the platform: that changing charges via
-``LinearPerturbation.apply`` + ``NonbondedForce.updateParametersInContext`` (the pre-offset
-delivery, a direct base write) gives the SAME PME energy as a freshly built context with those
-charges.
+a write of the base parameters and ``NonbondedForce.updateParametersInContext`` gives the SAME PME
+energy as a freshly built context with those charges.
 
 Every (de)protonation changes the system's NET charge, so the reciprocal (k-space) sum, the
 self-energy (~ sum q^2), and the net-charge/plasma correction must all be recomputed on the
@@ -17,7 +16,7 @@ import pytest
 import openmm as mm
 from openmm import unit as u
 
-from protonica.ncmc import LinearPerturbation
+from protonica.tests._direct_writes import writeInterpolated
 from protonica.titration_data import Atom, NonBondedParams
 
 _REF = mm.Platform.getPlatformByName("Reference")
@@ -61,7 +60,7 @@ def _energy(system, positions):
 
 
 @pytest.mark.parametrize("lam", [0.0, 0.25, 0.5, 0.75, 1.0])
-def test_linear_perturbation_update_matches_fresh_pme_context(lam):
+def test_updated_charges_match_a_fresh_pme_context(lam):
     # Interpolated site charges at this lambda (fractional net charge for 0 < lam < 1).
     qi = ((1 - lam) * _Q0[0] + lam * _Q1[0], (1 - lam) * _Q0[1] + lam * _Q1[1])
     n_particles = 2 + len(_FILLER_Q)
@@ -71,8 +70,7 @@ def test_linear_perturbation_update_matches_fresh_pme_context(lam):
     fresh_system, _ = _build(qi[0], qi[1])
     energy_fresh = _energy(fresh_system, positions)
 
-    # UPDATED (a direct base write, the pre-offset delivery): build state 0, then
-    # LinearPerturbation.apply to lambda + updateParametersInContext.
+    # UPDATED: build state 0, then write the parameters at lambda + updateParametersInContext.
     updated_system, nonbonded = _build(_Q0[0], _Q0[1])
     context = mm.Context(updated_system, mm.VerletIntegrator(1.0 * u.femtosecond), _REF)
     context.setPositions(positions)
@@ -80,7 +78,7 @@ def test_linear_perturbation_update_matches_fresh_pme_context(lam):
                   Atom("B", 1, NonBondedParams(_Q0[1], _SIGMA, _EPS))]
     atomsTo = [Atom("A", 0, NonBondedParams(_Q1[0], _SIGMA, _EPS)),
                 Atom("B", 1, NonBondedParams(_Q1[1], _SIGMA, _EPS))]
-    LinearPerturbation().apply(nonbonded, atomsFrom, atomsTo, lam)
+    writeInterpolated(nonbonded, atomsFrom, atomsTo, lam)
     nonbonded.updateParametersInContext(context)
     energy_updated = (context.getState(getEnergy=True).getPotentialEnergy()
                       .value_in_unit(u.kilojoule_per_mole))

@@ -264,6 +264,11 @@ class ProtonationState:
         return [atom.name for atom in self.atoms]
 
 
+def _isHydrogen(name: str) -> bool:
+    """Whether the atom of this name is a hydrogen: the name begins with an H, after any digits (``"1HD1"``)."""
+    return name.lstrip("0123456789")[:1].upper() == "H"
+
+
 def _toggling_protons(old_state: ProtonationState,
                       new_state: ProtonationState) -> List[Tuple[str, int]]:
     """
@@ -271,7 +276,8 @@ def _toggling_protons(old_state: ProtonationState,
 
     A proton "toggles" when its partial charge switches between zero (deprotonated dummy,
     ``n_i = 0``) and non-zero (real proton, ``n_i = 1``). A transition can toggle more than
-    one proton: a histidine HID<->HIE tautomerization swaps both HD1 and HE2.
+    one proton: a histidine HID<->HIE tautomerization swaps both HD1 and HE2. A heavy atom that
+    comes to zero charge in one of the states is no proton.
 
     Parameters
     ----------
@@ -288,7 +294,7 @@ def _toggling_protons(old_state: ProtonationState,
     new_charges = {atom.name: atom.nonbondedParams.charge for atom in new_state.atoms}
 
     toggling: List[Tuple[str, int]] = []
-    for name in sorted(old_charges.keys() & new_charges.keys()):
+    for name in sorted(filter(_isHydrogen, old_charges.keys() & new_charges.keys())):
         old_zero = old_charges[name] == 0
         new_zero = new_charges[name] == 0
         if old_zero != new_zero:
@@ -298,16 +304,16 @@ def _toggling_protons(old_state: ProtonationState,
 
 def _toggling_names(site: Any) -> List[str]:
     """
-    The names of the atoms that toggle between some two states of a site, sorted: every name
+    The names of the protons that toggle between some two states of a site, sorted: every name
     :func:`_toggling_protons` can report for it, and so every name the acceptance can ask a pKa
-    and a reference energy for (an atom that is without charge in one state and charged in
+    and a reference energy for (a hydrogen that is without charge in one state and charged in
     another).
     """
     without, charged = set(), set()
     for state in site.protonationStates:
         for atom in state.atoms:
             (without if atom.nonbondedParams.charge == 0 else charged).add(atom.name)
-    return sorted(without & charged)
+    return sorted(filter(_isHydrogen, without & charged))
 
 
 #: What AMBER calls a side chain with its titratable proton and without it, by the name of its template.
@@ -389,34 +395,9 @@ class TitrationSite:
         Returns
         -------
         list of str
-            Names of the toggling hydrogens (unordered).
+            Names of the toggling hydrogens, sorted.
         """
-        charge_state = {}
-        result = set()
-
-        for state in self.protonationStates:
-            for atom in state.atoms:
-                name = atom.name
-                charge = atom.nonbondedParams.charge
-
-                if name not in charge_state:
-                    charge_state[name] = {"zero": False, "nonzero": False}
-
-                if charge == 0:
-                    charge_state[name]["zero"] = True
-                else:
-                    charge_state[name]["nonzero"] = True
-
-                # A titratable proton both toggles (charge-free dummy <-> real proton) AND is a
-                # hydrogen. Require the hydrogen name -- after any leading digits, e.g. the "1" in
-                # "1HD1" -- so a heavy atom whose charge merely happens to reach exactly 0.0 in some
-                # state is not misreported as a titratable proton (which would corrupt the pH-bias
-                # and macrostate logic that consume this list).
-                if (charge_state[name]["zero"] and charge_state[name]["nonzero"]
-                        and name.lstrip("0123456789")[:1].upper() == "H"):
-                    result.add(name)
-
-        return list(result)
+        return _toggling_names(self)
 
     def getAtomNames(self) -> List[str]:
         """

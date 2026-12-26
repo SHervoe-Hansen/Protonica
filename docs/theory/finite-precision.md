@@ -169,7 +169,8 @@ because it is not a property the method possesses or requires.
 
 ```{seealso}
 The switching propagator and its constraint handling are in {mod}`protonica.integrator`. The snapshot,
-restore, and momentum-flip machinery is in {mod}`protonica.ncmc`. The timestep and the switch length are
-set through the driver (see {doc}`../guide/titration-settings`). The precision is a platform property, mixed
+restore, and momentum-flip machinery is in {mod}`protonica.ncmc`. The switch length is the engine's
+(see {doc}`../guide/titration-settings`), and its time step is that of the integrator the script made.
+The precision is a platform property, mixed
 unless another is named when the simulation is built ({ref}`Running constant-pH MD <platform-and-precision>`).
 ```

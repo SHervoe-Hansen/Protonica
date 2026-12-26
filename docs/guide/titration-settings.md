@@ -264,10 +264,13 @@ The health of a run is read from the acceptance rate of
 consult. A low rate usually means the switch dissipates too much work for the
 compute spent, and lengthening the switch is the lever to raise it. A rate that remains low even for a
 generous switch is more often a sign that the reference energy is incorrect for the force field in use,
-which is a calibration question (see {doc}`calibration`). When a rejected move restores the previous
-state, the engine's `rejectionVelocities` decides what happens to the velocities. The default,
-`"reverse"`, flips the momenta, whereas `"reinitialize"` redraws them from the Maxwell-Boltzmann
-distribution.
+which is a calibration question (see {doc}`calibration`).
+
+What becomes of the velocities when a move is decided is the engine's `rejectionVelocities`. The default,
+`"reverse"`, flips the momenta of a rejected move and leaves those of an accepted one. `"reinitialize"`
+draws new velocities from the Maxwell-Boltzmann distribution after every move, an accepted one too: from
+some velocities a switch is accepted more often than from others, and new ones after the rejected moves
+alone would leave the populations of the states wrong.
 
 (inherent-pka-prescreen)=
 ## Pre-screening on the inherent pKa
@@ -366,9 +369,8 @@ visited, which state each proposes and whether a move is accepted, is drawn from
 own generator, {attr}`sim.random <protonica.cphsimulation.CpHSimulation.random>` (a
 `random.Random`). The dynamics take a random number seed derived from it, which the simulation puts
 on the structural integrator, on the switching propagator, on an Andersen thermostat and on a
-barostat, wherever the script set none. The velocities redrawn after a rejected move under
-`rejectionVelocities="reinitialize"` are seeded from `sim.random` as well, each redraw with a seed
-of its own.
+barostat, wherever the script set none. The velocities that `rejectionVelocities="reinitialize"` draws
+after every move are seeded from `sim.random` as well, each draw with a seed of its own.
 
 Three things are drawn outside the simulation, and `seed=` does not reach them:
 

@@ -40,7 +40,7 @@ from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import NCMC_INTEGRATOR_INDEX, createCpHMDIntegrator, ncmcOnDeviceSwitch
 from protonica.modeller import CpHModeller
-from protonica.ncmc import LinearPerturbation, NCMCDriver, PropagationKernel, NCMCEngine
+from protonica.ncmc import NCMCDriver, PropagationKernel, NCMCEngine
 from protonica.moves import Proposal
 from protonica.referenceenergies import ReferenceEnergies
 from protonica.calibration import (
@@ -50,6 +50,7 @@ from protonica.calibration import (
     identifyTransformations,
 )
 from ._amber_inputs import amber_input
+from ._direct_writes import writeInterpolated
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _XML = os.path.join(_ROOT, "protonica", "data", "amber10-constph.xml")
@@ -268,8 +269,8 @@ def _fresh_context_energy_in_state(system, positions, site, stateIndex, platform
     Deserializes a clean copy of the system, zeroes the default of every offset global (registration
     set them to encode the state each site was in at build time, which need not be the reference),
     writes the state's charges/1-4s straight into the NonbondedForce base parameters via
-    ``LinearPerturbation`` (from the reference state 0), and reads the energy on a fresh Context --
-    so the effective parameters are exactly the state's, reached without driving any global.
+    :func:`~protonica.tests._direct_writes.writeInterpolated`, and reads the energy on a fresh
+    Context -- so the effective parameters are exactly the state's, reached without driving any global.
     """
     clean = mm.XmlSerializer.deserialize(mm.XmlSerializer.serialize(system))
     for force in clean.getForces():
@@ -280,9 +281,8 @@ def _fresh_context_energy_in_state(system, positions, site, stateIndex, platform
     nonbonded = next(f for f in clean.getForces() if isinstance(f, mm.NonbondedForce))
     reference = site.protonationStates[0]
     target = site.protonationStates[stateIndex]
-    LinearPerturbation().apply(nonbonded, reference.atoms, target.atoms, 1.0,
-                               reference.exceptions, target.exceptions,
-                               ignoreOffsets=True)        # every global is zero: base is what runs
+    writeInterpolated(nonbonded, reference.atoms, target.atoms, 1.0,
+                      reference.exceptions, target.exceptions)     # every global is zero: base is what runs
     context = mm.Context(clean, mm.VerletIntegrator(1.0 * u.femtoseconds), platform,
                          {"Precision": precision})
     context.setPositions(positions)

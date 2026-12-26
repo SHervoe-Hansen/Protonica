@@ -6,7 +6,6 @@ The module was previously exercised only transitively; these tests pin the work 
 directly:
 - WorkAccumulator bookkeeping,
 - cache/restore of the Context,
-- LinearPerturbation charge/LJ interpolation (endpoints, midpoint, guards),
 - the lambda schedule,
 - NCMCDriver.run -- including the exact identity that with NO propagation the accumulated
   work telescopes to Delta U = U(final) - U(initial),
@@ -26,9 +25,9 @@ from protonica.ncmc import (
     suspendBarostats,
     suspendThermostats,
     WorkAccumulator,
-    LinearPerturbation,
     PropagationKernel,
     NCMCDriver,
+    NCMCEngine,
     NCMCMove,
     leapfrogKick,
     leapfrogReversedVelocities,
@@ -42,6 +41,7 @@ from protonica.titration_data import (
     Atom, NonBondedParams, ProtonationState, TitrationSite,
 )
 from protonica.moves import Proposal, MoveSet
+from protonica.tests._direct_writes import writeInterpolated
 from protonica.tests._one_water import bundledEnergies
 from protonica.tests._seeds import seedIntegrators
 
@@ -176,25 +176,23 @@ def _velocities(ctx):
 
 def _potential(ctx, nb, atoms, lam):
     """Set the nonbonded params to a single alchemical state and return the potential energy."""
-    LinearPerturbation().apply(nb, atoms, atoms, lam)   # atomsFrom == atomsTo -> just writes them
+    writeInterpolated(nb, atoms, atoms, lam)            # from == to: just writes them
     nb.updateParametersInContext(ctx)
     return ctx.getState(getEnergy=True).getPotentialEnergy()
 
 
 def _linear_apply_at(ctx, nb, a_from, a_to):
     """
-    Build the ``applyAt(lam)`` closure the driver now expects, backed by ``LinearPerturbation``.
+    Build the ``applyAt(lam)`` closure that the driver expects, with direct writes behind it.
 
-    The driver no longer knows how a switch is realized; the caller supplies a closure that puts
-    the system at fraction ``lam`` of the switch. Here we drive it the direct-write way
+    The driver does not know how a switch is realized; the caller supplies a closure that puts
+    the system at fraction ``lam`` of the switch. Here it writes the parameters into the force
     (``setParticleParameters`` + ``updateParametersInContext``), which is exactly the linear
     interpolation the driver tests want and keeps them independent of the offset machinery
     (offsets are exercised through :class:`NCMCMove` below and in test_offsets.py).
     """
-    pert = LinearPerturbation()
-
     def applyAt(lam):
-        pert.apply(nb, a_from, a_to, lam)
+        writeInterpolated(nb, a_from, a_to, lam)
         nb.updateParametersInContext(ctx)
 
     return applyAt
@@ -402,62 +400,6 @@ def test_suspend_thermostats_without_a_thermostat_is_a_noop():
     _, _, _, ctx = _two_charge_context()
     with suspendThermostats(ctx) as suspended:
         assert suspended == []
-
-
-# ---------------------------------------------------------------------------
-# LinearPerturbation
-# ---------------------------------------------------------------------------
-
-def test_linear_perturbation_endpoints_and_midpoint():
-    system = mm.System()
-    nb = mm.NonbondedForce()
-    system.addParticle(1.0)
-    nb.addParticle(0.0, 0.0, 0.0)
-    system.addForce(nb)
-    a_from = [_atom("H", 0, 0.0, 0.2, 0.4)]
-    a_to = [_atom("H", 0, 1.0, 0.4, 0.8)]
-    pert = LinearPerturbation()
-
-    pert.apply(nb, a_from, a_to, lam=0.0)
-    q, s, e = nb.getParticleParameters(0)
-    assert q.value_in_unit(u.elementary_charge) == pytest.approx(0.0)
-    assert s.value_in_unit(u.nanometer) == pytest.approx(0.2)
-
-    pert.apply(nb, a_from, a_to, lam=1.0)
-    q, s, e = nb.getParticleParameters(0)
-    assert q.value_in_unit(u.elementary_charge) == pytest.approx(1.0)
-    assert s.value_in_unit(u.nanometer) == pytest.approx(0.4)
-
-    pert.apply(nb, a_from, a_to, lam=0.5)
-    q, s, e = nb.getParticleParameters(0)
-    assert q.value_in_unit(u.elementary_charge) == pytest.approx(0.5)      # (1-l)*0 + l*1
-    assert s.value_in_unit(u.nanometer) == pytest.approx(0.3)              # midpoint of 0.2, 0.4
-    assert e.value_in_unit(u.kilojoule_per_mole) == pytest.approx(0.6)     # midpoint of 0.4, 0.8
-
-
-def test_linear_perturbation_size_mismatch_raises():
-    nb = mm.NonbondedForce()
-    with pytest.raises(ValueError):
-        LinearPerturbation().apply(nb, [_atom("H", 0, 0.0)],
-                                   [_atom("H", 0, 1.0), _atom("X", 1, 1.0)], 0.5)
-
-
-def test_linear_perturbation_index_mismatch_raises():
-    nb = mm.NonbondedForce()
-    with pytest.raises(ValueError):
-        LinearPerturbation().apply(nb, [_atom("H", 0, 0.0)], [_atom("H", 1, 1.0)], 0.5)
-
-
-def test_linear_perturbation_unbound_index_raises():
-    # An atom with index None (never bound to a system) must raise a clear error, not pass
-    # None to setParticleParameters.
-    system = mm.System()
-    nb = mm.NonbondedForce()
-    system.addParticle(1.0)
-    nb.addParticle(0.0, 0.0, 0.0)
-    system.addForce(nb)
-    with pytest.raises(RuntimeError):
-        LinearPerturbation().apply(nb, [_atom("H", None, 0.0)], [_atom("H", None, 1.0)], 0.5)
 
 
 # ---------------------------------------------------------------------------
@@ -1134,6 +1076,90 @@ def test_a_structural_integrator_that_is_not_leapfrog_gets_the_plain_flip():
     move = NCMCMove(ctx, integ, _LAMBDAS_STUB)
     v = np.array([[1.0, -2.0, 0.5]]) * u.nanometer / u.picosecond
     assert np.array_equal(move._reversed(v).value_in_unit(u.nanometer / u.picosecond), -np.array([[1.0, -2.0, 0.5]]))
+
+
+@pytest.mark.parametrize("decided", ["accept", "reject"])
+def test_ncmc_move_reinitializes_the_velocities_whatever_is_decided(decided):
+    # From some velocities a switch is accepted more often than from others. New ones after the
+    # rejected moves alone leave that in the populations (see the test of those below).
+    import random
+    _, nb, integ, ctx, lambdas, move = _offset_move_context(
+        stepsPerSegment=6, rejectionVelocities="reinitialize", temperature=300 * u.kelvin, rng=random.Random(3))
+    start = _positions(ctx).copy()
+    proposal = Proposal(sites=[0], oldStates=[0], newStates=[1])
+    _, cached = move.run(proposal)
+    end = _positions(ctx).copy()
+    if decided == "accept":
+        move.accept(proposal, cached)
+    else:
+        move.reject(cached)
+    drawn = _velocities(ctx).copy()
+    ctx.setVelocitiesToTemperature(300 * u.kelvin, random.Random(3).randrange(1, 2**31))    # the generator's first
+    assert np.array_equal(drawn, _velocities(ctx))
+    assert np.array_equal(_positions(ctx), end if decided == "accept" else start)
+
+
+def _exact_occupancy_simulation(engine, seed):
+    """
+    A site of two states with one mobile charge in a harmonic well beside it, and the exact probability
+    of its protonated state, from a numerical integral over the distance of the two.
+    """
+    import math
+    import openmm.app as app
+    from protonica.referenceenergies import ReferenceEnergies
+    T, k, distance, mobile, bias, coulomb = 300.0, 2500.0, 0.6, 0.9, 1.2, 138.93545764438198
+    charges = (0.325, -0.325)
+    kT = (u.MOLAR_GAS_CONSTANT_R * T * u.kelvin).value_in_unit(u.kilojoule_per_mole)
+    r = np.linspace(0.05, 1.3, 40001)
+    weight = r * np.exp(-(r - distance) ** 2 * k / (2 * kT))                # (the angles are integrated out)
+    lennardJones = 2.0 * ((0.25 / r) ** 12 - (0.25 / r) ** 6)
+    free = [-kT * math.log(np.sum(weight * np.exp(-(coulomb * q * mobile / r + lennardJones) / kT)) / np.sum(weight))
+            for q in charges]
+
+    system, top = mm.System(), app.Topology()
+    chain, nb = top.addChain(), mm.NonbondedForce()
+    cys, water = top.addResidue("CYS", chain), top.addResidue("HOH", chain)
+    for name, element, residue in (("SG", app.element.sulfur, cys), ("HG", app.element.hydrogen, cys),
+                                   ("O", app.element.oxygen, water)):
+        top.addAtom(name, element, residue)
+    for mass, parameters in ((0.0, (0, 0.1, 0)), (0.0, (0, 0.1, 0)), (2.0, (mobile, 0.25, 0.5))):
+        system.addParticle(mass)
+        nb.addParticle(*parameters)
+    nb.addException(0, 1, 0, 0.1, 0)
+    well = mm.CustomExternalForce(f"0.5*{k}*((x-{distance})^2+y^2+z^2)")
+    well.addParticle(2, [])
+    system.addForce(nb)
+    system.addForce(well)
+    site = TitrationSite(residueIndex=0, residueName="CYS", currentState=0, protonationStates=[
+        ProtonationState(atoms=[_atom("SG", 0, q, 0.25, 0.5), _atom("HG", 1, h, 0.1, 0.0)], protonCount=count)
+        for count, (q, h) in enumerate(zip(charges, (0.0, 1e-9)))])
+    # The bundled pKa of cysteine is 8.5: at pH 9 this reference makes the protonated state cost 1.2 kT.
+    reference = free[0] - free[1] + bias * kT - math.log(10) * kT * 0.5
+    sim = CpHSimulation(top, system, mm.LangevinMiddleIntegrator(T, 1.0, 0.002), [site], pH=9.0, seed=seed,
+                        moveSet=MoveSet(pairProbability=0.0), engine=engine,
+                        referenceEnergies=ReferenceEnergies({"CYS": reference}),
+                        platform=mm.Platform.getPlatformByName("Reference"))
+    sim.context.setPositions([(0, 0, 0), (0, 0, 0.1), (distance, 0, 0)])
+    sim.context.setVelocitiesToTemperature(T, 1)
+    return sim, 1 / (1 + math.exp(bias))
+
+
+@pytest.mark.stochastic
+@pytest.mark.parametrize("rejectionVelocities", ["reverse", "reinitialize"])
+def test_the_populations_are_the_exact_ones_whatever_the_velocities_do(rejectionVelocities):
+    # Four of five moves are rejected here, and the velocities live on between the moves: with new ones
+    # after the rejections alone, the protonated state has 0.32 of the time instead of 0.23.
+    sim, exact = _exact_occupancy_simulation(
+        NCMCEngine(perturbationSteps=10, propagationSteps=4, rejectionVelocities=rejectionVelocities), seed=11)
+    sweeps, blocks = 12000, 30
+    occupied = np.zeros(sweeps)
+    for i in range(sweeps):
+        sim.step(5)
+        sim.titrate()
+        occupied[i] = sim.titrationSites[0].currentState
+    means = occupied.reshape(blocks, -1).mean(axis=1)
+    error = means.std(ddof=1) / np.sqrt(blocks)
+    assert error < 0.016 and abs(means.mean() - exact) < 4 * error
 
 
 def test_ncmc_move_reject_reinitializes_velocities():

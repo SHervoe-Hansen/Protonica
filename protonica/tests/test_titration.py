@@ -348,6 +348,19 @@ def test_toggling_protons_identifies_added_and_removed():
     assert _toggling_protons(hid, hie) == [("HD1", -1), ("HE2", 1)]   # HD1 removed, HE2 added
 
 
+def test_a_heavy_atom_without_charge_in_one_state_is_no_proton():
+    # A force field may give a carbon a charge of exactly zero in one of the states. Taken for a
+    # proton, it was asked a pKa and a reference energy for, and doubled the bias of the move.
+    from protonica.calibration import identifyTransformations
+    from protonica.titration_data import _toggling_names
+    without = _pstate({"OD1": -0.8, "CG": 0.0, "HD11": 0.0}, 0)
+    with_one = _pstate({"OD1": -0.6, "CG": 0.3, "HD11": 0.3}, 1)
+    site = TitrationSite(residueIndex=0, residueName="AS4", protonationStates=[without, with_one], currentState=0)
+    assert _toggling_protons(without, with_one) == [("HD11", 1)]
+    assert _toggling_names(site) == site.getTitratableHydrogens() == ["HD11"]
+    assert identifyTransformations(site, ["default"])[0].toggling == ("HD11",)
+
+
 def test_protonation_bias_single_deprotonation():
     site = TitrationSite(residueIndex=0, residueName="AS4", currentState=0,
                          protonationStates=[_pstate({"HD11": 0.4}, 1), _pstate({"HD11": 0.0}, 0)])

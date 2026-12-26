@@ -228,7 +228,8 @@ from the detailed balance above.
 
 Two requirements complete the picture. First, a rejected move returns the system to the
 momentum-reversed starting point rather than discarding the switch, which is the reason the default
-protocol reverses the momenta on rejection. Second, the titrating residues are held fixed during the
+protocol reverses the momenta on rejection. (New velocities from the Maxwell-Boltzmann distribution do as
+well, but only if they are drawn after the accepted moves too.) Second, the titrating residues are held fixed during the
 switch, so the neighbor geometry that defines the proposal is identical in the forward and reverse
 directions, keeping the proposal ratio symmetric as assumed in the {doc}`acceptance criterion
 <acceptance-criterion>`.
@@ -236,6 +237,7 @@ directions, keeping the proposal ratio symmetric as assumed in the {doc}`accepta
 ```{seealso}
 The deterministic switch integrator and its momentum handling are in {mod}`protonica.integrator`. The
 protocol and the work accumulator are in {mod}`protonica.ncmc`, and the parameter path they drive is
-delivered by {mod}`protonica.offsets` (see {doc}`parameter offsets <parameter-offsets>`). The velocity
-treatment on rejection is the engine's `rejectionVelocities` (see {doc}`../guide/titration-settings`).
+delivered by {mod}`protonica.offsets` (see {doc}`parameter offsets <parameter-offsets>`). What becomes of
+the velocities when a move is decided is the engine's `rejectionVelocities`
+(see {doc}`../guide/titration-settings`).
 ```

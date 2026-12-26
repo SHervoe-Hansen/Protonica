@@ -560,7 +560,7 @@ class TitrationManager:
         position-independent, and the neighbor pairing reads only geometry (never the protonation
         state), so with the titratable residues frozen the neighbor graph -- and thus each pair's
         formation probability -- is identical forward and reverse and cancels in the acceptance
-        (PairTransferMove keeps ``log_q = 0``).
+        (PairTransferMove's ``log_q`` has no term for it).
 
         With ``freeze=None`` nothing is pinned and that last argument lapses, so a transfer may
         no longer be proposed; :meth:`_checkProposalsAgainstFreeze` enforces it on every sweep.
@@ -748,8 +748,9 @@ class TitrationManager:
 
         where ``Delta U`` is the accumulated NCMC work, the sum (via :func:`protonationBias`)
         runs over every titratable proton whose charge toggles (``nu_i = n'_i - n_i``), and the
-        proposal log-densities cancel (``log_q = 0``) for the balanced SingleSiteMove /
-        PairTransferMove. The pKa term carries the experimental protonation reaction; the
+        proposal log-densities ``ln q`` are the proposal's (equal for a SingleSiteMove; those of a
+        PairTransferMove differ where a site has another number of tautomers after the transfer than
+        before it, as histidine has). The pKa term carries the experimental protonation reaction; the
         reference term ``Delta G_ref(A-,i)`` is the model-compound deprotonation free energy.
 
         Parameters

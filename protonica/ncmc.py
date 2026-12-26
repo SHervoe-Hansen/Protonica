@@ -59,7 +59,7 @@ from .integrator import (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX, NCMC_FRICTI
                          FREEZE_SELECTIONS, LATE_VIRTUAL_SITE_PLATFORMS, hasVirtualSites, isOwnPropagator,
                          SEGMENT_ORDER_PERTURB_FIRST, SEGMENT_ORDER_SYMMETRIC,
                          armNCMCSwitch, ncmcOnDeviceSwitch, readNCMCWork, splitPropagation)
-from .titration_data import Atom, ExceptionParams
+
 # ============================================================
 # Utility helpers
 # ============================================================
@@ -227,8 +227,8 @@ def suspendBarostats(context: mm.Context) -> Iterator[List[mm.Force]]:
     * The volume move rescales the centroid of every molecule, including the atoms the NCMC
       propagator's freeze mask pins (see :func:`protonica.integrator.setFrozenAtoms`). The
       titrating residues would then move mid-switch, and with them the inter-site geometry that
-      makes each proposal's formation probability identical forward and reverse
-      (``PairTransferMove``'s ``log_q = 0``).
+      makes each proposal's formation probability identical forward and reverse (``PairTransferMove``
+      reports no term for it).
     * :class:`NCMCDriver` accumulates the protocol work as the potential-energy change at fixed
       coordinates alone. It carries no ``P dV`` or ``N kT ln(V'/V)`` term, so work accumulated
       across a box change would not be the work the acceptance criterion expects.
@@ -398,181 +398,6 @@ class WorkAccumulator:
     def reset(self) -> None:
         """Reset accumulated work to zero."""
         self.W = 0.0 * u.kilojoule_per_mole
-
-
-# ============================================================
-# Perturbation implementation
-# ============================================================
-
-class LinearPerturbation:
-    """
-    Apply linear interpolation of particle parameters.
-
-    This class implements the standard alchemical interpolation
-
-        q(λ) = (1 − λ) q₀ + λ q₁
-
-    and optionally performs linear interpolation of Lennard-Jones
-    parameters.
-
-    The same linear interpolation is applied to any scaled 1-4 non-bonded exceptions
-    that involve the titrating atoms, so the 1-4 electrostatics/LJ track the particle
-    charges along the switch. Interpolating the endpoint exception parameters is exact
-    at both endpoints (so the sampled distribution is unaffected) and coincides with
-    interpolating the underlying charges whenever only one partner of the pair titrates
-    -- the common case; when both partners titrate the paths differ only by a
-    correctness-neutral quadratic term that affects protocol-work variance alone.
-
-    Notes
-    -----
-    - Particle parameters and scaled 1-4 exceptions are modified.
-    - The OpenMM ``NonbondedForce`` must be updated with
-
-          nonbonded.updateParametersInContext(context)
-
-      after applying the perturbation.
-    """
-
-    def apply(
-            self,
-            nonbonded: mm.NonbondedForce,
-            atomsFrom: List[Atom],
-            atomsTo: List[Atom],
-            lam: float = 0.0,
-            exceptionsFrom: Optional[List[ExceptionParams]] = None,
-            exceptionsTo: Optional[List[ExceptionParams]] = None,
-            ignoreOffsets: bool = False,
-    ) -> None:
-        """
-        Apply interpolated nonbonded parameters for a given λ.
-
-        Charge, sigma, and epsilon are linearly interpolated per atom between
-        the ``atomsFrom`` state (λ=0) and the ``atomsTo`` state (λ=1) and
-        written into ``nonbonded`` in place. The caller must then call
-        ``nonbonded.updateParametersInContext(context)`` to push the change to
-        the Context.
-
-        Parameters
-        ----------
-        nonbonded : openmm.NonbondedForce
-            Force whose particle parameters are updated in place.
-        atomsFrom : list[Atom]
-            Atoms of the initial state (topology indices + nonbonded params).
-        atomsTo : list[Atom]
-            Atoms of the target state; must align 1:1 with ``atomsFrom`` by index.
-        lam : float, default=0.0
-            Interpolation parameter (0 ≤ λ ≤ 1).
-        exceptionsFrom : list[ExceptionParams], optional
-            Scaled 1-4 exceptions of the initial state. When given (together with
-            ``exceptionsTo``) each exception's ``chargeProd``/``sigma``/``epsilon`` is
-            linearly interpolated and written via ``setExceptionParameters``. Omit (or pass
-            ``None``) to interpolate particle parameters only.
-        exceptionsTo : list[ExceptionParams], optional
-            Scaled 1-4 exceptions of the target state; must align 1:1 with
-            ``exceptionsFrom`` by exception index.
-        ignoreOffsets : bool, default=False
-            Write the base parameters although ``nonbonded`` carries parameter offsets. Correct only
-            for a Context whose ``protonica_lambda_`` globals are all zero; their defaults encode the
-            state each site was registered in, so zero them on a copy first.
-
-        Raises
-        ------
-        ValueError
-            If ``atomsFrom`` and ``atomsTo`` differ in length, a paired atom's index does
-            not match, or the exception lists differ in length or exception index.
-        RuntimeError
-            If an atom has no topology index (its state was never bound to a system), or if
-            ``nonbonded`` carries parameter offsets and ``ignoreOffsets`` is ``False``.
-        """
-
-        # --------------------------
-        # Sanity checks
-        # --------------------------
-        if not ignoreOffsets and (nonbonded.getNumParticleParameterOffsets()
-                                   or nonbonded.getNumExceptionParameterOffsets()):
-            raise RuntimeError(
-                "LinearPerturbation writes base parameters, but this NonbondedForce carries "
-                "parameter offsets (ProtonationLambdas.register): the Context evaluates "
-                "base + sum(global * offset), so a base write lands on the intended parameters only "
-                "while every global of the site is zero, and the custom forces of protonica.stateterms "
-                "do not follow it. Drive the switch with ProtonationLambdas.interpolated / "
-                "setState instead, or pass ignoreOffsets=True on a copy whose protonica_lambda_ "
-                "globals you have zeroed (their defaults encode the state each site was registered "
-                "in).")
-        if len(atomsFrom) != len(atomsTo):
-            raise ValueError(
-                f"atomsFrom ({len(atomsFrom)}) and atomsTo ({len(atomsTo)}) size mismatch"
-            )
-
-        for a, b in zip(atomsFrom, atomsTo):
-            if a.index != b.index:
-                raise ValueError(
-                    f"Atom index mismatch: {a.index} != {b.index}"
-                )
-
-        # --------------------------
-        # Apply interpolation
-        # --------------------------
-        for atom_from, atom_to in zip(atomsFrom, atomsTo):
-            index = atom_from.index
-            if index is None:
-                raise RuntimeError(
-                    f"Atom {atom_from.name!r} has no topology index; its protonation state "
-                    f"was never bound to a topology. Take the sites from CpHModeller.getTitrationSites()."
-                )
-
-            charge_from = atom_from.nonbondedParams.charge
-            charge_to = atom_to.nonbondedParams.charge
-
-            charge = (1 - lam) * charge_from + lam * charge_to
-
-            sigma_from = atom_from.nonbondedParams.sigma
-            sigma_to = atom_to.nonbondedParams.sigma
-
-            epsilon_from = atom_from.nonbondedParams.epsilon
-            epsilon_to = atom_to.nonbondedParams.epsilon
-
-            sigma = (1 - lam) * sigma_from + lam * sigma_to
-            epsilon = (1 - lam) * epsilon_from + lam * epsilon_to
-
-            nonbonded.setParticleParameters(
-                index,
-                charge,
-                sigma,
-                epsilon,
-            )
-
-        # --------------------------
-        # Interpolate scaled 1-4 exceptions (if provided)
-        # --------------------------
-        if exceptionsFrom is None or exceptionsTo is None:
-            return
-
-        if len(exceptionsFrom) != len(exceptionsTo):
-            raise ValueError(
-                f"exceptionsFrom ({len(exceptionsFrom)}) and exceptionsTo "
-                f"({len(exceptionsTo)}) size mismatch"
-            )
-
-        for exc_from, exc_to in zip(exceptionsFrom, exceptionsTo):
-            if exc_from.exceptionIndex != exc_to.exceptionIndex:
-                raise ValueError(
-                    f"Exception index mismatch: {exc_from.exceptionIndex} != "
-                    f"{exc_to.exceptionIndex}"
-                )
-
-            charge_prod = (1 - lam) * exc_from.chargeProduct + lam * exc_to.chargeProduct
-            sigma = (1 - lam) * exc_from.sigma + lam * exc_to.sigma
-            epsilon = (1 - lam) * exc_from.epsilon + lam * exc_to.epsilon
-
-            nonbonded.setExceptionParameters(
-                exc_from.exceptionIndex,
-                exc_from.particle1,
-                exc_from.particle2,
-                charge_prod,
-                sigma,
-                epsilon,
-            )
 
 
 # ============================================================
@@ -938,8 +763,9 @@ class NCMCEngine:
         atom. Without a topology a simulation has nothing to resolve the selection against, and
         nothing is held fixed.
     rejectionVelocities : {"reverse", "reinitialize"}, default="reverse"
-        What a rejected move does to the velocities: reverse them (the momentum flip of NCMC), or
-        draw them afresh from the Maxwell-Boltzmann distribution (see :meth:`NCMCMove.reject`).
+        How the moves leave the velocities in equilibrium: a rejected move reverses them (the momentum
+        flip of NCMC), or every move, an accepted one too, draws new ones from the Maxwell-Boltzmann
+        distribution (see :meth:`NCMCMove.reject`).
     segmentOrder : str, optional
         Where in a segment the perturbation sits, :data:`~protonica.integrator.SEGMENT_ORDER_SYMMETRIC`
         (the default: half the propagation before it and half after) or
@@ -1034,7 +860,7 @@ class NCMCEngine:
 
     @property
     def rejectionVelocities(self) -> str:
-        """What a rejected move does to the velocities, ``"reverse"`` or ``"reinitialize"``."""
+        """How the moves leave the velocities in equilibrium, ``"reverse"`` or ``"reinitialize"``."""
         return self._rejectionVelocities
 
     @property
@@ -1104,8 +930,8 @@ class NCMCMove:
     Execute a single NCMC protonation-state proposal.
 
     This class acts as the interface between the titration module and the NCMC switching
-    protocol. On a REJECTED move it also applies the velocity protocol required to keep the
-    nonequilibrium candidate Monte Carlo chain in detailed balance (see :meth:`reject`).
+    protocol. When a move is decided it also applies the velocity protocol required to keep the
+    nonequilibrium candidate Monte Carlo chain in equilibrium (see :meth:`reject`).
 
     Parameters
     ----------
@@ -1120,10 +946,10 @@ class NCMCMove:
     driver : NCMCDriver, optional
         The switching-protocol driver; a default :class:`NCMCDriver` is created if omitted.
     rejectionVelocities : {"reverse", "reinitialize"}, default="reverse"
-        How velocities are handled when a move is REJECTED (see :meth:`reject`).
-        ``"reverse"`` flips the cached momenta -- the standard NCMC momentum flip;
-        ``"reinitialize"`` redraws them from the Maxwell-Boltzmann distribution, a velocity
-        Gibbs move that makes the flip unnecessary (and requires ``temperature``).
+        The velocity protocol (see :meth:`reject`). ``"reverse"`` flips the cached momenta when a move
+        is REJECTED -- the standard NCMC momentum flip; ``"reinitialize"`` draws new ones from the
+        Maxwell-Boltzmann distribution after every move, accepted or rejected, a velocity Gibbs move
+        that makes the flip unnecessary (and requires ``temperature``).
     temperature : openmm.unit.Quantity, optional
         Target temperature for the ``"reinitialize"`` Maxwell-Boltzmann draw. Required, and
         only used, when ``rejectionVelocities == "reinitialize"``.
@@ -1342,18 +1168,29 @@ class NCMCMove:
         integrator as ``v - dt F(x)/2m``, with the forces at the end point in the new state (nothing to
         do when no conversion took place: another structural integrator, or a thermostatted propagator,
         whose velocities are half-step ones already); :meth:`run` already left the Context in the
-        switched state.
+        switched state. Under ``rejectionVelocities="reinitialize"`` the velocities are drawn anew
+        instead, as after a rejection (:meth:`reject` says why).
 
         :class:`~protonica.titration.TitrationManager` finishes every accepted move this way, whichever
         engine ran it (the hybrid move applies its move here). Code that runs a switch and keeps its end
         point must call it too.
         """
         self._reversal = None
-        if self._converted:
-            self._converted = False
+        converted, self._converted = self._converted, False
+        if self.rejectionVelocities == "reinitialize":
+            self._redrawVelocities()
+        elif converted:
             velocities = (self.context.getState(getVelocities=True).getVelocities(asNumpy=True)
                           .value_in_unit(u.nanometer / u.picosecond))
             self._set_velocities((velocities - 0.5 * self._kick()) * (u.nanometer / u.picosecond))
+
+    def _redrawVelocities(self) -> None:
+        """New velocities from the Maxwell-Boltzmann distribution. Each draw takes a seed of its own from the
+        simulation's generator: one seed for them all would hand out the same velocities after every move."""
+        if self.rng is None:
+            self.context.setVelocitiesToTemperature(self.temperature)
+        else:
+            self.context.setVelocitiesToTemperature(self.temperature, self.rng.randrange(1, 2**31))
 
     def reject(self, cachedState):
         """
@@ -1377,8 +1214,11 @@ class NCMCMove:
           move took); for any other integrator, ``-v_0``. The result is projected onto the
           constraints.
         * ``"reinitialize"`` -- redrawn from the Maxwell-Boltzmann distribution at
-          ``self.temperature``. Because that distribution is symmetric in ``v``, resampling
-          makes the momentum flip unnecessary; this is a velocity Gibbs move.
+          ``self.temperature``, as :meth:`accept` does after an accepted move. New velocities after
+          every move make the momentum flip unnecessary; this is a velocity Gibbs move. After the
+          rejections alone they would not. From some velocities a switch is accepted more often than
+          from others, so the velocities that the accepted moves leave are not those of equilibrium,
+          and what completes them is the flip of the rejected ones.
 
         Parameters
         ----------
@@ -1397,9 +1237,5 @@ class NCMCMove:
                 self._set_velocities(reversal[1])                   # computed at x_0 before the switch
             else:
                 self._set_velocities(self._reversed(velocities))
-        elif self.rng is None:  # "reinitialize"
-            self.context.setVelocitiesToTemperature(self.temperature)   # fresh Maxwell-Boltzmann
         else:
-            # A seed of its own for every redraw, taken from the simulation's generator: one seed
-            # for them all would hand out the same velocities after every rejection.
-            self.context.setVelocitiesToTemperature(self.temperature, self.rng.randrange(1, 2**31))
+            self._redrawVelocities()

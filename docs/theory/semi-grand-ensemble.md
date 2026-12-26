@@ -91,11 +91,12 @@ fundamentally indistinguishable even once confined to discrete sites, and the fa
 swapping them between occupied sites.
 
 The momentum integrations underlying these configurational integrals contribute thermal de Broglie
-factors, but these factors are identical for every protonation state. The titratable protons are
-represented as dummy atoms of fixed mass with state-invariant bonded terms, so masses and bonded
-contributions do not change upon (de)protonation. Because they are state-invariant, these kinetic
-prefactors cancel exactly in every ratio and are dropped throughout. This is also the reason the
-reference free energy of the following pages carries no kinetic contribution.
+factors, but these factors are identical for every protonation state: they depend on the masses and the
+constraints alone, and a titratable proton keeps both when it becomes a dummy atom. The kinetic
+prefactors therefore cancel exactly in every ratio and are dropped throughout. This is also the reason
+the reference free energy of the following pages carries no kinetic contribution. What does change with
+the state belongs to the potential energy $U$: the charges, and in a force field such as `ff19sb` some
+Lennard-Jones and bonded parameters too.
 
 Substituting back, and using $N_{\mathrm{H}^+} = \sum_i n_i$ to factor the chemical-potential weight
 over sites, the semi-grand partition function becomes a sum over protonation states alone,

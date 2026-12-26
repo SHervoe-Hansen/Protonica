@@ -11,23 +11,27 @@ previous page. It is best understood as a generalization of the instantaneous ti
 
 ## A switching coordinate
 
-Introduce a switching parameter $\lambda$ that interpolates the nonbonded parameters of the titrating
-atoms from their old-state values at $\lambda = 0$ to their new-state values at $\lambda = 1$. The
-charges, for example, vary linearly,
+Introduce a switching parameter $\lambda$ that interpolates the parameters of the titrating residue from
+their old-state values at $\lambda = 0$ to their new-state values at $\lambda = 1$. The charges, for
+example, vary linearly,
 
 $$
 q(\lambda) = (1-\lambda)\,q^{(0)} + \lambda\,q^{(1)},
 $$
 
-and the Lennard-Jones and scaled 1-4 parameters vary likewise. The instantaneous titration corresponds
+and so do the scaled 1-4 terms and whatever else the force field changes with the state: nothing in
+`amber10`, some Lennard-Jones and bonded parameters in `ff19sb`. The instantaneous titration corresponds
 to the single jump $\lambda: 0 \to 1$. NCMC instead drives $\lambda$ from 0 to 1 through a sequence of
-$M$ small segments, and after each parameter update it propagates the system so that the surroundings
-can respond. Each segment consists of two operations:
+$M$ small segments, and between the parameter updates it propagates the system so that the surroundings
+can respond. A switch alternates between two operations:
 
 1. **Perturbation.** Advance $\lambda_k \to \lambda_{k+1}$ and update the parameters, holding the
    coordinates fixed at $x_k$.
 2. **Propagation.** Run a few steps of molecular dynamics at the new $\lambda_{k+1}$, relaxing the
    coordinates $x_k \to x_{k+1}$ (by default only the solvent moves, while the solute is held fixed).
+
+It begins and ends with half a propagation, so that it is the same sequence when it is read backwards.
+(`segmentOrder="perturb-first"` begins with a perturbation instead; the equations below hold for both.)
 
 ## The accumulated work
 

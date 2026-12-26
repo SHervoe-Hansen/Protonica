@@ -364,6 +364,36 @@ def _checkCompound(compound: mm.CompoundIntegrator, holdsAtoms: bool) -> None:
         refuseIntegratorInUse(compound)
 
 
+def _checkFreezeAgainstConstraints(freeze, system, topology, titrationSites):
+    """
+    Refuse a constraint between an atom that a switch holds fixed and one that it moves.
+
+    To keep the distance, the constraint would move the fixed atom as well, and by how much depends on the way that
+    the switch went: run backwards, it does not return to where it began. ``"solute"`` has no such pair, as it holds
+    every atom that is not water. ``"titratable"`` holds whole residues, and the bonds that join them to their
+    neighbours are constraints under ``AllBonds`` and ``HAngles``.
+
+    Raises
+    ------
+    ValueError
+        If there is one.
+    """
+    if topology is None or freeze != "titratable":
+        return
+    fixed = selectFrozenAtoms(topology, freeze, titrationSites=titrationSites)
+    for index in range(system.getNumConstraints()):
+        first, second, _ = system.getConstraintParameters(index)
+        if (first in fixed) != (second in fixed):
+            atoms = list(topology.atoms())
+            held, moving = (atoms[atom] for atom in ((first, second) if first in fixed else (second, first)))
+            raise ValueError(
+                f"An engine with freeze='titratable' holds the residues of the sites fixed during a switch, and a "
+                f"constraint of the System joins one of them to an atom that moves ({held.name} of {held.residue.name} "
+                f"{held.residue.id} and {moving.name} of {moving.residue.name} {moving.residue.id}). The switch could "
+                f"not be run backwards then. Make the System with constraints=HBonds, or hold the whole solute "
+                f"fixed: freeze='solute'.")
+
+
 def _checkFreezeAgainstMoveSet(freeze, moveSet):
     """Reject ``freeze=None`` when the move set can propose a geometry-dependent transfer.
 
@@ -373,8 +403,8 @@ def _checkFreezeAgainstMoveSet(freeze, moveSet):
     MoveSet pairs sites for a proton transfer on the minimum distance between their titrating
     hydrogens, and that pairing probability cancels between the forward and reverse moves only if
     the neighbor graph is identical at both ends of the switch. With nothing frozen the titrating
-    hydrogens move as the charges change, the graph moves with them, and the cancellation --
-    PairTransferMove's ``log_q = 0`` -- no longer holds.
+    hydrogens move as the charges change, the graph moves with them, and the cancellation, for which
+    PairTransferMove's ``log_q`` has no term, no longer holds.
 
     So ``freeze=None`` is legal exactly when no transfer can be proposed. This is the fail-fast
     half of that check, made against the move set handed to the constructor; the guarantee is
@@ -1003,6 +1033,7 @@ class CpHSimulation(Simulation):
         # name in their residue. (A simulation built without a topology has nothing to compare with.)
         if topology is not None:
             _checkSitesAgainstTopology(topology, titrationSites)
+        _checkFreezeAgainstConstraints(freeze, system, topology, titrationSites)
         _refuseTakenSites(titrationSites)
         if not len(titrationSites):
             warnings.warn(
@@ -1289,7 +1320,8 @@ class CpHSimulation(Simulation):
     def random(self) -> random.Random:
         """The ``random.Random`` every Monte Carlo decision of the simulation is drawn from. It
         decides which sites pair, in which order they are visited, what each proposes, and whether
-        a move is accepted, and it gives each redraw of the velocities after a rejection its seed.
+        a move is accepted, and it gives each draw of new velocities by the engine
+        (``rejectionVelocities="reinitialize"``) its seed.
         It is seeded from :attr:`seed`, and Python's module-level ``random`` is not involved. The
         object stays the same for the life of the simulation (it cannot be assigned); to start its
         sequence anew, seed it, ``simulation.random.seed(n)``.

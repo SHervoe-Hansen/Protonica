@@ -4,7 +4,7 @@ Tests for lambda-consistent non-bonded 1-4 exception handling.
 A titratable atom's particle parameters change as it (de)protonates, and the scaled 1-4
 exceptions that involve it must change in lock-step -- otherwise the 1-4 electrostatics/LJ
 stay frozen at the build state, giving a Hamiltonian inconsistent with the particle
-parameters. These tests cover the three moving parts of that fix:
+parameters. These tests cover the two moving parts of that fix:
 
 - ``bindNonbondedExceptions`` -- reconstructs each state's 1-4 exceptions from its particle
   parameters, skips 1-2/1-3 exclusions, and rejects force fields it cannot model.
@@ -12,8 +12,6 @@ parameters. These tests cover the three moving parts of that fix:
   so it stays non-excluded across the Context's frozen partition (the dummy-proton problem) even
   when its reference-state value is zero, and switch it by driving the global parameter rather
   than rewriting the force.
-- ``LinearPerturbation.apply`` -- still interpolates the exceptions along a lambda schedule (no
-  longer used by the production switch or the calibration windows, which drive the globals).
 
 The synthetic four-atom chain gives exact, hand-checkable values; the real AMBER AS4 site
 exercises the end-to-end path with genuine dummy protons.
@@ -27,12 +25,11 @@ import openmm.app as app
 from openmm import unit
 
 from protonica.titration_data import (
-    Atom, NonBondedParams, ProtonationState, TitrationSite, ExceptionParams,
+    Atom, NonBondedParams, ProtonationState, TitrationSite,
 )
 from protonica.modeller import CpHModeller
 from protonica.nonbondedexceptions import bindNonbondedExceptions
 from protonica.cphforcefield import CpHForceField
-from protonica.ncmc import LinearPerturbation
 from protonica.integrator import createCpHMDIntegrator
 from protonica.cphsimulation import CpHSimulation
 from protonica.tests._amber_inputs import amber_input, TITRATABLE_PROTONS
@@ -301,58 +298,6 @@ def test_bind_rejects_cross_site_14_coupling():
 
     with pytest.raises(NotImplementedError, match="two different"):
         bindNonbondedExceptions(nb, _chain_topology(), [site_a, site_d])
-
-
-# ===========================================================================
-# LinearPerturbation.apply -- NCMC interpolation
-# ===========================================================================
-
-def _bare_exception_force():
-    nb = mm.NonbondedForce()
-    for _ in range(2):
-        nb.addParticle(0.0, _SIGMA, 0.0)
-    k = nb.addException(0, 1, 1.0, 0.30, 0.4)
-    return nb, k
-
-
-def test_apply_interpolates_exceptions_at_endpoints_and_midpoint():
-    nb, k = _bare_exception_force()
-    exc_from = [ExceptionParams(k, 0, 1, chargeProduct=1.0, sigma=0.30, epsilon=0.4)]
-    exc_to = [ExceptionParams(k, 0, 1, chargeProduct=0.0, sigma=0.20, epsilon=0.0)]
-    pert = LinearPerturbation()
-
-    pert.apply(nb, [], [], lam=0.0, exceptionsFrom=exc_from, exceptionsTo=exc_to)
-    assert _cp(nb, k) == pytest.approx(1.0)
-
-    pert.apply(nb, [], [], lam=1.0, exceptionsFrom=exc_from, exceptionsTo=exc_to)
-    assert _cp(nb, k) == pytest.approx(0.0)
-
-    pert.apply(nb, [], [], lam=0.5, exceptionsFrom=exc_from, exceptionsTo=exc_to)
-    p1, p2, cp, sigma, eps = nb.getExceptionParameters(k)
-    assert cp.value_in_unit(_E2) == pytest.approx(0.5)
-    assert sigma.value_in_unit(unit.nanometer) == pytest.approx(0.25)
-    assert eps.value_in_unit(unit.kilojoule_per_mole) == pytest.approx(0.2)
-
-
-def test_apply_without_exceptions_leaves_them_untouched():
-    nb, k = _bare_exception_force()
-    LinearPerturbation().apply(nb, [], [], lam=0.5)      # no exception args
-    assert _cp(nb, k) == pytest.approx(1.0)
-
-
-def test_apply_raises_on_exception_index_mismatch():
-    nb, k = _bare_exception_force()
-    exc_from = [ExceptionParams(k, 0, 1, 1.0, 0.30, 0.4)]
-    exc_to = [ExceptionParams(k + 1, 0, 1, 0.0, 0.30, 0.0)]
-    with pytest.raises(ValueError, match="[Ee]xception index mismatch"):
-        LinearPerturbation().apply(nb, [], [], 0.5, exc_from, exc_to)
-
-
-def test_apply_raises_on_exception_length_mismatch():
-    nb, k = _bare_exception_force()
-    exc_from = [ExceptionParams(k, 0, 1, 1.0, 0.30, 0.4)]
-    with pytest.raises(ValueError, match="size mismatch"):
-        LinearPerturbation().apply(nb, [], [], 0.5, exc_from, [])
 
 
 # ===========================================================================

@@ -83,32 +83,6 @@ import numpy as np
 from ._quantities import inUnit
 
 
-def _proton_count_groups(site: Any) -> Dict[int, List[int]]:
-    """
-    Group a site's microstate indices by proton count.
-
-    This is the STOICHIOMETRY grouping: it answers "which microstates have N bound
-    protons", used by :class:`PairTransferMove` to find the donor's ``c-1`` and the
-    acceptor's ``c+1`` target macrostates. It is deliberately NOT the degeneracy key --
-    a residue can have several distinct macrostates at one proton count (histidine's HID
-    and HIE are both singly protonated); those are separated by :func:`_macrostate_groups`.
-
-    Parameters
-    ----------
-    site : TitrationSite
-        The site whose protonation states to group.
-
-    Returns
-    -------
-    dict of {int: list of int}
-        Maps each proton count to the list of microstate indices with that count.
-    """
-    groups: Dict[int, List[int]] = {}
-    for k, s in enumerate(site.protonationStates):
-        groups.setdefault(int(s.protonCount or 0), []).append(k)
-    return groups
-
-
 def _macrostate_groups(site: Any) -> Dict[Any, List[int]]:
     """
     Group a site's microstate indices by macrostate identity.
@@ -152,7 +126,7 @@ def _macrostates_by_proton_count(site: Any) -> Dict[int, List[List[int]]]:
     channel signature carries one entry per bound proton), so the bucketing is well defined. A
     proton transfer uses this to choose a target MACROSTATE uniformly among those at the wanted
     proton count, so distinct tautomers at one proton count (histidine HID vs HIE) are separate
-    targets -- NOT lumped together the way :func:`_proton_count_groups` would lump them.
+    targets.
 
     Parameters
     ----------
@@ -187,8 +161,9 @@ class Proposal:
         Proposed protonation-state index of each site, in ``sites`` order.
     logQFwd, logQRev : float
         Log forward/reverse proposal densities; their difference enters the
-        Metropolis-Hastings acceptance. Both zero for SingleSiteMove and
-        PairTransferMove (their asymmetric proposals are degeneracy-balanced).
+        Metropolis-Hastings acceptance. The moves of this module draw a target macrostate, and a
+        microstate within it: their densities correct for the numbers of both, and are equal where
+        those numbers are the same in both directions.
     """
     sites: List[int]
     oldStates: List[int]
@@ -457,7 +432,7 @@ class MoveSet:
     The pairing reads only the (frozen) geometry and the fixed set of titrating hydrogens
     -- never the protonation state -- so the probability of forming any given pair is the
     same forward and reverse and cancels in the acceptance. No graph-formation
-    (Swendsen-Wang) correction is needed, and PairTransferMove keeps log_q = 0. This holds
+    (Swendsen-Wang) correction is needed in PairTransferMove's log_q. This holds
     because the solute is frozen during the NCMC stage (only solvent relaxes); letting it
     move mid-switch, or making the pairing state-dependent, would break the symmetry.
 

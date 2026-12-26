@@ -283,7 +283,9 @@ alone and refuses sites that switch bonded terms or Lennard-Jones parameters. A 
 whose parameters change with the state must stay flexible. `constraints=HBonds` works for every
 residue here. `AllBonds`, and `HAngles`, which in OpenMM constrains every bond as well, constrain
 the five ring bonds of histidine and the two C-O bonds of a carboxylate, and are refused for
-them; lysine, cysteine and tyrosine accept both. Under PME the long-range dispersion
+them; lysine, cysteine and tyrosine accept both. An engine with `freeze="titratable"` accepts neither,
+whatever the residue: the bonds to its neighbours would join atoms that are held fixed to atoms that move.
+Under PME the long-range dispersion
 correction is computed once by OpenMM from the parameters of each site's initial state and not
 updated along a switch; between the forms of these residues the difference is small at a 0.9 nm
 cutoff in TIP3P (0.013 kJ/mol for histidine and lysine, 0.012 for cysteine, 0.047 for the

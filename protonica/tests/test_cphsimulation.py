@@ -388,6 +388,29 @@ def _as4_pieces():
     return system, top, site
 
 
+@pytest.mark.parametrize("freeze, joined, refused", [
+    ("titratable", (0, 2), True), ("titratable", (2, 0), True),      # an atom of the site's residue and one that moves
+    ("titratable", (0, 1), False), (None, (0, 2), False), ("solute", (0, 1), False)])
+def test_a_constraint_between_an_atom_that_is_held_and_one_that_moves_is_refused(freeze, joined, refused):
+    # It would move the atom that is held, by an amount that depends on the way the switch went, and
+    # the switch would not run backwards. (AllBonds joins a residue to its neighbours in this way.)
+    system, top, site = _as4_pieces()
+    system.addConstraint(*joined, 0.1)
+    before = mm.XmlSerializer.serialize(system)
+
+    def build():
+        return CpHSimulation(top, system, createCpHMDIntegrator(), [site], platform=Platform.getPlatformByName("Reference"),
+                             engine=NCMCEngine(freeze=freeze), moveSet=MoveSet(pairProbability=0.0),
+                             referenceEnergies=ReferenceEnergies())
+
+    if refused:
+        with pytest.raises(ValueError, match="OD1 of AS4 1 and O of HOH 2.*constraints=HBonds.*freeze='solute'"):
+            build()
+        assert mm.XmlSerializer.serialize(system) == before
+    else:
+        build()
+
+
 def test_cphsimulation_gives_a_plain_integrator_the_on_device_switch():
     # The default path: nothing is passed to createCpHMDIntegrator, and the switch still runs on
     # the device, unrolled for this simulation's propagation length and able to drive its globals.
