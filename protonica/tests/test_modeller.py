@@ -2954,6 +2954,11 @@ TOY_TEMPLATES = """
       <Bond atomName1="C1" atomName2="H1"/><Bond atomName1="C1" atomName2="H2"/>
       <Bond atomName1="C1" atomName2="F1"/><Bond atomName1="C1" atomName2="F2"/>
     </Residue>
+    <Residue name="MTL">
+      <Atom name="C1" type="toy-C"/><Atom name="H1" type="toy-H"/><Atom name="H2" type="toy-H"/><Atom name="H3" type="toy-H"/>
+      <Bond atomName1="C1" atomName2="H1"/><Bond atomName1="C1" atomName2="H2"/><Bond atomName1="C1" atomName2="H3"/>
+      <ExternalBond atomName="C1"/>
+    </Residue>
     <Residue name="END">
       <Atom name="C1" type="toy-C"/>
       <ExternalBond atomName="C1"/>
@@ -3020,6 +3025,13 @@ def test_a_name_of_the_template_is_kept_where_it_stands_on_the_templates_atom(tm
     # A name twice is nobody's, and the atoms that hold it are named anew; the others keep theirs
     # (the fluorines, named the other way round than the match has them).
     assert ethane("H1", "H3", "H1", match[6], match[5]) == ["C1", "C2", match[2], "H3", match[4], match[6], match[5]]
+
+    # Three hydrogens that are alike, of which the last came with the name that the match has for the first: the second
+    # takes the name of the match, which is free, and the first the one that is left.
+    def methyl(*others):
+        return names("MTL", (("C1", "C"),) + tuple(zip(others, "HHH")), ((0, 1), (0, 2), (0, 3)), outward=0)
+    match = methyl("X1", "X2", "X3")
+    assert methyl("X1", "X2", match[1]) == ["C1", match[3], match[2], match[1]]
 
     # Two atoms without a name of the template's, a fluorine in front of a hydrogen, where the
     # names that are left for them come in the other order: each takes the name of its own element,

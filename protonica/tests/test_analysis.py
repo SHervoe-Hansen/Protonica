@@ -1026,6 +1026,7 @@ def test_a_pka_that_no_point_decides_is_said_to_lie_between_two(tmp_path, capsys
     # The two points next to it are named where they have few transitions; those outside are not asked.
     site = _curve((3.0, 0.99, 12), (4.0, 0.985, 40), (5.0, 0.01, 8), (6.0, 0.0, 0))
     assert site.note == "all or nothing at every pH: the pKa is between 4 and 5; under-sampled at pH 5"
+    assert 4.0 < site.pKa < 5.0 and math.isnan(site.pKaSD) and math.isnan(site.hillN)      # (no number that the fit gives them means anything)
     # Three records of a hundred in the other state are not nothing.
     assert _curve((3.0, 1.0, 40), (4.0, 0.97, 40), (5.0, 0.0, 40), (6.0, 0.0, 40)).note == "Hill n at its bound"
     # Stuck runs need not be in order.
@@ -1041,6 +1042,14 @@ def test_a_site_that_never_changed_its_state_has_no_pka():
     assert site.note == "no change of state in any log"
     site = _curve((3.0, 1.0, 0), (4.0, 1.0, 0), (5.0, 1.0, 0), changes=0)
     assert math.isnan(site.pKa) and site.note == "barely titrates in range; no change of state in any log"
+
+
+def test_few_changes_of_state_are_told_of_where_every_point_has_seen_many():
+    # The replicas of an exchange bring their states along, so a point can see hundreds of transitions of a site that changed its own state seven times.
+    points = (2.0, 0.99, 300), (3.0, 0.9, 300), (4.0, 0.5, 300), (5.0, 0.1, 300), (6.0, 0.01, 300)
+    site = _curve(*points, changes=7)
+    assert site.note == "under-sampled: 7 changes of state in all logs" and math.isfinite(site.pKaSD)
+    assert _curve(*points, changes=700).note == ""
 
 
 @pytest.mark.parametrize("changes", [0, 4])

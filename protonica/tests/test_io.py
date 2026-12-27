@@ -1255,19 +1255,17 @@ def test_a_file_that_cannot_be_read_is_not_taken_for_the_unfinished_one(tmp_path
 
 def test_the_list_of_what_a_call_made_names_its_own_file_only(tmp_path, monkeypatch):
     # The caller's list says what there is to remove. It does not name a file that another made
-    # between the look and the open, ...
+    # between the last look and the open, ...
     path = str(tmp_path / "new.logbin")
     theirs = _another_log(path, 1, system_name="another's")
-    looked = os.path.lexists
 
-    def another_makes_it_after_the_look(name):
-        there = looked(name)
-        if name == path and not there:
+    def another_is_first(name, mode="r", **options):
+        if name == path and mode == "xb":
             with open(path, "xb") as other:
                 other.write(theirs)
-        return there
+        return open(name, mode, **options)
 
-    monkeypatch.setattr(os.path, "lexists", another_makes_it_after_the_look)
+    monkeypatch.setattr(cph_io, "open", another_is_first, raising=False)
     made = []
     with pytest.raises(FileExistsError):
         cph_io._write_new_file(path, _header(), overwrite=False, made=made)
@@ -1348,6 +1346,10 @@ def test_a_log_is_not_replaced_through_a_path_that_the_system_does_not_open(tmp_
                 else:
                     CpHMDLogWriter.create(name, _header(), overwrite=overwrite, sync=False)
             assert (tmp_path / "run.logbin").read_bytes() == content
+            # nor is a new one made where the name that was given does not lead
+            new = os.path.join(os.path.dirname(name), os.fsencode("new.logbin") if isinstance(name, bytes) else "new.logbin")
+            with pytest.raises(error):
+                cph_io._write_new_file(new, _header(), overwrite=overwrite)
     # a file where a directory is asked for, without a '..' behind it
     with pytest.raises(NotADirectoryError):
         CpHMDLogWriter.create(os.path.join("a_file", "new.logbin"), _header(), overwrite=True, sync=False)

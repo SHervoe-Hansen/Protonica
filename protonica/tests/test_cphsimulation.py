@@ -2553,6 +2553,16 @@ def test_a_first_pka_of_a_proton_without_a_default_is_silent():
         sim.setReferencePKa("MINE", 4.2, proton="HD11")
     assert sim.getReferencePKas()["MINE"] == {"HD11": 4.2}
     assert _macrostates(sim, 0) == [(), ("HD11",)]
+    # ... also where it makes two forms of one: a residue with two protons gets the pKa of one, and then that of the other, by its name or as the default
+    for other, key in (({"proton": "HE2"}, "HE2"), ({}, "default")):
+        sites = _sites()
+        sites[1].family = "TWO"
+        sim = _acid_and_histidine(ReferenceEnergies({"AS4": 0.0}), sites=sites)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            sim.setReferencePKa("TWO", 6.5, proton="HD1")
+            sim.setReferencePKa("TWO", 7.1, **other)
+        assert _macrostates(sim, 1) == [tuple(sorted(("HD1", key))), ("HD1",), (key,)]
 
 
 @pytest.mark.parametrize("arguments, error, match", [
