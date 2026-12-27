@@ -43,6 +43,7 @@ __author__ = "Stefan Hervø-Hansen"
 import functools
 import inspect
 import itertools
+import math
 import os
 import re
 from collections import Counter
@@ -56,10 +57,11 @@ from xml.sax.saxutils import quoteattr
 
 import numpy as np
 import openmm
-from openmm import Context, LocalEnergyMinimizer, NonbondedForce, Platform, Vec3, VerletIntegrator, app
+from openmm import (Context, LocalEnergyMinimizer, MinimizationReporter, NonbondedForce, OpenMMException, Platform, Vec3,
+                    VerletIntegrator, app)
 # openmm.unit defines its units dynamically, so static analysis cannot see these names
 # noinspection PyUnresolvedReferences
-from openmm.unit import Quantity, nanometer
+from openmm.unit import Quantity, kilojoule_per_mole, nanometer
 
 from ._quantities import checkedPH
 from ._warnings import warnTheScript as _warn
@@ -1070,13 +1072,33 @@ def _nameTermini(topology: app.Topology, positions: Sequence[Vec3], forcefield: 
     return templates, additions
 
 
+#: The force on a hydrogen, in kJ/mol/nm, from which on it is strained: it stretches the bond of a thiol by 0.01 A. A
+#: minimization that converged leaves less than 1, and one that gave up was seen to leave 250 to 13 000.
+_STRAINED = 200.0
+#: How many minimizations that give up are made before a hydrogen is left strained, with a warning.
+_MINIMIZATIONS = 5
+
+
+class _Iterations(MinimizationReporter):
+    """Counts the iterations of a minimization."""
+
+    def __init__(self):
+        super().__init__()
+        self.made = 0
+
+    def report(self, iteration, x, grad, args):
+        self.made += 1
+        return False                                       # (True would stop it)
+
+
 def _relaxHydrogens(topology: app.Topology, positions: List[Vec3], forcefield: CpHForceField,
                     mobile: Sequence[int], platform: Optional[Platform] = None,
                     tolerance: float = 0.1, max_iterations: int = 200,
-                    residueTemplates: Optional[Dict[app.Residue, str]] = None) -> None:
+                    residueTemplates: Optional[Dict[app.Residue, str]] = None) -> Optional[str]:
     """
     Energy-minimize the atoms ``mobile`` with every other atom fixed, and write their new positions
-    into ``positions`` (plain ``Vec3`` in nm). No other entry of ``positions`` is touched.
+    into ``positions`` (plain ``Vec3`` in nm). No other entry of ``positions`` is touched. What is
+    returned is the warning to give if a hydrogen stays strained, and ``None`` otherwise.
 
     ``Modeller.addHydrogens`` places hydrogens at random initial positions and then performs only a
     brief internal minimization, which occasionally leaves a soft, freely-rotatable proton (a thiol
@@ -1103,11 +1125,39 @@ def _relaxHydrogens(topology: app.Topology, positions: List[Vec3], forcefield: C
     integrator = VerletIntegrator(0.001)
     context = Context(system, integrator, platform if platform is not None else Platform.getPlatformByName("Reference"))
     context.setPositions(positions)
-    LocalEnergyMinimizer.minimize(context, tolerance, max_iterations)
-    relaxed = context.getState(getPositions=True).getPositions().value_in_unit(nanometer)
-    for index in sorted(chosen):
+    # A minimization can give up on the way, without a word: its line search accepts no step (from half
+    # way between two wells, say, where next to no force acts on a hydrogen), and the hydrogens stay
+    # where the last one that was tried has put them, strained. The forces tell, and from there the next
+    # minimization gets on. One that used up its iterations has not given up, and is not repeated.
+    moved = sorted(chosen)
+    largest, worst, relaxed, gaveUp = math.inf, moved[0], None, True
+    for made in range(1, _MINIMIZATIONS + 1):
+        iterations = _Iterations()
+        try:
+            LocalEnergyMinimizer.minimize(context, tolerance, max_iterations, iterations)
+            state = context.getState(getPositions=True, getForces=True)
+        except OpenMMException:                            # no numbers any more: two atoms that are too close
+            if relaxed is None:
+                raise
+            break
+        forces = np.linalg.norm(
+            state.getForces(asNumpy=True).value_in_unit(kilojoule_per_mole / nanometer)[moved], axis=1)
+        forces[~np.isfinite(forces)] = math.inf
+        if relaxed is None or forces.max() < largest:      # the best of them is kept
+            largest, worst = float(forces.max()), moved[int(np.argmax(forces))]
+            relaxed = state.getPositions().value_in_unit(nanometer)
+        if largest <= _STRAINED or iterations.made >= max_iterations:
+            gaveUp = False
+            break
+    for index in moved:
         positions[index] = Vec3(*(float(v) for v in relaxed[index]))
     del context, integrator
+    if not gaveUp:
+        return None
+    atom = list(topology.atoms())[worst]
+    return (f"The hydrogens that were added are still strained after {made} minimizations: the force on {atom.name} of "
+            f"{_label(atom.residue)} is {largest:.4g} kJ/mol/nm. If another atom is too close to it, correct the structure; "
+            f"otherwise minimize the energy of the simulation before it runs (minimizeEnergy()).")
 
 
 #: the names that a residue titrates under and has another name without, with that plain name
@@ -1473,11 +1523,14 @@ def _prepared(topology: app.Topology, positions: List[Vec3], forcefield: CpHForc
         added = [k for k, there in enumerate(was) if not there]
         if added:
             try:
-                _relaxHydrogens(topology, positions, forcefield, added, platform=platform,
-                                residueTemplates={residues[i]: name for i, name in given.items()})
+                strained = _relaxHydrogens(topology, positions, forcefield, added, platform=platform,
+                                           residueTemplates={residues[i]: name for i, name in given.items()})
             except Exception as exc:  # pragma: no cover - depends on force-field coverage
                 _warn(f"Hydrogen relaxation was skipped ({type(exc).__name__}: {exc}); "
                       f"using Modeller's placement unchanged.")
+            else:
+                if strained:
+                    _warn(strained)
 
     # 10) What was prepared, in the order of the residues.
     selected = {i: None for i in indices}
@@ -1777,7 +1830,8 @@ class CpHModeller(app.Modeller):
            proton read as H becomes H1), and a selected C terminus gets its four dummies.
         5. The carboxyl dummies are turned into the AMBER convention: on each oxygen the
            first-numbered proton trans in the C-C-O-H dihedral and the second cis.
-        6. The atoms that were added are energy-minimized with every other atom fixed.
+        6. The atoms that were added are energy-minimized with every other atom fixed. A warning
+           names one that stays strained.
 
         No atom that the structure came with is moved, to the last bit: the hydrogens that are
         added are placed around them. The one exception is a carboxyl dummy that the structure

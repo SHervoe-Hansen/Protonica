@@ -21,6 +21,7 @@ They check that
 import io
 import os
 import random
+import types
 import warnings
 
 import numpy as np
@@ -2575,6 +2576,101 @@ def test_the_relaxation_goes_on_until_the_hydrogens_are_at_rest(ff):
     assert max(_forces(ff, given.topology, positions * u.nanometer, hydrogens)) < 3.0     # 0.2 here; 20 after twenty
     heavy = [a.index for a in given.topology.atoms() if a.element.symbol != "H"]
     assert all(tuple(positions[i]) == tuple(x[i]) for i in heavy)
+
+
+def test_the_relaxation_does_not_stop_where_the_minimizer_gives_up(ff):
+    # The thiol proton of a cysteine that points at the amide proton of the cap next to it: next to no force acts on it there,
+    # and it is not at rest. From some of these starts one minimization gives up and leaves a force of more than
+    # 1000 kJ/mol/nm on the proton. (Which starts those are is a matter of the last digits.)
+    given = _capped("CYS")
+    names = [a.name for a in given.topology.atoms()]
+    sulfur, proton = names.index("SG"), names.index("HG")
+    x, rng = _numbers(given.positions), np.random.default_rng(1)
+    for start in range(40):
+        positions = [mm.Vec3(*row) for row in x]
+        positions[proton] = mm.Vec3(*(np.array([0.745, 0.598, -0.055]) + rng.normal(0.0, 0.0005, 3)))
+        assert _relaxHydrogens(given.topology, positions, ff, [proton], platform=REFERENCE) is None
+        assert _forces(ff, given.topology, positions * u.nanometer, [proton])[0] < 200.0, start
+        assert np.linalg.norm(np.array(positions[proton]) - x[sulfur]) == pytest.approx(0.1336, abs=0.001), start
+
+
+def _minimizer(monkeypatch, *doings):
+    """Have each minimization of the relaxation do the next of ``doings``, the last one again and again: ``"works"``, ``"gives up"``
+    (and leaves the coordinates as they are), ``"uses up its iterations"``, ``"fails"``, or a number (gives up, with every
+    free atom moved by that many nm along x). The list of those that were made is returned."""
+    minimize, made = mm.LocalEnergyMinimizer.minimize, []
+
+    def minimizer(context, tolerance, iterations, reporter):
+        made.append(doings[min(len(made), len(doings) - 1)])
+        if made[-1] == "works":
+            minimize(context, tolerance, iterations, reporter)
+        elif made[-1] == "uses up its iterations":
+            for k in range(iterations):
+                reporter.report(k, [], [], {})
+        elif made[-1] == "fails":
+            raise mm.OpenMMException("Particle coordinate is NaN")
+        elif made[-1] != "gives up":
+            system = context.getSystem()
+            x = _numbers(context.getState(getPositions=True).getPositions())
+            x[[i for i in range(len(x)) if system.getParticleMass(i)._value > 0], 0] += made[-1]
+            context.setPositions(x)
+
+    monkeypatch.setattr(modeller_module, "LocalEnergyMinimizer", types.SimpleNamespace(minimize=minimizer))
+    return made
+
+
+@pytest.mark.parametrize("doings, made, strained", [
+    (("works",), 1, False),
+    (("gives up", "works"), 2, False),
+    (("gives up",) * 4 + ("works",), 5, False),
+    (("gives up",), 5, True),
+    (("uses up its iterations",), 1, False),                  # a large structure: what it reached is taken, as it is
+    (("gives up", "uses up its iterations"), 2, False),
+    ((0.01, -0.02, -0.02), 5, True),                          # better once, then worse
+    ((0.01, -0.02, "fails"), 3, True),
+])
+def test_a_minimization_that_gives_up_is_followed_by_another(ff, monkeypatch, doings, made, strained):
+    given = _capped("CYS")
+    proton = [a.name for a in given.topology.atoms()].index("HG")
+    x = _numbers(given.positions)
+    x[proton] += [0.02, 0.0, 0.0]                                                       # strained
+    calls = _minimizer(monkeypatch, *doings)
+    positions = [mm.Vec3(*row) for row in x]
+    told = _relaxHydrogens(given.topology, positions, ff, [proton], platform=REFERENCE)
+    force = _forces(ff, given.topology, positions * u.nanometer, [proton])[0]
+    assert len(calls) == made and [tuple(p) for k, p in enumerate(positions) if k != proton] == [
+        tuple(p) for k, p in enumerate(x) if k != proton]
+    if doings[-1] == "works":
+        assert force < 200.0
+    else:
+        assert force > 1000.0
+    if isinstance(doings[0], float):                                                   # the best of them is kept
+        assert positions[proton][0] == pytest.approx(x[proton][0] - 0.01, abs=1e-6)
+    assert told == (None if not strained else
+                    f"The hydrogens that were added are still strained after {made} minimizations: the force on HG of CYS 2 "
+                    f"(index 1) is {force:.4g} kJ/mol/nm. If another atom is too close to it, correct the structure; otherwise "
+                    f"minimize the energy of the simulation before it runs (minimizeEnergy()).")
+
+
+def test_a_first_minimization_that_fails_is_the_callers_to_tell(ff, monkeypatch):
+    given = _capped("CYS")
+    _minimizer(monkeypatch, "fails")
+    with pytest.raises(mm.OpenMMException, match="NaN"):
+        _relaxHydrogens(given.topology, _numbers(given.positions).tolist(), ff, [5], platform=REFERENCE)
+
+
+def test_a_hydrogen_that_stays_strained_is_told_of_once_and_as_what_it_is(ff, monkeypatch):
+    bare = app.Modeller(*_structure(_capped("CYS")))
+    bare.delete([a for a in bare.topology.atoms() if a.name == "HG"])
+    calls = _minimizer(monkeypatch, 0.02, "gives up")
+    with pytest.warns(UserWarning, match="still strained after 5 minimizations: the force on HG of CYS 2 ") as told:
+        CpHModeller(bare.topology, bare.positions).addTitratableHydrogens(ff, platform=REFERENCE)
+    assert len(told) == 1 and len(calls) == 5
+    with warnings.catch_warnings():                          # as an error it is not taken for a relaxation that failed
+        warnings.simplefilter("error")
+        del calls[:]
+        with pytest.raises(UserWarning, match="^The hydrogens that were added are still strained"):
+            CpHModeller(bare.topology, bare.positions).addTitratableHydrogens(ff, platform=REFERENCE)
 
 
 def test_the_dummies_are_turned_before_the_added_atoms_are_relaxed(amber10, monkeypatch):
