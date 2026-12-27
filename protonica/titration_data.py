@@ -10,6 +10,7 @@ Authors:
     Stefan Hervø-Hansen
 Contributors:
     Nobuyuki Matubayasi
+    Yuming Sun
 
 Institution: The University of Osaka
 
