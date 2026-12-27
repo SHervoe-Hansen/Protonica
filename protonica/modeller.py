@@ -1125,10 +1125,12 @@ def _relaxHydrogens(topology: app.Topology, positions: List[Vec3], forcefield: C
     integrator = VerletIntegrator(0.001)
     context = Context(system, integrator, platform if platform is not None else Platform.getPlatformByName("Reference"))
     context.setPositions(positions)
-    # A minimization can give up on the way, without a word: its line search accepts no step (from half
-    # way between two wells, say, where next to no force acts on a hydrogen), and the hydrogens stay
-    # where the last one that was tried has put them, strained. The forces tell, and from there the next
-    # minimization gets on. One that used up its iterations has not given up, and is not repeated.
+    # A minimization can give up on the way, without a word. Where a hydrogen has to come down from a
+    # pass between two wells, next to no force acts on it at first. OpenMM's line search wants to end
+    # where it is as flat as that, goes past the bottom of the well time and again with steps half or
+    # twice as long as the last, and after 40 of them leaves the hydrogen at the last one, strained
+    # (OpenMM's issue 5119 is about the same). The forces tell, and from there the next minimization
+    # gets on. One that used up its iterations has not given up, and is not repeated.
     moved = sorted(chosen)
     largest, worst, relaxed, gaveUp = math.inf, moved[0], None, True
     for made in range(1, _MINIMIZATIONS + 1):
