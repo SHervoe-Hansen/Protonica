@@ -277,6 +277,10 @@ def _solvatedCompound(source: Any, forcefield: CpHForceField, *, residues: Any =
             ionicStrength=ionicStrength * u.molar, neutralize=neutralize,
             positiveIon=positiveIon, negativeIon=negativeIon,
         )
+        # (Up to OpenMM 8.5 addSolvent finds this out. From 8.6 on it is only found when the System is built.)
+        for residue in forcefield.getUnmatchedResidues(modeller.topology):
+            if residue.name == "HOH":
+                raise ValueError(f"No template found for residue {residue.index} (HOH)")
     return modeller
 
 

@@ -5,7 +5,8 @@ follow stands first under each version.
 
 ## 0.9.0 (not released yet)
 
-The first public release. Protonica runs constant-pH molecular dynamics with OpenMM, in explicit solvent. It has
+The first public release. Protonica runs constant-pH molecular dynamics with OpenMM, in explicit solvent. It needs Python 3.11 or newer and
+OpenMM 8.4 or newer, and has
 
 - titration by nonequilibrium switches (NCMC), which sample the explicit solvent exactly: changes of single sites, proton transfers
   between neighbors, and an optional pre-screen that skips the switches that stand little chance;

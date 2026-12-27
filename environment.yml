@@ -2,9 +2,12 @@
 # Create with:  conda env create -f environment.yml   (or `mamba env create -f ...`)
 # then:         conda activate protonica
 #
-# OpenMM: developed on 8.5.2. The quick tests pass on 8.4 and 8.6.1 as well (all three on a CPU). 8.4 is
-# the first version that writes a checkpoint beside the last one and then renames it, so that a job
-# which is killed while it saves leaves one to go on from.
+# Python 3.11 to 3.15 and OpenMM 8.4 to 8.6.1 are tested, with each other as far as OpenMM is built for them
+# (docs/installation.md has the table). OpenMM 8.4 is the first version that writes a checkpoint beside the
+# last one and then renames it, so that a job which is killed while it saves leaves one to go on from.
+#
+# The CUDA libraries must not be newer than the driver of the GPU. If `nvidia-smi` names 13.4, say, as the
+# driver's CUDA version, take the comment sign from the line below.
 #
 # Optional: mpi4py, for pH replica exchange (protonica.replica_exchange). Not listed below: on a
 # cluster it must be built against the MPI that launches the job, not conda's own, e.g.
@@ -14,8 +17,9 @@ name: protonica
 channels:
   - conda-forge
 dependencies:
-  - python=3.12
+  - python>=3.11
   - openmm>=8.4
+# - cuda-version<=13.4
   - numpy
   - matplotlib            # TitrationCurves.plot(); without it six tests are skipped
   - pytest>=7

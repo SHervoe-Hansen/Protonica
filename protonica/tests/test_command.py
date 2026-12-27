@@ -49,15 +49,15 @@ def test_the_commands_are_listed_without_loading_openmm():
     assert run.returncode == 0, run.stderr
     assert run.stdout.startswith("usage: protonica ")
     for name in _COMMANDS:
-        assert re.search(rf"^    {name} +\w", run.stdout, re.M), run.stdout
+        assert re.search(rf"^    {name}\s+\w", run.stdout, re.M), run.stdout          # (Python 3.11 breaks the line behind a long name)
 
 
 def test_no_command_and_no_such_command_are_errors(capsys):
     assert main([]) == 2
     printed = capsys.readouterr()
     assert printed.out == "" and "protonica <command> --help" in printed.err and "exchanges" in printed.err
-    for argv, message in ((["analyse", "a.pro"], "invalid choice: 'analyse' (choose from"),
-                          (["--", "analyze"], "the command comes first")):
+    for argv, message in ((["analyse", "a.pro"], "invalid choice: 'analyse'"),
+                          (["--", "analyze"], "invalid choice: '--'" if sys.version_info < (3, 12) else "the command comes first")):
         with pytest.raises(SystemExit) as stop:
             main(argv)
         assert stop.value.code == 2 and message in capsys.readouterr().err

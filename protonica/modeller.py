@@ -45,7 +45,6 @@ import inspect
 import itertools
 import os
 import re
-import warnings
 from collections import Counter
 from dataclasses import replace
 from io import StringIO
@@ -63,6 +62,7 @@ from openmm import Context, LocalEnergyMinimizer, NonbondedForce, Platform, Vec3
 from openmm.unit import Quantity, nanometer
 
 from ._quantities import checkedPH
+from ._warnings import warnTheScript as _warn
 from .cphforcefield import CpHForceField
 from .titration_data import ProtonationState, TitrationSite, favoredState, modelPKas
 
@@ -418,18 +418,6 @@ def _place_atom(a: np.ndarray, b: np.ndarray, c: np.ndarray, bond: float, angle_
     d = np.array([-bond * np.cos(angle), bond * np.sin(angle) * np.cos(torsion),
                   bond * np.sin(angle) * np.sin(torsion)])
     return c + d[0] * bc + d[1] * m + d[2] * n
-
-
-def _skippedInWarnings() -> tuple:
-    """The directories whose lines a warning is not attributed to: this package's and OpenMM's.
-    What is left is the line of the script that called the modeller."""
-    return tuple(os.path.join(os.path.dirname(os.path.abspath(file)), "")
-                 for file in (__file__, openmm.__file__))
-
-
-def _warn(message: str) -> None:
-    """Give a warning that points at the line of the caller's script."""
-    warnings.warn(message, UserWarning, skip_file_prefixes=_skippedInWarnings())
 
 
 # ---------------------------------------------------------------------------

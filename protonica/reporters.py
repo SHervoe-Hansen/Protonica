@@ -67,13 +67,13 @@ __author__ = "Stefan Hervø-Hansen"
 import errno
 import math
 import os
-import warnings
 import weakref
 from typing import Any, Callable, Optional
 
 from ._quantities import checkedCount, inUnit
 from .io import (FRAME_LOG_FORMAT, PROTONATION_LOG_FORMAT, CpHMDLogWriter, _names_no_file,
                  _no_file_reason, _sameResidues, isFrameLog, iterRecords, readHeader)
+from ._warnings import warnTheScript
 
 __all__ = ["ProtonationReporter", "FrameLogReporter"]
 
@@ -197,15 +197,6 @@ def _headerToContinue(path: str, kind: str) -> dict:
     except (EOFError, ValueError) as error:
         raise ValueError(f"'{path}' cannot be continued as a {kind}: it is not a log written by "
                          f"Protonica, or its header is damaged ({error}).") from None
-
-
-def _skippedInWarnings() -> tuple:
-    """The directories whose lines a warning is not attributed to: this package's and OpenMM's,
-    through which a reporter is called. What is left is the line that ran the simulation."""
-    import openmm
-
-    return tuple(os.path.join(os.path.dirname(os.path.abspath(file)), "")
-                 for file in (__file__, openmm.__file__))
 
 
 class ProtonationReporter:
@@ -392,12 +383,11 @@ class ProtonationReporter:
             # Said after the record is written: where warnings are errors, the run stops here
             # with its record in the log, and goes on from it when it is run again.
             self._said_twice = True
-            warnings.warn(
+            warnTheScript(
                 f"'{self.path}' holds a record at step {before}, and this simulation now "
                 f"writes one at step {step}: it was set back with the log open (loadCheckpoint(), "
                 f"loadState(), or its step count assigned). Steps are recorded a second time from "
-                f"here on: the log will hold them twice, and a step no longer identifies a record.",
-                skip_file_prefixes=_skippedInWarnings())
+                f"here on: the log will hold them twice, and a step no longer identifies a record.")
 
     def close(self) -> None:
         """Close the log. Idempotent; a later report reopens it and continues."""
@@ -460,13 +450,12 @@ class ProtonationReporter:
             # Said once the log is open: where warnings are errors the run stops here, and is
             # not told a second time when it is run again.
             self._said_twice = True
-            warnings.warn(
+            warnTheScript(
                 f"'{self.path}' ends with a record at step {last_step}, and this "
                 f"simulation continues from step {int(simulation.currentStep)}, before it (it "
                 f"was restarted from an earlier point than the log reaches). The steps from "
                 f"there on are recorded a second time: the log will hold them twice, and a "
-                f"step no longer identifies a record.",
-                skip_file_prefixes=_skippedInWarnings())
+                f"step no longer identifies a record.")
 
 
 class FrameLogReporter:
@@ -670,11 +659,10 @@ class FrameLogReporter:
                 raise
         self.writer = writer
         if missing:
-            warnings.warn(
+            warnTheScript(
                 f"'{self._trajectory}' has {missing} more frame(s) than '{self.path}' has "
                 f"records (a run was stopped between writing a frame and its record). They are "
-                f"marked as unknown in the log and will be left out when the frames are sorted by pH.",
-                skip_file_prefixes=_skippedInWarnings())
+                f"marked as unknown in the log and will be left out when the frames are sorted by pH.")
 
     def _framesWithoutRecord(self) -> int:
         """

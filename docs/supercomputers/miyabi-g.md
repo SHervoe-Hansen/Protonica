@@ -60,11 +60,10 @@ OPENMM_CPU_THREADS=2 pytest -q -m 'not slow'  # some 2800 tests; the CUDA ones a
 ```
 
 The login nodes have no GPU, so OpenMM's platform list there is `['Reference', 'CPU']` and the CUDA
-check has to run in a job; the test job below prints it. At the time of writing, `environment.yml`
-resolves to OpenMM 8.6.1 built for CUDA 13.4, which the nodes' driver (615.71.09) runs. If a
-later build needs a newer CUDA than the driver has, `CUDA` is missing from the job's platform list;
-pin `cuda-version` to the highest version the driver's `nvidia-smi` header reports, e.g.
-`mamba install -n protonica "cuda-version<=13.4"`.
+check has to run in a job; the test job below prints it. The nodes' driver (615.71.09, in December 2026) is made for CUDA
+13.4, and `environment.yml` resolves to the libraries of 13.5 by now. Keep to the driver's version: take the
+comment sign from the line `cuda-version<=13.4` in `environment.yml` before the environment is made, or say
+`mamba install -n protonica "cuda-version<=13.4"` afterwards. The header of `nvidia-smi` on a node names the version of its driver.
 
 ## Running with the queueing system
 

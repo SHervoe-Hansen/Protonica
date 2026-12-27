@@ -72,9 +72,10 @@ import math
 import os
 import stat
 import struct
-import warnings
 import zlib
 from typing import Any, BinaryIO, Dict, Iterable, Iterator, List, Optional, Tuple, Union
+
+from ._warnings import warnTheScript
 
 
 # ============================================================
@@ -1794,9 +1795,8 @@ def _records(path: str, f: BinaryIO, residueIds: List[str], statesAsDict: bool, 
         yield record
     frame = len(REC_MAGIC) + U64.size + fixed.size + U64.size + 2 * len(residueIds) + U32.size + len(REC_COMMIT)
     if _damagedAt(f, begin + number * frame, residueIds, fixed):
-        warnings.warn(f"'{os.fspath(path)}' is damaged at its record {number}. It was read up to there, and the records "
-                      f"behind that place are left out.", UserWarning,
-                      skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)) + os.sep,))
+        warnTheScript(f"'{os.fspath(path)}' is damaged at its record {number}. It was read up to there, and the records "
+                      f"behind that place are left out.")
 
 
 def readHeader(path: str) -> Dict[str, Any]:

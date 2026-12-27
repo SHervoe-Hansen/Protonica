@@ -63,7 +63,7 @@ setup(
     include_package_data=True,
     # What `python -m protonica` runs: protonica analyze, demux, exchanges and calibrate.
     entry_points={"console_scripts": ["protonica = protonica.__main__:main"]},
-    python_requires=">=3.12",
+    python_requires=">=3.11",
     install_requires=["numpy"],
     # pH replica exchange (protonica.replica_exchange) talks over MPI. On a cluster, build mpi4py
     # against the MPI that launches the job (MPICC=$(which mpicc) pip install --no-binary=mpi4py mpi4py).
@@ -74,8 +74,11 @@ setup(
         "Intended Audience :: Science/Research",
         "License :: OSI Approved :: MIT License",
         "Programming Language :: Python :: 3",
+        "Programming Language :: Python :: 3.11",
         "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.13",
         "Programming Language :: Python :: 3.14",
+        "Programming Language :: Python :: 3.15",
         "Topic :: Scientific/Engineering :: Chemistry",
         "Topic :: Scientific/Engineering :: Physics",
     ],

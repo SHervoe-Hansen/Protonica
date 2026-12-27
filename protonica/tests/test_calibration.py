@@ -860,7 +860,7 @@ def _calibrated(monkeypatch, compounds=({},), estimates=None, **settings):
         path = discoverModelCompounds()["CYS"]              # (read, and not built)
         table = calibrateReferenceEnergies({f"compound {i}": path for i in range(len(waiting))},
                                            [_XML, "tip3p.xml"], **{"verbose": False, **settings})
-    assert all(warning.filename == __file__ for warning in caught)   # they point at the call
+    assert all(warning.filename == __file__ for warning in caught if "SciPy" not in str(warning.message))   # they point at the call (OpenMM loads SciPy)
     return table, [str(warning.message) for warning in caught], before
 
 

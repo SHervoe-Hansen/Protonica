@@ -1,6 +1,6 @@
 # Installation
 
-Protonica needs Python 3.12 or newer, [OpenMM](https://openmm.org) 8.4 or newer, and NumPy. The recommended
+Protonica needs Python 3.11 or newer, [OpenMM](https://openmm.org) 8.4 or newer, and NumPy. The recommended
 procedure is to create a conda/mamba environment that has them, and then to install Protonica into it with `pip`.
 
 ## From a source checkout
@@ -32,6 +32,40 @@ pip install .                         # in the source checkout
 ```
 
 The other choices are listed on [OpenMM's page at PyPI](https://pypi.org/project/openmm/).
+
+(which-versions-go-together)=
+## Which versions go together
+
+Every OpenMM from 8.4 on goes with every Python from 3.11 on that it is built for. The test suite passed with each of these
+in December 2026, on Linux:
+
+| | Python 3.11 | 3.12 | 3.13 | 3.14 | 3.15 |
+|---|---|---|---|---|---|
+| **OpenMM 8.4** | ✓ | ✓ | ✓ | ✓ | not built |
+| **OpenMM 8.5** | ✓ | ✓ | ✓ | ✓ | not built |
+| **OpenMM 8.6** | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+NumPy may be any version from 1.25 to 2.5. (SciPy, which OpenMM loads, asks for 1.26.4 or newer.)
+
+So an environment can be made around whatever else has to be in it. Name the other packages, leave the versions open, and mamba
+finds what fits:
+
+```bash
+mamba create -n protonica -c conda-forge "python>=3.11" "openmm>=8.4" numpy \
+      matplotlib "pytest>=7" ambertools
+mamba activate protonica
+pip install -e .
+```
+
+| Together with | conda-forge gives, in December 2026 |
+|---|---|
+| AmberTools, `openmmforcefields`, MDTraj, MDAnalysis | OpenMM 8.6.1 and Python 3.14 |
+| `openmm-torch` | OpenMM 8.5.2 |
+| `openmm-plumed` | OpenMM 8.4.0, and only on x86 processors |
+
+**The CUDA libraries must not be newer than the driver of the GPU.** mamba takes the newest ones, and the driver of a cluster is often older. The
+first line of `nvidia-smi` names the highest CUDA version that the driver knows. If it is 13.4, say, add `"cuda-version<=13.4"` to the
+packages. Whether the GPU is found, OpenMM's own test says: `python -m openmm.testInstallation`.
 
 ## Is it right?
 
