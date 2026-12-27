@@ -851,6 +851,6 @@ FodyWeavers.xsd
 
 # End of https://www.toptal.com/developers/gitignore/api/macos,linux,emacs,vim,windows,python,visualstudiocode,visualstudio,jupyternotebooks,pycharm,notepadpp
 
-### A scratch book ###
-# Experiments of your own can live in dev/, which is no part of the repository.
+### Scratch folder ###
+# Your own experiments can go into dev/, which is not part of the repository.
 /dev/

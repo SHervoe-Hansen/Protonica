@@ -1,4 +1,4 @@
-# Build-system declaration only; project metadata lives in setup.py.
+# This file only declares the build system. The metadata of the project is in setup.py.
 [build-system]
 requires = ["setuptools>=61", "wheel"]
 build-backend = "setuptools.build_meta"

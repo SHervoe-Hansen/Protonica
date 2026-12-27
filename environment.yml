@@ -1,18 +1,19 @@
 # Conda environment for developing and testing Protonica.
-# Create with:  conda env create -f environment.yml   (or `mamba env create -f ...`)
-# then:         conda activate protonica
+# Create it with:    conda env create -f environment.yml   (or mamba env create -f environment.yml)
+# Activate it with:  conda activate protonica
 #
-# Python 3.11 to 3.15 and OpenMM 8.4 to 8.6.1 are tested, with each other as far as OpenMM is built for them
-# (docs/installation.md has the table). OpenMM 8.4 is the first version that writes a checkpoint beside the
-# last one and then renames it, so that a job which is killed while it saves leaves one to go on from.
+# Protonica is tested with Python 3.11 to 3.15 and OpenMM 8.4 to 8.6.1, in the combinations for which OpenMM is
+# built (see the table in docs/installation.md). OpenMM 8.4 is the first version that writes a new checkpoint
+# next to the last one and then renames it. If a job is killed while it saves, it can still be continued.
 #
-# The CUDA libraries must not be newer than the driver of the GPU. If `nvidia-smi` names 13.4, say, as the
-# driver's CUDA version, take the comment sign from the line below.
+# The CUDA libraries must not be newer than the driver of the GPU. If `nvidia-smi` shows, for example, 13.4 as
+# the CUDA version of the driver, remove the comment sign in front of cuda-version below.
 #
-# Optional: mpi4py, for pH replica exchange (protonica.replica_exchange). Not listed below: on a
-# cluster it must be built against the MPI that launches the job, not conda's own, e.g.
+# pH replica exchange (protonica.replica_exchange) also needs mpi4py. It is not listed below, because on a
+# cluster it must be built with the MPI library that launches the job and not with the one from conda:
 #     MPICC=$(which mpicc) pip install --no-binary=mpi4py mpi4py
-# (with an NVIDIA HPC-X mpicc, prefix OMPI_CC=gcc so Python's gcc flags are understood).
+# With the mpicc of NVIDIA HPC-X, write OMPI_CC=gcc in front of this command, because Python's compiler flags
+# are made for gcc.
 name: protonica
 channels:
   - conda-forge
@@ -21,5 +22,5 @@ dependencies:
   - openmm>=8.4
 # - cuda-version<=13.4
   - numpy
-  - matplotlib            # TitrationCurves.plot(); without it six tests are skipped
+  - matplotlib            # for TitrationCurves.plot(), six tests are skipped without it
   - pytest>=7

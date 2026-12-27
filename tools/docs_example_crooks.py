@@ -1,8 +1,9 @@
 """
-docs_example_crooks.py -- draw docs/_static/crooks-example.png and crooks-too-early.png, the figures of the guide's page on the switch, and
-print what that page quotes.
+Draw the figures for the guide page on testing the switch, and print the numbers that it quotes.
 
-The system is the one of the tests: a charge in a harmonic well beside a fixed one, whose free energy is an integral.
+The figures are docs/_static/crooks-example.png and docs/_static/crooks-too-early.png. The system is
+taken from the tests. It is a charge that changes in a harmonic well next to a fixed charge. Its
+free energy is known exactly, because it can be calculated as an integral. Run the script with::
 
     PYTHONPATH=. python tools/docs_example_crooks.py
 """

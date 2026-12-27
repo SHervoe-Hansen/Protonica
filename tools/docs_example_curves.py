@@ -1,9 +1,9 @@
 """
-docs_example_curves.py -- draw docs/_static/titration-curves-example.png, the figure of the user guide that shows what
-TitrationCurves.plot() draws.
+Draw the figure of the user guide that shows the output of TitrationCurves.plot().
 
-The records are made up: a two-state chain for each site and pH, whose equilibrium is a Hill curve of a pKa given here.
-Run it again when plot() changes:
+The figure is docs/_static/titration-curves-example.png. Its records are made up. For each site and
+pH, they come from a two-state Markov chain. The equilibrium of this chain is a Hill curve with the
+pKa and the Hill coefficient that are given below. Run the script again when plot() changes::
 
     PYTHONPATH=. python tools/docs_example_curves.py
 """
@@ -14,11 +14,11 @@ from pathlib import Path
 from protonica import TitrationCurves
 from protonica.io import PROTONATION_LOG_FORMAT, CpHMDLogWriter
 
-# the site, its pKa and Hill coefficient, its protonated states, and its deprotonated ones
+# Name, number, pKa, Hill coefficient, protonated states and deprotonated states of each site.
 SITES = [("AS4", 12, 3.4, 0.9, [1, 2, 3, 4], [0]), ("GL4", 27, 5.2, 0.8, [1, 2, 3, 4], [0]),
          ("HIP", 41, 6.3, 1.0, [0], [1, 2]), ("TYR", 63, 10.2, 1.0, [0], [1])]
 PH_VALUES = range(1, 10)
-RECORDS, ACCEPTED = 1500, 0.15                      # records at each pH; how often an attempt succeeds at the pKa
+RECORDS, ACCEPTED = 1500, 0.15                      # records per pH, and acceptance rate at the pKa
 
 random.seed(12)
 with tempfile.TemporaryDirectory() as folder:

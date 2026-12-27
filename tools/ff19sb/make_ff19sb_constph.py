@@ -1,54 +1,100 @@
 """
-make_ff19sb_constph.py -- write protonica/data/ff19SB-constph.xml, the constant-pH Amber ff19SB.
+Write protonica/data/ff19SB-constph.xml, the constant-pH version of Amber ff19SB.
 
-The file is OpenMM's amber19/protein.ff19SB.xml with Protonica's protonation states added, the way
-amber10-constph.xml carries them for its force field; everything else is OpenMM's file, element for
-element. The additions:
-
-* a <Protons> block in the residue templates HIP, LYS, CYS and TYR, with one <State> per protonation
-  form that lists every atom with the type of that form's ff19SB template (HIP/HID/HIE, LYS/LYN,
-  CYS/CYM; for tyrosine, whose deprotonated form ff19SB lacks, the tyrosine types in both states) and
-  its constant-pH charge (below). A proton that a form lacks is a dummy: no charge, no Lennard-Jones
-  well depth, and the bonded terms of a state in which it is real. The templates keep ff19SB's own
-  charges, so a residue that is not titrated is exactly ff19SB; Protonica puts a titrated residue's
-  atoms on its states' charges (bindNonbondedExceptions rebases the atoms no state changes);
-* the residue templates AS4 and GL4, after ASH and GLH: Amber's four-placement carboxylates, with two
-  protons on each oxygen, both oxygens typed as hydroxyls so that every proton is bonded, the
-  carboxylate's charges, and a <Protons> block holding the carboxylate (state 0) and the acid with its
-  proton on each of the four placements (states 1-4, in the order of amber10-constph.xml; the ASH/GLH
-  template has its proton on OD2/OE2, so a placement on the other oxygen swaps the oxygen roles);
-* titratable termini, in families after st-AMBER 14SB (Sequeira, Roitberg and Machuqueiro 2025): a
-  <Protons> block in every N-terminal template of ff19SB, the charged amine (state 0) and the neutral one
-  with H3 a dummy (state 1), on the template's own types -- proline's neutral amine, a secondary one
-  whose two nitrogen invertomers no rotation interconverts, also with H2 the dummy (state 2), H3 then
-  carrying H2's charge; and, after each C-terminal template CX, a
-  four-placement template CX4 like AS4, with protons HXT1/HXT2 on OXT and HO1/HO2 on O (the syn proton
-  of each oxygen first), the carboxylate (state 0) and the acid on its four placements (states 1-4),
-  the acid typed as ASH's carboxyl. Each terminal <Protons> block names its family (family="NTERM",
-  "NTERM_GLY", "NTERM_PRO", "CTERM", "CTERM_GLY", "CTERM_PRO"), under which the pKa and the reference
-  free energy are looked up: one per family, not per residue type. The charges are read from
-  tools/ff19sb/ff19sb_constph_termini.json (made by RESP fits that are not in the repository); the N-terminal templates
-  keep ff19SB's charges, so that a terminus that is not titrated is exactly ff19SB. C-terminal cystine and
-  hydroxyproline have no titratable terminus;
-* the two terms of Amber's constant-pH carboxylates that ff19SB lacks, read from amber10-constph.xml:
-  the HO-OH-HO angle, in <HarmonicAngleForce>, and the OH-C-HO-HO improper on each carboxyl oxygen, in a
-  <PeriodicTorsionForce> of its own with OpenMM's default improper ordering, as in amber10-constph.xml,
-  so that OpenMM orders its atoms as there. They keep the two protons on one oxygen 180 degrees apart
-  about the C-O bond, as in Amber's constant-pH residues (docs/guide/force-fields.md says what that does
-  to the syn/anti balance), and couple two protons that are never real together;
-* a comment naming the sources, with their SHA-256, and these additions, and one with OpenMM's copyright
-  and MIT permission notice, under which OpenMM distributes the file this one is made from.
-
-The constant-pH charges are read from tools/ff19sb/ff19sb_constph_charges.json, made by RESP fits as well,
-whose scheme and summary the file's comment repeats. In every scheme
-the main chain (N H CA HA C O) and CB, every atom with a scaled 1-4 partner in a neighbouring residue,
-carry one charge set per residue type in all its states, so no charge in a cross-residue 1-4 pair
-changes with the protonation state, and the reference free energy carries no sequence dependence
-through those scaled terms. The script stops unless the table keeps the invariants it declares.
-
-Reference free energies (the states' g_k) are placeholders: none are calibrated for ff19SB.
+The output is the file amber19/protein.ff19SB.xml of OpenMM with the protonation states of
+Protonica, in the same form as in amber10-constph.xml. Everything else is the file of OpenMM,
+element for element. Run the script with::
 
     python tools/ff19sb/make_ff19sb_constph.py
+
+It makes these additions:
+
+* a <Protons> block in the residue templates HIP, LYS, CYS and TYR
+* the residue templates AS4 and GL4
+* a <Protons> block in every N-terminal template, and new templates for the C termini
+* two terms for the carboxylates, which are read from amber10-constph.xml
+* two comments, with the sources and with the license of OpenMM
+
+HIP, LYS, CYS and TYR
+---------------------
+The <Protons> block has one <State> per protonation form. A state lists every atom with its type and
+its constant-pH charge. The types are those of the ff19SB template for this form (HIP, HID and HIE,
+LYS and LYN, or CYS and CYM). ff19SB has no deprotonated tyrosine, so both states of TYR have the
+types of tyrosine.
+
+If a form lacks a proton, this proton is a dummy. It has no charge and no Lennard-Jones well depth,
+and it has the bonded terms of a state in which it is real.
+
+The templates keep the charges of ff19SB, so a residue that is not titrated is exactly that of
+ff19SB. If a residue is titrated, Protonica gives its atoms the charges of its states.
+bindNonbondedExceptions does this for the atoms that are the same in every state.
+
+AS4 and GL4
+-----------
+These templates are inserted after ASH and GLH. They are the carboxylates of Amber with four
+placements of the proton, two on each oxygen. Both oxygens have the hydroxyl type, so that every
+proton is bonded. The templates have the charges of the carboxylate.
+
+State 0 is the carboxylate. States 1-4 are the acid with its proton on one of the four placements,
+in the order of amber10-constph.xml. In the templates ASH and GLH, the proton is on OD2 or OE2. For
+a placement on the other oxygen, the roles of the two oxygens are swapped.
+
+Chain ends
+----------
+The chain ends are grouped into families, as in st-AMBER 14SB (Sequeira, Roitberg and Machuqueiro
+2025).
+
+Every N-terminal template of ff19SB gets a <Protons> block with the atom types of the template.
+State 0 is the charged amine. State 1 is the neutral amine, in which H3 is a dummy. The amine of
+proline is a secondary amine. When it is neutral, its nitrogen has two invertomers, and no rotation
+converts one into the other. Proline therefore also has a state 2, in which H2 is the dummy and H3
+has the charge of H2.
+
+After each C-terminal template CX, there is a new template CX4 with four placements, which is built
+like AS4. It has the protons HXT1 and HXT2 on OXT, and HO1 and HO2 on O. The first proton of each
+oxygen is the syn one. State 0 is the carboxylate, and states 1-4 are the acid on its four
+placements, with the types of the carboxyl group of ASH.
+
+Each of these <Protons> blocks names its family in the attribute "family". The families are "NTERM",
+"NTERM_GLY", "NTERM_PRO", "CTERM", "CTERM_GLY" and "CTERM_PRO". The pKa and the reference free
+energy are looked up under this name, so there is one of each per family and not one per residue
+type.
+
+The charges are read from tools/ff19sb/ff19sb_constph_termini.json. They come from RESP fits that
+are not in the repository. The N-terminal templates keep the charges of ff19SB, so a terminus that
+is not titrated is exactly that of ff19SB. The C terminus of a cystine or a hydroxyproline cannot
+titrate.
+
+Terms for the carboxylates
+--------------------------
+ff19SB lacks two terms of Amber's constant-pH carboxylates, so they are read from
+amber10-constph.xml. One is the HO-OH-HO angle in <HarmonicAngleForce>. The other is the OH-C-HO-HO
+improper on each carboxyl oxygen. It is in its own <PeriodicTorsionForce> with the default improper
+ordering of OpenMM, as in amber10-constph.xml, so that OpenMM orders its atoms in the same way.
+
+The two terms keep the two protons on one oxygen 180 degrees apart about the C-O bond, as in the
+constant-pH residues of Amber. They couple two protons that are never real at the same time.
+docs/theory/ff19sb-parameters.md explains what this does to the syn/anti balance.
+
+Charges of the side chains
+--------------------------
+The constant-pH charges are read from tools/ff19sb/ff19sb_constph_charges.json. They also come from
+RESP fits. The first comment in the output repeats the scheme and the summary of this table.
+
+In every scheme, the main chain (N, H, CA, HA, C, O) and CB have one set of charges per residue
+type, which is the same in all states. These atoms include every atom that has a scaled 1-4 partner
+in a neighboring residue. No charge in a 1-4 pair between two residues therefore changes with the
+protonation state, and these terms do not make the reference free energy depend on the sequence. The
+script stops if the table does not meet the conditions that it declares.
+
+The reference free energies in the output (the g_k of the states) are placeholders and not
+calibrated values.
+
+Comments in the output
+----------------------
+The first comment names the sources with their SHA-256, and it describes these additions. The second
+one contains the copyright and the MIT permission notice of OpenMM, under which OpenMM distributes
+the original file.
 """
 import argparse
 import hashlib
@@ -66,11 +112,12 @@ SHIPPED = os.path.join(REPO, "protonica", "data", "amber10-constph.xml")
 OUT = os.path.join(REPO, "protonica", "data", "ff19SB-constph.xml")
 CHARGES = os.path.join(HERE, "ff19sb_constph_charges.json")
 TERMINI = os.path.join(HERE, "ff19sb_constph_termini.json")
-#: the main chain, which with CB holds every atom that has a scaled 1-4 partner in a neighbouring residue
+#: The main chain. Together with CB, it contains every atom that has a scaled 1-4 partner in a
+#: neighboring residue.
 MAIN_CHAIN = ("N", "H", "CA", "HA", "C", "O")
 
-#: OpenMM's copyright and permission notice (its Licenses.txt, section 1), which the MIT License asks a copy
-#: of the file to carry
+#: The copyright and permission notice of OpenMM (section 1 of its Licenses.txt). The MIT License
+#: requires it in every copy of the file.
 OPENMM_NOTICE = (
     "The OpenMM force-field file this one is made from is part of OpenMM, distributed under the MIT License. "
     "Portions copyright \u00a9 2008-2025 Stanford University and the Authors. Permission is hereby granted, "
@@ -85,25 +132,27 @@ OPENMM_NOTICE = (
     "CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, "
     "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.")
 
-#: residue -> its states, each an ff19SB template with the protons it has (the residue's own template,
-#: which carries every proton, is state 0)
+#: The states of each residue. Each state is an ff19SB template with its number of protons. State 0
+#: is the template of the residue itself, which has all protons.
 TEMPLATE_KINDS = {
     "HIP": [("HIP", 2), ("HID", 1), ("HIE", 1)],
     "LYS": [("LYS", 3), ("LYN", 2)],
     "CYS": [("CYS", 1), ("CYM", 0)],
 }
 
-#: charge-only kinds: the ff19SB template is the protonated state; the deprotonated state, which ff19SB
-#: lacks, keeps its types and takes the charges of the form named here
+#: Residues in which only the charges change. The protonated state is the ff19SB template. ff19SB
+#: has no template for the deprotonated state, so this state keeps the atom types and gets the
+#: charges of the form that is named here.
 CHARGE_ONLY = {"TYR": dict(proton="HH", deprotonated="TYD")}
 
-#: residue type -> its forms in the charge table, the reference form (whose charges beyond CB are
-#: ff19SB's) first
+#: The forms of each residue type in the charge table, with the reference form first. If the table
+#: declares reference_keeps_ff19sb, the charges of the reference form beyond CB are those of ff19SB.
 FAMILIES = {"ASP": ("ASP", "ASH"), "GLU": ("GLU", "GLH"), "HIS": ("HIE", "HID", "HIP"), "LYS": ("LYS", "LYN"),
             "CYS": ("CYS", "CYM"), "TYR": ("TYR", "TYD")}
 
-#: residue -> the carboxylate and acid templates, the acid's hydroxyl oxygen and proton, and the four
-#: placements (oxygen, proton) in the shipped state order
+#: The carboxylates. Each entry names the templates of the carboxylate and the acid, and the
+#: hydroxyl oxygen and the proton of the acid. The four placements (oxygen, proton) are in the order
+#: of the states in amber10-constph.xml.
 CARBOXYLATES = {
     "AS4": dict(base="ASP", acid="ASH", acid_oxygen="OD2", acid_proton="HD2",
                 placements=[("OD2", "HD21"), ("OD2", "HD22"), ("OD1", "HD11"), ("OD1", "HD12")]),
@@ -112,32 +161,40 @@ CARBOXYLATES = {
 }
 
 
-#: the C terminus's four placements (oxygen, proton) in the order of AS4's: the acid's hydroxyl oxygen
-#: (OXT) first, and on each oxygen the syn proton (C-C-O-H trans) before the anti one
+#: The four placements (oxygen, proton) of the C terminus, in the same order as for AS4. The
+#: hydroxyl oxygen of the acid (OXT) comes first. On each oxygen, the syn proton (C-C-O-H trans)
+#: comes before the anti one.
 C_TERMINAL_PLACEMENTS = [("OXT", "HXT1"), ("OXT", "HXT2"), ("O", "HO1"), ("O", "HO2")]
-#: the acid the C-terminal states are built from: the C-terminal template with HXT on OXT, OXT typed as
-#: ASH's hydroxyl oxygen, O as its carbonyl oxygen and HXT as its proton
+#: The acid from which the C-terminal states are built. It is the C-terminal template with HXT on
+#: OXT. OXT has the type of the hydroxyl oxygen of ASH, O that of its carbonyl oxygen, and HXT that
+#: of its proton.
 C_TERMINAL_ACID = dict(hydroxyl=("OXT", "OD2"), carbonyl=("O", "OD1"), proton=("HXT", "HD2"), carbon=("C", "CG"))
-#: the terminal main chain every member of a generic family shares
+#: The terminal main chain. Its charges are the same in all members of a generic family.
 TERMINAL_MAIN_CHAIN = {"N": ("N", "H1", "H2", "H3", "CA", "HA", "C", "O"),
                        "C": ("N", "H", "CA", "HA", "C", "O", "OXT", "HXT")}
-#: residue types without a titratable C terminus (C-terminal cystine: its SG bond leaves the derivation
-#: of the bonded terms in a capped compound without a partner; hydroxyproline: not fitted)
+#: Residue types whose C terminus cannot titrate. The bonded terms are derived in a capped compound,
+#: in which the SG bond of a C-terminal cystine has no partner. Hydroxyproline was not fitted.
 NO_C_TERMINUS = ("CYX", "HYP")
 
 
 def _check_charges(ff, table):
     """
-    The charge table keeps the invariants the file promises, against OpenMM's ff19SB: every form has its
-    template's atoms (the tyrosinate: tyrosine's without HH); the atoms the table shares (every atom with
-    a scaled 1-4 partner in a neighbouring residue, at least) carry one charge set per residue type; every
-    form sums to its template's integer charge (the tyrosinate: -1); and, where the table says so, each
-    shared main chain sums to zero and the reference form keeps ff19SB's charges on every other atom.
+    Check the charge table against the ff19SB of OpenMM.
+
+    The script stops if one of these conditions is not met:
+
+    * Every form has the atoms of its template. The tyrosinate has those of tyrosine without HH.
+    * The shared atoms of the table have one set of charges per residue type. They include at least
+      every atom with a scaled 1-4 partner in a neighboring residue.
+    * The charges of every form sum to the integer charge of its template. For the tyrosinate, the
+      sum is -1.
+    * If the table declares it, each shared main chain sums to zero.
+    * If the table declares it, the reference form has the charges of ff19SB on every other atom.
     """
     micro = lambda q: int(round(q * 1_000_000))
     forms, shared = table["forms"], tuple(table["shared"])
     if not set(MAIN_CHAIN + ("CB",)) <= set(shared):
-        raise SystemExit("the charge table does not share every atom with a 1-4 partner in a neighbour")
+        raise SystemExit("the charge table does not share every atom that has a 1-4 partner in a neighbor")
     for family, (reference, *others) in FAMILIES.items():
         common = None
         for form in (reference, *others):
@@ -145,23 +202,23 @@ def _check_charges(ff, table):
             template = ff._templates["TYR" if form == "TYD" else form]
             names = [a.name for a in template.atoms if not (form == "TYD" and a.name == "HH")]
             if sorted(charges) != sorted(names):
-                raise SystemExit(f"{form}: the charge table's atoms are not the template's")
+                raise SystemExit(f"{form}: the atoms of the charge table differ from those of the template")
             these = {a: micro(charges[a]) for a in shared}
             if common is None:
                 common = these
                 if table.get("neutral_main_chain") and sum(these[a] for a in MAIN_CHAIN) != 0:
-                    raise SystemExit(f"{family}: the shared main chain does not sum to zero")
+                    raise SystemExit(f"{family}: the charges of the shared main chain do not add up to zero")
             elif these != common:
-                raise SystemExit(f"{form}: the shared atoms differ from {reference}'s")
+                raise SystemExit(f"{form}: the charges of the shared atoms differ from those of {reference}")
             native_total = round(sum(float(a.parameters["charge"]) for a in template.atoms))
             total = -1 if form == "TYD" else native_total
             if sum(micro(q) for q in charges.values()) != total * 1_000_000:
-                raise SystemExit(f"{form}: the charges do not sum to {total}")
+                raise SystemExit(f"{form}: the charges do not add up to {total}")
             if form == reference and table.get("reference_keeps_ff19sb"):
                 native = {a.name: micro(float(a.parameters["charge"])) for a in template.atoms}
                 off = [a for a in names if a not in shared and micro(charges[a]) != native[a]]
                 if off:
-                    raise SystemExit(f"{form}: the reference form differs from ff19SB on {off}")
+                    raise SystemExit(f"{form}: the reference form differs from ff19SB for {off}")
 
 
 def _sha256(path):
@@ -180,16 +237,17 @@ def _state_atom(state, name, atom_type, charge, lj, dummy):
 def _residue_element(residues, name):
     found = [r for r in residues.findall("Residue") if r.get("name") == name]
     if len(found) != 1:
-        raise SystemExit(f"OpenMM's ff19SB has {len(found)} residue templates named {name}")
+        raise SystemExit(f"the ff19SB of OpenMM has {len(found)} residue templates named {name}")
     return found[0]
 
 
 def _check_template_element(element, template):
-    """The residue element in the file and the parsed template agree on atoms, types and charges."""
+    """Check that the residue element and the parsed template agree in atoms, types and charges."""
     atoms = [(a.get("name"), a.get("type"), float(a.get("charge"))) for a in element.findall("Atom")]
     expected = [(a.name, a.type, float(a.parameters["charge"])) for a in template.atoms]
     if atoms != expected:
-        raise SystemExit(f"{template.name}: the file's residue element and OpenMM's parsed template differ")
+        raise SystemExit(f"{template.name}: the residue element of the file differs from the template that OpenMM "
+                         "made of it")
 
 
 def _template_kinds(ff, lj, residues, forms):
@@ -230,7 +288,7 @@ def _charge_only_kinds(ff, lj, residues, forms):
 
 
 def _carboxyl_carbon_type(ff):
-    """The type of the carboxyl carbon in the acid templates (bonded to the acid's hydroxyl oxygen)."""
+    """Return the type of the carboxyl carbon, which is bonded to the hydroxyl oxygen of the acid."""
     types = set()
     for spec in CARBOXYLATES.values():
         acid = ff._templates[spec["acid"]]
@@ -248,28 +306,36 @@ def _carboxyl_carbon_type(ff):
 def _four_placement_residue(kind, base, acid, acid_oxygen, acid_proton, placements, base_charge, acid_charge,
                             lj, family=None):
     """
-    The residue element of a four-placement carboxyl: ``base`` (the carboxylate template) with two protons
-    on each carboxyl oxygen, typed as ``acid`` (the acid template, its proton ``acid_proton`` on
-    ``acid_oxygen``) with both oxygens hydroxyls so that every proton is bonded, charged as the
-    carboxylate (protons uncharged), and a <Protons> block holding the carboxylate (state 0) and the acid
-    with its proton on each placement (states 1-4; a placement on the other oxygen swaps the oxygen roles).
-    ``base_charge`` and ``acid_charge`` are the forms' charges by the templates' atom names.
+    Return the residue element of a carboxyl group with four placements of the proton.
+
+    The types of its hydroxyl oxygens and of its protons are returned as well.
+
+    The template has the atoms of ``base``, the template of the carboxylate, and two protons on each
+    carboxyl oxygen. The atom types are those of ``acid``, the template of the acid, whose proton
+    ``acid_proton`` is on ``acid_oxygen``. Both oxygens have the hydroxyl type, so that every proton
+    is bonded. The charges are those of the carboxylate, and the protons have none.
+
+    In the <Protons> block, state 0 is the carboxylate. States 1-4 are the acid with its proton on
+    one of the placements. For a placement on the other oxygen, the roles of the two oxygens are
+    swapped. ``base_charge`` and ``acid_charge`` contain the charges of the two forms by the atom
+    names of the templates.
     """
     base_by_name = {a.name: a for a in base.atoms}
     acid_by_name = {a.name: a for a in acid.atoms}
     oxygens = sorted({o for o, _ in placements})
     if len(oxygens) != 2 or acid_oxygen not in oxygens:
-        raise SystemExit(f"{kind}: the placements must cover two oxygens including the acid's")
+        raise SystemExit(f"{kind}: the placements must cover two oxygens, and one of them must be the oxygen of "
+                         "the acid")
     other_oxygen = next(o for o in oxygens if o != acid_oxygen)
     protons_on = {o: [h for oo, h in placements if oo == o] for o in oxygens}
     if set(acid_by_name) - {acid_proton} != set(base_by_name):
         raise SystemExit(f"{kind}: {acid.name} is not {base.name} plus {acid_proton}")
     if sorted(base_charge) != sorted(base_by_name) or sorted(acid_charge) != sorted(acid_by_name):
-        raise SystemExit(f"{kind}: the charges do not cover the templates' atoms")
+        raise SystemExit(f"{kind}: the charges do not cover the atoms of the templates")
     hydroxyl_type = acid_by_name[acid_oxygen].type
     proton_type = acid_by_name[acid_proton].type
-    # the template: the carboxylate's atoms with each oxygen followed by its two protons, typed
-    # as the acid with both oxygens hydroxyls, charged as the carboxylate (protons uncharged)
+    # The template has the atoms and charges of the carboxylate. Each oxygen is followed by its two
+    # protons, which have no charge. The types are those of the acid, with two hydroxyl oxygens.
     names = []
     for atom in base.atoms:
         names.append(atom.name)
@@ -305,7 +371,8 @@ def _four_placement_residue(kind, base, acid, acid_oxygen, acid_proton, placemen
         else:
             _state_atom(state, name, template_type[name], 0.0, lj, dummy=True)
     for index, (oxygen, proton) in enumerate(placements, start=1):
-        # the acid template with its hydroxyl on `oxygen`: swap the oxygen roles if needed
+        # Place the hydroxyl group of the acid template on `oxygen`. If this is the other oxygen,
+        # the roles of the two oxygens are swapped.
         role = {acid_oxygen: oxygen, other_oxygen: next(o for o in oxygens if o != oxygen), acid_proton: proton}
         acid_atom_of = {role.get(a.name, a.name): a for a in acid.atoms}
         acid_charge_of = {role.get(a.name, a.name): acid_charge[a.name] for a in acid.atoms}
@@ -322,27 +389,34 @@ def _carboxylate_kinds(ff, lj, residues, forms):
     types = set()
     for kind, spec in CARBOXYLATES.items():
         if any(r.get("name") == kind for r in residues.findall("Residue")):
-            raise SystemExit(f"OpenMM's ff19SB already has a residue template named {kind}")
+            raise SystemExit(f"the ff19SB of OpenMM already has a residue template named {kind}")
         residue, hydroxyl_type, proton_type = _four_placement_residue(
             kind, ff._templates[spec["base"]], ff._templates[spec["acid"]], spec["acid_oxygen"],
             spec["acid_proton"], spec["placements"], forms[spec["base"]], forms[spec["acid"]], lj)
         types.add((hydroxyl_type, proton_type))
-        # next to the acid template it is built from
+        # Insert the residue after the acid template from which it is built.
         children = list(residues)
         residues.insert(children.index(_residue_element(residues, spec["acid"])) + 1, residue)
     if len(types) != 1:
-        raise SystemExit(f"the carboxylates' hydroxyls have different types: {sorted(types)}")
+        raise SystemExit(f"the hydroxyl groups of the carboxylates have different types: {sorted(types)}")
     return types.pop()
 
 
 def _check_termini(ff, table):
     """
-    The terminal charge table keeps the invariants the file promises, against OpenMM's ff19SB: every
-    N-terminal template and every C-terminal one but NO_C_TERMINUS's is in exactly one family; each
-    template's charged form has the template's atoms and sums to its charge, the neutral form one unit
-    up or down (the N terminus with H3 at zero, the C terminus with HXT added); the atoms a family does
-    not switch carry one charge in both forms; a generic family's members share the terminal main chain
-    in each form and keep ff19SB's side chain on every atom but CB and its hydrogens.
+    Check the charge table of the termini against the ff19SB of OpenMM.
+
+    The script stops if one of these conditions is not met:
+
+    * Every N-terminal template is in exactly one family, and so is every C-terminal template except
+      those in NO_C_TERMINUS.
+    * The charged form of a template has the atoms of the template, and its charges sum to the
+      charge of the template.
+    * The neutral form of an N terminus has a charge of zero on H3, and its total charge is one unit
+      lower. The neutral form of a C terminus also has HXT, and its total charge is one unit higher.
+    * The atoms that a family does not switch have the same charge in both forms.
+    * The members of a generic family have the same charges on the terminal main chain in each form.
+      Their side chains have the charges of ff19SB on every atom except CB and its hydrogens.
     """
     micro = lambda q: int(round(q * 1_000_000))
     templates, families = table["templates"], table["families"]
@@ -352,7 +426,7 @@ def _check_termini(ff, table):
         expected -= {prefix + r for r in NO_C_TERMINUS} if terminus == "C" else set()
         listed = [m for f in families.values() if f["terminus"] == terminus for m in f["members"]]
         if sorted(listed) != sorted(expected) or len(set(listed)) != len(listed):
-            raise SystemExit(f"the {terminus}-terminal families do not hold each template once: "
+            raise SystemExit(f"the {terminus}-terminal families do not contain each template once: "
                              f"{sorted(set(listed) ^ expected)}")
     for family_name, family in families.items():
         terminus, switching = family["terminus"], set(family["switching"])
@@ -361,20 +435,21 @@ def _check_termini(ff, table):
         for name in family["members"]:
             entry, template = templates[name], ff._templates[name]
             if entry["family"] != family_name or entry["terminus"] != terminus:
-                raise SystemExit(f"{name}: listed in {family_name} but labelled {entry['family']}")
+                raise SystemExit(f"{name}: in the list of {family_name}, but with the label {entry['family']}")
             atoms = [a.name for a in template.atoms]
             charged, neutral = entry["charged"], entry["neutral"]
             if sorted(charged) != sorted(atoms):
-                raise SystemExit(f"{name}: the charged form's atoms are not the template's")
+                raise SystemExit(f"{name}: the atoms of the charged form differ from those of the template")
             neutral_atoms = atoms + (["HXT"] if terminus == "C" else [])
             if sorted(neutral) != sorted(neutral_atoms):
-                raise SystemExit(f"{name}: the neutral form's atoms are not the template's{' and HXT' if terminus == 'C' else ''}")
+                raise SystemExit(f"{name}: the atoms of the neutral form differ from those of the "
+                                 f"template{' and HXT' if terminus == 'C' else ''}")
             if terminus == "N" and neutral["H3"] != 0.0:
                 raise SystemExit(f"{name}: H3 is not a dummy in the neutral form")
             total = round(sum(float(a.parameters["charge"]) for a in template.atoms))
             for form, want in ((charged, total), (neutral, total - 1 if terminus == "N" else total + 1)):
                 if sum(micro(q) for q in form.values()) != want * 1_000_000:
-                    raise SystemExit(f"{name}: a form does not sum to {want}")
+                    raise SystemExit(f"{name}: the charges of a form do not add up to {want}")
             fixed = [a for a in atoms if a not in switching]
             if any(micro(charged[a]) != micro(neutral[a]) for a in fixed):
                 raise SystemExit(f"{name}: an atom outside {sorted(switching)} changes with the state")
@@ -392,15 +467,18 @@ def _check_termini(ff, table):
                 off = [a for a in atoms if a not in TERMINAL_MAIN_CHAIN[terminus] and a not in cb_group
                        and micro(charged[a]) != native[a]]
                 if off:
-                    raise SystemExit(f"{name}: the side chain differs from ff19SB's beyond CB's group: {off}")
+                    raise SystemExit(f"{name}: the side chain differs from that of ff19SB outside the group of "
+                                     f"CB: {off}")
 
 
 def _terminal_acid(ff, base):
-    """The acid of a C-terminal template, which ff19SB lacks: the template plus HXT on OXT, typed as ASH's carboxyl."""
+    """Return the acid of a C-terminal template, which ff19SB does not have.
+
+    It is the template with HXT on OXT, and its carboxyl group has the types of ASH."""
     ash = {a.name: a for a in ff._templates["ASH"].atoms}
     retype = {name: ash[ash_name].type for name, ash_name in C_TERMINAL_ACID.values()}
     if ash[C_TERMINAL_ACID["carbon"][1]].type != next(a.type for a in base.atoms if a.name == "C"):
-        raise SystemExit(f"{base.name}: the carboxyl carbon's type is not ASH's")
+        raise SystemExit(f"{base.name}: the type of the carboxyl carbon is not that of ASH")
     acid = app.ForceField._TemplateData(base.name + "-acid")
     for atom in base.atoms:
         acid.addAtom(app.ForceField._TemplateAtomData(atom.name, retype.get(atom.name, atom.type), atom.element))
@@ -417,7 +495,9 @@ def _terminal_acid(ff, base):
 
 
 def _terminal_kinds(ff, lj, residues, table):
-    """The N-terminal <Protons> blocks and the C-terminal four-placement templates (module docstring)."""
+    """Add the N-terminal <Protons> blocks and the C-terminal templates with four placements.
+
+    The docstring of the module describes them."""
     types = set()
     for name, entry in table["templates"].items():
         template = ff._templates[name]
@@ -425,9 +505,9 @@ def _terminal_kinds(ff, lj, residues, table):
             element = _residue_element(residues, name)
             _check_template_element(element, template)
             amine = [a.name for a in template.atoms if a.name in ("H1", "H2", "H3")]
-            # the neutral amine: H3 a dummy; a secondary amine (proline) has two nitrogen invertomers,
-            # which no rotation interconverts, so its other one, with H2 the dummy and H3 carrying H2's
-            # charge, is a state of its own
+            # In the neutral amine, H3 is a dummy. The nitrogen of a secondary amine (proline) has
+            # two invertomers, and no rotation converts one into the other. The other invertomer is
+            # therefore a separate state, in which H2 is the dummy and H3 has the charge of H2.
             neutral = [("H3", {})] + ([("H2", {"H3": "H2"})] if len(amine) == 2 else [])
             protons = ET.SubElement(element, "Protons", number_of_states=str(1 + len(neutral)), family=entry["family"])
             state = ET.SubElement(protons, "State", index="0", g_k="0.0", proton_count=str(len(amine)))
@@ -442,7 +522,7 @@ def _terminal_kinds(ff, lj, residues, table):
         else:
             kind = name + "4"
             if any(r.get("name") == kind for r in residues.findall("Residue")):
-                raise SystemExit(f"OpenMM's ff19SB already has a residue template named {kind}")
+                raise SystemExit(f"the ff19SB of OpenMM already has a residue template named {kind}")
             _check_template_element(_residue_element(residues, name), template)
             residue, hydroxyl_type, proton_type = _four_placement_residue(
                 kind, template, _terminal_acid(ff, template), "OXT", "HXT", C_TERMINAL_PLACEMENTS,
@@ -454,14 +534,14 @@ def _terminal_kinds(ff, lj, residues, table):
 
 
 def _shipped_representation_terms(shipped):
-    """The HO-OH-HO angle and the OH-C-HO-HO improper of the shipped force field's carboxylates."""
+    """Return the HO-OH-HO angle and the OH-C-HO-HO improper of the carboxylates in amber10."""
     angle = next(a for a in shipped.iter("Angle")
                  if (a.get("type1"), a.get("type2"), a.get("type3")) == ("HO", "OH", "HO"))
     improper = next(t for t in shipped.iter("Improper")
                     if (t.get("type1"), t.get("type2"), t.get("type3"), t.get("type4")) == ("OH", "C", "HO", "HO"))
     torsions = next(f for f in shipped.iter("PeriodicTorsionForce") if improper in list(f))
     if torsions.get("ordering", "default") != "default" or improper.get("periodicity2") is not None:
-        raise SystemExit("the shipped carboxyl improper is not a single default-ordered term")
+        raise SystemExit("the carboxyl improper of the shipped file is not a single term in the default order")
     return (dict(angle=angle.get("angle"), k=angle.get("k")),
             dict(periodicity1=improper.get("periodicity1"), phase1=improper.get("phase1"), k1=improper.get("k1")))
 
@@ -484,19 +564,21 @@ def main(out=OUT):
     _charge_only_kinds(ff, lj, residues, forms)
     hydroxyl_type, proton_type = _carboxylate_kinds(ff, lj, residues, forms)
     if _terminal_kinds(ff, lj, residues, termini) - {(hydroxyl_type, proton_type)}:
-        raise SystemExit("the C termini's hydroxyls are not typed as the carboxylates'")
+        raise SystemExit("the hydroxyl groups of the C termini do not have the types of the carboxylates")
     angle, improper = _shipped_representation_terms(shipped)
     ET.SubElement(root.find("HarmonicAngleForce"), "Angle", angle=angle["angle"], class1=proton_type,
                   class2=hydroxyl_type, class3=proton_type, k=angle["k"])
-    # a <PeriodicTorsionForce> of its own: ff19SB's orders its impropers as Amber does, the shipped
-    # carboxyl improper uses OpenMM's default ordering, which decides the order of its atoms
+    # The improper needs its own <PeriodicTorsionForce>. The one of ff19SB orders its impropers as
+    # Amber does. This improper uses the default ordering of OpenMM, as in amber10-constph.xml, and
+    # the ordering decides the order of its atoms.
     children = list(root)
     torsions = ET.Element("PeriodicTorsionForce")
     ET.SubElement(torsions, "Improper", class1=hydroxyl_type, class2=_carboxyl_carbon_type(ff), class3=proton_type,
                   class4=proton_type, **improper)
     root.insert(children.index(root.find("PeriodicTorsionForce")) + 1, torsions)
     root.insert(0, ET.Comment(
-        # (The comment names the folder that these files were in when the shipped file was made. With the one of today it would be another file.)
+        # The text names the folder dev/ff19sb, in which these files were when the bundled file was
+        # made. With the current folder, the output would differ from the bundled file.
         f" Constant-pH Amber ff19SB for Protonica, generated by dev/ff19sb/make_ff19sb_constph.py from OpenMM "
         f"{openmm.__version__}'s amber19/protein.ff19SB.xml (SHA-256 {_sha256(SOURCE)}), the charge table "
         f"dev/ff19sb/ff19sb_constph_charges.json (SHA-256 {_sha256(CHARGES)}), the terminal charge table "
@@ -526,6 +608,7 @@ def main(out=OUT):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Write the constant-pH ff19SB force field (see the top of this file).")
-    parser.add_argument("out", nargs="?", default=OUT, help="the file to write (default: the one that the package ships)")
+    parser = argparse.ArgumentParser(description="Write the constant-pH ff19SB force field (see the beginning of "
+                                                 "this file).")
+    parser.add_argument("out", nargs="?", default=OUT, help="the output file (default: the file in the package)")
     main(parser.parse_args().out)
