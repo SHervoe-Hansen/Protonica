@@ -4,14 +4,13 @@
 .. automodule:: protonica.referenceenergies
    :members:
    :show-inheritance:
+   :exclude-members: WATER_MODELS, WATER_POTENTIALS
 ```
 
 ## Known water models
 
 ```{eval-rst}
-.. currentmodule:: protonica.referenceenergies
+.. autodata:: protonica.referenceenergies.WATER_MODELS
 
-.. autodata:: WATER_MODELS
-
-.. autodata:: WATER_POTENTIALS
+.. autodata:: protonica.referenceenergies.WATER_POTENTIALS
 ```
