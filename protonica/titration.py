@@ -95,7 +95,7 @@ def assign_macrostates(sites: List[TitrationSite], pka_map: Dict[str, Any]) -> N
     """
     residues = pka_map.get("residues", {})
     for site in sites:
-        res = residues.get(site.residue_name)
+        res = residues.get(site.reference_key)
         titratable = set(site.getTitratableHydrogens())
         if res is None or not titratable:
             continue  # no pKa data or no dummy protons: leave the proton-count fallback
@@ -177,15 +177,16 @@ def protonation_bias(proposal: Proposal, titration_sites: List[TitrationSite],
                 f"{site.residue_name}) for state change {old_idx} -> {new_idx}."
             )
 
-        pka_res = pka_residues.get(site.residue_name, {})
-        gref_res = gref_residues.get(site.residue_name, {})
+        key = site.reference_key
+        pka_res = pka_residues.get(key, {})
+        gref_res = gref_residues.get(key, {})
         for name, nu in toggling:
             pka = pka_res.get(name, pka_res.get("default"))
             if pka is None:
-                raise ValueError(f"No pKa defined for {site.residue_name}:{name}.")
+                raise ValueError(f"No pKa defined for {key}:{name}.")
             dg_ref = gref_res.get(name, gref_res.get("default"))
             if dg_ref is None:
-                raise ValueError(f"No reference energy defined for {site.residue_name}:{name}.")
+                raise ValueError(f"No reference energy defined for {key}:{name}.")
 
             bias += nu * (ln10 * rt_energy * (pH - pka) + dg_ref * u.kilojoule_per_mole)
 
@@ -197,6 +198,29 @@ def protonation_bias(proposal: Proposal, titration_sites: List[TitrationSite],
 # message rather than a bare missing-file error; ship its file and drop it from this set once
 # calibrated (the dev calibration driver writes that file, see dev/README.md).
 _UNCALIBRATED_REFERENCE_MODELS = frozenset({"charge_neutralization_K+"})
+
+
+def reference_energy_path(reference_model: Optional[str], forcefield_water: str,
+                          hybrid: Optional[Any] = None) -> Path:
+    """
+    The reference-energy file that :class:`TitrationManager` reads for these settings when no
+    ``reference_energies`` map is passed, ``data/reference_energies/{forcefield_water}/
+    {reference_model}.json`` next to this module: ``reference_model`` defaults to the hybrid
+    engine's model with ``hybrid``, else to ``"charge_accumulation"``.
+    """
+    if reference_model is None:
+        reference_model = hybrid.reference_model if hybrid is not None else "charge_accumulation"
+    data_dir = Path(__file__).resolve().parent / "data"          # read at call time, like pKa.json
+    return data_dir / "reference_energies" / forcefield_water / f"{reference_model}.json"
+
+
+def reference_energy_force_field(path: Path) -> Optional[str]:
+    """The force field a reference-energy file declares it is calibrated for (its metadata), if any."""
+    try:
+        with open(path, "r", encoding="utf-8") as file:
+            return json.load(file).get("metadata", {}).get("forcefield")
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 class TitrationManager:
@@ -314,7 +338,7 @@ class TitrationManager:
                                else "charge_accumulation")
         self.reference_model = reference_model
         self.forcefield_water = forcefield_water
-        gref_path = data_dir / "reference_energies" / forcefield_water / f"{reference_model}.json"
+        gref_path = reference_energy_path(reference_model, forcefield_water, hybrid)
         try:
             if reference_energies is not None:
                 self.gref_map = copy.deepcopy(reference_energies)
@@ -685,7 +709,6 @@ class TitrationManager:
                                      if self.move is self.ncmc_move else None)
                     return False
             log_correction = log_g_rev - log_g
-        self.n_switches += 1
 
         # Snapshot programmatic state vector to allow easy reversion
         state_vector_snapshot = self.protonation.getStateVector()
@@ -693,6 +716,7 @@ class TitrationManager:
         # Execute the move: the NCMC switch (which modifies the OpenMM parameters and coordinates
         # as it goes), or the hybrid move's GB evaluation (which touches neither).
         work, cached_context = self.move.run(proposal)
+        self.n_switches += 1
 
         accepted = self._acceptMove(proposal, work, log_correction)
 
@@ -776,9 +800,9 @@ class TitrationManager:
         """
         Updates the Python-side tracking arrays following an accepted move.
 
-        Note: The NCMC execution already pushes the updated nonbonded parameters
-        (charges, sigma, epsilon) to the GPU Context. This method strictly synchronizes
-        the Python bookkeeping variables.
+        The switch already left the site's globals at the new vertex, so the Context holds the
+        new state; this advances ``current_state`` through the controller, whose idempotent
+        rewrite of the same globals is harmless.
 
         Parameters
         ----------
@@ -786,5 +810,4 @@ class TitrationManager:
             The accepted move containing the indices of the altered sites and states.
         """
         for site_idx, new_state_idx in zip(proposal.sites, proposal.new_states):
-            # strict=False avoids a redundant updateParametersInContext call
             self.protonation.setState(site_idx, new_state_idx, strict=False)

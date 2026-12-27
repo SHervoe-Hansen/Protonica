@@ -16,8 +16,8 @@ This module implements the two halves of that calibration:
   :func:`macrostate_charging_free_energy` (with :func:`charging_free_energy` / :func:`bar` as a
   lower-level cross-check). Because the dummy-proton model changes only partial charges between
   states (Lennard-Jones parameters are identical, verified per residue), the transformation is a
-  pure electrostatic charging along the SAME linear-charge path the NCMC switch uses
-  (:class:`protonica.ncmc.LinearPerturbation`, scaled 1-4 exceptions included). No softcore, no
+  pure electrostatic charging along the SAME linear path the NCMC switch uses (the site's globals,
+  :meth:`protonica.offsets.ProtonationLambdas.interpolated`, scaled 1-4 exceptions included). No softcore, no
   endpoint singularity. The free energy is estimated by equilibrium sampling at a ladder of lambda
   windows and the multistate Bennett acceptance ratio (:func:`mbar`); a channel represented by
   several protonated microstates (a carboxylate's four syn/anti x OD1/OD2 rotamers) is
@@ -183,6 +183,7 @@ def build_solvated_model_compound(
     hydrodef_xml: Optional[str] = None,
     extra_forcefield_files: Sequence[str] = (),
     titratable_residues: Optional[Sequence[int]] = None,
+    termini: Optional[Sequence[Tuple[int, str]]] = None,
     water_model: str = "tip3p",
     padding_nm: float = 1.2,
     ionic_strength_M: float = 0.0,
@@ -235,8 +236,13 @@ def build_solvated_model_compound(
         solvation.
     titratable_residues : sequence of int, optional
         Residue indices to activate; defaults to every titratable residue the builder finds.
+    termini : sequence of (int, str), optional
+        Chain termini to activate, ``(residue_index, "N" or "C")`` (see
+        :meth:`~protonica.protonationbuilder.ProtonationBuilder.initializeTitrationSites`); their
+        sites follow the side-chain sites.
     water_model : str, default="tip3p"
-        Water model passed to ``Modeller.addSolvent``.
+        Water model passed to ``Modeller.addSolvent`` (for a four-site water such as OPC, the
+        four-site geometry ``"tip4pew"``, with the water's own XML among ``extra_forcefield_files``).
     padding_nm : float, default=1.2
         Solvent padding (nm). Must keep the box edge above ``2 * nonbonded_cutoff_nm``.
     ionic_strength_M : float, default=0.0
@@ -301,9 +307,9 @@ def build_solvated_model_compound(
         :mod:`protonica.hybrid`); :func:`calibrate_site` then estimates the hybrid (GB) reference
         energies. Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
     reference_energies : dict, optional
-        An in-memory reference-energy map to use instead of the shipped file (for a calibration of
-        settings no file exists for yet, an empty map; :func:`calibrate_reference_energies` passes
-        one for the hybrid engine). Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
+        An in-memory reference-energy map to use instead of the shipped file (for a calibration, an
+        empty map, as :func:`calibrate_reference_energies` passes; the shipped file belongs to the
+        shipped force field only). Forwarded to :class:`~protonica.cphsimulation.CpHSimulation`.
     platform : openmm.Platform, optional
         Compute platform (e.g. the CUDA platform) for hydrogen addition and the simulation.
     platform_properties : dict, optional
@@ -326,7 +332,7 @@ def build_solvated_model_compound(
         titratable_residues = [idx for idx, _name in builder.findTitratableResidues()]
     sites = builder.initializeTitrationSites(
         list(titratable_residues), add_hydrogen=True, auto_fix_h=True,
-        verbose=False, platform=platform,
+        verbose=False, platform=platform, termini=termini,
     )
 
     # noinspection PyTypeChecker
@@ -647,8 +653,8 @@ def identify_transformations(site: TitrationSite, keys: Sequence[str]) -> List[T
     The ``"default"`` transformation keeps only a single representative protonated microstate and
     is used for the titration validator (:func:`titration_fraction`), which discriminates by proton
     count. The estimator does **not** use it for multi-microstate channels: :func:`calibrate_site`
-    combines the full microstate set via :func:`channel_microstates` and
-    :func:`macrostate_charging_free_energy` to avoid a single-rotamer bias.
+    combines the full microstate set via :func:`channel_edges` and
+    :func:`channel_charging_free_energy` to avoid a single-rotamer bias.
     """
     states = site.protonation_states
     proton_counts = [s.proton_count for s in states]
@@ -726,7 +732,9 @@ def channel_microstates(site: TitrationSite, key: str) -> Tuple[List[int], int]:
     The ``"default"`` channel (carboxylates, CYS, LYS, TYR, ...) spans ALL maximum-proton-count
     microstates -- e.g. a carboxylate's four syn/anti x OD1/OD2 rotamers -- against the
     minimum-proton-count (fully deprotonated) state, so they can be Boltzmann-combined into one
-    macrostate reference energy (see :func:`macrostate_charging_free_energy`). A named channel
+    macrostate reference energy (see :func:`macrostate_charging_free_energy`). A site with several
+    minimum-proton-count microstates (the neutral N-terminal proline's two invertomers) is refused
+    here: :func:`channel_edges` and :func:`combine_channel` describe and combine such a channel. A named channel
     (e.g. histidine ``"HD1"`` / ``"HE2"``) resolves to its single ``(protonated, deprotonated)``
     pair via :func:`identify_transformations`.
 
@@ -747,9 +755,101 @@ def channel_microstates(site: TitrationSite, key: str) -> Tuple[List[int], int]:
     proton_counts = [s.proton_count for s in site.protonation_states]
     if key == "default":
         protonated = [i for i, pc in enumerate(proton_counts) if pc == max(proton_counts)]
-        return protonated, proton_counts.index(min(proton_counts))
+        deprotonated = [i for i, pc in enumerate(proton_counts) if pc == min(proton_counts)]
+        if len(deprotonated) > 1:
+            raise NotImplementedError(
+                f"{site.residue_name}: the default channel's deprotonated form has {len(deprotonated)} "
+                f"microstates (states {deprotonated}; the N-terminal proline's two nitrogen invertomers, "
+                f"say), which this function's (protonated states, deprotonated state) form cannot hold; "
+                f"use channel_edges and combine_channel. (Naming one proton's channel would calibrate a "
+                f"single microstate, which is not the macrostate's reference energy.)")
+        return protonated, deprotonated[0]
     transform = identify_transformations(site, [key])[0]
     return [transform.protonated_state], transform.deprotonated_state
+
+
+def channel_edges(site: TitrationSite, key: str) -> Tuple[List[Tuple[int, int]], str]:
+    """
+    The charging edges of one reference channel and the side its microstates sit on.
+
+    Each edge is a ``(protonated state, deprotonated state)`` pair, one charging free energy
+    (:func:`charging_free_energy_mbar`). A channel whose protonated form has several microstates
+    against one deprotonated state (a carboxylic acid's four placements) sits on the
+    ``"protonated"`` side, as :func:`channel_microstates` describes it; one whose deprotonated form
+    has several microstates against one protonated state -- the neutral N-terminal proline's two
+    nitrogen invertomers -- on the ``"deprotonated"`` side. A single edge is ``"protonated"``.
+    :func:`combine_channel` turns the edges' free energies into the channel's reference energy.
+
+    Parameters
+    ----------
+    site : TitrationSite
+        The titratable residue.
+    key : str
+        Reference-energy key: ``"default"`` or a titratable-proton name.
+
+    Returns
+    -------
+    edges : list of (int, int)
+        The channel's ``(protonated, deprotonated)`` state pairs.
+    side : str
+        ``"protonated"`` or ``"deprotonated"``: which form's microstates the edges run over.
+
+    Raises
+    ------
+    NotImplementedError
+        If both forms of the default channel have several microstates.
+    """
+    proton_counts = [s.proton_count for s in site.protonation_states]
+    if key != "default":
+        transform = identify_transformations(site, [key])[0]
+        return [(transform.protonated_state, transform.deprotonated_state)], "protonated"
+    protonated = [i for i, pc in enumerate(proton_counts) if pc == max(proton_counts)]
+    deprotonated = [i for i, pc in enumerate(proton_counts) if pc == min(proton_counts)]
+    if len(protonated) > 1 and len(deprotonated) > 1:
+        raise NotImplementedError(
+            f"{site.residue_name}: both forms of the default channel have several microstates "
+            f"({protonated} and {deprotonated}); a reference energy over both is not implemented.")
+    if len(deprotonated) > 1:
+        return [(protonated[0], d) for d in deprotonated], "deprotonated"
+    return [(p, deprotonated[0]) for p in protonated], "protonated"
+
+
+def combine_channel(deltas: Sequence[float], stds: Sequence[float], temperature: float,
+                    side: str = "protonated") -> Tuple[float, float, np.ndarray]:
+    r"""
+    A channel's reference energy from the charging free energies of its edges (:func:`channel_edges`).
+
+    On the ``"protonated"`` side this is :func:`boltzmann_combine_reference_energies`. On the
+    ``"deprotonated"`` side, with :math:`\Delta G_j = G(\text{deprotonated microstate } j) -
+    G(\text{protonated})`, the degeneracy-free macrostate reference energy -- the same convention,
+    the deprotonated form's free energy the mean over its microstates rather than the sum -- is
+
+    .. math::  \Delta G_{\mathrm{ref}}^{\mathrm{macro}}
+               = -k_BT \, \ln \Big( \tfrac{1}{N} \sum_j e^{-\Delta G_j/k_BT} \Big),
+
+    dominated by the most stable microstate (smallest :math:`\Delta G_j`); the weights are those
+    microstates' Boltzmann weights and the errors combine as there.
+
+    Parameters
+    ----------
+    deltas, stds : sequence of float
+        The edges' charging free energies and their standard errors (kJ/mol).
+    temperature : float
+        Temperature in kelvin.
+    side : str, default="protonated"
+        The side :func:`channel_edges` reported.
+
+    Returns
+    -------
+    (float, float, numpy.ndarray)
+        The reference energy, its propagated error and the edges' weights.
+    """
+    if side == "protonated":
+        return boltzmann_combine_reference_energies(deltas, stds, temperature)
+    if side != "deprotonated":
+        raise ValueError(f"side must be 'protonated' or 'deprotonated', got {side!r}")
+    dg, std, weights = boltzmann_combine_reference_energies([-float(d) for d in deltas], stds, temperature)
+    return -dg, std, weights
 
 
 # ---------------------------------------------------------------------------
@@ -769,9 +869,9 @@ def _lambda_driver(simulation, site_index: int, from_state: int, to_state: int):
 
     :meth:`~protonica.offsets.ProtonationLambdas.interpolated` blends the two states' globals
     linearly and the parameters are affine in the globals, so the path is exactly the linear charge
-    interpolation :class:`~protonica.ncmc.LinearPerturbation` produced: bit-identical in double
-    precision, and on a GPU differing only by that platform's own precision, to which a base write
-    is equally subject.
+    interpolation a direct base-parameter write would produce: bit-identical in double precision,
+    and on a GPU differing only by that platform's own precision, to which a base write is equally
+    subject.
 
     Every one of the site's globals is written on each call, so the site's incoming state cannot
     leak into the windows; it is saved here and handed back by ``restore``.
@@ -812,7 +912,7 @@ def charging_free_energy(simulation: "CpHSimulation", protonated_state: int,
     Charging free energy ``G(deprotonated) - G(protonated)`` of the model compound.
 
     Samples equilibrium MD at each lambda window along the linear-charge path between the two
-    states (the exact path :class:`protonica.ncmc.LinearPerturbation` drives, scaled 1-4
+    states (the exact path the NCMC switch drives through the site's globals, scaled 1-4
     exceptions included), evaluates the reduced energy at the neighboring windows, and
     combines adjacent-window BAR estimates. The context's charge state is snapshotted and
     restored, so the caller's protonation bookkeeping is left untouched.
@@ -1348,6 +1448,9 @@ class MacrostateReference:
     std: float
     weights: List[float]
     microstates: List[Tuple[int, "MbarChargingResult"]]
+    #: The side the microstates are on (:func:`channel_edges`): ``"protonated"`` -- several protonated
+    #: microstates against one deprotonated state -- or ``"deprotonated"``.
+    side: str = "protonated"
 
     @property
     def overlap_min(self) -> float:
@@ -1422,6 +1525,7 @@ def macrostate_charging_free_energy(
 
     micro: List[Tuple[int, MbarChargingResult]] = []
     for state in protonated_states:
+        context.setPeriodicBoxVectors(*start.getPeriodicBoxVectors())   # the barostat moved it
         context.setPositions(start.getPositions())
         context.setVelocities(start.getVelocities())
         result = charging_free_energy_mbar(
@@ -1431,6 +1535,43 @@ def macrostate_charging_free_energy(
     dg, std, weights = boltzmann_combine_reference_energies(
         [r.delta_g for _s, r in micro], [r.std for _s, r in micro], temperature)
     return MacrostateReference(dg, std, [float(w) for w in weights], micro)
+
+
+def channel_charging_free_energy(
+        simulation: "CpHSimulation", edges: Sequence[Tuple[int, int]], side: str,
+        protocol: CalibrationProtocol, *, site_index: int = 0,
+        common_equilibration_steps: int = 0) -> MacrostateReference:
+    """
+    A channel's reference energy over its edges (:func:`channel_edges`): each edge's charging free
+    energy from one common start, as :func:`macrostate_charging_free_energy` runs the protonated
+    microstates, combined by :func:`combine_channel` on the channel's side. On the protonated side it
+    is :func:`macrostate_charging_free_energy`; ``microstates`` then lists each edge by the state on
+    the channel's side (the protonated or the deprotonated microstate).
+    """
+    if side == "protonated":
+        deprotonated = {d for _p, d in edges}
+        if len(deprotonated) != 1:
+            raise ValueError(f"protonated-side edges must share one deprotonated state: {edges}")
+        return macrostate_charging_free_energy(
+            simulation, [p for p, _d in edges], deprotonated.pop(), protocol, site_index=site_index,
+            common_equilibration_steps=common_equilibration_steps)
+    protonated = {p for p, _d in edges}
+    if side != "deprotonated" or len(protonated) != 1:
+        raise ValueError(f"deprotonated-side edges must share one protonated state: {edges}")
+    context = simulation.context
+    if common_equilibration_steps:
+        simulation.step(common_equilibration_steps)
+    start = context.getState(getPositions=True, getVelocities=True)
+    temperature = simulation.temperature.value_in_unit(u.kelvin)
+    micro: List[Tuple[int, MbarChargingResult]] = []
+    for prot, deprot in edges:
+        context.setPeriodicBoxVectors(*start.getPeriodicBoxVectors())   # the barostat moved it
+        context.setPositions(start.getPositions())
+        context.setVelocities(start.getVelocities())
+        micro.append((deprot, charging_free_energy_mbar(simulation, prot, deprot, protocol, site_index=site_index)))
+    dg, std, weights = combine_channel([r.delta_g for _s, r in micro], [r.std for _s, r in micro],
+                                       temperature, side)
+    return MacrostateReference(dg, std, [float(w) for w in weights], micro, side)
 
 
 def titratable_proton_name(state: ProtonationState, atom_names: Sequence[str],
@@ -1494,8 +1635,9 @@ def carboxylate_symmetry_report(
     ----------
     named_microstates : sequence of (int, MbarChargingResult, str or None)
         ``(state_index, charging_result, real_proton_name)`` per protonated microstate; the
-        proton name (e.g. ``"HD11"``) supplies the syn/anti x OD1/OD2 label -- its 4th character
-        is ``"1"`` for the syn proton (H-O-C=O ~0 deg), ``"2"`` for anti (~180 deg).
+        proton name (e.g. ``"HD11"``; a C terminus's ``"HXT1"``, ``"HO1"``) supplies the syn/anti
+        label -- its last character is ``"1"`` for the syn proton (H-O-C=O ~0 deg), ``"2"`` for anti
+        (~180 deg).
     threshold_sigma : float, default=2.5
         Flagging threshold in combined-SEM units. A calibration runs four of these tests
         (2 carboxylates x 2 rotamers), so the Sidak-corrected 5% family-wise threshold is
@@ -1512,9 +1654,9 @@ def carboxylate_symmetry_report(
         return None
     by_rotamer: Dict[str, List[Tuple[int, MbarChargingResult]]] = {}
     for state_index, result, name in named_microstates:
-        if not name or len(name) < 4:
+        if not name or name[-1] not in ("1", "2"):
             return None
-        rotamer = "syn" if name[3] == "1" else "anti"     # HD11/HD21: H-O-C=O ~0 (syn, dominant)
+        rotamer = "syn" if name[-1] == "1" else "anti"    # HD11/HD21, HXT1/HO1: H-O-C=O ~0 (syn, dominant)
         by_rotamer.setdefault(rotamer, []).append((state_index, result))
     if sorted(len(v) for v in by_rotamer.values()) != [2, 2]:
         return None
@@ -1719,13 +1861,14 @@ def calibrate_site(simulation: "CpHSimulation", protocol: CalibrationProtocol, *
     """
     Estimate every reference deprotonation free energy of a model compound's site.
 
-    Routes every channel through :func:`channel_microstates` and
-    :func:`macrostate_charging_free_energy`, so a channel represented by several protonated
-    microstates (a carboxylate's four syn/anti x OD1/OD2 rotamers) is Boltzmann-combined into one
-    **macrostate** reference energy rather than represented by a single rotamer, which would bias
-    ``Delta G_ref`` whenever the rotamers differ in energy (see
-    :func:`boltzmann_combine_reference_energies`). A single-microstate channel (histidine
-    ``"HD1"`` / ``"HE2"``, CYS, LYS, TYR) reduces to one :func:`charging_free_energy_mbar` call.
+    Routes every channel through :func:`channel_edges` and :func:`channel_charging_free_energy`, so a
+    channel represented by several protonated microstates (a carboxylate's four syn/anti x OD1/OD2
+    rotamers) or deprotonated ones (the neutral N-terminal proline's two invertomers) is
+    Boltzmann-combined into one **macrostate** reference energy rather than represented by a single
+    microstate, which would bias ``Delta G_ref`` whenever they differ in energy (see
+    :func:`boltzmann_combine_reference_energies` and :func:`combine_channel`). A single-microstate
+    channel (histidine ``"HD1"`` / ``"HE2"``, CYS, LYS, TYR) reduces to one
+    :func:`charging_free_energy_mbar` call.
 
     A simulation built with the hybrid engine (``hybrid=HybridGBOptions(...)``) is calibrated for
     that engine instead: each microstate's value comes from :func:`hybrid_charging_free_energy`
@@ -1753,22 +1896,20 @@ def calibrate_site(simulation: "CpHSimulation", protocol: CalibrationProtocol, *
     site = simulation.titrationSites[site_index]
     if keys is None:
         residues = simulation.titration.pka_map.get("residues", {})
-        keys = list(residues.get(site.residue_name, {"default": None}).keys())
+        keys = list(residues.get(site.reference_key, {"default": None}).keys())
 
     hybrid = _isHybrid(simulation)
     results: Dict[str, Tuple[float, float]] = {}
     for key in keys:
-        protonated_states, deprotonated_state = channel_microstates(site, key)
+        edges, side = channel_edges(site, key)
         if hybrid:
+            protonated_states, deprotonated_state = channel_microstates(site, key)
             macro = hybrid_macrostate_free_energy(
                 simulation, protonated_states, deprotonated_state, protocol,
                 site_index=site_index,
             )
         else:
-            macro = macrostate_charging_free_energy(
-                simulation, protonated_states, deprotonated_state, protocol,
-                site_index=site_index,
-            )
+            macro = channel_charging_free_energy(simulation, edges, side, protocol, site_index=site_index)
         results[key] = (macro.delta_g, macro.std)
     return results
 
@@ -1816,7 +1957,7 @@ def titration_fraction(simulation: "CpHSimulation", transform: Transformation,
     """
     site = simulation.titrationSites[site_index]
     residues = simulation.titration.gref_map.setdefault("residues", {})
-    residues.setdefault(site.residue_name, {})[transform.key] = float(reference_energy)
+    residues.setdefault(site.reference_key, {})[transform.key] = float(reference_energy)
 
     simulation.setpH(pH)
     protonated_pc = site.protonation_states[transform.protonated_state].proton_count
@@ -2074,7 +2215,7 @@ def calibrate_reference_energies(
     platform_properties=None,
     solvation: Optional[Dict] = None,
     output_path: Optional[str] = None,
-    forcefield: str = "amber10",
+    forcefield: Optional[str] = None,
     water_model: str = "tip3p",
     model: str = "charge_accumulation",
     verbose: bool = True,
@@ -2139,8 +2280,12 @@ def calibrate_reference_energies(
         ``reference_model`` unless ``model`` is given.
     output_path : str, optional
         If given, write the collected reference energies to this JSON file.
-    forcefield, water_model, model : str
-        Metadata labels for the output JSON (force field, water model, neutralization scheme).
+    forcefield : str, optional
+        Metadata label of the force field in the output JSON; with ``water_model`` and ``model``
+        (str: the water model and the neutralization scheme) the labels of the file. It defaults to the shipped force field's (``"amber10"``) when the first of
+        ``forcefield_files`` is the shipped file, and must be given for any other when an
+        ``output_path`` is: the label is what :class:`~protonica.cphsimulation.CpHSimulation`
+        reads to decide which states a reference-energy file belongs to.
     verbose : bool, default=True
         Print per-structure progress and results.
 
@@ -2153,15 +2298,26 @@ def calibrate_reference_energies(
     from openmm.app import PDBFile
 
     protocol = protocol or CalibrationProtocol()
+    if forcefield is None:
+        from .cphforcefield import CpHForceField as _FF, _state_source
+        from .titration_data import SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL
+        if _state_source(_FF._resolveXmlPath(forcefield_files[0])) == SHIPPED_FORCE_FIELD:
+            forcefield = SHIPPED_REFERENCE_LABEL
+        elif output_path is not None:
+            raise ValueError(
+                f"{forcefield_files[0]} is not the shipped constant-pH force field; label the "
+                f"reference energies written to {output_path} with forcefield= (the label tells "
+                f"CpHSimulation which force field's states they belong to).")
     solvation = dict(solvation or {})
-    if solvation.get("hybrid") is not None:
-        if model == "charge_accumulation":
-            model = solvation["hybrid"].reference_model  # label the file the hybrid engine reads
-        # Calibrate from a blank table: the settings being calibrated may have no file yet, or one
-        # (salt, radius) the run's guards would refuse. The validator injects the value under test.
-        solvation.setdefault("reference_energies", {
-            "metadata": {"units": "kJ/mol", "model": model, "note": "empty: under calibration"},
-            "residues": {}})
+    if solvation.get("hybrid") is not None and model == "charge_accumulation":
+        model = solvation["hybrid"].reference_model      # label the file the hybrid engine reads
+    # Calibrate from a blank table, with either engine: the settings being calibrated may have no
+    # file yet, or one the run's guards would refuse (the hybrid engine's salt and radius, or a
+    # force field other than the shipped one, whose states the shipped table does not belong to).
+    # Each channel takes its fresh estimate; the validator injects the value under test.
+    solvation.setdefault("reference_energies", {
+        "metadata": {"units": "kJ/mol", "model": model, "note": "empty: under calibration"},
+        "residues": {}})
     results: Dict[str, Dict[str, ChannelCalibration]] = {}
 
     for name, path in structures.items():
@@ -2178,19 +2334,22 @@ def calibrate_reference_energies(
             **solvation,
         )
         pka_residues = simulation.titration.pka_map.get("residues", {})
+        # Step B for every site first: a validation run (step A) proposes moves on every site of
+        # the structure, so each must have a value by then. The table starts blank; each channel
+        # takes its fresh estimate, and only a value the caller supplied is left alone. The
+        # validator then injects the channel under test.
+        site_estimates = []
         for site_index, site in enumerate(simulation.titrationSites):
             estimates = calibrate_site(simulation, protocol, site_index=site_index)  # step B
-            # The validator injects only the channel under test; any other channel of the site
-            # (histidine's second tautomer) must still have a value for its moves. A map built
-            # without one -- the empty map a hybrid calibration starts from -- takes the fresh
-            # estimate; a shipped value is left alone.
             channel_values = (simulation.titration.gref_map.setdefault("residues", {})
-                              .setdefault(site.residue_name, {}))
+                              .setdefault(site.reference_key, {}))
             for key, (delta_g, _std) in estimates.items():
                 channel_values.setdefault(key, delta_g)
+            site_estimates.append(estimates)
+        for site_index, (site, estimates) in enumerate(zip(simulation.titrationSites, site_estimates)):
             transforms = {t.key: t for t in
                           identify_transformations(site, list(estimates.keys()))}
-            pka_res = pka_residues.get(site.residue_name, {})
+            pka_res = pka_residues.get(site.reference_key, {})
 
             channels: Dict[str, ChannelCalibration] = {}
             for key, (delta_g, std) in estimates.items():
@@ -2198,7 +2357,7 @@ def calibrate_reference_energies(
                     pKa = pka_res.get(key, pka_res.get("default"))
                     if pKa is None:
                         raise ValueError(
-                            f"No pKa for {site.residue_name}:{key!r}; cannot validate."
+                            f"No pKa for {site.reference_key}:{key!r}; cannot validate."
                         )
                     channels[key] = _validate_and_refine(
                         simulation, transforms[key], delta_g, std, float(pKa),
@@ -2208,14 +2367,14 @@ def calibrate_reference_energies(
                     channels[key] = ChannelCalibration(delta_g, std)
                 if verbose:
                     cal = channels[key]
-                    line = (f"[calibrate]   {site.residue_name}:{key} = "
+                    line = (f"[calibrate]   {site.reference_key}:{key} = "
                             f"{cal.delta_g:.2f} +/- {cal.std:.2f} kJ/mol (B)")
                     if cal.fraction_protonated is not None:
                         line += f"; f={cal.fraction_protonated:.3f} @pH=pKa"
                     if cal.delta_g_refined is not None:
                         line += f" -> refined {cal.delta_g_refined:.2f} kJ/mol (A)"
                     print(line)
-            results[site.residue_name] = channels
+            results[site.reference_key] = channels
 
     if output_path is not None:
         write_reference_energies(

@@ -25,7 +25,8 @@ sim = CpHSimulation(topology, system, integrator, sites,
 
 Together they point at `protonica/data/reference_energies/<forcefield_water>/<reference_model>.json`.
 The default `charge_accumulation` scheme leaves the box non-neutral and relies on the uniform Ewald
-background, and its shipped values are calibrated for amber10/TIP3P. Other force-field combinations must
+background, and its shipped values are calibrated for amber10/TIP3P (the default, `amber10_tip3p`) and for
+ff19SB in OPC water (`ff19sb_opc`, see {doc}`force-fields`). Other force-field combinations must
 be calibrated first (see {doc}`calibration`). How the net-charge change from (de)protonation is handled,
 and the schemes that address it, are covered in {doc}`net-charge`.
 

@@ -12,8 +12,8 @@ parameters. These tests cover the three moving parts of that fix:
   so it stays non-excluded across the Context's frozen partition (the dummy-proton problem) even
   when its reference-state value is zero, and switch it by driving the global parameter rather
   than rewriting the force.
-- ``LinearPerturbation.apply`` -- still interpolates the exceptions along a lambda schedule (now
-  used for the calibration windows, not the production switch).
+- ``LinearPerturbation.apply`` -- still interpolates the exceptions along a lambda schedule (no
+  longer used by the production switch or the calibration windows, which drive the globals).
 
 The synthetic four-atom chain gives exact, hand-checkable values; the real AMBER AS4 site
 exercises the end-to-end path with genuine dummy protons.
@@ -173,6 +173,66 @@ def test_bind_skips_sites_that_never_change():
     bindNonbondedExceptions(nb, _chain_topology(), [site])
 
     assert all(state.exceptions == [] for state in site.protonation_states)
+
+
+def _shared_site(charge=0.35):
+    """Site whose atom A carries the same charge in both states, a charge the force was not built with."""
+    shared = Atom("A", 0, NonBondedParams(charge=charge, sigma=_SIGMA, epsilon=_EPS[0]))
+    return TitrationSite(residue_index=0, residue_name="LIG", current_state=0,
+                         protonation_states=[ProtonationState(atoms=[shared], proton_count=1),
+                                             ProtonationState(atoms=[shared], proton_count=0)])
+
+
+def test_bind_rebases_an_atom_every_state_shares_onto_that_value():
+    # the force was built with q_A = 0.5, every state says 0.35: the particle and its 1-4 move there,
+    # once, and no state carries an exception of its own (nothing changes between them)
+    system, nb, k14 = _chain_force()
+    site = _shared_site()
+    bindNonbondedExceptions(nb, _chain_topology(), [site])
+    assert nb.getParticleParameters(0)[0].value_in_unit(unit.elementary_charge) == pytest.approx(0.35)
+    assert _cp(nb, k14) == pytest.approx(SCEE * 0.35 * 0.2)
+    assert all(state.exceptions == [] for state in site.protonation_states)
+    # exclusions untouched
+    assert all(nb.getExceptionParameters(k)[2].value_in_unit(_E2) == 0.0 for k in range(nb.getNumExceptions()) if k != k14)
+
+
+def test_a_rebased_atom_enters_the_states_of_a_changing_partner():
+    # A and D in two residues, two sites: A shared at 0.35 (built 0.5), D switching 0.2 / -0.2. The
+    # A-D pair is bound per state of D's site with A's rebased charge.
+    system, nb, k14 = _chain_force()
+    top = app.Topology()
+    chain = top.addChain()
+    first, second = top.addResidue("LIG", chain), top.addResidue("LIG", chain)
+    atoms = [top.addAtom(n, app.element.carbon, r) for n, r in (("A", first), ("B", first), ("C", second), ("D", second))]
+    for i in range(3):
+        top.addBond(atoms[i], atoms[i + 1])
+    shared = _shared_site()
+    def atom_d(q):
+        return Atom("D", 3, NonBondedParams(charge=q, sigma=_SIGMA, epsilon=_EPS[3]))
+    switching = TitrationSite(residue_index=1, residue_name="LIG", current_state=0, protonation_states=[
+        ProtonationState(atoms=[atom_d(0.2)], proton_count=1), ProtonationState(atoms=[atom_d(-0.2)], proton_count=0)])
+    bindNonbondedExceptions(nb, top, [shared, switching])
+    assert [e.charge_product for e in (s.exceptions[0] for s in switching.protonation_states)] == \
+        [pytest.approx(SCEE * 0.35 * 0.2), pytest.approx(SCEE * 0.35 * -0.2)]
+
+
+def test_bind_after_a_rebase_is_idempotent():
+    system, nb, k14 = _chain_force()
+    site = _shared_site()
+    bindNonbondedExceptions(nb, _chain_topology(), [site])
+    before = (nb.getParticleParameters(0), nb.getExceptionParameters(k14))
+    bindNonbondedExceptions(nb, _chain_topology(), [site])
+    assert (nb.getParticleParameters(0), nb.getExceptionParameters(k14)) == before
+
+
+def test_the_rebase_refuses_an_exception_outside_the_14_model():
+    # A is shared by every state (rebased from 0.5 to 0.35), and the force's A-D 1-4 carries a sigma
+    # the combining rule does not give: rewriting it would silently replace the force field's choice
+    system, nb, k14 = _chain_force()
+    p1, p2, cp, sigma, eps = nb.getExceptionParameters(k14)
+    nb.setExceptionParameters(k14, p1, p2, cp, 0.45, eps)
+    with pytest.raises(ValueError, match="shares does not follow the uniform 1-4 scale"):
+        bindNonbondedExceptions(nb, _chain_topology(), [_shared_site()])
 
 
 def test_bind_rejects_nonuniform_14_scale():

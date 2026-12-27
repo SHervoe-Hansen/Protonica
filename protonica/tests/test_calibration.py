@@ -21,7 +21,6 @@ from openmm import Platform, unit as u
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
-from protonica.ncmc import LinearPerturbation
 from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
 from protonica.calibration import (
     CalibrationProtocol,
@@ -34,8 +33,11 @@ from protonica.calibration import (
     calibrate_reference_energies,
     calibrate_site,
     carboxylate_symmetry_report,
+    channel_charging_free_energy,
+    channel_edges,
     channel_microstates,
     charging_free_energy,
+    combine_channel,
     charging_free_energy_mbar,
     discover_model_compounds,
     identify_transformations,
@@ -251,19 +253,17 @@ def _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3, current_stat
 
 
 def _direct_energy_difference(sim, nb):
-    """U(deprotonated) - U(protonated) at the current fixed configuration."""
-    pert = LinearPerturbation()
-    site = sim.titrationSites[0]
-    a_from, a_to = site.protonation_states[0].atoms, site.protonation_states[1].atoms
+    """U(state 1) - U(state 0) of the first site at the current fixed configuration, via its globals."""
+    lambdas = sim._lambdas
+    saved = {name: sim.context.getParameter(name) for name in lambdas.site_names(0)}
 
-    def energy(lam):
-        pert.apply(nb, a_from, a_to, lam)
-        nb.updateParametersInContext(sim.context)
+    def energy(state):
+        lambdas.set_state(sim.context, 0, state)
         return sim.context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
 
-    diff = energy(1.0) - energy(0.0)
-    pert.apply(nb, a_from, a_to, 0.0)                       # restore protonated charges
-    nb.updateParametersInContext(sim.context)
+    diff = energy(1) - energy(0)
+    for name, value in saved.items():                        # put the site back as it was found
+        sim.context.setParameter(name, value)
     return diff
 
 
@@ -298,11 +298,10 @@ def test_charging_free_energy_restores_context_charges():
 
 @pytest.mark.parametrize("estimator", [charging_free_energy, charging_free_energy_mbar])
 def test_charging_windows_correct_from_a_non_reference_state(estimator):
-    # The windows drive the charging path by writing the force's BASE parameters, but under
-    # parameter offsets the Context evaluates base + sum(global * offset). Those agree only while
-    # the site's globals are zero (its reference state, index 0 here). A simulation sitting in any
-    # other state -- what runCpHMD or a preset state vector leaves behind -- must still give the
-    # same free energy, and must be handed back in the state it arrived in.
+    # The windows drive the charging path through the site's globals, every one of which is
+    # written per call, so a simulation sitting in any state other than the reference -- what
+    # runCpHMD or a preset state vector leaves behind -- must give the same free energy and be
+    # handed back as it arrived.
     reference, _ = _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3)
     expected = _result_delta_g(estimator(reference, 0, 1, _fixed_config_protocol()))
 
@@ -424,6 +423,64 @@ def test_calibrate_reference_energies_with_validation(tmp_path):
     assert cal.delta_g_refined is not None and math.isfinite(cal.delta_g_refined)
     assert cal.pKa == pytest.approx(8.5)                                 # CYS pKa
     assert cal.value == cal.delta_g_refined                             # refined is the answer
+
+
+_TINY = dict(n_windows=3, equilibration_steps=2, production_steps=4, sample_interval=2, n_bootstrap=0,
+             validation_iterations=6, validation_md_steps=5)
+_CHEAP_SOLVATION = {"padding_nm": 1.0, "nonbonded_cutoff_nm": 1.0, "minimize_iterations": 15,
+                    "perturbation_steps": 14, "propagation_steps": 10}
+
+
+@pytest.mark.slow
+def test_calibrate_reference_energies_of_another_force_field(tmp_path, monkeypatch):
+    # Calibrating a force field other than the shipped one is how its reference energies come to
+    # exist, so the driver must not run into the guard that refuses the shipped table for its states:
+    # it starts every calibration from a blank table. A copy of the shipped file that differs in a
+    # comment only is another force field as far as that guard is concerned, and its output needs a
+    # force-field label of its own (refused before anything is built).
+    pdbs = discover_model_compounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
+    other = tmp_path / "other-constph.xml"
+    text = open(_XML).read()
+    other.write_text(text.replace("</ForceField>", "<!-- not the shipped file -->\n</ForceField>"))
+    common = dict(forcefield_files=[str(other), "tip3p.xml"], hydrodef_xml=_HDEF,
+                  protocol=CalibrationProtocol(**_TINY), validate=True, refine_rounds=1,
+                  solvation=dict(_CHEAP_SOLVATION), verbose=False)
+    import protonica.calibration as calibration
+    with monkeypatch.context() as patched:
+        patched.setattr(calibration, "build_solvated_model_compound",
+                        lambda *args, **kwargs: pytest.fail("built before the label was checked"))
+        with pytest.raises(ValueError, match="forcefield="):
+            calibrate_reference_energies({"CYS": pdbs["CYS"]}, output_path=str(tmp_path / "unlabelled.json"),
+                                         **common)
+    out = tmp_path / "other.json"
+    result = calibrate_reference_energies({"CYS": pdbs["CYS"]}, output_path=str(out), forcefield="other", **common)
+    cal = result["CYS"]["default"]
+    assert math.isfinite(cal.delta_g) and cal.delta_g_refined is not None
+    assert json.load(open(out))["metadata"]["forcefield"] == "other"
+
+
+@pytest.mark.slow
+def test_calibrate_reference_energies_of_a_structure_with_two_sites(tmp_path):
+    # A validation run proposes moves on every site of the structure, so every site needs a value
+    # before the first one is validated: the driver estimates them all first. Two model compounds,
+    # 2.5 nm apart, in one structure.
+    from openmm import app
+    pdbs = discover_model_compounds(os.path.join(_ROOT, "protonica", "data", "pdbs"))
+    cys, lys = app.PDBFile(pdbs["CYS"]), app.PDBFile(pdbs["LYS"])
+    modeller = app.Modeller(cys.topology, cys.positions)
+    shifted = [p + mm.Vec3(2.5, 0.0, 0.0) * u.nanometer for p in lys.positions]
+    modeller.add(lys.topology, shifted)
+    path = tmp_path / "cys_lys.pdb"
+    with open(path, "w") as handle:
+        app.PDBFile.writeFile(modeller.topology, modeller.positions, handle)
+    result = calibrate_reference_energies(
+        {"CYS_LYS": str(path)}, forcefield_files=[_XML, "tip3p.xml"], hydrodef_xml=_HDEF,
+        protocol=CalibrationProtocol(**_TINY), validate=True, refine_rounds=1,
+        solvation=dict(_CHEAP_SOLVATION), verbose=False)
+    assert set(result) == {"CYS", "LYS"}
+    for residue in ("CYS", "LYS"):
+        cal = result[residue]["default"]
+        assert math.isfinite(cal.delta_g) and cal.delta_g_refined is not None
 
 
 # --- MBAR estimator + macrostate (Boltzmann) combination of degenerate microstates ----------
@@ -782,6 +839,163 @@ def test_channel_microstates_named_channel_is_single_pair():
     prots, deprot = channel_microstates(_histidine_site(), "HD1")
     assert prots == [0]                                      # HIP (fully protonated) ...
     assert deprot == 2                                       # ... -> HIE (HD1 removed)
+
+
+# --- channel_edges / combine_channel / channel_charging_free_energy --------------------------
+
+def _invertomer_site():
+    """NPRO-like: one protonated state (both amine protons) and two neutral microstates, one per
+    nitrogen invertomer (H3 a dummy, or H2 a dummy with H3 carrying H2's charge)."""
+    names = ["N", "H2", "H3"]
+
+    def state(charges, count):
+        return ProtonationState(atoms=[_atom(n, i, q) for i, (n, q) in enumerate(zip(names, charges))],
+                                proton_count=count)
+    return TitrationSite(residue_index=0, residue_name="NPRO", current_state=0, protonation_states=[
+        state((-0.2, 0.3, 0.3), 2), state((-0.5, 0.3, 0.0), 1), state((-0.5, 0.0, 0.3), 1)])
+
+
+def _invertomer_sim(r=0.3, q_second=(0.05, -0.05)):
+    """Two point charges; one charged (protonated) state and TWO differently discharged
+    deprotonated microstates (Reference platform, fixed configuration), so each edge's charging
+    free energy is an exact energy difference and the two deprotonated microstates differ."""
+    system = mm.System()
+    nb = mm.NonbondedForce()
+    nb.setNonbondedMethod(mm.NonbondedForce.NoCutoff)
+    for _ in range(2):
+        system.addParticle(12.0)
+        nb.addParticle(0.0, 0.1, 0.0)
+    system.addForce(nb)
+    site = TitrationSite(
+        residue_index=0, residue_name="NPRO", current_state=0,
+        protonation_states=[
+            ProtonationState(atoms=[_atom("A", 0, 0.5), _atom("B", 1, -0.5)], proton_count=1),
+            ProtonationState(atoms=[_atom("A", 0, 0.0), _atom("B", 1, 0.0)], proton_count=0),
+            ProtonationState(atoms=[_atom("A", 0, q_second[0]), _atom("B", 1, q_second[1])], proton_count=0),
+        ],
+    )
+    sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
+                        Platform.getPlatformByName("Reference"))
+    sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(r, 0, 0)] * u.nanometer)
+    return sim, site
+
+
+def _state_energies(sim, states):
+    """The first site's potential energy in each of ``states`` at the current configuration."""
+    lambdas = sim._lambdas
+    saved = {name: sim.context.getParameter(name) for name in lambdas.site_names(0)}
+    energies = []
+    for state in states:
+        lambdas.set_state(sim.context, 0, state)
+        energies.append(sim.context.getState(getEnergy=True).getPotentialEnergy()
+                        .value_in_unit(u.kilojoule_per_mole))
+    for name, value in saved.items():                        # put the site back as it was found
+        sim.context.setParameter(name, value)
+    return energies
+
+
+def test_channel_edges_carboxylate_runs_over_its_protonated_microstates():
+    assert channel_edges(_carboxylate_site(), "default") == ([(1, 0), (2, 0), (3, 0), (4, 0)], "protonated")
+
+
+def test_channel_edges_proline_amine_runs_over_its_two_invertomers():
+    assert channel_edges(_invertomer_site(), "default") == ([(0, 1), (0, 2)], "deprotonated")
+
+
+def test_channel_edges_single_pair_and_named_channel_are_protonated_side():
+    assert channel_edges(_single_proton_site(), "default") == ([(0, 1)], "protonated")
+    assert channel_edges(_histidine_site(), "HD1") == ([(0, 2)], "protonated")    # HIP -> HIE
+
+
+def test_channel_edges_refuses_a_channel_degenerate_on_both_sides():
+    site = _invertomer_site()
+    site.protonation_states.insert(1, site.protonation_states[0])   # a second protonated microstate
+    with pytest.raises(NotImplementedError):
+        channel_edges(site, "default")
+
+
+def test_channel_microstates_points_a_degenerate_deprotonated_form_to_channel_edges():
+    with pytest.raises(NotImplementedError, match="channel_edges"):
+        channel_microstates(_invertomer_site(), "default")
+
+
+def test_combine_channel_protonated_side_is_the_boltzmann_combination():
+    deltas, stds = [10.0, 12.0, 11.0], [0.3, 0.4, 0.5]
+    got = combine_channel(deltas, stds, 298.15, "protonated")
+    want = boltzmann_combine_reference_energies(deltas, stds, 298.15)
+    assert got[0] == pytest.approx(want[0])
+    assert got[1] == pytest.approx(want[1])
+    assert list(got[2]) == pytest.approx(list(want[2]))
+
+
+def test_combine_channel_deprotonated_side_matches_direct_macrostate_free_energy_plus_entropy():
+    # Independent ground truth: one protonated state (a NON-zero free energy, so its cancellation
+    # is exercised) and two deprotonated microstates. The physical macrostate deprotonation free
+    # energy is G_deprot_macro - G_prot with G_deprot_macro = -kT ln sum exp(-G_j/kT); the
+    # degeneracy-free reference adds kT ln N back, since SingleSiteMove's within-macrostate 1/g
+    # divides the neutral form's two invertomers out as it does a carboxylic acid's four placements.
+    T = 298.15
+    kt = _kt(T)
+    G_prot = 4.0
+    G = np.array([10.0, 11.5])
+    physical = -kt * math.log(float(np.sum(np.exp(-G / kt)))) - G_prot
+    dg, _std, w = combine_channel(G - G_prot, [0.0, 0.0], T, "deprotonated")
+    assert dg == pytest.approx(physical + kt * math.log(2))
+    assert w[0] > w[1]                                       # the more stable invertomer dominates
+    assert sum(w) == pytest.approx(1.0)
+
+
+def test_combine_channel_deprotonated_side_reduces_to_the_microstate_value_when_degenerate():
+    sigma = 0.6
+    dg, std, w = combine_channel([25.0, 25.0], [sigma, sigma], 298.15, "deprotonated")
+    assert dg == pytest.approx(25.0)                         # no kT ln 2 from the representation
+    assert list(w) == pytest.approx([0.5, 0.5])
+    assert std == pytest.approx(sigma / math.sqrt(2.0))
+
+
+def test_combine_channel_rejects_an_unknown_side():
+    with pytest.raises(ValueError):
+        combine_channel([1.0], [0.1], 298.15, "both")
+
+
+def test_channel_charging_free_energy_combines_the_deprotonated_invertomers():
+    sim, site = _invertomer_sim()
+    e0, e1, e2 = _state_energies(sim, [0, 1, 2])
+    temperature = sim.temperature.value_in_unit(u.kelvin)
+    edges, side = channel_edges(site, "default")
+    m = channel_charging_free_energy(sim, edges, side, _fixed_config_protocol())
+    want = combine_channel([e1 - e0, e2 - e0], [0.0, 0.0], temperature, "deprotonated")[0]
+    assert m.delta_g == pytest.approx(want, abs=1e-2)
+    assert [s for s, _r in m.microstates] == [1, 2]          # each edge listed by its invertomer
+    assert m.microstates[0][1].delta_g == pytest.approx(e1 - e0, abs=1e-2)
+    assert m.microstates[1][1].delta_g == pytest.approx(e2 - e0, abs=1e-2)
+    assert m.weights[1] > m.weights[0] > 0.2                  # state 2 keeps some charge: more stable
+
+
+def test_channel_charging_free_energy_protonated_side_is_the_macrostate_combination():
+    sim, _nb = _degenerate_microstate_sim(r=0.3)
+    protocol = _fixed_config_protocol()
+    m = channel_charging_free_energy(sim, [(0, 2), (1, 2)], "protonated", protocol)
+    ref = macrostate_charging_free_energy(sim, [0, 1], 2, protocol)
+    assert m.delta_g == pytest.approx(ref.delta_g, abs=1e-6)
+    assert [s for s, _r in m.microstates] == [0, 1]
+
+
+def test_channel_charging_free_energy_refuses_edges_that_do_not_share_the_other_state():
+    sim, _site = _invertomer_sim()
+    with pytest.raises(ValueError):
+        channel_charging_free_energy(sim, [(0, 1), (2, 1)], "deprotonated", _fixed_config_protocol())
+    with pytest.raises(ValueError):
+        channel_charging_free_energy(sim, [(0, 1), (0, 2)], "protonated", _fixed_config_protocol())
+
+
+def test_calibrate_site_combines_a_deprotonated_degenerate_default_channel():
+    sim, _site = _invertomer_sim()
+    e0, e1, e2 = _state_energies(sim, [0, 1, 2])
+    temperature = sim.temperature.value_in_unit(u.kelvin)
+    dg, _std = calibrate_site(sim, _fixed_config_protocol(), keys=["default"])["default"]
+    want = combine_channel([e1 - e0, e2 - e0], [0.0, 0.0], temperature, "deprotonated")[0]
+    assert dg == pytest.approx(want, abs=1e-2)
 
 
 def test_titratable_proton_name_identifies_the_charged_proton():

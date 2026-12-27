@@ -53,7 +53,7 @@ way; see {doc}`guide/running-cphmd`.
 
 ```{important}
 The protonation free energies $\Delta G_\text{ref}$ ship calibrated for the amber10/TIP3P
-combination used here, so this run is quantitative as written. For a different force field or
-water model, calibrate $\Delta G_\text{ref}$ for that combination first
-(see {doc}`guide/calibration`).
+combination used here, so this run is quantitative as written, and for ff19SB in OPC water
+(see {doc}`guide/force-fields`). For a different force field or water model, calibrate
+$\Delta G_\text{ref}$ for that combination first (see {doc}`guide/calibration`).
 ```

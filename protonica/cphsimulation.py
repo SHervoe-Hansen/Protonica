@@ -50,6 +50,10 @@ from .titration import TitrationManager
 from .moves import Scheduler
 from .ncmc import NCMCDriver, PropagationKernel
 from .prescreen import InherentPKaPrescreen
+from .stateterms import attachStateDependentTerms
+from .titration_data import (SHIPPED_FORCE_FIELD, SHIPPED_REFERENCE_LABEL, foreign_state_sources,
+                             has_state_dependent_terms)
+from .titration import reference_energy_force_field, reference_energy_path
 from .integrator import (selectFrozenAtoms, setFrozenAtoms, rebuildWithNCMCSwitch, steppedSwitchNeeded,
                          MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX)
 from .protonationbuilder import bindNonbondedExceptions
@@ -317,6 +321,36 @@ class CpHSimulation(Simulation):
                 raise ValueError(
                     "The hybrid engine needs a topology, to strip the solvent and assign the GB "
                     "radii.")
+            # States that switch bonded or CMAP terms or Lennard-Jones parameters (a force field
+            # whose states change atom types, see protonica.stateterms) are beyond the hybrid
+            # engine, which decides its moves on the solute's nonbonded energy alone. Refused
+            # here, while the System is still pristine (GBSoluteModel checks again for direct use).
+            if has_state_dependent_terms(titration_sites):
+                raise NotImplementedError(
+                    "The titration sites switch bonded terms or Lennard-Jones parameters with "
+                    "their state; the hybrid engine decides its moves on the solute's nonbonded "
+                    "energy alone and supports charge-only protonation states.")
+            for i in range(system.getNumForces()):
+                force = system.getForce(i)
+                if isinstance(force, mm.NonbondedForce) or not hasattr(force, "getNumGlobalParameters"):
+                    continue
+                if any(force.getGlobalParameterName(j).startswith("protonica_lambda_")
+                       for j in range(force.getNumGlobalParameters())):
+                    raise NotImplementedError(
+                        f"{force.getName() or type(force).__name__} carries state-dependent terms "
+                        "of the protonation states (protonica.stateterms); the hybrid engine decides "
+                        "its moves on the solute's nonbonded energy alone and does not support "
+                        "them.")
+            for site in titration_sites:
+                for atom_index in {a.index for s in site.protonation_states for a in s.atoms
+                                   if a.index is not None}:
+                    lj = {(a.nonbonded_params.sigma, a.nonbonded_params.epsilon)
+                          for s in site.protonation_states for a in s.atoms if a.index == atom_index}
+                    if len(lj) > 1:
+                        raise NotImplementedError(
+                            f"site {site.residue_name} {site.residue_index} changes Lennard-Jones "
+                            "parameters between its states; the hybrid engine supports charge-only "
+                            "protonation states.")
         if prescreen is not None:
             # Also checked by TitrationManager, for direct construction; here so that a misnamed
             # site or proton is refused before the System is mutated below.
@@ -325,6 +359,21 @@ class CpHSimulation(Simulation):
                     f"prescreen must be an InherentPKaPrescreen or None, got "
                     f"{type(prescreen).__name__}.")
             prescreen.validate(titration_sites)
+        if reference_energies is None:
+            # Refused here, before the System is mutated below: reference energies whose file
+            # declares them calibrated for the shipped force field belong to its states only.
+            path = reference_energy_path(reference_model, forcefield_water, hybrid)
+            if reference_energy_force_field(path) == SHIPPED_REFERENCE_LABEL:
+                foreign = foreign_state_sources(titration_sites)
+                if foreign or has_state_dependent_terms(titration_sites):
+                    reason = (f"take their states from {', '.join(foreign)}" if foreign else
+                              "switch bonded terms or Lennard-Jones parameters with their state")
+                    raise ValueError(
+                        f"The reference energies selected ({forcefield_water}/{path.name}) are "
+                        f"calibrated for the shipped constant-pH force field ({SHIPPED_FORCE_FIELD}) "
+                        f"only, and the titration sites {reason}; pass reference_energies=, or select "
+                        f"reference energies calibrated for their force field with forcefield_water= "
+                        f"and reference_model=.")
 
         # Locate the NonbondedForce up front: the per-state scaled 1-4 exceptions must be
         # reconstructed and the parameter offsets registered BEFORE the Context freezes.
@@ -346,10 +395,31 @@ class CpHSimulation(Simulation):
         # bindNonbondedExceptions needs the topology's bond graph to tell 1-4 pairs from 1-2/1-3
         # exclusions; without a topology (synthetic test systems) the states carry no 1-4 exceptions
         # and only per-particle offsets are registered. See protonica.offsets.
+        # Bonded and CMAP terms that differ between a site's states, and the Coulomb part of 1-4
+        # pairs shared by two sites, move into custom forces that read the same globals as the
+        # offsets below (a no-op for a force field whose states differ in their charges only).
+        if topology is not None:
+            attachStateDependentTerms(system, topology, titration_sites)
+        elif has_state_dependent_terms(titration_sites):
+            raise ValueError("The titration sites switch bonded terms with their state, which needs "
+                             "the topology; pass topology=.")
         if topology is not None:
             bindNonbondedExceptions(nonbonded_force, topology, titration_sites)
         lambdas = ProtonationLambdas(titration_sites)
         lambdas.register(nonbonded_force)
+        # Other forces may read the same globals (the state-dependent bonded and CMAP terms of
+        # protonica.stateterms); OpenMM refuses a global defined with different defaults, so theirs
+        # follow the sites' current states exactly as the NonbondedForce's do.
+        defaults = {}
+        for site_index, site in enumerate(titration_sites):
+            defaults.update(lambdas.vertex(site_index, site.current_state))
+        for i in range(system.getNumForces()):
+            force = system.getForce(i)
+            if force is not nonbonded_force and hasattr(force, "setGlobalParameterDefaultValue"):
+                for j in range(force.getNumGlobalParameters()):
+                    name = force.getGlobalParameterName(j)
+                    if name in defaults:
+                        force.setGlobalParameterDefaultValue(j, defaults[name])
 
         # Settle the switching protocol before the Context does, because the propagator's program
         # is written for one steps_per_segment and one set of switching globals, and neither can be
@@ -590,7 +660,10 @@ class CpHSimulation(Simulation):
 
         A no-op when no log is open (:attr:`protonation_log` is ``None``), so it is always
         safe to call. The record stores the current MD step and simulation time, the current
-        solution ``pH``, and the per-site protonation-state indices.
+        solution ``pH``, and the per-site protonation-state indices as the sites hold them; a
+        ``current_state`` edited by hand after construction reaches the Context only at the next
+        :meth:`runCpHMD` (or :meth:`~protonica.protonation.ProtonationController.pushCurrentState`),
+        so record after that, not before.
 
         Parameters
         ----------

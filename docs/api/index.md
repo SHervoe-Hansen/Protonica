@@ -21,6 +21,7 @@ replica_exchange
 reporters
 demux
 offsets
+stateterms
 integrator
 io
 analysis

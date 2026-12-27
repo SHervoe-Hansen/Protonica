@@ -403,19 +403,32 @@ class TitrationCurves:
         burnin : float, default=0.4
             Fraction of each pH's time series discarded as equilibration.
         forcefield_xml : str, optional
-            Constant-pH force field defining the states (the shipped one by default).
+            Constant-pH force field defining the states (the shipped one by default). A logged
+            residue it has no states for (an ff19SB terminus, NALA or CALA4, read with the shipped
+            amber10 file) is left out, with a warning.
         """
         files, left_out = _sweep_logs(_expand(paths))
         if left_out:
             warnings.warn(left_out, stacklevel=2)
         residues, series = series_by_pH(files)
         flags = protonated_flags(forcefield_xml)
+        unknown = sorted({meta["name"] for meta in residues.values() if meta["name"] not in flags})
+        if unknown:
+            warnings.warn(
+                f"The force field {forcefield_xml or 'shipped with Protonica'} has no protonation states for "
+                f"the logged residues {unknown}; they are left out. Pass forcefield_xml= the force field "
+                f"the run used.", stacklevel=2)
         sites: Dict[str, SiteCurve] = {}
         for pH, records in series.items():
             for residue_id, meta in residues.items():
                 site_flags = flags.get(meta["name"])
                 if site_flags is None:
                     continue
+                if any(s >= len(site_flags) for s in meta["possible_states"]):
+                    raise ValueError(
+                        f"{meta['name']} ({residue_id}) logs states {list(meta['possible_states'])} "
+                        f"but the force field {forcefield_xml or 'shipped with Protonica'} defines "
+                        f"{len(site_flags)}; pass the force field the run used.")
                 stats = block_average([site_flags[r[residue_id]] for r in records], burnin=burnin)
                 site = sites.setdefault(residue_id, SiteCurve(
                     residue_id, meta["name"], int(meta["resSeq"]), meta.get("chain", "")))

@@ -211,7 +211,8 @@ class InherentPKaPrescreen:
                         pka_map: Mapping[str, Any]) -> float:
         """
         The inherent pKa of one titratable proton: the override for the site if any, else the
-        reference value of the residue type.
+        reference value of the residue type (``residue_name``: the site's pKa-table key, its
+        :attr:`~protonica.titration_data.TitrationSite.reference_key`).
         """
         override = self.inherent_pka.get(int(site_index))
         if override is not None:
@@ -250,7 +251,7 @@ class InherentPKaPrescreen:
                     f"No titratable proton toggles at site {site_idx} (residue "
                     f"{site.residue_name}) for state change {old_idx} -> {new_idx}.")
             for name, nu in toggling:
-                pka = self.inherent_pka_of(site_idx, site.residue_name, name, pka_map)
+                pka = self.inherent_pka_of(site_idx, site.reference_key, name, pka_map)
                 total += nu * LN10 * (pH - pka)
         return total
 

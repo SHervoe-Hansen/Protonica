@@ -28,11 +28,11 @@ pH replica exchange, and the sampled protonation states turned into titration cu
 Titratable sites are identified automatically from the input structure. Aspartate and glutamate are
 represented as carboxylates carrying syn/anti dummy-proton microstates, histidine as its two neutral
 tautomers together with the doubly protonated form, and lysine, cysteine, and tyrosine as their
-respective acid-base pairs; cysteines engaged in disulfide bonds and residues at chain ends are
-recognized and excluded from the titration. Each titration attempt is accepted or rejected under a
-semi-grand canonical criterion constructed from the experimental model-compound p*K*ₐ, a reference
-free energy $\Delta G_\mathrm{ref}$ calibrated for the chosen force field and water model, and the
-nonequilibrium work expended during the NCMC switch.
+respective acid-base pairs; cysteines engaged in disulfide bonds and the side chains of residues at
+chain ends are recognized and excluded from the titration. Each titration attempt is accepted or
+rejected under a semi-grand canonical criterion constructed from the experimental model-compound
+p*K*ₐ, a reference free energy $\Delta G_\mathrm{ref}$ calibrated for the chosen force field and
+water model, and the nonequilibrium work expended during the NCMC switch.
 
 Two titration engines decide whether a change is accepted:
 
@@ -48,7 +48,18 @@ Either engine can pre-screen each attempt on an inherent p*K*ₐ before the swit
 of Chen and Roux, as in NAMD), which skips most of the switches that stand little chance without changing what is
 sampled; see `protonica.prescreen`.
 
-Both come with reference energies calibrated for amber10/TIP3P. Two kinds of move are available: a
+The protonation states are declared in the force field's XML. With Amber ff19SB (`ff19SB-constph.xml`, OpenMM's
+own `protein.ff19SB.xml` with the protonation states added) every term that differs between the protonation forms of a
+residue switches with the state: Lennard-Jones parameters, bonds, angles, torsions and the CMAP map, with the types of
+ff19SB's templates, and the charges, from a joint fit to the quantum electrostatic potentials of all forms that holds
+a titratable side chain's main chain and CB at one charge set per residue type, so that no scaled 1-4 term across a
+residue boundary changes with its state.
+This covers histidine, lysine, cysteine, tyrosine (whose deprotonated state ff19SB lacks), the four-placement
+carboxylates aspartate and glutamate, and the chain termini, in st-AMBER 14SB's families (one generic N- and C-terminal
+charge set, and glycine's and proline's, each with one reference free energy); residues that are not titrated keep
+ff19SB's own charges.
+
+Both engines come with reference energies calibrated for amber10/TIP3P, and the explicit engine with a set for ff19SB in OPC water. Two kinds of move are available: a
 single-site protonation change, and a proton-transfer move that relocates a proton between two sites. Both are constructed to obey detailed balance without
 introducing a bias from the number of representational microstates. Electrostatics are treated with
 particle-mesh Ewald in explicit solvent, and the atoms allowed to relax during a switch may be
@@ -114,7 +125,8 @@ Pass `hybrid=HybridGBOptions()` (from `protonica.hybrid`) to `build_solvated_mod
 
 The reference free energies $\Delta G_\mathrm{ref}$ that enter the acceptance criterion are distributed with the
 package, calibrated for the AMBER10/TIP3P combination used above, so the example titrates
-quantitatively as written. Applying Protonica with a different force field or water model requires
+quantitatively as written; a second set, for ff19SB in OPC water, is selected with
+`CpHSimulation(..., forcefield_water="ff19sb_opc")`. Applying Protonica with a different force field or water model requires
 ΔG_ref to be calibrated for that combination beforehand; the procedure is described in the
 documentation.
 

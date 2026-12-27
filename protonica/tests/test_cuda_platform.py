@@ -140,15 +140,10 @@ def test_cuda_precision_energy_difference_mixed_tracks_double():
     sim = _cys_model_compound(precision="mixed")
     system = sim.system
     positions = sim.context.getState(getPositions=True).getPositions()
-    nonbonded = sim.nonbonded_force
     site = sim.titrationSites[0]
+    lambdas = sim._lambdas
 
     transform = identify_transformations(site, ["default"])[0]
-    a_from = site.protonation_states[transform.protonated_state].atoms
-    a_to = site.protonation_states[transform.deprotonated_state].atoms
-    exc_from = site.protonation_states[transform.protonated_state].exceptions
-    exc_to = site.protonation_states[transform.deprotonated_state].exceptions
-    perturbation = LinearPerturbation()
 
     def energy_difference(precision, lam_step=0.1):
         context = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtoseconds),
@@ -156,8 +151,10 @@ def test_cuda_precision_energy_difference_mixed_tracks_double():
         context.setPositions(positions)
 
         def energy(lam):
-            perturbation.apply(nonbonded, a_from, a_to, lam, exc_from, exc_to)
-            nonbonded.updateParametersInContext(context)
+            # the production path: the site's globals a fraction lam along the edge
+            for name, value in lambdas.interpolated(0, transform.protonated_state,
+                                                    transform.deprotonated_state, lam).items():
+                context.setParameter(name, value)
             return (context.getState(getEnergy=True).getPotentialEnergy()
                     .value_in_unit(u.kilojoule_per_mole))
 
@@ -187,24 +184,20 @@ def test_cuda_charge_update_matches_fresh_pme_context():
     sim = _cys_model_compound(precision="mixed")
     system = sim.system
     positions = sim.context.getState(getPositions=True).getPositions()
-    nonbonded = sim.nonbonded_force
     site = sim.titrationSites[0]
 
     transform = identify_transformations(site, ["default"])[0]
-    s_from = site.protonation_states[transform.protonated_state]
-    s_to = site.protonation_states[transform.deprotonated_state]
 
-    # Update to the deprotonated charges via the production path (mutates the shared force).
-    LinearPerturbation().apply(nonbonded, s_from.atoms, s_to.atoms, 1.0,
-                               s_from.exceptions, s_to.exceptions)
-    nonbonded.updateParametersInContext(sim.context)
+    # Switch to the deprotonated state via the production path: the site's globals.
+    sim._lambdas.set_state(sim.context, 0, transform.deprotonated_state)
     updated = (sim.context.getState(getEnergy=True).getPotentialEnergy()
                .value_in_unit(u.kilojoule_per_mole))
 
-    # A fresh CUDA context now reads the (deprotonated) charges from the same system.
+    # A fresh CUDA context on the same system, put at the same vertex.
     fresh_context = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtoseconds),
                                CUDA, {"Precision": "mixed"})
     fresh_context.setPositions(positions)
+    sim._lambdas.set_state(fresh_context, 0, transform.deprotonated_state)
     fresh = (fresh_context.getState(getEnergy=True).getPotentialEnergy()
              .value_in_unit(u.kilojoule_per_mole))
 
@@ -235,17 +228,24 @@ def _fresh_context_energy_in_state(system, positions, site, state_index, platfor
     """
     Ground-truth energy of a protonation state, built the direct way (no offset globals driven).
 
-    Deserializes a clean copy of the system, writes the state's charges/1-4s straight into the
-    NonbondedForce base parameters via ``LinearPerturbation`` (from the reference state 0), and
-    reads the energy on a fresh Context whose offset globals default to the reference (all zero) --
+    Deserializes a clean copy of the system, zeroes the default of every offset global (registration
+    set them to encode the state each site was in at build time, which need not be the reference),
+    writes the state's charges/1-4s straight into the NonbondedForce base parameters via
+    ``LinearPerturbation`` (from the reference state 0), and reads the energy on a fresh Context --
     so the effective parameters are exactly the state's, reached without driving any global.
     """
     clean = mm.XmlSerializer.deserialize(mm.XmlSerializer.serialize(system))
+    for force in clean.getForces():
+        if hasattr(force, "setGlobalParameterDefaultValue"):
+            for j in range(force.getNumGlobalParameters()):
+                if force.getGlobalParameterName(j).startswith("protonica_lambda_"):
+                    force.setGlobalParameterDefaultValue(j, 0.0)
     nonbonded = next(f for f in clean.getForces() if isinstance(f, mm.NonbondedForce))
     reference = site.protonation_states[0]
     target = site.protonation_states[state_index]
     LinearPerturbation().apply(nonbonded, reference.atoms, target.atoms, 1.0,
-                               reference.exceptions, target.exceptions)
+                               reference.exceptions, target.exceptions,
+                               ignore_offsets=True)        # every global is zero: base is what runs
     context = mm.Context(clean, mm.VerletIntegrator(1.0 * u.femtoseconds), platform,
                          {"Precision": precision})
     context.setPositions(positions)

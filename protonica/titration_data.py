@@ -42,7 +42,7 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 from dataclasses import dataclass, field
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 
@@ -76,8 +76,8 @@ class ExceptionParams:
     involves a titratable atom, ``chargeProd`` (and, if the force field varies them,
     ``sigma``/``epsilon``) are state-dependent: they must track the atom's charge as it
     (de)protonates, exactly as the per-particle parameters do. This record caches, per
-    protonation state, the exception's identity and its scaled parameters so the discrete
-    and NCMC writers can push them into the force alongside the particle parameters.
+    protonation state, the exception's identity and its scaled parameters, from which the
+    parameter offsets that the switches drive are built alongside the particle offsets.
 
     Attributes
     ----------
@@ -127,6 +127,56 @@ class Atom:
     name: str = ""
     index: Optional[int] = None
     nonbonded_params: NonBondedParams = field(default_factory=NonBondedParams)
+    #: The force-field atom type the atom has in the owning state, when the force field names one;
+    #: the bonded terms of a state are derived from these types (see
+    #: :meth:`protonica.cphforcefield.CpHForceField.getResidueStates`).
+    atom_type: Optional[str] = None
+
+
+@dataclass
+class BondTerm:
+    """
+    A harmonic bond of a protonation state, by atom names.
+
+    An atom of the preceding residue is named ``-<name>`` and one of the following residue
+    ``+<name>``; through a peptide bond only ``-C`` and ``+N`` can occur. Units are OpenMM's:
+    ``length`` in nm, ``k`` in kJ/mol/nm^2.
+    """
+    atoms: Tuple[str, str]
+    length: float
+    k: float
+
+
+@dataclass
+class AngleTerm:
+    """A harmonic angle of a protonation state, by atom names; ``angle`` in rad, ``k`` in kJ/mol/rad^2."""
+    atoms: Tuple[str, str, str]
+    angle: float
+    k: float
+
+
+@dataclass
+class TorsionTerm:
+    """
+    One periodic term of a proper or improper torsion of a protonation state, by atom names, in
+    the order the force field wrote it; ``phase`` in rad, ``k`` in kJ/mol.
+    """
+    atoms: Tuple[str, str, str, str]
+    periodicity: int
+    phase: float
+    k: float
+
+
+@dataclass
+class CMAPTerm:
+    """
+    The CMAP correction of a protonation state: the eight atom names of its two dihedrals (the
+    first then the second), and the map as OpenMM stores it: ``size * size`` energies in kJ/mol,
+    the first angle varying fastest, both angles from 0 in steps of ``2 pi / size``.
+    """
+    atoms: Tuple[str, ...]
+    size: int
+    energies: List[float]
 
 
 @dataclass
@@ -155,6 +205,15 @@ class ProtonationState:
         are currently all ``0.0``; see the project notes on reference energies.
     proton_count : int
         Number of titratable protons present in this state.
+    bonds, angles, torsions : list of BondTerm / AngleTerm / TorsionTerm
+        The bonded terms the residue's atoms take part in while in this state, by atom names.
+        Empty for a force field whose states differ in their charges only (the shipped
+        constant-pH force field); filled by the force field when a state changes atom types
+        (see :meth:`protonica.cphforcefield.CpHForceField.getResidueStates`), in which case the
+        terms whose parameters differ between states are switched along with the charges
+        (:mod:`protonica.stateterms`).
+    cmap : CMAPTerm, optional
+        The residue's CMAP correction in this state, when the force field has one.
     macrostate : hashable, optional
         Degeneracy-grouping key identifying which macrostate this microstate belongs to.
         States that share a key are representationally degenerate (e.g. a carboxylate's
@@ -168,6 +227,13 @@ class ProtonationState:
         --------
         This is the degeneracy key only; :attr:`proton_count` remains the stoichiometry
         used for the pH bias and for proton-transfer targeting.
+    source : str, optional
+        Where the state was read from, as :class:`~protonica.cphforcefield.CpHForceField`
+        records it: :data:`SHIPPED_FORCE_FIELD` for the shipped constant-pH force field,
+        recognized by its content wherever the file lives, otherwise the absolute path of the
+        XML file; ``None`` for a state built otherwise. The shipped reference free energies are
+        calibrated for the shipped force field's states only, which
+        :class:`~protonica.cphsimulation.CpHSimulation` checks before it uses them.
     """
 
     atoms: List[Atom] = field(default_factory=list)
@@ -175,6 +241,11 @@ class ProtonationState:
     reference_energy: float = 0.0
     proton_count: int = 0
     macrostate: Optional[Any] = None
+    bonds: List[BondTerm] = field(default_factory=list)
+    angles: List[AngleTerm] = field(default_factory=list)
+    torsions: List[TorsionTerm] = field(default_factory=list)
+    cmap: Optional[CMAPTerm] = None
+    source: Optional[str] = None
 
     def getAtomNames(self) -> List[str]:
         """
@@ -234,24 +305,36 @@ class TitrationSite:
     residue_index : int
         Index of the residue in the OpenMM topology.
     residue_name : str
-        Residue name (e.g. ``"AS4"``, ``"GL4"``, ``"HIP"``).
+        Name of the residue template whose states the site has (e.g. ``"AS4"``, ``"GL4"``,
+        ``"HIP"``; a terminus: ``"NALA"``, ``"CALA4"``).
     protonation_states : list of ProtonationState
         All enumerated protonation states for this residue.
     current_state : int, default=0
         Index into :attr:`protonation_states` of the currently active state.
+    family : str, optional
+        The family the template's ``<Protons>`` block names (``family="NTERM"``), under which the
+        site's pKa and reference free energy are looked up, shared by every template of the family
+        (the titratable termini of ``ff19SB-constph.xml``). ``None``: the residue name is the key.
     """
 
     residue_index: int
     residue_name: str
     protonation_states: List[ProtonationState]
     current_state: int = 0
+    family: Optional[str] = None
+
+    @property
+    def reference_key(self) -> str:
+        """The key of the site's pKa and reference free energies: its family, else its residue name."""
+        return self.family if self.family is not None else self.residue_name
 
     def __repr__(self) -> str:
+        family = "" if self.family is None else f", family={self.family!r}"
         return (
             f"TitrationSite(residue_name={self.residue_name!r}, "
             f"residue_index={self.residue_index}, "
             f"protonation_states={self.protonation_states}, "
-            f"current_state={self.current_state})"
+            f"current_state={self.current_state}{family})"
         )
 
     def getTitratableHydrogens(self) -> List[str]:
@@ -515,3 +598,92 @@ class TitrationData:
             Number of titratable protons in the state.
         """
         return self.titration_sites[site_index].protonation_states[state_index].proton_count
+
+
+# ---------------------------------------------------------------------------
+# Bonded terms across the states of a site
+# ---------------------------------------------------------------------------
+
+def oriented_key(names: Sequence[str]) -> Tuple[str, ...]:
+    """A key that identifies a bonded term independently of the direction it was written in."""
+    forward, backward = tuple(names), tuple(reversed(names))
+    return min(forward, backward)
+
+
+def bonded_term_tables(state: ProtonationState) -> Dict[str, Dict[Tuple[str, ...], Any]]:
+    """
+    The bonded terms of a state as dictionaries keyed by oriented atom-name tuples.
+
+    Returns ``{"bonds": {key: (length, k)}, "angles": {key: (angle, k)},
+    "torsions": {key: [(periodicity, phase, k), ...]}}``, the torsion lists sorted.
+    """
+    bonds = {tuple(sorted(t.atoms)): (t.length, t.k) for t in state.bonds}
+    angles = {oriented_key(t.atoms): (t.angle, t.k) for t in state.angles}
+    torsions: Dict[Tuple[str, ...], List[Tuple[int, float, float]]] = {}
+    for t in state.torsions:
+        torsions.setdefault(oriented_key(t.atoms), []).append((t.periodicity, t.phase, t.k))
+    for terms in torsions.values():
+        terms.sort()
+    return {"bonds": bonds, "angles": angles, "torsions": torsions}
+
+
+def state_dependent_terms(site: "TitrationSite") -> Dict[str, List[Tuple[str, ...]]]:
+    """
+    The bonded terms of a site whose parameters differ between any two of its states.
+
+    Returns ``{"bonds": [keys], "angles": [keys], "torsions": [keys], "cmap": [atoms]}``; a
+    torsion key counts as different when its list of periodic terms differs (a 4-tuple that
+    has a term in one state and none in another is included: its energy is zero there). The
+    ``cmap`` entry holds the CMAP atoms when the map differs between states.
+
+    Raises
+    ------
+    ValueError
+        If some states carry a CMAP term and others none, or the CMAP atoms differ.
+    """
+    states = site.protonation_states
+    tables = [bonded_term_tables(s) for s in states]
+    out: Dict[str, List[Tuple[str, ...]]] = {}
+    for kind, absent in (("bonds", None), ("angles", None), ("torsions", [])):
+        keys = sorted({k for t in tables for k in t[kind]})
+        out[kind] = [k for k in keys
+                     if any(t[kind].get(k, absent) != tables[0][kind].get(k, absent) for t in tables[1:])]
+    cmaps = [s.cmap for s in states]
+    if any(c is None for c in cmaps) != all(c is None for c in cmaps):
+        raise ValueError(f"{site.residue_name} {site.residue_index}: some states carry a CMAP term and others do not")
+    out["cmap"] = []
+    if cmaps[0] is not None:
+        if any(c.atoms != cmaps[0].atoms for c in cmaps):
+            raise ValueError(f"{site.residue_name} {site.residue_index}: the CMAP atoms differ between states")
+        if any(c.size != cmaps[0].size or list(c.energies) != list(cmaps[0].energies) for c in cmaps[1:]):
+            out["cmap"] = [cmaps[0].atoms]
+    return out
+
+
+#: The shipped constant-pH force field (the name of its XML file), which the shipped reference free
+#: energies are calibrated for, and the label their files declare for it in their metadata.
+SHIPPED_FORCE_FIELD = "amber10-constph.xml"
+SHIPPED_REFERENCE_LABEL = "amber10"
+
+
+def foreign_state_sources(sites: Sequence["TitrationSite"]) -> List[str]:
+    """
+    The XML files, other than :data:`SHIPPED_FORCE_FIELD`, that the sites' states were read from
+    (their absolute paths): states the shipped reference free energies are not calibrated for.
+    States with no recorded source (built by hand) are not counted.
+    """
+    return sorted({state.source for site in sites for state in site.protonation_states
+                   if state.source is not None and state.source != SHIPPED_FORCE_FIELD})
+
+
+def has_state_dependent_terms(sites: Sequence["TitrationSite"]) -> bool:
+    """Whether any site switches a bonded or CMAP term, or a Lennard-Jones parameter, with its state."""
+    for site in sites:
+        if any(state_dependent_terms(site).values()):
+            return True
+        for name in site.getAtomNames():
+            lj = {(a.nonbonded_params.sigma, a.nonbonded_params.epsilon)
+                  for s in site.protonation_states for a in s.atoms if a.name == name}
+            if len(lj) > 1:
+                return True
+    return False
