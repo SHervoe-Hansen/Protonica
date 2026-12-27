@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 296" role="img" aria-labelledby="ph-remd-title ph-remd-desc"
      style="max-width: 100%; height: auto" fill="currentColor" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
-  <title id="ph-remd-title">pH replica exchange: the pH values travel, the coordinates stay</title>
-  <desc id="ph-remd-desc">Four replicas at pH 3, 4, 5 and 6 over six rounds. Between two rounds each replica runs at one pH. At a round, neighboring pairs try to swap their pH, in turn the pairs (0,1) and (2,3), and the pair (1,2). An accepted swap crosses two lines, a refused one leaves them level. One replica, drawn thick, goes from pH 3 up to pH 6 and back to pH 4. The row of pH 5 is shaded: its records come from all four replicas and make one point of every titration curve.</desc>
+  <title id="ph-remd-title">pH replica exchange, in which replicas exchange their pH and keep their coordinates</title>
+  <desc id="ph-remd-desc">Four replicas at pH 3, 4, 5 and 6 over six rounds. Between two rounds, each replica runs at one pH. In every round, neighboring pairs try to swap their pH. The pairs (0,1) and (2,3) alternate with the pair (1,2). The lines cross if a swap is accepted and stay horizontal if it is rejected. One replica, drawn with a thick line, goes from pH 3 up to pH 6 and back to pH 4. The row of pH 5 is shaded. Its records come from all four replicas and give one point of every titration curve.</desc>
   <defs><marker id="ph-remd-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 z" fill="currentColor"/></marker></defs>
   <rect x="78" y="71" width="520" height="30" rx="4" fill="#0e8577" stroke="none" fill-opacity="0.16"/>
   <text x="158" y="240" font-size="12.5" text-anchor="middle" opacity="0.85">1</text>
@@ -22,7 +22,7 @@
   <text x="68" y="91" font-size="14" text-anchor="end" font-weight="600">pH 5</text>
   <text x="68" y="33" font-size="14" text-anchor="end" font-weight="600">pH 6</text>
   <text x="68" y="240" font-size="12.5" text-anchor="end" opacity="0.85">round</text>
-  <text x="612" y="82" font-size="12.5" text-anchor="start">the records at pH 5:</text>
+  <text x="612" y="82" font-size="12.5" text-anchor="start">all records at pH 5 give</text>
   <text x="612" y="99" font-size="12.5" text-anchor="start">one point of each curve</text>
   <text x="612" y="143" font-size="12.5" text-anchor="start" font-weight="600">one replica, with</text>
   <text x="612" y="160" font-size="12.5" text-anchor="start" font-weight="600">its coordinates</text>
@@ -30,5 +30,5 @@
   <text x="216" y="276.5" font-size="12.5" text-anchor="start">swap accepted</text>
   <path d="M350 280 H406 M350 264 H406" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" opacity="0.6"/>
   <line x1="378" y1="266" x2="378" y2="278" stroke="currentColor" stroke-width="1.4" stroke-dasharray="3 4" opacity="0.8"/>
-  <text x="416" y="276.5" font-size="12.5" text-anchor="start">swap refused</text>
+  <text x="416" y="276.5" font-size="12.5" text-anchor="start">swap rejected</text>
 </svg>

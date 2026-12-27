@@ -1,12 +1,12 @@
-/* A figure keeps the size at which its labels can be read: on a phone it is scrolled, and not shrunk. */
+/* Figures keep a size at which their labels are readable. On a phone they scroll instead of being scaled down. */
 article figure { overflow-x: auto; margin: 1rem 0 1.5rem; }
 figure > svg { min-width: 40rem; }
 figure img { min-width: 34rem; border-radius: .4rem; }
 figure > svg, figure img { display: block; margin: 0 auto; }
 figcaption { font-size: .875em; color: var(--color-foreground-secondary); text-align: left; max-width: 47.5rem; margin: .3rem auto 0; }
 
-/* The examples are up to about 100 characters wide, and the theme's column of text holds 90 of them. Where the
-   window has the room (its sidebar, this column and its table of contents side by side), the column is wider. */
+/* The code examples have lines of up to about 100 characters, but the text column of the theme only fits 90. The
+   column is therefore wider if the window has enough room for it, the sidebar and the table of contents. */
 @media (min-width: 90em) {
   .content { width: 52em; }
   .sidebar-drawer { width: calc(50% - 29em); }

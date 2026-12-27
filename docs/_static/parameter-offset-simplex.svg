@@ -1,9 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 318" role="img" aria-labelledby="simplex-title simplex-desc"
      style="max-width: 100%; height: auto" fill="currentColor" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
   <title id="simplex-title">The protonation states of a site are the vertices of a simplex</title>
-  <desc id="simplex-desc">Three sites. A cysteine, lysine or tyrosine has two states and one global: a line. A histidine has three states and
-  two globals: a triangle. An aspartate or glutamate has five states and four globals: every one of its five vertices is joined to every other.
-  Edges that touch state 0 are solid and ramp one global; the others are dashed and cross-fade two.</desc>
+  <desc id="simplex-desc">Three types of sites. Cysteine, lysine and tyrosine have two states and one global parameter, which is drawn as a line. Histidine has three states and two global parameters, which is drawn as a triangle. Aspartate and glutamate have five states and four global parameters. Their five vertices are all connected with each other. The edges at state 0 are solid and change one global parameter. The other edges are dashed and change two global parameters in opposite directions.</desc>
   <text x="120" y="20" font-size="15" text-anchor="middle" font-weight="600">Cys, Lys, Tyr</text>
   <text x="120" y="40" font-size="13" text-anchor="middle">2 states, 1 global</text>
   <text x="375" y="20" font-size="15" text-anchor="middle" font-weight="600">His</text>
@@ -61,6 +59,6 @@
   <text x="610" y="261" font-size="13" text-anchor="middle">1 to 4: protonated,</text>
   <text x="610" y="278" font-size="13" text-anchor="middle">syn or anti, on either oxygen</text>
   <g stroke="currentColor" fill="none" opacity="0.7"><line x1="146" y1="304" x2="180" y2="304" stroke-width="2"/><line x1="434" y1="304" x2="468" y2="304" stroke-width="1.5" stroke-dasharray="5 4"/></g>
-  <text x="188" y="308.5" font-size="13" text-anchor="start">ramps one global between 0 and 1</text>
-  <text x="476" y="308.5" font-size="13" text-anchor="start">cross-fades two globals</text>
+  <text x="188" y="308.5" font-size="13" text-anchor="start">changes one global from 0 to 1</text>
+  <text x="476" y="308.5" font-size="13" text-anchor="start">changes two globals in opposite directions</text>
 </svg>

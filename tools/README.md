@@ -1,13 +1,16 @@
 # Maintainer's tools (`tools/`)
 
-What keeps the repository in order. None of it is needed to use Protonica, and none of it is in the installed package. Run everything from the
-root of the repository, with an environment that has OpenMM.
+This folder contains the scripts for maintaining the repository. You do not need them to use Protonica, and they
+are not part of the installed package. Run them from the root of the repository, in an environment that has
+OpenMM. Only `check_wheel.py` is different. It needs an environment with the wheel and nothing else, and it has
+to run outside the source tree.
 
 | File | What it does |
 | --- | --- |
-| `local_ci.sh` | The jobs of `.github/workflows/tests.yml` on this machine, for what is staged: the whole suite, the documentation, and the wheel in an empty environment. Not the monthly one with older versions of OpenMM and Python. |
-| `check_wheel.py` | Whether an installed wheel is whole: every file of `protonica/data`, the `protonica` command, and a description that PyPI can show. The last step of the packaging job. |
-| `docs_example_curves.py`, `docs_example_crooks.py` | Draw the figures of the guide that show what `TitrationCurves.plot()` and `CrooksTest.plot()` draw. Run them again when these change. |
-| `ff19sb/make_ff19sb_constph.py` | Writes `protonica/data/ff19SB-constph.xml` from OpenMM's ff19SB and the two tables of charges beside it. A test holds the shipped file to it. |
+| `local_ci.sh` | Runs the jobs of `.github/workflows/tests.yml` on this machine, for the files that are staged. The jobs are the whole test suite, the documentation, and the wheel in an empty environment. The monthly job with older versions of OpenMM and Python is not included. |
+| `check_wheel.py` | Checks that an installed wheel is complete. It has to contain every file of `protonica/data`, the `protonica` command, and a description that PyPI can show. This is the last step of the packaging job. |
+| `docs_example_curves.py`, `docs_example_crooks.py` | Draw the figures of the guide that show the output of `TitrationCurves.plot()` and `CrooksTest.plot()`. Run them again when these methods change. |
+| `ff19sb/make_ff19sb_constph.py` | Writes `protonica/data/ff19SB-constph.xml` from OpenMM's ff19SB file and the two tables of charges in the same folder. A test checks that the bundled file is what this script writes. |
 
-The tools for calibrating a force field are part of the package: see the guide's page on calibration.
+The tools for calibrating a force field are part of the package. The page on calibration in the user guide
+describes them.

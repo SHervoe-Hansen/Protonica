@@ -1,24 +1,29 @@
 # Testing the switch
 
-A change of a protonation state is a nonequilibrium switch, and the work that it took decides whether it is accepted
-({doc}`../theory/ncmc-switching`). The acceptance criterion takes two things for granted: that each switch starts from equilibrium, and that
-it is reversible. If one of them is not so, the populations of a run are wrong, and nothing in the run says so.
+A change of a protonation state is a nonequilibrium switch, and the work of this switch decides whether the
+change is accepted ({doc}`../theory/ncmc-switching`). The acceptance criterion assumes that each switch starts
+from equilibrium and that it is reversible. If one of these assumptions is not true, the populations of a run
+are wrong, and nothing in the run shows it.
 
-The default switch has been put to this test with the residues of amber10 in TIP3P water. Do it yourself when you change what it rests on: an engine or an integrator with
-other settings, a force field of your own, or a site beside something that follows the charge more slowly than water does, such as a
-metal ion or a side chain that has to turn.
+The default switch was tested in this way for the residues of amber10 in TIP3P water. Repeat the test if you
+change something that it depends on:
+
+- You use an engine or an integrator with other settings.
+- You use a force field of your own.
+- Your site is next to something that follows the charge more slowly than water does. This can be a metal ion or
+  a side chain that has to turn.
 
 ## Crooks' theorem
 
-Run the switch from the protonated to the deprotonated state and back, each time from the equilibrium of the state that it starts in. The works $W$ of
-the two directions are then related at every value,
+Run the switch from the protonated to the deprotonated state and back, each time from the equilibrium of the
+state in which it starts. The work values $W$ of the two directions are then related by
 
 $$
 RT \ln \frac{P_\mathrm{f}(W)}{P_\mathrm{r}(-W)} \;=\; W - \Delta G ,
 $$
 
-so the left side against the work is a line of slope 1 that crosses zero at the free energy between the two states. {func}`~protonica.calibration.crooksTest`
-does this for two states of a site:
+so the left side, plotted against the work, is a line of slope 1. It crosses zero at the free energy difference
+between the two states. {func}`~protonica.calibration.crooksTest` makes this test for two states of a site:
 
 ```python
 from openmm.app import PDBFile
@@ -30,7 +35,7 @@ from protonica.calibration import (buildSolvatedModelCompound, channelEdges,
 simulation = buildSolvatedModelCompound(
     PDBFile(str(DATA_DIR / "pdbs" / "ACE-CYS-NME.pdb")),
     CpHForceField("amber10-constph.xml", "tip3p.xml"),
-    pressure=1.0*bar, equilibrationSteps=50000)      # a box that has relaxed
+    pressure=1.0*bar, equilibrationSteps=50000)      # relax the box first
 edges, side = channelEdges(simulation.titrationSites[0], "default")
 protonated, deprotonated = edges[0]
 works = crooksTest(simulation, protonated, deprotonated)
@@ -38,33 +43,40 @@ works.printReport()
 works.plot("crooks.png")
 ```
 
-Any simulation with an NCMC engine will do, that of a protein as well. Its box has to have relaxed at constant pressure, or the free energy is that of another
-density than the table's. It is put back as it was at the end. No move is made, so the pH and the reference energies do not matter. The test is 20 ns of dynamics, half
-an hour on a GH200 for a compound. This is what comes out for a system whose free
-energy is known exactly, a charge that changes in a harmonic well beside a fixed one ($-120.94$ kJ/mol):
+You can use any simulation with an NCMC engine, including that of a protein. Its box must have relaxed at
+constant pressure. Otherwise the free energy belongs to a different density than that of the table. The test
+makes no moves, so the pH and the reference energies do not matter. At the end, the simulation is restored to
+the state that it had before.
+
+The test takes 20 ns of dynamics, which is half an hour on a GH200 for a model compound. The following report is
+for a system whose free energy is known exactly. It is a charge that changes in a harmonic well next to a fixed
+charge ($-120.94$ kJ/mol):
 
 ```text
-━━━ Crooks' theorem, 1600 switches forward and 1600 back ━━━
-  slope                   1.03 ± 0.03   1, as it has to be
+━━━ Crooks' theorem, 1600 forward and 1600 reverse switches ━━━
+  slope                   1.03 ± 0.03   1, as expected
   free energy          -120.92 ± 0.12 kJ/mol
-  dissipated              8.15 forward, 10.77 back (kJ/mol)
+  dissipated              8.15 forward, 10.77 reverse (kJ/mol)
   accepted                17.0 ± 0.5 % where both states are equally likely
 ```
 
 ```{figure} ../_static/crooks-example.png
-:alt: Two histograms of works that cross at the free energy, and points that lie on a line of slope 1
+:alt: Two histograms of work values that cross at the free energy, and points that lie on a line of slope 1
 :width: 100%
 
-The works of both directions, and what the theorem demands of them. The line has slope 1 and is not fitted: the points have to lie on it.
+The work values of both directions, compared with the theorem. The line has a slope of 1. It is not fitted, so the points have to lie on it.
 ```
 
-**The slope** has to be 1 within its error. It comes from a logistic regression of the direction on the work, and not from a line through the
-points of the figure: a fit to histograms gives 0.7 to 0.9 for works that obey the theorem. **The free energy** has to be the one that
-{func}`~protonica.calibration.chargingFreeEnergyMBAR` finds for the same two states, which never runs a switch. For a channel with one pair of states it is
-the reference energy of the table.
+**The slope** has to be 1 within its error. It is calculated with a logistic regression of the direction on the
+work, and not with a line through the points of the figure. A fit to histograms gives 0.7 to 0.9 even if the
+work values obey the theorem.
 
-Here is the same switch begun too early, one step after the charge was changed. The free energy is wrong by 15 kJ/mol, and its error does not
-show it. The slope does:
+**The free energy** has to agree with the result of {func}`~protonica.calibration.chargingFreeEnergyMBAR` for
+the same two states. This function never runs a switch. For a channel with one pair of states, its result is the
+reference energy of the table.
+
+The next figure shows the same switch when it starts too early, one step after the charge was changed. The free
+energy is wrong by 15 kJ/mol, and its error does not show this. The slope does:
 
 ```{figure} ../_static/crooks-too-early.png
 :alt: The same picture with points on a line that is much flatter than slope 1
@@ -73,22 +85,27 @@ show it. The slope does:
 Switches that do not start from equilibrium.
 ```
 
-If the slope is off, raise `equilibrationSteps` first. A slope that comes back to 1 says that something needs that long to follow the
-charge: the switch is right, and a run has to be long against that time. A slope that stays off points to the switch itself, one that is not
-reversible: a propagator of your own, or constraints that are solved too loosely.
+If the slope is not 1, first raise `equilibrationSteps`. If the slope then returns to 1, something in your
+system needs this long to follow the charge. The switch itself is right, but a run has to be long compared with
+this time. If the slope stays wrong, the switch itself is probably not reversible. The reason can be a
+propagator of your own, or constraints that are solved too loosely.
 
-A slope of 1 is necessary and not sufficient. Each switch of the test is taken back, so it says nothing of what a run does with a switch that it accepts. For a
-propagator of your own, check as well that a switch run backwards leads back to where it began ({doc}`../theory/ncmc-detailed-balance`).
+A slope of 1 is necessary, but it is not sufficient. Each switch of the test is taken back, so the test cannot
+show what a run does after it has accepted a switch. If you use a propagator of your own, also check that a
+switch that runs backwards leads back to its starting point ({doc}`../theory/ncmc-detailed-balance`).
 
-The error comes from the scatter between chains, eight in each direction unless you say otherwise. They follow one another in one trajectory, each after 0.1 ns of
-equilibration, so the error knows nothing of slower motions: of a side chain that turns once in some nanoseconds, or a metal ion that changes its shell. For these
-run the test in several jobs that begin from different structures. Each writes its works with `works.save("crooks_1.npz")`, and
-`CrooksTest.load("crooks_*.npz")` puts them together and takes each job for one chain.
+The error is calculated from the scatter between chains. By default there are eight chains in each direction.
+They follow one another in one trajectory, and each of them starts with 0.1 ns of equilibration. The error
+therefore does not include slower motions, such as a side chain that turns once in some nanoseconds or a metal
+ion that changes its shell. If your system has such motions, run the test in several jobs that start from
+different structures. Each job writes its work values with `works.save("crooks_1.npz")`.
+`CrooksTest.load("crooks_*.npz")` then combines them and treats each job as one chain.
 
 ## How long a switch should be
 
-A longer switch dissipates less and is accepted more often, and it costs more. {func}`~protonica.calibration.scanSwitch` compares engines by what
-counts, the accepted moves for the dynamics that they cost. Every engine starts from the same configurations, so the engines differ by the switch alone:
+A longer switch dissipates less work and is accepted more often, but it costs more.
+{func}`~protonica.calibration.scanSwitch` compares engines by the number of moves that they accept for the same
+amount of computed dynamics. Every engine starts from the same configurations, so only the switch is different:
 
 ```python
 from protonica.calibration import scanSwitch
@@ -103,18 +120,18 @@ def make(engine):
     integrator = LangevinMiddleIntegrator(298.15*kelvin, 1/picosecond, 2*femtosecond)
     simulation = CpHSimulation(modeller.topology, system, integrator,
                                modeller.getTitrationSites(), engine=engine)
-    simulation.context.setPeriodicBoxVectors(*box)    # of a run whose box has relaxed
+    simulation.context.setPeriodicBoxVectors(*box)    # from a run with a relaxed box
     simulation.context.setPositions(positions)
     return simulation
 
 scan = scanSwitch(make, engines, protonated, deprotonated)
 ```
 
-(The length of a switch is set by `propagationSteps`. The 400 `perturbationSteps` of the default stay, see
-[the switch and the acceptance rate](titration-settings.md#the-switch-and-the-acceptance-rate).)
+The length of a switch is set by `propagationSteps`. The default of 400 `perturbationSteps` is not changed (see
+[the switch and the acceptance rate](titration-settings.md#the-switch-and-the-acceptance-rate)).
 
-It prints a line for each engine and returns a {class}`~protonica.calibration.CrooksTest` for each. For the charge in the well, with the lengths of a small
-system:
+The function prints a line for each engine and returns a {class}`~protonica.calibration.CrooksTest` for each.
+For the charge in the well, with lengths that suit a small system, the output is:
 
 ```text
   switch       length   dissipated (kJ/mol)      accepted  per ns          slope
@@ -123,11 +140,14 @@ system:
   160 steps   0.32 ps         0.27,   0.32      80 ± 1 %  1547.2    0.83 ± 0.15
 ```
 
-`per ns` is the number of changes of state that a run accepts in a nanosecond of computed dynamics, at the pH where both states are equally likely. The switch with the
-highest number is worth most. The number is that of a run of the simulations that `make` gives: with their steps between two sweeps (`titrationInterval`) and their number
-of sites, which share these steps. The more dynamics there is between two switches anyway, the longer a switch may be. For a run of another kind, say so:
-`scanSwitch(..., titrationInterval=1000, numSites=18)`.
+The column `per ns` shows how many changes of state a run accepts in a nanosecond of computed dynamics, at the
+pH at which both states are equally likely. The switch with the highest number is the best choice.
 
-A switch that dissipates almost nothing has works that are all
-alike, and they say little of its slope: look at the error. A switch with too long a time step can come apart. It counts as refused, and both functions
-say how many did; a run ends at the first of them.
+This number applies to runs with the simulations that `make` returns. It depends on their number of steps
+between two sweeps (`titrationInterval`) and on their number of sites, because the sites share these steps. If
+there is more dynamics between two switches, the switch itself may also be longer. If your run has other values,
+pass them: `scanSwitch(..., titrationInterval=1000, numSites=18)`.
+
+If a switch dissipates almost nothing, all of its work values are similar and say little about the slope. In
+this case, look at the error of the slope. If the time step is too long, a switch can become unstable. Both
+functions count such a switch as rejected and report how many there were. A real run ends at the first of them.

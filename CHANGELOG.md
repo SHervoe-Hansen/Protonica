@@ -1,28 +1,32 @@
 # Changelog
 
-Until version 1.0 the names, the defaults and the formats of files may change from one release to the next. What a script has to
-follow stands first under each version.
+Until version 1.0, names, defaults and file formats may change from one release to the next. The changes that
+you have to make in your scripts are listed first under each version.
 
 ## 0.9.0 (not released yet)
 
-The first public release. Protonica runs constant-pH molecular dynamics with OpenMM, in explicit solvent. It needs Python 3.11 or newer and
-OpenMM 8.4 or newer, and has
+This is the first public release. Protonica runs constant-pH molecular dynamics with OpenMM, in explicit
+solvent. It needs Python 3.11 or newer and OpenMM 8.4 or newer. It contains:
 
-- titration by nonequilibrium switches (NCMC), which sample the explicit solvent exactly: changes of single sites, proton transfers
-  between neighbors, and an optional pre-screen that skips the switches that stand little chance;
-- two constant-pH force fields with calibrated reference energies, amber10 in TIP3P and ff19SB in OPC. With ff19SB the chain ends
-  titrate as well;
-- pH replica exchange, with a trajectory for each pH afterwards;
-- titration curves and pKa with their errors, in Python and by the command `protonica analyze`. They are corrected for the water that
-  the box of a protein lacks;
-- the calibration of a force field or a residue of your own, by the command `protonica calibrate`, and tests of whether a switch is
-  right and how long it should be;
-- the hybrid explicit/implicit-solvent scheme of Amber, as a legacy engine to compare with.
+- Titration with nonequilibrium switches (NCMC), which sample the explicit-solvent ensemble exactly. A move
+  changes a single site or transfers a proton between two neighbors. An optional pre-screen skips the switches
+  that have little chance of being accepted.
+- Two constant-pH force fields with calibrated reference energies, amber10 in TIP3P water and ff19SB in OPC
+  water. With ff19SB, the chain ends can titrate as well.
+- pH replica exchange. After a run, the trajectories of the replicas can be sorted into one trajectory for each
+  pH.
+- Titration curves and pKa values with their errors, in Python and with the command `protonica analyze`. The pKa
+  values are corrected for the water that a protein displaces from its box.
+- The calibration of your own force field or residue, with the command `protonica calibrate`. There are also
+  tests that show whether a switch is correct and how long it should be.
+- The hybrid explicit/implicit-solvent scheme of Amber, as a legacy engine for comparison.
 
-What is not there or not known yet:
+The following is still missing or not known yet:
 
-- ff19SB is calibrated and checked with model compounds. No protein has been titrated with it so far.
-- Ligands: the states and charges of a molecule of your own have to be written into the force field's XML by hand.
-- The box of a run becomes charged when protons come and go. A co-ion that keeps it neutral is planned.
+- ff19SB has been calibrated and checked with model compounds, but no protein has been titrated with it so far.
+- To titrate a ligand or another molecule of your own, you have to write its protonation states and charges into
+  the XML file of the force field yourself.
+- The box of a run becomes charged when protons are bound or released. A co-ion that keeps the box neutral is
+  planned.
 
-(Versions that call themselves 0.1.0 are development versions from before the release.)
+Versions with the number 0.1.0 are development versions from before this release.

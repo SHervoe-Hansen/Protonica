@@ -1,7 +1,8 @@
 # The engine and the moves
 
-How a titration move is carried out (`engine=` of {class}`~protonica.cphsimulation.CpHSimulation`), and which moves
-a sweep is made of (`moveSet=`). {doc}`../guide/titration-settings` explains the choices.
+The engine defines how a titration move is carried out, and the move set defines which moves a sweep contains.
+You pass them to {class}`~protonica.cphsimulation.CpHSimulation` as `engine=` and `moveSet=`.
+{doc}`../guide/titration-settings` explains how to choose their settings.
 
 ```{eval-rst}
 .. autoclass:: protonica.ncmc.NCMCEngine

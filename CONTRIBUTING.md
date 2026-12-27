@@ -1,13 +1,15 @@
 # Questions, problems and contributions
 
-## Something is wrong, or not clear
+## Something is wrong or not clear
 
-Please open an [issue](https://github.com/SHervoe-Hansen/Protonica/issues). Questions are welcome there too. What helps most:
+Please open an [issue](https://github.com/SHervoe-Hansen/Protonica/issues). Questions are welcome there too. The
+following information helps most:
 
-- the script, or the part of it that shows the problem, and the structure if you can share it;
-- the whole message, with the traceback;
-- what `protonica --version` and `python -m openmm.testInstallation` print;
-- for a pKa that looks wrong, the force field, the water model, the engine and the table that `protonica analyze` prints.
+- the script, or the part of it that shows the problem, and the structure if you can share it
+- the complete error message with the traceback
+- the output of `protonica --version` and `python -m openmm.testInstallation`
+- for a pKa that looks wrong, the force field, the water model, the engine and the table that
+  `protonica analyze` prints
 
 ## Working on the code
 
@@ -16,17 +18,19 @@ git clone https://github.com/SHervoe-Hansen/Protonica.git
 cd Protonica
 mamba env create -f environment.yml && mamba activate protonica
 pip install -e .
-pytest -m "not slow"         # some minutes
-pytest                       # with the long molecular dynamics
+pytest -m "not slow"         # a few minutes
+pytest                       # includes the long molecular dynamics
 ```
 
-- A change comes with a test that fails without it. One that changes what is sampled needs a test against a distribution that is
-  known.
-- A test gives the same result every time. Python's generator starts from the same number before each one, a simulation gets a
-  `seed=`, and a test that has to see many draws goes through named seeds and says which one failed.
-- The API follows OpenMM: classes in `CapWords`, methods, arguments and attributes in `camelCase`. An argument that has a unit takes
-  an `openmm.unit.Quantity`, and a result is a plain number in the unit that its docstring names.
-- What a user can see belongs into the guide or the docstring, and into `CHANGELOG.md`.
-- `tools/local_ci.sh` runs what GitHub runs for a pull request.
+- Every change needs a test that fails without it. If the change affects what is sampled, it needs a test
+  against a known distribution.
+- A test must give the same result every time. The random number generator of Python is set to the same seed
+  before each test, and every simulation in a test needs a `seed=`. If a test needs many random draws, let it go
+  through a list of fixed seeds and report the one that failed.
+- The API follows OpenMM. Classes are written in `CapWords`, and methods, arguments and attributes in
+  `camelCase`. An argument with a unit takes an `openmm.unit.Quantity`. A result is a plain number in the unit
+  that its docstring gives.
+- If users can see a change, describe it in the guide or in the docstring, and in `CHANGELOG.md`.
+- `tools/local_ci.sh` runs the same checks that GitHub runs for a pull request.
 
-Contributions are released under the MIT License, as Protonica is.
+Contributions are released under the MIT License, like Protonica itself.

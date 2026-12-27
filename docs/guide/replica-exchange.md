@@ -1,28 +1,30 @@
 # pH replica exchange
 
-A protein titrated by independent constant-pH runs, one per pH, samples each pH only from the
-conformations its own run reaches. A site whose pKa depends on a slow conformational change (a salt
-bridge forming, a loop opening) then titrates differently at neighboring pH values for no reason other
-than which conformation each run happened to sit in, and its titration curve comes out ragged or too
-steep. pH replica exchange (pH-REMD) removes that: the runs at neighboring pH periodically try to swap
-their pH, so a conformation reached at one pH carries its sampling to the others.
+You can titrate a protein with independent constant-pH runs, one for each pH. Each run then samples its pH only
+with the conformations that it reaches by itself. This is a problem for a site whose pKa depends on a slow
+conformational change, such as the formation of a salt bridge or the opening of a loop. Such a site titrates
+differently at neighboring pH values only because each run happened to be in another conformation. Its titration
+curve becomes irregular or too steep.
+
+pH replica exchange (pH-REMD) solves this problem. The runs at neighboring pH values regularly try to swap their
+pH. A conformation that was reached at one pH therefore also contributes to the sampling at the others.
 
 ## How it works
 
-Every replica is an ordinary {class}`~protonica.cphsimulation.CpHSimulation`, one per MPI rank, with
-either titration engine. The configurations, velocities and protonation states stay with their
-replica and only the pH moves. Two replicas share every term of the Hamiltonian except the pH, so the
-reference energies and pKa terms cancel and a swap between replicas at $\text{pH}_i$ and
-$\text{pH}_j$ is accepted with
+Every replica is an ordinary {class}`~protonica.cphsimulation.CpHSimulation` on its own MPI rank. You can use
+either titration engine. The configurations, velocities and protonation states stay with their replica, and only
+the pH moves. Two replicas share every term of the Hamiltonian except the pH, so the reference energies and the
+pKa terms cancel. A swap between the replicas at $\text{pH}_i$ and $\text{pH}_j$ is accepted with the
+probability
 
 $$
 P_\text{acc} = \min\left\{1,\; \exp\left[\ln 10\,(N_i - N_j)(\text{pH}_i - \text{pH}_j)\right]\right\},
 $$
 
-where $N$ is a replica's total number of titratable protons. Neighbor pairs alternate between
-(0,1)(2,3)… and (1,2)(3,4)… on successive rounds. All ranks gather every replica's pH and proton count
-in one `allgather` and draw the same random numbers from a shared seed, so they reach the same
-decisions without a coordinator.
+where $N$ is the total number of titratable protons of a replica. The neighbor pairs alternate from round to
+round. One round tries the pairs (0,1), (2,3) and so on, and the next round tries (1,2), (3,4) and so on. In
+each round, all ranks collect the pH and the proton count of every replica with one `allgather`. They also draw
+the same random numbers from a shared seed. All ranks therefore reach the same decisions without a coordinator.
 
 ```{raw} html
 <figure class="align-center">
@@ -31,7 +33,7 @@ decisions without a coordinator.
 :file: ../_static/ph-remd.svg
 ```
 ```{raw} html
-<figcaption><p><span class="caption-text">Four replicas over six rounds of swaps, as an example. The pH moves between the replicas, and the coordinates stay with theirs.</span></p></figcaption>
+<figcaption><p><span class="caption-text">An example with four replicas and six rounds of swaps. The pH moves between the replicas, and each replica keeps its coordinates.</span></p></figcaption>
 </figure>
 ```
 
@@ -45,56 +47,63 @@ from openmm.unit import *
 from protonica import *
 
 comm = MPI.COMM_WORLD
-ladder = [1, 2, 3, 4, 5, 6, 7, 8]         # one pH per rank: rank r starts at ladder[r]
-platform, properties = replicaPlatform()  # a GPU for each rank
+ladder = [1, 2, 3, 4, 5, 6, 7, 8]         # one pH per rank, rank r starts at ladder[r]
+platform, properties = replicaPlatform()  # one GPU for each rank
 simulation = CpHSimulation(topology, system, integrator, sites, titrationInterval=5000,
                            platform=platform, platformProperties=properties)
-...                                       # minimize, equilibrate with step(): no pH yet
+...                                       # minimize, equilibrate with step(), no pH yet
 
 remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log")
 simulation.reporters.append(ProtonationReporter(f"replica_{comm.rank}.pro", 5000))
-remd.run(5_000_000)               # 10 ns: every 5000 steps a sweep, then a round of swaps
-print(remd.acceptance)            # swap acceptance per neighbor pair
+remd.run(5_000_000)               # 10 ns, with a sweep and an exchange every 5000 steps
+print(remd.acceptance)            # acceptance of the swaps for each neighbor pair
 ```
 
-The switches decide how long that takes. A sweep makes one of 40 ps for {ref}`somewhat more than half of the sites
-<what-a-sweep-costs>`, so for ten sites the 1000 sweeps of this run are about 250 ns of switching, beside its 10 ns of
-dynamics.
+The switches decide how long this run takes. A sweep makes a switch of 40 ps for
+{ref}`somewhat more than half of the sites <what-a-sweep-costs>`. With ten sites, the 1000 sweeps of this run
+are about 250 ns of switches, in addition to the 10 ns of dynamics.
 
-`examples/protein_ph_remd/run_ph_remd.py` is a complete script, for lysozyme. It uses the legacy
-{doc}`hybrid engine <hybrid-solvent>`, whose attempts cost a small part of a switch, and goes at that engine's pace: a sweep
-and a round of swaps every 250 steps, for 150 ns. Its comments say what to change for NCMC switches.
+`examples/protein_ph_remd/run_ph_remd.py` is a complete script for lysozyme. It uses the legacy
+{doc}`hybrid engine <hybrid-solvent>`, whose attempts cost only a small part of a switch, and its intervals are
+chosen for this engine. It makes a sweep and a round of swaps every 250 steps, for 150 ns. The comments in the
+script explain what to change for NCMC switches.
 
-`remd.run(n)` is the simulation's own `run(n)` with the swaps added: `n` steps of dynamics, a
-titration sweep whenever the step count reaches a multiple of the simulation's `titrationInterval`,
-and after the sweep a round of swaps. To swap less often than the sites titrate, give the rounds an
-interval of their own, a multiple of the simulation's:
-`PHReplicaExchange(simulation, ladder, exchangeInterval=10_000)`. One round alone is `remd.exchange()`.
-Every rank calls `run` with the same number of steps; the replicas compare their step counts and
-intervals first, and all of them refuse a run on which they do not agree, since replicas that came to
-different numbers of rounds would wait for each other for ever. The reporters are asked in the same
-check, for their next report: Protonica's open their logs at that question, so if one replica's
-cannot (a directory that is not there, a log of another system to continue), every rank refuses the
-run and names that replica and its error. A reporter that opens its file only when it writes, as
-OpenMM's `CheckpointReporter` does, is not found out here.
+`remd.run(n)` works like `run(n)` of the simulation, with the swaps added. It runs `n` steps of dynamics and
+makes a titration sweep whenever the step count reaches a multiple of the `titrationInterval` of the simulation.
+A round of swaps follows after the sweep. If you want fewer rounds of swaps than sweeps, give the rounds their
+own interval, which must be a multiple of the titration interval:
+`PHReplicaExchange(simulation, ladder, exchangeInterval=10_000)`. Call `remd.exchange()` for a single round.
 
-Launch it with one rank per GPU, and through `mpi4py`: `mpirun -n 8 python -m mpi4py run.py`. An error on
-one rank then ends all of them. Under a plain `python run.py` the others would wait for that rank, at the next
-round or for what it was to hand them, until the queue ends the job. `mpi4py` must be built against the MPI
-that launches it (the {doc}`../supercomputers/index` pages have a launch line and job scripts for each machine).
+Every rank has to call `run` with the same number of steps. The replicas first compare their step counts and
+their intervals. If these do not agree, all replicas refuse the run. Without this check, they would come to
+different numbers of rounds, and some of them would wait for the others forever.
 
-A simulation that is told nothing runs on the first GPU of its node, and so would every rank on that node.
-{func}`~protonica.replica_exchange.replicaPlatform` gives the ranks on a node its GPUs in turn. It stops the run, on
-every rank, where a node has fewer GPUs than ranks, which is what a wrong launch line does, and says so where
-several share the one GPU of a node.
+At the same time, the reporters are asked for their next report. The reporters of Protonica open their logs at
+this point. This can fail on one replica, for example because a folder does not exist or because the log to be
+continued belongs to another system. Every rank then refuses the run, and the error names the replica and the
+reason. Some reporters open their file only when they write, for example the `CheckpointReporter` of OpenMM.
+Their errors are not found by this check.
 
-The replicas have to be copies of one system. What is known of a pH is put together from every replica that
-held it, so {class}`~protonica.replica_exchange.PHReplicaExchange` compares them when it is made, and refuses,
-on every rank, replicas with other titration sites, another temperature, or other reference energies or pKa
-values. The temperature is compared at every round of swaps as well, because a script may change it on the
-integrator. The forces are not compared: a restraint on one replica only is not noticed. Solvating is random: let
-one rank prepare the structure and hand it to the others, or they may differ in
-their number of waters, which is a warning (the frames of one pH then cannot make one trajectory):
+Start the script with one rank per GPU and through `mpi4py`: `mpirun -n 8 python -m mpi4py run.py`. An error on
+one rank then ends all of them. With a plain `python run.py`, the other ranks would wait until the queue ends
+the job, either at the next round or for data from the failed rank. The `mpi4py` package must be built against
+the MPI that launches it. The {doc}`../supercomputers/index` pages have a launch line and job scripts for each
+machine.
+
+A simulation without a `platform` runs on the first GPU of its node, and so would every other rank on this node.
+{func}`~protonica.replica_exchange.replicaPlatform` distributes the GPUs of a node among its ranks. If a node
+has several GPUs, but fewer than ranks, the function stops the run on every rank. This is usually the result of
+a wrong launch line. If several ranks share the only GPU of a node, there is a warning.
+
+The replicas have to be copies of one system, because the results for one pH are collected from every replica
+that had this pH. {class}`~protonica.replica_exchange.PHReplicaExchange` therefore compares the replicas when
+you create it. If they differ in their titration sites, temperatures, reference energies or pKa values, every
+rank refuses to start. The temperature is compared again at every round of swaps, because a script may change it
+on the integrator. The forces are not compared, so a restraint on only one replica is not noticed.
+
+The result of `addSolvent` is partly random, so the replicas could get different numbers of waters. The frames
+of one pH could then not be combined into one trajectory, and a warning says so. To avoid this, let one rank
+prepare the structure and send it to the others:
 
 ```python
 modeller = None
@@ -105,41 +114,42 @@ if comm.rank == 0:
 modeller = comm.bcast(modeller)
 ```
 
-Each replica's log records, every 5000 steps here, the pH the replica ran at and its protonation
-states, and {mod}`protonica.analysis` regroups the records by pH, ordered by MD step, into one time
-series per pH before fitting the titration curves:
+Each replica has its own log. In this example, it records the pH and the protonation states of the replica every
+5000 steps. {mod}`protonica.analysis` groups the records by pH and sorts them by MD step, which gives one time
+series for each pH. It then fits the titration curves:
 
 ```bash
 protonica analyze "replica_*.pro" --out-prefix my_protein
 ```
 
-The example runs lysozyme this way with the hybrid engine, after Swails, York and Roitberg (*J. Chem. Theory Comput.*
-2014, **10**, 1341), and reaches an RMSE of about 1.1 pKa against experiment (theirs, with Amber: 0.9).
+The example script runs lysozyme in this way with the hybrid engine, following Swails, York and Roitberg (*J.
+Chem. Theory Comput.* 2014, **10**, 1341). It reaches an RMSE of about 1.1 pKa units against experiment. The
+authors reached 0.9 with Amber.
 
-The swap acceptance falls as the ladder spacing and the number of titrating sites grow. If a pair's
-acceptance in `remd.acceptance` drops toward zero, the ladder is too coarse there and the replicas
-on either side no longer mix.
+The swap acceptance decreases if the spacing of the ladder or the number of titrating sites increases. If the
+acceptance of a pair in `remd.acceptance` drops toward zero, the ladder is too coarse at this point, and the
+replicas on the two sides no longer mix.
 
-Each replica draws its random numbers from its own simulation's seed, and the swaps from the seed
-given to `PHReplicaExchange` (`seed=`, rank 0's). A simulation built without a seed draws one, so
-the replicas differ without the script doing anything, as long as it sets no seed on their
-integrators either. A script that does seed its simulations gives each rank another one,
-`CpHSimulation(..., seed=base + MPI.COMM_WORLD.rank)`: two replicas with one seed would be driven by
-the same thermostat noise and decide their moves on the same numbers, and `PHReplicaExchange`
-refuses to start them, as it refuses replicas whose integrators carry one and the same seed. See
-{doc}`titration-settings` for what a seed reaches.
+Each replica draws its random numbers from the seed of its own simulation. The swaps use the seed that rank 0
+passes to `PHReplicaExchange` as `seed=`. A simulation without a seed draws its own, so the replicas are
+different by default, as long as your script does not set a seed on their integrators. If you want to seed the
+simulations, give each rank a different seed, for example `CpHSimulation(..., seed=base + MPI.COMM_WORLD.rank)`.
+Two replicas with the same seed would get the same thermostat noise and decide their moves with the same
+numbers. `PHReplicaExchange` refuses to start such replicas. It also refuses replicas whose integrators have the
+same seed. {doc}`titration-settings` explains what a seed affects.
 
 ## A trajectory for each pH
 
-Because the coordinates stay with their replica while the pH moves, the trajectory a replica writes
-passes through every pH that replica visited, whereas most analysis wants the ensemble at one pH. A
-trajectory file has no field for the pH of a frame, and the step in its frame headers does not lead
-back to the protonation log either, since OpenMM numbers the frames it writes by their count times the
-report interval and not by the simulation step. The trajectory is therefore written through a
-{class}`~protonica.reporters.FrameLogReporter`. It wraps the reporter that writes the trajectory and,
-in the same call that writes a frame, appends one record to a *frame log* beside it, holding the
-simulation step and time, the pH, and the state of every titratable residue. Record $i$ of the frame
-log describes frame $i$ of the trajectory.
+The coordinates stay with their replica while the pH moves. The trajectory of a replica therefore passes through
+every pH that the replica visited, but most analyses need the ensemble at one pH. A trajectory file has no field
+for the pH of a frame. The step in its frame headers does not lead back to the protonation log either, because
+it is not the simulation step. OpenMM calculates it from the number of frames that it has written and the report
+interval.
+
+For this reason, write the trajectory through a {class}`~protonica.reporters.FrameLogReporter`. It wraps the
+reporter that writes the trajectory. Each time a frame is written, it adds one record to a second file, the
+*frame log*. This record contains the simulation step and time, the pH, and the state of every titratable
+residue. Record $i$ of the frame log describes frame $i$ of the trajectory.
 
 ```python
 remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log")
@@ -150,48 +160,53 @@ simulation.reporters.append(ProtonationReporter(f"{name}.pro", 5000))
 remd.run(5_000_000)
 ```
 
-Attach the reporters once `PHReplicaExchange` has been constructed, because that is what places each
-replica on the ladder. Frames written before it, during an equilibration at one common pH for
-instance, belong to no pH of the ladder and cannot be sorted. The report interval is free, as long as
-every replica uses the same one. After the run, one command sorts the files of the replicas by pH:
+Add the reporters after you have created the `PHReplicaExchange`, because each replica gets its place on the
+ladder only then. Frames that were written earlier, for example during an equilibration at one common pH, belong
+to no pH of the ladder and cannot be sorted. You can choose the report interval freely, but it has to be the
+same for every replica. After the run, one command sorts the files of the replicas by pH:
 
 ```bash
 protonica demux "replica_*.xtc" "replica_*.pro"
 ```
 
-For every pH of the ladder it writes three files, named after the pH as in `pH_4.0.xtc` or
+For every pH of the ladder it writes three files. Their names contain the pH, for example `pH_4.0.xtc` or
 `pH_-1.5.xtc`:
 
 | File | Contents |
 |---|---|
 | `pH_<value>.xtc` | The frames sampled at that pH, in order of time. |
-| `pH_<value>.frames.pro` | Its frame log: the step, time and protonation states of each frame. |
+| `pH_<value>.frames.pro` | The frame log of this trajectory, with the step, time and protonation states of each frame. |
 | `pH_<value>.pro` | The records of the protonation logs at that pH. |
 
-The option `--out-prefix` replaces the `pH_` and may hold a directory, `--overwrite` replaces files
-that exist, and `--frame-log-suffix` names the frame logs when they were not given the usual
-`.frames.pro`. While they are written, the files have `.unfinished` after their names. They take their
-names when all of them are complete, so a command that fails before that leaves the files that were there
-(and `--overwrite` needs the space for both). One that was killed leaves its unfinished files too: delete
-them before the next one.
+The command has three options:
 
-The frames of the replicas are matched by their simulation step, and at every step
-each pH of the ladder must be held by exactly one replica. If it is not, because the pattern misses a
-replica or also matches the files of another run, the command stops with an error instead of writing a
-trajectory with frames of another pH in it.
-The frames of an XTC file are copied as the bytes they are, which is fast, does not compress the
-coordinates a second time, and needs no trajectory library. Only the step and time in each frame
-header are replaced, by those of the simulation. A run that was killed leaves the replicas with files
-of unequal length; the steps every replica has are kept, and the command says what it left out.
+- `--out-prefix` replaces the `pH_` at the beginning of the names. It can contain a directory.
+- `--overwrite` replaces files that already exist.
+- `--frame-log-suffix` gives the ending of the frame logs, if it is not the usual `.frames.pro`.
 
-The sorted protonation logs hold the same records as the replicas' logs in another order. Give
-{mod}`protonica.analysis` the logs of the replicas. In a sorted log the next record may come from another
-replica, so a site that never changed its state seems to change it, and gets a pKa like any other; the
-analysis warns when it reads one. A pattern such as `"replica_*.pro"` also matches the frame logs; the
-analysis leaves those out and says so, since their records repeat moments the protonation logs already hold.
+While the files are written, their names end in `.unfinished`. They get their final names when all of them are
+complete. If the command fails before that, the files that existed before are still there. With `--overwrite`,
+the disk therefore needs space for the old and the new files. If the command is killed, its unfinished files
+remain. Delete them before you run it again.
 
-The frame log has the format of a protonation log (see {doc}`running-cphmd`), so the protonation
-states that go with a frame are read with {func}`~protonica.io.loadLog`:
+The frames of the replicas are matched by their simulation step. At every step, each pH of the ladder must
+belong to exactly one replica. This is not the case if your pattern misses a replica or also matches the files
+of another run. The command then stops with an error, because the trajectory would contain frames of another pH.
+
+The frames of an XTC file are copied byte for byte. This is fast, it does not compress the coordinates a second
+time, and it needs no trajectory library. Only the step and the time in the header of each frame are replaced by
+those of the simulation. A run that was killed leaves files of different lengths. The command then keeps the
+steps that all replicas have, and it reports what it left out.
+
+The sorted protonation logs contain the same records as the logs of the replicas, but in another order. Use the
+logs of the replicas for {mod}`protonica.analysis`. In a sorted log, the next record may come from another
+replica. A site that never changed its state then seems to change it, and it gets a pKa like any other site. The
+analysis gives a warning when it reads such a log. A pattern such as `"replica_*.pro"` also matches the frame
+logs. The analysis leaves these out and says so, because their records repeat what is already in the protonation
+logs.
+
+A frame log has the format of a protonation log (see {doc}`running-cphmd`). You can therefore read the
+protonation states of a frame with {func}`~protonica.io.loadLog`:
 
 ```python
 from protonica.io import loadLog
@@ -200,10 +215,10 @@ records = loadLog("pH_4.0.frames.pro")["records"]
 records[120]["states"]              # of frame 120 of pH_4.0.xtc: {residueId: state index}
 ```
 
-The command sorts XTC trajectories. `FrameLogReporter` wraps any reporter, a `DCDReporter` as well,
-and for a trajectory in another format {func}`~protonica.demux.planDemux` reads the frame logs and
-returns, for each pH, the replica and the frame every frame is to be taken from, which is all a
-trajectory library needs:
+The command sorts only XTC trajectories, but a `FrameLogReporter` can wrap any reporter, for example a
+`DCDReporter`. For a trajectory in another format, use {func}`~protonica.demux.planDemux`. It reads the frame
+logs and returns, for each pH, the replica and the frame from which every frame has to be taken. A trajectory
+library needs nothing else to sort the frames:
 
 ```python
 from protonica.demux import planDemux
@@ -214,10 +229,10 @@ replica, frame = plan.source(5)   # frame t at pH plan.ladder[5] is frame[t] of 
 
 ## The exchange log
 
-Given `exchangeLog=`, rank 0 writes a small text file with one line per round of swaps. After a few
-comment lines that hold the ladder, the seed of the swaps and the seed of every replica's simulation
-(in the order of the replicas, which is what it takes to repeat the run), each line gives the round,
-the MD step and time it took place at, and the ladder position of every replica after it:
+If you pass `exchangeLog=`, rank 0 writes a small text file with one line per round of swaps. The file starts
+with a few comment lines. They contain the ladder, the seed of the swaps and the seed of the simulation of every
+replica, in the order of the replicas. With these seeds you can repeat the run. Each line after them contains
+the round, the MD step and the time at which it took place, and the ladder position of every replica after it:
 
 ```text
 0 0 0.0000 0 1 2
@@ -226,15 +241,15 @@ the MD step and time it took place at, and the ladder position of every replica 
 3 750 1.5000 0 1 2
 ```
 
-Each `.pro` log is the record of one replica; the exchange log is the record of the run as a whole.
-Its summary is printed by
+Each `.pro` log is the record of one replica, and the exchange log is the record of the whole run. The following
+command prints a summary of it:
 
 ```bash
 protonica exchanges exchange.log
 ```
 
 ```text
-3 replicas · pH 2, 3, 4 · 20 rounds of swaps · steps 0 to 5000
+3 replicas, pH 2, 3, 4, 20 rounds of swaps, steps 0 to 5000
 
 swap acceptance by neighbor pair
   pH 2 / 3            1.000   (10 of 10)
@@ -247,36 +262,41 @@ round trips over the whole ladder, by replica
   in all           2
 ```
 
-A round trip is counted each time a replica has gone from one end of the ladder to the other and
-back. It measures what the acceptance does not. Every pair of a ladder can swap often while the
-replicas still stay within a few rungs of where they started, and then a conformation found at low pH
-never reaches high pH, which was the purpose of coupling the runs. A run in which few replicas
-complete a round trip is too short for its ladder, or the ladder has a pair that rarely swaps.
+A round trip is counted each time a replica has gone from one end of the ladder to the other and back. This
+number shows something that the acceptance does not show. Every pair of a ladder can swap often while the
+replicas still stay within a few positions of where they started. A conformation that was found at low pH then
+never reaches high pH, although this is the purpose of the exchange. If few replicas complete a round trip, the
+run is too short for its ladder, or the ladder has a pair that rarely swaps.
 
 {func}`~protonica.replica_exchange.loadExchangeLog` returns the same record as an
-{class}`~protonica.replica_exchange.ExchangeLog`, with the acceptance, the round trips and the ladder
-position of every replica after every round as arrays. Its
-{meth}`~protonica.replica_exchange.ExchangeLog.indexAt` gives the ladder position of every replica at
-any MD step, from a source independent of the replicas' own logs. (Not for a run of which a job was killed and
-rounds were made again: a step stands for two moments there.)
+{class}`~protonica.replica_exchange.ExchangeLog`. This object contains the acceptance, the round trips, and the
+ladder position of every replica after every round, all as arrays. Its method
+{meth}`~protonica.replica_exchange.ExchangeLog.indexAt` returns the ladder position of every replica at any MD
+step. This information does not depend on the logs of the replicas. The method does not work if a job of the run
+was killed and some rounds were made again, because a step then stands for two different moments.
 
 ## Continuing a run
 
-A production run takes several jobs. Each goes on where the one before it stopped, from two things: a file of
-every replica (a checkpoint or a state: coordinates, velocities, box, step counter and protonation states), and
-the exchange log, which knows which replica was at which pH, where the alternation of the pairs stood, and how
-many swaps were tried and accepted. One script serves the first job and all that follow it:
+A production run takes several jobs. Each job continues where the previous one stopped, and it needs two things
+for this:
+
+- **A file of every replica.** This is a checkpoint or a state. It contains the coordinates, velocities, box,
+  step counter and protonation states.
+- **The exchange log.** It records which replica was at which pH, which pairs are tried in the next round, and
+  how many swaps were tried and accepted.
+
+The following script works for the first job and for all later ones:
 
 ```python
 from os.path import exists
 
-continued, job = exists("exchange.log"), 1        # is there a run to go on with?
-while exists(f"job{job}_replica_0.pro"):          # the jobs count themselves
+continued, job = exists("exchange.log"), 1        # is there a run to continue?
+while exists(f"job{job}_replica_0.pro"):          # find the number of this job
     job += 1
 continued, job = comm.bcast((continued, job))
 
 simulation = ...                                  # build as before
-restart = f"replica_{comm.rank}.chk"              # every replica has a file of its own
+restart = f"replica_{comm.rank}.chk"              # one checkpoint file per replica
 if continued:
     simulation.loadCheckpoint(restart)
 else:
@@ -284,7 +304,7 @@ else:
     simulation.saveCheckpoint(restart)
 
 remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log", resume=continued)
-name = f"job{job}_replica_{comm.rank}"            # and every job writes output of its own
+name = f"job{job}_replica_{comm.rank}"            # each job writes its own output files
 simulation.reporters.append(FrameLogReporter(XTCReporter(f"{name}.xtc", 5000),
                                              f"{name}.frames.pro"))
 simulation.reporters.append(ProtonationReporter(f"{name}.pro", 5000))
@@ -292,44 +312,57 @@ simulation.reporters.append(ProtonationReporter(f"{name}.pro", 5000))
 remd.runForClockTime(23.5*hours, checkpointFile=restart, checkpointInterval=1*hours)
 ```
 
-The same job script can then be submitted again and again, or in a chain. The example does this; its first job
-writes the solvated structure to a file as well, from which the later ones build the simulation.
+You can submit the same job script again and again, or in a chain. The example script works in this way. Its
+first job also writes the solvated structure to a file, from which the later jobs build the simulation.
 
-{meth}`~protonica.replica_exchange.PHReplicaExchange.runForClockTime` runs as `run` does until the time is up,
-and writes the files that the next job loads, at the end and, with `checkpointInterval`, on the way. It goes by
-the clock of replica 0, which tells the others after every round of swaps whether to go on. (Replicas that each
-looked at their own clock, in a loop of the script's, would not stop after the same round, and one that made
-another would wait for the rest for ever.) The time runs from the call, so subtract what the job needs before it.
-It is overrun by the block of dynamics the replicas are in and by the writing of the files; leave some minutes
-over.
+{meth}`~protonica.replica_exchange.PHReplicaExchange.runForClockTime` works like `run`, but it stops when the
+time is up. It writes the files that the next job loads. This happens at the end and, if you pass
+`checkpointInterval`, also during the run. The clock of replica 0 decides. After every round of swaps, replica 0
+tells the others whether to continue. If each replica looked at its own clock, for example in a loop of your
+script, they would not all stop after the same round. A replica that made one more round would then wait for the
+others forever.
 
-The files the replicas go on from have to be of one step: `run` and `runForClockTime` refuse, on all ranks, to
-continue replicas whose step counts differ. `runForClockTime` sees to that. The replicas write after the same round
-of swaps, each to `<file>.new`, and the new files take the places of the old ones when all are complete. If a disk
-is full or the job is killed, the files of the time before are still there. A job that is killed while it writes
-leaves a `<file>.new` behind, incomplete, which the next one writes over. (Only if the next job is *refused*, because
-its replicas stand at different steps, was the last one killed in the very moment the files changed places. The ones
-still called `<file>.new` are complete then: rename them, and it runs.) With `run`, the script saves the files itself
-once it has returned. Do not continue from the files of OpenMM's `CheckpointReporter`: it writes before the sweep and
-the swaps of its step, so a replica may have gone on to another pH than its file is of.
+The time starts with the call, so subtract what your job needs before it. The run can take longer than this time
+by one block of dynamics and by the writing of the files. Leave a few minutes in reserve.
 
-`resume=True` gives every replica the pH that the exchange log has for the step it stands at, so load its file
-before the `PHReplicaExchange` is made. When the job before ended by itself, that is the last round in the log. When
-it was killed, the log goes on past the files. The replicas then continue from the round their files are of (or from
-the start, if they are of the equilibration), the rounds after it are made again, and a warning names the round. For
-the same reason every job writes output of its own: the files of a killed job hold steps that the next one makes
-again, and a file that is appended to would hold them twice. (Replicas restored from coordinates alone stand at step
-0, before every round. They continue at the pH of the log's last round, and a warning says that the steps are
-numbered a second time; set `simulation.currentStep` to go on counting.)
+All replicas have to continue from the same step. If their step counts differ, `run` and `runForClockTime`
+refuse to continue on all ranks. `runForClockTime` makes sure that the files fit together. The replicas write
+them after the same round of swaps, each to `<file>.new`, and the new files replace the old ones when all of
+them are complete. If a disk is full or the job is killed, the previous files are still there. A job that is
+killed while it writes leaves an incomplete `<file>.new`, which the next job overwrites.
 
-The analysis takes the logs of all jobs at once, as every record holds its pH (of a second, independent exchange, in a
-call of its own). Only if the first job, or the first one at a pH, failed and was started again, leave out what the
-failed one logged: it looks like another exchange, and a part of the burn-in would be averaged. The trajectories are
-sorted one job at a time, since frames are matched by their step:
+There is one exception. A job can be killed at the very moment when the new files replace the old ones. The
+replicas are then left with files of different steps, and the next job is *refused*. Only in this case are the
+files that are still called `<file>.new` complete. Rename them, and the job will run.
+
+If you use `run`, your script has to save the files itself after the call. Do not continue from the files of the
+`CheckpointReporter` of OpenMM. It writes before the sweep and the swaps of its step, so a replica may have
+moved to another pH after its file was written.
+
+With `resume=True`, every replica gets the pH that the exchange log contains for its current step. You therefore
+have to load the file of the replica before you create the `PHReplicaExchange`. If the previous job ended
+normally, this step belongs to the last round in the log. If the job was killed, the log also contains rounds
+that came after the files were written. The replicas then continue from the round of their files, or from the
+start if the files are those of the equilibration. The later rounds are made again, and a warning names the
+round from which the run continues.
+
+This is also the reason why every job writes its own output files. The files of a killed job contain steps that
+the next job makes again. If you appended to them, these steps would be in the file twice.
+
+If you restore the replicas from coordinates alone, they are at step 0, before every round. They continue at the
+pH of the last round in the log, and a warning says that the steps are numbered a second time. To continue the
+numbering, set `simulation.currentStep`.
+
+You can analyze the logs of all jobs together, because every record contains its pH. A second, independent
+exchange needs its own call. There is one case in which you have to leave out logs. If the first job, or the
+first one at a pH, failed and was started again, leave out what the failed job wrote. It looks like another
+exchange, and a part of the burn-in would be included in the average. The trajectories are sorted one job at a
+time, because the frames are matched by their step:
 
 ```bash
 protonica analyze "job*_replica_*.pro"
 protonica demux "job1_replica_*.xtc" "job1_replica_*.pro" --out-prefix job1_pH_
 ```
 
-What a killed job wrote after its last files is sampled as well as the rest, and may be used with it.
+You can also use what a killed job wrote after it had last saved its files. Its sampling is as good as that of
+the rest.

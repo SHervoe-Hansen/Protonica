@@ -1,5 +1,7 @@
-# Minimal makefile for Sphinx documentation.
-# Usage:  make html   (then open _build/html/index.html)   ·   make clean   ·   make help
+# Minimal makefile for the Sphinx documentation.
+#   make html     build the pages, then open _build/html/index.html
+#   make clean    remove them
+#   make help     list all targets of Sphinx
 
 SPHINXOPTS    ?=
 SPHINXBUILD   ?= sphinx-build
@@ -11,6 +13,6 @@ help:
 
 .PHONY: help Makefile
 
-# Catch-all: route any unknown target (html, clean, linkcheck, ...) to sphinx-build.
+# All other targets (html, clean, linkcheck, ...) are passed on to sphinx-build.
 %: Makefile
 	@$(SPHINXBUILD) -M $@ "$(SOURCEDIR)" "$(BUILDDIR)" $(SPHINXOPTS) $(O)

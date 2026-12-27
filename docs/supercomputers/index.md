@@ -1,26 +1,31 @@
 # Supercomputers
 
-Protonica itself runs wherever OpenMM does. pH replica exchange adds MPI and one GPU per replica, and
-that is where machines differ: how whole nodes are allocated, which MPI the job is launched with and
-which one `mpi4py` was built against, how a rank finds its own GPU, and what the launch line must look
-like for the ranks to spread over the nodes. A wrong answer to any of these need not produce an error: it
-can give a run that is eight times slower than it should be, or one in which every replica sits at the
-same pH. The example's driver stops where it can tell.
+Protonica itself runs wherever OpenMM does. A pH replica exchange also needs MPI and one GPU per replica, and
+this is where machines differ:
 
-The pages in this section record, for each machine the group uses, what it took to make a run behave,
-with the job scripts that were tested on it. They are meant to be copied: take the scripts, change the
-group, the number of nodes and the driver's pH ladder, and submit the test job before the production
-one. Every page has the same three sections, so that a reader who knows one machine's page finds their
-way on the next:
+- how whole nodes are allocated
+- which MPI launches the job, and which one `mpi4py` was built against
+- how a rank finds its own GPU
+- how the launch line must look so that the ranks are spread over the nodes
 
-1. **Installation**: building the environment on that machine, in particular `mpi4py` compiled
-   against the site's MPI and an OpenMM build the nodes' driver supports, with the one-line checks
-   that prove each.
-2. **Running with the queueing system**: the scheduler and its directives, how each rank is pinned to
-   its own GPU, the launch line that spreads the ranks over the nodes, a test job of a few minutes
-   whose output proves the placement, and the production job script.
-3. **Good to know**: the queues and their limits, where the output goes, the speed to expect per
-   replica, and the symptoms of the mistakes made so far, each with its cause.
+A mistake in one of these points does not always cause an error. The run may be eight times slower than it
+should be, or every replica may have the same pH. The driver of the example stops if it can detect such a
+mistake.
+
+The pages in this section describe what was needed to get a run working on each machine that the developers use.
+They contain the job scripts that were tested there, and you are welcome to copy them. Enter your own group,
+adapt the number of nodes and the pH ladder of the driver, and submit the test job before the production job.
+All pages have the same three sections, so if you know the page of one machine, you will find your way on the
+next:
+
+1. **Installation** explains how to build the environment on this machine. The important parts are an `mpi4py`
+   that is compiled against the MPI of the site, and an OpenMM build that the driver of the nodes supports. A
+   one-line check for each of them shows that it is right.
+2. **Running with the queueing system** covers the scheduler and its directives, how each rank gets its own GPU,
+   and the launch line that spreads the ranks over the nodes. It also has a test job of a few minutes, whose
+   output proves the placement, and the job script for production.
+3. **Good to know** covers the queues and their limits, the location of the output files and the expected speed
+   per replica. It also lists the symptoms of the mistakes that were made so far, each with its cause.
 
 ```{toctree}
 :maxdepth: 1
@@ -31,31 +36,35 @@ miyabi-g
 
 ## Writing a page for a new machine
 
-Copy the skeleton below to `docs/supercomputers/<machine>.md`, add the file to the list above, and
-fill it in the way the {doc}`squid` page does. Keep the three headings; add subsections under them as
-needed. Put in the scripts that ran, not scripts that should work, and say when they were checked,
-since modules and queues change. The launch line deserves a test on at least two nodes, because one
-node cannot tell a right launch line from a wrong one.
+Copy the template below to `docs/supercomputers/<machine>.md`, add the file to the list above, and fill it in.
+The {doc}`squid` page is a good example. Keep the three headings and add subsections under them as needed. Use
+the scripts that you have run, and not scripts that should work. Say when you checked them, because modules and
+queues change. Test the launch line on at least two nodes, because a single node cannot show whether a launch
+line is right or wrong.
 
 ```markdown
 # <Machine> (<institution>)
 
-One paragraph: what the machine is, how its GPUs are handed out, when this page was
-checked, and a link to the site's own documentation.
+One paragraph that describes the machine and how its GPUs are assigned to jobs, with the
+date of the last check of this page and a link to the documentation of the site.
 
 ## Installation
 
-The commands that build the environment on this machine, ending with the two checks:
-`mpi4py` reports the MPI the jobs launch with, and OpenMM lists the CUDA platform.
+The commands that build the environment on this machine. At the end, check two things:
+`mpi4py` reports the MPI library that the jobs use, and OpenMM lists the CUDA platform.
 
 ## Running with the queueing system
 
-The scheduler's commands and directives; how each rank takes its own GPU; the launch
-line and why it is written that way; the test job script and what its output must
-show; the production job script.
+- the commands and directives of the scheduler
+- how each rank gets its own GPU
+- the launch line, and why it is written in this way
+- the script of a test job, and what its output must show
+- the script of a production job
 
 ## Good to know
 
-Queues and limits; where the output files go; the speed to expect per replica; the
-symptoms of each mistake made so far, and its cause.
+- queues and limits
+- where the output files are written
+- the expected speed per replica
+- known mistakes, with their symptoms and causes
 ```

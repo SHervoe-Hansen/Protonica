@@ -1,79 +1,91 @@
 # Calibrating reference free energies
 
-Every titratable proton carries a *reference free energy* $\Delta G_\text{ref}$, namely the free energy
-of (de)protonating the *model compound*, a capped single residue, in bulk solvent. It is the
-environmental term that, together with the experimental model-compound pKa, anchors the
-{doc}`acceptance criterion <../theory/acceptance-criterion>`. Protonica ships $\Delta G_\text{ref}$
-calibrated for the amber10/TIP3P and ff19SB/OPC combinations in `protonica/data/reference_energies/`. For any other
-force field or water model, calibration produces the values fitted to that explicit-solvent model.
+Every titratable proton has a *reference free energy* $\Delta G_\text{ref}$. This is the free energy of
+protonating or deprotonating the *model compound*, a capped single residue, in bulk solvent. It describes the
+contribution of the environment. Together with the experimental pKa of the model compound, it anchors the
+{doc}`acceptance criterion <../theory/acceptance-criterion>`.
 
-A new model cannot skip this step, because $\Delta G_\text{ref}$ is *solvent-model-specific*. The AMBER
-`cpin` constant-pH energies are calibrated for implicit (GB) solvent and do *not* transfer to an
-explicit water model. Charges and proton counts are force-field quantities and do transfer, whereas the
-reference free energies do not.
+Protonica contains calibrated values for amber10 in TIP3P and for ff19SB in OPC, in the folder
+`protonica/data/reference_energies/`. For any other force field or water model, you have to calibrate the values
+yourself.
+
+You cannot skip this step for a new model, because $\Delta G_\text{ref}$ is *specific to the solvent model*. For
+example, the constant-pH energies in the `cpin` files of Amber are calibrated for implicit (GB) solvent and do
+*not* transfer to an explicit water model. The charges and the proton counts are properties of the force field
+and do transfer. The reference free energies do not.
 
 ## The idea
 
-Calibrate $\Delta G_\text{ref}$ so that, at `pH = pKa`, the model compound sits at 50% protonated.
-A proton that leaves stays in place as a dummy atom, so a (de)protonation is a change of parameters: of the charges
-in amber10, and in ff19SB of the Lennard-Jones and bonded parameters of a few atoms as well
-(see {doc}`../theory/ff19sb-parameters`).
-The reference free energy is that of this change along the straight path the NCMC switch drives. It is
-estimated with a dependency-free BAR and MBAR implementation over $\lambda$ windows.
+The calibration determines the value of $\Delta G_\text{ref}$ with which the model compound is 50 % protonated at
+`pH = pKa`.
 
-A value holds for boxes like the one it was calibrated in. What matters is the density, the number of water molecules
-per volume, and, less, the size: between boxes of 2.3 and of 6 nm, $\Delta G_\text{ref}$ changes by $-2.2$ kJ/mol
-(0.39 pKa units) for lysine and by $+0.5$ kJ/mol (0.09) for cysteine. The bundled values were calibrated in boxes of
-2.3 nm, those of the chain ends of ff19SB in 2.9 nm. {doc}`net-charge` says what that means for the box of a protein.
+A proton that leaves stays in its place as a dummy atom, so a protonation or deprotonation is only a change of
+parameters. In amber10 these are the charges. In ff19SB, the Lennard-Jones and bonded parameters of a few atoms
+change as well (see {doc}`../theory/ff19sb-parameters`). The reference free energy is the free energy of this
+change along the straight path that the NCMC switch follows. It is estimated from $\lambda$ windows with BAR and
+MBAR, which Protonica implements without additional dependencies.
+
+A value is valid for boxes like the one in which it was calibrated. The most important property is the density,
+which is the number of water molecules per volume. The size of the box matters less. Between boxes of 2.3 nm and
+6 nm, $\Delta G_\text{ref}$ changes by $-2.2$ kJ/mol (0.39 pKa units) for lysine and by $+0.5$ kJ/mol (0.09 pKa
+units) for cysteine. The bundled values were calibrated in boxes of 2.3 nm, and those for the chain ends of
+ff19SB in boxes of 2.9 nm. {doc}`net-charge` explains what this means for the box of a protein.
 
 (calibration-campaign)=
-## A force field, as many jobs
+## Calibrating a force field with many jobs
 
-The six residues of a force field are 13 free energies, and with the schedule of the bundled amber10 table each takes a GH200 a day and a
-half. `protonica calibrate` makes one task of each of them, in a directory that any number of jobs share, and puts the results together in one table. The
-settings go into a file (`protonica calibrate --example` prints one to start from):
+The six residues of a force field need 13 free energies. With the schedule of the bundled amber10 table, each of
+them takes a day and a half on a GH200. The command `protonica calibrate` makes one task of each free energy.
+The tasks are in a directory that any number of jobs can share, and the results are combined into one table. You
+write the settings into a file like the following one. To get an example to start from, run
+`protonica calibrate --example`.
 
 ```toml
 # my_ff.toml
-forcefieldFiles = ["my_ff.xml", "tip3p.xml"]    # the constant-pH force field, the water
-forcefield = "my_ff"                            # what the table calls it
+forcefieldFiles = ["my_ff.xml", "tip3p.xml"]    # constant-pH force field and water
+forcefield = "my_ff"                            # its name in the table
 structures = ["ASP", "CYS", "GLU", "HIS", "LYS", "TYR"]
-protocol = "production"                         # the schedule of the amber10 table
+protocol = "production"                         # same schedule as the amber10 table
 ```
 
-| `protocol` | A task is | A GH200 needs | Good for |
+| `protocol` | One task | Time on a GH200 | Use it for |
 |---|---|---|---|
-| `"quick"` | 8 windows of 0.1 ns | a minute | seeing that everything runs |
+| `"quick"` | 8 windows of 0.1 ns | a minute | a check that everything runs |
 | `"standard"` | 24 windows of 1 ns | half an hour | a value to a few tenths of a kJ/mol |
 | `"production"` | 24 windows of 100 ns | a day and a half | a table to publish, to 0.02 kJ/mol |
 
-(The times are for a capped residue in TIP3P. In OPC, which has four sites, they are a fifth longer, and for the chain ends, whose compounds have twice as
-many atoms, twice as long. `--plan` and `--status` tell them for your GPU as soon as a task has begun.)
+These times are for a capped residue in TIP3P. In OPC, which has four sites, they are a fifth longer. For the
+chain ends they are twice as long, because their compounds have twice as many atoms. As soon as a task has
+begun, `--plan` and `--status` show the times for your GPU.
 
-With changes to single fields of the schedule ({class}`~protonica.calibration.CalibrationProtocol`), the line is
-`protocol = {preset = "production", numWindows = 32}`.
+You can also change single fields of a schedule ({class}`~protonica.calibration.CalibrationProtocol`), for
+example with `protocol = {preset = "production", numWindows = 32}`.
 
 One command does the rest:
 
 ```bash
-protonica calibrate my_ff.toml --plan        # make the campaign and list its tasks
-protonica calibrate my_ff.toml               # work on them: the line for the job script
-protonica calibrate my_ff.toml --status      # how far they are, at any time
-protonica calibrate my_ff.toml --validate    # and titrate each compound with the table
+protonica calibrate my_ff.toml --plan        # create the campaign and list its tasks
+protonica calibrate my_ff.toml               # run the tasks (use this in the job script)
+protonica calibrate my_ff.toml --status      # show the progress, at any time
+protonica calibrate my_ff.toml --validate    # titrate each compound with the table
 ```
 
-The first line also prints the conditions and the size of the boxes, where a number in the wrong unit is seen. A number without a unit
-is in K, bar, mol/L, nm and ps.
+The first line also prints the conditions and the size of the boxes. Check them, because a number in the wrong
+unit shows up here. Numbers without a unit are in K, bar, mol/L, nm and ps.
 
-Start the second line as often as you have GPUs, together or one by one. Each process takes one unfinished task after the other, and
-nobody has to tell it which. The samples of every finished $\lambda$ window are kept, so a job that reaches its time limit loses the
-window that it was in, and the next job goes on behind it: submit the same script until the status says that all tasks are
-done. The last process writes the table, `my_ff/reference_energies.json`.
+Start the second line as often as you have GPUs, at the same time or one after the other. Each process takes one
+unfinished task after the other, so you do not have to distribute them. The samples of every finished $\lambda$
+window are kept. A job that reaches its time limit therefore loses only the window that it was working on, and
+the next job continues from there. Submit the same script until the status says that all tasks are done. The
+last process writes the table to `my_ff/reference_energies.json`.
 
-With `--validate` in the script the titrations follow in the same way, one for each compound. A process that finds no task left ends, while
-others still work on the last ones, so submit the script once more for the titrations. With `"production"` each is some 300 ns, five hours on a GH200.
+If you use `--validate` in the script, the titrations follow in the same way, with one task for each compound. A
+process ends when it finds no unfinished task, even if other processes still work on the last ones. Submit the
+script once more for the titrations. With `"production"`, each titration is about 300 ns long and takes five
+hours on a GH200.
 
-A job script is this line and what the scheduler asks for, here as an array of eight jobs with SLURM
+A job script contains the second line and the directives of your scheduler. With SLURM, an array of eight jobs
+looks like this:
 
 ```bash
 #!/bin/bash
@@ -86,7 +98,7 @@ conda activate protonica
 protonica calibrate my_ff.toml --platform CUDA
 ```
 
-and with PBS:
+With PBS, it looks like this:
 
 ```bash
 #!/bin/bash
@@ -100,24 +112,27 @@ conda activate protonica
 protonica calibrate my_ff.toml --platform CUDA
 ```
 
-With `--platform CUDA` a node whose GPU does not work is an error. Without it such a node goes on with its CPU, a hundred times slower.
+With `--platform CUDA`, you get an error if the GPU of a node does not work. Without this option, the process
+would continue on the CPU of the node, which is a hundred times slower.
 
-On a node with several GPUs start a process for each, `mpirun -n 4 protonica calibrate my_ff.toml --gpus-per-node 4`.
+On a node with several GPUs, start one process for each of them, for example with
+`mpirun -n 4 protonica calibrate my_ff.toml --gpus-per-node 4`.
 
-What can go wrong in the weeks of a calibration is provided for:
+A calibration can take weeks. The campaign can handle the following problems:
 
 | What happens | What the campaign does |
 |---|---|
-| The scheduler ends a job | The task is given back, and the next process goes on behind its last finished window |
-| A node dies | Its task gives no sign of life for ten minutes, and another process takes it over |
-| A task fails | The traceback is written beside the task, which is tried once more on another node and then left until `--retry` |
-| A node is broken | A GPU that does not work is found before a task is taken. A process stops when two tasks have failed in a row, before it has tried them all |
-| A file of yours or a setting changes | The campaign has copies of the files. Asked for with other settings it is refused, and the differences are named: these need a directory of their own. With its directory in place of the settings, `protonica calibrate my_ff/`, it goes on with what it was made with |
-| A pKa was forgotten | A warning says so when the campaign is made. The free energies do not depend on it: add it to the settings at any time before the titrations. (One for each proton, as histidine has, makes tasks of its own and has to be there from the start) |
-| Another version of OpenMM or Protonica makes another `System` | The campaign stops and says so, and the results of two force fields never get into one table |
+| The scheduler ends a job. | The task is released, and the next process continues after its last finished window. |
+| A node dies. | After ten minutes without a sign of life, another process takes over its task. |
+| A task fails. | The traceback is written to the folder of the task. The task is tried once more on another node, and then left alone until you use `--retry`. |
+| A node is broken. | A GPU that does not work is found before a task is taken. A process stops after two failed tasks in a row, so it does not try all of them. |
+| You change one of your files or a setting. | The campaign has its own copies of the files. If you start it with other settings, it refuses to run and names the differences. New settings need their own directory. To continue with the original settings, pass the directory instead of the settings file: `protonica calibrate my_ff/`. |
+| You forgot a pKa. | You get a warning when the campaign is created. The free energies do not depend on the pKa, so you can add it to the settings at any time before the titrations. This does not work if a residue has one pKa for each proton, like histidine. Each of these values creates its own tasks, so it must be there from the start. |
+| Another version of OpenMM or Protonica makes a different `System`. | The campaign stops with an error. The results of two force fields therefore never get into one table. |
 
-In Python it is one object, {class}`~protonica.calibration.CalibrationCampaign`. Its `run()` gives the table to the process that did the last
-task and `None` to the others, and the campaign is opened again by its directory alone:
+In Python, a campaign is an object of the class {class}`~protonica.calibration.CalibrationCampaign`. Its method
+`run()` returns the table in the process that finished the last task, and `None` in the others. To open the
+campaign again, you only need its directory:
 
 ```python
 from protonica.calibration import CalibrationCampaign, CalibrationProtocol
@@ -127,14 +142,15 @@ campaign = CalibrationCampaign(
     protocol=CalibrationProtocol.preset("production", numWindows=32))
 campaign.run()
 
-campaign = CalibrationCampaign("my_ff")                 # later, or in another process
+campaign = CalibrationCampaign("my_ff")                 # later or in another process
 campaign.printStatus()
 table = campaign.getReferenceEnergies()
 campaign.validate()
 ```
 
-The names stand for the compounds that Protonica has. Those of your own are given by their files, with the residues that titrate where
-not all of them shall, and with the pKa of what Protonica has none for ({doc}`own-force-field`):
+The names in `structures` stand for the compounds that come with Protonica. For compounds of your own, give
+their files. If only some of the residues in a compound should titrate, list them. If Protonica has no pKa for a
+residue, give one ({doc}`own-force-field`):
 
 ```toml
 [structures]
@@ -145,18 +161,21 @@ TAIL = {file = "Ac-AAXAA-OH.pdb", residues = ["3"], termini = true}
 XYZ = 4.5
 ```
 
-The table names the water density that its values are for, and its file holds the schedule, the versions and the result of every
-single task. A `UserWarning` says where it is not to be trusted yet: two neighboring windows that hardly overlap, or the two oxygens of a
-carboxylic acid, which are the same by symmetry, with different free energies.
+The table records the water density for which its values are valid. Its file also contains the schedule, the
+versions and the result of every single task. A `UserWarning` tells you if a value is not reliable yet. This is
+the case if two neighboring windows hardly overlap. It is also the case if the two oxygens of a carboxylic acid
+have different free energies, although they are the same by symmetry.
 
-## A few compounds, in one process
+## Calibrating a few compounds in one process
 
-{func}`~protonica.calibration.calibrateReferenceEnergies` does the same for a set of structures in one call, at 1 bar unless
-`pressure=` says otherwise, and returns the table. (With `pressure=None` it leaves the boxes as they were packed, and the table
-without a `waterDensity`: such energies are for runs in boxes like these, which are not
-[corrected for the box](protein-box-offset).) With `validate=True` it also titrates every channel at `pH = pKa`
-and keeps the fraction of the samples in which the compound held the channel's proton, which is one half when the
-reference energy is right and the titration long enough:
+{func}`~protonica.calibration.calibrateReferenceEnergies` does the same for a set of structures in one call and
+returns the table. The compounds are simulated at 1 bar, unless you pass another `pressure=`. With
+`pressure=None`, the boxes stay as they were packed, and the table has no `waterDensity`. Such energies are only
+for runs in boxes of the same kind, and these runs are not [corrected for the box](protein-box-offset).
+
+With `validate=True`, the function also titrates every channel at `pH = pKa`. It records the fraction of the
+samples in which the compound had the proton of this channel. The fraction is one half if the reference energy
+is right and the titration is long enough:
 
 ```python
 from protonica.calibration import calibrateReferenceEnergies, discoverModelCompounds
@@ -169,34 +188,41 @@ table.save("my_HIS.json")
 
 measured = table.getChannelCalibration("HIP", proton="HD1")
 print(measured.deltaG, measured.std, measured.fractionProtonated)
-print(measured.numTransitions)            # with fewer than 30, the fraction says little
+print(measured.numTransitions)            # below 30, the fraction is not reliable
 ```
 
-The table is there when the last compound is done, and a job that is killed before has nothing to show for its time. For more than a try
-use a campaign, which makes the same table and can be stopped.
+You get the table only when the last compound is done. If the job is killed before that, its results are lost.
+For more than a first test, use a campaign. It makes the same table, and you can stop and continue it.
 
-The fraction is taken of the samples in the channel's own two forms, which matters for histidine. At pH
-6.5, the p$K_\mathrm{a}$ of `HD1`, a histidine is doubly protonated for 44 % of the run only, because `HE2`
-leaves as well, but it is found in HIP as often as in HIE. At pH 7.1, that of `HE2`, it is doubly
-protonated for 17 % of the run, and in HIP as often as in HID.
+The fraction counts only the samples in the two forms that belong to the channel. This is important for
+histidine. At pH 6.5, which is the p$K_\mathrm{a}$ of `HD1`, a histidine is doubly protonated for only 44 % of
+the run, because `HE2` can leave as well. It is still found in HIP as often as in HIE. At pH 7.1, which is the
+p$K_\mathrm{a}$ of `HE2`, it is doubly protonated for 17 % of the run, and it is found in HIP as often as in
+HID.
 
-The titration only says whether the estimates are right. With `refineRounds=2` each value is also moved by
-what its titration finds, twice. A value that was refined has the noise of the titration, a few tenths of a
-kJ/mol for 2000 sweeps, which is more than the standard error of a converged estimate.
+The titration only checks whether the estimates are right. With `refineRounds=2`, each value is also corrected
+twice by the result of its titration. A refined value contains the noise of the titration, which is a few tenths
+of a kJ/mol for 2000 sweeps. This is more than the standard error of a converged estimate.
 
-The table comes back labelled, and the labels are read from what was built: the force field from the
-file the protonation states came from, the water model from the water in the box, the model from the
-engine. A constant-pH force field of your own has no name until you give it one, `forcefield="mine"`. A
-label that the data does not have, or that is not what the data says, is a `UserWarning` as soon as the
-compound is built, before the hours of sampling.
+The table is returned with its labels, which are read from the simulation that was built:
+
+- The label of the force field comes from the file with the protonation states.
+- The label of the water model comes from the water in the box.
+- The label of the model comes from the engine.
+
+A constant-pH force field of your own has no name until you give it one with `forcefield="mine"`. If a label
+cannot be determined, or if your label does not agree with the data, you get a `UserWarning`. It appears as soon
+as the compound is built, before the hours of sampling.
 
 (validating-a-table)=
-## Does it titrate where it should?
+## Testing a table with a titration
 
-A reference energy is right if its compound titrates at its model p$K_\mathrm{a}$. The free energies come from equilibrium sampling at fixed charges, and a
-titration tests all that they leave out: the switches, the acceptance, the box, and whether the table belongs to the force field. For a campaign it is the
-option `--validate`, or `campaign.validate()`, one task for each compound. For a table that you have it is a call with the arguments of
-the calibration:
+A reference energy is right if its compound titrates at its model p$K_\mathrm{a}$. The free energies come from
+equilibrium sampling at fixed charges. A titration tests everything that this sampling leaves out. This includes
+the switches, the acceptance, the box, and whether the table belongs to the force field.
+
+For a campaign, use the option `--validate` or the method `campaign.validate()`, which makes one task for each
+compound. For a table that you already have, call this function with the arguments of the calibration:
 
 ```python
 from protonica.calibration import validateReferenceEnergies
@@ -206,11 +232,12 @@ found = validateReferenceEnergies(
     "my_reference_energies.json", protocol="standard")
 ```
 
-(A campaign titrates with the switch that a run has by default. If yours have another one, give it to this call:
-`solvation={"engine": NCMCEngine(propagationSteps=100)}`.)
+A campaign titrates with the default switch. If your runs use another one, pass it to the function above with
+`solvation={"engine": NCMCEngine(propagationSteps=100)}`.
 
-Each compound is titrated once, at the pH where half of it should hold its proton, and what comes out is compared with what went in. The table that is
-printed at the end looks like this (the numbers are made up):
+Each compound is titrated once, at the pH at which half of it should have its proton. The p$K_\mathrm{a}$ from
+this titration is compared with the model p$K_\mathrm{a}$. At the end, a table like the following is printed.
+The numbers here are invented:
 
 ```text
             pKa (model)  pKa (titrated)  off by      in kJ/mol  transitions  sampling
@@ -220,44 +247,51 @@ printed at the end looks like this (the numbers are made up):
   Corrected for the box, by -0.04 to -0.01 pH units.
 ```
 
-`in kJ/mol` is what would have to be added to the reference energy for the titration to hit the p$K_\mathrm{a}$. Histidine is titrated at pH 6.40, below both of
-its values, and each of its two channels has a p$K_\mathrm{a}$ of its own from that run, so it also tells which of the two energies is off. The values are
-corrected for the water that the box lacks against that of the table ({ref}`protein-box-offset`), as those of a protein are.
+The column `in kJ/mol` shows how much you would have to add to the reference energy to get the model
+p$K_\mathrm{a}$. Histidine is titrated at pH 6.40, which is below both of its values. This run gives a separate
+p$K_\mathrm{a}$ for each of its two channels, so you can also see which of the two energies is wrong. The values
+are corrected for the difference in water density between the box and the table ({ref}`protein-box-offset`),
+like those of a protein.
 
-What a titration can tell is limited by the number of its sweeps: at best $0.87/\sqrt{n}$ pH units, which is 0.04 for the 500 of `"standard"` and 0.01 for
-the 10 000 of `"production"`, and two to three times that where one switch in four is accepted. A deviation of less than two standard errors is none.
+The accuracy of a titration is limited by its number of sweeps $n$. The error is at best $0.87/\sqrt{n}$ pH
+units. This is 0.04 for the 500 sweeps of `"standard"` and 0.01 for the 10,000 sweeps of `"production"`. If only
+one switch in four is accepted, the error is two to three times as large. A deviation of less than two standard
+errors is not significant.
 
 ## Using the table
 
-Pass the table or its file to the simulation when you build it, as `referenceEnergies=` of
-{class}`~protonica.cphsimulation.CpHSimulation` or of
+Pass the table or the path of its file to the simulation when you create it. The argument is
+`referenceEnergies=`, both for {class}`~protonica.cphsimulation.CpHSimulation` and for
 {func}`~protonica.calibration.buildSolvatedModelCompound`:
 
 ```python
 # ... CpHSimulation(..., referenceEnergies="my_reference_energies.json")
 ```
 
-A file is read into a {class}`~protonica.referenceenergies.ReferenceEnergies`, as
-`ReferenceEnergies.load("my_reference_energies.json")` reads it.
+You can also read the file yourself. `ReferenceEnergies.load("my_reference_energies.json")` returns the same
+{class}`~protonica.referenceenergies.ReferenceEnergies` object that the simulation makes from it.
 
-Without it a simulation looks for the bundled table of its own force field, water model and engine
-(see {doc}`titration-settings`), and is not made where there is none: the table of another force
-field or another water is not used in its place. The file's `forcefield`, `water_model` and `model`
-labels say what its numbers belong to. A file placed in
-`protonica/data/reference_energies/<forcefield>_<water>/<model>.json` with those three labels is found
-like the shipped ones. The label of a constant-pH force field is the name of its file in
-`protonica/data` before `-constph.xml`, in lower case: `ff19sb` for `ff19SB-constph.xml`.
+Without this argument, a simulation looks for the bundled table of its force field, water model and engine (see
+{doc}`titration-settings`). If there is none, the simulation is not created. It never uses the table of another
+force field or another water model instead.
 
-Judge an estimate by its reported uncertainty and by the worst overlap between adjacent $\lambda$ windows, which the status of a campaign
-prints and a result has as `overlapMin`. A low overlap means neighboring windows barely sample the same
-configurations, so the estimate rests on a poorly determined link in the chain. Add windows or lengthen
-the sampling rather than trusting the error bar: below an overlap of 0.03 a `RuntimeWarning` says so, and
-windows without any overlap give 0.00 ± 0.00.
+The labels `forcefield`, `water_model` and `model` in the file say what its values belong to. If you want a
+simulation to find your table like the bundled ones, give the file these three labels and save it as
+`protonica/data/reference_energies/<forcefield>_<water>/<model>.json`. The label of a constant-pH force field is
+the name of its file in `protonica/data` before `-constph.xml`, in lower case. For `ff19SB-constph.xml` this is
+`ff19sb`.
 
-## One compound by hand
+Judge an estimate by its uncertainty and by the worst overlap between adjacent $\lambda$ windows. The status of
+a campaign prints this overlap, and a result contains it as `overlapMin`. A low overlap means that neighboring
+windows hardly sample the same configurations. The estimate then depends on a step between two windows that is
+poorly determined. Do not trust the error bar in this case, but add windows or sample longer. If the overlap is
+below 0.03, a `RuntimeWarning` says so. Windows without any overlap give 0.00 ± 0.00.
 
-What the command and the function do for a compound is four calls, for those who want to look at what is in between or to change it. The
-model-compound structures and the constant-pH force fields ship as package data under {data}`protonica.DATA_DIR`.
+## One compound, step by step
+
+For each compound, the command and the function make the four calls below. You can also make them yourself, for
+example to look at the intermediate results or to change something. The structures of the model compounds and
+the constant-pH force fields are part of the package. They are in the folder {data}`protonica.DATA_DIR`.
 
 ```python
 from openmm import *
@@ -269,28 +303,29 @@ from protonica.calibration import (CalibrationProtocol, buildSolvatedModelCompou
 
 residue = "CYS"          # ASP  CYS  GLU  HIS  LYS  TYR
 
-# 1. Build the capped ACE-X-NME compound, solvated and minimized, in one call.
+# 1. Build the capped compound ACE-X-NME, solvate it and minimize it.
 forcefield = CpHForceField("amber10-constph.xml", "tip3p.xml")
 simulation = buildSolvatedModelCompound(
     PDBFile(str(DATA_DIR / "pdbs" / f"ACE-{residue}-NME.pdb")), forcefield,
     temperature=298.15*kelvin, minimize=True,
-    # Relax the density at 1 bar before sampling, and keep the barostat on through it: the
-    # solvation step packs the box 6 to 8 % too loosely, which is worth 4.6 kJ/mol in the
-    # value of cysteine.
+    # Relax the density at 1 bar before sampling, and keep the barostat for the sampling.
+    # After the solvation, the density of the box is 6 to 8 % too low. This would change
+    # the value of cysteine by 4.6 kJ/mol.
     pressure=1.0*bar, equilibrationSteps=50000,
-    # Start from a blank table: the estimator never reads it, and a simulation that is
-    # given none is not built where no table is bundled for its force field and its water.
+    # Pass an empty table. The estimator does not use it, but without this argument the
+    # simulation looks for a bundled table and fails if there is none for the force field
+    # and the water model.
     referenceEnergies=ReferenceEnergies())
 
-# 2. Resolve the reference channel: its protonated microstates and its deprotonated state.
+# 2. Get the protonated microstates and the deprotonated state of the reference channel.
 site = simulation.titrationSites[0]
 protonated, deprotonated = channelMicrostates(site, "default")
 
-# 3. Run the lambda-window charging free energy. These numbers are a converged single
-#    estimate; scale productionSteps up (and watch the reported overlap) for values you
-#    intend to publish. sampleInterval is 1 ps at the 2 fs timestep, above the 0.2 to
-#    0.4 ps correlation time of the window-to-window energy difference, so every sample is
-#    kept and counts as independent.
+# 3. Calculate the charging free energy with a series of lambda windows. These settings
+#    give a converged single estimate. For values that you want to publish, increase
+#    productionSteps and check the reported overlap. The sampleInterval of 500 steps is
+#    1 ps with a 2 fs time step. The energy difference between neighboring windows has a
+#    correlation time of 0.2 to 0.4 ps, so all samples are kept and count as independent.
 protocol = CalibrationProtocol(numWindows=24, equilibrationSteps=20000,
                                productionSteps=500000, sampleInterval=500)
 result = macrostateChargingFreeEnergy(simulation, protonated, deprotonated, protocol)
@@ -298,39 +333,40 @@ result = macrostateChargingFreeEnergy(simulation, protonated, deprotonated, prot
 print(f"dG_ref({site.residueName}) = {result.deltaG:.2f} +/- {result.std:.2f} kJ/mol")
 print(f"worst adjacent-window overlap: {result.overlapMin:.3f}")
 
-# 4. Keep it as a table, labelled with what it was calibrated for, and write it to a file.
+# 4. Store the value in a table with the conditions of the calibration, and save it.
 waters = [residue for residue in simulation.topology.residues() if residue.name == "HOH"]
 table = ReferenceEnergies({site.referenceKey: result.deltaG},
-                          forcefield="amber10",   # of a force field of your own, its name
+                          forcefield="amber10",   # or the name of your own force field
                           waterModel="tip3p", model="charge_accumulation",
                           temperature=298.15*kelvin,
                           waterDensity=len(waters)/result.volumeMean)
 table.save("my_reference_energies.json")
 ```
 
-Two features of that `"default"` channel are worth knowing, because they are what makes the calibration
-correct rather than merely plausible.
+Two properties of this `"default"` channel are important, because the calibration would not be correct without
+them.
 
-A protonated carboxylic acid is not one state but four microstates, with the proton on either oxygen in
-a syn or anti orientation, and `channelMicrostates` returns all of them.
-{func}`~protonica.calibration.macrostateChargingFreeEnergy` then estimates each separately and
-Boltzmann-combines them into the macrostate reference energy with propagated error, so Asp and Glu cost
-roughly four times as much as Cys. Calibrating a single representative rotamer instead is faster, but it
-is biased whenever the rotamers differ in energy.
+First, a protonated carboxylic acid has four microstates. The proton can be on either oxygen, in a syn or an
+anti orientation, and `channelMicrostates` returns all four.
+{func}`~protonica.calibration.macrostateChargingFreeEnergy` estimates the free energy of each one separately. It
+then combines them with Boltzmann weights into the reference energy of the macrostate and propagates the errors.
+Asp and Glu therefore cost about four times as much as Cys. It would be faster to calibrate only one
+representative rotamer, but the result is biased if the rotamers differ in energy.
 
-The combination is the Boltzmann *average*, $k_\mathrm{B}T \ln \frac{1}{N}\sum_i e^{+\Delta G_{\text{ref},i}/k_\mathrm{B}T}$,
-and the average rather than the sum is load-bearing: it pairs with a proposal kernel that already
-divides the representational degeneracy out, so the stored reference is degeneracy-free and the
-degenerate limit returns the single-microstate value unchanged. If you compare one of these numbers
-against a macrostate-resolved measurement from elsewhere, add $k_\mathrm{B}T \ln N$ back first. See
-{doc}`../theory/dgref-calibration` for the derivation and for what goes wrong when the two halves
-disagree.
+Second, the free energies are combined as a Boltzmann *average*,
+$k_\mathrm{B}T \ln \frac{1}{N}\sum_i e^{+\Delta G_{\text{ref},i}/k_\mathrm{B}T}$, and not as a sum. The average
+is needed because the proposal of a move already divides by the number of microstates. The stored reference
+energy therefore does not contain this degeneracy. If all microstates have the same free energy, the average is
+equal to the value of a single one. A value from another source may include all microstates of the macrostate.
+Before you compare it with a number from Protonica, add $k_\mathrm{B}T \ln N$ to the number from Protonica.
+{doc}`../theory/dgref-calibration` contains the derivation. It also explains what goes wrong if the proposal and
+the reference energy do not match.
 
-Histidine has no `"default"` channel at all. It deprotonates through two parallel microscopic channels,
-so it requires two calibrations, and the pair is what the titration later selects between:
+Histidine has no `"default"` channel. It can be deprotonated through two parallel microscopic channels, so it
+needs two calibrations. The titration later chooses between the two:
 
 ```python
-# with the simulation (and the site) of ACE-HIS-NME: residue = "HIS" in step 1 above
+# for the simulation and the site of ACE-HIS-NME, with residue = "HIS" in step 1 above
 for key in ("HD1", "HE2"):
     protonated, deprotonated = channelMicrostates(site, key)
     result = macrostateChargingFreeEnergy(simulation, protonated, deprotonated, protocol)
@@ -339,26 +375,32 @@ for key in ("HD1", "HE2"):
 
 ## Chain termini
 
-`ff19SB-constph.xml` also titrates chain termini, and each terminal family (`NTERM`, `NTERM_GLY`,
-`NTERM_PRO`, `CTERM`, `CTERM_GLY`, `CTERM_PRO`) needs its own reference energy. Its model compound is one of
-Thurlkill's alanine pentapeptides, whose alpha-amino and alpha-carboxyl pKa values (8.0 and 3.67) the
-shipped pKa map holds, with the other end capped: `H-AAAAA-NH2.pdb` and `Ac-AAAAA-OH.pdb`, or with glycine
-or proline at the titrating end (`H-GAAAA-NH2`, `H-PAAAA-NH2`, `Ac-AAAAG-OH`, `Ac-AAAAP-OH`), all in
-`protonica/data/pdbs`. A campaign knows these compounds by the names of the families, `structures = ["NTERM", "CTERM"]`, and does
-the rest of this section by itself. By hand, build it with the terminus as the only site, `residues=[]` and `termini=True`
-(the capped end is no terminus that titrates, so `True` selects the one that is left), and file the result
-under the site's `referenceKey`, which is the family's name rather than the residue template's.
+`ff19SB-constph.xml` also titrates chain termini. Each family of termini (`NTERM`, `NTERM_GLY`, `NTERM_PRO`,
+`CTERM`, `CTERM_GLY`, `CTERM_PRO`) needs its own reference energy. The model compounds are the alanine
+pentapeptides of Thurlkill, with the other end capped. The pKa file of Protonica contains the values of their
+alpha-amino group (8.0) and their alpha-carboxyl group (3.67). The structures are in `protonica/data/pdbs`:
 
-A carboxyl terminus is calibrated like a carboxylate, over its four acid placements. The neutral proline
-amine is the reverse case: one protonated state against two deprotonated microstates, the two invertomers
-of the nitrogen. `channelMicrostates` cannot represent that. {func}`~protonica.calibration.channelEdges`
-returns each channel's `(protonated, deprotonated)` edges and the side that holds several microstates, and
-{func}`~protonica.calibration.channelChargingFreeEnergy` runs and combines them. On the deprotonated side
-the combination is $-k_\mathrm{B}T \ln \frac{1}{N}\sum_j e^{-\Delta G_j/k_\mathrm{B}T}$, the same
-degeneracy-free convention seen from the other end:
+- `H-AAAAA-NH2.pdb` and `Ac-AAAAA-OH.pdb` are the standard compounds.
+- `H-GAAAA-NH2`, `H-PAAAA-NH2`, `Ac-AAAAG-OH` and `Ac-AAAAP-OH` have glycine or proline at the titrating end.
+
+A campaign knows these compounds by the names of the families, as in `structures = ["NTERM", "CTERM"]`. It does
+everything in the rest of this section by itself.
+
+If you do it yourself, build the compound with the terminus as its only site. To do this, pass `residues=[]` and
+`termini=True`. The capped end does not titrate, so `True` selects the other one. Save the result under the
+`referenceKey` of the site. This is the name of the family, and not the name of the residue template.
+
+A carboxyl terminus is calibrated like a carboxylate, with four placements of the acid proton. The neutral amine
+of proline is the reverse case. It has one protonated state and two deprotonated microstates, which are the two
+invertomers of the nitrogen. `channelMicrostates` cannot describe this case.
+{func}`~protonica.calibration.channelEdges` returns the `(protonated, deprotonated)` pairs of each channel and
+the side that has several microstates. {func}`~protonica.calibration.channelChargingFreeEnergy` calculates these
+pairs and combines them. On the deprotonated side, the combination is
+$-k_\mathrm{B}T \ln \frac{1}{N}\sum_j e^{-\Delta G_j/k_\mathrm{B}T}$. This is the same convention without
+degeneracy, seen from the other side:
 
 ```python
-# with simulation built from H-PAAAA-NH2, residues=[] and termini=True
+# for a simulation that was built from H-PAAAA-NH2 with residues=[] and termini=True
 site = simulation.titrationSites[0]
 from protonica.calibration import channelChargingFreeEnergy, channelEdges
 
@@ -371,14 +413,16 @@ table = ReferenceEnergies({site.referenceKey: result.deltaG},  # the key is "NTE
                           waterDensity=len(waters)/result.volumeMean)
 ```
 
-For OPC, add `extraForcefieldFiles=["amber19/opc.xml"]`. The box is filled with water of as many sites as that of the force field has
-(`waterModel=` names another), and the OPC file supplies its parameters and its geometry.
+For OPC, add `extraForcefieldFiles=["amber19/opc.xml"]`. The box is filled with a water model that has as many
+sites as the water of the force field. You can choose another one with `waterModel=`. The parameters and the
+geometry come from the OPC file.
 
 ## How the bundled tables were made
 
-By scripts that the command has taken the place of. The table of amber10 in TIP3P has the schedule that is
-called `"production"` here. That of ff19SB in OPC has shorter windows, 69 ns for the residues and 42 ns for the chain ends, and took 960 GPU hours. This file
-is a calibration like it, in 29 tasks and with the longer windows, for which GH200s need 1700 hours:
+The bundled tables were made with scripts that `protonica calibrate` has replaced. For amber10 in TIP3P, the
+schedule was the one that is called `"production"` here. For ff19SB in OPC the windows were shorter, with 69 ns
+for the residues and 42 ns for the chain ends, and the calibration took 960 GPU hours. The following file
+describes a similar calibration with the longer windows. Its 29 tasks take 1700 hours on GH200 GPUs:
 
 ```toml
 # ff19sb_opc.toml
@@ -389,6 +433,6 @@ protocol = "production"
 ```
 
 ```{seealso}
-The theory is set out in {doc}`../theory/dgref-calibration`. The end-to-end example that consumes the
-calibrated values is {doc}`anniversary`.
+{doc}`../theory/dgref-calibration` describes the theory. {doc}`anniversary` is a complete example that uses the
+calibrated values.
 ```

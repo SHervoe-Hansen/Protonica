@@ -1,29 +1,30 @@
 # Protonica examples
 
-This directory collects self-contained scripts that may be copied and adapted as starting points for your
-own systems. They are written as OpenMM scripts are, to be read from top to bottom, with what is most often
-changed in a block at the top. Each example is kept in its own folder together with a short description, and
-is run in that folder.
+This directory contains self-contained scripts that you can copy and adapt to your own systems. They are written
+like OpenMM scripts, so you can read them from top to bottom. The settings that are changed most often are in a
+block at the top. Each example has its own folder with a short description, and you run it in that folder.
 
 ## Getting started
 
-These are focused calculations that illustrate the core constant-pH workflow: building a solvated
-system, setting the solution pH, running constant-pH molecular dynamics, recording the sampled
-protonation states, and turning them into titration curves and pKa (`protonica.analysis`). Each is intended as a skeleton that can be
-copied and modified for a new system.
+Each of these examples is a single calculation that shows the main steps of a constant-pH simulation:
+
+1. Build a solvated system.
+2. Set the pH of the solution.
+3. Run constant-pH molecular dynamics.
+4. Record the protonation states.
+5. Calculate titration curves and pKa values from the records (`protonica.analysis`).
 
 | example                                                  | system                                                      |
 |----------------------------------------------------------|-------------------------------------------------------------|
 | [`model_compound_titration/`](model_compound_titration/) | capped model compound (`ASP` `CYS` `GLU` `HIS` `LYS` `TYR`) at its pKa |
-| [`protein_ph_remd/`](protein_ph_remd/)                   | lysozyme over pH −3 to 8 by pH replica exchange (hybrid engine) |
+| [`protein_ph_remd/`](protein_ph_remd/)                   | lysozyme from pH −3 to 8 with pH replica exchange (hybrid engine) |
 
 ## Anniversary systems
 
-On the anniversary of the project, the first commit was made on 31 July 2025, a new system is
-selected and put through the current version of Protonica, both to exercise recently added features
-and to reveal where the code can be improved. The system changes from one year to the next, and each
-is kept in its own self-contained `anniversary_<system>/` folder.
+The first commit of Protonica was made on 31 July 2025. Every year, on the anniversary of the project, a new
+system is simulated with the current version of the code. This tests new features and shows where the code can
+be improved. Each system has its own self-contained folder `anniversary_<system>/`.
 
 | year            | folder                                   | system                                |
 |-----------------|------------------------------------------|---------------------------------------|
-| 2026 · year one | [`anniversary_hewl/`](anniversary_hewl/) | hen egg-white lysozyme (HEWL, `4LYT`) |
+| 2026 (year one) | [`anniversary_hewl/`](anniversary_hewl/) | hen egg-white lysozyme (HEWL, `4LYT`) |

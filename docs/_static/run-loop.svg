@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 330" role="img" aria-labelledby="run-loop-title run-loop-desc"
      style="max-width: 100%; height: auto" fill="currentColor" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
   <title id="run-loop-title">run() alternates dynamics and titration sweeps</title>
-  <desc id="run-loop-desc">A line of dynamics in blocks of 500 steps. At the end of each block, at steps 500, 1000 and so on up to 3000, stands one titration sweep. Two calls of run(1500) share the line and its cadence. Below, step 1000 is drawn larger: first the reporters write, then the sweep visits each site once in random order (one switch is accepted, one site draws the state it has, one switch is rejected), then the dynamics goes on from step 1000.</desc>
+  <desc id="run-loop-desc">A line shows dynamics in blocks of 500 steps. There is one titration sweep at the end of each block, at steps 500, 1000 and so on up to 3000. The line covers two calls of run(1500), and the interval of the sweeps is the same in both. Below, step 1000 is shown in detail. First the reporters write. Then the sweep visits each site once in random order. In this example, one switch is accepted, one site draws its current state and one switch is rejected. Then the dynamics continues from step 1000.</desc>
   <defs><marker id="run-loop-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 z" fill="currentColor"/></marker></defs>
   <path d="M46 42 V34 H376 V42" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round" opacity="0.7"/>
   <text x="211" y="25" font-size="13.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">sim.run(1500)</text>
@@ -47,21 +47,21 @@
   <text x="241" y="263" font-size="12.5" text-anchor="middle">accepted</text>
   <rect x="322" y="204" width="118" height="78" rx="4" fill="none" stroke="#0e8577" stroke-width="1.4"/>
   <text x="381" y="224" font-size="13" text-anchor="middle" font-weight="600">site 1</text>
-  <text x="381" y="245" font-size="12.5" text-anchor="middle">draws the state</text>
-  <text x="381" y="263" font-size="12.5" text-anchor="middle">it has: no move</text>
+  <text x="381" y="245" font-size="12.5" text-anchor="middle">draws its current</text>
+  <text x="381" y="263" font-size="12.5" text-anchor="middle">state, no move</text>
   <rect x="462" y="204" width="118" height="78" rx="4" fill="none" stroke="#0e8577" stroke-width="1.4"/>
   <text x="521" y="224" font-size="13" text-anchor="middle" font-weight="600">site 2</text>
-  <text x="521" y="245" font-size="12.5" text-anchor="middle">a switch, rejected:</text>
-  <text x="521" y="263" font-size="12.5" text-anchor="middle">its state stays</text>
+  <text x="521" y="245" font-size="12.5" text-anchor="middle">a switch, rejected,</text>
+  <text x="521" y="263" font-size="12.5" text-anchor="middle">its state is kept</text>
   <rect x="612" y="204" width="114" height="78" rx="4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-opacity="0.55"/>
   <text x="669" y="224" font-size="13" text-anchor="middle" font-weight="600">dynamics</text>
-  <text x="669" y="245" font-size="12.5" text-anchor="middle">in the states the</text>
-  <text x="669" y="263" font-size="12.5" text-anchor="middle">sweep ended in</text>
+  <text x="669" y="245" font-size="12.5" text-anchor="middle">in the states after</text>
+  <text x="669" y="263" font-size="12.5" text-anchor="middle">the sweep</text>
   <line x1="151" y1="243" x2="180" y2="243" stroke="currentColor" stroke-width="1.4" opacity="0.8" marker-end="url(#run-loop-arrow)"/>
   <line x1="301" y1="243" x2="320" y2="243" stroke="currentColor" stroke-width="1.4" opacity="0.8" marker-end="url(#run-loop-arrow)"/>
   <line x1="441" y1="243" x2="460" y2="243" stroke="currentColor" stroke-width="1.4" opacity="0.8" marker-end="url(#run-loop-arrow)"/>
   <line x1="581" y1="243" x2="610" y2="243" stroke="currentColor" stroke-width="1.4" opacity="0.8" marker-end="url(#run-loop-arrow)"/>
   <circle cx="214" cy="187" r="6" fill="#0e8577"/>
   <text x="226" y="191.5" font-size="13" text-anchor="start">one sweep: every site is visited once, in random order</text>
-  <text x="380" y="299" font-size="12.5" text-anchor="middle" opacity="0.85">the step count and the time stand still during a sweep</text>
+  <text x="380" y="299" font-size="12.5" text-anchor="middle" opacity="0.85">the step count and the time do not change during a sweep</text>
 </svg>

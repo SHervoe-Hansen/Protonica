@@ -2,18 +2,20 @@
 
 ## The loop
 
-A constant-pH run interleaves two samplers. Structural MD propagates ordinary dynamics at fixed
-protonation, using integrator 0 with all atoms mobile. An NCMC titration sweep then lets every titratable
-site attempt one change of protonation state, each through a short nonequilibrium switch in which the
-protein and the solvent relax with the charges. (With the {doc}`hybrid engine <hybrid-solvent>` each attempt is
-decided instead in Generalized Born and applied instantly; everything on this page holds for both.)
+A constant-pH run alternates between two kinds of sampling. The first is ordinary dynamics at fixed protonation
+states, in which all atoms move (integrator 0). The second is an NCMC titration sweep, in which every titratable
+site attempts one change of its protonation state. Each attempt is a short nonequilibrium switch, during which
+the protein and the solvent relax with the charges.
 
-Each sampler has a verb of its own, and a third alternates them:
+With the {doc}`hybrid engine <hybrid-solvent>`, each attempt is decided with Generalized Born energies instead
+and applied at once. Everything on this page holds for both engines.
+
+Each kind of sampling has its own method, and a third method alternates between them:
 
 | Call | What it does |
 |---|---|
 | `simulation.step(n)` | `n` steps of dynamics, as in any OpenMM simulation. It never titrates. |
-| {meth}`simulation.titrate() <protonica.cphsimulation.CpHSimulation.titrate>` | One titration sweep. The step count and the time do not move. |
+| {meth}`simulation.titrate() <protonica.cphsimulation.CpHSimulation.titrate>` | One titration sweep. The step count and the time do not change. |
 | {meth}`simulation.run(n) <protonica.cphsimulation.CpHSimulation.run>` | `n` steps of dynamics, with a sweep whenever the step count reaches a multiple of `titrationInterval`. |
 
 ```python
@@ -22,17 +24,20 @@ from protonica import ProtonationReporter
 simulation = CpHSimulation(topology, system, integrator, sites,
                            pH=7.0, titrationInterval=1000)
 simulation.reporters.append(ProtonationReporter("states.pro", 1000, systemName="protein"))
-simulation.run(1_000_000)                 # 2 ns at a 2 fs step, with a sweep every 2 ps
+simulation.run(1_000_000)                 # 2 ns with a 2 fs step, a sweep every 2 ps
 ```
 
-{attr}`~protonica.cphsimulation.CpHSimulation.titrationInterval` is the number of MD steps between two
-sweeps. It is given to the constructor (500 steps where it is left out) and can be assigned afterwards
-(`simulation.titrationInterval = 1000`). The sweeps fall on the multiples of it in the simulation's own step
-count, not on the calls: at an interval of 500, `run(1500)` from step 0 makes its sweeps at steps 500,
-1000 and 1500, and a second `run(1500)` at 2000, 2500 and 3000. No sweep is made at the start of a call,
-so a run split over several calls, and one continued from a checkpoint, keep a single cadence. For any
-other schedule the two pieces are there to be combined: `simulation.step(250)` followed by `simulation.titrate()`,
-in a loop, is a sweep every 250 steps counted from wherever the loop starts.
+{attr}`~protonica.cphsimulation.CpHSimulation.titrationInterval` is the number of MD steps between two sweeps.
+You give it to the constructor (the default is 500 steps), and you can change it later with
+`simulation.titrationInterval = 1000`.
+
+A sweep is made whenever the step count of the simulation is a multiple of this interval. With an interval of
+500, `run(1500)` from step 0 makes sweeps at steps 500, 1000 and 1500. A second `run(1500)` continues with
+sweeps at 2000, 2500 and 3000. There is no sweep at the start of a call, so the interval stays regular if you
+split a run over several calls or continue from a checkpoint.
+
+For any other schedule, combine the two methods yourself. A loop with `simulation.step(250)` followed by
+`simulation.titrate()`, for example, makes a sweep every 250 steps, counted from the start of the loop.
 
 ```{raw} html
 <figure class="align-center">
@@ -41,21 +46,27 @@ in a loop, is a sweep every 250 steps counted from wherever the loop starts.
 :file: ../_static/run-loop.svg
 ```
 ```{raw} html
-<figcaption><p><span class="caption-text">Two calls of <code>run(1500)</code> at a <code>titrationInterval</code> of 500, and what happens at one of its multiples.</span></p></figcaption>
+<figcaption><p><span class="caption-text">Two calls of <code>run(1500)</code> with a <code>titrationInterval</code> of 500. The lower part shows what happens at one of the sweeps.</span></p></figcaption>
 </figure>
 ```
 
-A sweep visits every site exactly once, and each changes state on its own. (Neighbors can exchange a proton
-instead, if they are asked to: see {doc}`titration-settings`.) Each attempt is
-accepted or rejected by the semi-grand {doc}`acceptance criterion <../theory/acceptance-criterion>`. The
-protonation states are written to the protonation log by a reporter, described
-[below](#setting-the-ph-and-running).
+A sweep visits every site exactly once, and each site changes its state on its own. If you ask for it,
+neighboring sites can also exchange a proton (see {doc}`titration-settings`). Each attempt is accepted or
+rejected with the semi-grand {doc}`acceptance criterion <../theory/acceptance-criterion>`. A reporter writes the
+protonation states to the protonation log, as described [below](#setting-the-ph-and-running).
 
 ## Building a system
 
-A simulation is built as in an OpenMM script. Read the coordinates, make the residues titratable with
-{class}`~protonica.modeller.CpHModeller`, which adds the titratable protons, solvate, take the titration sites, build
-the `System`, construct the integrator, and hand everything to {class}`~protonica.cphsimulation.CpHSimulation`:
+You build a simulation as in an OpenMM script:
+
+1. Read the coordinates.
+2. Make the residues titratable with {class}`~protonica.modeller.CpHModeller`, which adds the titratable
+   protons.
+3. Add the solvent, and then get the titration sites.
+4. Build the `System` and the integrator.
+5. Give everything to {class}`~protonica.cphsimulation.CpHSimulation`.
+
+In a script, this looks as follows:
 
 ```python
 from openmm import *
@@ -69,7 +80,7 @@ pdb = PDBFile("protein.pdb")
 forcefield = CpHForceField("amber10-constph.xml", "tip3p.xml")
 
 modeller = CpHModeller(pdb.topology, pdb.positions)
-modeller.addTitratableHydrogens(forcefield, pH=7.0)    # all that the force field titrates
+modeller.addTitratableHydrogens(forcefield, pH=7.0)    # all titratable residues
 modeller.addSolvent(forcefield, model="tip3p", padding=1.2*nanometers, neutralize=False)
 sites = modeller.getTitrationSites()                   # after the last structural change
 
@@ -82,54 +93,57 @@ simulation = CpHSimulation(modeller.topology, system, integrator, sites, pH=7.0)
 simulation.context.setPositions(modeller.positions)
 ```
 
-A structure with crystal waters or ligands is cleaned first, with the methods that `CpHModeller` has from OpenMM's
-`Modeller` (`modeller.deleteWater()`, `modeller.delete(...)`). A box with salt (`ionicStrength=0.1*molar`) needs
-parameters for its ions, `ions_jc_tip3p.xml` for TIP3P, named with the other files of the force field.
+If your structure has crystal waters or ligands, clean it first. `CpHModeller` has the methods of OpenMM's
+`Modeller` for this (`modeller.deleteWater()`, `modeller.delete(...)`). A box with salt
+(`ionicStrength=0.1*molar`) needs parameters for its ions. For TIP3P these are in `ions_jc_tip3p.xml`, which you
+list with the other files of the force field.
 
-The conditions matter as much as the force field. The reference energies that ship with Protonica were calibrated
-with PME and a cutoff of 1.0 nm, at 298.15 K and 1 bar. Without the barostat the box keeps the density that
-`addSolvent` packs it with, which is several percent too low and shifts the pKa of a carboxylate by a few tenths.
+The conditions are as important as the force field. The reference energies that come with Protonica were
+calibrated with PME and a cutoff of 1.0 nm, at 298.15 K and 1 bar. Without the barostat, the box keeps the
+density that `addSolvent` gives it. This density is several percent too low, and it shifts the pKa of a
+carboxylate by a few tenths.
 
-The arguments with a dimension that this guide uses (`padding`, `nonbondedCutoff`, `pressure`,
-`ionicStrength`, `temperature`, the move set's `cutoff`, the hybrid engine's `saltConcentration`)
-take an `openmm.unit` quantity, as OpenMM's own arguments do: `padding=1.2*nanometers`,
-`pressure=1.0*bar`, `ionicStrength=0.15*molar`. A bare number is read in the unit OpenMM
-would read it in (nm, bar, K, mol/L, and radians for an angle). What comes back, the fields of a
-result or an attribute such as `MoveSet.cutoff`, is a plain number in the unit its description
-gives.
+Arguments with a dimension take an `openmm.unit` quantity, as in OpenMM. Examples are `padding=1.2*nanometers`,
+`pressure=1.0*bar` and `ionicStrength=0.15*molar`. The arguments of this kind in this guide are `padding`,
+`nonbondedCutoff`, `pressure`, `ionicStrength`, `temperature`, the `cutoff` of the move set and the
+`saltConcentration` of the hybrid engine. If you give a plain number, it is read in the unit that OpenMM would
+use (nm, bar, K, mol/L, and radians for an angle). The fields of a result and attributes such as
+`MoveSet.cutoff` are plain numbers, in the unit that their description gives.
 
-The reference energies are found from what was built: the force field of the sites, the water model and the engine
-(see {doc}`titration-settings`). Tables are bundled for amber10 in TIP3P and for ff19SB in OPC water. Another
-combination needs a table of its own, passed as `referenceEnergies=`.
+The simulation finds its reference energies from the force field of the sites, the water model and the engine
+(see {doc}`titration-settings`). Tables are bundled for amber10 in TIP3P and for ff19SB in OPC water. Any other
+combination needs its own table, which you pass as `referenceEnergies=`.
 
-The integrator is the one any OpenMM script builds, and it stays the script's: `simulation.integrator` is that object. The
-simulation puts it into a compound integrator beside the propagator of the titration switches, which runs at the same
-step size and constraint tolerance. What the script sets on it later is in force for both, for the dynamics from the
-next step on and for the switches from the next sweep on. A structure is heated as in OpenMM:
+The integrator is the same as in any OpenMM script, and it remains available as `simulation.integrator`. The
+simulation combines it with a second integrator for the titration switches, which has the same step size and
+constraint tolerance. If you change a setting of your integrator later, the change applies to both. The dynamics
+uses it from the next step on, and the switches from the next sweep on. You can heat a structure as in OpenMM:
 
 ```python
 simulation.minimizeEnergy()
 for T in (50, 100, 150, 200, 250, 298.15):
     integrator.setTemperature(T*kelvin)
-    # the barostat has a temperature of its own
+    # the barostat has its own temperature
     simulation.context.setParameter(MonteCarloBarostat.Temperature(), T*kelvin)
     simulation.step(5000)
 ```
 
-The acceptance of a move is computed at the temperature that the integrator has at the time, and the reference energies
-belong to the temperature they were calibrated at (see {doc}`titration-settings`), so titrate once it is reached.
+The acceptance of a move is calculated at the temperature that the integrator has at that time. The reference
+energies, however, belong to the temperature at which they were calibrated (see {doc}`titration-settings`).
+Start to titrate only when the system has reached this temperature.
 
-The `System`, the integrator and the titration sites serve one simulation. A second one in the same script, a replicate
-or one at another pH, gets new ones: `createSystem(...)`, `LangevinMiddleIntegrator(...)` and
-`modeller.getTitrationSites()` are called again. (A `System` that was in a simulation is refused, and so is a copy of
-it: the states of the sites are written into its forces.)
+A `System`, an integrator and a set of titration sites can only be used for one simulation. If you want a second
+one in the same script, for example a replicate or a run at another pH, call `createSystem(...)`,
+`LangevinMiddleIntegrator(...)` and `modeller.getTitrationSites()` again. A `System` that was already in a
+simulation is refused, and so is a copy of it, because the states of the sites are written into its forces.
 
 (platform-and-precision)=
-A script that names no platform gets the fastest one there is, as in any OpenMM simulation. What differs is the
-precision. The work of a titration switch is a sum of small differences between large energies, whose round-off
-in single precision, OpenMM's default on a GPU, biases the acceptance of the moves (see
-{doc}`../theory/finite-precision`). So a `CpHSimulation` computes in mixed precision, unless
-`platformProperties=` name another one. They are given together with the platform that they belong to:
+If your script does not name a platform, the simulation runs on the fastest one, as in OpenMM. The precision is
+different, however. The work of a titration switch is a sum of small differences between large energies. In
+single precision, which is the default in OpenMM on a GPU, the round-off of this sum biases the acceptance of
+the moves (see {doc}`../theory/finite-precision`). A `CpHSimulation` therefore uses mixed precision, unless you
+choose another one in `platformProperties=`. Give these properties together with the platform that they belong
+to:
 
 ```python
 platform = Platform.getPlatformByName("CUDA")            # or "HIP", "OpenCL", "CPU"
@@ -138,117 +152,135 @@ simulation = CpHSimulation(modeller.topology, system, integrator, sites, pH=7.0,
                            platformProperties={"DeviceIndex": "1"})  # the second GPU
 ```
 
-With `"Precision": "double"` among them it computes in double precision, and with `"single"` it warns. Mixed
-precision needs a GPU that can compute in double precision, which those of Apple cannot: a script that names no
-platform then runs on the CPU, with a warning, and one that names OpenCL gets an error that says what to do.
+If you add `"Precision": "double"` to the properties, the simulation uses double precision. With `"single"` it
+gives a warning if it uses the NCMC engine. Mixed precision needs a GPU that can calculate in double precision,
+and Apple GPUs cannot. A script that does not name a platform then runs on the CPU, with a warning. A
+script that names OpenCL stops with an error that explains what to do.
 
-The replicas of a pH replica exchange get theirs from {func}`~protonica.replica_exchange.replicaPlatform`. The CPU
-platform has no such choice to make.
+For the replicas of a pH replica exchange, {func}`~protonica.replica_exchange.replicaPlatform` returns the
+platform and its properties. The CPU platform has no setting for the precision.
 
-{meth}`~protonica.modeller.CpHModeller.addTitratableHydrogens` makes titratable every aspartate,
-glutamate, histidine, lysine, cysteine, and tyrosine that the force field has protonation states for.
-A cysteine whose sulfur is bonded to another residue, in a disulfide bond or with a ligand on it, is left
-out with a warning, and so is a residue at a chain end (such as lysozyme's Lys1): its side-chain states are
-those of a residue inside a chain and would overwrite the charges of its terminal amine or carboxylate. Where
-the force field titrates the termini (`ff19SB-constph.xml`, see the force-field guide), `termini=True`
-titrates them as sites of their own, and a list of `(residue, "N" or "C")` pairs, with `Residue` objects
-of `modeller.topology`, titrates only those. Without `residues=` every such side chain titrates, whereas
-a list of residue names (`residues=["ASP", "GLU"]`) or of `Residue` objects titrates only those. The
-modeller accepts either standard residue names (`ASP`, `GLU`, `HIS`, and so on) or the AMBER constant-pH
-names (`AS4`, `GL4`, `HIP`) and reconciles them internally, so a structure that it has prepared once can be
-prepared again with another selection. It adds the hydrogens of the whole
-structure, the titratable protons among them, and rotates the carboxyl dummy protons into the AMBER
-convention; no other atom that the structure came with is moved. `pH=` says which hydrogens the residues
-that do not titrate get, and in which protonation state each site starts, the one its model
-p$K_\mathrm{a}$ favors (see {doc}`protonation-states`); it is not the pH of the simulation, which has a
-`pH=` of its own.
-{meth}`~protonica.modeller.CpHModeller.getTitrationSites` returns the sites in the order of the
-residues, each with the atom indices of the structure as it is at the call, which is why it comes after
-the last change to the structure, here after `addSolvent`. The simulation
-is built with the default engine, `NCMCEngine()`, whose switches take 40 ps and let every atom relax. The
-engine's settings, and how to pass one, are described in {doc}`titration-settings`.
+{meth}`~protonica.modeller.CpHModeller.addTitratableHydrogens` selects the residues that titrate. By default
+these are all aspartates, glutamates, histidines, lysines, cysteines and tyrosines for which the force field has
+protonation states. Two kinds of residue are left out, with a warning:
+
+- A cysteine whose sulfur is bonded to another residue, in a disulfide bond or to a ligand.
+- A residue at a chain end, such as Lys1 of lysozyme. Its side-chain states are those of a residue inside a
+  chain, and they would overwrite the charges of its terminal amine or carboxylate.
+
+To titrate only some of the side chains, pass a list of residue names (`residues=["ASP", "GLU"]`) or of
+`Residue` objects. If the force field also has states for the termini (`ff19SB-constph.xml`, see
+{doc}`force-fields`), `termini=True` titrates them as separate sites. A list of `(residue, "N" or "C")` pairs,
+with `Residue` objects of `modeller.topology`, titrates only the termini in the list.
+
+The modeller accepts the standard residue names (`ASP`, `GLU`, `HIS`, and so on) as well as the constant-pH
+names of Amber (`AS4`, `GL4`, `HIP`). You can therefore prepare a structure a second time with another
+selection. The modeller adds the hydrogens of the whole structure, including the titratable protons, and rotates
+the carboxyl dummy protons into the Amber convention. It does not move any other atom of your structure.
+
+The argument `pH=` decides which hydrogens the other residues get, and in which protonation state each site
+starts. A site starts in the state that the p$K_\mathrm{a}$ of its model compound favors (see
+{doc}`protonation-states`). This is not the pH of the simulation, which has its own argument `pH=`.
+
+{meth}`~protonica.modeller.CpHModeller.getTitrationSites` returns the sites in the order of the residues. Each
+site contains the atom indices of the structure at the time of the call. Call it after the last change to the
+structure, which is `addSolvent` in this script.
+
+The simulation above uses the default engine, `NCMCEngine()`. Its switches take 40 ps and let every atom relax.
+{doc}`titration-settings` describes the settings of the engine and how to pass one.
 
 ## Setting the pH and running
 
-The solution pH is given to the constructor (`pH=7.0`) or assigned
-({attr}`~protonica.cphsimulation.CpHSimulation.pH`: `simulation.pH = 7.0`), and it is read afresh
-at every acceptance, so it can be changed between runs, or during one, in order to walk along a
-titration curve. A run is usually preceded by minimization and a short unlogged equilibration, and then
-recorded in production:
+You can give the pH of the solution to the constructor (`pH=7.0`), or assign it later to
+{attr}`~protonica.cphsimulation.CpHSimulation.pH` (`simulation.pH = 7.0`). It is read again at every acceptance
+test. You can therefore change it between runs, or during a run, to move along a titration curve. A run usually
+starts with a minimization and a short equilibration without a log, followed by the production that you record:
 
 ```python
 simulation.pH = 7.0
 simulation.minimizeEnergy()
 simulation.context.setVelocitiesToTemperature(temperature)
-simulation.step(50_000)                       # 100 ps of dynamics alone, for the density
+simulation.step(50_000)                       # 100 ps of dynamics only, for the density
 
 simulation.titrationInterval = 1000
-simulation.run(20_000)                        # equilibration: 20 sweeps, nothing recorded
+simulation.run(20_000)                        # equilibration, 20 sweeps, no record
 
 simulation.resetTitrationStatistics()
 simulation.reporters.append(ProtonationReporter("states.pro", 1000, systemName="protein"))
-simulation.run(2_000_000)                     # production: 2000 sweeps, 2000 records
+simulation.run(2_000_000)                     # production, 2000 sweeps, 2000 records
 print(simulation.getTitrationStatistics())
 ```
 
-The argument of `run` is a number of MD steps, and `titrationInterval` sets how much dynamics separates
-one sweep from the next. With a 2 fs step, 1000 steps corresponds to 2 ps. The barostat needs no
-further attention, and neither would an `AndersenThermostat`: both act during the dynamics and are held inactive
-for the duration of every switch, which runs at constant volume and with momenta of its own.
+The argument of `run` is a number of MD steps, and `titrationInterval` sets how much dynamics lies between two
+sweeps. With a time step of 2 fs, 1000 steps are 2 ps. The barostat needs no further attention, and the same is
+true for an `AndersenThermostat`. Both act during the dynamics and are inactive during every switch. A switch
+runs at constant volume and with its own momenta.
 
 (what-a-sweep-costs)=
-**What a sweep costs.** Plan a run by its number of sweeps, because nearly all of the computing goes into them. A move
-is a switch of `perturbationSteps` times `propagationSteps` MD steps ({doc}`titration-settings`), 20 000 by default, or
-40 ps. A sweep visits every site once, and a visit becomes a move if it draws another state than the one the site has:
-half of the visits to a lysine, a cysteine or a tyrosine do, and two thirds of those to a histidine. An aspartate or a
-glutamate moves at half of the visits while it is deprotonated, and at seven in eight while it is protonated, because its
-proton can also change its place. For lysozyme, with 18 sites, that is about ten switches a sweep, or 200 000 MD steps,
-beside the 1000 steps of dynamics from one sweep to the next. The 2000 sweeps of the run above are then 0.8 µs of
-dynamics, which takes more than a day on one GH200 GPU. A longer `titrationInterval` lets the structure move more
-between two attempts and costs little. Fewer sites (`residues=`) and a {ref}`pre-screen <inherent-pka-prescreen>`, which
-leaves out most of the switches that have little chance, make a sweep cheaper.
+**What a sweep costs.** Plan a run by its number of sweeps, because nearly all of the computing time goes into
+them. A move is a switch of `perturbationSteps` times `propagationSteps` MD steps ({doc}`titration-settings`).
+By default this is 20,000 steps, or 40 ps.
 
-{meth}`~protonica.cphsimulation.CpHSimulation.getTitrationStatistics` says how many moves the run
-attempted and how many it accepted. The acceptance rate is the first quantity to check. For a model compound at its
-pKa a low value points to a poorly tuned switch rather than to the physics (see {doc}`titration-settings`). In a
-protein it is typically a few percent, as most sites are far from their pKa at any one pH and rightly refuse to
-change; what counts there is how often each site changes ([below](#is-it-converged)). Printed, the statistics are
-one line; the numbers are its attributes (`numAttempts` counts the moves, and is less than the number of sweeps times
-that of sites, as above):
+A sweep visits every site once, but a visit becomes a move only if it draws a state other than the current one.
+For a lysine, a cysteine or a tyrosine this happens at half of the visits, and for a histidine at two thirds.
+For an aspartate or a glutamate it happens at half of the visits while the residue is deprotonated. While it is
+protonated, it happens at seven out of eight visits, because the proton can also change its place.
+
+Lysozyme with 18 sites needs about ten switches per sweep. This is 200,000 MD steps, compared with the 1000
+steps of dynamics between two sweeps. The 2000 sweeps of the run above are therefore 0.8 µs of dynamics, which
+takes more than a day on one GH200 GPU. With a longer `titrationInterval`, the structure can move more between
+two attempts, and this costs little. To make a sweep cheaper, titrate fewer sites (`residues=`) or use a
+{ref}`pre-screen <inherent-pka-prescreen>`, which leaves out most of the switches that have little chance of
+being accepted.
+
+{meth}`~protonica.cphsimulation.CpHSimulation.getTitrationStatistics` returns how many moves the run attempted
+and how many it accepted. Look at the acceptance rate first. For a model compound at its pKa, a low value points
+to a poorly tuned switch rather than to the physics (see {doc}`titration-settings`). In a protein the acceptance
+rate is typically a few percent. At any one pH, most sites are far from their pKa, and their moves are rightly
+rejected. For a protein, look instead at how often each site changes its state ([below](#is-it-converged)).
+
+If you print the statistics, you get one line of text. The numbers are available as attributes. `numAttempts`
+counts the moves, so it is smaller than the number of sweeps times the number of sites:
 
 ```python
 statistics = simulation.getTitrationStatistics()
 statistics.numAttempts, statistics.numAccepted, statistics.acceptanceRate
 ```
 
-{meth}`~protonica.cphsimulation.CpHSimulation.resetTitrationStatistics` starts the counts again, after the
-equilibration above, so that they describe the production alone.
+{meth}`~protonica.cphsimulation.CpHSimulation.resetTitrationStatistics` sets the counts back to zero. The script
+above calls it after the equilibration, so that the counts describe only the production.
 
-The protonation log is written by a {class}`~protonica.reporters.ProtonationReporter` among
-`simulation.reporters`, like a trajectory. Every `reportInterval` steps (its second argument) it appends one
-record: the step, the time, the pH, and the state of every site. What runs before the reporter is
-appended is not recorded, which is how the equilibration above stays out of the log. As with OpenMM's
-reporters, an existing file is replaced unless `append=True` is passed, which continues it. A log has
-one writer, since two reporters given the same file would overwrite each other's records. Of two new
-reporters the second is refused before the run takes a step. A reporter whose log is written to by
-another one, or is removed or replaced while it runs (a reporter made without `append=True` replaces
-the file, also one that another reporter still writes), is stopped with an error at its next record.
-Reporters
-write during the dynamics, so at a step where a record and a sweep fall together the record comes
-first: it holds the states the dynamics up to that step ran in, the same instant a trajectory frame
-written at that step shows. The log therefore starts with the states the run started from; the states
-the last sweep ended in are in the simulation (and in a state or checkpoint saved from it), not in the
-log. The report interval need not be the titration interval. With a larger one only every so many
-sweeps are recorded, and with a smaller one the records between two sweeps repeat.
+The protonation log is written by a {class}`~protonica.reporters.ProtonationReporter`, which you add to
+`simulation.reporters` like the reporter of a trajectory. Every `reportInterval` steps (its second argument) it
+appends one record with the step, the time, the pH, and the state of every site. Nothing is recorded before you
+add the reporter. This is why the equilibration above is not in the log.
 
-{meth}`~protonica.cphsimulation.CpHSimulation.runForClockTime` is `run` for a wall-clock budget, with
-the arguments of OpenMM's method of that name: it alternates dynamics and sweeps in the same cadence
-until the time is up, and writes a checkpoint or a state file at the end and, with
-`checkpointInterval`, on the way. The clock is read after each sweep, so the budget is overrun by at
-most one block of dynamics and one sweep. It refuses what OpenMM's method lets pass or meets too
-late: a negative time, a `checkpointInterval` of zero, and a file it could not write (in a directory
-that does not exist, say), which is looked at before the run and not at the first writing, when the
-budget would be spent with nothing to continue from.
+As with OpenMM's reporters, an existing file is replaced, unless you pass `append=True` to continue it.
+Only one reporter can write to a log, because two reporters with the same file would overwrite each other's
+records. If you create two new reporters for one file, the second one is refused before the run takes a step. A
+running reporter stops with an error at its next record if another reporter has written to its log, or if the
+log was removed or replaced. The log is also replaced if you create a second reporter for it without
+`append=True`.
+
+Reporters write during the dynamics. If a record and a sweep fall on the same step, the record is written first.
+It contains the states in which the dynamics ran up to this step, and it belongs to the same instant as a
+trajectory frame of this step. The log therefore starts with the states in which the run started. The states
+after the last sweep are not in the log. They are in the simulation, and in a state or checkpoint that you save
+from it.
+
+The report interval can be different from the titration interval. If it is longer, only some of the sweeps are
+recorded. If it is shorter, the records between two sweeps repeat each other.
+
+{meth}`~protonica.cphsimulation.CpHSimulation.runForClockTime` is the version of `run` for a given wall-clock
+time, and it has the same arguments as the OpenMM method with this name. It alternates dynamics and sweeps at
+the same interval until the time is up. At the end it writes a checkpoint or a state file, and with
+`checkpointInterval` it also writes them during the run. The clock is read after each sweep, so the run can take
+longer than you asked for by at most one block of dynamics and one sweep.
+
+Some mistakes that the OpenMM method accepts, or notices too late, are refused here. These are a negative time,
+a `checkpointInterval` of zero, and a file that cannot be written, for example because its folder does not
+exist. The file is checked before the run. Otherwise the error would come when the file is first written, and by
+then the time would be used up with nothing to continue from.
 
 ```python
 simulation.runForClockTime(23.5*hours, checkpointFile="run.chk",
@@ -257,98 +289,116 @@ simulation.runForClockTime(23.5*hours, checkpointFile="run.chk",
 
 ## Saving and continuing a run
 
-A run is saved and continued as in OpenMM, with `saveState` and the constructor's `state=`. The next job builds its
-simulation of the same atoms, so the first one also writes the solvated structure (a box is not solvated twice in the
-same way where ions are placed at random):
+You save and continue a run as in OpenMM, with `saveState` and the argument `state=` of the constructor. The
+next job has to build its simulation from the same atoms. If ions are placed at random, adding the solvent a
+second time does not give the same box. The first job therefore also writes the solvated structure:
 
 ```python
 # in the first job, after addSolvent
 PDBFile.writeFile(modeller.topology, modeller.positions, "solvated.pdb", keepIds=True)
 ...
-# at its end
+# at the end of the job
 simulation.saveState("run.xml")
 ```
 
 ```python
 pdb = PDBFile("solvated.pdb")                   # in the next job
 modeller = CpHModeller(pdb.topology, pdb.positions)
-modeller.addTitratableHydrogens(forcefield)     # they are there: this finds the sites
+modeller.addTitratableHydrogens(forcefield)     # only finds the sites, adds nothing
 sites = modeller.getTitrationSites()
-...                                             # the System and the integrator, as before
+...                                             # same System and integrator as before
 simulation = CpHSimulation(modeller.topology, system, integrator, sites,
                            pH=7.0, titrationInterval=1000,
-                           state="run.xml")     # goes on from the file
+                           state="run.xml")     # continue from the file
 simulation.reporters.append(ProtonationReporter("states.pro", 1000, append=True))
 simulation.run(2_000_000)
 ```
 
-What `addTitratableHydrogens` was given in the first job (`pH=`, `residues=`, `termini=`) it is given again.
+Give `addTitratableHydrogens` the same arguments as in the first job (`pH=`, `residues=`, `termini=`).
 
-`loadState("run.xml")` does the same for a simulation that is built already, `saveCheckpoint` and
-`loadCheckpoint` are there for a restart on the same machine, and a `CheckpointReporter` among the reporters
-saves on the way. The protonation state of every site is part of what OpenMM saves, next to the coordinates,
-the velocities, the box, the step and the time, and all three take it over, so the run continues from the
-states it stopped in. The step count is saved too, so the sweeps go on at the same multiples of the
-titration interval.
+`loadState("run.xml")` does the same for a simulation that you have already built. For a restart on the same
+machine you can use `saveCheckpoint` and `loadCheckpoint`, and a `CheckpointReporter` among the reporters saves
+during the run. OpenMM saves the protonation state of every site together with the coordinates, the velocities,
+the box, the step and the time. `state=`, `loadState` and `loadCheckpoint` all restore it, so the run continues
+from the states in which it stopped. The step count is saved too, so the sweeps continue at the same multiples
+of the titration interval.
 
-Not saved are the solution pH and the interval, which are set as for a new run, the statistics of the moves,
-which a new simulation counts from zero, and the random numbers that decide the moves. A run that is given the
-`seed=` of the one it continues repeats those, so leave `seed=` out or change it; {doc}`titration-settings`
-tells how to go on in the same sequence. (Those of the dynamics are in a checkpoint and not in a state.)
-A `CheckpointReporter` writes before the sweep of its step, as every reporter does, and a run makes no sweep where it
-starts. So a run that goes on from such a file leaves that one sweep out, which does no harm.
+The files do not contain the following:
 
-The switch the simulation runs stays the one it ran before the load, whatever the file was written under:
-its engine, its engine's `freeze` selection and switch length, the temperature of its integrators. The
-temperature and pressure of a barostat, and the temperature of an Andersen thermostat, are parameters of the
-Context and come from the file, as they do in any OpenMM simulation.
+- The pH of the solution and the titration interval. You set them as for a new run.
+- The statistics of the moves. A new simulation counts them from zero.
+- The random numbers that decide the moves. If you give a run the same `seed=` as the run that it continues,
+  these numbers are repeated, so leave `seed=` out or change it. {doc}`titration-settings` explains how to go on
+  in the same sequence. The random numbers of the dynamics are in a checkpoint but not in a state.
 
-To equilibrate without titration, call `simulation.step(n)`, which makes no moves: every site keeps its state. `state=`
-and `loadState` also take a state that a plain OpenMM `Simulation` of the same `System` saved. Such a file holds
-no protonation states: the sites keep the ones they have, and a warning says so. But the plain simulation ran
-with every site in the first state that the force field lists (a carboxylate deprotonated, the other side chains
-protonated), and a site need not start in that one: it starts in the state that is favored at the pH of
-`addTitratableHydrogens`. At its default, 7.0, every histidine differs, and at 2.0 every carboxylate. The water of
-such a site was then equilibrated around other charges, and a box that its ions make neutral was charged. With
-`pH=None` every site starts in that first state, and the two agree.
+Like every reporter, a `CheckpointReporter` writes before the sweep of its step, and a run makes no sweep at the
+step where it starts. A run that continues from such a file therefore leaves out one sweep, which does no harm.
 
-A file the run cannot be continued from is refused before anything is loaded, and the simulation is left
-as it was (`state=` refuses it before the `System` is touched, so the call can be made again): a state
-that breaks off, one of another number of particles, one that holds the parameter of a force that the
-`System` does not have (the barostat or the restraints of the equilibration), one written for other
-titration sites (other residues, or the same ones listed in another order; build the simulation with the
-sites, in the order, the file was saved with), and one in which a site sits between two states, as in a
-lambda window of a calibration. The error says what to do, and how to load a file of the last kind as it
-is.
+After loading a file, the simulation still runs the switch that it ran before, whatever the settings were when
+the file was written. This concerns the engine, its `freeze` selection and its switch length, and the
+temperature of the integrators. The temperature and pressure of a barostat and the temperature of an Andersen
+thermostat are parameters of the Context. They come from the file, as in any OpenMM simulation.
 
-Two ways of loading bypass all this, because they act on the Context alone: `simulation.context.setState(...)`
-and `simulation.context.loadCheckpoint(...)`. After either, `simulation.protonation.pullCurrentState()` takes the
-protonation states over; otherwise the next `run` or `titrate` continues from the states the simulation
-had before, and warns that it does. The states are all it takes over: the freeze selection and the switch
-length are then the file's, so load through the simulation whenever the file may have been written
-under another protocol. `simulation.context.reinitialize()` puts every site into the state that the simulation was built in,
-unless it is called with `preserveState=True`; the next `run` or `titrate` puts the simulation's own states back.
+To equilibrate without titration, call `simulation.step(n)`. It makes no moves, and every site keeps its state.
+
+You can also equilibrate with a plain OpenMM `Simulation` of the same `System`, because `state=` and `loadState`
+accept the state that it saves. Such a file contains no protonation states. The sites then keep the states that
+they have, and a warning says so. Be careful with this, because the plain simulation ran with every site in the
+first state that the force field lists. This is the deprotonated state of a carboxylate and the protonated state
+of the other side chains. In your simulation, however, a site starts in the state that is favored at the pH of
+`addTitratableHydrogens`. With the default pH of 7.0 this is another state for every histidine, and at pH 2.0
+for every carboxylate. The water of such a site was then equilibrated around the wrong charges, and a box that
+is neutral with its ions was charged. With `pH=None` every site starts in its first state, and the two
+simulations agree.
+
+If a run cannot be continued from a file, the file is refused before anything is loaded, and the simulation
+stays as it was. `state=` refuses the file before the `System` is changed, so you can make the call again. The
+following files are refused:
+
+- A state that is incomplete.
+- A state with another number of particles.
+- A state with a parameter of a force that the `System` does not have, such as the barostat or the restraints of
+  the equilibration.
+- A state that was written for other titration sites. These can be other residues, or the same residues in
+  another order. Build the simulation with the same sites, in the same order, as when the file was saved.
+- A state in which a site is between two protonation states, as in a lambda window of a calibration.
+
+The error explains what to do. For a file of the last kind, it also explains how to load it as it is.
+
+Two ways of loading bypass all of this, because they act only on the Context. These are
+`simulation.context.setState(...)` and `simulation.context.loadCheckpoint(...)`. After either of them, call
+`simulation.protonation.pullCurrentState()` to take over the protonation states. Otherwise the next `run` or
+`titrate` continues from the states that the simulation had before, and gives a warning. Only the protonation
+states are taken over in this way. The `freeze` selection and the switch length are then those of the file. If
+the file may have been written with other settings, load it through the simulation.
+
+`simulation.context.reinitialize()` puts every site into the state in which the simulation was built, unless you
+call it with `preserveState=True`. The next `run` or `titrate` then restores the states of the simulation.
 
 ## Reading the results
 
 ### Titration curves and pKa
 
-A pKa needs the protonated fraction at several pH values. There are two ways to get them. With one run for each
-pH, each a job of its own, every run samples only the conformations that it happens to reach, and the curves of
-residues that interact can come out ragged. In a {doc}`pH replica exchange <replica-exchange>`, the runs swap their
-pH, so conformations travel across the whole range; this is what we recommend for a protein.
+For a pKa you need the protonated fraction at several pH values, and there are two ways to get it. The first is
+a separate run for each pH, each in its own job. Every run then samples only the conformations that it happens
+to reach, and the curves of residues that interact with each other can be irregular. The second is a
+{doc}`pH replica exchange <replica-exchange>`, in which the runs swap their pH, so that conformations travel
+across the whole pH range. We recommend this for a protein.
 
 ```{important}
-In explicit water a protein titrates as if the pH were lower, by about one unit for lysozyme with 1 nm of padding, because
-less of its box is water than of the calibration's. The analysis corrects the pKa for that, and says so under the table. It
-knows the offset from the logs; older ones do not hold it: see {ref}`protein-box-offset`.
+In explicit water a protein titrates as if the pH were lower than the one that you set. For lysozyme with 1 nm
+of padding, the difference is about one unit. The reason is that less of its box is water than in the boxes of
+the calibration. The analysis corrects the pKa values for this and says so below the table. It reads the offset
+from the logs, but older logs do not contain it (see {ref}`protein-box-offset`).
 ```
 
-{mod}`protonica.analysis` turns any set of protonation logs into titration curves and fitted pKa:
-runs at several pH values, one log each, or the replica logs of a {doc}`pH replica-exchange
-<replica-exchange>` run. Records are grouped by the pH stored in each record, so both kinds read the
-same way. (Of an exchange, give it the logs that the replicas wrote, and not the ones that `protonica demux` sorted
-by pH: in those a swap of two replicas looks like a change of state.)
+{mod}`protonica.analysis` turns a set of protonation logs into titration curves and fitted pKa values. These can
+be the logs of runs at several pH values, with one log for each run, or the logs of the replicas of a
+{doc}`pH replica exchange <replica-exchange>`. The records are grouped by the pH that each of them contains, so
+both kinds are read in the same way.
+
+For a replica exchange, use the logs that the replicas wrote, and not the ones that `protonica demux` has sorted
+by pH. In the sorted logs, a swap of two replicas looks like a change of state.
 
 ```python
 from protonica import TitrationCurves
@@ -356,109 +406,128 @@ from protonica import TitrationCurves
 curves = TitrationCurves.fromLogs("results/*.pro")  # paths or glob patterns
 curves.printTable()                                 # the fitted pKa of each site
 curves.writeCSV("titration.csv")                    # the fractions and their errors
-curves.writeJSON("pka.json")                        # both
+curves.writeJSON("pka.json")                        # the pKa values and the fractions
 curves.plot("titration.png")                        # needs matplotlib
 
 for site in curves.sites:
-    print(site.label, site.pKa, site.note)          # the note: what to make of the pKa
-    print([(p.correctedPH, p.fraction) for p in site.points])  # (p.pH is that of the run)
+    print(site.label, site.pKa, site.note)          # the note rates the pKa
+    print([(p.correctedPH, p.fraction) for p in site.points])  # p.pH is the pH of the run
 ```
 
 ```{figure} ../_static/titration-curves-example.png
-:alt: Four titration curves side by side, for an aspartate, a glutamate, a histidine and a tyrosine. Each panel shows the protonated fraction at pH 1 to 9 as points with error bars, a Hill curve through them, a line at the fitted pKa, and its value; the tyrosine's says that it barely titrates in range.
+:alt: Four titration curves, for an aspartate, a glutamate, a histidine and a tyrosine. Each panel shows the protonated fraction at pH 1 to 9 as points with error bars, a Hill curve through them, a line at the fitted pKa, and its value. The panel of the tyrosine says that it barely titrates in range.
 
-What `plot(..., columns=2)` draws, here from made-up records of four sites. The names are those of the force field:
-AS4 and GL4 are aspartate and glutamate with their four places for a proton, HIP is histidine. The tyrosine only
-begins to titrate at the highest pH that was run, so it has no pKa.
+The figure that `plot(..., columns=2)` draws, here with invented records of four sites. The names are those of
+the force field. AS4 and GL4 are aspartate and glutamate with their four places for a proton, and HIP is
+histidine. The tyrosine only begins to titrate at the highest pH of the runs, so it has no pKa.
 ```
 
-For each site and pH the protonated fraction is the share of records spent in the site's most
-protonated macrostate, after a burn-in (`burnin=0.4`, the first 40 % of the run, by default), with a block-averaged
-standard error and a convergence verdict. The curves are fitted to the Hill equation
-$f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$. The error of a pKa is the one that the errors of the
-fractions give it, and larger where the points scatter about the curve by more than those. In a replica exchange the
-fractions at neighboring pH values rise and fall together, because the replicas take their states along, and they
-stay high or low for a while if a site changes its state slowly. The error allows for both. Where the curve is so
-steep that one or two points decide, it is at most that of a pKa which may lie anywhere between the pH values on
+For each site and pH, the protonated fraction is the share of the records in which the site is in its most
+protonated macrostate. A burn-in is left out first, which is 40 % of the run by default (`burnin=0.4`). Each
+fraction has a block-averaged standard error and a verdict on its convergence. The curves are fitted to the Hill
+equation $f(\text{pH}) = 1/(1 + 10^{n(\text{pH} - \text{p}K_a)})$.
+
+The error of a pKa follows from the errors of the fractions. It is larger if the points scatter around the curve
+by more than these errors. In a replica exchange, the fractions at neighboring pH values rise and fall together,
+because the replicas take their states along. If a site changes its state slowly, the fractions also stay high
+or low for a while. The error allows for both effects. Sometimes the curve is so steep that only one or two
+points determine it. The error is then at most that of a pKa that could lie anywhere between the pH values on
 either side.
 
-Two more things are looked at, and the error is never smaller than either allows:
+Two more things are checked, and the error is never smaller than either of them allows:
 
-- **How often the site changed its state.** After $K$ changes, at all pH values together and without those in the burn-in,
-  the error of a pKa is at least about $2/(\ln 10\,\sqrt{K})$, in separate runs as in an exchange: 0.2 for 19 changes, 0.1
-  for 75. With fewer than six changes in all logs no error is given.
-- **How much the logs differ.** A site can change its state all the time while the protein around it hardly ever changes
-  its shape. If the proton is held better in one shape than in another, the pKa is as uncertain as the time spent in
-  each. The replicas of an exchange then differ from one another, and so do replicates. (If every job wrote a log for
-  each replica, those of one replica are found by the order of their names: name them alike in every job, as
-  `job2_replica_0.pro`.) A single run at each pH does not show it: its error can be several times too small, and no note
-  says so.
+- **How often the site changed its state.** The changes are counted at all pH values together, without those in
+  the burn-in. After $K$ changes, the error of a pKa is at least about $2/(\ln 10\,\sqrt{K})$, for separate runs
+  as well as for an exchange. This is 0.2 for 19 changes and 0.1 for 75. If all logs together contain fewer than
+  six changes, no error is given.
+- **How much the logs differ.** A site can change its state all the time while the protein around it hardly ever
+  changes its shape. If the proton is bound more strongly in one shape than in another, the pKa is as uncertain
+  as the time spent in each shape. The replicas of an exchange then differ from one another, and so do
+  replicates. With a single run at each pH you cannot see this. Its error can be several times too small, and no
+  note says so.
 
-The burn-in is over when 40 % of the records at that pH are behind, and 40 % of the MD steps from the first of them to
-the last. A job that went on from the files of a killed one is part of the same run, though it made the last steps
-again, and it may have written a log of its own: a log that begins later than another is taken for one of a later job.
-If the first job at a pH failed and was started again, leave out what the failed one logged. It looks like a
-replicate, and a part of the burn-in would be averaged.
+If every job of an exchange wrote a separate log for each replica, the logs of one replica are found by the
+order of their names. Name them in the same way in every job, for example `job2_replica_0.pro`.
 
-The logs of replicates may be given together if the replicates wrote their records at the same steps, from the first one
-on, and each kept one log (or one for each replica of its exchange). Each then loses its own burn-in. If their records
-begin at different steps, or were written at different intervals, give the logs of one replicate at a time: a replicate
-that begins later is taken for a later job, and good records of a shorter one can be lost, or some of a burn-in kept,
-without a warning. The same holds where every job of a replicate wrote a log of its own: the steps do not tell which
-replicate a job went on with, and a warning says so.
+The burn-in at a pH is over after 40 % of the records at this pH and after 40 % of the MD steps from the first
+of them to the last. Both conditions have to be met.
 
-The same analysis runs from the command line ({ref}`the-protonica-command`):
+If a job was killed and another one continued from its files, both belong to the same run, although the last
+steps were made twice. The second job may have written a separate log. A log that begins later than another one
+is treated as the log of a later job. If the first job at a pH failed and was started again, leave out the log
+of the failed job. It looks like a replicate, and a part of the burn-in would be included in the average.
+
+You can analyze the logs of several replicates together under two conditions. The replicates have to write their
+records at the same steps, from the first one on, and each of them has to keep one log (or one for each replica
+of its exchange). The burn-in is then removed from each replicate.
+
+In all other cases, analyze one replicate at a time. If the records begin at different steps or have different
+intervals, a replicate that begins later is treated as a later job. Good records of a shorter replicate can then
+be lost, or a part of a burn-in can be kept, without a warning. If every job of a replicate wrote a separate
+log, the steps do not show which replicate a job continued. In this case a warning says so.
+
+You can run the same analysis from the command line ({ref}`the-protonica-command`):
 
 ```bash
 protonica analyze "results/*.pro" --out-prefix my_protein
 ```
 
-It prints the table, and writes the fractions (`my_protein_titration.csv`), the fits (`my_protein_pka.json`)
-and, with matplotlib, the curves. With logs of one or two pH values, too few for a pKa, it prints the fractions
-instead.
+This command prints the table. It also writes the fractions (`my_protein_titration.csv`), the fits
+(`my_protein_pka.json`) and, with matplotlib, the curves. One or two pH values are too few for a pKa, and the
+command then prints the fractions instead.
 
-Values from an experiment can stand beside the fitted ones. `curves.printTable({35: 6.2, 52: 3.7})`, or `--reference`
-with a JSON file that holds `{"35": 6.2, "52": 3.7}`, adds the deviation of each site, and their mean and root mean
-square. A pKa that is a guess, or rests on fewer than six changes, is left out of these and named below the table. A
-number stands for the residue in every chain. Where chains differ, name the chain as well: `("A", 52)` in
-Python, `"A:52"` in the file. With an insertion code the number is a text, `"52A"`.
+You can compare the fitted values with values from an experiment. Use `curves.printTable({35: 6.2, 52: 3.7})`,
+or the option `--reference` with a JSON file that contains `{"35": 6.2, "52": 3.7}`. The table then also shows
+the deviation of each site, and the mean absolute error and the root mean square error of all sites. A pKa that
+is only a guess, or that is based on fewer than six changes, is left out of these averages and named below the
+table.
 
-The last column of the table is a note, and a pKa with a note is not one to quote before you have looked at its curve. (A run is
-named by the pH that it was given. A pKa, and what it lies between, are corrected for the box.)
+A number stands for the residue with this number in every chain. If the chains differ, add the name of the
+chain, as `("A", 52)` in Python or `"A:52"` in the file. A number with an insertion code is written as text,
+`"52A"`.
 
-| The note says | because |
+The last column of the table is a note. If a pKa has a note, look at its curve before you quote the value. In
+the notes, a run is named by the pH that you gave it. A pKa, and the values between which it lies, are corrected
+for the box.
+
+| Note | Meaning |
 | --- | --- |
-| `all or nothing at every pH: the pKa is between 3.6 and 4.4` | no pH caught the site half way. Any curve through the gap fits as well, so there is no error and no Hill coefficient; run pH values in between |
-| `under-sampled at pH 4`, `still drifting at pH 4` | the fraction at a pH where the curve falls has that [verdict](#is-it-converged) |
-| `under-sampled: 12 changes of state in all logs` | in a replica exchange the swaps make transitions at a pH too, and so few of them were changes of the site's state |
-| `4 changes of state in all logs, too few for an error` | the pKa rests on a handful of accepted moves, and how far off it is cannot be told |
-| `no change of state in any log` | the fractions are those of the states that the runs began with, so no pKa is given |
-| `Hill n at its bound` | the points are steeper, or flatter, than any curve that is fitted (*n* from 0.1 to 5) |
-| `barely titrates in range`, `pKa outside sampled pH (extrapolated)` | the curve falls beyond the pH values that were run. The pKa is a guess, and has no error |
+| `all or nothing at every pH, so the pKa is between 3.6 and 4.4` | At every pH, the site was protonated or deprotonated nearly all the time. Every curve through the gap fits equally well, so there is no error and no Hill coefficient. Run pH values in between. |
+| `under-sampled at pH 4`, `still drifting at pH 4` | The fraction at a pH where the curve falls has this [verdict](#is-it-converged). |
+| `under-sampled, only 12 changes of state in all logs` | In a replica exchange, the swaps also cause transitions at a pH. Very few of these transitions were real changes of the state of the site. |
+| `4 changes of state in all logs, too few for an error` | The pKa is based on a handful of accepted moves, and its error is not known. |
+| `no change of state in any log` | The fractions are those of the states in which the runs began, so no pKa is given. |
+| `Hill n at its bound` | The points are steeper or flatter than any curve that is fitted (*n* from 0.1 to 5). |
+| `barely titrates in range`, `pKa outside sampled pH (extrapolated)` | The curve falls beyond the pH values of the runs. The pKa is a guess and has no error. |
 
 ### Is it converged?
 
-Three things to look at, in this order.
+Check three things, in this order:
 
 1. **Transitions.** Every site needs many protonation changes at the pH values near its pKa. The CSV file and
-   {class}`~protonica.analysis.TitrationCurves` report them for each site and pH, with a verdict: `UNDER-SAMPLED`
-   (fewer than 30 transitions), `STILL DRIFTING` (the first and the second half of the records, or two
-   replicates, differ by more than three times the error of the difference), or `equilibrated within error`.
-   A slow drift can hide in that error, so the last is no proof. Far from a site's pKa, few transitions are
-   expected and harmless, and the table's note does not count them.
-2. **Smooth curves.** The protonated fraction should fall monotonically with pH. A point out of line usually
-   means a slow conformational change; pH replica exchange is the cure.
-3. **Independent replicates.** The error bars of a single run measure the noise *within* that run, and
-   underestimate the real uncertainty. On lysozyme, two independent replica-exchange runs of 150 ns and 419 ns
+   {class}`~protonica.analysis.TitrationCurves` report them for each site and pH, with one of these verdicts:
+
+   - `UNDER-SAMPLED` means fewer than 30 transitions.
+   - `STILL DRIFTING` means that the first and the second half of the records, or two replicates, differ by more
+     than three times the error of the difference.
+   - `equilibrated within error` means that neither of these was found. This is no proof, because a slow drift
+     can hide in the error.
+
+   Far from the pKa of a site, few transitions are expected and do no harm. The note in the table does not count
+   them.
+2. **Smooth curves.** The protonated fraction should fall monotonically with pH. A point that is out of line
+   usually means a slow conformational change, and pH replica exchange is the remedy.
+3. **Independent replicates.** The error bars of a single run measure the noise *within* that run, and they
+   underestimate the real uncertainty. For lysozyme, two independent replica-exchange runs of 150 ns and 419 ns
    (with the {doc}`hybrid engine <hybrid-solvent>`) differed by 0.2 pKa units per site on average, and by 0.7 at
-   Asp48: one and a half times as much as their own error bars say. For numbers you intend to publish, run at
-   least two independent replicates and compare them, each analyzed on its own.
+   Asp48. This is one and a half times as much as their own error bars say. For numbers that you want to
+   publish, run at least two independent replicates, analyze each of them separately, and compare them.
 
 ### The raw log
 
-The protonation log is a crash-safe binary file, and its `.pro` extension is a convention rather than a
-requirement. {func}`~protonica.io.loadLog` reads the whole file into memory, whereas
-{func}`~protonica.io.iterRecords` streams it one record at a time for long runs:
+The protonation log is a binary file that survives a crash. Its extension `.pro` is a convention and not a
+requirement. {func}`~protonica.io.loadLog` reads the whole file into memory. For long runs,
+{func}`~protonica.io.iterRecords` reads one record at a time:
 
 ```python
 from protonica.io import loadLog
@@ -475,19 +544,21 @@ for res_id, meta in residues.items():
     print(meta["name"], meta["resSeq"], "->", series[:5])
 ```
 
-Each record carries the MD step, the simulation time, the pH, the protonation-state index of every
-site at that step, and, where it is known, by how many pH units the run comes out too high in its box
-(`"boxOffset"`, {ref}`protein-box-offset`). The indices are small integers whose meaning is specific to each residue. That
-mapping, and how to read or preset it, is the subject of {doc}`protonation-states`. The header
-additionally records the system name, the ionic strength, the temperature at which the run goes on once the
-reporter is appended (so append it after the system has been heated, not before), and, for each site, the residue
-name, chain, sequence number, the list of possible state indices, and the number of protons in each of these states.
+Each record contains the MD step, the simulation time, the pH, and the index of the protonation state of every
+site at that step. If the offset of the box is known, the record also contains it in pH units (`"boxOffset"`,
+see {ref}`protein-box-offset`). The indices are small integers, and their meaning is different for each residue.
+{doc}`protonation-states` explains what they mean and how to read or preset them.
+
+The header of the log contains the system name, the ionic strength, and the temperature at which the run
+continues once you have added the reporter. Add the reporter after you have heated the system, and not before.
+For each site, the header contains the residue name, the chain, the sequence number, the list of possible state
+indices, and the number of protons in each of these states.
 
 ### The protonation states of saved frames
 
-A trajectory file has no field for protonation states. A protonation log written at the trajectory's
-own interval lines up with its frames only as long as the two reporters were attached, and continued,
-together. To tie the states to the frames themselves, write the trajectory through a
+A trajectory file has no field for the protonation states. If you write a protonation log at the same interval
+as the trajectory, its records match the frames only as long as you add and continue both reporters together. To
+connect the states to the frames themselves, write the trajectory through a
 {class}`~protonica.reporters.FrameLogReporter`:
 
 ```python
@@ -495,17 +566,18 @@ simulation.reporters.append(FrameLogReporter(XTCReporter("traj.xtc", 5000),
                                              "traj.frames.pro"))
 ```
 
-A run that goes on with both files gives `append=True` to both:
+If you continue a run with both files, pass `append=True` to both reporters:
 
 ```python
 simulation.reporters.append(FrameLogReporter(XTCReporter("traj.xtc", 5000, append=True),
                                              "traj.frames.pro", append=True))
 ```
 
-The wrapped reporter writes the trajectory as it always does, and each time it writes a frame, one
-record goes to the frame log `traj.frames.pro`. The file has the format of the protonation log and is
-read the same way, so `loadLog("traj.frames.pro")["records"][i]` holds the step, time, pH and states
-of frame `i`. Attach the reporter after the pH is set: like the protonation log, the frame log is
-opened when the simulation first takes a step with the reporter attached, and a simulation without a
-pH is refused there. In a pH replica-exchange run the same file is what sorts the frames by pH, as
-described in {doc}`replica-exchange`.
+The trajectory reporter writes its file as usual. Each time it writes a frame, one record is added to the frame
+log `traj.frames.pro`. The frame log has the same format as the protonation log, and you read it with the same
+functions. `loadLog("traj.frames.pro")["records"][i]` therefore contains the step, the time, the pH and the
+states of frame `i`.
+
+Add this reporter after you have set the pH. Like the protonation log, the frame log is opened when the
+simulation takes its first step with the reporter, and a simulation without a pH is refused at that point. In a
+pH replica exchange, the same file is used to sort the frames by pH, as described in {doc}`replica-exchange`.

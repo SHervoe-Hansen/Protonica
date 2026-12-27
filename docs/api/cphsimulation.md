@@ -8,7 +8,7 @@
 
 ## The statistics of the moves
 
-{meth}`~protonica.cphsimulation.CpHSimulation.getTitrationStatistics` returns them.
+{meth}`~protonica.cphsimulation.CpHSimulation.getTitrationStatistics` returns an object of this class.
 
 ```{eval-rst}
 .. autoclass:: protonica.titration.TitrationStatistics

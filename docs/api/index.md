@@ -1,8 +1,9 @@
 # API reference
 
-What a script is written with, by task, from the docstrings of the package. The classes come with
-`from protonica import *`; a function is imported from its module, which its page names. What these are built
-from is described under {doc}`../internals/index`.
+These pages describe the classes and functions that you use in a script. They are sorted by task, and their text
+comes from the docstrings of the package. The {doc}`most important names <protonica>` are available after
+`from protonica import *`. Everything else has to be imported from its module, which is named on its page. The
+modules from which all of this is built are described under {doc}`../internals/index`.
 
 ```{toctree}
 :maxdepth: 1

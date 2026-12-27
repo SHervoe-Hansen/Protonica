@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 428" role="img" aria-labelledby="proton-places-title proton-places-desc"
      style="max-width: 100%; height: auto" fill="currentColor" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
-  <title id="proton-places-title">The protonation states of aspartate and histidine: which of the protons are real in each</title>
-  <desc id="proton-places-desc">Two rows of drawings. Above, the carboxyl group of aspartate in its five states. It has four places for a proton: on OD2 and on OD1, each syn, towards the other oxygen, and anti, away from it. In state 0 none of the four protons is real. In state 1 the one on OD2, syn; in state 2 the one on OD2, anti; in state 3 the one on OD1, syn; in state 4 the one on OD1, anti. Below, the ring of histidine in its three states. In state 0, HIP, the protons on both nitrogens are real; in state 1, HID, the one on ND1; in state 2, HIE, the one on NE2.</desc>
+  <title id="proton-places-title">The protonation states of aspartate and histidine, with the protons that are present in each state</title>
+  <desc id="proton-places-desc">Two rows of drawings. The upper row shows the carboxyl group of aspartate in its five states. There are four positions for a proton. Each of the oxygens OD2 and OD1 has a syn position, which points toward the other oxygen, and an anti position, which points away from it. In state 0, none of the four protons has a charge. The charged proton is at OD2 syn in state 1, at OD2 anti in state 2, at OD1 syn in state 3 and at OD1 anti in state 4. The lower row shows the ring of histidine in its three states. In state 0 (HIP), the protons on both nitrogens have a charge. In state 1 (HID) only the proton on ND1 has one, and in state 2 (HIE) only the proton on NE2.</desc>
   <text x="8.0" y="18.0" font-size="14" text-anchor="start" font-weight="700">Aspartate, <tspan font-family="ui-monospace, Menlo, Consolas, monospace">AS4</tspan></text>
-  <text x="8.0" y="35.0" font-size="12.5" text-anchor="start" opacity="0.85">Four places for one proton. Glutamate has the same.</text>
+  <text x="8.0" y="35.0" font-size="12.5" text-anchor="start" opacity="0.85">Four positions for one proton, as in glutamate.</text>
   <line x1="76.0" y1="141.9" x2="76.0" y2="112.0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
   <line x1="76.0" y1="112.0" x2="58.3" y2="102.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
   <line x1="73.7" y1="105.2" x2="60.6" y2="98.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="3 3"/>
@@ -96,7 +96,7 @@
   <text x="684.0" y="182.0" font-size="13" text-anchor="middle"><tspan font-weight="700">4</tspan> ASH</text>
   <text x="684.0" y="198.0" font-size="12" text-anchor="middle" opacity="0.85">on OD1, anti</text>
   <text x="8.0" y="236.0" font-size="14" text-anchor="start" font-weight="700">Histidine, <tspan font-family="ui-monospace, Menlo, Consolas, monospace">HIP</tspan></text>
-  <text x="8.0" y="253.0" font-size="12.5" text-anchor="start" opacity="0.85">Two protons, or one on either nitrogen.</text>
+  <text x="8.0" y="253.0" font-size="12.5" text-anchor="start" opacity="0.85">Two protons, or one on one of the nitrogens.</text>
   <line x1="76.0" y1="352.4" x2="94.4" y2="339.0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
   <line x1="101.7" y1="321.5" x2="93.9" y2="297.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
   <line x1="93.9" y1="297.4" x2="72.7" y2="297.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
@@ -157,6 +157,6 @@
   <text x="486" y="309.6" font-size="10" font-weight="700" text-anchor="middle" fill="#ffffff">H</text>
   <text x="504.0" y="310.0" font-size="12.5" text-anchor="start">a proton of this state</text>
   <circle cx="486" cy="334" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
-  <text x="504.0" y="338.0" font-size="12.5" text-anchor="start">one that this state lacks: the atom is</text>
-  <text x="504.0" y="354.0" font-size="12.5" text-anchor="start">there, and has no charge</text>
+  <text x="504.0" y="338.0" font-size="12.5" text-anchor="start">a proton that this state lacks, whose atom</text>
+  <text x="504.0" y="354.0" font-size="12.5" text-anchor="start">is present but has no charge</text>
 </svg>

@@ -1,20 +1,23 @@
 # Theory
 
-The method behind Protonica: how a protonation-state change is proposed, switched, and accepted, and how
-the reference free energies are calibrated.
+These pages derive the method behind Protonica. They explain how a change of the protonation state is proposed,
+switched, and accepted or rejected, and how the reference free energies are calibrated.
 
-The {doc}`semi-grand ensemble <semi-grand-ensemble>` sets up the distribution that constant-pH
-molecular dynamics samples, and the {doc}`acceptance criterion <acceptance-criterion>` derives the test
-that keeps the sampling exact. {doc}`NCMC switching <ncmc-switching>` replaces the instantaneous
-titration with a nonequilibrium switch, and the full {doc}`detailed-balance argument
-<ncmc-detailed-balance>` is given for the deterministic switch used here. The two pages that follow
-concern how that switch is realized in practice. {doc}`Parameter offsets <parameter-offsets>` describes
-the mechanism that delivers the switching parameter to the engine and why the delivery is exact,
-whereas {doc}`finite precision <finite-precision>` examines what floating-point arithmetic and the
-chaotic nature of molecular dynamics do to the idealized argument. {doc}`Move selection
-<move-selection>` covers which changes are proposed, and {doc}`reference free energies
-<dgref-calibration>` how the quantities the criterion requires are obtained. {doc}`The ff19SB parameters
-<ff19sb-parameters>` says where the charges and terms of the constant-pH ff19SB come from.
+- The {doc}`semi-grand ensemble <semi-grand-ensemble>` is the distribution that constant-pH molecular dynamics
+  samples.
+- The {doc}`acceptance criterion <acceptance-criterion>` is the test that keeps this sampling exact.
+- {doc}`NCMC switching <ncmc-switching>` replaces the instantaneous titration with a nonequilibrium switch. A
+  separate page gives the full {doc}`detailed-balance argument <ncmc-detailed-balance>` for the deterministic
+  switch that Protonica uses.
+- {doc}`Parameter offsets <parameter-offsets>` are the mechanism that delivers the switching parameter to the
+  engine. The page also explains why this delivery is exact.
+- {doc}`Finite precision <finite-precision>` describes how floating-point arithmetic and the chaotic nature of
+  molecular dynamics affect the idealized argument.
+- {doc}`Move selection <move-selection>` explains which changes are proposed.
+- The {doc}`reference free energies <dgref-calibration>` are needed for the acceptance criterion. This page
+  explains how they are obtained.
+- {doc}`The ff19SB parameters <ff19sb-parameters>` describes where the charges and the other terms of the
+  constant-pH ff19SB come from.
 
 ```{toctree}
 :maxdepth: 1

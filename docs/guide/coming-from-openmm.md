@@ -1,101 +1,115 @@
 # Coming from OpenMM
 
-A Protonica script is an OpenMM script. The force field, the modeller and the simulation are subclasses of
-OpenMM's, with `CpH` in front of their names, and everything else in the script is OpenMM's own. This page lists
-what differs; {doc}`../quickstart` shows it in one piece.
+A Protonica script is an OpenMM script. The force field, the modeller and the simulation are subclasses of the
+classes in OpenMM, with `CpH` in front of their names. Everything else in the script comes from OpenMM itself.
+This page lists the differences, and {doc}`../quickstart` shows them in one script.
 
 | For | In OpenMM | With Protonica |
 |---|---|---|
 | Import | `from openmm.app import *` | `from protonica import *` as well |
 | Force field | `ForceField("amber14-all.xml", ...)` | `CpHForceField("amber10-constph.xml", "tip3p.xml")` |
 | Hydrogens | `addHydrogens(forcefield)` | `addTitratableHydrogens(forcefield)` |
-| Solvent, `System` | `addSolvent(...)`, `createSystem(...)` | the same; ions need a file of their own (below) |
+| Solvent, `System` | `addSolvent(...)`, `createSystem(...)` | the same, but ions need a separate file (below) |
 | Titration sites | | `modeller.getTitrationSites()`, after the last change to the structure |
-| Integrator | `LangevinMiddleIntegrator(...)` | the same; no other kind is taken |
+| Integrator | `LangevinMiddleIntegrator(...)` | the same, or the one that `createCpHMDIntegrator()` returns |
 | Simulation | `Simulation(topology, system, integrator)` | `CpHSimulation(topology, system, integrator, sites, pH=7.0)` |
-| Dynamics | `simulation.step(n)` | the same: it never changes a protonation state |
+| Dynamics | `simulation.step(n)` | the same, and it never changes a protonation state |
 | Titration | | `simulation.titrate()`, one sweep over the sites |
 | Both | | `simulation.run(n)`, `n` steps with a sweep every `titrationInterval` |
-| By the clock | `simulation.runForClockTime(time)` | the same, and it titrates as `run` does |
+| Clock time | `simulation.runForClockTime(time)` | the same, and it titrates as `run` does |
 | Trajectory | `XTCReporter(file, interval)` | the same |
 | Protonation states | | `ProtonationReporter(file, interval)` |
 | Restart | `saveCheckpoint`, `saveState`, `loadCheckpoint`, `loadState`, `state=` | the same, with the protonation states |
 | Replica exchange | | `PHReplicaExchange(simulation, ladder)` |
 | Analysis | | `TitrationCurves.fromLogs(files)`, or `protonica analyze files` in a shell |
 
-## What to know about each
+## The differences in detail
 
-**Force field.** The protonation states of a residue are declared in the force field's XML file, so a constant-pH
-force field is a file of its own: `amber10-constph.xml`, or `ff19SB-constph.xml`. `CpHForceField` finds them by
-name, together with the files that OpenMM brings. The free energies that belong to them are calibrated for a
-combination of force field and water ({doc}`force-fields`, {doc}`calibration`).
+**Force field.** The protonation states of a residue are declared in the XML file of the force field. A
+constant-pH force field is therefore a separate file, either `amber10-constph.xml` or `ff19SB-constph.xml`.
+`CpHForceField` finds these files by name, together with OpenMM's own files. The free energies that belong to
+them are calibrated for one combination of force field and water ({doc}`force-fields`, {doc}`calibration`).
 
-**Ions.** OpenMM's `tip3p.xml` holds water alone. A box that gets ions needs one file more,
-`CpHForceField("amber10-constph.xml", "tip3p.xml", "ions_jc_tip3p.xml")`, and `addSolvent` adds them unless it is told
-`neutralize=False`. Without the file, `createSystem` stops at the first of them (`No template found for residue ...
-(CL)`). The files of OpenMM's `amber14/` and `amber19/` folders hold water and ions together. They go with
-`ff19SB-constph.xml` and not with `amber10-constph.xml`: both have a residue template called `CE`, a nucleotide in the
-one and the cerium ion in the other, and OpenMM refuses to load a name twice.
+**Ions.** The file `tip3p.xml` of OpenMM contains only water. A box with ions needs one more file,
+`CpHForceField("amber10-constph.xml", "tip3p.xml", "ions_jc_tip3p.xml")`. `addSolvent` adds ions unless you pass
+`neutralize=False`. Without the file for the ions, `createSystem` stops at the first of them
+(`No template found for residue ... (CL)`).
 
-**Hydrogens.** `addTitratableHydrogens` adds the hydrogens of the whole structure, so it takes the place of
-`addHydrogens`. Every residue that the force field has states for titrates, or those named with
-`residues=["ASP", "GLU"]`. A titratable residue holds the protons of all its states at once, and those that a
-state lacks are there without a charge. (An aspartate has four, at the places where one can bind.) The number of
-atoms therefore never changes. `pH=` says in which state each site starts, that of pH 7.0 if it is not given; the
-pH of the simulation is set on the simulation.
+The files in the folders `amber14/` and `amber19/` of OpenMM contain both water and ions. You can use them with
+`ff19SB-constph.xml`, but not with `amber10-constph.xml`. Both amber10 and these files have a residue template
+with the name `CE`. It is a nucleotide in amber10 and the cerium ion in OpenMM's files, and OpenMM refuses
+to load the same name twice.
 
-**Solvent.** The water is explicit. A `System` with an implicit solvent (`implicit/obc2.xml` among the files, say) is
-refused, because a titration move does not switch the charges that its generalized Born force holds. A box whose sites
-titrate has no fixed net charge, so it is not exactly neutral at every moment, whatever ions it is given. `neutralize=False` leaves the whole charge to the uniform background of Ewald's method,
-as the reference energies were calibrated ({doc}`net-charge`). `addSolvent` also takes `model="opc"` and
-`model="opc3"`, which OpenMM has no box for.
+**Hydrogens.** `addTitratableHydrogens` adds the hydrogens of the whole structure, so it replaces
+`addHydrogens`. By default, all residues that have states in the force field titrate, except for nucleotides.
+With `residues=["ASP", "GLU"]`, only the residues with these names titrate.
 
-**The `System`** needs `nonbondedMethod=PME`, as most boxes of water have it. The bundled free energies are for a lattice
-sum, and `createSystem` makes a `System` without one if it is not told ({doc}`titration-settings`).
+A titratable residue has the protons of all its states at the same time, and the protons that are missing in a
+state have no charge. An aspartate, for example, has four protons, one at each place where a proton can bind.
+The number of atoms therefore never changes. The argument `pH=` sets the state in which each site starts, and
+its default is 7.0. You set the pH of the simulation on the simulation itself.
 
-**Titration sites.** A site holds the indices of its atoms. Take the sites once the solvent is in, and make the
-simulation with the same topology. They hold the protonation states too, so every simulation gets sites of its own,
-as it gets a `System` and an integrator of its own: call `modeller.getTitrationSites()` again for a second one.
+**Solvent.** The water is explicit. A `System` with an implicit solvent is refused, for example if
+`implicit/obc2.xml` is among the files. The reason is that a titration move does not switch the charges in the
+Generalized Born force of such a `System`.
 
-**Integrator.** The `LangevinMiddleIntegrator` of the script runs the dynamics, and `simulation.integrator` is that
-object. `integrator.setTemperature(...)` heats the system as usual, and the titration moves follow its temperature and
-its step size. What carries the moves out is an integrator beside it, in `simulation.compoundIntegrator`.
+When the sites of a box titrate, its net charge changes. The box is therefore not exactly neutral at every
+moment, whatever ions you give it. With `neutralize=False`, the whole charge is left to the uniform background
+of the Ewald method, as in the calibration of the reference energies ({doc}`net-charge`). `addSolvent` also
+accepts `model="opc"` and `model="opc3"`, for which OpenMM has no box.
 
-**Simulation.** What follows the sites is given by keyword, `platform=` and `platformProperties=` as well. A GPU
-computes in mixed precision unless `platformProperties=` name another. (OpenMM's default is single precision, but a
-titration move is decided on small differences between large energies: {ref}`why <platform-and-precision>`.)
+**The `System`** needs `nonbondedMethod=PME`, which is the usual choice for a box of water. The bundled free
+energies are for a lattice sum, and `createSystem` makes a `System` without one by default
+({doc}`titration-settings`).
 
-**Running.** `step(n)` stays what it is in OpenMM, so a script can equilibrate with it as before. `run(n)`
-titrates. The sweeps come at the multiples of `titrationInterval` in the simulation's step count, wherever a call
-begins ({doc}`running-cphmd`).
+**Titration sites.** A site contains the indices of its atoms. Get the sites after you have added the solvent,
+and build the simulation with the same topology. The sites also contain the protonation states. Every simulation
+therefore needs its own sites, as it needs its own `System` and its own integrator. For a second simulation,
+call `modeller.getTitrationSites()` again.
 
-**A barostat** and `AndersenThermostat` are added to the `System` as always. They rest while a titration move is
-carried out.
+**Integrator.** The `LangevinMiddleIntegrator` of your script runs the dynamics, and `simulation.integrator` is
+this object. You can heat the system with `integrator.setTemperature(...)` as usual, because the titration moves
+follow the temperature and the step size of this integrator. The moves themselves are carried out by a second
+integrator. Both are in `simulation.compoundIntegrator`.
 
-**Reporters** write during the dynamics, before the sweep of the same step. A trajectory has no place for
-protonation states or for the pH; `FrameLogReporter(XTCReporter(file, interval), log)` writes them beside it, frame
-by frame.
+**Simulation.** All arguments after the sites are given by keyword, including `platform=` and
+`platformProperties=`. On a GPU the simulation uses mixed precision, unless you choose another one in
+`platformProperties=`. The default of OpenMM is single precision, but a titration move is decided on small
+differences between large energies. {doc}`running-cphmd` explains {ref}`why <platform-and-precision>` this
+matters.
 
-**Restarting.** The files hold the protonation state of every site. They do not hold the pH, which is given to the
-new simulation.
+**Running.** `step(n)` does the same as in OpenMM, so you can equilibrate with it as before. `run(n)` also
+titrates. It makes a sweep whenever the step count of the simulation is a multiple of `titrationInterval`, no
+matter where a call begins ({doc}`running-cphmd`).
 
-**Random numbers.** `CpHSimulation(..., seed=1)` seeds the dynamics and the titration together
-({doc}`titration-settings`). Without it the simulation draws a seed and keeps it in `simulation.seed`.
+**A barostat** or an `AndersenThermostat` is added to the `System` as always. Both are inactive during a
+titration move.
 
-**Units.** A quantity goes in, or a bare number in OpenMM's default unit, as everywhere in OpenMM. What Protonica's own
-methods return is a plain number, in the unit that their description names.
+**Reporters** write during the dynamics, before the sweep of the same step. A trajectory file has no place for
+the protonation states or the pH. With `FrameLogReporter(XTCReporter(file, interval), log)`, they are written to
+a separate log, with one record for each frame.
 
-## What OpenMM has no counterpart for
+**Restarting.** The files contain the protonation state of every site. They do not contain the pH, so you have
+to give it to the new simulation.
 
-The states and the energies that a move is decided with are read and changed on the simulation:
+**Random numbers.** `CpHSimulation(..., seed=1)` sets the seed of the dynamics and of the titration together
+({doc}`titration-settings`). Without this argument, the simulation draws a seed and stores it in
+`simulation.seed`.
+
+**Units.** You can pass a quantity, or a plain number in OpenMM's default unit, as everywhere in OpenMM.
+Protonica's methods return plain numbers. Their descriptions give the unit.
+
+## Functions without a counterpart in OpenMM
+
+The simulation has methods to read and change the protonation states and the energies that decide a move:
 
 ```python
 simulation.getProtonationStates(asNames=True)     # ["ASP", "HID", ...], one for each site
-simulation.setProtonationState(0, "ASH")          # of the first site
+simulation.setProtonationState(0, "ASH")          # for the first site
 simulation.getTitrationStatistics()               # moves tried and accepted
 simulation.getReferenceEnergy("AS4")              # kJ/mol
 simulation.getReferencePKa("AS4")
 ```
 
-How a titration move is carried out is chosen with two objects, `engine=NCMCEngine(...)` and
-`moveSet=MoveSet(...)`; {doc}`titration-settings` describes both.
+Two objects control how a titration move is carried out, `engine=NCMCEngine(...)` and `moveSet=MoveSet(...)`.
+{doc}`titration-settings` describes both.
