@@ -892,14 +892,14 @@ class CpHSimulation(Simulation):
 
     Collaborators, each owning one concern:
 
-    * :attr:`protonation` -- :class:`~protonica.protonation.ProtonationController`, writes
+    * ``protonation`` -- :class:`~protonica.protonation.ProtonationController`, writes
       protonation-state parameter changes into the Context.
-    * :attr:`titration` -- :class:`~protonica.titration.TitrationManager`, the Monte Carlo
+    * ``titration`` -- :class:`~protonica.titration.TitrationManager`, the Monte Carlo
       driver that proposes and accepts/rejects each NCMC titration move.
-    * :attr:`nonbondedForce` -- the system's ``NonbondedForce``, whose per-particle and
+    * ``nonbondedForce`` -- the system's ``NonbondedForce``, whose per-particle and
       scaled 1-4 parameters the switching protocol interpolates.
 
-    Reporters attached to :attr:`reporters` write during the dynamics, exactly as for a plain
+    Reporters attached to ``reporters`` write during the dynamics, exactly as for a plain
     :class:`~openmm.app.Simulation`; at a step where a report and a sweep fall together the
     report comes first. The protonation states are recorded by one of them, a
     :class:`~protonica.reporters.ProtonationReporter`, in a crash-safe log. A trajectory file
@@ -932,7 +932,7 @@ class CpHSimulation(Simulation):
             ``LangevinMiddleIntegrator``. The simulation puts it into a compound integrator
             (:attr:`compoundIntegrator`) beside the propagator of the switches, which takes over
             its step size, constraint tolerance, force groups and random number seed. It stays the
-            script's, as :attr:`integrator`, and what is set on it later is in force, as in OpenMM:
+            script's, as ``integrator``, and what is set on it later is in force, as in OpenMM:
             the temperature, the friction, the step size and the tolerance for the dynamics from
             the next step on and for the titration from the next sweep on. Its force groups are set
             before the simulation is made, because the program of the switches is written for them.
@@ -2220,7 +2220,7 @@ class CpHSimulation(Simulation):
         following ``run(1500)`` at 2000, 2500 and 3000, and a run continued from a checkpoint
         falls into the same cadence.
 
-        Reporters attached to :attr:`reporters` write inside ``step()``, as for any OpenMM
+        Reporters attached to ``reporters`` write inside ``step()``, as for any OpenMM
         simulation, so at a multiple of the interval they write first and the sweep follows: a
         trajectory frame and a protonation record written at one step describe one instant, the
         protonation states as they stood before that step's sweep.

@@ -13,6 +13,8 @@ import os
 import re
 import sys
 
+from sphinx.ext.intersphinx import InventoryAdapter
+
 sys.path.insert(0, os.path.abspath(".."))
 
 # -- Project information ------------------------------------------------------------------------
@@ -77,6 +79,12 @@ intersphinx_mapping = {
     "openmm": ("http://docs.openmm.org/latest/api-python/", None),
 }
 
+# -- Names that lead nowhere ----------------------------------------------------------------------
+# Every reference to a function, a method, an attribute or a constant has to have an entry that it leads to, and so has every
+# class of Protonica and OpenMM. The words in the types of a docstring are references as well ("optional", "sequence").
+nitpicky = True
+nitpick_ignore_regex = [("py:class", r"(?!(openmm|protonica)\.).*")]
+
 # -- HTML output --------------------------------------------------------------------------------
 html_theme = "furo"
 html_title = "Protonica"
@@ -132,6 +140,30 @@ def _keep_attribute_sentences(app, what, name, obj, options, lines):
         lines[first:first + 1] = [lines[first][:colon.start()] + "\\", lines[first][colon.start():]]
 
 
+# -- OpenMM's classes by the names they are imported by --------------------------------------------
+# OpenMM's documentation lists a class under the module it is written in (openmm.app.simulation.Simulation), and everybody
+# calls it by the name it is imported by (openmm.app.Simulation). Such a name is looked up as the one that OpenMM lists.
+_openmm_listed = {}
+
+
+def _openmm_name_as_listed(app, env, node, contnode):
+    if node.get("refdomain") != "py" or not node.get("reftarget", "").startswith("openmm."):
+        return None
+    if not _openmm_listed:
+        for kind, names in InventoryAdapter(env).named_inventory.get("openmm", {}).items():
+            for name in (names if kind.startswith("py:") else ()):
+                parts = name.split(".")
+                first = next((i for i, part in enumerate(parts) if part[:1].isupper()), None)     # the class
+                if first is not None:
+                    package = parts[:2] if parts[1] in ("app", "unit") else parts[:1]
+                    _openmm_listed[".".join(package + parts[first:])] = name
+    if not _openmm_listed:                      # OpenMM's list was not to be had, which has been told of once
+        return contnode
+    node["reftarget"] = _openmm_listed.get(node["reftarget"], node["reftarget"])
+    return None                                 # (intersphinx, which comes next, makes the link)
+
+
 def setup(app):
+    app.connect("missing-reference", _openmm_name_as_listed, priority=400)              # before intersphinx's 500
     app.connect("autodoc-process-docstring", _trim_module_license)
     app.connect("autodoc-process-docstring", _keep_attribute_sentences, priority=400)   # before Napoleon's 500

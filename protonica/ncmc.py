@@ -503,7 +503,7 @@ class NCMCDriver:
     (on a deterministic platform, to round-off), but the first costs three fewer force/energy
     evaluations per segment, because the two potential energies the work needs are the evaluations
     the propagation performs rather than three extra ones. See
-    :func:`protonica.integrator._createNCMCPropagator`.
+    ``protonica.integrator._createNCMCPropagator``.
     """
 
     propagationKernel: PropagationKernel = field(default_factory=PropagationKernel)
@@ -684,7 +684,7 @@ class NCMCDriver:
 
         Same protocol as :meth:`run`'s loop -- propagate, perturb at fixed coordinates and
         accumulate ``U_new - U_old`` as work, propagate at the new lambda -- but expressed as the
-        propagator's program (see :func:`protonica.integrator._createNCMCPropagator`), so the energies the work
+        propagator's program (see ``protonica.integrator._createNCMCPropagator``), so the energies the work
         needs are the force evaluations the propagation performs rather than three extra ones per
         segment. Every guarantee of the host-driven path is preserved: the barostat and thermostat
         stay suspended, the structural-sampling integrator and the context clock are restored on

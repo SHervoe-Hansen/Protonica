@@ -13,7 +13,7 @@ the exact time reversal of the forward one (see :data:`SEGMENT_ORDER_SYMMETRIC`)
 written for one propagation length, one segment order and one set of switching globals, so
 :class:`~protonica.cphsimulation.CpHSimulation` builds it, through :func:`rebuildWithNCMCSwitch`, once
 the sites and the protocol are both settled; what :func:`createCpHMDIntegrator` returns is the plain
-propagator. See :func:`_createNCMCPropagator`, and "Delivering the switch: parameter offsets" in the
+propagator. See ``_createNCMCPropagator``, and "Delivering the switch: parameter offsets" in the
 theory documentation (``docs/theory/parameter-offsets.md``) for what that costs and buys.
 
 This software is part of the Protonica project, which provides a Python-based
@@ -98,7 +98,7 @@ NCMC_STEPS_PER_SEGMENT_VARIABLE = "ncmc_steps_per_segment"
 NCMC_FRICTION_VARIABLE = "ncmc_friction"
 
 #: Integrator global variable counting the propagation steps a STEPPED program has begun (one per
-#: ``step()`` call; see ``stepped`` in :func:`_createNCMCPropagator`). Its presence marks such a program.
+#: ``step()`` call; see ``stepped`` in ``_createNCMCPropagator``). Its presence marks such a program.
 NCMC_SUBSTEP_VARIABLE = "ncmc_substep"
 
 #: Integrator global variable holding the number of propagation steps in a stepped program's switch,
@@ -130,7 +130,7 @@ SEGMENT_ORDER_SYMMETRIC = "symmetric"
 #: earlier runs.
 SEGMENT_ORDER_PERTURB_FIRST = "perturb-first"
 
-#: The segment orders :func:`_createNCMCPropagator` and :class:`~protonica.ncmc.PropagationKernel` accept.
+#: The segment orders ``_createNCMCPropagator`` and :class:`~protonica.ncmc.PropagationKernel` accept.
 SEGMENT_ORDERS = (SEGMENT_ORDER_SYMMETRIC, SEGMENT_ORDER_PERTURB_FIRST)
 
 
@@ -188,8 +188,8 @@ def _deltaVariable(globalName: str) -> str:
     return f"{globalName}_delta"
 
 
-# Residue names treated as solvent water. Everything else is "solute" for the purposes of
-# selectFrozenAtoms(topology, "solute"); extend if a force field uses another water name.
+#: Residue names treated as solvent water. Everything else is "solute" for the purposes of
+#: ``selectFrozenAtoms(topology, "solute")``; extend if a force field uses another water name.
 WATER_RESIDUE_NAMES = frozenset({
     "HOH", "WAT", "H2O", "SOL", "TIP", "TIP3", "TIP4", "TIP5",
     "SPC", "SPCE", "T3P", "T4P", "T5P", "TIP3P", "TIP4P", "TIP5P",
@@ -233,7 +233,7 @@ def createCpHMDIntegrator(
           has rebuilt it for the protocol in force (see :func:`rebuildWithNCMCSwitch`): it
           advances the switching sites' global parameters and accumulates the protocol work on
           the device, so one ``step()`` is one segment (see
-          :func:`_createNCMCPropagator`). As returned from here it is the plain propagator, one
+          ``_createNCMCPropagator``). As returned from here it is the plain propagator, one
           ``step()`` per MD step.
         - Carries a per-DOF ``mobile`` freeze mask (default: all mobile). Pinning atoms
           via :func:`setFrozenAtoms` holds them fixed for the whole switch so only the
@@ -241,7 +241,7 @@ def createCpHMDIntegrator(
           unaffected.
         - Deliberately omits ``addUpdateContextState``, so neither a barostat nor an
           Andersen thermostat can act during a switch (see the note under
-          :func:`_createNCMCPropagator`).
+          ``_createNCMCPropagator``).
         - Constraint tolerance can be configured.
 
     Parameters
@@ -271,7 +271,7 @@ def createCpHMDIntegrator(
     virtualSites : bool, default=False
         Write the switching program one propagation step per ``step()`` call, as a System with
         virtual sites needs on a platform that places them only at the end of a call
-        (:func:`steppedSwitchNeeded`; ``stepped`` in :func:`_createNCMCPropagator`).
+        (:func:`steppedSwitchNeeded`; ``stepped`` in ``_createNCMCPropagator``).
     propagatorFriction : openmm.unit.Quantity, optional
         Make the propagator a Langevin one (the LFMiddle discretization of index 0, at
         ``langevinTemperature``) with this friction, acting on the mobile degrees of freedom only.
@@ -674,7 +674,7 @@ class OnDeviceSwitch(NamedTuple):
     #: The segment order the program was built with, one of :data:`SEGMENT_ORDERS`.
     segmentOrder: str
     #: Whether the program takes one propagation step per ``step()`` call (``stepped`` in
-    #: :func:`_createNCMCPropagator`, for Systems with virtual sites) rather than one segment.
+    #: ``_createNCMCPropagator``, for Systems with virtual sites) rather than one segment.
     stepped: bool = False
 
     def calls(self, numSegments: int) -> int:
@@ -697,7 +697,7 @@ def hasVirtualSites(system: Any) -> bool:
 def steppedSwitchNeeded(system: Any, platform: Any = None) -> bool:
     """
     Whether the NCMC switch over ``system`` must be the stepped program (``stepped`` in
-    :func:`_createNCMCPropagator`): the System has virtual sites, and ``platform`` places them only at
+    ``_createNCMCPropagator``): the System has virtual sites, and ``platform`` places them only at
     the end of a ``step()`` call (:data:`LATE_VIRTUAL_SITE_PLATFORMS`) or is not named -- OpenMM then
     chooses, and the stepped program is exact on every platform.
     """
@@ -796,7 +796,7 @@ def rebuildWithNCMCSwitch(compoundIntegrator: Any,
     virtualSites : bool, default=False
         Write the program one propagation step per call, as a System with virtual sites needs on a
         platform that places them late (:func:`steppedSwitchNeeded`; ``stepped`` in
-        :func:`_createNCMCPropagator`).
+        ``_createNCMCPropagator``).
     system : openmm.System, optional
         The System the integrator will run. An ``AndersenThermostat`` in it shares the integrators'
         random number seed (:func:`compoundRandomSeed`).
@@ -1197,7 +1197,7 @@ def armNCMCSwitch(ncmcIntegrator: Any,
     ``addComputeGlobal`` steps replay -- ``value(lam) = start + lam*delta`` -- then zeroes the work
     accumulator and the segment counter and sets the switch length. After this the switch is
     ``numSegments`` steps of the compound integrator, or ``numSegments * stepsPerSegment + 1`` for a
-    stepped program (:meth:`OnDeviceSwitch.calls`); :meth:`protonica.ncmc.NCMCDriver._run_on_device`
+    stepped program (:meth:`OnDeviceSwitch.calls`); ``NCMCDriver._run_on_device``
     does exactly that.
 
     Parameters

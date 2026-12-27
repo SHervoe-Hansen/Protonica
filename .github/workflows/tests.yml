@@ -39,7 +39,7 @@ jobs:
           cache-environment: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
       - run: pytest
 
-  # The documentation, made as Read the Docs makes it, but with every warning an error: a link to a page that is not
+  # The documentation, made as Read the Docs makes it, but with every warning an error: a name or a page that is not
   # there is one. (So is a list of names that docs.python.org, numpy.org or docs.openmm.org does not hand out when it
   # is asked: then run the job again.)
   docs:

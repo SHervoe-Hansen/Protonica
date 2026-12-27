@@ -160,7 +160,7 @@ class CrooksTest:
         Parameters
         ----------
         titrationInterval : int, optional
-            The steps between two sweeps, as :class:`~protonica.CpHSimulation` takes it. This and the next two are those of the simulation that was
+            The steps between two sweeps, as :class:`~protonica.cphsimulation.CpHSimulation` takes it. This and the next two are those of the simulation that was
             tested, unless the switch is for another one.
         timestep : openmm.unit.Quantity or float, optional
             The length of these steps; a bare number is in ps.

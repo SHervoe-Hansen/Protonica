@@ -249,8 +249,6 @@ class ProtonationState:
         their names), assigned by :func:`protonica.titration.assignMacrostates`. Left ``None`` when unassigned, in
         which case the move base falls back to grouping by :attr:`protonCount`.
 
-        See Also
-        --------
         This is the degeneracy key only; :attr:`protonCount` remains the stoichiometry
         used for the pH bias and for proton-transfer targeting.
     source : str, optional

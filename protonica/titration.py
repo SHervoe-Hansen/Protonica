@@ -582,7 +582,7 @@ class TitrationManager:
         (PairTransferMove's ``log_q`` has no term for it).
 
         With ``freeze=None`` nothing is pinned and that last argument lapses, so a transfer may
-        not be proposed; :meth:`_checkProposalsAgainstFreeze` enforces it on every sweep.
+        not be proposed; ``_checkProposalsAgainstFreeze`` enforces it on every sweep.
         Single-site moves are valid all the same, because their proposal reads no geometry at all.
 
         Returns

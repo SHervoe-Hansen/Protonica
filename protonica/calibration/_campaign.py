@@ -175,7 +175,7 @@ class CalibrationCampaign:
         do. A sequence of names stands for compounds that Protonica has: those of
         :func:`discoverModelCompounds`, with the ends of a chain (``"NTERM"``).
     forcefieldFiles : sequence of str, optional
-        The constant-pH force field and the files of the water and the ions, as :class:`~protonica.CpHForceField` takes them.
+        The constant-pH force field and the files of the water and the ions, as :class:`~protonica.cphforcefield.CpHForceField` takes them.
     protocol : CalibrationProtocol or str, optional
         The schedule, or the name of a :meth:`~CalibrationProtocol.preset`. The default is ``"standard"``.
     neutralize, temperature, pressure, ionicStrength, forcefield, waterModel, model

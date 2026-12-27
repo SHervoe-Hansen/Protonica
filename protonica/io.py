@@ -1305,7 +1305,7 @@ class CpHMDLogWriter:
             damaged before whole records is refused, since they would be cut off with it.
         checkCRCOnRecover : bool, default=True
             Whether to verify each record's CRC while locating the valid end (see
-            :func:`_find_valid_end`). If ``False``, a record with a wrong byte counts as whole, and a
+            ``_find_valid_end``). If ``False``, a record with a wrong byte counts as whole, and a
             reader, which stops at it, never comes to what is appended behind it.
 
         Returns

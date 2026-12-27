@@ -110,8 +110,9 @@ GB_MODELS: Dict[str, Tuple[type, int]] = {
 CARBOXYLATE_RESIDUES = frozenset({"AS4", "GL4", "PRN"})
 CARBOXYLATE_OXYGEN_PREFIXES = ("OD", "OE", "O1", "O2")
 
-# Force groups of the GB solute system, so the two contributions can be read separately.
+#: The force group of the nonbonded interactions in the System of the GB solute, so that they can be read separately.
 NONBONDED_GROUP = 0
+#: The force group of the GB energy in the System of the GB solute.
 GB_GROUP = 1
 
 
@@ -127,7 +128,7 @@ def resolveGBModel(name: str) -> str:
     Returns
     -------
     str
-        The key of :data:`GB_MODELS` it names.
+        The key of ``GB_MODELS`` it names.
 
     Raises
     ------
