@@ -52,7 +52,7 @@ REFERENCE = mm.Platform.getPlatformByName("Reference")     # where the same seed
 # yet right: on each carboxyl oxygen the two protons are the wrong way round for half of the seeds.
 #
 # With PLACEMENT_SEEDS="2000 3000" in the environment they take the seeds from 2000 to 2999 instead: for a search, when OpenMM
-# or the placement has changed. The weekly run on GitHub takes five hundred new ones each time.
+# or the placement has changed.
 SEEDS = range(*map(int, (os.environ.get("PLACEMENT_SEEDS") or "0 50").split()))
 # The bond of a cysteine's thiol is wrong more rarely, by more than 0.05 A for two or three seeds in a thousand. The first
 # three of these leave it at 1.53, 1.57 and 1.50 A, where the force field has 1.34 A. The other two leave the proton where one

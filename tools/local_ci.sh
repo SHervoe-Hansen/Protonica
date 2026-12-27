@@ -1,7 +1,7 @@
 #!/bin/bash
 # The jobs of .github/workflows/tests.yml on this machine: for a time when GitHub does not run them,
-# and for a look before a push. (Not the one that runs the quick tests with older versions of OpenMM
-# and Python, which needs environments of its own.)
+# and for a look before a push. (Not the monthly one with older versions of OpenMM and Python, which
+# needs environments of its own.)
 #
 #   suite    the whole suite, its slow tests included
 #   docs     the documentation, with every warning an error; needs docs/requirements.txt in the

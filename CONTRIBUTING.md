@@ -27,6 +27,6 @@ pytest                       # with the long molecular dynamics
 - The API follows OpenMM: classes in `CapWords`, methods, arguments and attributes in `camelCase`. An argument that has a unit takes
   an `openmm.unit.Quantity`, and a result is a plain number in the unit that its docstring names.
 - What a user can see belongs into the guide or the docstring, and into `CHANGELOG.md`.
-- `tools/local_ci.sh` runs what GitHub runs for a pull request, but for the tests with older versions of OpenMM and Python.
+- `tools/local_ci.sh` runs what GitHub runs for a pull request.
 
 Contributions are released under the MIT License, as Protonica is.
