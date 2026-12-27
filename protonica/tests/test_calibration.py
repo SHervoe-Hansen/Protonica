@@ -310,7 +310,7 @@ def _toy_charge_sim(q_prot=(0.5, -0.5), q_deprot=(0.0, 0.0), r=0.3, currentState
             ProtonationState(atoms=[_atom("A", 0, q_deprot[0]), _atom("B", 1, q_deprot[1])], protonCount=0),
         ],
     )
-    sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
+    sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site], seed=1,
                         platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(r, 0, 0)] * u.nanometer)
     return sim, nb
@@ -1825,7 +1825,6 @@ def test_a_resample_has_as_many_frames_as_there_were_in_runs_of_the_length_of_a_
         assert times.tolist() == [expected.count(frame) for frame in range(frames)] and times.sum() == frames
 
 
-@pytest.mark.stochastic
 def test_charging_free_energy_mbar_uncertainty_path_populates_diagnostics():
     # The honest-error headline: with real MD frames (>1 per window) and numBootstrap>0, the
     # block-bootstrap std, per-window overlap/effective-size, and the sequential-BAR cross-check
@@ -1949,7 +1948,7 @@ def _degenerate_microstate_sim(r=0.3):
             ProtonationState(atoms=[_atom("A", 0, 0.0), _atom("B", 1, 0.0)], protonCount=0),
         ],
     )
-    sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site],
+    sim = CpHSimulation(None, system, createCpHMDIntegrator(), [site], seed=1,
                         platform=Platform.getPlatformByName("Reference"), referenceEnergies=ReferenceEnergies())
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(r, 0, 0)] * u.nanometer)
     return sim, nb

@@ -2,6 +2,7 @@ import copy
 import dataclasses
 import gc
 import math
+import random
 import warnings
 import weakref
 from io import StringIO
@@ -983,7 +984,6 @@ def test_the_seed_and_the_generator_cannot_be_assigned():
     # The moves hold the generator: another one assigned to the simulation would decide the
     # acceptance while the old one went on seeding the velocity redraws. And a seed assigned
     # afterwards would seed nothing.
-    import random
     sim = _seeded_as4_sim({}, seed=4, engine=NCMCEngine(rejectionVelocities="reinitialize"))
     generator = sim.random
     for name, value in (("random", random.Random(1)), ("seed", 5)):
@@ -1362,7 +1362,6 @@ def _protocol(seed, platform="Reference", scramble=None, **kwargs):
     """Twelve sweeps with dynamics between them, from the simulation's ``seed`` alone: the states
     after each sweep, the final positions and the number of switches run. ``scramble`` seeds
     Python's module-level generator first, which must not matter."""
-    import random
     if scramble is not None:
         random.seed(scramble)
     pH = kwargs.pop("pH", 7.0)
@@ -1396,11 +1395,79 @@ def test_a_whole_protocol_repeats_from_the_simulations_seed(platform, rejectionV
     assert first[1] != other[1]
 
 
+def test_a_run_repeats_in_a_process_with_another_hash_seed(tmp_path):
+    # In which order a set hands out its strings changes from one process to the next, with the hash seed, and nothing that
+    # is computed may hang on it. Four processes prepare one structure, build its System and run it, from the same seeds:
+    # they have to agree to the last bit, in the log of the states too. (With ff19SB, whose states differ in bonded terms.)
+    import os
+    import pathlib
+    import subprocess
+    import sys
+    script = '''
+import dataclasses, hashlib, pathlib, random, sys
+import numpy as np
+import openmm as mm
+from openmm import unit
+from protonica import DATA_DIR
+from protonica.cphforcefield import CpHForceField
+from protonica.cphsimulation import CpHSimulation
+from protonica.integrator import createCpHMDIntegrator
+from protonica.modeller import CpHModeller
+from protonica.ncmc import NCMCEngine
+from protonica.reporters import ProtonationReporter
+from protonica.tests._amber_inputs import amber_input
+from protonica.tests._one_water import bundledEnergies
+
+def tell(what, content):
+    print(what, hashlib.sha256(content if isinstance(content, bytes) else repr(content).encode()).hexdigest())
+
+reference = mm.Platform.getPlatformByName("Reference")
+forcefield = CpHForceField(str(DATA_DIR / "ff19SB-constph.xml"))
+acid = amber_input("AS4", strip={"HD11", "HD12", "HD21", "HD22"}, rename_to="ASP", as_pdb=True)
+base = amber_input("HIP", strip={"HD1", "HE2"}, rename_to="HIS", as_pdb=True)
+modeller = CpHModeller(acid.topology, acid.positions)
+modeller.add(base.topology, [p + mm.Vec3(1.2, 0, 0) * unit.nanometer for p in base.positions])
+random.seed(5)
+modeller.addTitratableHydrogens(forcefield, platform=reference)
+sites = modeller.getTitrationSites()
+system = forcefield.createSystem(modeller.topology)
+tell("atoms", [(atom.name, atom.residue.name) for atom in modeller.topology.atoms()])
+tell("placed", np.array(modeller.positions.value_in_unit(unit.nanometer)).tobytes())
+tell("sites", [dataclasses.asdict(site) for site in sites])        # (repr() leaves the atoms out)
+tell("system", mm.XmlSerializer.serialize(system).encode())
+simulation = CpHSimulation(modeller.topology, system, createCpHMDIntegrator(), sites, platform=reference, pH=5.0, seed=5,
+                           engine=NCMCEngine(perturbationSteps=5, propagationSteps=2),
+                           referenceEnergies=bundledEnergies(), titrationInterval=5)
+simulation.reporters.append(ProtonationReporter(sys.argv[1], 5))
+simulation.context.setPositions(modeller.positions)
+simulation.context.setVelocitiesToTemperature(300 * unit.kelvin, 5)
+simulation.run(60)
+state = simulation.context.getState(getPositions=True, getVelocities=True)
+tell("ran", [np.array(x.value_in_unit(x.unit)).tobytes() for x in (state.getPositions(asNumpy=True), state.getVelocities(asNumpy=True))])
+simulation.reporters.pop().close()
+tell("log", pathlib.Path(sys.argv[1]).read_bytes())
+assert simulation.titration.numAccepted > 0
+print(list({"HD11", "HD12", "HD21", "HD22"}), list({"HD1", "HE2"}), file=sys.stderr)
+'''
+    runs = [subprocess.Popen([sys.executable, "-B", "-W", "ignore", "-c", script, str(tmp_path / f"{hashSeed}.pro")],
+                             cwd=pathlib.Path(__file__).parents[2], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env={**os.environ, "PYTHONHASHSEED": hashSeed}) for hashSeed in ("0", "1", "6", "14")]
+    told, orders = zip(*[run.communicate() for run in runs])
+    assert [run.returncode for run in runs] == [0] * 4, orders
+    assert len(set(orders)) > 1                             # (the hash seeds do change the order of a set)
+    assert len(told[0].splitlines()) == 6
+    assert told[1:] == told[:1] * 3
+
+
 def test_the_seed_is_kept_and_a_fresh_one_is_drawn_when_none_is_given():
     assert _seeded_as4_sim({}, seed=42).seed == 42
     assert _seeded_as4_sim({}, seed=np.int64(42)).seed == 42          # any whole number
     assert _seeded_as4_sim({}, seed=0).seed == 0                       # zero is a seed like any other
-    first, second = _seeded_as4_sim({}), _seeded_as4_sim({})
+    simulations = []
+    for _ in range(2):
+        random.seed(0)                                     # Python's own generator has no part in it
+        simulations.append(_seeded_as4_sim({}))
+    first, second = simulations
     assert first.seed != second.seed and 0 <= first.seed < 2**48
     assert first.random.random() != second.random.random()
     # The seed a simulation drew is all it takes to have its random numbers again.
@@ -1494,7 +1561,6 @@ def test_the_velocities_redrawn_after_a_rejection_differ_from_one_redraw_to_the_
     # A pre-screen that stops some moves at its first stage, which is a draw of its own.
     {"prescreen": InherentPKaPrescreen(leniencyKT=0.5), "pH": 5.0}])
 def test_pythons_own_generator_is_neither_read_nor_moved_by_a_run(settings):
-    import random
     random.seed(99)
     expected = random.random()
     random.seed(99)
@@ -2112,12 +2178,16 @@ def test_a_table_that_is_found_is_used_at_another_temperature_and_the_simulation
     sim = _made(*_in_water(), kelvin=50.0, pH=7.0)
     assert sim.getReferenceEnergies() == ReferenceEnergies.load(_BUNDLED)
     assert sim.temperature == 50
-    assert not [w for w in recwarn.list if issubclass(w.category, UserWarning)]
+    # (SciPy warns too, of an older NumPy, when it is imported.)
+    def ours():
+        return [w for w in recwarn.list if issubclass(w.category, UserWarning) and "SciPy" not in str(w.message)]
+
+    assert not ours()
     sim.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX).setTemperature(kelvin * unit.kelvin)
     warnings.simplefilter("always")
     for _ in range(2):                                       # said once, though it titrates again
         sim.run(0)
-    warned = [w for w in recwarn.list if issubclass(w.category, UserWarning)]
+    warned = ours()
     if not told:
         assert not warned
         return

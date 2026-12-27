@@ -102,7 +102,6 @@ def test_hill_fit_recovers_an_exact_curve():
     assert fitHill([1.0, 2.0], [0.9, 0.1], [0.01, 0.01])[3] == "too few pH points"
 
 
-@pytest.mark.stochastic
 @pytest.mark.parametrize("pH, pKa, n, size", [
     (np.arange(0.0, 14.0), 4.3, 1.0, 0.24),              # most of the points are on the plateaus
     (np.arange(0.0, 14.0), 4.3, 1.0, 0.04),              # after a long run: errors of 0.02 and less
@@ -138,7 +137,6 @@ def test_the_error_of_a_pka_grows_with_the_error_of_the_points_and_with_their_sc
     assert scattered > 1.7 * exact
 
 
-@pytest.mark.stochastic
 def test_the_error_of_a_pka_knows_that_the_points_of_an_exchange_move_together(recwarn):
     # The replicas take their states along to the next pH. For a while the fractions are too high at every pH, or too
     # low, and the pKa is off by as much as they are, while the error of each point says nothing of the others.
@@ -174,7 +172,6 @@ def test_the_error_of_a_pka_knows_that_a_slow_site_stays_as_it_is_for_a_while():
     assert _varianceOfMean(np.arange(40.0)) == pytest.approx(np.var(np.arange(40.0), ddof=1) / 40 * 1.8 / 0.2)
 
 
-@pytest.mark.stochastic
 def test_the_error_of_a_pka_from_records_is_the_scatter_of_repeated_runs():
     # Of five runs whose site changes its state now and then: the errors of the points are found from their records.
     pH, rng, found, told = np.arange(2.0, 6.1), np.random.default_rng(8), [], []
@@ -190,7 +187,6 @@ def test_the_error_of_a_pka_from_records_is_the_scatter_of_repeated_runs():
     assert 0.55 < np.mean(abs(np.array(found) - 4.2) < told) < 0.85
 
 
-@pytest.mark.stochastic
 @pytest.mark.parametrize("exchange", [False, True], ids=["runs", "exchange"])
 def test_the_error_of_a_slow_site_is_the_scatter_of_repeated_runs(exchange):
     # Of eleven runs, or of an exchange of as many replicas, in which the site changes its state some twenty times in all.
@@ -408,7 +404,6 @@ def _write(path, sweeps, **header):
             log.append(step=step, time=step * 0.002, pH=pH, states=states)
 
 
-@pytest.mark.stochastic
 def test_one_log_per_ph_recovers_the_pka(tmp_path):
     rng = np.random.default_rng(1)
     for pH in np.arange(1.0, 12.0):

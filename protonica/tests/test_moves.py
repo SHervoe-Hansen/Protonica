@@ -20,6 +20,9 @@ Moves:
 The MoveSet generates each stage's proposals: it partitions the sites (single-site,
 plus neighbor pair-transfers at a configurable probability) and dispatches singletons to
 SingleSiteMove and pairs to PairTransferMove, covering every site exactly once.
+
+The tests that draw proposals compare a frequency with its expectation, within about five standard
+deviations of that many draws. They draw the same ones each time (conftest.py).
 """
 import itertools
 import math
@@ -127,7 +130,6 @@ def _three_sites(ff, names=("AS4", "CYS", "HIP")):
 # is the ergodicity guard, which those matrix tests do not capture.
 # =========================================================
 
-@pytest.mark.stochastic
 @pytest.mark.parametrize("residueName", TAUTOMER_RESIDUES)
 def test_single_site_move_mixes_tautomers_when_other_macrostates_locked(residueName, ff):
     """With every other macrostate locked out, the tautomers still mix evenly."""
@@ -148,7 +150,7 @@ def test_single_site_move_mixes_tautomers_when_other_macrostates_locked(residueN
     for k in others:
         assert counts[k] / n_trials < 0.01
     for k in tautomers:
-        assert counts[k] / n_trials == pytest.approx(1.0 / len(tautomers), abs=0.03)
+        assert counts[k] / n_trials == pytest.approx(1.0 / len(tautomers), abs=0.02)
 
 
 # =========================================================
@@ -234,7 +236,6 @@ def test_moves_report_zero_log_q(ff):
         assert p.logQFwd == 0.0 and p.logQRev == 0.0
 
 
-@pytest.mark.stochastic
 def test_reference_convention_gives_half_protonation_at_pka(ff):
     """END-TO-END contract between the calibration combination and the move base.
 
@@ -270,13 +271,12 @@ def test_reference_convention_gives_half_protonation_at_pka(ff):
 
     n = sum(counts.values())
     protonated = sum(counts[k] for k in (1, 2, 3, 4)) / n
-    assert protonated == pytest.approx(0.5, abs=0.015)
+    assert protonated == pytest.approx(0.5, abs=0.007)
     # Within the macrostate the syn/anti split must survive untouched: Boltzmann in dG_i.
     ratio = (counts[2] + counts[4]) / max(1, counts[1] + counts[3])
-    assert ratio == pytest.approx(math.exp((dgi[1] - dgi[0]) / kt), rel=0.25)
+    assert ratio == pytest.approx(math.exp((dgi[1] - dgi[0]) / kt), rel=0.08)
 
 
-@pytest.mark.stochastic
 def test_pair_transfer_direction_is_randomized(ff):
     # From a total-1 state only the protonated site can donate, so exactly half the
     # (1/2-randomized) direction picks land on the non-donor -> a null.
@@ -284,10 +284,9 @@ def test_pair_transfer_direction_is_randomized(ff):
     data = TitrationData([site_i, site_j])
     n = 20_000
     nulls = sum(PairTransferMove.propose(data, (0, 1)).isNull for _ in range(n))
-    assert nulls / n == pytest.approx(0.5, abs=0.03)
+    assert nulls / n == pytest.approx(0.5, abs=0.017)
 
 
-@pytest.mark.stochastic
 def test_transfer_preserves_single_site_marginals(ff):
     """
     SMOKE that adding PairTransferMove to a single-site sweep does not distort the per-site
@@ -335,7 +334,6 @@ def test_move_set_empty_system():
     assert MoveSet(pairProbability=0.0).proposeSweep(TitrationData([])) == []
 
 
-@pytest.mark.stochastic
 def test_move_set_reaches_all_titration_orders_uniformly(ff):
     """For 3 sites all 3! = 6 titration orders appear, each with probability 1/6; the same sweeps
     also pin the per-position marginal (each site in each position with prob 1/N), subsuming the
@@ -349,16 +347,15 @@ def test_move_set_reaches_all_titration_orders_uniformly(ff):
     )
     assert set(counts) == perms
     for perm in perms:
-        assert counts[perm] / n_sweeps == pytest.approx(1.0 / 6, abs=0.02)
+        assert counts[perm] / n_sweeps == pytest.approx(1.0 / 6, abs=0.008)
     # Per-position marginal, derived from the same sweeps: each site lands in each position 1/N.
     n = 3
     for site in range(n):
         for position in range(n):
             hits = sum(c for perm, c in counts.items() if perm[position] == site)
-            assert hits / n_sweeps == pytest.approx(1.0 / n, abs=0.02)
+            assert hits / n_sweeps == pytest.approx(1.0 / n, abs=0.011)
 
 
-@pytest.mark.stochastic
 def test_sweep_gives_correct_per_site_marginals(ff):
     """SMOKE that a full-sweep chain over a diverse system reproduces each site's single-site
     marginal. The EXACT marginals are proven by the transition-matrix detailed-balance tests; this
@@ -397,7 +394,6 @@ def test_move_set_default_moves_single_sites():
         assert all(_groups_of(moveSet.proposeSweep(data, positions=positions)) == [(0,), (1,)] for _ in range(20))
 
 
-@pytest.mark.stochastic
 def test_a_move_set_with_a_pair_probability_is_the_two_move_base():
     # It pairs neighbors some of the time and leaves them single the rest (0 < p < 1), i.e. neither
     # single-only nor always-pair.
@@ -503,7 +499,6 @@ def test_move_set_uses_min_hydrogen_distance():
                for _ in range(30))
 
 
-@pytest.mark.stochastic
 def test_move_set_honors_pair_probability():
     """Two neighbors, pairProbability=0.25 -> they co-titrate ~1/4 of the time."""
     data = TitrationData([_proton_site(0, 0), _proton_site(1, 1)])
@@ -512,17 +507,16 @@ def test_move_set_honors_pair_probability():
     n = 40_000
     paired = sum(_groups_of(moveSet.proposeSweep(data, positions=pos)) == [(0, 1)]
                  for _ in range(n))
-    assert paired / n == pytest.approx(0.25, abs=0.02)
+    assert paired / n == pytest.approx(0.25, abs=0.012)
 
 
-@pytest.mark.stochastic
 def test_move_set_pairing_always_covers_every_site_once():
     """Random dense geometry: the sweep is always an exact cover of singles and pairs."""
     n_sites = 6
     data = TitrationData([_proton_site(i, i) for i in range(n_sites)])
     moveSet = MoveSet(pairProbability=0.5, cutoff=0.2)
     rng = np.random.default_rng(0)
-    for _ in range(200):
+    for _ in range(6000):
         pos = rng.uniform(0.0, 0.3, size=(n_sites, 3))   # many pairs land within cutoff
         proposals = moveSet.proposeSweep(data, positions=pos)
         assert sorted(i for p in proposals for i in p.sites) == list(range(n_sites))
@@ -925,7 +919,6 @@ def test_pair_transfer_reports_macrostate_selection_log_q_for_histidine(ff):
         assert p.logQRev == pytest.approx(-(math.log(1) + math.log(1)))
 
 
-@pytest.mark.stochastic
 def test_pair_transfer_detailed_balance_for_distinct_histidine_tautomers(ff):
     # The two-site kernel is reversible w.r.t. the degeneracy-free target even when HID != HIE
     # (distinct pKa) AND the partner (AS4) carries a real microstate degeneracy (proto g=4) that must
@@ -1105,7 +1098,6 @@ def test_macrostate_groups_split_labeled_tautomers_but_fall_back_without_labels(
     assert sorted(len(m) for m in fallback.values()) == [1, 2]
 
 
-@pytest.mark.stochastic
 def test_single_site_move_proposes_labeled_histidine_macrostates_uniformly():
     """With labels the three His macrostates are proposed 1/3 each -- not HIP 1/2, HID 1/4,
     HIE 1/4 as the proton-count lumping (HID+HIE as one degenerate pc=1 macrostate) gives."""

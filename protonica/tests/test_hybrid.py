@@ -649,11 +649,11 @@ def test_hybrid_work_is_the_gb_energy_change(solvated_hybrid):
     assert 60.0 < e4 - e0 < 180.0
 
 
-@pytest.mark.stochastic
 def test_hybrid_sweeps_follow_the_reference_energy(solvated_hybrid):
     # A reference energy far larger than the GB energy change drives the site to one side and
     # holds it there; SingleSiteMove may propose null stays, so sweep until it has moved.
     sim = solvated_hybrid
+    sim.random.seed(1)
     site = sim.titrationSites[0]
     sim.pH = 4.0
     # dG_ref enters as +nu*dG_ref, the correction that cancels the force field's own protonation
@@ -826,7 +826,6 @@ def test_relaxation_propagator_is_langevin_only_when_asked(thermostat):
                                    for i in range(propagator.getNumGlobalVariables())}
 
 
-@pytest.mark.stochastic
 def test_thermostatted_relaxation_brings_hot_solvent_to_temperature():
     # Strong friction so a short relaxation thermalizes: water started at 1000 K must come down
     # to ~298 K (velocity Verlet would keep it hot), and the solute must not move.
@@ -834,10 +833,10 @@ def test_thermostatted_relaxation_brings_hot_solvent_to_temperature():
         amber_input("AS4"), CpHForceField(XML),
         extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
         minimizeIterations=50, friction=100.0 / u.picosecond,
-        engine=HybridGBEngine(relaxationSteps=200), platform=REFERENCE,
+        engine=HybridGBEngine(relaxationSteps=200), platform=REFERENCE, seed=1,
     )
     sim.context.applyConstraints(1e-6)          # (see above)
-    sim.context.setVelocitiesToTemperature(1000.0 * u.kelvin)
+    sim.context.setVelocitiesToTemperature(1000.0 * u.kelvin, 1)
     assert _mobile_temperature(sim) > 700.0
     before_x, before_v = _snapshot(sim)
     sim.titration.move.accept(Proposal(sites=[0], oldStates=[0], newStates=[1]), None)

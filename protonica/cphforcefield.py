@@ -1055,7 +1055,7 @@ class CpHForceField(ForceField):
                         if donor_of_key.setdefault(key, j) != j:
                             continue                       # an earlier state already supplied this term
                         kept.append(t)
-                missing = [n for n in dummies[i]
+                missing = [n for n in sorted(dummies[i])
                            if not any(n in t.atoms for t in kept) and kind == "bonds"]
                 if missing:
                     raise ValueError(f"{resName} state {i}: no state has bonded terms for the dummy "

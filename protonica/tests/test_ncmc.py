@@ -1261,7 +1261,7 @@ def test_ncmc_move_reject_reinitializes_velocities():
 # Live end-to-end: runNCMCStage drives a real switch + acceptance + apply/reject
 # ---------------------------------------------------------------------------
 
-def _live_simulation(pH):
+def _live_simulation(pH, seed=None, engine=None):
     """A tiny real CpHSimulation: one AS4-like site (2 states) + a water, on the Reference platform."""
     system = mm.System()
     nb = mm.NonbondedForce()
@@ -1289,7 +1289,7 @@ def _live_simulation(pH):
     sim = CpHSimulation(top, system, createCpHMDIntegrator(), [site],
                         platform=mm.Platform.getPlatformByName("Reference"),
                         moveSet=MoveSet(pairProbability=0.0),
-                        referenceEnergies=bundledEnergies())
+                        referenceEnergies=bundledEnergies(), seed=seed, engine=engine)
     sim.pH = pH
     sim.context.setPositions([mm.Vec3(0, 0, 0), mm.Vec3(0.1, 0, 0), mm.Vec3(0.4, 0, 0)] * u.nanometer)
     sim.context.setVelocitiesToTemperature(300 * u.kelvin, 7)
@@ -1305,10 +1305,21 @@ def test_run_ncmc_stage_live_returns_valid_state_vector():
     assert sim.protonation.getStateVector() == vec
 
 
-@pytest.mark.stochastic
 def test_run_ncmc_stage_live_many_stages_stay_consistent():
-    sim = _live_simulation(pH=7.0)
-    for _ in range(15):
+    # With the solute held fixed a switch costs what the two states differ by. A reference energy cancels that, and the pH
+    # is half a unit above the pKa: the proton leaves whenever that is proposed, and is taken up one time in three.
+    sim = _live_simulation(pH=7.0, seed=1, engine=NCMCEngine(freeze="solute"))
+    energies = []
+    for state in (1, 0):
+        sim.protonation.setStateVector([state])
+        energies.append(sim.context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole))
+    sim.setReferenceEnergy("AS4", energies[1] - energies[0])
+    sim.pH = sim.titration.pKaMap["residues"]["AS4"]["default"] + 0.5
+    states = [0]
+    for _ in range(80):
         vec = sim.titration.runNCMCStage()
         assert vec == sim.protonation.getStateVector()      # never desync across accept/reject
         assert vec[0] in (0, 1)
+        states.append(vec[0])
+    changes = sum(old != new for old, new in zip(states, states[1:]))
+    assert 6 <= changes == sim.titration.numAccepted < sim.titration.numSwitches       # there and back, and refused at times

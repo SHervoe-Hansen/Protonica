@@ -7,8 +7,8 @@ produces *safe and correct* structures whose carboxyl dummy-proton geometry
 matches the AMBER/tleap reference structures in ``tests/amber`` (bond lengths, C-O-H
 angles, and cis/trans basin per named proton).
 
-Because ``Modeller.addHydrogens`` places hydrogens stochastically, the stochastic paths
-are repeated several times. The proton-less inputs are derived from the AMBER reference by
+``Modeller.addHydrogens`` starts each hydrogen at a random place, so the tests that place
+hydrogens do it once for each of ``SEEDS``. The proton-less inputs are derived from the AMBER reference by
 stripping the titratable protons, so these checks compare the *internal* geometry (bond
 lengths, C-O-H angles, cis/trans basin) of the newly placed protons against AMBER; the
 exact-position round-trip is covered separately below.
@@ -20,8 +20,10 @@ residue name, the two dihedral-defining carbons, and each oxygen's (cis_proton,
 trans_proton) pair; the proton-less input is derived automatically from the AMBER files.
 The whole matrix below then runs for the new residue.
 """
+import functools
 import os
 import math
+import random
 import warnings
 
 import numpy as np
@@ -29,7 +31,7 @@ import pytest
 import openmm as mm
 from openmm import Vec3
 from openmm.app import PDBFile
-from openmm.unit import nanometer, angstrom, kelvin
+from openmm.unit import nanometer, angstrom, kelvin, kilojoule_per_mole
 
 from protonica.cphforcefield import CpHForceField
 from protonica.cphsimulation import CpHSimulation
@@ -43,6 +45,19 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
 XML = os.path.join(_ROOT, "protonica", "data", "amber10-constph.xml")
 AMBER_DIR = os.path.join(_HERE, "amber")
+REFERENCE = mm.Platform.getPlatformByName("Reference")     # where the same seed gives the same structure, to the last bit
+
+# Modeller.addHydrogens starts a hydrogen at a place drawn from Python's generator, and then minimizes for at most 50 steps.
+# The tests below place the hydrogens once from each of these seeds, and name the one that fails. What OpenMM leaves is not
+# yet right: on each carboxyl oxygen the two protons are the wrong way round for half of the seeds.
+#
+# With PLACEMENT_SEEDS="2000 3000" in the environment they take the seeds from 2000 to 2999 instead: for a search, when OpenMM
+# or the placement has changed. The weekly run on GitHub takes five hundred new ones each time.
+SEEDS = range(*map(int, (os.environ.get("PLACEMENT_SEEDS") or "0 50").split()))
+# The bond of a cysteine's thiol is wrong more rarely, by more than 0.05 A for two or three seeds in a thousand. The first
+# three of these leave it at 1.53, 1.57 and 1.50 A, where the force field has 1.34 A. The other two leave the proton where one
+# more minimization gives up (found among 45 754 seeds). They do so with OpenMM 8.4.0, 8.5.2 and 8.6.1 alike.
+STRAINED_THIOL_SEEDS = (863, 914, 1347, 5991, 9448)
 
 # Tolerances for "essentially matches AMBER" (see module docstring / measured spread).
 OH_TOL_A = 0.06      # O-H bond length, angstrom
@@ -120,26 +135,28 @@ def _amber_reference_geometry(res):
     return _proton_geometry(_res_coords_nm(leap.topology, leap.positions), cfg)
 
 
-def _build(res, addHydrogens, fixOrientation, from_leap=False, platform=None):
-    """
-    Run the modeller on residue `res`, with or without its two stages; return (modeller, sites).
+@functools.lru_cache(maxsize=None)
+def _forcefield():
+    return CpHForceField(XML)
 
-    ``from_leap=False`` (default) feeds the proton-less input derived from the AMBER files
-    by stripping the residue's titratable protons; ``from_leap=True`` feeds the fully
-    protonated leap structure instead. ``platform`` is forwarded to the modeller (pass a CPU
-    platform in tight loops to avoid exhausting GPU driver resources).
-    """
+
+@functools.lru_cache(maxsize=None)
+def _protonless(res):
+    """The genuine user path: standard-named (ASP/GLU), connectivity from PDB templates."""
     cfg = CARBOXYL_RESIDUES[res]
-    if from_leap:
-        source = PDBFile(os.path.join(AMBER_DIR, cfg["leap"]))
-    else:
-        # Genuine user path: standard-named (ASP/GLU), connectivity from PDB templates.
-        source = amber_input(res, strip=_titratable_protons(cfg),
-                             rename_to=cfg["std"], as_pdb=True)
-    ff = CpHForceField(XML)
+    return amber_input(res, strip=_titratable_protons(cfg), rename_to=cfg["std"], as_pdb=True)
+
+
+def _build(res, addHydrogens, fixOrientation, seed=0):
+    """
+    Run the modeller on residue `res` without its titratable protons, with or without its two
+    stages; return (modeller, sites). ``seed`` is that of the places the hydrogens start from.
+    """
+    source = _protonless(res)
     modeller = CpHModeller(source.topology, source.positions)
+    random.seed(seed)
     modeller._addTitratableHydrogens(
-        ff, [1], platform=platform, addHydrogens=addHydrogens, fixOrientation=fixOrientation)
+        _forcefield(), [1], platform=REFERENCE, addHydrogens=addHydrogens, fixOrientation=fixOrientation)
     return modeller, modeller.getTitrationSites()
 
 
@@ -165,105 +182,42 @@ def test_amber_reference_uses_configured_convention(res):
 
 
 # ==========================================================================
-# addHydrogens=True, fixOrientation=True  ->  matches AMBER geometry, deterministically
+# addHydrogens=True, fixOrientation=True  ->  matches AMBER geometry, wherever a hydrogen started
 # ==========================================================================
-@pytest.mark.stochastic
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
 def test_add_and_fix_matches_amber_geometry(res):
     """
     The full add-hydrogens + orientation-fix pipeline must place every carboxyl dummy proton
     in its AMBER cis/trans basin -- with matching bond length, C-O-H angle and dihedral --
-    deterministically, despite the stochastic ``Modeller.addHydrogens``.
+    wherever ``Modeller.addHydrogens`` started it.
 
     The fix rotates any wrong-basin proton about the C-O axis, so it corrects BOTH an
-    inverted pair and the (rarer) case where addHydrogens drops both geminal protons in the
-    same basin. The same-basin case is pinned deterministically by
-    ``test_modeller.test_two_dummies_of_one_oxygen_in_one_basin_are_parted_by_a_turn``; a
-    high-repetition statistical sweep lives in ``test_carboxyl_placement_stress`` below.
+    inverted pair and two geminal protons in one basin. The second case did not come up in
+    17 630 placements, and is built by hand in
+    ``test_modeller.test_two_dummies_of_one_oxygen_in_one_basin_are_parted_by_a_turn``.
     """
     cfg = CARBOXYL_RESIDUES[res]
     ref = _amber_reference_geometry(res)
     protons = [h for _o, hc, ht in cfg["oxygens"] for h in (hc, ht)]
 
-    seen_basins = []
-    for rep in range(5):  # a few independent stochastic placements
-        modeller, _ = _build(res, addHydrogens=True, fixOrientation=True)
+    for seed in SEEDS:
+        modeller, _ = _build(res, addHydrogens=True, fixOrientation=True, seed=seed)
         coords = _res_coords_nm(modeller.topology, modeller.positions)
         for h in protons:
-            assert h in coords, f"[{res} rep {rep}] missing dummy proton {h}"
+            assert h in coords, f"[{res} seed {seed}] missing dummy proton {h}"
         geo = _proton_geometry(coords, cfg)
-        basins = {h: geo[h]["basin"] for h in protons}
-        seen_basins.append(basins)
 
         for h in protons:
             # correct AMBER-convention basin
             assert geo[h]["basin"] == _expected_basin(cfg, h), (
-                f"[{res} rep {rep}] {h} basin {geo[h]['basin']} != expected")
+                f"[{res} seed {seed}] {h} basin {geo[h]['basin']} != expected")
             # geometry essentially matches AMBER reference
             assert geo[h]["oh"] == pytest.approx(ref[h]["oh"], abs=OH_TOL_A), (
-                f"[{res} rep {rep}] {h} O-H length {geo[h]['oh']:.3f} vs AMBER {ref[h]['oh']:.3f}")
+                f"[{res} seed {seed}] {h} O-H length {geo[h]['oh']:.3f} vs AMBER {ref[h]['oh']:.3f}")
             assert geo[h]["coh"] == pytest.approx(ref[h]["coh"], abs=ANGLE_TOL_DEG), (
-                f"[{res} rep {rep}] {h} C-O-H angle {geo[h]['coh']:.1f} vs AMBER {ref[h]['coh']:.1f}")
+                f"[{res} seed {seed}] {h} C-O-H angle {geo[h]['coh']:.1f} vs AMBER {ref[h]['coh']:.1f}")
             assert abs(_norm180(geo[h]["dih"] - ref[h]["dih"])) < DIH_TOL_DEG, (
-                f"[{res} rep {rep}] {h} dihedral {geo[h]['dih']:.1f} vs AMBER {ref[h]['dih']:.1f}")
-
-    # deterministic basin assignment across all reps
-    assert all(b == seen_basins[0] for b in seen_basins), (
-        f"[{res}] basin assignment not deterministic with fixOrientation=True: {seen_basins}")
-
-
-# ==========================================================================
-# High-repetition statistical stress of the stochastic placement + fix
-# ==========================================================================
-def _cpu_platform():
-    """
-    A non-GPU OpenMM platform (CPU, else Reference) for tight build loops.
-
-    ``Modeller.addHydrogens`` creates a Context per call; thousands of short-lived GPU
-    (OpenCL) contexts exhaust the driver on some systems (notably macOS, where Apple has
-    deprecated OpenCL). CPU/Reference have no such limit and are plenty fast for these tiny
-    structures.
-    """
-    from openmm import Platform
-    for name in ("CPU", "Reference"):
-        try:
-            return Platform.getPlatformByName(name)
-        except Exception:
-            continue
-    return None
-
-
-@pytest.mark.slow
-@pytest.mark.stochastic
-@pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
-def test_carboxyl_placement_stress(res):
-    """
-    Statistical counterpart to the deterministic same-basin regression: over many
-    independent builds, EVERY carboxyl dummy proton must land in its AMBER cis/trans basin.
-    This exercises the real ``Modeller.addHydrogens`` randomness that produced the ~1/300
-    same-basin placements the orientation fix must correct.
-
-    Runs on a CPU platform (see :func:`_cpu_platform`) so a high ``CPH_STRESS_REPS`` does
-    not exhaust GPU driver resources. Set ``CPH_STRESS_REPS`` for a deep local run, e.g.::
-
-        CPH_STRESS_REPS=5000 pytest protonica/tests/test_hydrogen_placement.py \\
-            -k test_carboxyl_placement_stress -m slow
-    """
-    cfg = CARBOXYL_RESIDUES[res]
-    reps = int(os.environ.get("CPH_STRESS_REPS", "50"))
-    platform = _cpu_platform()
-    protons = [h for _o, hc, ht in cfg["oxygens"] for h in (hc, ht)]
-
-    wrong = []
-    for rep in range(reps):
-        modeller, _ = _build(res, addHydrogens=True, fixOrientation=True, platform=platform)
-        geo = _proton_geometry(_res_coords_nm(modeller.topology, modeller.positions), cfg)
-        for h in protons:
-            if geo[h]["basin"] != _expected_basin(cfg, h):
-                wrong.append((rep, h, round(geo[h]["dih"], 1)))
-    assert not wrong, (
-        f"[{res}] {len(wrong)}/{reps * len(protons)} protons landed in the wrong basin over "
-        f"{reps} builds (first few: {wrong[:5]})")
+                f"[{res} seed {seed}] {h} dihedral {geo[h]['dih']:.1f} vs AMBER {ref[h]['dih']:.1f}")
 
 
 # ==========================================================================
@@ -280,41 +234,35 @@ def _mislabeled(modeller):
     return bool(_orientCarboxylProtons(modeller.topology, positions, fix=False)[1]["incorrect"])
 
 
-@pytest.mark.stochastic
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
-def test_add_without_fix_is_valid_but_may_warn(res):
+def test_add_without_fix_is_valid_but_may_be_mislabeled(res):
     cfg = CARBOXYL_RESIDUES[res]
     protons = [h for _o, hc, ht in cfg["oxygens"] for h in (hc, ht)]
 
     mislabeled = 0
-    for rep in range(6):
-        modeller, _ = _build(res, addHydrogens=True, fixOrientation=False)
-        if _mislabeled(modeller):
-            mislabeled += 1
+    for seed in SEEDS:
+        modeller, _ = _build(res, addHydrogens=True, fixOrientation=False, seed=seed)
 
         coords = _res_coords_nm(modeller.topology, modeller.positions)
         geo = _proton_geometry(coords, cfg)
         for h in protons:
             assert h in coords
             # geometry is physically valid regardless of labeling
-            assert 0.85 < geo[h]["oh"] < 1.10
-            assert 95.0 < geo[h]["coh"] < 130.0
+            assert 0.85 < geo[h]["oh"] < 1.10, f"[{res} seed {seed}] {h}"
+            assert 95.0 < geo[h]["coh"] < 130.0, f"[{res} seed {seed}] {h}"
         # each oxygen holds exactly one cis and one trans proton (no collision)
         for _o, h_cis, h_trans in cfg["oxygens"]:
             assert {geo[h_cis]["basin"], geo[h_trans]["basin"]} == {"cis", "trans"}, (
-                f"[{res} rep {rep}] {_o} protons not split cis/trans: "
+                f"[{res} seed {seed}] {_o} protons not split cis/trans: "
                 f"{geo[h_cis]['basin']}, {geo[h_trans]['basin']}")
+        # and the modeller's own check tells whether a label is wrong
+        wrong = [h for h in protons if geo[h]["basin"] != _expected_basin(cfg, h)]
+        assert _mislabeled(modeller) == bool(wrong), f"[{res} seed {seed}] {wrong}"
+        mislabeled += bool(wrong)
 
-    # The stochastic placement inverts labels ~85% of the time, so the check should find one; but
-    # a FIXED rep count is flaky in the PYTHONHASHSEED stress matrix -- an unlucky RNG sequence can
-    # seat every proton correctly for all 6 reps (P(0 in 6) ~ 1e-5). Geometry is already validated
-    # above; keep drawing (generous cap, only entered in that rare case) purely to observe a
-    # mislabeled placement, so CI cannot wedge on a single seed.
-    tries = 0
-    while mislabeled == 0 and tries < 40:
-        tries += 1
-        mislabeled += _mislabeled(_build(res, addHydrogens=True, fixOrientation=False)[0])
-    assert mislabeled >= 1, "expected a mislabeled stochastic placement with fixOrientation=False"
+    # The seeds hold both kinds: without the fix the labels are right in about one placement of four.
+    if len(SEEDS) >= 50:                                   # (not when a few are looked at again)
+        assert 0 < mislabeled < len(SEEDS)
 
 
 # ==========================================================================
@@ -339,7 +287,7 @@ def test_no_addH_on_protonated_input_preserves_coords(res, fixOrientation):
     pdb = PDBFile(os.path.join(AMBER_DIR, cfg["leap"]))
     before = np.array(pdb.positions.value_in_unit(angstrom))
 
-    ff = CpHForceField(XML)
+    ff = _forcefield()
     modeller = CpHModeller(pdb.topology, pdb.positions)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -356,11 +304,6 @@ def test_no_addH_on_protonated_input_preserves_coords(res, fixOrientation):
         assert geo[h_trans]["basin"] == "trans"
 
 
-# ==========================================================================
-# Position round-trip: every atom of the re-protonated structure sits on top of
-# its AMBER counterpart (BY NAME). This is the strongest correctness check --
-# it directly compares Cartesian coordinates rather than internal geometry.
-# ==========================================================================
 def _titratable_protons(cfg):
     return {h for _o, hc, ht in cfg["oxygens"] for h in (hc, ht)}
 
@@ -387,46 +330,9 @@ def _amber_stripped_source(res, protons):
     return stripped, reference.topology, reference.positions
 
 
-@pytest.mark.stochastic
-@pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
-def test_reprotonation_reproduces_amber_positions(res):
-    """
-    Round-trip: strip the titratable protons from the AMBER reference, re-add them with
-    the modeller (``addTitratableHydrogens``), and confirm EVERY atom lands on top
-    of its AMBER counterpart *by name*:
-
-      * heavy atoms and non-titratable hydrogens are untouched  -> must match to <1e-3 A,
-      * re-placed carboxyl protons must match to within PROTON_POS_TOL_A.
-
-    Repeated because hydrogen placement is stochastic (the orientation fix makes the basin
-    assignment deterministic, but this guards the within-basin position too).
-    """
-    cfg = CARBOXYL_RESIDUES[res]
-    protons = _titratable_protons(cfg)
-
-    for rep in range(3):
-        stripped, amber_topo, amber_pos = _amber_stripped_source(res, protons)
-        amber_ref = _coords_by_name(amber_topo, amber_pos)
-
-        ff = CpHForceField(XML)
-        modeller = CpHModeller(stripped.topology, stripped.positions)
-        modeller.addTitratableHydrogens(ff, residues=[list(modeller.topology.residues())[1]])
-        produced = _coords_by_name(modeller.topology, modeller.positions)
-
-        for name, ref in amber_ref.items():
-            assert name in produced, f"[{res} rep {rep}] produced structure missing atom {name}"
-            d = float(np.linalg.norm(produced[name] - ref))
-            if name in protons:
-                assert d < PROTON_POS_TOL_A, (
-                    f"[{res} rep {rep}] re-placed proton {name} is {d:.3f} A from AMBER "
-                    f"(tol {PROTON_POS_TOL_A} A)")
-            else:
-                assert d < 1e-3, (
-                    f"[{res} rep {rep}] untouched atom {name} moved {d:.4f} A")
-
-
 # ==========================================================================
-# General reprotonation round-trip for ALL titratable residues.
+# Round trip for ALL titratable residues, atom by atom and by name: this compares Cartesian
+# coordinates rather than internal geometry.
 #
 # For every titratable residue: strip its titratable proton(s), re-add via the modeller,
 # and confirm heavy atoms / non-titratable H are untouched and each re-placed proton has
@@ -457,7 +363,6 @@ POSITION_DETERMINED = {"AS4", "GL4", "LYS", "HIP"}
 BOND_LEN_TOL_A = 0.05
 
 
-@pytest.mark.stochastic
 @pytest.mark.parametrize("res", list(TITRATABLE_H_PARENT))
 def test_reprotonation_bond_geometry_matches_amber(res):
     parents = TITRATABLE_H_PARENT[res]
@@ -466,30 +371,43 @@ def test_reprotonation_bond_geometry_matches_amber(res):
     stripped, amber_topo, amber_pos = _amber_stripped_source(res, protons)
     amber = _coords_by_name(amber_topo, amber_pos)
 
-    ff = CpHForceField(XML)
-    modeller = CpHModeller(stripped.topology, stripped.positions)
-    modeller.addTitratableHydrogens(ff, residues=[list(modeller.topology.residues())[1]])
-    produced = _coords_by_name(modeller.topology, modeller.positions)
+    ff = _forcefield()
+    context = None
+    for seed in (*SEEDS, *(STRAINED_THIOL_SEEDS if res == "CYS" else ())):
+        modeller = CpHModeller(stripped.topology, stripped.positions)
+        random.seed(seed)
+        modeller.addTitratableHydrogens(ff, residues=[list(modeller.topology.residues())[1]], platform=REFERENCE)
+        produced = _coords_by_name(modeller.topology, modeller.positions)
 
-    # heavy atoms and non-titratable hydrogens must be untouched
-    for name, ref in amber.items():
-        if name in protons:
-            continue
-        assert name in produced, f"[{res}] produced missing atom {name}"
-        assert np.linalg.norm(produced[name] - ref) < 1e-3, f"[{res}] {name} moved"
+        # heavy atoms and non-titratable hydrogens must be untouched
+        for name, ref in amber.items():
+            if name in protons:
+                continue
+            assert name in produced, f"[{res} seed {seed}] produced missing atom {name}"
+            assert np.linalg.norm(produced[name] - ref) < 1e-3, f"[{res} seed {seed}] {name} moved"
 
-    # each re-placed titratable proton: present, correct bond length to its parent, and
-    # (where the position is determined) close to the AMBER Cartesian position
-    for h, parent in parents.items():
-        assert h in produced, f"[{res}] titratable proton {h} was not placed"
-        l_prod = float(np.linalg.norm(produced[h] - produced[parent]))
-        l_amber = float(np.linalg.norm(amber[h] - amber[parent]))
-        assert l_prod == pytest.approx(l_amber, abs=BOND_LEN_TOL_A), (
-            f"[{res}] {parent}-{h} bond length {l_prod:.3f} vs AMBER {l_amber:.3f} A")
-        if res in POSITION_DETERMINED:
-            d = float(np.linalg.norm(produced[h] - amber[h]))
-            assert d < PROTON_POS_TOL_A, (
-                f"[{res}] geometry-determined proton {h} is {d:.3f} A from AMBER")
+        # each re-placed titratable proton: present, correct bond length to its parent, and
+        # (where the position is determined) close to the AMBER Cartesian position
+        for h, parent in parents.items():
+            assert h in produced, f"[{res} seed {seed}] titratable proton {h} was not placed"
+            l_prod = float(np.linalg.norm(produced[h] - produced[parent]))
+            l_amber = float(np.linalg.norm(amber[h] - amber[parent]))
+            assert l_prod == pytest.approx(l_amber, abs=BOND_LEN_TOL_A), (
+                f"[{res} seed {seed}] {parent}-{h} bond length {l_prod:.3f} vs AMBER {l_amber:.3f} A")
+            if res in POSITION_DETERMINED:
+                d = float(np.linalg.norm(produced[h] - amber[h]))
+                assert d < PROTON_POS_TOL_A, (
+                    f"[{res} seed {seed}] geometry-determined proton {h} is {d:.3f} A from AMBER")
+
+        # and at rest, wherever a freely rotatable one has turned to
+        if context is None:
+            context = mm.Context(ff.createSystem(modeller.topology), mm.VerletIntegrator(0.001), REFERENCE)
+        context.setPositions(modeller.positions)
+        forces = context.getState(getForces=True).getForces(asNumpy=True).value_in_unit(kilojoule_per_mole / nanometer)
+        for atom in modeller.topology.atoms():
+            if atom.name in protons and atom.residue.index == 1:
+                force = float(np.linalg.norm(forces[atom.index]))
+                assert force < 10.0, f"[{res} seed {seed}] a force of {force:.0f} kJ/mol/nm is left on {atom.name}"
 
 
 # ==========================================================================
@@ -513,7 +431,7 @@ def _count_basin_flips(temperature, n_blocks=2500, steps_per_block=100, seed=202
     cfg = CARBOXYL_RESIDUES["AS4"]
     modeller, sites = _build("AS4", addHydrogens=True, fixOrientation=True)
     topology = modeller.topology
-    forcefield = CpHForceField(XML)
+    forcefield = _forcefield()
     system = forcefield.createSystem(topology)
 
     integrator = createCpHMDIntegrator(langevinTemperature=temperature * kelvin)
@@ -544,7 +462,6 @@ def _count_basin_flips(temperature, n_blocks=2500, steps_per_block=100, seed=202
 
 
 @pytest.mark.slow
-@pytest.mark.stochastic
 # TODO: replace this vacuum device with a capped amino acid in explicit water at 298.15 K
 def test_native_forcefield_localizes_carboxyl_hydrogens():
     """
@@ -561,7 +478,6 @@ def test_native_forcefield_localizes_carboxyl_hydrogens():
 
 
 @pytest.mark.slow
-@pytest.mark.stochastic
 # TODO: replace this vacuum device with a capped amino acid in explicit water at 298.15 K
 def test_carboxyl_hydrogens_can_flip_at_high_temperature():
     """

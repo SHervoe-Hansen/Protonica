@@ -835,7 +835,6 @@ def test_the_neutral_n_terminal_proline_is_one_macrostate_of_two_invertomers(ff)
     assert channelMicrostates(sites[0], "default") == ([0], 1)
 
 
-@pytest.mark.stochastic
 @pytest.mark.parametrize("dg", [(30.0, 34.0), (30.0, 30.0), (30.0, 45.0)])
 def test_the_deprotonated_side_reference_titrates_the_proline_amine_at_its_pka(ff, dg):
     """END-TO-END contract for a channel with two DEPROTONATED microstates, the deprotonated-side
@@ -878,7 +877,6 @@ def test_the_deprotonated_side_reference_titrates_the_proline_amine_at_its_pka(f
     assert counts[1] / max(1, counts[1] + counts[2]) == pytest.approx(weights[0], abs=0.02)
 
 
-@pytest.mark.stochastic
 def test_the_sampler_reaches_the_proline_invertomers_in_their_proportions(ff):
     # instantaneous switches at a fixed geometry: the chain samples exp(-(E_k + B_k)/kT) / g_k, g_k the
     # number of microstates of state k's macrostate (1 charged, 2 neutral), the carboxylates' convention

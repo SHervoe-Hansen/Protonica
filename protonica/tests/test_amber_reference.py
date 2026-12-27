@@ -288,38 +288,34 @@ def test_lj_and_exceptions_match_amber(res):
 
 
 # ==========================================================================
-# Tests: the modeller's stochastic path (add hydrogens) -> name-level comparison,
-# repeated to account for random hydrogen placement.
+# Tests: the modeller's path (add hydrogens) -> name-level comparison.
 # ==========================================================================
-@pytest.mark.stochastic
 @pytest.mark.parametrize("res_std,res_cph", STANDARD_NAME_CASES)
-def test_stochastic_build_matches_amber_torsions(res_std, res_cph):
+def test_a_build_from_the_standard_name_matches_amber_torsions(res_std, res_cph):
     """
     Genuine end-to-end preparation contract: a PDB carrying a NON-constant-pH residue name
     (ASP, GLU, LYN, ...), loaded so its connectivity is rebuilt from OpenMM's standard
-    residue templates, run through the modeller (rename + stochastic addHydrogens) with the
+    residue templates, run through the modeller (rename + addHydrogens) with the
     constant-pH XML force field, must reproduce every non-zero AMBER torsion of the
     corresponding constant-pH residue.
 
     This is the "PDB + XML == AMBER" contract for the software's actual entry point,
-    exercised for every titratable residue and independent of both the random hydrogen
-    placement and the standard-vs-constant-pH input name. Repeated because
-    Modeller.addHydrogens is stochastic.
+    exercised for every titratable residue and independent of the standard-vs-constant-pH input
+    name. (Where a hydrogen is placed does not enter: a System is built of the topology alone.)
     """
     sys_a, topo_a, _ = _amber(res_cph)
     want = _nonzero_torsions_by_name(sys_a, topo_a)
 
-    for rep in range(5):
-        # as_pdb=True: connectivity comes from templates, exactly as for a user's PDB.
-        source = amber_input(res_cph, strip=TITRATABLE_PROTONS[res_cph],
-                             rename_to=res_std, as_pdb=True)
-        ff = CpHForceField(XML)
-        modeller = CpHModeller(source.topology, source.positions)
-        modeller.addTitratableHydrogens(ff, residues=[list(modeller.topology.residues())[1]])
-        topo = modeller.topology
-        sys_x = ff.createSystem(topo, nonbondedMethod=NoCutoff, constraints=None)
-        got = _nonzero_torsions_by_name(sys_x, topo)
+    # as_pdb=True: connectivity comes from templates, exactly as for a user's PDB.
+    source = amber_input(res_cph, strip=TITRATABLE_PROTONS[res_cph],
+                         rename_to=res_std, as_pdb=True)
+    ff = CpHForceField(XML)
+    modeller = CpHModeller(source.topology, source.positions)
+    modeller.addTitratableHydrogens(ff, residues=[list(modeller.topology.residues())[1]])
+    topo = modeller.topology
+    sys_x = ff.createSystem(topo, nonbondedMethod=NoCutoff, constraints=None)
+    got = _nonzero_torsions_by_name(sys_x, topo)
 
-        assert got == want, (
-            f"[{res_std}->{res_cph} rep {rep}] torsion set differs from AMBER golden.\n"
-            f"missing={want - got}\nextra={got - want}")
+    assert got == want, (
+        f"[{res_std}->{res_cph}] torsion set differs from AMBER golden.\n"
+        f"missing={want - got}\nextra={got - want}")

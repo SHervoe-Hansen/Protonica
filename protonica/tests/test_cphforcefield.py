@@ -553,6 +553,14 @@ def test_a_derivation_that_failed_is_tried_again(monkeypatch):
     assert calls == ["CYS", "CYS"]
 
 
+def test_dummies_that_no_state_has_a_bond_for_are_named_in_their_order():
+    # (They come out of a set, whose order is another one in each process.)
+    states = [dataclasses.replace(state, bonds=()) for state in CpHForceField(FF19SB).getResidueStates("AS4")]
+    with pytest.raises(ValueError, match=r"^AS4 state 0: no state has bonded terms for the dummy proton\(s\) "
+                                         r"\['HD11', 'HD12', 'HD21', 'HD22'\]$"):
+        CpHForceField._giveDummiesTheirRealTerms("AS4", states)
+
+
 # ---------------------------------------------------------------------------
 # What the review of the loadFile override found
 #

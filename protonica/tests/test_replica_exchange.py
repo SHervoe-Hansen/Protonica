@@ -74,7 +74,6 @@ def test_ladder_positions_must_be_a_permutation():
         attemptExchanges([0, 0], [1, 1], [1.0, 2.0], 0, np.random.default_rng(0))
 
 
-@pytest.mark.stochastic
 def test_exchanges_preserve_henderson_hasselbalch_at_every_ph():
     # A ladder of replicas, each carrying two independent sites (pKa 4.0 and 3.2). Within a round a
     # replica only occasionally attempts a single-site Metropolis flip at its current pH, so its
