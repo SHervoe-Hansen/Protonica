@@ -1,14 +1,17 @@
 """
-prescreen.py: a two-stage acceptance for titration moves whose first stage is a Metropolis test on
-an inherent pKa, so that the nonequilibrium switch is run only for the changes that stand a chance.
+prescreen.py: A two-stage acceptance for titration moves. Its first stage is a Metropolis test with
+an inherent pKa, so that the nonequilibrium switch is run only for changes that have a chance of
+being accepted.
 
 This is the two-step inherent-pKa algorithm of Chen and Roux (J. Chem. Theory Comput. 11, 3919,
-2015), as implemented in NAMD (Radak et al., J. Chem. Theory Comput. 13, 5933, 2017), written as a
-delayed-acceptance move. Stage 1 decides, from the protonation states and the pH alone, whether the
-switch is run; stage 2 accepts the switch that was run with the exact ratio corrected by the stage-1
-probability of the reverse move. The product of the two stages is the factorized Metropolis
-probability of Chen and Roux, so the sampled ensemble is unchanged for ANY inherent pKa and any
-leniency; both only decide how many switches are run and how much acceptance the split costs.
+2015), as implemented in NAMD (Radak et al., J. Chem. Theory Comput. 13, 5933, 2017). It is written
+here as a delayed-acceptance move. Stage 1 decides from the protonation states and the pH alone
+whether the switch is run. Stage 2 accepts a switch that was run with the exact ratio, corrected by
+the stage-1 probability of the reverse move.
+
+The product of the two stages is the factorized Metropolis probability of Chen and Roux. The sampled
+ensemble is therefore the same for any inherent pKa and any leniency. These two settings only
+determine how many switches are run and how much acceptance is lost because the test is split.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -58,16 +61,18 @@ from .titration_data import TitrationSite, _toggling_protons
 
 LN10 = math.log(10.0)
 
-#: The inherent pKa of one site. Either one value for every titratable proton of the site, or one
-#: per proton name, with the keys of the residue's entry in ``pKa.json``
+#: The inherent pKa of one site. It is either one value for every titratable proton of the site, or
+#: one value for each proton name. The names are the keys that the residue has in ``pKa.json``
 #: (``{"HD1": 6.5, "HE2": 7.1}`` for histidine).
 InherentPKa = Union[float, Mapping[str, float]]
 
 
 class _FrozenDict(dict):
     """
-    A dict that refuses every change after construction. It compares equal to a plain dict with
-    the same items, is hashable, serializes as a dict, and copies and pickles as itself.
+    A dict that cannot be changed after it was created.
+
+    It is equal to a plain dict with the same items, it is hashable, and it is serialized as a dict.
+    A copy or an unpickled object has the same class.
     """
     __slots__ = ()
 
@@ -77,8 +82,8 @@ class _FrozenDict(dict):
         super().__init__(*args, **kwargs)
 
     def _frozen(self, *args, **kwargs):
-        raise TypeError("InherentPKaPrescreen.inherentPKa is read-only; build a new "
-                        "InherentPKaPrescreen to change it.")
+        raise TypeError("InherentPKaPrescreen.inherentPKa is read-only. Create a new InherentPKaPrescreen to "
+                        "change it.")
 
     __setitem__ = __delitem__ = __ior__ = _frozen
     clear = pop = popitem = setdefault = update = _frozen
@@ -93,58 +98,68 @@ class _FrozenDict(dict):
 @dataclass(frozen=True)
 class InherentPKaPrescreen:
     """
-    Pre-screen titration moves on an inherent pKa before running the switch (two-step scheme).
+    Pre-screen titration moves with an inherent pKa before the switch is run (two-step scheme).
 
-    For a proposed change with occupancy changes ``nu_i`` of the toggling protons, the inherent
+    For a proposed change, ``nu_i`` are the occupancy changes of the toggling protons. The inherent
     chemical term is
 
         b = sum_i nu_i kT ln10 (pH - pKa_i^(inh)),
 
-    the pH part of the acceptance bias with the inherent pKa in place of the reference pKa and
-    without the reference free energies. Stage 1 runs the switch with probability
+    which is the pH part of the acceptance bias, with the inherent pKa in place of the reference pKa
+    and without the reference free energies. Stage 1 runs the switch with the probability
 
         g = min{1, exp(c - b/kT)},
 
-    and a move stopped there is rejected with the usual rejected-move velocity protocol; stage 2
-    accepts a switch that was run with ``min{1, R g_rev/g}``, where ``R`` is the ordinary acceptance
-    ratio and ``g_rev = min{1, exp(c + b/kT)}`` the stage-1 probability of the reverse move. With
-    ``leniencyKT = 0`` and the reference pKa as inherent pKa this is exactly the inherent-pKa
-    algorithm of Chen and Roux (2015) and NAMD (Radak et al., 2017): the product of the two stages
-    is ``min{1, e^{-b/kT}} min{1, R e^{+b/kT}}`` whatever the sign of ``b``, the factorized
-    Metropolis probability, and the inherent pKa cancels in the product.
+    where ``c`` is the leniency. A move that is stopped there is rejected, and its velocities are
+    treated like those of any other rejected move. Stage 2 accepts a switch that was run with the
+    probability ``min{1, R g_rev/g}``, where ``R`` is the ordinary acceptance ratio. The stage-1
+    probability of the reverse move is ``g_rev = min{1, exp(c + b/kT)}``.
+
+    With ``leniencyKT = 0`` and the reference pKa as inherent pKa, this is exactly the inherent-pKa
+    algorithm of Chen and Roux (2015) and NAMD (Radak et al., 2017). The product of the two stages
+    is then ``min{1, e^{-b/kT}} min{1, R e^{+b/kT}}``, whatever the sign of ``b``. This is the
+    factorized Metropolis probability, and the inherent pKa cancels in the product.
 
     Attributes
     ----------
     leniencyKT : float, default=0.0
-        Leniency ``c`` of the first stage, in units of kT. Zero reproduces the two-step scheme of
-        the literature. A product of two Metropolis factors is never larger than the single test on
-        their sum, so at zero leniency the split gives away acceptance whenever the chemical term
-        and the work pull in opposite directions: a chemically unfavorable change the switch would
-        have carried, and a favorable one the switch makes uphill. A leniency restores the one-piece
-        test for ``|b| <= c kT`` on either side, and one to two kT recovers most of what is lost at
-        a small cost in switches run. It does not change what is sampled.
+        The leniency ``c`` of the first stage, in units of kT. Zero gives the two-step scheme of the
+        literature.
+
+        A product of two Metropolis factors is never larger than the single test on their sum.
+        Without leniency, some acceptance is therefore lost whenever the chemical term and the work
+        act in opposite directions. This happens for a chemically unfavorable change that would be
+        accepted because of its work, and for a favorable change that the work makes unfavorable. A
+        leniency restores the single test for ``|b| <= c kT``, for both signs of ``b``. With one to
+        two kT, most of the loss is recovered, and only a few more switches are run. The leniency
+        does not change what is sampled.
     inherentPKa : mapping, default={}
-        Per-site inherent pKa values, keyed by site index (the position of the site in the
-        simulation's titration sites). A value applies to every titratable proton of the site; a
-        mapping from proton name to value sets each channel (e.g. the two histidine channels). Sites
-        not listed use the reference pKa of their residue type, and so does a proton of a listed
-        site that its per-proton mapping does not name. Keys may be digit strings (``{"3": 6.2}``,
-        as a JSON round trip gives them). Any value leaves the sampled
-        ensemble unchanged; the true pKa of the site is the most efficient choice (Chen and Roux),
-        which is why a per-site estimate from an equilibration is worth passing in. The mapping is
-        read-only once built (it still copies, pickles and serializes as a dict), since changing the
-        values while sampling would make the chain adaptive; the titration manager checks that
-        every key names one of its sites and every proton name one of that site's titratable
-        hydrogens.
+        The inherent pKa values of individual sites. The keys are the indices of the sites, in the
+        order of the titration sites of the simulation. A value applies to every titratable proton
+        of the site. A mapping from proton names to values sets each channel separately, for example
+        the two channels of histidine. A site that is not listed uses the reference pKa of its
+        residue type. So does a proton that is missing in the mapping of its site. The keys can also
+        be strings of digits (``{"3": 6.2}``), as they are after a JSON round trip.
+
+        The sampled ensemble is the same for any value. The most efficient choice is the true pKa of
+        the site (Chen and Roux). An estimate for each site from an equilibration is therefore
+        useful here.
+
+        The mapping cannot be changed after the object was created, because a change of the values
+        during the sampling would make the chain adaptive. It can still be copied, pickled and
+        serialized as a dict. The titration manager checks that every key is the index of one of its
+        sites, and that every proton name is one of the titratable hydrogens of that site.
 
     Notes
     -----
-    The screen depends on the protonation states and the pH only, never on the coordinates, so it
-    can be evaluated before the switch at no cost, and the correction of the reverse move needs no
-    end-point information. It applies to any move whose acceptance ratio the titration manager
-    evaluates, single-site changes and proton transfers alike, and to both titration engines; its
-    saving is the switches it does not run, so it pays off where the switch is expensive, i.e. for
-    the NCMC engine, at pH values away from a site's pKa.
+    The pre-screen depends only on the protonation states and the pH, and never on the coordinates.
+    It can therefore be evaluated before the switch at no cost, and the correction for the reverse
+    move needs no information about the end point.
+
+    It applies to every move whose acceptance ratio the titration manager evaluates. These are
+    single-site changes and proton transfers, with both titration engines. Its benefit is the
+    switches that are not run. It is therefore most useful if a switch is expensive, as with the
+    NCMC engine, and at pH values away from the pKa of a site.
     """
 
     leniencyKT: float = 0.0
@@ -164,7 +179,7 @@ class InherentPKaPrescreen:
             is_index = (isinstance(site, numbers.Integral) and not isinstance(site, bool)) or \
                        (isinstance(site, str) and site.isdigit())
             if not is_index:
-                raise TypeError(f"inherentPKa is keyed by site index (an int), got {site!r}.")
+                raise TypeError(f"The keys of inherentPKa must be site indices (int), got {site!r}.")
             site = int(site)
             if isinstance(value, Mapping):
                 entry = {str(k): float(v) for k, v in value.items()}
@@ -181,27 +196,28 @@ class InherentPKaPrescreen:
 
     def validate(self, titrationSites: List[TitrationSite]) -> None:
         """
-        Check the overrides against the sites of a simulation.
+        Check the given inherent pKa values against the sites of a simulation.
 
-        Every key must be the index of a site, and a per-proton mapping may name only titratable
-        hydrogens of that site. The titration manager calls this once when it is built: a misnamed
-        site or proton would otherwise fall back to the reference pKa in silence, since the chain
-        is exact for any value.
+        Every key must be the index of a site, and a mapping for single protons may contain only
+        titratable hydrogens of that site. The titration manager calls this method once when it is
+        created. Without this check, the reference pKa would be used for a wrong site or proton name
+        without any warning. Nothing else would show the mistake, because the sampling is exact for
+        any value.
         """
         n_sites = len(titrationSites)
         for siteIndex, value in self.inherentPKa.items():
             if not 0 <= siteIndex < n_sites:
                 raise ValueError(
-                    f"inherentPKa names site {siteIndex}, but the simulation has {n_sites} "
-                    f"titration sites (indices 0 to {n_sites - 1}).")
+                    f"inherentPKa contains site {siteIndex}, but the simulation has {n_sites} titration sites "
+                    f"(indices 0 to {n_sites - 1}).")
             if isinstance(value, Mapping):
                 site = titrationSites[siteIndex]
                 known = sorted(site.getTitratableHydrogens())
                 unknown = sorted(set(value) - set(known))
                 if unknown:
                     raise ValueError(
-                        f"inherentPKa[{siteIndex}] names protons {unknown}, which are not "
-                        f"titratable hydrogens of {site.residueName} ({known}).")
+                        f"inherentPKa[{siteIndex}] contains the protons {unknown}, which are not titratable "
+                        f"hydrogens of {site.residueName} ({known}).")
 
     # ------------------------------------------------------------------
     # The inherent chemical term of a move
@@ -210,9 +226,11 @@ class InherentPKaPrescreen:
     def inherentPKaOf(self, siteIndex: int, residueName: str, proton: str,
                         pKaMap: Mapping[str, Any]) -> float:
         """
-        The inherent pKa of one titratable proton: the override for the site if any, else the
-        reference value of the residue type (``residueName``: the site's pKa-table key, its
-        :attr:`~protonica.titration_data.TitrationSite.referenceKey`).
+        Return the inherent pKa of one titratable proton.
+
+        If a value was given for the site, this value is returned. Otherwise it is the reference
+        value of the residue type. ``residueName`` is the key of the site in the pKa table, which is
+        its :attr:`~protonica.titration_data.TitrationSite.referenceKey`.
         """
         override = self.inherentPKa.get(int(siteIndex))
         if override is not None:
@@ -232,11 +250,12 @@ class InherentPKaPrescreen:
     def inherentBiasKT(self, proposal: Proposal, titrationSites: List[TitrationSite],
                          pKaMap: Mapping[str, Any], pH: float) -> float:
         """
-        ``b / kT = sum_i nu_i ln10 (pH - pKa_i^(inh))`` over the toggling protons of ``proposal``.
+        Return ``b / kT = sum_i nu_i ln10 (pH - pKa_i^(inh))`` over the toggling protons of
+        ``proposal``.
 
-        Mirrors :func:`protonica.titration.protonationBias` without the reference-energy term and
-        with the inherent pKa; a site that does not change contributes nothing, and a change
-        between placements of the same proton (no toggling proton) is an error as there.
+        This is the same sum as in :func:`protonica.titration.protonationBias`, but with the
+        inherent pKa and without the reference-energy term. A site that does not change contributes
+        nothing. A change in which no proton toggles raises an error, as in that function.
         """
         total = 0.0
         for site_idx, old_idx, new_idx in zip(proposal.sites, proposal.oldStates,
@@ -261,14 +280,14 @@ class InherentPKaPrescreen:
 
     def logStage1(self, inherentBiasKT: float) -> Tuple[float, float]:
         """
-        Log-probabilities of passing stage 1, for the move and for its reverse.
+        Return the log-probabilities of passing stage 1, for the move and for its reverse.
 
         Returns
         -------
         tuple of (float, float)
-            ``(ln g, ln g_rev)`` with ``g = min{1, exp(c - b/kT)}`` and
-            ``g_rev = min{1, exp(c + b/kT)}``; their difference ``ln g_rev - ln g`` is the
-            correction stage 2 adds to the log acceptance ratio.
+            The two values ``(ln g, ln g_rev)``, where ``g = min{1, exp(c - b/kT)}`` and ``g_rev =
+            min{1, exp(c + b/kT)}``. Their difference ``ln g_rev - ln g`` is the correction that
+            stage 2 adds to the logarithm of the acceptance ratio.
         """
         return (min(0.0, self.leniencyKT - inherentBiasKT),
                 min(0.0, self.leniencyKT + inherentBiasKT))

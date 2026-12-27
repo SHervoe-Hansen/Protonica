@@ -1,25 +1,26 @@
 """
-Tests for protonica.offsets.ProtonationLambdas -- the parameter-offset encoding that drives
-protonation switching through NonbondedForce global parameters.
+Tests for protonica.offsets.ProtonationLambdas, which switches protonation states with parameter
+offsets.
 
-The core property under test is that the offsets reproduce every protonation state's energy
-exactly: setting a site's globals to a simplex vertex gives that state's parameters, and
-interpolating along an edge gives the linear blend, matching a freshly built context with those
-parameters baked in (Reference platform = double precision = exact). Coverage:
+The offsets are controlled by global parameters of the NonbondedForce. The main property under test
+is that they reproduce the energy of every protonation state exactly. Setting the globals of a site
+to a vertex of the simplex gives the parameters of that state. Interpolating along an edge gives the
+linear blend. Both must match a new context built with these parameters, on the Reference platform
+(double precision, exact). The tests cover:
 
-- particle offsets reproduce each state's energy, under both NoCutoff and PME (net-charge change),
-- edge interpolation matches the linear blend (endpoints exact, interior linear),
-- a multi-state site cross-fades two globals for a non-reference -> non-reference switch,
-- a 1-4 exception that is a pure exclusion in the reference state is kept non-excluded by its
-  offset, so it can still be switched on (the offset's presence is what keeps the Context's frozen
-  exception partition invariant, no separate seeding required),
-- vertex / naming bookkeeping,
-- the one PME term offsets do NOT update -- the LJ long-range dispersion correction -- which is
-  moot for Protonica because protonation changes only charge, never sigma/epsilon,
-- and, end to end, a CpHSimulation drives switches entirely through the offsets: the controller
-  writes states via global parameters (never updateParametersInContext), each discrete state's
-  energy matches a freshly built context, an NCMC switch's work telescopes to Delta U, and
-  the titration sweeps run.
+- particle offsets reproduce the energy of each state, with NoCutoff and with PME, where the net
+  charge changes,
+- interpolation along an edge matches the linear blend (exact end points, linear inside),
+- a site with several states cross-fades two globals for a switch between two non-reference states,
+- a 1-4 exception that is a pure exclusion in the reference state stays non-excluded through its
+  offset, so it can still be switched on. The presence of the offset keeps the frozen exception
+  partition of the Context unchanged, without separate seeding,
+- the bookkeeping of vertices and names,
+- the one PME term that offsets do NOT update, the LJ long-range dispersion correction. It does not
+  matter for Protonica because protonation changes only charges, never sigma or epsilon,
+- and a CpHSimulation that switches only through the offsets. The controller writes states with
+  global parameters (never updateParametersInContext), the energy of each discrete state matches a
+  new context, the work of an NCMC switch telescopes to Delta U, and the titration sweeps run.
 """
 import copy
 import math
@@ -43,24 +44,24 @@ from protonica.tests._one_water import bundledEnergies
 
 _REF = mm.Platform.getPlatformByName("Reference")
 _SIGMA, _EPS = 0.30, 0.5
-# Net-neutral filler so the PME reciprocal sum around the site is non-trivial.
+# Neutral filler so that the PME reciprocal sum around the site is nontrivial.
 _FILLER_Q = [0.6, -0.6, 0.4, -0.4]
 
-# A two-atom site with three states. Protonation in Protonica's model changes ONLY charge, never
-# LJ (verified across all six titratable residues), so these states hold sigma/epsilon fixed and
-# vary only charge -- which is exactly what makes the offset path exact under PME (the sole
-# untracked term, the LJ dispersion correction, is then identical across states and cancels; see
-# test_offsets_do_not_track_lj_dispersion_correction). State 0 is the reference; states 1 and 2 are
-# charge-swapped partners (a stand-in for two protonated microstates / tautomers) so the
-# non-reference pair switch in test_nonreference_pair_crossfade is a genuine two-global cross-fade.
+# A site of two atoms with three states. In the model of Protonica protonation changes ONLY charges,
+# never LJ parameters (checked for all six titratable residues). These states therefore keep sigma
+# and epsilon fixed. This makes the offsets exact with PME, because the only term they do not
+# update, the LJ dispersion correction, is the same in all states and cancels (see
+# test_offsets_do_not_track_lj_dispersion_correction). State 0 is the reference. States 1 and 2 have
+# swapped charges, standing in for two protonated microstates or tautomers, so that
+# test_nonreference_pair_crossfade is a real cross-fade of two globals.
 _SITE_STATES = [
     [(-0.50, _SIGMA, _EPS), (-0.50, _SIGMA, _EPS)],   # state 0 (reference), net -1.0
     [(0.10, _SIGMA, _EPS), (0.30, _SIGMA, _EPS)],     # state 1, net +0.4
     [(0.30, _SIGMA, _EPS), (0.10, _SIGMA, _EPS)],     # state 2, net +0.4 (charge-swapped)
 ]
 
-SCEE = 1.0 / 1.2   # AMBER coulomb 1-4 scale
-SCNB = 1.0 / 2.0   # AMBER LJ 1-4 scale
+SCEE = 1.0 / 1.2   # Amber scale of the 1-4 Coulomb interaction
+SCNB = 1.0 / 2.0   # Amber scale of the 1-4 LJ interaction
 
 
 # ---------------------------------------------------------------------------
@@ -68,7 +69,7 @@ SCNB = 1.0 / 2.0   # AMBER LJ 1-4 scale
 # ---------------------------------------------------------------------------
 
 def _positions(n):
-    """A simple non-overlapping cubic lattice (0.5 nm spacing) of n points, as a Quantity."""
+    """Return a cubic lattice of n points with 0.5 nm spacing and no overlaps, as a Quantity."""
     side = int(math.ceil(n ** (1.0 / 3.0)))
     pts = []
     for i in range(n):
@@ -79,7 +80,8 @@ def _positions(n):
 
 def _make_system(site_params, filler_q=_FILLER_Q, pme=False, box=2.5, cutoff=0.9,
                  dispersion_correction=True):
-    """A system whose first particles carry ``site_params`` (list of (q, sigma, eps)), then filler."""
+    """Return a system whose first particles have ``site_params`` (list of (q, sigma, eps)),
+    followed by filler."""
     system = mm.System()
     nb = mm.NonbondedForce()
     if pme:
@@ -100,7 +102,8 @@ def _make_system(site_params, filler_q=_FILLER_Q, pme=False, box=2.5, cutoff=0.9
 
 
 def _site(states=_SITE_STATES, currentState=0):
-    """A TitrationSite over the given per-state (q, sigma, eps) tuples; atoms at indices 0..k-1."""
+    """Return a TitrationSite for the given (q, sigma, eps) tuples of each state, with atoms at
+    indices 0..k-1."""
     protonationStates = []
     for state in states:
         atoms = [Atom(f"X{i}", i, NonBondedParams(q, sigma, eps))
@@ -118,10 +121,11 @@ def _energy(system, positions):
 
 
 def _offset_context(site, pme=False):
-    """A registered offset context: system base-built in state 0, offsets added, Context created."""
+    """Return a registered offset context, with the system built in state 0, the offsets added and
+    the Context created."""
     system, nb = _make_system(_SITE_STATES[0], pme=pme)
     lambdas = ProtonationLambdas([site])
-    lambdas.register(nb)                     # sets base := reference (state 0), adds globals/offsets
+    lambdas.register(nb)                     # sets the base parameters to the reference (state 0) and adds globals and offsets
     context = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtosecond), _REF)
     return context, lambdas
 
@@ -153,7 +157,8 @@ def test_offsets_reproduce_each_state_energy(pme, stateIndex):
 
 
 def test_states_have_distinct_energies():
-    # Guards that the parity checks above compare genuinely different states, not coincidences.
+    # Check that the comparisons above are between really different states and not equal by
+    # coincidence.
     positions = _positions(len(_SITE_STATES[0]) + len(_FILLER_Q))
     e = [_energy(_make_system(_SITE_STATES[s])[0], positions) for s in range(3)]
     assert abs(e[0] - e[1]) > 1e-3
@@ -167,7 +172,7 @@ def test_states_have_distinct_energies():
 
 @pytest.mark.parametrize("lam", [0.0, 0.25, 0.5, 0.75, 1.0])
 def test_interpolation_matches_linear_blend(lam):
-    # Reference -> non-reference edge (single lambda ramps).
+    # Edge from the reference to a non-reference state, where a single lambda ramps.
     n = len(_SITE_STATES[0]) + len(_FILLER_Q)
     positions = _positions(n)
 
@@ -186,7 +191,8 @@ def test_interpolation_matches_linear_blend(lam):
 
 @pytest.mark.parametrize("lam", [0.0, 0.5, 1.0])
 def test_nonreference_pair_crossfade(lam):
-    # State 1 -> state 2, both non-reference: lambda_1 ramps 1->0 while lambda_2 ramps 0->1.
+    # State 1 to state 2, both non-reference. lambda_1 ramps from 1 to 0 while lambda_2 ramps from 0
+    # to 1.
     n = len(_SITE_STATES[0]) + len(_FILLER_Q)
     positions = _positions(n)
 
@@ -207,10 +213,11 @@ def test_nonreference_pair_crossfade(lam):
 # The one term offsets do not track: the LJ long-range dispersion correction
 # ---------------------------------------------------------------------------
 
-# LJ-varying states (epsilon changes across states). This is NOT how Protonica's shipped model
-# behaves -- protonation changes only charge -- but the machinery supports per-state LJ, so this
-# documents the single PME term parameter offsets do not update: the long-range dispersion
-# correction (computed once from the base parameters, not re-derived from the offset-adjusted ones).
+# LJ-varying states, where epsilon changes between states. The model shipped with Protonica does NOT
+# behave like this, because protonation changes only charges. The code supports per-state LJ
+# parameters, however. This test documents the one PME term that parameter offsets do not update,
+# the long-range dispersion correction. It is computed once from the base parameters and not again
+# from the parameters with offsets.
 _LJ_STATES = [
     [(-0.5, _SIGMA, 0.0), (-0.5, _SIGMA, 0.0)],   # reference: epsilon 0
     [(0.1, _SIGMA, 0.4), (0.3, _SIGMA, 0.5)],     # target: epsilon nonzero
@@ -235,22 +242,23 @@ def test_offsets_do_not_track_lj_dispersion_correction():
         system, _ = _make_system(_LJ_STATES[1], pme=True, dispersion_correction=dispersion)
         return _energy(system, positions)
 
-    # Dispersion correction OFF: the sigma/epsilon offsets reproduce the state exactly, so the LJ
-    # offset math itself is correct.
+    # With the dispersion correction OFF the sigma and epsilon offsets reproduce the state exactly,
+    # so the LJ offsets themselves are correct.
     assert offset_energy(False) == pytest.approx(fresh_energy(False), abs=1e-4)
-    # Dispersion correction ON (the default) with LJ changing across states: the offset energy is
-    # off by the stale dispersion term offsets never recompute. It is small and, crucially, a
-    # state-independent constant that cancels in every energy DIFFERENCE (work, acceptance), so it
-    # is harmless even here. Protonica's model never changes LJ, so it does not arise at all; a
-    # future LJ-dependent model would call setUseDispersionCorrection(False) on this path.
+    # With the dispersion correction ON (the default) and LJ changing between states, the energy
+    # with offsets is off by the old dispersion term, which the offsets never recompute. The error
+    # is small. It is a constant that does not depend on the state, so it cancels in every energy
+    # DIFFERENCE (work, acceptance) and does no harm even here. The model of Protonica never changes
+    # LJ, so the problem does not occur. A future model with LJ changes would call
+    # setUseDispersionCorrection(False) here.
     assert offset_energy(True) != pytest.approx(fresh_energy(True), abs=1e-4)
 
 
 # ---------------------------------------------------------------------------
-# vertex / naming bookkeeping
+# Vertices and names
 # ---------------------------------------------------------------------------
 
-def test_vertex_and_names():
+def test_vertex_sets_one_global_per_nonreference_state():
     lambdas = ProtonationLambdas([_site()])            # 3 states, reference = state 0
     names = lambdas.names()
     assert len(names) == 2 and len(set(names)) == 2    # one global per non-reference state, unique
@@ -262,7 +270,7 @@ def test_vertex_and_names():
     assert non_reference[lambdas.globalName(0, 1)] == 1.0
     assert non_reference[lambdas.globalName(0, 2)] == 0.0
 
-    with pytest.raises(KeyError):                       # reference state has no global name
+    with pytest.raises(KeyError):                       # the reference state has no global name
         lambdas.globalName(0, 0)
     with pytest.raises(IndexError):                     # out-of-range state
         lambdas.vertex(0, 9)
@@ -273,18 +281,18 @@ def test_decode_reads_a_state_from_its_exact_vertex_only():
     for state in range(3):
         assert lambdas.decode(lambdas.vertex(0, state)) == [state]
     first, second = lambdas.names()
-    for between in ({first: 0.5, second: 0.0},         # part way along an edge
-                    {first: 1.0, second: 1.0},         # on no state's vertex
-                    {first: 1.0 - 1e-12, second: 0.0},  # near one is not on one
+    for between in ({first: 0.5, second: 0.0},         # part of the way along an edge
+                    {first: 1.0, second: 1.0},         # not at the vertex of any state
+                    {first: 1.0 - 1e-12, second: 0.0},  # close to 1 is not equal to 1
                     {first: 0.0, second: 1e-300}):
         assert lambdas.decode(between) == [None]
-    # Values of other parameters are not looked at; a site's own may not be missing.
+    # Values of other parameters are ignored, but the parameters of a site must not be missing.
     assert lambdas.decode({**lambdas.vertex(0, 2), "AndersenTemperature": 300.0}) == [2]
     with pytest.raises(KeyError):
         lambdas.decode({first: 1.0})
 
 
-def test_identity_tells_sites_of_the_same_shape_apart():
+def test_identity_distinguishes_sites_of_same_shape():
     def acid(residueIndex, first):
         states = [ProtonationState(atoms=[Atom("O", first, NonBondedParams(q, _SIGMA, _EPS)),
                                           Atom("H", first + 1, NonBondedParams(h, _SIGMA, _EPS))],
@@ -298,23 +306,24 @@ def test_identity_tells_sites_of_the_same_shape_apart():
 
     reference = identity(acid(0, 0), acid(1, 2))
     assert ProtonationLambdas([acid(0, 0), acid(1, 2)]).names() == \
-        ProtonationLambdas([acid(1, 2), acid(0, 0)]).names()         # which is why names do not do
+        ProtonationLambdas([acid(1, 2), acid(0, 0)]).names()         # so the names cannot identify the sites
     assert identity(acid(0, 0), acid(1, 2)) == reference             # the same sites, built again
     assert identity(acid(np.int64(0), np.int32(0)), acid(1, 2)) == reference   # whatever the int type
     assert identity(acid(1, 2), acid(0, 0)) != reference             # the other order
     assert identity(acid(0, 0), acid(2, 4)) != reference             # another residue
     assert identity(acid(0, 0), acid(1, 4)) != reference             # other atoms
     assert identity(acid(0, 0)) != reference                         # fewer sites
-    # The current state is not part of it, and the number is an integer a double holds exactly.
+    # The current state is not part of the identity, and the number is an integer that a double
+    # holds exactly.
     moved = [acid(0, 0), acid(1, 2)]
     moved[0].currentState = 1
     assert ProtonationLambdas(moved).identity() == reference
     assert reference == int(reference) and 0 <= reference < 2 ** 48
 
 
-def test_identity_tells_the_states_of_a_site_apart_and_not_their_charges():
+def test_identity_depends_on_state_order_not_charges():
     def histidine(order=(0, 1, 2), charges=(0.4, -0.2), reverse_atoms=False):
-        """Doubly protonated, and the two tautomers: HD1 or HE2 is the proton that is not there."""
+        """Return a histidine site: doubly protonated and the two tautomers, which lack HD1 or HE2."""
         q, n = charges
         states = [
             [("NE2", 0, n), ("HD1", 1, q), ("HE2", 2, q)],
@@ -332,8 +341,8 @@ def test_identity_tells_the_states_of_a_site_apart_and_not_their_charges():
         return ProtonationLambdas([site]).identity()
 
     reference = identity(histidine())
-    # The two tautomers listed the other way round have the same names, counts and atoms; a file
-    # saved in state 1 would be continued in the other tautomer.
+    # Two tautomers listed in the other order have the same names, counts and atoms. A file saved in
+    # state 1 would then be continued in the other tautomer.
     assert identity(histidine(order=(0, 2, 1))) != reference
     # The same site from a force field whose charges were refitted, or whose file lists the atoms
     # in another order, is the same site.
@@ -350,16 +359,16 @@ def test_register_is_single_use():
 
 
 def test_register_rejects_a_force_that_already_carries_the_globals():
-    # OpenMM accepts duplicate global-parameter names silently, so registering a SECOND map on an
-    # already-registered force (what sharing one System across two CpHSimulation builds does) would
-    # leave it quietly carrying two copies of every global and offset. Refuse instead, and leave
-    # the force untouched by the rejected call.
+    # OpenMM silently accepts duplicate names of global parameters. If two CpHSimulation objects
+    # share one System, a SECOND map is registered on an already registered force. That would leave
+    # two copies of every global and offset. register must refuse this and leave the force
+    # unchanged.
     _, nb = _make_system(_SITE_STATES[0])
     ProtonationLambdas([_site()]).register(nb)
     n_globals = nb.getNumGlobalParameters()
     n_offsets = nb.getNumParticleParameterOffsets()
 
-    with pytest.raises(ValueError, match="already defines"):
+    with pytest.raises(ValueError, match="already has .* of the global parameters"):
         ProtonationLambdas([_site()]).register(nb)          # a different map, the same force
 
     assert nb.getNumGlobalParameters() == n_globals
@@ -367,8 +376,8 @@ def test_register_rejects_a_force_that_already_carries_the_globals():
 
 
 def test_sharing_one_system_across_two_simulations_is_refused():
-    # The user-facing form of the same mistake. A copy is no way around it: the sites are written into the
-    # forces. It is said before anything else is looked at or changed.
+    # This is the same mistake as the user would make it. A copy does not help, because the sites
+    # are written into the forces. The error is raised before anything else is read or changed.
     system, _ = _make_system(_SITE_STATES[0])
     CpHSimulation(None, system, createCpHMDIntegrator(), [_site()], platform=_REF,
                   referenceEnergies=ReferenceEnergies())
@@ -378,17 +387,18 @@ def test_sharing_one_system_across_two_simulations_is_refused():
     with pytest.warns(UserWarning, match="no titration site"):
         CpHSimulation(None, without, createCpHMDIntegrator(), [], platform=_REF, referenceEnergies=ReferenceEnergies())
     for used in (system, copy.deepcopy(system), byHand, without):
-        with pytest.raises(ValueError, match=r"made for another simulation.*call createSystem\(\) again"):
+        with pytest.raises(ValueError, match=r"belongs to another simulation.*Call createSystem\(\) again"):
             CpHSimulation(None, used, createCpHMDIntegrator(), [_site()], platform=_REF,
                           referenceEnergies=ReferenceEnergies())
 
 
 # ---------------------------------------------------------------------------
-# Exception offsets keep a pure-exclusion reference exception switchable
+# Exception offsets keep a pure exclusion in the reference state switchable
 # ---------------------------------------------------------------------------
 
 def _chain(qA, cp14, eps14):
-    """4-atom chain A-B-C-D with 1-2/1-3 exclusions and a scaled A-D 1-4; returns (system, nb, k)."""
+    """Return ``(system, nb, k)`` for a chain A-B-C-D with 1-2 and 1-3 exclusions and a scaled 1-4
+    pair A-D."""
     system = mm.System()
     nb = mm.NonbondedForce()
     for q in (qA, -0.4, 0.3, 0.2):
@@ -406,12 +416,12 @@ def test_exception_offset_promotes_and_reproduces_state():
     cp1 = SCEE * 0.5 * 0.2
     eps1 = SCNB * math.sqrt(0.5 * 0.5)
 
-    # Fresh state 1: the A-D 1-4 baked ON.
+    # New context in state 1, with the A-D 1-4 pair switched ON.
     fresh_system, _, _ = _chain(0.5, cp1, eps1)
     energy_fresh = _energy(fresh_system, positions)
 
-    # Offset build: the reference state (0) has the A-D exception as a pure (0, 0) exclusion, with
-    # NO epsilon floor -- so only its offset can keep it non-excluded across the frozen partition.
+    # With offsets, the reference state (0) has the A-D exception as a pure (0, 0) exclusion, with
+    # NO epsilon floor. Only its offset can therefore keep it non-excluded in the frozen partition.
     system, nb, k = _chain(0.0, 0.0, 0.0)
 
     def _atom_a(charge):
@@ -430,7 +440,7 @@ def test_exception_offset_promotes_and_reproduces_state():
 
     context = mm.Context(system, mm.VerletIntegrator(1.0 * u.femtosecond), _REF)  # partition frozen
     context.setPositions(positions)
-    lambdas.setState(context, 0, 1)          # switch the (0, 0)-in-reference exception ON
+    lambdas.setState(context, 0, 1)          # switch ON the exception that is (0, 0) in the reference
     energy_offset = (context.getState(getEnergy=True).getPotentialEnergy()
                      .value_in_unit(u.kilojoule_per_mole))
 
@@ -438,12 +448,12 @@ def test_exception_offset_promotes_and_reproduces_state():
 
 
 # ---------------------------------------------------------------------------
-# CpHSimulation build wiring
+# Setup of a CpHSimulation
 # ---------------------------------------------------------------------------
 
 def _chain_topology():
-    # The site's residue holds the atom that its states name, A, and the chain goes on in the next
-    # residue: the states of a site name every atom of its residue.
+    # The residue of the site contains the atom that its states name, A. The chain continues in the
+    # next residue, because the states of a site name every atom of its residue.
     top = app.Topology()
     chain = top.addChain()
     site, rest = top.addResidue("LIG", chain), top.addResidue("REST", chain)
@@ -454,8 +464,8 @@ def _chain_topology():
 
 
 def _chain_system_for_sim():
-    # Build state = protonated A (q=0.5) so the A-D 1-4 is well-conditioned and
-    # bindNonbondedExceptions can recover the 1-4 scales.
+    # The system is built with protonated A (q=0.5), so that the A-D 1-4 pair is well-conditioned
+    # and bindNonbondedExceptions can recover the 1-4 scales.
     return _chain(0.5, SCEE * 0.5 * 0.2, SCNB * math.sqrt(0.5 * 0.5))[:2]
 
 
@@ -472,7 +482,8 @@ _CHAIN_POS = np.array([(0.0, 0, 0), (0.15, 0, 0), (0.30, 0, 0), (0.45, 0, 0)]) *
 
 
 def _fresh_chain_energy(stateIndex):
-    """Energy of the chain freshly built in ``stateIndex`` (atom A's charge and its A-D 1-4)."""
+    """Return the energy of the chain built in ``stateIndex`` (charge of atom A and its A-D 1-4
+    pair)."""
     charge_a = 0.0 if stateIndex == 0 else 0.5
     system = mm.System()
     nb = mm.NonbondedForce()
@@ -487,7 +498,7 @@ def _fresh_chain_energy(stateIndex):
 
 
 def _chain_sim(currentState=0, **kwargs):
-    """An offsets-only CpHSimulation on the chain, positioned at _CHAIN_POS."""
+    """Return a CpHSimulation on the chain that uses only offsets, at the positions _CHAIN_POS."""
     system, _ = _chain_system_for_sim()
     kwargs.setdefault("referenceEnergies", ReferenceEnergies())
     sim = CpHSimulation(_chain_topology(), system, createCpHMDIntegrator(),
@@ -503,15 +514,16 @@ def _energy_of(sim):
 
 @pytest.mark.parametrize("currentState", [0, 1])
 def test_cphsimulation_build_puts_current_state_into_context(currentState):
-    # Built offsets-only, the Context energy at construction matches a fresh system baked in the
-    # site's current state: the registered globals encode currentState (the base params are the
-    # reference state), so the effective parameters are the current state's.
+    # With offsets only, the Context energy after construction matches a new system built in the
+    # current state of the site. The registered globals encode currentState, and the base parameters
+    # are those of the reference state, so the effective parameters are those of the current state.
     sim = _chain_sim(currentState)
     assert _energy_of(sim) == pytest.approx(_fresh_chain_energy(currentState), abs=1e-4)
 
 
 def _live_sim(pH):
-    """A tiny real CpHSimulation (one AS4 site + a water) so the acceptance criterion has a pKa."""
+    """Return a small real CpHSimulation (one AS4 site and a water), so that the acceptance
+    criterion has a pKa."""
     system = mm.System()
     nb = mm.NonbondedForce()
     for _ in range(3):                                    # 2 solute atoms + 1 water atom
@@ -549,18 +561,18 @@ def _live_sim(pH):
 
 
 def test_titration_sweeps_run_end_to_end():
-    # The full constant-pH move (switch + acceptance + apply/reject) runs end to end on the
-    # parameter-offset path.
+    # The full constant-pH move (switch, acceptance and apply or reject) runs from start to end with
+    # parameter offsets.
     sim = _live_sim(pH=7.0)
     for _ in range(3):
         sim.titrate()
     vec = sim.protonation.getStateVector()
-    assert vec == sim.protonation.getContextStateVector()       # bookkeeping and Context agree
+    assert vec == sim.protonation.getContextStateVector()       # the bookkeeping and the Context agree
     assert vec[0] in (0, 1)
 
 
 # ---------------------------------------------------------------------------
-# ProtonationController drives the offsets: discrete writes put the right state into the Context
+# ProtonationController with offsets, where discrete writes set the right state in the Context
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("target", [0, 1])
@@ -573,7 +585,7 @@ def test_controller_setState_puts_state_into_context(target):
 
 def test_controller_setStateVector_reverts_state():
     sim = _chain_sim(currentState=1)
-    sim.protonation.setStateVector([0])                   # authoritative revert to state 0
+    sim.protonation.setStateVector([0])                   # revert to state 0, which is authoritative
     assert _energy_of(sim) == pytest.approx(_fresh_chain_energy(0), abs=1e-4)
     assert sim.protonation.getState(0) == 0
 
@@ -585,11 +597,11 @@ def test_controller_pushCurrentState_asserts_current_state():
 
 
 def test_controller_never_calls_updateParametersInContext():
-    # The offset path drives Context.setParameter only; it must never touch the NonbondedForce.
+    # The offsets only use Context.setParameter and must never change the NonbondedForce.
     sim = _chain_sim(currentState=0)
 
     class _Guard:
-        """Forwards to the real force but trips if updateParametersInContext is ever called."""
+        """Forward to the real force, but fail if updateParametersInContext is ever called."""
         def __init__(self, real):
             object.__setattr__(self, "_real", real)
 
@@ -601,18 +613,18 @@ def test_controller_never_calls_updateParametersInContext():
     sim.protonation.nonbondedForce = _Guard(sim.nonbondedForce)
     sim.protonation.setState(0, 1)                        # a switch
     sim.protonation.setStateVector([0])                   # an authoritative revert
-    sim.protonation.pushCurrentState()                    # a re-assert
-    assert sim.protonation.getState(0) == 0               # ended where setStateVector left it
+    sim.protonation.pushCurrentState()                    # a repeated write of the current state
+    assert sim.protonation.getState(0) == 0               # ends where setStateVector left it
 
 
 # ---------------------------------------------------------------------------
-# NCMC switch on the offsets: protocol work telescopes to U(final) - U(initial)
+# NCMC switch with offsets, where the protocol work telescopes to U(final) - U(initial)
 # ---------------------------------------------------------------------------
 
 def test_ncmc_switch_work_telescopes_to_delta_U():
-    # With no propagation the accumulated NCMC work telescopes to U(final) - U(initial) at fixed
-    # coordinates -- the identity the acceptance criterion consumes -- here on the offset path. The
-    # two state energies are read from the same sim by selecting each vertex.
+    # Without propagation the accumulated NCMC work telescopes to U(final) - U(initial) at fixed
+    # coordinates. The acceptance criterion uses this identity, and here it is checked with offsets.
+    # The energies of both states are read from the same simulation by selecting each vertex.
     sim = _chain_sim(currentState=0, engine=NCMCEngine(perturbationSteps=8, propagationSteps=0))
     sim._lambdas.setStateVector(sim.context, [0])
     e0 = _energy_of(sim)
@@ -624,16 +636,16 @@ def test_ncmc_switch_work_telescopes_to_delta_U():
 
 
 # ---------------------------------------------------------------------------
-# Several sites at once: independent globals and a simultaneous multi-site switch
+# Several sites at once, with independent globals and a simultaneous switch
 #
-# Every check above drives a single site. A real protein carries many, each owning its own globals,
-# and a proton-transfer move walks two sites' edges at the same time. These pin that the sites stay
-# independent and that a simultaneous switch is still exact.
+# All checks above use one site. A real protein has many, each with its own globals, and a proton
+# transfer moves along the edges of two sites at the same time. These tests check that the sites
+# stay independent and that a simultaneous switch is still exact.
 # ---------------------------------------------------------------------------
 
-# Three one-atom sites. Site 1 has THREE states, so it owns two globals and can perform a
-# non-reference -> non-reference cross-fade; sites 0 and 2 have two states each. Every charge is
-# distinct, so each combination of states has its own energy.
+# Three sites of one atom each. Site 1 has THREE states, so it has two globals and can cross-fade
+# between two non-reference states. Sites 0 and 2 have two states each. All charges are different,
+# so every combination of states has its own energy.
 _MULTI = [
     [-0.50, 0.30],              # site 0: states 0 (reference), 1
     [-0.40, 0.20, 0.50],        # site 1: states 0 (reference), 1, 2
@@ -654,13 +666,14 @@ def _multisite_sites(current=(0, 0, 0)):
 
 
 def _multisite_system(stateVector):
-    """The three sites' atoms baked into ``stateVector``, followed by the usual filler charges."""
+    """Return a system with the atoms of the three sites built in ``stateVector``, followed by the
+    usual filler charges."""
     return _make_system([(_MULTI[i][s], _SIGMA, _EPS) for i, s in enumerate(stateVector)])
 
 
 def _multisite_context(current=(0, 0, 0), numSegments=8):
-    """An offset-registered context over the three sites, plus an NCMCMove that drives them."""
-    system, nb = _multisite_system([0, 0, 0])          # register() overwrites the base anyway
+    """Return a context with offsets for the three sites and an NCMCMove that switches them."""
+    system, nb = _multisite_system([0, 0, 0])          # register() overwrites the base parameters anyway
     lambdas = ProtonationLambdas(_multisite_sites(current))
     lambdas.register(nb)
     integrator = createCpHMDIntegrator()
@@ -680,8 +693,8 @@ def _context_energy(context):
 
 @pytest.mark.parametrize("stateVector", [(0, 0, 0), (1, 2, 1), (0, 1, 1), (1, 0, 0)])
 def test_multisite_state_vector_reproduces_energy(stateVector):
-    # Each site's globals select its own state and nothing else: every combination reproduces the
-    # energy of a system built with those states baked in.
+    # The globals of each site select its own state and nothing else. Every combination gives the
+    # energy of a system built with these states.
     fresh = _energy(_multisite_system(stateVector)[0], _positions(_MULTI_N))
     context, lambdas, _ = _multisite_context()
     lambdas.setStateVector(context, list(stateVector))
@@ -689,9 +702,9 @@ def test_multisite_state_vector_reproduces_energy(stateVector):
 
 
 def test_multisite_simultaneous_switch_work_telescopes_and_leaves_others():
-    # A two-site switch, as a proton transfer performs: site 0 walks its reference -> non-reference
-    # edge while site 1 cross-fades non-reference -> non-reference, both within one switch. The work
-    # must still telescope to Delta U, and the site that was not proposed must not move.
+    # A switch of two sites, as in a proton transfer. Within one switch site 0 goes from the
+    # reference to a non-reference state, while site 1 cross-fades between two non-reference states.
+    # The work must still telescope to Delta U, and the site that was not proposed must not move.
     context, lambdas, move = _multisite_context(current=(0, 1, 1))
 
     lambdas.setStateVector(context, [0, 1, 1])
@@ -703,6 +716,6 @@ def test_multisite_simultaneous_switch_work_telescopes_and_leaves_others():
     work, _ = move.run(Proposal(sites=[0, 1], oldStates=[0, 1], newStates=[1, 2]))
 
     assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(u_new - u_old, abs=1e-4)
-    # The switch ended on the target vertex, and untouched site 2 still selects its state 1.
+    # The switch ended at the target, and site 2, which was not touched, still selects its state 1.
     assert _context_energy(context) == pytest.approx(u_new, abs=1e-4)
     assert context.getParameter(lambdas.globalName(2, 1)) == pytest.approx(1.0)

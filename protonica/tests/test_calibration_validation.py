@@ -1,5 +1,6 @@
 """
-Reference energies put to the proof: a model compound is titrated at the pH where half of it should hold its proton.
+Tests of the validation of reference energies: a model compound is titrated at the pH where half of
+it should be protonated.
 """
 import math
 import random
@@ -29,8 +30,11 @@ _COMPOUNDS = discoverModelCompounds()
 @pytest.fixture
 def titrated(monkeypatch):
     """
-    ``validateReferenceEnergies`` whose sweeps draw the state of the compound from ``law[residue](pH)``, the weights of its states, so that
-    the pKa it has to find are known. Its dynamics only count, and the box has the volume that its contents have at 1 bar.
+    Run ``validateReferenceEnergies`` with sweeps that draw the state of the compound from
+    ``law[residue](pH)``.
+
+    ``law`` gives the weights of the states, so the pKa that must be found is known. The dynamics
+    only count steps, and the box has the volume of its contents at 1 bar.
     """
     here = types.SimpleNamespace(law={}, random=random.Random(3), steps=[], made=[], seen=[], volumes=[])
     build = validation.buildSolvatedModelCompound
@@ -61,8 +65,9 @@ def _found(names, table=None, sweeps=2000, files=_FILES, **settings):
                                      **{"solvation": _BOX, "verbose": False, **_CPU, **settings})
 
 
-def test_the_pka_that_a_compound_has_is_found(titrated, capsys):
-    # Histidine loses its two protons at 6.7 and 7.0 here, and the table should have given 6.5 and 7.1. State 1 has lost HE2, and 2 HD1.
+def test_titration_recovers_compound_pka(titrated, capsys):
+    # Histidine loses its two protons at 6.7 and 7.0 here, while the table is expected to give 6.5
+    # and 7.1. State 1 has lost HE2, and state 2 has lost HD1.
     titrated.law = {"CYS": lambda pH: [1.0, 10.0 ** (pH - 8.3)], "HIP": lambda pH: [1.0, 10.0 ** (pH - 7.0), 10.0 ** (pH - 6.7)]}
     found = _found(("CYS", "HIS"), sweeps=6000, verbose=True)
     assert [(one.compound, one.residue, one.channel, one.referencePKa) for one in found] == [
@@ -70,15 +75,16 @@ def test_the_pka_that_a_compound_has_is_found(titrated, capsys):
     for one, pKa in zip(found, (8.3, 6.7, 7.0)):
         assert abs(one.pKa + one.boxOffset - pKa) < 4.0 * one.pKaSD and 0.005 < one.pKaSD < 0.04
         assert one.verdict == "equilibrated within error" and one.note == ""
-    # Each compound is titrated once, where half of it should be protonated: histidine below both of its pKa.
+    # Each compound is titrated once, where half of it should be protonated. For histidine this is
+    # below both of its pKa values.
     assert [round(pH, 2) for pH in dict.fromkeys(pH for pH, _ in titrated.seen)] == [8.5, 6.4] and len(titrated.seen) == 12000
     assert set(titrated.steps) == {7} and len(titrated.steps) == 12000
     printed = capsys.readouterr().out
     assert re.search(r"^  HIP:HD1 +6\.50 +\d\.\d\d ± 0\.\d\d ", printed, re.M) and "Corrected for the box, by " in printed
 
 
-def test_each_site_of_a_compound_is_titrated_at_its_own_ph(titrated, tmp_path):
-    # (In an mmCIF file, and by its path object.)
+def test_each_site_is_titrated_at_its_own_ph(titrated, tmp_path):
+    # The peptide is read from an mmCIF file, given as a path object.
     from openmm import app
     from protonica.calibration import buildPeptide
     peptide = buildPeptide(["ACE", "CYS", "ALA", "LYS", "NME"])
@@ -92,19 +98,20 @@ def test_each_site_of_a_compound_is_titrated_at_its_own_ph(titrated, tmp_path):
         assert abs(one.pKa + one.boxOffset - pKa) < 4.0 * one.pKaSD
 
 
-def test_a_deviation_is_told_as_the_reference_energy_that_would_be_right(titrated):
-    # A compound that holds its proton too well has a reference energy that is too low.
+def test_deviation_gives_implied_reference_energy(titrated):
+    # A compound that keeps its proton too strongly has a reference energy that is too low.
     titrated.law = {"CYS": lambda pH: [1.0, 10.0 ** (pH - 9.0)]}
     one, = _found(("CYS",), sweeps=6000)
     assert one.deviation == pytest.approx(one.pKa - 8.5) and one.deviation + one.boxOffset > 0.4
     assert one.impliedReferenceEnergy - one.referenceEnergy == pytest.approx(_RT_LN_10 * one.deviation)
     assert one.impliedReferenceEnergySD == pytest.approx(_RT_LN_10 * one.pKaSD)
-    # It is what the simulation would need: with it the free energy at pH = pKa is the same for both forms.
+    # This is the value that the simulation would need. With it, both forms have the same free
+    # energy at pH = pKa.
     f = one.fraction
     assert one.pKaSD == pytest.approx(one.sem / (math.log(10.0) * f * (1.0 - f)))
 
 
-def test_the_samples_before_equilibrium_are_left_out(titrated):
+def test_burnin_samples_are_discarded(titrated):
     titrated.law = {"CYS": lambda pH: [1.0, 0.0] if len(titrated.seen) < 400 else [1.0, 10.0 ** (pH - 8.5)]}
     one, = _found(("CYS",), burnin=0.2)
     assert one.numSamples == 1600 and abs(one.fraction - 0.5) < 0.05
@@ -112,7 +119,7 @@ def test_the_samples_before_equilibrium_are_left_out(titrated):
         _found(("CYS",), burnin=1.0)
 
 
-def test_a_compound_that_keeps_its_proton_has_no_pka(titrated, capsys):
+def test_compound_that_never_deprotonates_has_nan_pka(titrated, capsys):
     titrated.law = {"CYS": lambda pH: [1.0, 0.0]}
     one, = _found(("CYS",), sweeps=50, verbose=True)
     assert math.isnan(one.pKa) and math.isnan(one.pKaSD) and one.fraction == 1.0 and one.verdict.startswith("UNDER-SAMPLED")
@@ -130,12 +137,13 @@ def test_the_pka_is_corrected_for_the_box_by_the_density_of_the_table(titrated):
     for one, density in zip(found, (32.0, 33.0)):
         assert one.boxOffset == pytest.approx(WATER_POTENTIALS["tip3p"] * (density - titrated.waters) / _RT_LN_10, abs=2e-3)
     assert found[1].pKa - found[0].pKa == pytest.approx(-WATER_POTENTIALS["tip3p"] / _RT_LN_10, abs=1e-6)
-    assert math.isnan(found[2].boxOffset) and "do not say how much water" in found[2].note
+    assert math.isnan(found[2].boxOffset) and "do not contain the water density" in found[2].note
     assert found[2].pKa == pytest.approx(found[1].pKa + found[1].boxOffset)
 
 
-def test_the_box_of_an_own_residue_is_corrected_for(titrated, monkeypatch):
-    # The box of a protein with as much of something else in it would not be: here the boxes of the calibration held it as well.
+def test_box_of_custom_residue_is_corrected_for(titrated, monkeypatch):
+    # For a protein with that much other content in its box, the offset would be unknown. Here the
+    # calibration boxes contained it too.
     import protonica.calibration._box as box
     monkeypatch.setattr(box, "_OTHERS", -1.0)
     titrated.law = {"CYS": lambda pH: [1.0, 10.0 ** (pH - 8.5)]}
@@ -143,7 +151,7 @@ def test_the_box_of_an_own_residue_is_corrected_for(titrated, monkeypatch):
     assert one.note == "" and math.isfinite(one.boxOffset)
 
 
-def test_a_schedule_goes_by_its_name(titrated):
+def test_protocol_can_be_given_by_preset_name(titrated):
     titrated.law = {"CYS": lambda pH: [1.0, 1.0]}
     for protocol, sweeps in ((None, 500), ("quick", 100)):
         del titrated.seen[:], titrated.steps[:]
@@ -151,7 +159,7 @@ def test_a_schedule_goes_by_its_name(titrated):
         assert len(titrated.seen) == sweeps and set(titrated.steps) == {5000 if protocol is None else 2000}
 
 
-def test_a_box_that_did_not_relax_is_told_of(titrated, capsys):
+def test_unrelaxed_box_is_reported_and_not_corrected(titrated, capsys):
     titrated.law = {"CYS": lambda pH: [1.0, 10.0 ** (pH - 8.5)]}
     build = validation.buildSolvatedModelCompound
 
@@ -165,16 +173,16 @@ def test_a_box_that_did_not_relax_is_told_of(titrated, capsys):
         one, = _found(("CYS",), sweeps=100, verbose=True)
     finally:
         validation.buildSolvatedModelCompound = kept
-    assert math.isnan(one.boxOffset) and "let the box relax" in one.note
-    assert "  CYS: not corrected for the box, because at 1 bar its contents take up" in capsys.readouterr().out
+    assert math.isnan(one.boxOffset) and "Relax the box at constant pressure" in one.note
+    assert "  CYS: not corrected for the box, because the contents of the box have a volume of about" in capsys.readouterr().out
 
 
-def test_the_conditions_are_those_of_the_table_unless_others_are_given(titrated):
+def test_conditions_default_to_those_of_table(titrated):
     titrated.law = {"CYS": lambda pH: [1.0, 1.0]}
     table = ReferenceEnergies({"CYS": -380.0}, forcefield="amber10", waterModel="tip3p", model="charge_accumulation", temperature=310.0,
                               ionicStrength=0.2, waterDensity=32.0)
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")                              # (a table for 310 K at 300)
+        warnings.simplefilter("ignore")                              # a table for 310 K used at 300 K
         found = [one for settings in ({}, {"temperature": 300.0 * u.kelvin, "ionicStrength": 0.1})
                  for one in _found(("CYS",), table, sweeps=20, files=[*_FILES, "ions_jc_tip3p.xml"], **settings)] + _found(("CYS",), sweeps=20)
     assert [(settings["temperature"], settings["ionicStrength"]) for settings in titrated.made[:1]] == [(310.0, 0.2)]
@@ -182,20 +190,21 @@ def test_the_conditions_are_those_of_the_table_unless_others_are_given(titrated)
     assert (titrated.made[2]["ionicStrength"], titrated.made[2]["pressure"]) == (0.0, 1.0 * u.bar)
 
 
-def test_a_pka_that_no_site_takes_is_not_ignored(titrated):
+def test_unused_pka_is_refused_or_warns(titrated):
     titrated.law = {"CYS": lambda pH: [1.0, 1.0]}
-    with pytest.raises(ValueError, match="pKas= goes by the keys of the titration sites, and that of ASP is AS4"):
+    with pytest.raises(ValueError, match=r"pKas= must be the keys of the titration sites\. The key of ASP is AS4"):
         _found(("CYS",), pKas={"ASP": 3.7})
-    with pytest.raises(ValueError, match="pKas= names CYZ, and the sites of this force field go by .*CYS, HIP"):
+    with pytest.raises(ValueError, match="pKas= contains CYZ, but the sites of this force field have the keys.*CYS, HIP"):
         _found(("CYS",), pKas={"CYS": 8.0, "CYZ": 3.7})
     assert titrated.made == []
-    with pytest.warns(UserWarning, match="pKas= names HIP, and the sites of the structures go by CYS") as caught:
+    with pytest.warns(UserWarning, match="pKas= contains HIP, but the sites of the structures have the keys CYS") as caught:
         _found(("CYS",), sweeps=10, pKas={"HIP": 3.7})
     assert [one.filename for one in caught if "pKas=" in str(one.message)] == [__file__]
 
 
-def test_a_table_of_the_hybrid_engine_does_not_salt_the_box(titrated):
-    # The salt that it names is that of its Generalized Born energies. That of the box is in its record.
+def test_hybrid_table_salt_is_not_added_to_box(titrated):
+    # The salt that the table names is that of its Generalized Born energies. The salt of the box is
+    # in its record.
     titrated.law = {"CYS": lambda pH: [1.0, 1.0]}
     for table, salt in (("amber10_tip3p/hybrid_obc1.json", 0.0), (ReferenceEnergies(
             {"CYS": -380.0}, forcefield="amber10", waterModel="tip3p", model="hybrid_obc1", ionicStrength=0.1, metadata={"gb": {"box_salt_M": 0.05}}), 0.05)):
@@ -205,28 +214,28 @@ def test_a_table_of_the_hybrid_engine_does_not_salt_the_box(titrated):
         assert titrated.made[-1]["ionicStrength"] == salt
 
 
-def test_a_table_can_be_given_by_its_file_and_a_residue_by_its_pka(titrated, tmp_path):
+def test_table_path_and_custom_pka_are_accepted(titrated, tmp_path):
     titrated.law = {"CYS": lambda pH: [1.0, 10.0 ** (pH - 9.5)]}
     ReferenceEnergies({"CYS": -380.0}, forcefield="amber10", waterModel="tip3p", model="charge_accumulation", temperature=298.15).save(tmp_path / "t.json")
     one, = _found(("CYS",), str(tmp_path / "t.json"), sweeps=100, pKas={"CYS": 9.5})
     assert (one.referenceEnergy, one.referencePKa, one.pH) == (-380.0, 9.5, 9.5)
 
 
-def test_what_cannot_be_titrated_is_refused_before_it_is_sampled(titrated, monkeypatch):
+def test_impossible_titration_is_refused_before_sampling(titrated, monkeypatch):
     table = ReferenceEnergies({"LYS": -80.0}, forcefield="amber10", waterModel="tip3p", model="charge_accumulation", temperature=298.15)
     with pytest.raises(ValueError, match="^CYS: there is no reference energy for CYS:default, so it cannot be titrated"):
         _found(("CYS",), table)
     both = ReferenceEnergies({"HIP": {"HD1": -80.0, "default": -90.0}}, forcefield="amber10", waterModel="tip3p", model="charge_accumulation")
     monkeypatch.setattr(validation, "_channelKeys", lambda simulation, site: ["HD1", "default"])
-    with pytest.raises(ValueError, match="Give each of its protons a pKa of its own"):
+    with pytest.raises(ValueError, match="Give each of its protons its own"):
         _found(("HIS",), both)
     monkeypatch.undo()
-    with pytest.raises(TypeError, match="referenceEnergies, pressure: not in solvation=, but as an argument of validateReferenceEnergies"):
+    with pytest.raises(TypeError, match=r"referenceEnergies, pressure must not be in solvation=\. It is an argument of validateReferenceEnergies"):
         _found(("CYS",), solvation={**_BOX, "pressure": 1.0, "referenceEnergies": table})
     assert titrated.seen == []
 
 
-def test_a_titration_goes_on_behind_its_last_stretch(titrated, tmp_path, monkeypatch):
+def test_titration_resumes_after_last_stretch(titrated, tmp_path, monkeypatch):
     monkeypatch.setattr(validation, "_PIECE", 10)
     titrated.law = {"CYS": lambda pH: [1.0, 1.0]}
     from openmm import app
@@ -254,24 +263,25 @@ def test_a_titration_goes_on_behind_its_last_stretch(titrated, tmp_path, monkeyp
     assert list(states[:30, 0]) == before and len(states) == len(volumes) == 45 and told[0] == (31, 45) and told[-1] == (45, 45)
     assert np.allclose(second.context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(u.nanometer), moved)
     assert sorted(path.name for path in (tmp_path / "2").iterdir()) == ["stretch_003.npz", "stretch_004.npz"]
-    # The state in which it ended is in force again before anything moves.
+    # The state in which the titration ended is restored before anything moves.
     third = simulation()
     seen = []
     monkeypatch.setattr(CpHSimulation, "step", lambda self, steps: seen.append(self.titrationSites[0].currentState))
     validation._titrate(third, 8.5, CalibrationProtocol(validationIterations=45, validationMDSteps=7), KeptPieces(str(tmp_path / "3"), [str(tmp_path / "1")], "stretch"))
     assert seen[0] == before[-1]
-    with pytest.raises(ValueError, match="holds stretch files of another calculation .pH is 8.5 there, and 8.0 here"):
+    with pytest.raises(ValueError, match=r"contains stretch files of another calculation \(pH is 8\.5 there and 8\.0 here"):
         validation._titrate(simulation(), 8.0, protocol, KeptPieces(str(tmp_path / "1"), name="stretch"))
 
 
-def test_a_validation_can_be_taken_apart():
+def test_channel_validation_exposes_deviation_and_note():
     one = ChannelValidation("CYS", "CYS", "default", 8.5, 8.6, 0.1, 8.5, 0.55, 0.05, 100, 30, "equilibrated within error", 0.0, -380.0, 300.0)
     assert one.deviation == pytest.approx(0.1) and one.note == ""
 
 
 @pytest.mark.slow
 def test_a_compound_is_titrated_in_explicit_water():
-    # (No pKa from so little: that everything goes together, with the engine and the moves of a run.)
+    # This run is too short for a pKa. It checks that everything works together, with the engine and
+    # the moves of a real run.
     from protonica.ncmc import NCMCEngine
     found = validateReferenceEnergies({"HIS": _COMPOUNDS["HIS"]}, _FILES, None, CalibrationProtocol(validationIterations=6, validationMDSteps=4),
                                       solvation={**_BOX, "minimize": True, "minimizeIterations": 50,

@@ -1,11 +1,15 @@
 """
-Tasks that any number of processes, on any number of nodes, share by way of a folder for each: who works on what.
+Share tasks between any number of processes on any number of nodes, with one folder for each task.
 
-A process claims a task by making a folder in the task's own, with the number after the highest that is there. Only one process can make a
-folder, so only one has a number, and the highest number has the task. Whoever has it gives a sign of life; whoever
-finds the highest number silent makes the next. A process that was given up for dead and wakes up has a lower number, sees that, and stops. It
-has written below its own number only, so it has disturbed nobody. No lock is needed, and the clocks of the nodes have to agree to some
-minutes only.
+A process claims a task by creating a folder inside the folder of the task. The name of the new
+folder is the number after the highest one that exists. Only one process can create a folder, so
+each number belongs to one process, and the process with the highest number has the task. This
+process gives regular signs of life. If they stop, another process creates the next number.
+
+A process that was given up may still be running and continue later. It then sees that its number is
+no longer the highest, and it stops. It has only written to its own folder, so it has not disturbed
+any other process. No lock is needed, and the clocks of the nodes only have to agree within some
+minutes.
 """
 import contextlib
 import json
@@ -18,21 +22,22 @@ from typing import Any, Dict, List, Optional
 
 from ._windows import writeWhole
 
-#: A claim that has given no sign of life for this many seconds is given up. It gives one every so many seconds, as long as its
-#: calculation got on within so many. (The last is for one that hangs, and long, so that a slow machine is not taken for one.)
+#: Three times in seconds. A claim is given up if it has given no sign of life for SILENT. It gives
+#: one every BEAT, as long as its calculation has made progress within STUCK. The last time is for a
+#: calculation that hangs. It is long, so that a slow machine is not mistaken for one that hangs.
 SILENT, BEAT, STUCK = 600.0, 30.0, 4.0 * 3600.0
 
 
 class NotItsFault(Exception):
-    """What ends the work on a task and is no failure of the task."""
+    """An error that ends the work on a task, but is not a failure of the task."""
 
 
 class TakenOver(NotItsFault):
-    """Another process has the task by now."""
+    """Another process has taken over the task."""
 
 
 def claimsOf(folder: str) -> List[str]:
-    """The claims of a task, from the first to the one that has it."""
+    """Return the claims of a task, from the first one to the one that has the task."""
     try:
         return [os.path.join(folder, name) for name in sorted(os.listdir(folder)) if name.isdigit()]
     except FileNotFoundError:
@@ -40,20 +45,20 @@ def claimsOf(folder: str) -> List[str]:
 
 
 def lastSignOf(claim: str) -> float:
-    """When a claim gave its last sign of life, on the clock of the file system."""
+    """Return the time of the last sign of life of a claim, on the clock of the file system."""
     try:
         return os.stat(os.path.join(claim, "alive")).st_mtime
-    except FileNotFoundError:                                    # (between the folder and the first sign)
+    except FileNotFoundError:                                    # the folder was created, but there was no sign of life yet
         return os.stat(claim).st_mtime
 
 
 def clockOf(folder: str) -> float:
-    """What the time is on the clock by which the signs of life in a folder are dated."""
+    """Return the current time on the clock that dates the signs of life in a folder."""
     path = os.path.join(folder, f".clock-{os.getpid()}-{os.urandom(4).hex()}")
     try:
         with open(path, "w"):
             pass
-    except OSError:                                              # someone who may only read
+    except OSError:                                              # a user who can only read the folder
         return time.time()
     try:
         return os.stat(path).st_mtime
@@ -62,7 +67,8 @@ def clockOf(folder: str) -> float:
 
 
 def stateOf(claim: str, clock: float) -> str:
-    """``"left"`` by a process that ended, ``"failed"``, ``"silent"`` or ``"alive"``."""
+    """Return the state of a claim, which is ``"left"`` if its process has ended, ``"failed"``,
+    ``"silent"`` or ``"alive"``."""
     for state in ("failed", "left"):
         if os.path.exists(os.path.join(claim, f"{state}.json")):
             return state
@@ -70,32 +76,37 @@ def stateOf(claim: str, clock: float) -> str:
 
 
 def failuresOf(folder: str) -> List[Dict[str, Any]]:
-    """What went wrong with a task so far, once for each claim that failed (and was not put aside since)."""
+    """Return what went wrong with a task so far, with one entry for each claim that failed.
+    Failures that were put aside are not included."""
     found = []
     for claim in claimsOf(folder):
-        with contextlib.suppress(FileNotFoundError):                 # (none, or put aside in this moment)
+        with contextlib.suppress(FileNotFoundError):                 # no failure, or it was put aside at this moment
             with open(os.path.join(claim, "failed.json"), encoding="utf-8") as file:
                 found.append(json.load(file))
     return found
 
 
 def putAsideFailuresOf(folder: str) -> None:
-    """Have a task that failed taken for one that was left. What went wrong stays to be read."""
+    """Mark the failed claims of a task as left, so that the task is tried again. The record of what
+    went wrong is kept."""
     for claim in claimsOf(folder):
-        with contextlib.suppress(FileNotFoundError):                 # (none, or another process was faster)
+        with contextlib.suppress(FileNotFoundError):                 # no failure, or another process was faster
             os.replace(os.path.join(claim, "failed.json"), os.path.join(claim, "left.json"))
 
 
 class Claim:
     """
-    A task that is this process's for as long as no other has a higher number. A context manager: the task is given back at its end.
+    The claim of this process to a task. It is valid as long as no other process has a higher
+    number.
+
+    The class is a context manager, and the task is given back at the end of the ``with`` block.
 
     Parameters
     ----------
     folder : str
-        The task's folder.
+        The folder of the task.
     after : str or None
-        The claim that was found left, failed or silent; ``None`` if there was none.
+        The previous claim, which was left, failed or silent. It is ``None`` if there was none.
 
     Raises
     ------
@@ -118,7 +129,7 @@ class Claim:
 
     @property
     def earlier(self) -> List[str]:
-        """The claims before this one, the latest first: what they finished can be used."""
+        """The claims before this one, the latest first. Their finished work can be used."""
         return [claim for claim in reversed(claimsOf(self.task)) if claim < self.folder]
 
     def _sign(self) -> None:
@@ -126,16 +137,18 @@ class Claim:
             os.utime(self._alive)
 
     def _live(self) -> None:
-        # In a thread, because a step of the calculation can take minutes. A calculation that hangs does not live for ever.
+        # This runs in a thread, because one step of the calculation can take minutes. If the
+        # calculation hangs, the signs of life stop after some time.
         while not self._over.wait(BEAT):
             if time.monotonic() - self._progressed < STUCK:
                 try:
                     self._sign()
-                except OSError:                                  # (a file system that is away for a moment)
+                except OSError:                                  # the file system is unavailable for a moment
                     pass
 
     def progressed(self) -> None:
-        """Say that the calculation got on. Raises :class:`TakenOver` if another process has the task by now."""
+        """Record that the calculation has made progress. Raises :class:`TakenOver` if another
+        process has taken over the task."""
         self._progressed = time.monotonic()
         if claimsOf(self.task)[-1] != self.folder:
             raise TakenOver
@@ -155,6 +168,6 @@ class Claim:
 
 
 def whoAmI() -> Dict[str, Any]:
-    """This process, for a person who looks for it."""
+    """Return the host, the process, the job and the time, so that a person can find this process."""
     job = next((os.environ[name] for name in ("PBS_JOBID", "SLURM_JOB_ID", "LSB_JOBID", "JOB_ID") if os.environ.get(name)), None)
     return {"host": socket.gethostname(), "process": os.getpid(), "job": job, "time": time.strftime("%Y-%m-%d %H:%M:%S %z")}

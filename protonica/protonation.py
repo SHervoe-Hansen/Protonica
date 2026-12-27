@@ -49,25 +49,24 @@ from .offsets import SITES_PARAMETER
 
 def _validate_int(value: Any, label: str) -> None:
     """
-    Validate that ``value`` is an integer.
+    Check that ``value`` is an integer.
 
     Parameters
     ----------
     value : Any
         The value to check.
     label : str
-        Human-readable name of the argument, used in the error message.
+        The name of the argument, for the error message.
 
     Raises
     ------
     TypeError
-        If ``value`` is not an integer (a Python ``int`` or any
-        ``numbers.Integral`` such as a NumPy integer). ``bool`` is rejected even
-        though it subclasses ``int``, so ``True``/``False`` cannot slip through as
-        a site or state index.
+        If ``value`` is not an integer. A Python ``int`` and any other ``numbers.Integral``, such as
+        a NumPy integer, is accepted. A ``bool`` is refused although it is a subclass of ``int``, so
+        that ``True`` and ``False`` cannot be used as the index of a site or a state.
     """
-    # bool subclasses int (and numbers.Integral), so reject it explicitly: setState(True, 0)
-    # would otherwise resolve to site index 1 and silently mask a caller bug.
+    # bool is a subclass of int and is therefore refused explicitly. Otherwise setState(True, 0)
+    # would change site 1, and the mistake of the caller would go unnoticed.
     if isinstance(value, bool) or not isinstance(value, numbers.Integral):
         raise TypeError(
             f"{label} must be an integer, got {type(value).__name__}: {value!r}"
@@ -76,58 +75,59 @@ def _validate_int(value: Any, label: str) -> None:
 
 class ProtonationController:
     """
-    Controls protonation states for titratable residues.
+    Controls the protonation states of the titratable sites of a simulation.
 
-    Responsible for putting a chosen protonation state into the Context. The change is applied
-    through the simulation's :class:`~protonica.offsets.ProtonationLambdas` -- ``Context.setParameter``
-    on the sites' global parameters -- so no ``updateParametersInContext`` is issued and the
-    ``NonbondedForce`` base parameters are never touched. A site's ``currentState`` is advanced only
-    after the write.
+    The controller writes protonation states into the Context. It uses the
+    :class:`~protonica.offsets.ProtonationLambdas` of the simulation, which sets the global
+    parameters of the sites with ``Context.setParameter``. There is no call of
+    ``updateParametersInContext``, and the base parameters of the ``NonbondedForce`` never change.
+    The ``currentState`` of a site is updated only after the write.
 
-    The controller is **not** the only writer of those globals: the NCMC switching protocol moves
-    them, and a state can be loaded straight into the Context. So every method that sets states
-    (:meth:`setState`, :meth:`setStateVector`, :meth:`pushCurrentState`) writes the sites it is given,
-    also those that the bookkeeping has in that state already, and no others.
+    The controller is not the only code that writes these global parameters. The NCMC switching
+    protocol changes them as well, and a state can be loaded directly into the Context. Every method
+    that sets states (:meth:`setState`, :meth:`setStateVector`, :meth:`pushCurrentState`) therefore
+    writes all sites that it is given, even if the bookkeeping already has them in that state. It
+    writes no other sites.
     """
 
     def __init__(self, simulation, titrationSites):
         """
-        Bind the controller to a simulation and its titratable sites.
+        Connect the controller to a simulation and its titratable sites.
 
         Parameters
         ----------
         simulation : CpHSimulation
-            The parent simulation, supplying the ``context`` written to, the ``system``, and the
-            ``_lambdas`` map (:class:`~protonica.offsets.ProtonationLambdas`) through which every
-            protonation-state change is applied. Its ``nonbondedForce``, if present, is reused as
-            this controller's handle rather than re-scanning for one; the controller never writes
-            through it (state lives in the map's global parameters, not the force's base
-            parameters), so it serves only as a public handle and a build-time sanity check.
+            The simulation to which the controller belongs. It provides the ``context``, the
+            ``system`` and the ``_lambdas`` map (:class:`~protonica.offsets.ProtonationLambdas`),
+            which applies every change of a protonation state. If the simulation has a
+            ``nonbondedForce``, this force is used, and the System is not searched for one. The
+            controller never writes to the force, because the states are in the global parameters of
+            the map and not in the base parameters of the force. The force only serves as a public
+            attribute and as a check of the System at construction.
         titrationSites : list of TitrationSite
-            The titratable residues to control. These objects are shared with the
-            rest of the simulation, so ``currentState`` updates made here are
-            visible everywhere.
+            The titratable sites to control. These objects are shared with the rest of the
+            simulation, so a change of their ``currentState`` is visible everywhere.
 
         Raises
         ------
         RuntimeError
-            If no ``NonbondedForce`` can be found in the system.
+            If the System has no ``NonbondedForce``.
         AttributeError
-            If ``simulation`` carries no ``_lambdas`` map, which every ``CpHSimulation`` builds.
+            If ``simulation`` has no ``_lambdas`` map. Every ``CpHSimulation`` creates one.
         ValueError
-            If any site has no protonation states, or an initial ``currentState``
-            that does not index one of its states.
+            If a site has no protonation states, or if its initial ``currentState`` is not the index
+            of one of its states.
         """
         self.context = simulation.context
         self.system = simulation.system
 
         self.titrationSites = titrationSites
 
-        # Reuse the NonbondedForce the simulation already located (single source of truth); fall
-        # back to a scan so the controller stays usable standalone. Nothing here writes through it
-        # any more (see the class docstring: state changes go through the lambda map below), but a
-        # system without one is malformed for constant-pH, so locating it stays a useful guard and
-        # the handle itself is worth exposing.
+        # Use the NonbondedForce that the simulation has already found. Without one, search the
+        # System for it, so that the controller can also be used on its own. Nothing is written to
+        # this force, because all changes go through the lambda map below. A System without this
+        # force cannot be used for constant pH, so finding it is still a useful check. The force is
+        # also made available as a public attribute.
         nonbondedForce = getattr(simulation, "nonbondedForce", None)
         if not isinstance(nonbondedForce, NonbondedForce):
             nonbondedForce = None
@@ -140,27 +140,29 @@ class ProtonationController:
             raise RuntimeError("No NonbondedForce found in system.")
 
         self.nonbondedForce: NonbondedForce = nonbondedForce
-        # Whether the force carries the number that says whose protonation states the Context holds
-        # (CpHSimulation adds it; a force prepared by hand may not have it).
+        # Whether the force has the parameter that identifies the sites whose states are in the
+        # Context. CpHSimulation adds this parameter, but a force from another source may not have
+        # it.
         self._identified = any(nonbondedForce.getGlobalParameterName(i) == SITES_PARAMETER
                                for i in range(nonbondedForce.getNumGlobalParameters()))
 
-        # Protonation changes are applied through the simulation's ProtonationLambdas
-        # (Context.setParameter on the sites' global parameters); CpHSimulation registers it on the
-        # NonbondedForce before the Context is built. Report a missing map plainly: a stand-in
-        # simulation object without one would otherwise fail later, at the first state write.
+        # All changes go through the ProtonationLambdas of the simulation, which sets the global
+        # parameters of the sites with Context.setParameter. CpHSimulation registers it on the
+        # NonbondedForce before the Context is created. A missing map is reported here. Otherwise an
+        # object that stands in for the simulation would fail only later, at the first write of a
+        # state.
         try:
             self._lambdas = simulation._lambdas
         except AttributeError:
             raise AttributeError(
-                f"{type(simulation).__name__} has no '_lambdas'; ProtonationController applies "
-                f"every state change through a ProtonationLambdas map, which CpHSimulation builds "
-                f"and registers before creating the Context."
+                f"{type(simulation).__name__} has no '_lambdas'. ProtonationController changes the states through "
+                "a ProtonationLambdas map, which CpHSimulation creates and registers before it creates the "
+                "Context."
             ) from None
 
-        # Fail loudly at construction if a site's initial currentState does not
-        # index a real protonation state, rather than with an opaque IndexError
-        # later during a parameter write.
+        # Raise a clear error here if the initial currentState of a site is not the index of one of
+        # its states. Otherwise the first write of the parameters would fail with an IndexError that
+        # explains nothing.
         for i, site in enumerate(self.titrationSites):
             n_states = site.getNumStates()
             if n_states == 0:
@@ -175,12 +177,12 @@ class ProtonationController:
                     f"{n_states} state(s)."
                 )
 
-        # The state vector this controller last put into the Context. A CpHSimulation builds its
-        # Context on the sites' current states and then builds this controller, so the two agree
-        # from the start. It tells a state changed here (a site's currentState edited by hand,
-        # which the next push applies) from a Context changed from outside (a state or checkpoint
-        # loaded straight into it), which the next push would silently undo: see
-        # :meth:`getStatesSetOutside`.
+        # The states that this controller wrote last into the Context. A CpHSimulation creates its
+        # Context with the current states of the sites and then creates this controller, so the two
+        # agree from the start. With this list, two kinds of changes can be distinguished. If a
+        # script has changed the currentState of a site, the next push applies the change. If a
+        # state or checkpoint was loaded directly into the Context, the next push would undo this
+        # without a message (see :meth:`getStatesSetOutside`).
         self._written: List[int] = [int(site.currentState) for site in self.titrationSites]
 
     # ------------------------------------------------------------------
@@ -189,7 +191,7 @@ class ProtonationController:
 
     def _site(self, siteIndex):
         """
-        Return a titration site, validating the index type and range.
+        Return a titration site, after a check of the type and range of its index.
 
         Parameters
         ----------
@@ -219,14 +221,14 @@ class ProtonationController:
     @staticmethod
     def _checkStateIndex(site, stateIndex):
         """
-        Validate a protonation-state index against a site.
+        Check the index of a protonation state of a site.
 
         Parameters
         ----------
         site : TitrationSite
-            The site whose states bound the valid range.
+            The site. Its number of states gives the valid range.
         stateIndex : int
-            Candidate protonation-state index.
+            The index to check.
 
         Raises
         ------
@@ -260,7 +262,7 @@ class ProtonationController:
 
     def getState(self, siteIndex: int) -> int:
         """
-        Return the current protonation-state index of a site.
+        Return the index of the current protonation state of a site.
 
         Parameters
         ----------
@@ -270,18 +272,18 @@ class ProtonationController:
         Returns
         -------
         int
-            The site's current protonation-state index.
+            The index of the current state.
         """
         return self._site(siteIndex).currentState
 
     def getStateVector(self) -> List[int]:
         """
-        Return the current protonation-state index of every site.
+        Return the index of the current protonation state of every site.
 
         Returns
         -------
         list of int
-            Current-state index per site, in site order.
+            One index for each site, in the order of the sites.
         """
         return [site.currentState for site in self.titrationSites]
 
@@ -297,13 +299,13 @@ class ProtonationController:
         Returns
         -------
         str
-            The residue name (e.g. ``"AS4"``).
+            The residue name, such as ``"AS4"``.
         """
         return self._site(siteIndex).residueName
 
     def getResidueIndex(self, siteIndex):
         """
-        Return the topology residue index of a site.
+        Return the index of the residue of a site in the topology.
 
         Parameters
         ----------
@@ -313,38 +315,41 @@ class ProtonationController:
         Returns
         -------
         int
-            The residue's index in the OpenMM topology.
+            The index of the residue in the OpenMM topology.
         """
         return self._site(siteIndex).residueIndex
 
     # ------------------------------------------------------------------
-    # Parameter writing (internal)
+    # Writing parameters (internal)
     # ------------------------------------------------------------------
 
     def _writeStateParams(self, siteIndex, stateIndex):
         """
-        Put one site into ``stateIndex`` by setting its global parameters, without advancing
+        Write the state ``stateIndex`` of one site into the Context, without updating the
         bookkeeping.
 
-        Sets the site's parameter-offset globals (:meth:`ProtonationLambdas.setState`), which needs
-        no ``updateParametersInContext`` and does not touch the force's base parameters. The caller
-        advances ``currentState`` afterwards (see :meth:`_setStates`).
+        This sets the global parameters that control the parameter offsets of the site
+        (:meth:`ProtonationLambdas.setState`). It does not need ``updateParametersInContext`` and
+        does not change the base parameters of the force. The caller updates ``currentState``
+        afterwards (see :meth:`_setStates`).
 
         Parameters
         ----------
         siteIndex : int
             Index of the site to write.
         stateIndex : int
-            Index of the protonation state to apply.
+            Index of the protonation state to write.
         """
         self._lambdas.setState(self.context, siteIndex, stateIndex)
         self._written[siteIndex] = int(stateIndex)
 
     def _setStates(self, targets: Sequence[Tuple[int, int]]) -> None:
         """
-        Put sites into states, given as ``(siteIndex, newStateIndex)``: every one is checked before
-        the first is written, so that a wrong index leaves the Context and the bookkeeping as they
-        were. Each site's ``currentState`` is advanced after its write.
+        Set the states of several sites, given as pairs ``(siteIndex, newStateIndex)``.
+
+        All pairs are checked before the first one is written. A wrong index therefore leaves the
+        Context and the bookkeeping unchanged. The ``currentState`` of the sites is updated after
+        the writes.
         """
         for siteIndex, newStateIndex in targets:
             self._checkStateIndex(self._site(siteIndex), newStateIndex)
@@ -356,14 +361,15 @@ class ProtonationController:
 
     def _ownStates(self) -> None:
         """
-        Say in the Context that the protonation states it holds are this simulation's, once every
-        site in it is.
+        Mark the states in the Context as those of this simulation, once every site is in one of
+        them.
 
-        The number that says so may be another simulation's: a file written for other sites of the
-        same shape, loaded as it is with the base class's method. Left there when the states have
-        been written, it would go into the next file this simulation saves, which this simulation
-        would then refuse. Replaced while a site still holds a state of that file, it would pass
-        that state off as this simulation's.
+        A global parameter of the Context contains a number that identifies the sites. This can be
+        the number of another simulation, if its file was loaded with the method of the base class
+        and its sites have the same numbers of states. The number must be replaced after the states
+        have been written. Otherwise it would go into the next file that this simulation saves, and
+        this simulation would then refuse that file. It must not be replaced while a site still has
+        a state from the other file, because that state would then pass as one of this simulation.
         """
         if not self._identified:
             return
@@ -372,55 +378,55 @@ class ProtonationController:
             self.context.setParameter(SITES_PARAMETER, own)
 
     # ------------------------------------------------------------------
-    # State modification
+    # Changing the states
     # ------------------------------------------------------------------
 
     def setState(self, siteIndex: int, newStateIndex: int) -> None:
         """
-        Put a single site into ``newStateIndex``, in the bookkeeping and in the Context.
+        Set the protonation state of one site, in the bookkeeping and in the Context.
 
         Parameters
         ----------
         siteIndex : int
             Index of the titration site to change.
         newStateIndex : int
-            Target protonation-state index.
+            Index of its new protonation state.
         """
         self._setStates([(siteIndex, newStateIndex)])
 
     def setStateVector(self, stateVector: Sequence[int]) -> None:
         """
-        Put every site into the state given for it by ``stateVector``.
+        Set the protonation state of every site.
 
-        This is how a snapshot is restored (to revert a rejected move, say): it reverts the
-        Context also where an external writer such as the NCMC protocol moved the globals
+        This method can restore earlier states, for example after a rejected move. It also resets
+        the Context if other code, such as the NCMC protocol, has changed the global parameters
         without updating ``currentState``.
 
         Parameters
         ----------
         stateVector : sequence of int
-            One state index per site, in site order. Must have exactly one entry
-            per titration site.
+            The index of a state for every titration site, in the order of the sites.
 
         Raises
         ------
         ValueError
-            If ``stateVector`` has a different length than the number of sites.
+            If the length of ``stateVector`` is not the number of sites.
         """
         if len(stateVector) != len(self.titrationSites):
             raise ValueError(
-                "Length of stateVector must match number of titration sites."
+                "The length of stateVector must be the number of titration sites."
             )
 
         self._setStates(list(enumerate(stateVector)))
 
     def pushCurrentState(self) -> None:
         """
-        Assert every site's current protonation state into the Context.
+        Write the current protonation state of every site into the Context.
 
-        Unconditional and idempotent: sets every site's global parameters to its ``currentState``
-        vertex. Useful once after building to establish a consistent starting point, and to
-        re-assert control after the NCMC switching protocol left the globals mid-switch.
+        The global parameters of every site are always set to the values for its ``currentState``,
+        even if they already have these values. The method is useful after the construction, to
+        start from a consistent state. It is also useful after the NCMC switching protocol has left
+        the parameters in the middle of a switch.
         """
         states = [int(site.currentState) for site in self.titrationSites]
         self._lambdas.setStateVector(self.context, states)
@@ -428,38 +434,42 @@ class ProtonationController:
         self._ownStates()
 
     # ------------------------------------------------------------------
-    # Reading the Context back
+    # Reading the states from the Context
     # ------------------------------------------------------------------
 
     def getContextStateVector(self) -> List[Optional[int]]:
         """
-        Return the protonation state the Context holds for every site.
+        Return the protonation state of every site as it is in the Context.
 
-        Read from the sites' global parameters, not from the bookkeeping: the state whose vertex a
-        site's globals sit on, or ``None`` for a site whose globals sit on none (part way through a
-        switch, or in a lambda window of a calibration). It equals :meth:`getStateVector` except
-        between a write to one side and the next synchronization: after ``currentState`` is edited
-        by hand and before it is pushed, or after something is loaded straight into the Context.
+        The states are read from the global parameters of the sites and not from the bookkeeping. A
+        site gets ``None`` if its parameters do not belong to any of its states. This is the case
+        during a switch and in a lambda window of a calibration. The result is normally the same as
+        that of :meth:`getStateVector`. It differs if a script has changed the ``currentState`` of a
+        site and the change was not pushed yet, or if something was loaded directly into the
+        Context.
 
         Returns
         -------
         list of (int or None)
-            One entry per site, in site order.
+            One entry for each site, in the order of the sites.
         """
         parameters = self.context.getParameters()
         return self._lambdas.decode({name: parameters[name] for name in self._lambdas.names()})
 
     def getStatesSetOutside(self) -> Optional[List[int]]:
         """
-        Return the states the Context holds if something other than this controller put them there.
+        Return the states in the Context if something other than this controller has written them.
 
-        ``None`` in ordinary operation, when the Context holds what this controller last wrote, and
-        also when the Context sits on no state at all (a lambda window, which whoever set it
-        restores). Otherwise the Context's state vector: a state file or a checkpoint was loaded
-        straight into the Context, or the Context was reinitialized, and the bookkeeping does not
-        know. :meth:`pushCurrentState` would overwrite those states with the bookkeeping's and
-        :meth:`pullCurrentState` adopts them; :meth:`~protonica.cphsimulation.CpHSimulation.run`
-        and :meth:`~protonica.cphsimulation.CpHSimulation.titrate` warn before they push.
+        The result is normally ``None``, because the Context contains the states that this
+        controller wrote last. It is also ``None`` if a site is in none of its states. This happens
+        in a lambda window, and the code that has set the window also restores the states.
+
+        In all other cases the result is the list of the states in the Context. A state file or a
+        checkpoint was then loaded directly into the Context, or the Context was reinitialized, and
+        the bookkeeping does not know this. :meth:`pushCurrentState` would overwrite these states
+        with those of the bookkeeping, and :meth:`pullCurrentState` takes them over. The methods
+        :meth:`~protonica.cphsimulation.CpHSimulation.run` and
+        :meth:`~protonica.cphsimulation.CpHSimulation.titrate` give a warning before they push.
         """
         held = self.getContextStateVector()
         if any(state is None for state in held) or held == self._written:
@@ -468,51 +478,51 @@ class ProtonationController:
 
     def pullCurrentState(self) -> List[int]:
         """
-        Make the bookkeeping what the Context holds: the inverse of :meth:`pushCurrentState`.
+        Take over the protonation states from the Context into the bookkeeping.
 
-        For a Context whose protonation states were set without this controller, which is what
-        loading a saved state or a checkpoint does. :meth:`CpHSimulation.loadState
+        This is the inverse of :meth:`pushCurrentState`. It is needed if the protonation states of
+        the Context were set without this controller, as happens when a saved state or a checkpoint
+        is loaded. The methods :meth:`CpHSimulation.loadState
         <protonica.cphsimulation.CpHSimulation.loadState>` and :meth:`CpHSimulation.loadCheckpoint
-        <protonica.cphsimulation.CpHSimulation.loadCheckpoint>` call it; call it yourself after
-        ``Context.setState()`` or ``Context.loadCheckpoint()``, which bypass them.
+        <protonica.cphsimulation.CpHSimulation.loadCheckpoint>` call it. ``Context.setState()`` and
+        ``Context.loadCheckpoint()`` do not, so the user has to call it after them.
 
         Returns
         -------
         list of int
-            The state of every site, now also each site's ``currentState``.
+            The state of every site, which is now also its ``currentState``.
 
         Raises
         ------
         ValueError
-            If a site's globals sit on none of its states, as they do part way through a switch or
-            in a lambda window, or if what the Context holds was saved for other sites. Nothing is
-            changed then.
+            If the global parameters of a site do not belong to any of its states, as during a
+            switch or in a lambda window. The error is also raised if the states in the Context were
+            saved for other sites. Nothing is changed in these cases.
 
         Notes
         -----
-        Only the protonation states are taken over. A state or a checkpoint also carries the
-        switching propagator's freeze mask and program variables, and loaded straight into the
-        Context they replace this simulation's; ``CpHSimulation.loadState`` and ``loadCheckpoint``
-        keep them.
+        Only the protonation states are taken over. A state or a checkpoint also contains the freeze
+        mask and the program variables of the switching propagator. If it is loaded directly into
+        the Context, these replace the values of this simulation. ``CpHSimulation.loadState`` and
+        ``loadCheckpoint`` keep the values of the simulation.
         """
         held = self.getContextStateVector()
         parameters = self.context.getParameters()
         if (SITES_PARAMETER in parameters.keys()
                 and parameters[SITES_PARAMETER] != self._lambdas.identity()):
             raise ValueError(
-                "The Context holds the protonation states of other titration sites than this "
-                "simulation's (what was loaded into it was saved for other residues, or for the same "
-                "ones in another order), so its states would land on the wrong sites.")
+                "The Context has the protonation states of other titration sites than those of this simulation. "
+                "The data that was loaded into it was saved for other residues, or for the same residues in "
+                "another order, so the states would be assigned to the wrong sites.")
         off = [index for index, state in enumerate(held) if state is None]
         if off:
             raise ValueError(
-                "The Context holds no protonation state for "
-                + "; ".join(
-                    f"site {index}, {self.titrationSites[index].label}: "
+                "The Context has no protonation state for " + " and ".join(
+                    f"site {index}, {self.titrationSites[index].label} ("
                     + ", ".join(f"{name} = {parameters[name]:g}" for name in self._lambdas.siteNames(index))
-                    for index in off)
-                + ". Its parameters sit between two states, as inside a switch or in a lambda window "
-                  "of a calibration, so there is nothing to read back.")
+                    + ")" for index in off)
+                + ". Its parameters are between two states, as during a switch or in a lambda window of a "
+                "calibration, so no state can be read.")
         for site, state in zip(self.titrationSites, held):
             site.currentState = int(state)
         self._written = [int(state) for state in held]
@@ -524,7 +534,7 @@ class ProtonationController:
 
     def getCharges(self, siteIndex):
         """
-        Return the per-atom charges of a site in its current state.
+        Return the charges of the atoms of a site in its current state.
 
         Parameters
         ----------
@@ -534,7 +544,7 @@ class ProtonationController:
         Returns
         -------
         list of float
-            Partial charges, in the site's atom order.
+            The partial charges, in the order of the atoms of the site.
         """
         site = self._site(siteIndex)
         state = site.protonationStates[site.currentState]
@@ -542,7 +552,7 @@ class ProtonationController:
 
     def getProtonCount(self, siteIndex):
         """
-        Return the titratable-proton count of a site in its current state.
+        Return the number of titratable protons of a site in its current state.
 
         Parameters
         ----------
@@ -552,19 +562,19 @@ class ProtonationController:
         Returns
         -------
         int
-            Number of titratable protons in the site's current state.
+            The number of titratable protons.
         """
         site = self._site(siteIndex)
         return site.protonationStates[site.currentState].protonCount
 
     def getTotalProtons(self):
         """
-        Return the summed titratable-proton count over all sites.
+        Return the number of titratable protons of all sites together.
 
         Returns
         -------
         int
-            Sum of every site's current-state proton count.
+            The sum over all sites in their current states.
         """
         return sum(
             site.protonationStates[site.currentState].protonCount
@@ -573,19 +583,18 @@ class ProtonationController:
 
     def getTitratableCharge(self):
         """
-        Return the summed partial charge over all titratable atoms in their
-        current states.
+        Return the sum of the partial charges of all titratable atoms in their current states.
 
         Returns
         -------
         float
-            The summed titratable charge.
+            The sum of the charges.
 
         Notes
         -----
-        This is the titratable contribution only -- not the whole-system net
-        charge -- but for a well-formed model it tracks the total charge change as
-        sites (de)protonate, which makes it a convenient sanity observable.
+        This is only the contribution of the titratable sites and not the net charge of the whole
+        system. In a correct model it changes by the same amount as the total charge when sites are
+        protonated or deprotonated. It is therefore a convenient check.
         """
         total = 0.0
         for site in self.titrationSites:
@@ -594,7 +603,7 @@ class ProtonationController:
         return total
 
     # ------------------------------------------------------------------
-    # Dunder
+    # Special methods
     # ------------------------------------------------------------------
 
     def __len__(self):
@@ -610,13 +619,12 @@ class ProtonationController:
 
     def __repr__(self):
         """
-        Return a concise summary of the controller and its current state vector.
+        Return a short summary of the controller and the current states of its sites.
 
         Returns
         -------
         str
-            A string of the form
-            ``ProtonationController(num_sites=..., states=[...])``.
+            A string of the form ``ProtonationController(num_sites=..., states=[...])``.
         """
         return (
             f"{type(self).__name__}("

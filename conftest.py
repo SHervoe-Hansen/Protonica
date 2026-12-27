@@ -1,13 +1,18 @@
 """
-Every test starts from the same random numbers.
+Start every test with the same random numbers.
 
-``Modeller.addHydrogens`` starts a hydrogen at a random place beside its atom, and a move that is given no generator draws a
-random one: both from Python's own generator, which starts somewhere else in every process. Here it starts from the same number
-before each fixture and each test, so that a test sees the same numbers whenever it runs, alone or after others, and one that
-fails fails again. A test that has to see many draws seeds the generator itself, once for each, and names the seed when it
-fails (``test_hydrogen_placement.py``). A simulation has a generator of its own: give it a ``seed=``.
+Two things use Python's random number generator, which has a different seed in every process.
+``Modeller.addHydrogens`` starts each hydrogen at a random position next to its atom. A move also
+draws its random numbers from this generator if it is not given another one. This file sets the same
+seed before each fixture and each test. A test therefore sees the same numbers every time, alone or
+after other tests, and a test that fails will fail again.
 
-(The file is here and not beside the tests because pytest asks only this one before a fixture of the whole session.)
+A test that needs many random draws sets the seed itself before each draw, and it names the seed
+when it fails (see ``test_hydrogen_placement.py``). A simulation has its own generator, so give it a
+``seed=``.
+
+The file is in the root folder and not next to the tests. Before a fixture that is used for the
+whole session, pytest calls only the hooks in the root folder.
 """
 import random
 

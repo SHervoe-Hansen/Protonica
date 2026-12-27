@@ -1,29 +1,35 @@
 """
-io.py: A crash-safe, append-only binary log for the per-frame protonation states sampled
-during constant-pH molecular dynamics (CpHMD) simulations.
+io.py: A crash-safe binary log for the protonation states of constant-pH molecular dynamics (CpHMD)
+simulations.
 
-The on-disk format is a fixed, checksummed header -- system metadata plus the titratable
-residues, the protonation states each may occupy and the protons it has in them -- followed by an open-ended stream of
-records. Each record holds one output frame (step, time, pH, and the per-residue state
-index) framed by a magic marker, a length, a CRC32, and a trailing commit marker; the record
-counts as valid only once the commit marker reaches disk. A writer that dies mid-append
-therefore leaves at most one torn trailing record, which reopening detects and truncates
-before appending resumes (:class:`CpHMDLogWriter`). With ``sync=True`` every record is
-fsync'd, so the log survives a hard crash. :func:`loadLog` reads a whole log eagerly and
-:func:`iterRecords` streams it without holding every record in memory.
+New data are only ever appended to a log. It starts with a header that has a checksum. The header
+contains the metadata of the system and a table of the titratable residues, with the protonation
+states that each residue can have and the number of protons in each state. The records follow after
+the header. Each record contains one output frame, with the step, the time, the pH and the state
+index of every residue. A record starts with a magic marker and its length, and it ends with a CRC32
+and a commit marker. It only counts as valid when the commit marker is on the disk.
 
-Two kinds of log share this container, told apart by the ``format`` string of the header
-(:func:`isFrameLog`). A *protonation log* (:data:`PROTONATION_LOG_FORMAT`) is written at an
-interval of MD steps, like a trajectory, by a :class:`~protonica.reporters.ProtonationReporter`,
-and is what the titration curves are computed from. A *frame log* (:data:`FRAME_LOG_FORMAT`) holds
-one record per frame of a trajectory file, written with that frame, and is what tells a frame's pH
-and protonation states afterwards (see :mod:`protonica.reporters` and :mod:`protonica.demux`). In
-both, a record holds the states the dynamics up to its step ran in: at a step at which a titration
-sweep is made as well, the record is written first.
+If the writing process dies during an append, the log ends with at most one incomplete record. When
+the log is opened again, this record is found and removed before new records are appended
+(:class:`CpHMDLogWriter`). With ``sync=True`` an fsync follows every record, so the log survives a
+hard crash. :func:`loadLog` reads a whole log into memory, and :func:`iterRecords` reads one record
+at a time.
 
-A record also says by how many pH units the run comes out too high in the box as it is at that step
-(:func:`protonica.calibration.boxOffset`), where that is known. The analysis corrects the pH by it.
-A log of version 1 of the format has no place for that number. It is read, and continued, as it is.
+Two kinds of log have this format. The ``format`` string in the header shows which one it is
+(:func:`isFrameLog`). A *protonation log* (:data:`PROTONATION_LOG_FORMAT`) is written by a
+:class:`~protonica.reporters.ProtonationReporter` at an interval of MD steps, like a trajectory. The
+titration curves are computed from it. A *frame log* (:data:`FRAME_LOG_FORMAT`) contains one record
+for each frame of a trajectory file, and the record is written together with the frame. It is needed
+to find the pH and the protonation states of a frame afterwards (see :mod:`protonica.reporters` and
+:mod:`protonica.demux`).
+
+In both kinds, a record contains the states in which the dynamics up to its step were run. If there
+is a titration sweep at the same step, the record is written before the sweep.
+
+If the box offset at a step is known, it is part of the record as well. This is the number of pH
+units by which the pKa values of the run are too high because of its box
+(:func:`protonica.calibration.boxOffset`). The analysis corrects the pH by this number. Logs in
+version 1 of the format do not have it. They can still be read and continued as they are.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -84,16 +90,17 @@ from ._warnings import warnTheScript
 
 # noinspection SpellCheckingInspection
 FILE_MAGIC = b"CPHMDLG1"      # 8 bytes
-VERSION = 2                   # the one that is written; 1 is read and continued as well
+VERSION = 2                   # version of new logs, but version 1 can also be read and continued
 
-#: The header's ``format`` string of a protonation log: records written at an interval of MD steps
-#: by a :class:`~protonica.reporters.ProtonationReporter`, each holding the states the dynamics up to
-#: its step ran in. (A log written before that reporter existed carries the same string and holds one
-#: record per titration sweep, the states the sweep ended in; the two are read and analyzed alike.)
+#: The ``format`` string in the header of a protonation log. The records are written at an interval
+#: of MD steps by a :class:`~protonica.reporters.ProtonationReporter`, and each of them contains the
+#: states in which the dynamics up to its step were run. Logs that are older than this reporter have
+#: the same string, but they contain one record per titration sweep, with the states after the
+#: sweep. Both are read and analyzed in the same way.
 PROTONATION_LOG_FORMAT = "CpHMD_protonation_states_v1"
-#: The header's ``format`` string of a frame log, which has one record per frame of the trajectory
-#: file it accompanies, holding the step, time, pH and protonation states of the system as that frame
-#: was written, record i describing frame i.
+#: The ``format`` string in the header of a frame log. It has one record for each frame of its
+#: trajectory file, and record i describes frame i. A record contains the step, the time, the pH and
+#: the protonation states of the system when the frame was written.
 FRAME_LOG_FORMAT = "CpHMD_trajectory_frames_v1"
 
 HEADER_COMMIT = b"HEND"
@@ -106,12 +113,12 @@ I32 = struct.Struct("<i")
 F64 = struct.Struct("<d")
 
 RECORD_FIXED = struct.Struct("<qddd")
-# step: int64
-# time: float64
-# pH:   float64
-# boxOffset: float64 (not a number where it is not known)
+# step : int64
+# time : float64
+# pH : float64
+# boxOffset : float64 (NaN if it is not known)
 
-# The fixed numbers of a record, by the version of the format. Version 1 ends with the pH.
+# The fixed fields of a record for each version of the format. Version 1 ends with the pH.
 _FIXED = {1: struct.Struct("<qdd"), VERSION: RECORD_FIXED}
 
 CHUNK_ITEMS = 65536
@@ -122,8 +129,11 @@ CHUNK_ITEMS = 65536
 # ============================================================
 
 def _file_key(path: str) -> Any:
-    """What a file is known by under whatever name, a link or a second name of it: its number on its disk, or
-    its full path where it has none (there is no file yet, or the file system does not number them)."""
+    """Return a key that identifies a file under any of its names, such as a link or a second name.
+
+    The key consists of the device number and the inode number of the file. If the file has no inode
+    number, the key is its full path. This is the case if the file does not exist yet, or if the
+    file system does not number its files."""
     try:
         found = os.stat(path)
     except OSError:
@@ -132,9 +142,11 @@ def _file_key(path: str) -> Any:
 
 
 def _expand(paths: Union[str, "os.PathLike[str]", Iterable[Union[str, "os.PathLike[str]"]]]) -> List[str]:
-    """Paths and glob patterns -> sorted, de-duplicated list of files; each of them must match something.
-    A name that a file has is that file, whatever it would match as a pattern, and a file that is found
-    under two names (``latest.pro``, a link to ``run3.pro``) counts once, under the first of them."""
+    """Return the files that match the given paths and glob patterns, sorted and without duplicates.
+
+    Each path or pattern must match at least one file. If a file with exactly this name exists, the
+    name is not used as a pattern. A file that is found under two names (``latest.pro``, a link to
+    ``run3.pro``) is returned once, under the name that comes first in alphabetical order."""
     if isinstance(paths, (str, os.PathLike)):
         paths = [paths]
     files = set()
@@ -189,10 +201,10 @@ def _read_exact(f: BinaryIO, n: int) -> bytes:
 
 def _try_read_exact(f: BinaryIO, n: int) -> Optional[bytes]:
     """
-    Read exactly ``n`` bytes, or return ``None`` if the stream is short.
+    Read exactly ``n`` bytes, or return ``None`` if the stream is too short.
 
-    The non-raising counterpart of :func:`_read_exact`, used on the read path where a short
-    read marks the end of the valid records rather than a hard error.
+    In contrast to :func:`_read_exact`, a short read is not an error here. This function is used for
+    reading records, where a short read marks the end of the valid records.
 
     Parameters
     ----------
@@ -248,15 +260,15 @@ def _read_string(f: BinaryIO) -> str:
 
 def _check_i16(value: Any) -> int:
     """
-    Coerce a value to ``int`` and verify it fits a signed 16-bit integer.
+    Convert a value to ``int`` and check that it fits into a signed 16-bit integer.
 
-    Protonation-state indices are stored as ``int16``; this bounds-checks every value before
+    The indices of the protonation states are stored as ``int16``, so every value is checked before
     it is packed.
 
     Parameters
     ----------
     value : Any
-        The value to validate (anything ``int()`` accepts).
+        The value to check (anything that ``int()`` accepts).
 
     Returns
     -------
@@ -266,7 +278,7 @@ def _check_i16(value: Any) -> int:
     Raises
     ------
     ValueError
-        If the integer does not fit the signed 16-bit range.
+        If the integer does not fit into the signed 16-bit range.
     """
     x = int(value)
 
@@ -283,12 +295,12 @@ def _pack_i16_chunk(values: List[int]) -> bytes:
     Parameters
     ----------
     values : list of int
-        The already range-checked values to pack.
+        The values to pack. Their range must already be checked.
 
     Returns
     -------
     bytes
-        The packed bytes (empty when ``values`` is empty).
+        The packed bytes (empty if ``values`` is empty).
     """
     if not values:
         return b""
@@ -298,10 +310,10 @@ def _pack_i16_chunk(values: List[int]) -> bytes:
 
 def _write_i16_array(f: BinaryIO, values: Iterable[int]) -> None:
     """
-    Write an iterable of ints as an ``int16`` array, buffering into fixed-size chunks.
+    Write integers as an ``int16`` array in chunks of a fixed size.
 
-    Each value is range-checked with :func:`_check_i16` and flushed in blocks of at most
-    :data:`CHUNK_ITEMS`, so an arbitrarily long array never materializes one giant buffer.
+    The range of each value is checked with :func:`_check_i16`. The values are written in chunks of
+    at most :data:`CHUNK_ITEMS`, so even a very long array does not need one large buffer.
 
     Parameters
     ----------
@@ -359,11 +371,10 @@ def _read_i16_array(f: BinaryIO, count: int) -> List[int]:
 
 def _get_state_value(states: Dict[Any, Any], residueId: str) -> Any:
     """
-    Look up a residue's state in a mapping, tolerating int-vs-str key mismatches.
+    Look up the state of a residue in a mapping whose keys are strings or integers.
 
-    The header stores residue ids as strings; a caller may key its ``states`` dict by either
-    the string id or the equivalent integer. The string key is tried first, then the integer
-    form when the id is numeric.
+    The header stores the residue ids as strings. The keys of ``states`` can be these strings or the
+    equivalent integers. The string is tried first, and then the integer if the id is numeric.
 
     Parameters
     ----------
@@ -385,7 +396,7 @@ def _get_state_value(states: Dict[Any, Any], residueId: str) -> Any:
     if residueId in states:
         return states[residueId]
 
-    # Convenience: allow integer keys when residue IDs are numeric strings.
+    # Integer keys are also accepted if the residue ids are numeric strings.
     try:
         int_id = int(residueId)
     except ValueError:
@@ -399,27 +410,29 @@ def _get_state_value(states: Dict[Any, Any], residueId: str) -> Any:
 
 def _validate_states(states: Any, residueIds: List[str]) -> None:
     """
-    Validate a ``states`` argument against the header's residues before writing.
+    Check a ``states`` argument against the residues of the header before it is written.
 
-    Accepts either a mapping (one entry per residue id, looked up via
-    :func:`_get_state_value`) or a dense sequence (one value per residue, in header order).
-    Every value must fit an ``int16``.
+    The argument can be a mapping with one entry per residue id (see :func:`_get_state_value`), or a
+    sequence with one value per residue in the order of the header. Every value must fit into an
+    ``int16``.
 
     Parameters
     ----------
     states : dict or list or tuple
-        The states to validate.
+        The states to check.
     residueIds : list of str
-        The header residue ids, defining the expected count and (for dicts) the keys.
+        The residue ids of the header. They define the expected number of states and the keys of a
+        mapping.
 
     Raises
     ------
     ValueError
-        If a sequence length does not match the residue count, or a value is out of range.
+        If the length of a sequence does not match the number of residues, or a value is out of
+        range.
     TypeError
         If ``states`` is neither a mapping nor a sequence.
     KeyError
-        If a mapping is missing a residue.
+        If a residue is missing in a mapping.
     """
     n = len(residueIds)
 
@@ -444,19 +457,20 @@ def _validate_states(states: Any, residueIds: List[str]) -> None:
 
 def _iter_state_values(states: Any, residueIds: List[str]) -> Iterator[int]:
     """
-    Yield per-residue state values in header order, from a mapping or a sequence.
+    Yield the state of every residue in the order of the header.
 
     Parameters
     ----------
     states : dict or sequence
-        A mapping keyed by residue id, or a dense sequence already in header order.
+        A mapping from residue id to state, or a sequence that is already in the order of the
+        header.
     residueIds : list of str
-        The header residue ids defining the emission order (used for dict lookups).
+        The residue ids of the header. They define the order in which a mapping is read.
 
     Yields
     ------
     int
-        Each residue's range-checked state value, in ``residueIds`` order.
+        The state of each residue in the order of ``residueIds``. Its range is checked first.
     """
     if isinstance(states, dict):
         for residueId in residueIds:
@@ -472,10 +486,10 @@ def _write_i16_array_with_crc(
     crc: int,
 ) -> int:
     """
-    Write an ``int16`` array while folding each block into a running CRC32.
+    Write an ``int16`` array and update a running CRC32 with each chunk.
 
-    The chunked twin of :func:`_write_i16_array` used inside a record, so the state values
-    contribute to the record's checksum as they are written.
+    This is the version of :func:`_write_i16_array` that is used inside a record. The states are
+    added to the checksum of the record while they are written.
 
     Parameters
     ----------
@@ -484,7 +498,7 @@ def _write_i16_array_with_crc(
     values : iterable of int
         The values to write, in order.
     crc : int
-        The running CRC32 accumulated so far.
+        The running CRC32 so far.
 
     Returns
     -------
@@ -518,11 +532,11 @@ def _read_i16_array_with_crc(
     strict: bool,
 ) -> Optional[Tuple[List[int], int]]:
     """
-    Read ``count`` ``int16`` values while updating a running CRC32.
+    Read ``count`` ``int16`` values and update a running CRC32.
 
-    The read-side twin of :func:`_write_i16_array_with_crc`. A short read returns ``None``
-    (lenient) or raises (strict), so a truncated final record is detected without corrupting
-    the CRC comparison.
+    This is the counterpart of :func:`_write_i16_array_with_crc` for reading. If the stream is too
+    short, the function returns ``None``, or raises an error if ``strict`` is set. An incomplete
+    last record is therefore detected before its CRC is compared.
 
     Parameters
     ----------
@@ -531,19 +545,19 @@ def _read_i16_array_with_crc(
     count : int
         The number of values to read.
     crc : int
-        The running CRC32 accumulated so far.
+        The running CRC32 so far.
     strict : bool
         If ``True``, a short read raises ``EOFError`` instead of returning ``None``.
 
     Returns
     -------
     tuple of (list of int, int) or None
-        The values and the updated CRC32, or ``None`` on a short read when not ``strict``.
+        The values and the updated CRC32, or ``None`` on a short read if ``strict`` is not set.
 
     Raises
     ------
     EOFError
-        If the stream is short and ``strict`` is ``True``.
+        If the stream is too short and ``strict`` is ``True``.
     """
     result: List[int] = []
     remaining = count
@@ -571,14 +585,16 @@ def _read_i16_array_with_crc(
 
 def _encode_header_payload(data: Dict[str, Any]) -> bytes:
     """
-    Serialize the header payload to its on-disk byte layout.
+    Convert the header to the bytes that are stored in the file.
 
-    Encodes the scalar metadata (``format``, ``system_name``, ``temperature_K``,
-    ``ionic_strength_M``) followed by the residue table: a count, then per residue the id,
-    name, chain, ``resSeq``, and the list of possible state indices. Residues are written in
-    ``data["residues"]`` iteration order, which fixes the residue order used by every record.
-    What only some logs have follows as a JSON object: the protons of each state, the insertion codes of the
-    residues, and that the log was sorted by pH. A log that has none of them ends with the table.
+    The metadata (``format``, ``system_name``, ``temperature_K``, ``ionic_strength_M``) are written
+    first. The residue table follows. It starts with the number of residues and contains the id, the
+    name, the chain, ``resSeq`` and the list of possible state indices of each residue. The residues
+    are written in the order of ``data["residues"]``, and every record uses the same order.
+
+    Data that only some logs have are added at the end as a JSON object. These are the number of
+    protons in each state, the insertion codes of the residues, and a flag for a log that was sorted
+    by pH. A log without any of them ends with the table.
 
     Parameters
     ----------
@@ -588,7 +604,7 @@ def _encode_header_payload(data: Dict[str, Any]) -> bytes:
     Returns
     -------
     bytes
-        The encoded payload (checksummed and framed by the caller).
+        The encoded payload. The caller adds the length, the checksum and the markers.
     """
     buf = io.BytesIO()
 
@@ -623,7 +639,8 @@ def _encode_header_payload(data: Dict[str, Any]) -> bytes:
                if residue.get("protonCounts") is not None}
     for residueId, counts in protons.items():
         if len(counts) != len(residues[residueId]["possible_states"]):
-            raise ValueError(f"Residue {residueId} has {len(residues[residueId]['possible_states'])} states, and protonCounts for {len(counts)}.")
+            raise ValueError(f"Residue {residueId} has {len(residues[residueId]['possible_states'])} states, but "
+                             f"protonCounts has {len(counts)} entries.")
     more = {**({"insertionCodes": codes} if codes else {}), **({"protonCounts": protons} if protons else {}),
             **({"sortedByPH": True} if data.get("sortedByPH") else {})}
     if more:
@@ -634,8 +651,10 @@ def _encode_header_payload(data: Dict[str, Any]) -> bytes:
 
 def _sameResidues(one: Dict[str, Any], other: Dict[str, Any]) -> bool:
     """
-    Whether the residue tables of two logs are the same. A log that was written before they had the protons of each state is not
-    another one for that.
+    Return whether the residue tables of two logs are the same.
+
+    Older logs do not contain the number of protons in each state. This alone does not count as a
+    difference.
     """
     def told(residue: Dict[str, Any], beside: Dict[str, Any]) -> Dict[str, Any]:
         silent = residue.get("protonCounts") is None or beside.get("protonCounts") is None
@@ -645,7 +664,7 @@ def _sameResidues(one: Dict[str, Any], other: Dict[str, Any]) -> bool:
 
 def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
     """
-    Decode a header payload produced by :func:`_encode_header_payload`.
+    Decode a header payload that was written by :func:`_encode_header_payload`.
 
     Parameters
     ----------
@@ -657,12 +676,13 @@ def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
     data : dict
         The decoded header, including the ``residues`` table.
     residueIds : list of str
-        The residue ids in stored order (the per-record state order).
+        The residue ids in the stored order, which is also the order of the states in each record.
 
     Raises
     ------
     ValueError
-        If the payload has trailing bytes after its last field.
+        If the payload has trailing bytes after its last field, or if it contains data that this
+        version of Protonica does not know.
     """
     f = io.BytesIO(raw)
 
@@ -705,12 +725,12 @@ def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
     if f.read(1) != b"":
         raise ValueError("Header payload has trailing bytes")
     unknown = sorted(set(more) - {"insertionCodes", "protonCounts", "sortedByPH"})
-    if unknown:                                         # (what it says could change how the records are to be read)
-        raise ValueError(f"The header says {', '.join(unknown)}, which this version of Protonica does not know")
+    if unknown:                                         # unknown data could change how the records have to be read
+        raise ValueError(f"The header contains {', '.join(unknown)}, which this version of Protonica does not know")
 
     for residueId, residue in residues.items():
         residue["insertionCode"] = more.get("insertionCodes", {}).get(residueId, "")
-        residue["protonCounts"] = more.get("protonCounts", {}).get(residueId)            # (older logs do not say it)
+        residue["protonCounts"] = more.get("protonCounts", {}).get(residueId)            # missing in older logs
     data["sortedByPH"] = bool(more.get("sortedByPH", False))
     data["residues"] = residues
 
@@ -719,16 +739,17 @@ def _decode_header_payload(raw: bytes) -> Tuple[Dict[str, Any], List[str]]:
 
 def _sync_dir(path: str) -> None:
     """
-    fsync the directory containing ``path`` so a newly created file's directory entry is durable.
+    Sync the directory of ``path`` to the disk, so that the name of a new file is stored safely.
 
-    POSIX does not guarantee that fsync'ing a file also persists the directory entry that names it,
-    so after creating a log this makes the name itself crash-safe. Best-effort: silently skipped on
-    platforms or filesystems that cannot open or fsync a directory (e.g. Windows).
+    POSIX does not guarantee that an fsync of a file also stores its directory entry. This function
+    is called after a log is created, so that the name of the log survives a crash as well. On
+    platforms and file systems that cannot open or sync a directory (such as Windows) it does
+    nothing and raises no error.
 
     Parameters
     ----------
     path : str
-        A path whose containing directory should be fsync'd.
+        The path of a file in the directory to sync.
     """
     directory = os.path.dirname(os.path.abspath(path))
     try:
@@ -743,30 +764,34 @@ def _sync_dir(path: str) -> None:
         os.close(dir_fd)
 
 
-#: the flags with which a file that may be anything is opened to be looked at: without waiting for
-#: the other end of a pipe, and as bytes (where the system has the two flags)
+#: Flags to open a path that can be any kind of file. They open a pipe without waiting for its other
+#: end, and they read bytes. A flag that the system does not have is left out.
 _NO_WAIT = getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-#: and the flag with which a symbolic link is not followed there (where the system has it)
+#: Flag to open a path without following a symbolic link, if the system has it.
 _NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
 def _names_no_file(path: Any) -> bool:
-    """Whether ``path`` (a string, bytes or a path object) is one that no file can be made under:
-    it is empty, ends in a separator or in ``.`` or ``..`` (a directory's), or holds a NUL."""
+    """Return whether ``path`` (a string, bytes or a path object) cannot be the name of a file.
+
+    This is the case if it is empty, if it contains a NUL character, or if it ends in a separator,
+    in ``.`` or in ``..``, as the path of a directory does."""
     path = os.fsdecode(path)
     return os.path.basename(path) in ("", ".", "..") or "\0" in path
 
 
 def _no_file_reason(path: Any) -> str:
-    """Why :func:`_names_no_file` refuses ``path``, for the message."""
+    """Return the reason why :func:`_names_no_file` refuses ``path``, for the error message."""
     if "\0" in os.fsdecode(path):
-        return "it holds a NUL character"
-    return "a path that is empty, or ends in a separator or in '.' or '..', is a directory's"
+        return "it contains a NUL character"
+    return "an empty path, or one that ends in a separator or in '.' or '..', belongs to a directory"
 
 
 def _header_bytes(data: Dict[str, Any]) -> bytes:
-    """What a new log begins with: the magic, the version, the header payload behind its length,
-    the payload's CRC32, and the commit marker."""
+    """Return the bytes at the start of a new log.
+
+    These are the magic, the version, the length of the header payload, the payload, its CRC32 and
+    the commit marker."""
     payload = _encode_header_payload(data)
     crc = zlib.crc32(payload) & 0xFFFFFFFF
     return b"".join((FILE_MAGIC, U32.pack(VERSION), U64.pack(len(payload)), payload, U32.pack(crc),
@@ -775,36 +800,40 @@ def _header_bytes(data: Dict[str, Any]) -> bytes:
 
 def _remove_unfinished(path: str, header: bytes, *, whole: bool = False) -> bool:
     """
-    Remove the file that a call was making and cannot finish, if it still is that file.
+    Remove a file that a call has created but cannot finish, if the path still leads to this file.
 
-    The file is removed by its name, and the name may have gone to another's file since: a second
-    process that was told to replace the same log removes the file of the first and makes its
-    own. So the file goes only while it holds what the call wrote and nothing else: ``header``
-    itself once that was written out (``whole``), and before that a leading part of it, which an
-    empty file is too. A file that holds anything else is another's and stays, as does one that
-    cannot be read, and what is no regular file (the call made one): a pipe or a symbolic link
-    that stands there is not opened, so that nobody who waits at the pipe's other end is woken
-    and no link is followed to a file somewhere else. A look that is itself stopped (a second
-    interrupt) counts as the call's own file: two interrupts leave no file either.
+    The file is removed by its name, and this name can belong to another file by now. For example, a
+    second process that replaces the same log removes the first file and creates its own. The file
+    is therefore only removed if it contains exactly what the call wrote. This is the complete
+    ``header`` if ``whole`` is set. Otherwise it is the first part of the header, and an empty file
+    counts as well.
+
+    A file with any other content belongs to someone else and is kept. A file that cannot be read is
+    also kept, and so is anything that is not a regular file, because the call created a regular
+    file. A pipe or a symbolic link at the path is not opened. Opening it would wake up a process
+    that waits at the other end of the pipe, or follow the link to a file somewhere else.
+
+    If the check itself is stopped by a second interrupt, the file is regarded as the file of the
+    call and removed. Two interrupts therefore leave no file behind either.
 
     Returns
     -------
     bool
-        ``False`` if the call's file is still there because it could not be removed, and ``True``
-        otherwise: it is gone, or what stands at the path is not the call's.
+        ``False`` if the file of the call could not be removed and is still there. ``True`` if it is
+        gone, or if the path leads to something that the call did not create.
     """
     own = True
     try:
         try:
             found = None
             if stat.S_ISREG(os.lstat(path).st_mode):
-                # Without waiting and without following a link, should a pipe or a link have
-                # taken the file's place since the line above: to open a pipe that nobody writes
-                # to would never return.
+                # A pipe or a link may have taken the place of the file since the line above. With
+                # these flags the pipe is opened without waiting, and the link is not followed.
+                # Without them, opening a pipe that nobody writes to would never return.
                 descriptor = os.open(path, os.O_RDONLY | _NO_WAIT | _NO_FOLLOW)
                 try:
                     f = open(descriptor, "rb")
-                except BaseException:                     # open() leaves a descriptor it was given
+                except BaseException:                     # open() does not close a descriptor that it was given
                     os.close(descriptor)
                     raise
                 with f:
@@ -829,88 +858,93 @@ def _remove_unfinished(path: str, header: bytes, *, whole: bool = False) -> bool
 def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool,
                     made: Optional[List[str]] = None, encoded: Optional[bytes] = None) -> None:
     """
-    Create a new log file and write its committed header.
+    Create a new log file and write its complete header.
 
-    Writes the magic, version, length-prefixed header payload, header CRC32, and the header
-    commit marker, then fsyncs. The commit marker is what distinguishes a complete header
-    from a half-written one.
+    The function writes the magic, the version, the length of the header payload, the payload, its
+    CRC32 and the commit marker of the header. It then syncs the file to the disk. The commit marker
+    distinguishes a complete header from an incomplete one.
 
     Parameters
     ----------
     path : str
-        Destination path.
+        The path of the new log.
     data : dict
         The header fields to encode.
     overwrite : bool
-        Replace an existing file when ``True``; otherwise fail if ``path`` already exists.
-        Either way the log is a file that this call made (mode ``"xb"``): a regular file that
-        stood there is removed first and not emptied in place, so that a writer which still has
-        it open finds its file gone and is refused, where it would have written into the new
-        log. A symbolic link is written through, to the file it points to. What is no regular
-        file (a device) is opened as it is when ``overwrite`` is set.
+        If ``True``, an existing file is replaced. If ``False``, an existing file raises an error.
+        In both cases the call creates a new file (mode ``"xb"``). An existing regular file is
+        removed first and is not emptied in place. A writer that still has the old file open then
+        finds that its file is gone and stops, instead of writing into the new log. If ``path`` is a
+        symbolic link, the log is written to the file it points to. With ``overwrite``, something
+        that is not a regular file (a device) is opened as it is.
     made : list, optional
-        A list of the caller's, for one that may not be able to go on with the file and has to
-        remove it then. The file's name, behind every symbolic link, is put into it at the moment
-        from which what stands at the path is this call's own, which is before the file is made:
-        an interrupt finds the name there whenever it finds the file. The list stays empty if the
-        header is written into what stood there (a device), and the name is taken out again when
-        nothing of this call's is left at the path: this call has removed its file, or the file
-        that stands there is another's.
+        A list for a caller that may have to remove the file later, because it cannot continue with
+        it. The name of the file, with all symbolic links resolved, is added to the list before the
+        file is created. If there is an interrupt, the list therefore contains the name whenever the
+        file exists. The list stays empty if the header is written to something that already existed
+        (a device). The name is removed from the list again when no file of this call is left at the
+        path. This is the case if the call has removed its file, or if the file at the path belongs
+        to someone else.
     encoded : bytes, optional
-        The header as :func:`_header_bytes` gives it, for a caller that has encoded it already.
+        The header as returned by :func:`_header_bytes`, if the caller has already encoded it.
 
     Raises
     ------
     FileExistsError
-        If ``overwrite`` is ``False`` and ``path`` already exists. What is there stays.
+        If ``overwrite`` is ``False`` and ``path`` already exists. The existing file is kept.
     PermissionError
-        If ``overwrite`` is set and the file that is there may not be written to: a log that was
-        write-protected is kept. To replace a log takes a directory that can be written to as
-        well, since the file is removed and a new one made.
+        If ``overwrite`` is set and the existing file is write-protected. The file is kept. The
+        directory must be writable as well, because the file is removed and a new one is created.
     FileNotFoundError, NotADirectoryError
-        If the directory of ``path``, as the path was given, is not there or is no directory
-        (``missing/../run.log``, ``a_file/../run.log``), or if ``path`` is a link to such a path.
-        Nothing is removed then, also not the log that the path names once its ``..`` is taken away.
+        If the directory of ``path`` does not exist or is not a directory. This is checked for the
+        path as it was given (``missing/../run.log``, ``a_file/../run.log``), and also if ``path``
+        is a link to such a path. Nothing is removed in this case, not even the log that the path
+        would name without its ``..`` part.
     OSError
-        If ``path`` is a symbolic link that leads nowhere (a loop), or the header cannot be
+        If ``path`` is a symbolic link that leads nowhere (a loop), or if the header cannot be
         written.
 
     Notes
     -----
-    A file that this call made and could not finish is removed again, whatever stopped it, an
-    interrupt included: no file is left in the way of the next attempt. It is removed while it
-    holds what this call wrote and nothing else (:func:`_remove_unfinished`): a file that another
-    process has put at the path in the meantime is not this call's to remove. For that the file
-    is read, so one that cannot be read back stays (the process has no file descriptor left, or
-    its umask takes the owner's permission to read).
+    If this call creates a file but cannot finish it, the file is removed again, so that it does not
+    block the next attempt. This also happens after an interrupt. The file is only removed if it
+    contains exactly what this call wrote (:func:`_remove_unfinished`), because another process may
+    have put its own file at the path in the meantime.
+
+    The file must be read for this check, so a file that cannot be read back is left behind. This
+    happens if the process has no file descriptor left, or if its umask removes the read permission
+    of the owner.
     """
     header = _header_bytes(data) if encoded is None else encoded
 
-    # The directory of the path as it was given has to be one, before anything is removed:
-    # os.path.realpath() below takes a ".." away together with the name in front of it whether or
-    # not that name is a directory, so that "missing/../run.log" would become "run.log", a log
-    # which the system does not open under the name that was given. (os.stat refuses a directory
-    # that is not there, or that lies behind a file, by itself.)
+    # Check the directory of the path as it was given, before anything is removed. The call of
+    # os.path.realpath() below removes a ".." together with the name in front of it, even if this
+    # name is not a directory. "missing/../run.log" would become "run.log", although the system does
+    # not open this log under the given name. If the directory does not exist, or if a part of its
+    # path is a file, os.stat() raises an error.
     directory = os.path.dirname(path) or os.curdir
     if not stat.S_ISDIR(os.stat(directory).st_mode):
         raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), os.fsdecode(directory))
 
-    # The file a symbolic link points to: an exclusive open of the link itself is refused whether
-    # or not that file exists. A link that is still one afterwards cannot be followed. What a link
-    # says may be such a "missing/../run.log" as well, so where a file is there, the path that was
-    # given has to lead to it (os.stat refuses one that does not).
+    # Use the file that a symbolic link points to. An exclusive open of the link itself always
+    # fails, whether or not this file exists. If the result is still a link, it cannot be followed.
+    # A link can also point to a path like "missing/../run.log". If there is a file at the resolved
+    # path, the given path must therefore lead to it as well, and os.stat() raises an error if it
+    # does not.
     given, path = path, os.path.realpath(path)
     if os.path.islink(path):
         raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), path)
     if os.path.lexists(path):
         os.stat(given)
 
-    # A literal open mode ("wb"/"xb") keeps the buffered-binary stream type flowing through
-    # to _sync_file (a variable mode would widen it to IO[Any]); "xb" fails if path exists.
+    # The open mode is written as a literal ("wb" or "xb"), so that type checkers know that
+    # _sync_file() gets a buffered binary stream. With a variable mode they would only see IO[Any].
+    # The mode "xb" fails if the path exists.
     #
-    # ``made`` holds the path from the moment at which what stands there is this call's own, to
-    # remove if the call cannot finish. The file is opened inside the ``try``, and the path is
-    # put down before it is: an interrupt that comes when the file has just been made finds both.
+    # ``made`` contains the path from the moment when a file there belongs to this call and must be
+    # removed if the call cannot finish. The path is added before the file is opened, and the file
+    # is opened inside the ``try``. If an interrupt comes right after the file was created, the path
+    # is therefore already in the list.
     if made is None:
         made = []
     try:
@@ -918,15 +952,16 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool,
             f = open(path, "wb")
         else:
             if overwrite:
-                # A log that was write-protected is kept, though the directory would let it go.
+                # A write-protected log is kept, although the directory would allow its removal.
                 if os.path.lexists(path) and not os.access(path, os.W_OK):
                     raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
                 try:
                     os.unlink(path)
                 except FileNotFoundError:
                     pass
-            # Nothing stands there now, so what does from here on is this call's; if another
-            # makes the file first, the exclusive open refuses it (FileExistsError, below).
+            # There is no file at the path now, so a file that appears from here on belongs to this
+            # call. If someone else creates the file first, the exclusive open raises a
+            # FileExistsError, which is handled below.
             if not os.path.lexists(path):
                 made.append(path)
             f = open(path, "xb")
@@ -936,19 +971,20 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool,
 
             _sync_file(f)
 
-        # Also fsync the parent directory so the new file's directory entry is durable, not just its
-        # contents: POSIX does not guarantee the name is persisted by the file fsync alone.
+        # Sync the parent directory as well. POSIX does not guarantee that the fsync of a file also
+        # stores its name in the directory.
         _sync_dir(path)
     except FileExistsError:
-        # Only the exclusive open raises this, and the file it met is another's, made between the
-        # look and the open: it stays, and the list does not name it.
+        # Only the exclusive open raises this error. The file belongs to someone else, who created
+        # it between the check above and the open. It is kept, and its name is removed from the
+        # list.
         if path in made:
             made.remove(path)
         raise
     except BaseException:
-        # A header that could not be written (a full disk, an interrupt) leaves no file in the
-        # way of the next attempt: what stands at the path is this call's own, and no log, unless
-        # another has put a file of its own there since, which stays.
+        # If the header could not be written (a full disk, an interrupt), the incomplete file is
+        # removed, so that it does not block the next attempt. If someone else has put a file at the
+        # path in the meantime, that file is kept.
         if path in made and _remove_unfinished(path, header):
             made.remove(path)
         raise
@@ -956,10 +992,10 @@ def _write_new_file(path: str, data: Dict[str, Any], *, overwrite: bool,
 
 def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]:
     """
-    Read and validate the header from the start of an open log file.
+    Read and check the header at the start of an open log file.
 
-    Checks the magic and version, verifies the header CRC32, and confirms the commit marker
-    before decoding the payload.
+    The magic, the version, the CRC32 and the commit marker are checked before the payload is
+    decoded.
 
     Parameters
     ----------
@@ -971,19 +1007,19 @@ def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]
     data : dict
         The decoded header, with the ``version`` of the format.
     residueIds : list of str
-        The residue ids in stored order.
+        The residue ids in the stored order.
     offset : int
-        The byte offset immediately after the header (where records begin).
+        The byte offset directly after the header, where the records begin.
 
     Raises
     ------
     ValueError
-        On a bad magic, unsupported version, a length that the file does not hold (a damaged
-        length field, or a header that was cut short inside its payload), CRC mismatch, or
-        missing commit marker.
+        If the magic is wrong, the version is not supported, the CRC does not match or the commit
+        marker is missing. The error is also raised if the length in the header is larger than the
+        rest of the file. Then the length field is damaged, or the file was cut inside the payload.
     EOFError
-        If the file ends inside the fixed fields before the payload, or inside the checksum and
-        the commit marker after it.
+        If the file ends inside the fixed fields before the payload, or inside the checksum or the
+        commit marker after it.
     """
     magic = _read_exact(f, len(FILE_MAGIC))
 
@@ -997,17 +1033,18 @@ def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]
 
     payload_len = U64.unpack(_read_exact(f, 8))[0]
 
-    # A damaged length is not asked of the file: reading 2**40 bytes ends in a MemoryError, and
-    # 2**64 - 1 of them in an OverflowError, neither of which says that the header is damaged.
+    # Check the length before anything is read, because it may be damaged. Reading 2**40 bytes would
+    # end in a MemoryError and reading 2**64 - 1 bytes in an OverflowError. Neither of these errors
+    # says that the header is damaged.
     try:
         here = f.tell()
         left = f.seek(0, os.SEEK_END) - here
         f.seek(here)
-    except (OSError, ValueError):                       # a stream that cannot say its length
+    except (OSError, ValueError):                       # the length of the stream cannot be determined
         left = None
     if left is not None and payload_len > left:
-        raise ValueError(f"The header gives its length as {payload_len} bytes, and the file holds "
-                         f"{left} after that")
+        raise ValueError(f"According to its length field the header has {payload_len} bytes, but the file "
+                         f"contains only {left} more")
 
     payload = _read_exact(f, payload_len)
 
@@ -1029,7 +1066,7 @@ def _read_header_from_file(f: BinaryIO) -> Tuple[Dict[str, Any], List[str], int]
 
 
 def _read_header_of(f: BinaryIO, path: Union[str, "os.PathLike[str]"]) -> Tuple[Dict[str, Any], List[str], int]:
-    """The header of an open log, for a reader of the whole file: an error names the file."""
+    """Read the header of an open log, and name the file if there is an error."""
     try:
         return _read_header_from_file(f)
     except (EOFError, ValueError) as error:
@@ -1046,29 +1083,29 @@ def _find_valid_end(
     check_crc: bool = False,
 ) -> Tuple[int, Dict[str, Any], List[str]]:
     """
-    Scan the log and return the byte offset just past the last complete record.
+    Scan the log and return the byte offset directly after the last complete record.
 
-    Walks the record stream, validating each record's magic, declared length, optional CRC,
-    and commit marker; the scan stops at the first frame that is absent or malformed. If a
-    previous process died mid-append, the bytes after the returned offset are that torn
-    trailing frame, which the caller truncates before writing new records.
+    The magic, the length and the commit marker of each record are checked, and optionally the CRC.
+    The scan stops at the first record that is missing or damaged. If an earlier process died during
+    an append, the bytes after the returned offset are its incomplete record. The caller removes
+    them before it writes new records.
 
     Parameters
     ----------
     path : str
         The log file to scan.
     check_crc : bool, default=False
-        If ``True``, verify each record's CRC32 while scanning (slower, but also detects
-        silent corruption of an otherwise well-framed record).
+        If ``True``, the CRC32 of each record is checked as well. This is slower, but it also
+        detects damaged data in a record whose length and markers are intact.
 
     Returns
     -------
     valid_end : int
-        Byte offset after the last fully committed record.
+        The byte offset after the last complete record.
     data : dict
         The decoded header.
     residueIds : list of str
-        The residue ids in stored order.
+        The residue ids in the stored order.
     """
     with open(path, "rb") as f:
         data, residueIds, header_end = _read_header_from_file(f)
@@ -1136,28 +1173,29 @@ def _find_valid_end(
 
 class CpHMDLogWriter:
     """
-    Append-only writer for the protonation-state log, with crash-safe recovery.
+    Append-only writer for a protonation-state log, which can be continued after a crash.
 
-    A log is a checksummed header followed by a stream of committed records. Create a fresh
-    log with :meth:`create` or resume one with :meth:`openExisting` (which truncates a torn
-    trailing record left by a crash), then append frames with :meth:`append`. Each append
-    writes the record and, when ``sync`` is set, fsyncs it, so a record is durable once
-    :meth:`append` returns. The writer is a context manager; :meth:`close` flushes and
-    releases the file. A log has one writer: one that finds its file changed by another
-    refuses to append (:meth:`append`).
+    A log consists of a header with a checksum and the records that follow it. Create a new log with
+    :meth:`create`, or continue an existing one with :meth:`openExisting`, which removes an
+    incomplete record that a crash has left at the end. Then add frames with :meth:`append`. If
+    ``sync`` is set, each record is synced to the disk before :meth:`append` returns.
+
+    The writer can be used as a context manager. Its :meth:`close` writes the remaining data and
+    closes the file. A log must have only one writer. A writer that finds its file changed by
+    another one raises an error at the next :meth:`append`.
 
     Parameters
     ----------
     path : str
-        The log file path.
+        The path of the log file.
     fileObj : BinaryIO
-        The open, append-positioned file.
+        The open file, positioned for appending.
     header : dict
         The decoded header.
     residueIds : list of str
-        The residue ids in stored order, defining each record's state order.
+        The residue ids in the stored order, which is also the order of the states in each record.
     sync : bool
-        Whether every append is fsync'd to disk.
+        Whether each record is synced to the disk when it is appended.
     """
 
     def __init__(
@@ -1170,15 +1208,15 @@ class CpHMDLogWriter:
         sync: bool,
     ):
         """
-        Bind the writer to an already-open, header-validated file.
+        Create a writer for an open file whose header has already been checked.
 
-        Prefer the :meth:`create` and :meth:`openExisting` constructors, which write or
-        validate the header and position the file for appending; call this directly only
-        with a file already prepared that way. See the class docstring for the parameters.
+        Use :meth:`create` or :meth:`openExisting` if possible. They write or check the header and
+        position the file for appending. Call this constructor directly only with a file that was
+        prepared in the same way. The parameters are described in the docstring of the class.
 
-        The file object is the writer's alone from here on: the writer knows its place in the
-        log by it, so nothing else may read, write or seek through it. (A log is read through
-        its path: :func:`readHeader`, :func:`iterRecords`.)
+        From here on, only the writer may use the file object. The position of this object is the
+        place of the writer in the log, so nothing else may read, write or seek with it. To read a
+        log, use its path (:func:`readHeader`, :func:`iterRecords`).
         """
         self.path = path
         self._file = fileObj
@@ -1186,13 +1224,14 @@ class CpHMDLogWriter:
         self.residueIds = residueIds
         self.sync = sync
         self.closed = False
-        self._refusal: Optional[str] = None        # why this writer writes no more, once it does not
-        self._waiting = False                      # whether appended records wait in the write buffer
+        self._refusal: Optional[str] = None        # the reason why this writer has stopped writing, if it has
+        self._waiting = False                      # whether appended records are waiting in the write buffer
         try:
-            # Whether the file has a name now, by which its removal is known later. A filesystem
-            # that counts no links says 0 from the start, and is not asked again.
+            # Whether the file has a name now. If it has none later, it was removed. A file system
+            # that does not count links returns 0 from the start, and then the removal cannot be
+            # checked.
             self._named = os.fstat(fileObj.fileno()).st_nlink > 0
-        except (AttributeError, OSError, ValueError):   # not a file of the operating system's
+        except (AttributeError, OSError, ValueError):   # not a file of the operating system
             self._named = False
 
     @classmethod
@@ -1210,64 +1249,73 @@ class CpHMDLogWriter:
         Parameters
         ----------
         path : str
-            Destination path.
+            The path of the new log.
         headerData : dict
-            The header fields: ``format``, ``system_name``, ``temperature_K``,
-            ``ionic_strength_M``, and ``residues`` (a mapping of residue id to
-            ``{"name", "chain", "resSeq", "possible_states"}``, with ``"protonCounts"``, the protons
-            in each of these states, by which the log is analyzed without its force field, and
-            ``"insertionCode"`` where the residue has one). ``sortedByPH`` is true of a log that ``protonica demux``
-            wrote. Any ``records`` present are ignored.
+            The header fields: ``format``, ``system_name``, ``temperature_K``, ``ionic_strength_M``
+            and ``residues``. The last one is a mapping from each residue id to a dictionary
+            ``{"name", "chain", "resSeq", "possible_states"}``. A residue can also have
+            ``"protonCounts"``, the number of protons in each of these states, which makes it
+            possible to analyze the log without its force field. If the residue has an insertion
+            code, it is given as ``"insertionCode"``. ``sortedByPH`` is true for a log that
+            ``protonica demux`` wrote. Any ``records`` are ignored.
         overwrite : bool, default=False
-            Replace an existing file when ``True``; otherwise fail if ``path`` exists. A file
-            that is replaced is removed and a new one made, so a writer that still has the old
-            log open is refused at its next record (:meth:`append`). A symbolic link is written
-            through either way: with ``False`` the file it points to must not exist.
+            If ``True``, an existing file is removed and a new one is created. A writer that still
+            has the old log open then raises an error at its next record (:meth:`append`). If
+            ``False``, an existing file raises an error. In both cases a symbolic link is followed,
+            and the log is written to the file it points to. With ``False`` this file must not
+            exist.
         sync : bool, default=True
-            Whether every appended record is fsync'd.
+            Whether each record is synced to the disk when it is appended.
 
         Returns
         -------
         CpHMDLogWriter
-            A writer positioned to append after the header.
+            A writer that is ready to append after the header.
 
         Raises
         ------
         FileExistsError
             If ``overwrite`` is ``False`` and ``path`` already exists.
         PermissionError
-            If ``overwrite`` is set and the log that is there is write-protected (it is kept), or
-            the directory cannot be written to: a log is replaced by removing it and making a new
-            file, whatever its own permissions allow.
+            If ``overwrite`` is set and the existing log is write-protected (it is kept), or if the
+            directory is not writable. A log is replaced by removing it and creating a new file, so
+            the directory must be writable whatever the permissions of the log are.
         FileNotFoundError, NotADirectoryError
-            If the directory of ``path``, as the path was given, is not there or is no directory.
-            Nothing is removed then: ``missing/../run.log`` does not replace ``run.log``.
+            If the directory of ``path`` does not exist or is not a directory. This is checked for
+            the path as it was given, and nothing is removed in this case. For example,
+            ``missing/../run.log`` does not replace ``run.log``.
         OSError
-            If ``path`` is a symbolic link that leads back to itself (``ELOOP``), or the header
+            If ``path`` is a symbolic link that leads back to itself (``ELOOP``), or if the header
             cannot be written.
         ValueError
-            If ``path`` names no file: it is empty, ends in a separator or in ``.`` or ``..``, or
-            holds a NUL character. What stands at the path without that ending is not touched.
+            If ``path`` cannot be the name of a file. This is the case if it is empty, if it
+            contains a NUL character, or if it ends in a separator, in ``.`` or in ``..``. A file at
+            the path without this ending is not changed.
 
         Notes
         -----
-        A call that does not return a writer leaves no file that it made, whatever stopped it, an
-        interrupt included: neither an empty file nor a log with a header and nobody to write it
-        stands in the way of the next attempt. What it removes is its own file: one that holds
-        the header this call wrote, or the part of it that was written, and nothing else. A file
-        that another process has put at the path in the meantime stays (two processes that are
-        given one log path are not kept from writing into each other's log otherwise: give each
-        its own). The call reads the file to know it for its own, so the one file it can leave
-        behind is one that it cannot read back: where the process has no file descriptor left,
-        or its umask takes the owner's permission to read.
+        If this method fails for any reason, including an interrupt, it removes the file that it
+        created. The next attempt is therefore not blocked by an empty file, or by a log that has a
+        header but no writer.
+
+        The method only removes a file that contains exactly what it wrote itself, which is the
+        header or the first part of it. If another process has put its own file at the path in the
+        meantime, that file is kept. Apart from this, nothing prevents two processes with the same
+        path from writing into each other's log, so give each process its own path.
+
+        The method has to read the file to recognize it. A file that cannot be read back is
+        therefore the only one that can be left behind. This happens if the process has no file
+        descriptor left, or if its umask removes the read permission of the owner.
         """
         if _names_no_file(path):
-            raise ValueError(f"The log path {os.fspath(path)!r} names no file: {_no_file_reason(path)}.")
+            raise ValueError(f"The log path {os.fspath(path)!r} is not a valid file name, because "
+                             f"{_no_file_reason(path)}.")
         header = _header_bytes(headerData)
-        # The file that _write_new_file() makes, from the moment it is this call's: named in a
-        # list of this method's so that an interrupt at any instant, also the one between the two
-        # calls below, finds it here. ``whole`` says that its header is written out, from when on
-        # only a file that holds all of the header is this call's.
+        # _write_new_file() adds the name of its file to this list as soon as the file belongs to
+        # this call. The list is created here, so that an interrupt at any time finds the name, even
+        # between the two calls below. ``whole`` is set when the complete header is written. From
+        # then on, only a file that contains the complete header is regarded as the file of this
+        # call.
         made: List[str] = []
         whole = False
         try:
@@ -1275,8 +1323,8 @@ class CpHMDLogWriter:
             whole = True
             return cls.openExisting(path, sync=sync)
         except BaseException:
-            # The list is empty where the path was taken (FileExistsError): what stands there is
-            # another's file, and the function that met it has named nothing.
+            # The list is empty if the path was already in use (FileExistsError). The file there
+            # belongs to someone else, so _write_new_file() has not left a name in the list.
             for name in made:
                 _remove_unfinished(name, header, whole=whole)
             raise
@@ -1291,27 +1339,29 @@ class CpHMDLogWriter:
         checkCRCOnRecover: bool = True,
     ) -> "CpHMDLogWriter":
         """
-        Open an existing log and position it to append after the last complete record.
+        Open an existing log and position it for appending after the last complete record.
 
         Parameters
         ----------
         path : str
             The log file to open.
         sync : bool, default=True
-            Whether every appended record is fsync'd.
+            Whether each record is synced to the disk when it is appended.
         recover : bool, default=True
-            If ``True``, truncate a torn trailing record (left by a crash mid-append) so new
-            records append cleanly; if ``False``, seek to the raw end of the file. A log that is
-            damaged before whole records is refused, since they would be cut off with it.
+            If ``True``, an incomplete record that a crash has left at the end is removed, so that
+            new records can be appended. If complete records follow after a damaged place, the log
+            is refused, because these records would be removed as well. If ``False``, the file is
+            continued at its end as it is.
         checkCRCOnRecover : bool, default=True
-            Whether to verify each record's CRC while locating the valid end (see
-            ``_find_valid_end``). If ``False``, a record with a wrong byte counts as whole, and a
-            reader, which stops at it, never comes to what is appended behind it.
+            Whether the CRC of each record is checked during the search for the last complete record
+            (see ``_find_valid_end``). If ``False``, a record with a wrong byte counts as complete.
+            A reader stops at such a record and never reaches the records that are appended after
+            it.
 
         Returns
         -------
         CpHMDLogWriter
-            A writer positioned to append.
+            A writer that is ready to append.
         """
 
         valid_end, header, residueIds = _find_valid_end(
@@ -1321,21 +1371,24 @@ class CpHMDLogWriter:
         if recover:
             with open(path, "rb") as f:
                 if _damagedAt(f, valid_end, residueIds, _FIXED[header["version"]]):
-                    raise ValueError(f"'{os.fspath(path)}' is damaged at byte {valid_end}, and to continue it would "
-                                     f"cut off the whole records that stand behind that place. "
-                                     + ("Keep it with its trajectory, and begin another trajectory with a frame log of "
-                                        "its own." if isFrameLog(header) else
-                                        "Move it away and begin another log. The two are analyzed together."))
+                    raise ValueError(f"'{os.fspath(path)}' is damaged at byte {valid_end}, but there are complete "
+                                     "records after this position. Continuing the log would delete them. "
+                                     + ("Keep the log with its trajectory, and start another trajectory with a "
+                                        "new frame log." if isFrameLog(header) else
+                                        "Move the log away and start another one. The two can be analyzed "
+                                        "together."))
 
-        # The writer is made before its file is opened. Of objects that are dropped together, in a
-        # reference cycle, the collector finalizes the older first (CPython's order, no promise),
-        # and the writer has to be asked before its file object is: that one writes its buffer out
-        # unasked, or loses it when the file under it was closed first. See __del__.
+        # The writer is created before its file is opened. If both are dropped together in a
+        # reference cycle, the garbage collector finalizes the older object first. This is the order
+        # in CPython, but it is not guaranteed. The writer must be finalized before its file object.
+        # Otherwise the file object writes out its buffer without a check, or loses it if the file
+        # below it was closed first. See __del__.
         self = cls.__new__(cls)
         f = open(path, "r+b")
 
-        # Close the handle on any failure during the post-open setup (truncate/seek/fsync can raise,
-        # e.g. on a read-only mount or an fsync error) rather than leaking it until garbage collection.
+        # Close the file if one of the next steps fails. Truncate, seek and fsync can raise an
+        # error, for example on a read-only mount. Without this, the file would stay open until
+        # garbage collection.
         try:
             if recover:
                 f.truncate(valid_end)
@@ -1354,16 +1407,16 @@ class CpHMDLogWriter:
 
     def appendRecord(self, record: Dict[str, Any]) -> None:
         """
-        Append one frame from a record dict.
+        Append one frame that is given as a dictionary.
 
-        A thin adapter over :meth:`append` that unpacks ``step``, ``time``, ``pH``,
-        ``states`` and, where there is one, ``boxOffset`` from ``record``.
+        This method calls :meth:`append` with ``step``, ``time``, ``pH`` and ``states`` from
+        ``record``, and with ``boxOffset`` if the record has one.
 
         Parameters
         ----------
         record : dict
-            A mapping with keys ``step``, ``time``, ``pH``, and ``states``, and ``boxOffset`` if it is
-            known.
+            A mapping with the keys ``step``, ``time``, ``pH`` and ``states``, and with
+            ``boxOffset`` if it is known.
         """
         self.append(
             step=record["step"],
@@ -1375,13 +1428,14 @@ class CpHMDLogWriter:
 
     def append(self, *, step: int, time: float, pH: float, states: Any, boxOffset: float = math.nan) -> None:
         """
-        Append one committed record (a single output frame) to the log.
+        Append one record (a single output frame) to the log.
 
-        Validates ``states`` against the header residues, then writes the framed record --
-        magic, length, the fixed ``(step, time, pH, boxOffset)`` block, the residue count, the state
-        vector, a CRC32, and the commit marker -- fsyncing when ``sync`` is set. The record
-        becomes valid only once the commit marker is written, so a crash before that leaves a
-        torn frame that recovery truncates.
+        The states are first checked against the residues in the header. Then the parts of the
+        record are written in this order: the magic, the length, the fields ``step``, ``time``,
+        ``pH`` and ``boxOffset``, the number of residues, the states, a CRC32 and the commit marker.
+        If ``sync`` is set, the file is synced to the disk afterwards. A record is only valid when
+        its commit marker is written. A crash before that leaves an incomplete record, which is
+        removed when the log is opened again.
 
         Parameters
         ----------
@@ -1390,45 +1444,48 @@ class CpHMDLogWriter:
         time : float
             The simulation time of this frame.
         pH : float
-            The solution pH at this frame.
+            The solution pH of this frame.
         states : dict or sequence
-            The per-residue state indices, either keyed by residue id or as a dense sequence
-            in header order.
+            The state index of every residue. This is either a mapping from residue id to state, or
+            a sequence in the order of the header.
         boxOffset : float, optional
-            By how many pH units the run comes out too high in its box at this frame; not a number
-            (the default) where that is not known. A log of version 1 has no place for it.
+            The number of pH units by which the pKa values of the run are too high because of its
+            box at this frame. The default is NaN, which means that it is not known. A log in
+            version 1 of the format does not store it.
 
         Raises
         ------
         ValueError
-            If the writer is closed, or ``states`` has not one state index for each residue of
-            the header, each within 16 bits.
+            If the writer is closed, if ``states`` does not have one state index for each residue of
+            the header, or if an index does not fit into 16 bits.
         KeyError, TypeError
-            If ``states`` is a dictionary that lacks a residue of the header, or is neither a
-            dictionary nor a list or tuple.
+            If ``states`` is a dictionary in which a residue of the header is missing, or if it is
+            not a dictionary, a list or a tuple.
         TypeError, ValueError, struct.error
-            If ``step``, ``time``, ``pH`` or ``boxOffset`` is no number, or ``step`` does not fit in 64 bits.
+            If ``step``, ``time``, ``pH`` or ``boxOffset`` is not a number, or if ``step`` does not
+            fit into 64 bits.
         RuntimeError
-            If the file no longer ends where this writer left it (something else has written to
-            it or cut it), or has been removed or replaced by another file since this writer
-            opened it. Nothing is written then, nor by this writer afterwards. Two writers on
-            one log overwrite each other's records, which is what two reporters given the same
-            file would do, or the processes of a parallel run given one name; and what is
-            written to a file that was removed is in no file.
+            If the file no longer ends where this writer left it, because something else has written
+            to it or cut it. The error is also raised if the file was removed or replaced by another
+            file since this writer opened it. Nothing is written in this case, and this writer
+            writes nothing afterwards either. Two writers of one log would overwrite each other's
+            records. This can happen with two reporters that are given the same file, or with the
+            processes of a parallel run that are given the same name. Anything that is written to a
+            removed file is lost.
 
         Notes
         -----
-        A record that is refused for what it holds (its states, step, time or pH) leaves nothing
-        behind, in the file or in the writer's buffer: the records before it and after it are
-        read back whole, and the writer can be used on.
+        If a record is refused because of its content (its states, step, time or pH), nothing of it
+        remains in the file or in the buffer of the writer. The records before and after it can be
+        read completely, and the writer can still be used.
         """
         if self.closed:
             raise ValueError("Cannot append to a closed log writer")
 
         _validate_states(states, self.residueIds)
-        # Packed before anything is written: a step, time or pH that is no number, or a step
-        # that does not fit, raises here and leaves no half of a record in the buffer, behind
-        # which the records that follow could not be read.
+        # The numbers are packed before anything is written. If one of them is not a number, or if
+        # the step is too large, the error is raised here. Otherwise a part of the record would stay
+        # in the buffer, and the records after it could not be read.
         numbers = (int(step), float(time), float(pH), float(boxOffset))
         fixed = _FIXED[self.header["version"]].pack(*numbers[:3 if self.header["version"] == 1 else 4])
         self._refuseAChangedFile()
@@ -1439,8 +1496,8 @@ class CpHMDLogWriter:
 
         f = self._file
 
-        # A record is valid only after REC_COMMIT is written.
-        # If the program dies before that, recovery truncates this partial frame.
+        # A record is only valid after REC_COMMIT is written. If the program dies before that, the
+        # incomplete record is removed when the log is opened again.
         f.write(REC_MAGIC)
         f.write(U64.pack(payload_len))
 
@@ -1470,83 +1527,85 @@ class CpHMDLogWriter:
 
     def _refuseAChangedFile(self, _fstat=os.fstat, _lseek=os.lseek, _SEEK_CUR=os.SEEK_CUR) -> None:
         """
-        Raise if the file does not end where this writer stands, or is no longer in its place.
+        Raise an error if something else has changed, removed or replaced the file.
 
-        A writer keeps its own place in the file. If another one writes the same file, each goes
-        on from where it left, over what the other wrote, and the log is garbled without a word.
-        The length of the file tells: it is this writer's place for as long as nobody else writes.
-        Two reporters of one process are found out at the first record that would do harm. Between
-        processes this is a check and not a lock: two that write in the same instant are found out
-        only when one of them is ahead.
+        Every writer keeps its own position in the file. If two writers use the same file, each of
+        them continues at its own position and overwrites what the other one wrote. The log is then
+        damaged without any message. The length of the file shows this, because it is equal to the
+        position of this writer as long as nobody else writes. Two reporters in one process are
+        detected at the first record that would do damage. Between processes this is a check and not
+        a lock. Two processes that write at the same instant are only detected when one of them is
+        ahead.
 
-        A file that was removed, or that another file was put in the place of, keeps its length and
-        takes what is written to it, into nothing: it has no name left, which is what tells. (A
-        reporter made for a log that another one still writes does this to it.) A file that was
-        only renamed is written on, under its new name; and so is one that has a second name, a
-        hard link, when the name it was opened by is removed or given to another file: it is
-        still a file, under the name that is left.
+        A file that was removed, or replaced by another file, keeps its length and can still be
+        written to, but the data are lost. It is detected because it no longer has a name. This
+        happens, for example, if a reporter is created for a log that another reporter is still
+        writing. If the file was only renamed, writing continues under its new name. The same
+        applies to a file with a second name (a hard link), if the name that was used to open it is
+        removed or given to another file. It still exists under the other name.
 
-        The file that is asked is the one this writer has open, not the one of its path.
+        The check looks at the file that this writer has open, and not at the file at its path.
 
-        A writer that has refused once refuses from then on, and is cut off from the file: records
-        still waiting in its buffer would otherwise be written over the other writer's when it is
-        closed.
+        After one refusal the writer refuses every further record, and it is disconnected from the
+        file. Otherwise the records in its buffer would be written over those of the other writer
+        when it is closed.
 
-        The three functions of ``os`` that it asks with are its own (default arguments, which are
-        not to be given): a writer that lives until the interpreter shuts down is closed when
-        the module ``os`` may be gone already, and the question has to be asked then as well.
+        The three functions of ``os`` that are needed here are default arguments, and callers must
+        not set them. A writer that exists until the interpreter shuts down may be closed when the
+        module ``os`` is already gone, and the check is needed then as well.
         """
         if self._refusal is None:
             try:
                 descriptor = self._file.fileno()
                 status = _fstat(descriptor)
-                place = _lseek(descriptor, 0, _SEEK_CUR)        # where what was handed over so far ends
-            except (AttributeError, OSError, ValueError):       # not a file of the operating system's
+                place = _lseek(descriptor, 0, _SEEK_CUR)        # end of the data that was passed to the system so far
+            except (AttributeError, OSError, ValueError):       # not a file of the operating system
                 return
             removed = self._named and status.st_nlink == 0
             if status.st_size == place and not removed:
                 return
             if removed:
                 self._refusal = (
-                    f"The log '{self.path}' has been removed since this writer opened it, or another "
-                    f"file was put in its place, as a second reporter made for the same file does: "
-                    f"what this writer writes would be in no file. Give each reporter a file of its "
-                    f"own, and leave the log of a running simulation where it is. This writer "
-                    f"writes nothing more.")
+                    f"The log '{self.path}' was removed after this writer had opened it, or another file was put "
+                    "in its place, for example by a second reporter with the same file name. Records written now "
+                    "would not be in any file. Give each reporter its own file, and do not move or delete the "
+                    "log of a running simulation. This writer stops writing.")
             else:
                 self._refusal = (
-                    f"The log '{self.path}' is {status.st_size} bytes long, and this writer left it "
-                    f"at {place}: something else has written to it or cut it. Two writers on one "
-                    f"log overwrite each other's records (two reporters given the same file, or "
-                    f"the processes of a parallel run given one name); give each a file of its "
-                    f"own. This writer writes nothing more.")
+                    f"The log '{self.path}' has {status.st_size} bytes, but this writer left it with {place}. "
+                    "Something else has written to it or shortened it. Two writers on one log overwrite each "
+                    "other's records. This happens if two reporters or the processes of a parallel run use the "
+                    "same file name, so give each of them its own file. This writer stops writing.")
             self._cutOff()
         raise RuntimeError(self._refusal)
 
     def _cutOff(self) -> None:
-        """Close the file under this writer's buffer, so that nothing it still holds reaches the
-        log: a buffer whose file is closed is dropped, where one that is open is written out when
-        its file object is closed. No descriptor is needed for it, and none is left behind."""
+        """Close the file below the buffer of this writer, so that the data in the buffer do not
+        reach the log.
+
+        If the file below a buffer is closed, the buffer is discarded. If the file is open, the
+        buffer is written out when its file object is closed. This function needs no file descriptor
+        and leaves none open."""
         self._waiting = False
         try:
             self._file.raw.close()
-        except (AttributeError, OSError, ValueError):   # no buffer over it: nothing is held back
+        except (AttributeError, OSError, ValueError):   # there is no buffer, so no data are waiting
             pass
 
     def flush(self) -> None:
         """
-        Hand the records appended so far to the operating system, without an fsync.
+        Pass the appended records to the operating system, without an fsync.
 
-        With ``sync=False`` appended records wait in the process's write buffer, and a process
-        that is killed loses them. After a flush they survive the death of the process (though
-        not that of the machine, which only ``sync=True`` covers). A no-op once closed, and for a
-        writer that has refused its file.
+        With ``sync=False`` the appended records wait in the write buffer of the process, and they
+        are lost if the process is killed. After a flush they survive the end of the process, but
+        not a crash of the machine, for which ``sync=True`` is needed. This method does nothing if
+        the writer is closed or has refused its file.
 
         Raises
         ------
         RuntimeError
             If records are waiting and the file is no longer as this writer left it (see
-            :meth:`append`). They are not written then.
+            :meth:`append`). The records are not written in this case.
         """
         if self.closed or self._refusal is not None:
             return
@@ -1557,15 +1616,16 @@ class CpHMDLogWriter:
 
     def close(self) -> None:
         """
-        Flush (and fsync, when ``sync`` is set) and close the log file.
+        Write out the remaining records and close the log file.
 
-        Idempotent: a no-op once already closed.
+        If ``sync`` is set, the file is synced to the disk as well. Calling this method again has no
+        effect.
 
         Raises
         ------
         RuntimeError
             If records are waiting and the file is no longer as this writer left it (see
-            :meth:`append`). They are not written, and the writer is closed all the same.
+            :meth:`append`). The records are not written in this case, but the writer is closed.
         """
         if self.closed:
             return
@@ -1582,12 +1642,12 @@ class CpHMDLogWriter:
                 self.closed = True
 
     def __del__(self) -> None:
-        # A writer that is dropped without close() is closed here, with close()'s question of
-        # the file: the buffer of the file object would otherwise be written out unasked when
-        # that object is collected, over the records of a writer that has taken the log since.
+        # A writer that is dropped without close() is closed here, so that close() can check the
+        # file. Otherwise the file object would write out its buffer without a check when it is
+        # collected. This could overwrite the records of another writer that has continued the log.
         try:
             self.close()
-        except Exception:                               # refused, or the interpreter is shutting down
+        except Exception:                               # the file was refused, or the interpreter is shutting down
             pass
 
     def __enter__(self) -> "CpHMDLogWriter":
@@ -1603,12 +1663,13 @@ class CpHMDLogWriter:
 
     def __exit__(self, exc_type, exc, tb) -> None:
         """
-        Close the writer on context-manager exit.
+        Close the writer at the end of the context.
 
         Parameters
         ----------
         exc_type, exc, tb
-            The active exception (type, value, traceback), or all ``None``. Not suppressed.
+            The active exception (type, value, traceback), or ``None`` for all three. It is not
+            suppressed.
         """
         self.close()
 
@@ -1626,36 +1687,38 @@ def _read_one_record(
     fixed: struct.Struct = RECORD_FIXED,
 ) -> Optional[Dict[str, Any]]:
     """
-    Read and validate a single record at the current file position.
+    Read and check a single record at the current file position.
 
-    Verifies the record magic, declared length, per-field CRC32, and commit marker. On a
-    clean end-of-stream or any malformed/torn frame it returns ``None`` (lenient) or raises
-    (strict), so callers stop at the first incomplete record.
+    The magic, the length, the CRC32 and the commit marker of the record are checked. At the end of
+    the file the function returns ``None``. If the record is incomplete or damaged, it also returns
+    ``None``, or it raises an error if ``strict`` is set. Callers therefore stop at the first
+    incomplete record.
 
     Parameters
     ----------
     f : BinaryIO
-        A file positioned at a record boundary.
+        A file positioned at the start of a record.
     residueIds : list of str
-        The header residue ids, giving the expected state count and (for dicts) the keys.
+        The residue ids of the header. They give the expected number of states and the keys of the
+        mapping.
     statesAsDict : bool
-        If ``True``, return ``states`` as a ``{residueId: value}`` mapping; otherwise as a
-        dense list in header order.
+        If ``True``, the ``states`` are returned as a mapping ``{residueId: value}``. If ``False``,
+        they are returned as a list in the order of the header.
     strict : bool
-        If ``True``, raise on a malformed or truncated record instead of returning ``None``.
+        If ``True``, a damaged or incomplete record raises an error instead of returning ``None``.
     fixed : struct.Struct
-        The fixed numbers of a record of this log (:data:`_FIXED`).
+        The fixed fields of a record in this log (:data:`_FIXED`).
 
     Returns
     -------
     dict or None
-        A record ``{"step", "time", "pH", "states"}``, with ``"boxOffset"`` where it is known, or
-        ``None`` at end-of-stream / on a torn record when not ``strict``.
+        A record ``{"step", "time", "pH", "states"}``, with ``"boxOffset"`` if it is known. ``None``
+        at the end of the file, or at an incomplete record if ``strict`` is not set.
 
     Raises
     ------
     ValueError or EOFError
-        On a malformed or truncated record when ``strict`` is ``True``.
+        If the record is damaged or incomplete and ``strict`` is ``True``.
     """
     pos = f.tell()
 
@@ -1770,10 +1833,12 @@ def _read_one_record(
 
 def _damagedAt(f: BinaryIO, end: int, residueIds: List[str], fixed: struct.Struct) -> bool:
     """
-    Whether a log is damaged at ``end``, the place at which reading it stopped, because a whole record stands behind it.
+    Return whether a log is damaged at ``end``, the position where reading has stopped.
 
-    What a job that was killed left there is a part of one record, with nothing after it. (The whole one may stand
-    anywhere: bytes that are missing before it, or a part of a record that others were written behind, move it.)
+    It is damaged if there is a complete record after this position. A killed job leaves only a part
+    of one record, and nothing follows after it. The complete record can start at any position. It
+    is shifted if bytes are missing before it, or if records were written after a part of another
+    record.
     """
     f.seek(end + 1)
     behind = f.read()
@@ -1788,20 +1853,22 @@ def _damagedAt(f: BinaryIO, end: int, residueIds: List[str], fixed: struct.Struc
 
 def _records(path: str, f: BinaryIO, residueIds: List[str], statesAsDict: bool, strict: bool,
              fixed: struct.Struct) -> Iterator[Dict[str, Any]]:
-    """The records from here on, up to the first that is not whole. If whole ones follow it, a warning says so."""
+    """Yield the records from the current position to the first one that is not complete.
+
+    If complete records follow after that one, a warning is given."""
     begin, number = f.tell(), 0
     while (record := _read_one_record(f, residueIds, statesAsDict=statesAsDict, strict=strict, fixed=fixed)) is not None:
         number += 1
         yield record
     frame = len(REC_MAGIC) + U64.size + fixed.size + U64.size + 2 * len(residueIds) + U32.size + len(REC_COMMIT)
     if _damagedAt(f, begin + number * frame, residueIds, fixed):
-        warnTheScript(f"'{os.fspath(path)}' is damaged at its record {number}. It was read up to there, and the records "
-                      f"behind that place are left out.")
+        warnTheScript(f"'{os.fspath(path)}' is damaged at record {number}. The records before this position were "
+                      "read, and the rest is left out.")
 
 
 def readHeader(path: str) -> Dict[str, Any]:
     """
-    Read just the header of a log file.
+    Read only the header of a log file.
 
     Parameters
     ----------
@@ -1816,7 +1883,7 @@ def readHeader(path: str) -> Dict[str, Any]:
     Raises
     ------
     ValueError
-        If the file is no log, or its header is damaged or was cut short.
+        If the file is not a log, or if its header is damaged or incomplete.
     """
     with open(path, "rb") as f:
         header, _, _ = _read_header_of(f, path)
@@ -1826,29 +1893,30 @@ def readHeader(path: str) -> Dict[str, Any]:
 
 def isFrameLog(header: Dict[str, Any]) -> bool:
     """
-    Whether a log holds one record per trajectory frame, and is not a protonation log.
+    Return whether a log is a frame log, which has one record per trajectory frame.
 
     Parameters
     ----------
     header : dict
-        A decoded header, as :func:`readHeader` or :func:`loadLog` return it.
+        A decoded header, as returned by :func:`readHeader` or :func:`loadLog`.
 
     Returns
     -------
     bool
-        ``True`` for a frame log (:data:`FRAME_LOG_FORMAT`), ``False`` for anything else.
+        ``True`` for a frame log (:data:`FRAME_LOG_FORMAT`), ``False`` for anything else, such as a
+        protonation log.
     """
     return header.get("format") == FRAME_LOG_FORMAT
 
 
 def isVoidRecord(record: Dict[str, Any]) -> bool:
     """
-    Whether a frame-log record stands for a frame nothing is known about.
+    Return whether a record of a frame log marks a frame about which nothing is known.
 
-    Record ``i`` of a frame log describes frame ``i`` of its trajectory. When a trajectory is
-    continued that holds more frames than its log has records (a run stopped between writing
-    a frame and its record), the gap is filled with records of this kind so that the later
-    ones keep their place. Their pH is not a number, and readers leave them out.
+    Record ``i`` of a frame log describes frame ``i`` of its trajectory. If a run is stopped after
+    it wrote a frame but before it wrote the record, the trajectory has more frames than the log has
+    records. When this trajectory is continued, the gap is filled with records of this kind, so that
+    the later records keep their place. Their pH is NaN, and readers leave them out.
 
     Parameters
     ----------
@@ -1858,7 +1926,7 @@ def isVoidRecord(record: Dict[str, Any]) -> bool:
     Returns
     -------
     bool
-        ``True`` if the record's pH is NaN.
+        ``True`` if the pH of the record is NaN.
     """
     return record["pH"] != record["pH"]
 
@@ -1870,23 +1938,24 @@ def iterRecords(
     strict: bool = False,
 ) -> Iterator[Dict[str, Any]]:
     """
-    Stream a log's records one at a time, without holding them all in memory.
+    Yield the records of a log one at a time, without loading all of them into memory.
 
     Parameters
     ----------
     path : str
         The log file to read.
     statesAsDict : bool, default=True
-        Return each record's ``states`` as a ``{residueId: value}`` mapping (``True``) or a
-        dense list in header order (``False``).
+        If ``True``, the ``states`` of each record are a mapping ``{residueId: value}``. If
+        ``False``, they are a list in the order of the header.
     strict : bool, default=False
-        If ``True``, raise on a malformed or truncated record instead of stopping cleanly.
+        If ``True``, a damaged or incomplete record raises an error. If ``False``, reading stops
+        there.
 
     Yields
     ------
     dict
-        Each record ``{"step", "time", "pH", "states"}`` in file order, with ``"boxOffset"`` where it is
-        known.
+        Each record ``{"step", "time", "pH", "states"}`` in the order of the file, with
+        ``"boxOffset"`` if it is known.
     """
     with open(path, "rb") as f:
         header, residueIds, _ = _read_header_of(f, path)
@@ -1900,22 +1969,23 @@ def loadLog(
     strict: bool = False,
 ) -> Dict[str, Any]:
     """
-    Read an entire log -- header and all records -- into memory.
+    Read a whole log into memory, with its header and all records.
 
     Parameters
     ----------
     path : str
         The log file to read.
     statesAsDict : bool, default=True
-        Return each record's ``states`` as a ``{residueId: value}`` mapping (``True``) or a
-        dense list in header order (``False``).
+        If ``True``, the ``states`` of each record are a mapping ``{residueId: value}``. If
+        ``False``, they are a list in the order of the header.
     strict : bool, default=False
-        If ``True``, raise on a malformed or truncated record instead of stopping cleanly.
+        If ``True``, a damaged or incomplete record raises an error. If ``False``, reading stops
+        there.
 
     Returns
     -------
     dict
-        The header with an added ``"records"`` list of all decoded records.
+        The header, with all decoded records in an additional list ``"records"``.
     """
     with open(path, "rb") as f:
         data, residueIds, _ = _read_header_of(f, path)

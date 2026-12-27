@@ -1,6 +1,8 @@
 """
-The estimator: the free energy of a deprotonation from equilibrium sampling along the path of the charges, for a pair of states, for
-a form that is several states, and for every channel of a site (:func:`calibrateSite`).
+Estimate the free energy of a deprotonation from equilibrium sampling along the charging path.
+
+The functions do this for one pair of states, for a form with several states, and for all channels
+of a site (:func:`calibrateSite`).
 """
 import math
 import os
@@ -19,52 +21,57 @@ from ._estimators import (_BLOCKS, _LOW_OVERLAP, MbarChargingResult, _bar_point,
                           _changeToSolution, _integrated_autocorr_time, _window_delta, bar, mbar, mbarOverlaps, mbarWeights)
 from ._windows import KeptPieces, fingerprintOf, fixedVolumeOf
 
-if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
+if TYPE_CHECKING:  # only for type hints, because a runtime import would be circular
     from ..cphsimulation import CpHSimulation
 
 
 @dataclass
 class CalibrationProtocol:
     """
-    The schedule of a charging free energy, and of the titration that validates it.
+    The schedule for calculating a charging free energy and for the titration that validates it.
 
-    The defaults are those of ``"standard"``: 24 windows of 1 ns, for a value to a few tenths of a kJ/mol. :meth:`preset`
-    has a longer schedule and a shorter one, and changes single fields of them.
+    The defaults are those of ``"standard"``. This schedule has 24 windows of 1 ns and gives a value
+    to within a few tenths of a kJ/mol. :meth:`preset` returns a longer or a shorter schedule and
+    can change single fields.
 
     Attributes
     ----------
     numWindows : int, default=24
-        Number of lambda windows spanning the protonated (lambda=0) to deprotonated
-        (lambda=1) state, evenly spaced. The path is smooth, so two dozen windows are
-        plenty; raise if the overlap of neighboring windows is poor.
+        Number of lambda windows, evenly spaced from the protonated state (lambda=0) to the
+        deprotonated state (lambda=1). The path is smooth, so two dozen windows are sufficient. Use
+        more if neighboring windows overlap poorly.
     equilibrationSteps : int, default=10000
-        MD steps discarded at each window before sampling.
+        MD steps that are discarded in each window before the sampling.
     productionSteps : int, default=500000
-        MD steps sampled at each window; ``productionSteps // sampleInterval`` samples are
-        collected, and one where that is zero.
+        MD steps that are sampled in each window. This gives ``productionSteps // sampleInterval``
+        samples, but at least one.
     sampleInterval : int, default=500
-        MD steps between collected samples, i.e. the decorrelation gap. 500 steps is 1 ps at the
-        2 fs timestep, comfortably above the 0.2 to 0.4 ps correlation time measured for a capped
-        residue in TIP3P, which is what lets ``mbarStride`` keep every sample.
+        MD steps between two samples, in which the system decorrelates. 500 steps are 1 ps with a
+        time step of 2 fs. This is well above the correlation time of 0.2 to 0.4 ps that was
+        measured for a capped residue in TIP3P. For this reason, ``mbarStride`` can keep every
+        sample.
     numBootstrap : int, default=200
-        Bootstrap resamples for the BAR uncertainty (0 disables, returning ``nan``).
+        Number of bootstrap resamples for the BAR uncertainty. With 0 the bootstrap is disabled, and
+        the uncertainty is ``nan``.
     seed : int, optional
-        Seed for the bootstrap RNG, for reproducible uncertainties.
+        Seed of the random number generator for the bootstrap. It makes the uncertainties
+        reproducible.
     mbarStride : int, default=1
-        Samples to skip between the frames handed to MBAR. The default keeps every one, which is
-        right whenever ``sampleInterval`` is set above the correlation time, since then the
-        samples are already independent and striding would discard information the MD paid for.
+        Stride between the samples that are passed to MBAR. The default passes every sample. This is
+        right if ``sampleInterval`` is longer than the correlation time. The samples are then
+        already independent, and leaving some of them out would discard information from the MD.
 
-        Independence is assumed here rather than measured, and ``sampleInterval`` is the knob that
-        earns the assumption. For a capped residue in TIP3P the correlation time of the
-        window-to-window energy difference is 0.2 to 0.4 ps, rising along the lambda path, so the
-        default 1 ps interval sits a comfortable factor above it. The assumption is not load-bearing
-        either way: if it fails, the block bootstrap sees the correlation and widens the error bar,
-        as long as a window is several correlation times long (a warning says where one is not).
+        The independence is assumed here and not measured. It has to be ensured with
+        ``sampleInterval``. For a capped residue in TIP3P, the correlation time of the energy
+        difference between neighboring windows is 0.2 to 0.4 ps and increases along the lambda path.
+        The default interval of 1 ps is well above it. The result does not rely on this assumption.
+        If the samples are correlated, the block bootstrap detects this and gives a larger error, as
+        long as a window is several correlation times long. If a window is too short for this, a
+        warning is given.
     validationIterations : int, default=500
-        Number of titration sweeps of a validation.
+        Number of titration sweeps in a validation.
     validationMDSteps : int, default=5000
-        MD steps between titration sweeps during validation.
+        MD steps between two titration sweeps in a validation.
     """
 
     numWindows: int = 24
@@ -81,42 +88,48 @@ class CalibrationProtocol:
         for name, value in vars(self).items():
             if name == "seed" and value is None:
                 continue
-            whole = int(value) if isinstance(value, float) and value.is_integer() else value         # (5e7 is one)
+            whole = int(value) if isinstance(value, float) and value.is_integer() else value         # 5e7 is accepted as an integer
             if isinstance(whole, bool) or not isinstance(whole, (int, np.integer)):
-                raise TypeError(f"{name} is a whole number, not {value!r}.")
+                raise TypeError(f"{name} must be a whole number, not {value!r}.")
             least = 2 if name == "numWindows" else 0
             if whole < least:
-                raise ValueError(f"{name} must be at least {least}, and is {value}.")
+                raise ValueError(f"{name} must be at least {least}, not {value}.")
             setattr(self, name, int(whole))
 
     @classmethod
     def preset(cls, name: str, **changes: Any) -> "CalibrationProtocol":
         """
-        One of three schedules by its name, with ``changes`` to single fields.
+        Return one of the three schedules by its name, with ``changes`` to single fields.
 
-        ``"quick"`` is 8 windows of 0.1 ns, to see that everything runs. ``"standard"``, the defaults of the class, is 24 windows of
-        1 ns, for a value to a few tenths of a kJ/mol. ``"production"`` is 24 windows of 100 ns, the schedule of the tables that come with
-        Protonica: 0.02 kJ/mol, for 2.4 microseconds of each protonation state. A validation has 100, 500 and 10 000
-        titration sweeps. (The times are for steps of 2 fs.)
+        * ``"quick"`` has 8 windows of 0.1 ns. It only checks that everything runs.
+        * ``"standard"`` has 24 windows of 1 ns and gives a value to within a few tenths of a
+          kJ/mol. These are the defaults of the class.
+        * ``"production"`` has 24 windows of 100 ns and gives a value to within 0.02 kJ/mol. This is
+          the schedule of the amber10 table that comes with Protonica, with 2.4 microseconds for
+          each protonation state.
+
+        A validation has 100, 500 and 10,000 titration sweeps in these three schedules. The times
+        are for steps of 2 fs.
 
         Parameters
         ----------
         name : str
             ``"quick"``, ``"standard"`` or ``"production"``.
         **changes
-            Fields of the class that shall have another value, as ``numWindows=32``.
+            New values for single fields of the class, for example ``numWindows=32``.
 
         Returns
         -------
         CalibrationProtocol
         """
         if name not in _PRESETS:
-            raise ValueError(f"There is no schedule {name!r}. There are {', '.join(map(repr, _PRESETS))}.")
+            raise ValueError(f"There is no schedule {name!r}. The schedules are {', '.join(map(repr, _PRESETS))}.")
         return cls(**{**_PRESETS[name], **changes})
 
     @property
     def numSamples(self) -> int:
-        """The samples of a window: ``productionSteps // sampleInterval``, and one where that is zero."""
+        """The number of samples in a window. This is ``productionSteps // sampleInterval``, but at
+        least one."""
         return max(1, self.productionSteps // max(1, self.sampleInterval))
 
     def lambdas(self) -> List[float]:
@@ -126,7 +139,7 @@ class CalibrationProtocol:
         Returns
         -------
         list of float
-            ``numWindows`` values, ``0.0`` and ``1.0`` inclusive.
+            ``numWindows`` values, including ``0.0`` and ``1.0``.
         """
         return [float(x) for x in np.linspace(0.0, 1.0, self.numWindows)]
 
@@ -134,53 +147,57 @@ class CalibrationProtocol:
 _PRESETS: Dict[str, Dict[str, int]] = {
     "quick": {"numWindows": 8, "equilibrationSteps": 2_000, "productionSteps": 50_000, "sampleInterval": 500, "numBootstrap": 50,
               "validationIterations": 100, "validationMDSteps": 2_000},
-    "standard": {},                                                  # (the defaults of the class)
+    "standard": {},                                                  # the defaults of the class
     "production": {"equilibrationSteps": 20_000, "productionSteps": 50_000_000, "validationIterations": 10_000},
 }
 
 
 def _protocolOf(protocol: Union[None, str, CalibrationProtocol]) -> CalibrationProtocol:
-    """A schedule that is given as such, or by the name of a preset; ``"standard"`` if none is given. One without a sample in its windows is refused."""
+    """Return the given schedule, or the preset with the given name. The default is ``"standard"``.
+
+    A schedule whose windows contain no sample is refused."""
     protocol = CalibrationProtocol.preset(protocol or "standard") if protocol is None or isinstance(protocol, str) else protocol
     if protocol.sampleInterval > protocol.productionSteps:
-        raise ValueError(f"A window of {protocol.productionSteps} steps (productionSteps) has no sample in it, with one in every {protocol.sampleInterval} "
-                         f"(sampleInterval).")
+        raise ValueError(f"A window of {protocol.productionSteps} steps (productionSteps) contains no sample, "
+                         f"because a sample is taken every {protocol.sampleInterval} steps (sampleInterval).")
     return protocol
 
 
 def _lambda_driver(simulation, siteIndex: int, fromState: int, toState: int):
     """
-    A callable that puts one site a fraction ``lam`` along ``fromState -> toState``, plus its undo.
+    Return a function that moves a site along the path from ``fromState`` to ``toState``, and one
+    that restores it.
 
-    Returns ``(set_lambda, restore)``. Under parameter offsets the Context evaluates
-    ``base + sum(global * offset)``, so the charging path is driven by writing the site's globals
-    with ``Context.setParameter``, never touching the base parameters. That is both the cheap route
-    and the honest one: ``setParameter`` pushes a handful of scalars, where writing the base
-    rewrote every particle of the site and pushed the whole nonbonded parameter array through
-    ``updateParametersInContext`` -- once per window, per retained frame.
+    With parameter offsets, the Context evaluates ``base + sum(global * offset)``. The site is moved
+    by writing its globals with ``Context.setParameter``, and the base parameters are never changed.
+    This is cheap, because ``setParameter`` transfers only a few numbers. If the base parameters
+    were written instead, every particle of the site would have to be changed.
+    ``updateParametersInContext`` would then transfer the whole array of nonbonded parameters, once
+    for each window and each retained frame.
 
-    :meth:`~protonica.offsets.ProtonationLambdas.interpolated` blends the two states' globals
-    linearly and the parameters are affine in the globals, so the path is exactly the linear charge
-    interpolation a direct base-parameter write would produce: bit-identical in double precision,
-    and on a GPU differing only by that platform's own precision, to which a base write is equally
-    subject.
+    The path is also exact. :meth:`~protonica.offsets.ProtonationLambdas.interpolated` interpolates
+    linearly between the globals of the two states, and the parameters are affine in the globals.
+    The path is therefore the same linear interpolation of the charges that writing the base
+    parameters would give. The two are bit-identical in double precision. On a GPU they differ only
+    by the precision of the platform, which affects the base parameters in the same way.
 
-    Every one of the site's globals is written on each call, so the site's incoming state cannot
-    leak into the windows; it is saved here and handed back by ``restore``.
+    Every call writes all globals of the site, so the previous state of the site cannot affect the
+    windows. This state is saved here, and ``restore`` sets it again.
 
     Parameters
     ----------
     simulation : CpHSimulation
-        The simulation whose Context holds the globals.
+        The simulation whose Context contains the globals.
     siteIndex : int
-        Index of the titration site being charged.
+        Index of the titration site that is charged.
     fromState, toState : int
-        State indices at ``lam = 0`` and ``lam = 1`` respectively.
+        State indices at ``lam = 0`` and ``lam = 1``, respectively.
 
     Returns
     -------
     tuple of (callable, callable)
-        ``set_lambda(lam)``, and ``restore()`` to put the site back as it was found.
+        ``set_lambda(lam)``, which moves the site to the point ``lam`` of the path, and
+        ``restore()``, which returns it to its previous state.
     """
     lambdas = simulation._lambdas
     context = simulation.context
@@ -201,43 +218,44 @@ def chargingFreeEnergy(simulation: "CpHSimulation", protonatedState: int,
                          deprotonatedState: int, protocol: CalibrationProtocol, *,
                          siteIndex: int = 0) -> Tuple[float, float]:
     """
-    Charging free energy ``G(deprotonated) - G(protonated)`` of the model compound.
+    Calculate the charging free energy ``G(deprotonated) - G(protonated)`` of the model compound.
 
-    Samples equilibrium MD at each lambda window along the linear-charge path between the two
-    states (the exact path the NCMC switch drives through the site's globals, scaled 1-4
-    exceptions included), evaluates the reduced energy at the neighboring windows, and
-    combines adjacent-window BAR estimates. The context's charge state is snapshotted and
-    restored, so the caller's protonation bookkeeping is left untouched.
+    The charges change linearly between the two states. This is exactly the path that the NCMC
+    switch follows through the globals of the site, including the scaled 1-4 exceptions. Each lambda
+    window on this path is sampled with equilibrium MD, and the reduced energy is also evaluated in
+    the neighboring windows. The BAR estimates between adjacent windows are then combined. The
+    charge state of the Context is saved and restored, so the protonation states of the simulation
+    do not change.
 
     Parameters
     ----------
     simulation : CpHSimulation
-        A prepared, solvated model-compound simulation with positions and velocities set. Its
-        structural-MD integrator (index 0) samples each window; nothing is frozen (an
-        equilibrium free energy, not an NCMC switch).
+        A prepared, solvated simulation of the model compound with positions and velocities. Each
+        window is sampled with its integrator for the structural MD (index 0). No atoms are frozen,
+        because this is an equilibrium free energy and not an NCMC switch.
     protonatedState, deprotonatedState : int
-        State indices of the site defining lambda=0 and lambda=1.
+        Indices of the states of the site at lambda=0 and lambda=1.
     protocol : CalibrationProtocol
-        Sampling schedule.
+        The sampling schedule.
     siteIndex : int, default=0
         Index of the titratable site (a model compound has one).
 
     Returns
     -------
     deltaG : float
-        ``G(deprotonated) - G(protonated)`` in kJ/mol -- i.e. ``Delta G_ref`` before any
+        ``G(deprotonated) - G(protonated)`` in kJ/mol. This is ``Delta G_ref`` before any
         finite-size correction.
     std : float
-        BAR standard error in kJ/mol (``nan`` if the protocol disables bootstrapping).
+        Standard error from BAR in kJ/mol (``nan`` if the protocol disables the bootstrap).
     """
     context = simulation.context
     # noinspection PyProtectedMember
-    #   TitrationManager/CpHSimulation are tightly coupled collaborators here; _RT is the
-    #   thermal-energy helper (there is no public accessor).
+    # _RT() returns the thermal energy, and there is no public method for it. This function works
+    # closely together with CpHSimulation and TitrationManager, so it uses the private one.
     rt = simulation._RT().value_in_unit(u.kilojoule_per_mole)
     lambdas = protocol.lambdas()
-    # The charging path is driven through the site's offset globals, so the base parameters are
-    # never written and nothing has to be snapshotted or put back but the globals themselves.
+    # The site is moved along the path through its offset globals. The base parameters are never
+    # written, so only the globals have to be saved and restored.
     set_lambda, restore_lambdas = _lambda_driver(
         simulation, siteIndex, protonatedState, deprotonatedState)
 
@@ -246,7 +264,8 @@ def chargingFreeEnergy(simulation: "CpHSimulation", protonatedState: int,
         energy = context.getState(getEnergy=True).getPotentialEnergy()
         return energy.value_in_unit(u.kilojoule_per_mole) / rt
 
-    # forward[k]: reduced (U_{k+1} - U_k) on window-k samples; backward[k]: (U_{k-1} - U_k).
+    # forward[k] contains the reduced differences U_{k+1} - U_k for the samples of window k, and
+    # backward[k] contains U_{k-1} - U_k.
     forward: List[List[float]] = [[] for _ in lambdas]
     backward: List[List[float]] = [[] for _ in lambdas]
     numSamples = protocol.numSamples
@@ -264,7 +283,7 @@ def chargingFreeEnergy(simulation: "CpHSimulation", protonatedState: int,
                     forward[k].append(reduced_potential(lambdas[k + 1]) - u_here)
                 if k - 1 >= 0:
                     backward[k].append(reduced_potential(lambdas[k - 1]) - u_here)
-                set_lambda(lam)  # restore this window's charges for continued sampling
+                set_lambda(lam)  # back to the charges of this window for the next samples
     finally:
         restore_lambdas()
 
@@ -288,50 +307,57 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
                               progress: Optional[Callable[[int, int], None]] = None,
                               directory: Union[None, str, KeptPieces] = None) -> MbarChargingResult:
     """
-    Charging free energy ``G(deprotonated) - G(protonated)`` by MBAR over all lambda windows.
+    Calculate the charging free energy ``G(deprotonated) - G(protonated)`` with MBAR over all lambda
+    windows.
 
-    Samples the same equilibrium-MD lambda schedule as :func:`chargingFreeEnergy`, but records
-    each retained frame's reduced potential in *every* window (not just its neighbors) and
-    combines them with :func:`mbar`. Reports an autocorrelation-aware **block-bootstrap** error
-    and the adjacent-window **overlap** -- so a hysteretic/under-converged window (as for a
-    buried net-charge change) shows up as low overlap and an honestly large uncertainty rather
-    than a deceptively tight pairwise-BAR error. A sequential-BAR value on the same frames is
-    returned as a cross-check.
+    The lambda windows are sampled with equilibrium MD, as in :func:`chargingFreeEnergy`. Here,
+    however, the reduced potential of each retained frame is recorded in *every* window and not only
+    in the neighboring ones. :func:`mbar` then combines all of them.
+
+    The error comes from a block bootstrap that takes the autocorrelation into account, and the
+    overlap of adjacent windows is reported as well. If a window has hysteresis or poor convergence,
+    as for a buried change of the net charge, this shows as a low overlap and a large error.
+    Pairwise BAR estimates would give a deceptively small error instead. A sequential BAR estimate
+    from the same frames is returned as a cross-check.
 
     Parameters
     ----------
     simulation : CpHSimulation
-        Prepared solvated model-compound simulation (see :func:`chargingFreeEnergy`).
+        A prepared, solvated simulation of the model compound (see :func:`chargingFreeEnergy`).
     protonatedState, deprotonatedState : int
-        State indices defining lambda=0 and lambda=1.
+        Indices of the states at lambda=0 and lambda=1.
     protocol : CalibrationProtocol
-        Sampling schedule (windows, equilibration/production steps, sample interval, seed).
+        The sampling schedule (windows, equilibration and production steps, sample interval, seed).
     siteIndex : int, default=0
-        Titratable-site index.
+        Index of the titratable site.
     mbarStride : int, optional
-        Samples to skip between retained frames, overriding ``protocol.mbarStride``.
+        Stride between the retained frames. It replaces ``protocol.mbarStride``.
     uknPath : str, optional
-        If given, the retained frames' reduced-potential matrix (with each frame shifted by its
-        own first-column value -- MBAR, BAR, the bootstrap and any autocorrelation estimate are
-        invariant to a per-frame constant, and the shift keeps the entries exactly representable
-        in float32 at half the size), together with ``N_k``, the lambda schedule and the sampled
-        box volumes, is written there as a compressed ``.npz``. This is what lets block lengths
-        and error models be re-validated offline instead of re-running days of MD.
+        A file for the matrix with the reduced potentials of the retained frames. It is a compressed
+        ``.npz`` file that also contains ``N_k``, the lambda schedule and the sampled box volumes.
+        With this file, block lengths and error models can be tested again later without repeating
+        days of MD.
+
+        Each frame is shifted by its value in the first window. MBAR, BAR, the bootstrap and any
+        estimate of the autocorrelation do not depend on a constant for each frame. With the shift,
+        the entries can be represented exactly in float32, at half the size.
     numBootstrap : int, optional
-        Block-bootstrap resamples for the uncertainty; defaults to ``protocol.numBootstrap``
-        (``0`` disables, returning ``nan``, and so does one frame per window).
+        Number of resamples for the block bootstrap of the uncertainty. The default is
+        ``protocol.numBootstrap``. With ``0`` the bootstrap is disabled, and the uncertainty is
+        ``nan``. It is also ``nan`` if each window has only one frame.
     progress : callable, optional
-        Called ``progress(steps_done, total_steps)`` periodically as MD advances -- several times
-        per lambda window, not just at window boundaries -- so a long window still streams a live
-        heartbeat/ETA (e.g. an ``mdinfo``-style status file) during non-interactive runs.
-        ``steps_done`` is cumulative integrated MD steps; ``total_steps`` the run total. Never
-        affects the result.
+        A function that is called as ``progress(steps_done, total_steps)`` while the MD advances. It
+        is called several times in each lambda window, and also at the end of the window. A
+        non-interactive run can therefore show its progress and the remaining time during a long
+        window, for example in a status file in the style of ``mdinfo``. ``steps_done`` is the
+        number of MD steps that have been integrated so far, and ``total_steps`` is the number for
+        the whole run. The function never affects the result.
     directory : str, optional
-        A folder in which every window is kept once it is finished. A calculation that was stopped
-        goes on when it is asked for again with the same folder, from where the last of these windows
-        ended; the simulation has to be one of the same system. A folder that holds the windows of
-        another System, other states or another schedule is refused. The caller removes it when the
-        result is kept.
+        A folder in which every finished window is stored. If a calculation was stopped, call the
+        function again with the same folder. It then continues from the end of the last stored
+        window. The simulation must be one of the same system. A folder that contains the windows of
+        another System, other states or another schedule is refused. The caller removes the folder
+        when the result has been saved.
 
     Returns
     -------
@@ -341,23 +367,23 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
     Warns
     -----
     RuntimeWarning
-        If two neighboring windows hardly overlap, or a window is too short for the standard error:
-        fewer than four blocks of correlated frames.
+        If two neighboring windows hardly overlap, or if a window is too short for the standard
+        error because it has fewer than four blocks of correlated frames.
     """
     context = simulation.context
     # noinspection PyProtectedMember
     rt = simulation._RT().value_in_unit(u.kilojoule_per_mole)
     lambdas = protocol.lambdas()
     n_states = len(lambdas)
-    # The charging path is driven through the site's offset globals, so the base parameters are
-    # never written and nothing has to be snapshotted or put back but the globals themselves.
+    # The site is moved along the path through its offset globals. The base parameters are never
+    # written, so only the globals have to be saved and restored.
     set_lambda, restore_lambdas = _lambda_driver(
         simulation, siteIndex, protonatedState, deprotonatedState)
 
-    reweight_seconds = 0.0          # cost of cross-evaluating retained frames in every window
-    md_seconds = 0.0                # cost of the dynamics itself
+    reweight_seconds = 0.0          # time for evaluating the retained frames in every window
+    md_seconds = 0.0                # time for the dynamics
 
-    volumes: List[float] = []               # box volume per retained frame (the NPT receipt)
+    volumes: List[float] = []               # box volume of each retained frame, to document the NPT sampling
 
     def reduced_row() -> np.ndarray:
         nonlocal reweight_seconds
@@ -366,7 +392,7 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
         for j, lam_j in enumerate(lambdas):
             set_lambda(lam_j)
             state = context.getState(getEnergy=True)
-            if j == 0:                      # box vectors ride along on any State, so this is free
+            if j == 0:                      # every State contains the box vectors, so this costs nothing
                 a, b, c = state.getPeriodicBoxVectors().value_in_unit(u.nanometer)
                 volumes.append(float(np.linalg.det(np.array([a, b, c], dtype=float))))
             row[j] = state.getPotentialEnergy().value_in_unit(u.kilojoule_per_mole) / rt
@@ -375,10 +401,10 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
 
     numSamples = protocol.numSamples
     stride = max(1, protocol.mbarStride if mbarStride is None else mbarStride)
-    report_every = max(1, numSamples // 25)               # ~25 progress heartbeats per window
+    report_every = max(1, numSamples // 25)               # about 25 progress calls per window
     steps_per_window = protocol.equilibrationSteps + numSamples * protocol.sampleInterval
     total_steps = n_states * steps_per_window
-    samples: List[np.ndarray] = []                       # per window: (frames, n_states)
+    samples: List[np.ndarray] = []                       # one array per window, (frames, n_states)
     kept = KeptPieces(directory) if isinstance(directory, (str, os.PathLike)) else directory
     if kept is not None:
         windows = kept.read({
@@ -401,7 +427,7 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
                 md_seconds += time.perf_counter() - _t
                 steps_done += protocol.equilibrationSteps
                 if progress is not None:
-                    progress(steps_done, total_steps)    # heartbeat after this window's equilibration
+                    progress(steps_done, total_steps)    # after the equilibration of this window
             rows: List[np.ndarray] = []
             for s in range(numSamples):
                 if protocol.sampleInterval:
@@ -411,17 +437,17 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
                     steps_done += protocol.sampleInterval
                 if s % stride == 0:
                     rows.append(reduced_row())
-                    set_lambda(lam)                      # restore this window's charges
+                    set_lambda(lam)                      # back to the charges of this window
                 if progress is not None and ((s + 1) % report_every == 0 or time.monotonic() - said > 60.0):
-                    progress(steps_done, total_steps)    # intra-window heartbeat (sub-window granularity)
+                    progress(steps_done, total_steps)    # within the window
                     said = time.monotonic()
             samples.append(np.asarray(rows))
-            if not np.isfinite(samples[-1]).all():           # (before the window is kept, and the next begins where it ended)
+            if not np.isfinite(samples[-1]).all():           # checked before the window is stored and the next one starts
                 raise mm.OpenMMException(f"Energy is NaN in the window at lambda = {lam:g}")
             if kept is not None:
                 kept.write(len(samples) - 1, context, energies=samples[-1], volumes=np.asarray(volumes[before:]))
             if progress is not None:
-                progress(steps_done, total_steps)        # window complete
+                progress(steps_done, total_steps)        # after the window
     finally:
         restore_lambdas()
 
@@ -434,17 +460,16 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
     overlaps = mbarOverlaps(weights)
     overlapMin = float(np.min(overlaps)) if len(overlaps) else 1.0
     if overlapMin < _LOW_OVERLAP:
-        # Without any overlap the equations are solved by zero for every window, and so is every
-        # resample of the bootstrap: 0.00 +/- 0.00.
+        # If the windows do not overlap at all, the equations have the solution zero for every
+        # window and for every resample of the bootstrap. The result would be 0.00 +/- 0.00.
         k = int(np.argmin(overlaps))
         warnings.warn(
-            f"The windows at lambda = {lambdas[k]:g} and {lambdas[k + 1]:g} hardly overlap (overlapMin "
-            f"is {overlapMin:.2g}, on a scale from 0 to 1): the samples do not tell the free energy "
-            f"between them, and the standard error does not show it. Take more windows "
-            f"(CalibrationProtocol.numWindows).", RuntimeWarning, stacklevel=2)
-    n_eff = 1.0 / np.sum(weights ** 2, axis=1)           # Kish effective size per state
+            f"The windows at lambda = {lambdas[k]:g} and {lambdas[k + 1]:g} hardly overlap (overlapMin is "
+            f"{overlapMin:.2g}, on a scale from 0 to 1). The free energy between them is not reliable, and the "
+            "standard error does not show this. Use more windows (CalibrationProtocol.numWindows).", RuntimeWarning, stacklevel=2)
+    n_eff = 1.0 / np.sum(weights ** 2, axis=1)           # effective sample size of each state (Kish)
 
-    # Sequential-BAR cross-check on the retained frames.
+    # Sequential BAR on the retained frames, as a cross-check.
     bar_df = 0.0
     for k in range(n_states - 1):
         fwd = samples[k][:, k + 1] - samples[k][:, k]
@@ -452,24 +477,28 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
         bar_df += _bar_point(np.asarray(fwd), np.asarray(rev))
     barDeltaG = bar_df * rt
 
-    # Autocorrelation-aware block bootstrap: block length ~2x the worst IAT seen in each window's
-    # perturbation energies. The adjacent-window difference alone proved blind to a slow
-    # orthogonal mode of the carboxylate anti (second-numbered proton) microstates: across two
-    # production calibrations, their exactly-degenerate OD1/OD2 pairs scattered ~2x wider than
-    # the bootstrap error claimed while the syn pairs were calibrated (x0.87), so the end-to-end
-    # difference -- the full charging perturbation, and the cheapest series with a chance of
-    # projecting on such a mode -- is timed as well and the longer of the two wins per window.
+    # This block bootstrap takes the autocorrelation into account. The block length is about twice
+    # the longest integrated autocorrelation time that is found in the perturbation energies of the
+    # windows.
+    #
+    # The difference to the adjacent window is not sufficient to find this time. It does not show a
+    # slow orthogonal mode of the anti microstates of the carboxylates (those with the
+    # second-numbered proton). In two production calibrations, their exactly degenerate OD1/OD2
+    # pairs scattered about twice as much as the bootstrap error, while the error of the syn pairs
+    # was right (a factor of 0.87). The difference between the two ends of the path is therefore
+    # examined as well. It is the full charging perturbation and the cheapest series that has a
+    # chance of showing such a mode. In each window, the longer of the two times is used.
     n_boot = protocol.numBootstrap if numBootstrap is None else numBootstrap
     taus = [max(_integrated_autocorr_time(_window_delta(samples, k, n_states)),
                 _integrated_autocorr_time(samples[k][:, -1] - samples[k][:, 0]))
             for k in range(n_states) if len(samples[k])]
     per_window = [max(1, int(math.ceil(2.0 * t))) for t in taus]
-    blockLength = max(per_window) if per_window else 1     # conservative: the worst window sets it
+    blockLength = max(per_window) if per_window else 1     # conservative, because the worst window sets it
 
     if uknPath:
-        # Offline re-analysis dump (see the uknPath parameter). u_kn minus its first row is the
-        # same estimator input up to a per-frame constant; entries are then O(10^2), exact in
-        # float32.
+        # This file is for a later analysis (see the parameter uknPath). Subtracting the first row
+        # of u_kn changes each frame only by a constant, so it is the same input for the estimators.
+        # The entries are then of the order of 10^2 and exact in float32.
         np.savez_compressed(
             uknPath,
             u_kn=(u_kn - u_kn[0]).astype(np.float32),
@@ -477,19 +506,20 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
             lambdas=np.asarray(lambdas, dtype=np.float64),
             volumes_nm3=np.asarray(volumes, dtype=np.float32),
             rt_kJ_per_mol=np.float64(rt),
-            stride=np.int64(stride), block_len=np.int64(blockLength))    # the keywords name the file's arrays
+            stride=np.int64(stride), block_len=np.int64(blockLength))    # the keywords are the names of the arrays in the file
     std = float("nan")
     if n_boot and n_boot > 0 and _BLOCKS * blockLength > min(N_k):
         warnings.warn(
-            f"The windows are too short for a standard error: {min(N_k)} frames in each, in blocks of "
+            f"The windows are too short for a standard error. Each has {min(N_k)} frames, in blocks of "
             f"{blockLength} that may be correlated. "
-            + ("The one reported is too small. " if max(N_k) > 1 else "")
+            + ("The reported error is too small. " if max(N_k) > 1 else "")
             + "Take more samples (CalibrationProtocol.productionSteps).", RuntimeWarning, stacklevel=2)
     if n_boot and n_boot > 0 and max(N_k) > 1:
         rng = np.random.default_rng(protocol.seed)
         boot = np.empty(n_boot)
         for b in range(n_boot):
-            # (the free energies differ little from those of all samples, so the weights that are there serve for each resample)
+            # The free energies of a resample differ little from those of all samples, so the
+            # existing weights can be used for each resample.
             times = np.concatenate([_blockResample(count, blockLength, rng) for count in N_k])
             change, _ = _changeToSolution(weights, np.asarray(N_k, dtype=float), times)
             boot[b] = float(change[-1] - change[0]) * rt
@@ -509,52 +539,56 @@ def chargingFreeEnergyMBAR(simulation: "CpHSimulation", protonatedState: int,
 @dataclass
 class MacrostateReference:
     """
-    A macrostate reference energy and the microstate breakdown it was combined from.
+    The reference energy of a macrostate and the results of the microstates from which it was
+    combined.
 
     Attributes
     ----------
     deltaG : float
-        Macrostate ``Delta G_ref`` (kJ/mol) from :func:`boltzmannCombineReferenceEnergies`.
+        ``Delta G_ref`` of the macrostate (kJ/mol), from :func:`boltzmannCombineReferenceEnergies`.
     std : float
-        Propagated bootstrap standard error (kJ/mol).
+        Propagated standard error of the bootstrap (kJ/mol).
     weights : list of float
-        Boltzmann weight of each protonated microstate (parallel to ``microstates``).
+        Boltzmann weight of each combined microstate, in the order of ``microstates``.
     microstates : list of (int, MbarChargingResult)
-        ``(stateIndex, per-microstate charging-FE result)`` for every combined microstate.
+        ``(stateIndex, result)`` for every combined microstate, with the result of
+        :func:`chargingFreeEnergyMBAR`.
     """
     deltaG: float
     std: float
     weights: List[float]
     microstates: List[Tuple[int, "MbarChargingResult"]]
-    #: The side the microstates are on (:func:`channelEdges`): ``"protonated"`` -- several protonated
-    #: microstates against one deprotonated state -- or ``"deprotonated"``.
+    #: The side of the channel that has several microstates (:func:`channelEdges`). It is
+    #: ``"protonated"`` for several protonated microstates against one deprotonated state, and
+    #: ``"deprotonated"`` for the opposite case.
     side: str = "protonated"
 
     @property
     def overlapMin(self) -> float:
-        """Worst adjacent-window overlap across the combined microstates."""
+        """The smallest overlap of adjacent windows among all combined microstates."""
         return min((r.overlapMin for _s, r in self.microstates), default=float("nan"))
 
     @property
     def volumeMean(self) -> float:
-        """Mean volume (nm^3) of the box over the sampling of all combined microstates."""
+        """The mean volume of the box (nm^3) over the sampling of all combined microstates."""
         return float(np.mean([r.volumeMean for _s, r in self.microstates])) if self.microstates else float("nan")
 
     @property
     def reweightFraction(self) -> float:
-        """Largest share of run time any combined microstate spent cross-evaluating frames.
+        """The largest fraction of the run time that a combined microstate spent on evaluating its
+        frames in all windows.
 
-        High values mean the K-fold reweighting is competing with the dynamics; the lever is a
-        larger ``sampleInterval``, which cuts frames and cost together while leaving them
-        independent, rather than an ``mbarStride`` above 1, which cuts frames alone."""
+        A high value means that these evaluations compete with the dynamics for the run time. In
+        this case, use a larger ``sampleInterval``, or an ``mbarStride`` above 1. Both reduce the
+        number of frames that are evaluated, and with it the cost."""
         vals = [r.reweightFraction for _s, r in self.microstates
                 if isinstance(r.reweightFraction, float) and math.isfinite(r.reweightFraction)]
         return max(vals) if vals else float("nan")
 
     @property
     def stride(self) -> int:
-        """Largest stride any combined microstate settled on, i.e. the coarsest subsampling the
-        measured correlation times called for."""
+        """The largest stride among all combined microstates. It is the value of ``mbarStride`` with
+        which the microstates were calculated."""
         return max((r.stride for _s, r in self.microstates), default=1)
 
 
@@ -563,42 +597,42 @@ def macrostateChargingFreeEnergy(
         protocol: CalibrationProtocol, *, siteIndex: int = 0,
         commonEquilibrationSteps: int = 0) -> MacrostateReference:
     """
-    Macrostate charging free energy: combine several protonated microstates sharing one
-    deprotonated state (e.g. the four syn/anti carboxylic-acid rotamers).
+    Calculate the charging free energy of a macrostate with several protonated microstates and one
+    deprotonated state.
 
-    Runs :func:`chargingFreeEnergyMBAR` for each state in ``protonatedStates`` against the
-    common ``deprotonatedState`` and combines them with
-    :func:`boltzmannCombineReferenceEnergies` (errors propagated). With a single protonated
-    state it reduces exactly to one :func:`chargingFreeEnergyMBAR` call, so callers can route
-    every channel through it uniformly.
+    An example is a carboxylic acid with its four syn/anti rotamers. :func:`chargingFreeEnergyMBAR`
+    is run for each state in ``protonatedStates`` against the common ``deprotonatedState``. The
+    results are combined with :func:`boltzmannCombineReferenceEnergies`, which also propagates the
+    errors. With a single protonated state, the function is the same as one call of
+    :func:`chargingFreeEnergyMBAR`, so callers do not have to treat such a channel separately.
 
-    To keep the comparison fair, all microstates start from a **common** configuration: the
-    context is snapshotted once (after optional ``commonEquilibrationSteps`` of MD) and every
-    microstate's sampling is reset to that snapshot -- otherwise the first microstate would
-    cold-start from the built/minimized config while later ones inherit warm, relaxed ones,
-    biasing the first low.
+    To keep the comparison fair, all microstates start from the same configuration. The Context is
+    saved once, after the optional ``commonEquilibrationSteps`` of MD, and the sampling of every
+    microstate starts from this snapshot. Otherwise, the first microstate would start cold from the
+    built or minimized configuration, and the later ones from a warm and relaxed one. The value of
+    the first one would then be too low.
 
     Parameters
     ----------
     simulation : CpHSimulation
-        Prepared solvated model-compound simulation.
+        A prepared, solvated simulation of the model compound.
     protonatedStates : sequence of int
-        State indices of the protonated microstates to combine (all sharing
-        ``deprotonatedState``).
+        Indices of the protonated microstates to combine. All of them share ``deprotonatedState``.
     deprotonatedState : int
-        The common deprotonated state index (lambda = 1 endpoint).
+        Index of the common deprotonated state (the end point at lambda = 1).
     protocol : CalibrationProtocol
-        Sampling schedule handed to each microstate's :func:`chargingFreeEnergyMBAR`.
+        The sampling schedule for :func:`chargingFreeEnergyMBAR`, which is used for each microstate.
     siteIndex : int, default=0
-        Titratable-site index.
+        Index of the titratable site.
     commonEquilibrationSteps : int, default=0
-        MD steps run once before snapshotting the shared start (0 = snapshot the built config;
-        each microstate still gets ``protocol.equilibrationSteps`` per window on top).
+        MD steps that are run once before the common start is saved. With 0, the configuration is
+        saved as it was built. In addition, each microstate has ``protocol.equilibrationSteps`` in
+        every window.
 
     Returns
     -------
     MacrostateReference
-        The combined ``deltaG`` / ``std`` plus the per-microstate results and weights.
+        The combined ``deltaG`` and ``std``, with the results and the weights of the microstates.
     """
     context = simulation.context
     if commonEquilibrationSteps:
@@ -608,7 +642,7 @@ def macrostateChargingFreeEnergy(
 
     micro: List[Tuple[int, MbarChargingResult]] = []
     for state in protonatedStates:
-        context.setPeriodicBoxVectors(*start.getPeriodicBoxVectors())   # the barostat moved it
+        context.setPeriodicBoxVectors(*start.getPeriodicBoxVectors())   # the barostat has changed it
         context.setPositions(start.getPositions())
         context.setVelocities(start.getVelocities())
         result = chargingFreeEnergyMBAR(
@@ -625,11 +659,14 @@ def channelChargingFreeEnergy(
         protocol: CalibrationProtocol, *, siteIndex: int = 0,
         commonEquilibrationSteps: int = 0) -> MacrostateReference:
     """
-    A channel's reference energy over its edges (:func:`channelEdges`): each edge's charging free
-    energy from one common start, as :func:`macrostateChargingFreeEnergy` runs the protonated
-    microstates, combined by :func:`combineChannel` on the channel's side. On the protonated side it
-    is :func:`macrostateChargingFreeEnergy`; ``microstates`` then lists each edge by the state on
-    the channel's side (the protonated or the deprotonated microstate).
+    Calculate the reference energy of a channel from the charging free energies of its edges.
+
+    The edges and the side come from :func:`channelEdges`. The charging free energy of each edge is
+    calculated from one common start, as :func:`macrostateChargingFreeEnergy` does it for the
+    protonated microstates. :func:`combineChannel` then combines the values on the side of the
+    channel. On the protonated side, the function is the same as
+    :func:`macrostateChargingFreeEnergy`. In the result, ``microstates`` lists each edge by its
+    state on the side of the channel, which is the protonated or the deprotonated microstate.
     """
     if side == "protonated":
         deprotonated = {d for _p, d in edges}
@@ -648,7 +685,7 @@ def channelChargingFreeEnergy(
     temperature = simulation.temperature
     micro: List[Tuple[int, MbarChargingResult]] = []
     for prot, deprot in edges:
-        context.setPeriodicBoxVectors(*start.getPeriodicBoxVectors())   # the barostat moved it
+        context.setPeriodicBoxVectors(*start.getPeriodicBoxVectors())   # the barostat has changed it
         context.setPositions(start.getPositions())
         context.setVelocities(start.getVelocities())
         micro.append((deprot, chargingFreeEnergyMBAR(simulation, prot, deprot, protocol, siteIndex=siteIndex)))
@@ -658,8 +695,8 @@ def channelChargingFreeEnergy(
 
 
 def _isHybrid(simulation: "CpHSimulation") -> bool:
-    """Whether the simulation titrates by the hybrid explicit/implicit-solvent engine."""
-    from ..hybrid import HybridGBMove  # local import: keeps this module importable standalone
+    """Return whether the simulation titrates with the hybrid explicit/implicit-solvent engine."""
+    from ..hybrid import HybridGBMove  # imported here, so that this module can be imported on its own
     titration = getattr(simulation, "titration", None)
     return isinstance(getattr(titration, "move", None), HybridGBMove)
 
@@ -668,59 +705,61 @@ def hybridChargingFreeEnergy(simulation: "CpHSimulation", protonatedState: int,
                                 deprotonatedState: int, protocol: CalibrationProtocol, *,
                                 siteIndex: int = 0) -> Tuple[float, float]:
     r"""
-    Reference deprotonation free energy of one microstate pair under the hybrid engine.
+    Calculate the reference deprotonation free energy of one pair of microstates for the hybrid
+    engine.
 
-    The hybrid move accepts on the GB energy change of the stripped solute, evaluated at
-    explicit-solvent configurations, so its reference energy is the free energy of that same
-    perturbation over the same configurations. Both end states are sampled by explicit-solvent MD
-    with the site held in them, the GB energy of switching to the other end state is recorded
-    every ``sampleInterval`` steps, and the two work sets are combined by the Bennett acceptance
-    ratio (:func:`bar`):
+    The hybrid move is accepted or rejected based on the change of the GB energy of the stripped
+    solute, evaluated at configurations from explicit solvent. Its reference energy is therefore the
+    free energy of the same perturbation over the same configurations. Both end states are sampled
+    with explicit-solvent MD, in which the site is held in that state. Every ``sampleInterval``
+    steps, the GB energy of the switch to the other end state is recorded. The two sets of work
+    values are combined with the Bennett acceptance ratio (:func:`bar`):
 
     .. math:: \Delta G_\mathrm{ref} = k_BT\,\mathrm{BAR}\big(
               \beta\Delta E_\mathrm{GB}^{\mathrm{AH}\to\mathrm{A^-}}\,|\,\mathrm{AH};\;
               \beta\Delta E_\mathrm{GB}^{\mathrm{A^-}\to\mathrm{AH}}\,|\,\mathrm{A^-}\big).
 
-    No lambda windows are needed: the perturbation is a charge swap in a continuum solvent, whose
-    energy change fluctuates by a few kT, not the hundreds of an explicit-solvent swap. The
-    explicit Context is never switched part way -- it is held in one end state or the other --
-    and the GB evaluations do not touch it.
+    No lambda windows are needed. The perturbation is an exchange of the charges in a continuum
+    solvent. Its energy fluctuates by a few kT, and not by hundreds of kT as in explicit solvent.
+    The explicit Context is never at an intermediate point. It is always in one of the two end
+    states, and the GB evaluations do not change it.
 
-    This is the estimate of the ensemble the hybrid chain would sample if its protonation moves
-    were exact; they are not (the post-acceptance relaxation lies outside the acceptance test),
-    so validate the result by titration at ``pH = pKa`` (:func:`titrationFraction`), which
-    measures the chain actually run, and refine if needed.
+    The result applies to the ensemble that the hybrid chain would sample if its protonation moves
+    were exact. They are not exact, because the relaxation after an accepted move is not part of the
+    acceptance test. The result should therefore be validated with a titration at ``pH = pKa``
+    (:func:`titrationFraction`) and refined if necessary. The titration measures the chain that is
+    actually run.
 
     Parameters
     ----------
     simulation : CpHSimulation
-        A model-compound simulation built with the hybrid engine (positions and velocities set).
+        A simulation of the model compound that was built with the hybrid engine, with positions and
+        velocities.
     protonatedState, deprotonatedState : int
-        The pair's state indices.
+        Indices of the two states.
     protocol : CalibrationProtocol
-        Uses ``equilibrationSteps`` (MD discarded in each end state before sampling),
-        ``productionSteps`` and ``sampleInterval`` (``productionSteps // sampleInterval``
-        samples per end state), ``numBootstrap`` and ``seed``. ``numWindows`` is not used.
+        The sampling schedule. In each end state, ``equilibrationSteps`` MD steps are discarded
+        before the sampling, and ``productionSteps // sampleInterval`` samples are taken.
+        ``numBootstrap`` and ``seed`` are used as well, but ``numWindows`` is not.
     siteIndex : int, default=0
         Index of the titratable site.
 
     Returns
     -------
     deltaG : float
-        ``G(A-) - G(AH)`` in kJ/mol, the reference-energy sign convention.
+        ``G(A-) - G(AH)`` in kJ/mol, which is the sign convention of the reference energies.
     std : float
-        Bootstrap standard error in kJ/mol (``nan`` when ``protocol.numBootstrap == 0``).
+        Standard error of the bootstrap in kJ/mol (``nan`` if ``protocol.numBootstrap == 0``).
 
     Raises
     ------
     ValueError
-        If the simulation was not built with the hybrid engine, or the protocol samples nothing.
+        If the simulation was not built with the hybrid engine, or if the protocol takes no samples.
     """
     if not _isHybrid(simulation):
         raise ValueError(
-            "hybridChargingFreeEnergy needs a simulation built with the hybrid engine "
-            "(CpHSimulation(..., engine=HybridGBEngine())); for the NCMC engine use "
-            "chargingFreeEnergyMBAR.")
+            "hybridChargingFreeEnergy needs a simulation with the hybrid engine (CpHSimulation(..., "
+            "engine=HybridGBEngine())). For the NCMC engine, use chargingFreeEnergyMBAR.")
     numSamples = protocol.productionSteps // protocol.sampleInterval
     if numSamples < 1:
         raise ValueError(
@@ -761,18 +800,19 @@ def hybridChargingFreeEnergy(simulation: "CpHSimulation", protonatedState: int,
 @dataclass
 class HybridMacrostateReference:
     """
-    A hybrid-engine macrostate reference energy and the microstate values it was combined from.
+    The reference energy of a macrostate for the hybrid engine and the values of the microstates
+    from which it was combined.
 
     Attributes
     ----------
     deltaG : float
-        Macrostate ``Delta G_ref`` (kJ/mol) from :func:`boltzmannCombineReferenceEnergies`.
+        ``Delta G_ref`` of the macrostate (kJ/mol), from :func:`boltzmannCombineReferenceEnergies`.
     std : float
-        Propagated bootstrap standard error (kJ/mol).
+        Propagated standard error of the bootstrap (kJ/mol).
     weights : list of float
         Boltzmann weight of each protonated microstate.
     micro : list of (int, float, float)
-        ``(state, deltaG, std)`` per protonated microstate.
+        ``(state, deltaG, std)`` for each protonated microstate.
     """
 
     deltaG: float
@@ -786,28 +826,29 @@ def hybridMacrostateFreeEnergy(
         protocol: CalibrationProtocol, *, siteIndex: int = 0,
         commonEquilibrationSteps: int = 0) -> HybridMacrostateReference:
     """
-    Hybrid-engine macrostate reference energy: :func:`hybridChargingFreeEnergy` per protonated
-    microstate, combined by :func:`boltzmannCombineReferenceEnergies`.
+    Calculate the reference energy of a macrostate for the hybrid engine.
 
-    The counterpart of :func:`macrostateChargingFreeEnergy` for the hybrid engine, with the same
-    degeneracy-free (log-mean-exp) convention -- the hybrid move proposes through the same
-    :class:`~protonica.moves.SingleSiteMove` -- and the same shared starting configuration for
-    every microstate.
+    The free energy of each protonated microstate comes from :func:`hybridChargingFreeEnergy`, and
+    :func:`boltzmannCombineReferenceEnergies` combines them. This is the counterpart of
+    :func:`macrostateChargingFreeEnergy` for the hybrid engine. It uses the same convention without
+    degeneracy (log-mean-exp), because the hybrid move makes its proposals with the same
+    :class:`~protonica.moves.SingleSiteMove`. All microstates start from the same configuration here
+    as well.
 
     Parameters
     ----------
     simulation : CpHSimulation
-        A model-compound simulation built with the hybrid engine.
+        A simulation of the model compound that was built with the hybrid engine.
     protonatedStates : sequence of int
-        The protonated microstates, all sharing ``deprotonatedState``.
+        Indices of the protonated microstates. All of them share ``deprotonatedState``.
     deprotonatedState : int
-        The common deprotonated state.
+        Index of the common deprotonated state.
     protocol : CalibrationProtocol
-        Sampling schedule, see :func:`hybridChargingFreeEnergy`.
+        The sampling schedule (see :func:`hybridChargingFreeEnergy`).
     siteIndex : int, default=0
-        Titratable-site index.
+        Index of the titratable site.
     commonEquilibrationSteps : int, default=0
-        MD steps run once before the shared starting configuration is taken.
+        MD steps that are run once before the common start is saved.
 
     Returns
     -------
@@ -834,7 +875,8 @@ def hybridMacrostateFreeEnergy(
 
 
 class _Estimate(tuple):
-    """What :func:`calibrateSite` gives for a channel, ``(deltaG, std)``, and the mean volume of the box behind it."""
+    """The result of :func:`calibrateSite` for a channel, ``(deltaG, std)``, with the mean volume of
+    the box in which it was sampled."""
 
     volumeMean: float = float("nan")
 
@@ -843,44 +885,46 @@ def calibrateSite(simulation: "CpHSimulation", protocol: CalibrationProtocol, *,
                    siteIndex: int = 0,
                    keys: Optional[Sequence[str]] = None) -> Dict[str, Tuple[float, float]]:
     """
-    Estimate every reference deprotonation free energy of a model compound's site.
+    Estimate all reference deprotonation free energies for a site of a model compound.
 
-    Routes every channel through :func:`channelEdges` and :func:`channelChargingFreeEnergy`, so a
-    channel represented by several protonated microstates (a carboxylate's four syn/anti x OD1/OD2
-    rotamers) or deprotonated ones (the neutral N-terminal proline's two invertomers) is
-    Boltzmann-combined into one **macrostate** reference energy rather than represented by a single
-    microstate, which would bias ``Delta G_ref`` whenever they differ in energy (see
-    :func:`boltzmannCombineReferenceEnergies` and :func:`combineChannel`). A single-microstate
-    channel (histidine ``"HD1"`` / ``"HE2"``, CYS, LYS, TYR) reduces to one
-    :func:`chargingFreeEnergyMBAR` call.
+    Every channel is calculated with :func:`channelEdges` and :func:`channelChargingFreeEnergy`. A
+    channel can have several protonated microstates, such as the four syn/anti x OD1/OD2 rotamers of
+    a carboxylate. It can also have several deprotonated ones, such as the two invertomers of the
+    neutral N-terminal proline. The microstates are combined with Boltzmann weights into one
+    **macrostate** reference energy. If a single microstate represented the channel, ``Delta G_ref``
+    would be biased whenever the microstates differ in energy (see
+    :func:`boltzmannCombineReferenceEnergies` and :func:`combineChannel`). A channel with a single
+    microstate (histidine ``"HD1"`` / ``"HE2"``, CYS, LYS, TYR) needs only one call of
+    :func:`chargingFreeEnergyMBAR`.
 
-    A simulation built with the hybrid engine (``engine=HybridGBEngine(...)``) is calibrated for
-    that engine instead: each microstate's value comes from :func:`hybridChargingFreeEnergy`
-    and the combination is :func:`hybridMacrostateFreeEnergy`, so the result is a GB
-    reference energy for the file the hybrid engine reads.
+    If the simulation was built with the hybrid engine (``engine=HybridGBEngine(...)``), it is
+    calibrated for that engine instead. The value of each microstate then comes from
+    :func:`hybridChargingFreeEnergy`, and :func:`hybridMacrostateFreeEnergy` combines them. The
+    result is a GB reference energy for the file that the hybrid engine reads.
 
     Parameters
     ----------
     simulation : CpHSimulation
-        The solvated model-compound simulation (see :func:`chargingFreeEnergyMBAR`).
+        The solvated simulation of the model compound (see :func:`chargingFreeEnergyMBAR`).
     protocol : CalibrationProtocol
-        Sampling schedule.
+        The sampling schedule.
     siteIndex : int, default=0
         Index of the titratable site.
     keys : sequence of str, optional
-        Reference-energy keys to calibrate. Defaults to the residue's keys in the
-        simulation's pKa map (e.g. ``["default"]`` or ``["HD1", "HE2"]``).
+        The keys of the reference energies to calibrate. The default is the keys of the residue in
+        the pKa map of the simulation (e.g. ``["default"]`` or ``["HD1", "HE2"]``).
 
     Returns
     -------
     dict
-        ``{key: (Delta G_ref, standard error)}`` in kJ/mol: the macrostate charging free
-        energies (Boltzmann-combined over each channel's protonated microstates).
+        ``{key: (Delta G_ref, standard error)}`` in kJ/mol. These are the charging free energies of
+        the macrostates, combined with Boltzmann weights over the microstates of each channel.
 
     Raises
     ------
     ValueError
-        If a key stands for no channel of the site, before anything is sampled.
+        If a key does not belong to a channel of the site. The error is raised before anything is
+        sampled.
     """
     site = simulation.titrationSites[siteIndex]
     if keys is None:
@@ -888,7 +932,7 @@ def calibrateSite(simulation: "CpHSimulation", protocol: CalibrationProtocol, *,
 
     hybrid = _isHybrid(simulation)
     _checkKeys(site, keys)
-    channels = {key: channelEdges(site, key) for key in keys}     # a wrong key stops before any is sampled
+    channels = {key: channelEdges(site, key) for key in keys}     # a wrong key raises an error before anything is sampled
     results: Dict[str, Tuple[float, float]] = {}
     for key, (edges, side) in channels.items():
         if hybrid:

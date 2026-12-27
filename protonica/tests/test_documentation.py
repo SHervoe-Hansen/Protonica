@@ -1,9 +1,10 @@
 """
-The pages of the documentation against the package.
+Tests that compare the documentation pages with the package.
 
-The reference holds what a script is written with, by task (``docs/api``), and the modules that this is
-built from have pages of their own (``docs/internals``). A module that has no page, or a class of the top
-level that is on none, is missed by nobody when the pages are built, so it is asked here.
+The reference covers what is used to write a script, organized by task (``docs/api``). The modules
+that these parts are built from have their own pages (``docs/internals``). Building the pages does
+not report a module without a page, or a top-level class that is on no page, so this is checked
+here.
 """
 import ast
 import importlib
@@ -23,7 +24,8 @@ pytestmark = pytest.mark.skipif(not os.path.isdir(_DOCS), reason="the documentat
 
 
 def _directives(folder):
-    """What the pages of a folder describe: ``{module: names left out}`` and the names described singly."""
+    """Return what the pages of a folder document: ``{module: names left out}`` and the names
+    documented one by one."""
     modules, names = {}, []
     for page in sorted(os.listdir(os.path.join(_DOCS, folder))):
         with open(os.path.join(_DOCS, folder, page), encoding="utf-8") as handle:
@@ -45,24 +47,24 @@ def test_every_module_has_one_page():
     assert not set(reference) & set(internals)
 
 
-def test_what_a_script_uses_is_in_the_reference():
+def test_public_names_are_in_the_api_reference():
     modules, names = _directives("api")
     for name in protonica.__all__:
         thing = getattr(protonica, name)
-        module = getattr(thing, "__module__", "protonica")      # DATA_DIR is a path, and has none of ours
+        module = getattr(thing, "__module__", "protonica")      # DATA_DIR is a path and has no module of this package
         if not module.startswith("protonica"):
             module = "protonica"
         assert module in modules or f"{module}.{name}" in names, name
 
 
 @pytest.mark.parametrize("folder", ["api", "internals"])
-def test_what_a_page_leaves_out_is_described_on_another(folder):
+def test_excluded_members_are_documented_elsewhere(folder):
     modules, _names = _directives(folder)
     singly = _directives("api")[1]
     for module, left_out in modules.items():
-        for name in left_out:                                  # a method that is OpenMM's is no loss
+        for name in left_out:                                  # leaving out a method of OpenMM loses nothing
             assert f"{module}.{name}" in singly or not hasattr(importlib.import_module(module), name), name
-    # And nothing is described twice, which Sphinx would complain of.
+    # Nothing is documented twice, which Sphinx would report.
     for name in singly:
         module, _, attribute = name.rpartition(".")
         assert hasattr(importlib.import_module(module), attribute), name
@@ -71,7 +73,9 @@ def test_what_a_page_leaves_out_is_described_on_another(folder):
 
 
 def _codeOf(page):
-    """The lines of a page's code blocks, with their numbers. (A directive, ```{seealso}, holds prose.)"""
+    """Return the lines of the code blocks of a page, with their line numbers.
+
+    A directive such as ```{seealso} contains prose."""
     language = None
     with open(page, encoding="utf-8") as handle:
         for number, line in enumerate(handle, 1):
@@ -82,8 +86,9 @@ def _codeOf(page):
                 yield number, line.rstrip("\n")
 
 
-def test_code_fits_into_the_column_of_the_pages():
-    # A line of more than ninety characters is cut off at the edge, with a bar to scroll by. (An address cannot be broken.)
+def test_code_in_pages_fits_column_width():
+    # A line of more than 90 characters is cut off at the edge, with a scroll bar. Addresses cannot
+    # be broken.
     pages = [os.path.join(folder, name) for folder in ("", "guide", "theory", "supercomputers") for name in os.listdir(os.path.join(_DOCS, folder))
              if name.endswith(".md")]
     assert len(pages) > 25
@@ -92,7 +97,7 @@ def test_code_fits_into_the_column_of_the_pages():
 
 
 def _docstrings():
-    """The docstrings that the reference shows: ``(where, how far the page sets it in, text)``."""
+    """Return the docstrings shown in the reference, as ``(where, indentation on the page, text)``."""
     root = os.path.dirname(protonica.__file__)
     for folder, folders, names in os.walk(root):
         folders[:] = [name for name in folders if name not in ("tests", "data", "__pycache__")]
@@ -111,8 +116,8 @@ def _docstrings():
                            if isinstance(own, (ast.ClassDef, ast.FunctionDef)) and not own.name.startswith("_") and not isinstance(thing, ast.FunctionDef)]
 
 
-def test_the_examples_of_a_docstring_fit_into_their_column():
-    # The text of a function is set in by four characters, and that of a method by eight.
+def test_docstring_examples_fit_column_width():
+    # The text of a function is indented by 4 characters, and that of a method by 8.
     long = []
     for where, depth, text in _docstrings():
         lines = text.split("\n")
@@ -127,8 +132,9 @@ def test_the_examples_of_a_docstring_fit_into_their_column():
     assert long == []
 
 
-def test_the_type_of_what_is_returned_is_not_torn_apart():
-    # Napoleon takes what stands before a colon for a name: "dict of {str: str}" becomes a value "dict of {str" of the type "str}".
+def test_return_types_are_not_split_at_a_colon():
+    # Napoleon reads the text before a colon as a name. For example, "dict of {str: str}" becomes a
+    # value "dict of {str" of the type "str}".
     torn = []
     for where, _depth, text in _docstrings():
         for line in re.findall(r"^(?:Returns|Yields)\n-+\n(.*)$", text, re.M):
@@ -137,7 +143,7 @@ def test_the_type_of_what_is_returned_is_not_torn_apart():
     assert torn == []
 
 
-def test_the_table_of_a_validation_looks_as_the_guide_shows_it():
+def test_validation_table_matches_the_guide():
     from protonica.calibration import _validation as validation
 
     def titrated(residue, channel, model, found, error, transitions, offset):

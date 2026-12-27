@@ -1,38 +1,51 @@
 """
-protonica.calibration: Measure the reference free energies of a force field, and test what a constant-pH run rests on.
+protonica.calibration: Calibrate the reference free energies of a force field, and test what a
+constant-pH run depends on.
 
-The acceptance of a protonation move needs the free energy of the deprotonation in the force field, ``Delta G_ref =
-G(A-) - G(AH)``, measured on a model compound: the residue between caps, alone in water. With the right value the
-force field's own free energy cancels, and the compound titrates at its experimental pKa. Protonica comes with the values
-for amber10 in TIP3P and for ff19SB in OPC. Here are the tools for any other force field, and for the tests:
+The acceptance of a protonation move needs the free energy of the deprotonation in the force field,
+``Delta G_ref = G(A-) - G(AH)``. It is determined for a model compound, which is the capped residue
+alone in water. With the right value, the free energy of the force field itself cancels, and the
+compound titrates at its experimental pKa. Protonica comes with the values for amber10 in TIP3P and
+for ff19SB in OPC. This package contains the tools to calibrate other force fields and to test
+tables and switches:
 
-* **The energies of a force field**: :class:`CalibrationCampaign`, or ``protonica calibrate settings.toml``, measures them in
-  tasks that many jobs share, and :func:`calibrateReferenceEnergies` in one call. :class:`CalibrationProtocol` is the schedule of
-  both. :func:`discoverModelCompounds` has the compounds that come with Protonica, and :func:`buildPeptide` builds others.
-* **Is a table right?** :func:`validateReferenceEnergies` titrates the compounds with it, and compares the pKa that come out with
-  those that should.
-* **Is a switch right, and how long should it be?** :func:`crooksTest` puts it to the test of Crooks' theorem, and
+* :class:`CalibrationCampaign` calibrates a force field in tasks that many jobs can share. The
+  command ``protonica calibrate settings.toml`` does the same. :func:`calibrateReferenceEnergies`
+  calibrates it in one call. Both take their schedule from a :class:`CalibrationProtocol`.
+  :func:`discoverModelCompounds` returns the compounds that come with Protonica, and
+  :func:`buildPeptide` builds others.
+* :func:`validateReferenceEnergies` tests a table of reference free energies. It titrates the
+  compounds with the table and compares the resulting pKa values with the expected ones.
+* :func:`crooksTest` tests the nonequilibrium switch of a move with Crooks' theorem, and
   :func:`scanSwitch` compares switches of different length.
-* **What does the box do?** :func:`boxOffset` tells by how many pH units the pKa of a protein come out too high in its box.
-* **Step by step**: :func:`buildSolvatedModelCompound` prepares a compound, :func:`channelEdges` names the pairs of states
-  whose free energies a channel needs, and :func:`channelChargingFreeEnergy` samples and combines them. The estimators
-  :func:`bar` and :func:`mbar` take works and energies of any origin.
+* :func:`boxOffset` returns the number of pH units by which the pKa values of a protein are too high
+  because of its box.
+* A calibration can also be done step by step. :func:`buildSolvatedModelCompound` prepares a
+  compound, :func:`channelEdges` returns the pairs of states whose free energies a channel needs,
+  and :func:`channelChargingFreeEnergy` samples and combines them. The estimators :func:`bar` and
+  :func:`mbar` accept work values and energies from any source.
 
-The guide has a page for the energies, "Calibrating reference free energies", and one for the switch, "Testing the switch".
+The guide describes the calibration on the page "Calibrating reference free energies" and the tests
+of a switch on the page "Testing the switch".
 
-What is measured is the free energy of a change of parameters. The proton that leaves stays in its place as a dummy atom, so no
-atom appears or vanishes: in amber10 the charges change, in ff19SB the Lennard-Jones and bonded parameters of a few
-atoms as well, along the same straight path that the switch of a run takes. The energy is sampled at equilibrium in windows along
-that path, and estimated by MBAR. A form that has several states is combined into one value: the acid of a carboxylate has its
-proton on either oxygen, syn or anti. The two protons of histidine have a value each, counted from the doubly protonated form:
-``HD1`` for HIP to HIE, and ``HE2`` for HIP to HID.
+The calibrated quantity is the free energy of a change of parameters. A proton that leaves stays in
+its place as a dummy atom, so no atom appears or disappears. In amber10 only the charges change. In
+ff19SB the Lennard-Jones and bonded parameters of a few atoms change as well. The change follows the
+same straight path as the switch of a run. The compound is sampled at equilibrium in windows along
+this path, and the free energy is estimated with MBAR. If a form has several states, they are
+combined into one value. An example is the acid of a carboxylate, which can have its proton on
+either oxygen, in a syn or an anti orientation. Histidine has one value for each of its two protons.
+Both values start from the doubly protonated form: ``HD1`` is the value for HIP to HIE, and ``HE2``
+is the value for HIP to HID.
 
-The charge of the box changes by one with each of these, so a value belongs to boxes like the one that it was measured in, above
-all with the same number of water molecules per volume. A table records that number
-(:attr:`~protonica.referenceenergies.ReferenceEnergies.waterDensity`), and :class:`~protonica.analysis.TitrationCurves`
-corrects the pKa of a run in another box for it. "Net-charge treatment", in the guide, has the sizes.
+In each of these cases, the charge of the box changes by one. A value is therefore valid for boxes
+like the one in which it was calibrated. The most important property is the number of water
+molecules per volume. A table contains this number
+(:attr:`~protonica.referenceenergies.ReferenceEnergies.waterDensity`), and
+:class:`~protonica.analysis.TitrationCurves` uses it to correct the pKa values of a run in another
+box. The page "Net-charge treatment" of the guide gives the size of the effect.
 
-Everything is imported from here: ``from protonica.calibration import boxOffset``.
+Import everything from this package, as in ``from protonica.calibration import boxOffset``.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -73,7 +86,7 @@ For citation details, see the `CITATION` file in the root directory.
 __author__ = "Stefan Hervø-Hansen"
 
 from ._box import boxOffset
-from ._campaign import CalibrationCampaign, CalibrationTask, CalibrationTaskStatus, main  # (main: the command, protonica calibrate)
+from ._campaign import CalibrationCampaign, CalibrationTask, CalibrationTaskStatus, main  # main is the command protonica calibrate
 from ._channels import (Transformation, boltzmannCombineReferenceEnergies, carboxylateSymmetryReport, channelEdges,
                         channelMicrostates, combineChannel, identifyTransformations, titratableProtonName)
 from ._charging import (CalibrationProtocol, HybridMacrostateReference, MacrostateReference, calibrateSite,
@@ -91,17 +104,17 @@ __all__ = [
     # From structures to a table
     "calibrateReferenceEnergies", "discoverModelCompounds", "buildPeptide", "buildSolvatedModelCompound", "CalibrationProtocol",
     "ChannelCalibration",
-    # The same as many jobs
+    # Calibration with many jobs
     "CalibrationCampaign", "CalibrationTask", "CalibrationTaskStatus",
-    # One site, one channel, one pair of states
+    # A single site, channel or pair of states
     "calibrateSite", "channelChargingFreeEnergy", "macrostateChargingFreeEnergy", "chargingFreeEnergyMBAR",
     "chargingFreeEnergy", "MacrostateReference", "MbarChargingResult",
-    # Which states
+    # The states of a channel
     "Transformation", "identifyTransformations", "channelMicrostates", "channelEdges", "combineChannel",
     "boltzmannCombineReferenceEnergies", "titratableProtonName", "carboxylateSymmetryReport",
-    # The check by titration
+    # Validation by titration
     "validateReferenceEnergies", "ChannelValidation", "titrationFraction", "refineReferenceEnergy",
-    # The switch
+    # Tests of a switch
     "crooksTest", "CrooksTest", "scanSwitch",
     # The box of a run
     "boxOffset",

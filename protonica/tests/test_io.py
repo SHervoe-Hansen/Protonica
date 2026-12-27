@@ -1,16 +1,15 @@
 """
-Tests for protonica.io (the crash-safe protonation-state log) and its wiring into
-CpHSimulation.
+Tests for protonica.io, the crash-safe log of protonation states, and for its use in CpHSimulation.
 
-Two layers:
+There are two layers:
 
-* io.py directly -- header/record round-trip through both the dict and dense-list state
-  forms, streaming vs. eager reads, and the crash-recovery guarantee (a torn trailing
-  record is truncated on reopen, and appending resumes cleanly).
-* the simulation wiring -- a reporter's log gets its header from the simulation's titratable
-  sites (name / chain / resSeq / possible_states, with a topology-less fallback), and a
-  record's step is the MD clock, which a titration sweep leaves where it was. What the
-  reporters write, and when, is tested in test_reporters.py.
+* io.py on its own. The header and the records survive a round trip with states given as a dict or
+  as a list. Reading works record by record and all at once. A record that was cut short at the end
+  is removed when the log is reopened, and appending then continues.
+* The connection to the simulation. A reporter takes the header of its log from the titratable sites
+  of the simulation (name, chain, resSeq and possible_states), with a fallback when there is no
+  topology. The step of a record is the MD clock, which a titration sweep does not change.
+  test_reporters.py tests what the reporters write, and when.
 """
 import errno
 import gc
@@ -64,7 +63,7 @@ def _atom(name, index, charge, sigma=0.3, epsilon=0.5):
 
 
 def _header(**overrides):
-    """A minimal, valid CpHMDLogWriter header with two residues (2- and 3-state)."""
+    """Return a small valid CpHMDLogWriter header with two residues, with 2 and 3 states."""
     header = {
         "format": "CpHMD_protonation_states_v1",
         "system_name": "test_system",
@@ -80,19 +79,19 @@ def _header(**overrides):
 
 
 # ---------------------------------------------------------------------------
-# io.py directly: round-trip and recovery
+# io.py on its own: round trip and recovery
 # ---------------------------------------------------------------------------
 
 def test_io_roundtrip_dict_and_list_states(tmp_path):
     path = str(tmp_path / "states.logbin")
 
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
-        log.append(step=1, time=0.5, pH=7.0, states={"0": 1, "1": 2})   # dict form
-        log.append(step=2, time=1.0, pH=7.0, states=[0, 1])             # dense-list form
+        log.append(step=1, time=0.5, pH=7.0, states={"0": 1, "1": 2})   # states as a dict
+        log.append(step=2, time=1.0, pH=7.0, states=[0, 1])             # states as a list
 
     decoded = loadLog(path, statesAsDict=True)
 
-    # Header round-trips verbatim.
+    # The header is read back unchanged.
     assert decoded["system_name"] == "test_system"
     assert decoded["temperature_K"] == pytest.approx(300.0)
     assert decoded["ionic_strength_M"] == pytest.approx(0.15)
@@ -101,7 +100,7 @@ def test_io_roundtrip_dict_and_list_states(tmp_path):
     records = decoded["records"]
     assert [r["step"] for r in records] == [1, 2]
     assert [r["time"] for r in records] == [pytest.approx(0.5), pytest.approx(1.0)]
-    # dict form preserved as-is; dense list mapped back onto the header residue order.
+    # A dict is stored as it is. A list is mapped to the residues in the order of the header.
     assert records[0]["states"] == {"0": 1, "1": 2}
     assert records[1]["states"] == {"0": 0, "1": 1}
 
@@ -129,27 +128,28 @@ def test_io_iter_records_streams_same_as_load(tmp_path):
     assert [r["states"] for r in streamed] == [[0, 0], [1, 1], [0, 2], [1, 0], [0, 1]]
 
 
-def test_io_crash_recovery_truncates_partial_record(tmp_path):
-    """A torn trailing frame (writer died mid-append) is dropped on reopen, and the log
-    stays appendable -- the crash-safety contract the simulation relies on."""
+def test_reopening_log_removes_truncated_record(tmp_path):
+    """Reopening a log removes a record that was cut short at its end, and appending still works.
+
+    The writer may die in the middle of an append. The simulation relies on the log surviving this."""
     path = str(tmp_path / "torn.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[1, 2])
         log.append(step=2, time=2.0, pH=7.0, states=[0, 0])
 
-    # Simulate a crash mid-write: a record magic + length, then bytes that stop before the
-    # DONE commit marker. Recovery must discard exactly this partial frame.
+    # Simulate a crash during a write. The magic and the length of a record are followed by bytes
+    # that end before the commit marker "DONE". Recovery must remove exactly this unfinished record.
     with open(path, "ab") as f:
         f.write(REC_MAGIC)
-        f.write(U64.pack(999))          # plausible header, but the payload never completes
+        f.write(U64.pack(999))          # a plausible length, but the payload is never completed
         f.write(b"\x00" * 4)
 
     torn_size = os.path.getsize(path)
 
-    # Reopen with recovery: the partial frame is truncated, and the two committed records
-    # survive. A fresh append then lands cleanly after them.
+    # Reopening with recovery removes the unfinished record and keeps the two committed ones. A new
+    # record is then appended after them.
     with CpHMDLogWriter.openExisting(path, sync=False, recover=True) as log:
-        assert os.path.getsize(path) < torn_size          # partial frame was truncated
+        assert os.path.getsize(path) < torn_size          # the unfinished record was removed
         log.append(step=3, time=3.0, pH=7.0, states=[1, 1])
 
     records = loadLog(path, statesAsDict=False)["records"]
@@ -158,20 +158,20 @@ def test_io_crash_recovery_truncates_partial_record(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# io.py edge cases: empty/degenerate logs, reopen/overwrite, corruption, and the
-# validation + framing boundaries the crash-safe format rests on.
+# io.py edge cases: empty logs, reopening and overwriting, damage, and the limits of validation and
+# record layout
 # ---------------------------------------------------------------------------
 
 def _header1():
-    """A single-residue (2-state) header, for the value-validation edge tests."""
+    """Return a header with a single residue of 2 states, for the tests of value validation."""
     return _header(residues={
         "0": {"name": "AS4", "chain": "A", "resSeq": 1, "possible_states": [0, 1]},
     })
 
 
 def test_empty_log_has_header_but_no_records(tmp_path):
-    # A log created and closed without appending: header intact, zero records, and the
-    # readers agree there is nothing to iterate.
+    # A log that is closed without any append has an intact header and no records, and both readers
+    # find nothing to iterate over.
     path = str(tmp_path / "empty.logbin")
     CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False).close()
 
@@ -182,9 +182,9 @@ def test_empty_log_has_header_but_no_records(tmp_path):
 
 
 def test_zero_residue_log_roundtrips(tmp_path):
-    # A system with no titratable sites: the header carries no residues and each record's
-    # state vector is empty. The format must still round-trip (step/time/pH with empty state),
-    # accepting the empty vector in both list and dict form.
+    # In a system without titratable sites the header has no residues, and the states of each record
+    # are empty. Step, time and pH must still survive a round trip. Empty states are accepted both
+    # as a list and as a dict.
     path = str(tmp_path / "zero.logbin")
     with CpHMDLogWriter.create(path, _header(residues={}), overwrite=True, sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[])
@@ -197,7 +197,7 @@ def test_zero_residue_log_roundtrips(tmp_path):
 
 
 def test_create_without_overwrite_on_existing_file_raises(tmp_path):
-    # Exclusive create ("xb"): a second create without overwrite must not clobber the file.
+    # Without overwrite=True a second create must not replace the file.
     path = str(tmp_path / "exists.logbin")
     CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False).close()
     with pytest.raises(FileExistsError):
@@ -205,14 +205,14 @@ def test_create_without_overwrite_on_existing_file_raises(tmp_path):
 
 
 def test_open_existing_nonexistent_path_raises(tmp_path):
-    # Reopening a log that does not exist must fail cleanly (the file is opened to find the valid end).
+    # Reopening a log that does not exist raises an error. The file is opened to find its valid end.
     with pytest.raises(FileNotFoundError):
         CpHMDLogWriter.openExisting(str(tmp_path / "does_not_exist.logbin"))
 
 
 def test_create_overwrite_replaces_existing_log(tmp_path):
-    # Overwriting a longer existing log with a fresh (shorter) header must leave no trace of
-    # the old records: the new log is a new file, not a partial overlay.
+    # A longer log is overwritten with a new header, which is shorter. Nothing of the old records
+    # may remain, because the new log is a new file.
     path = str(tmp_path / "replace.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
         for i in range(5):
@@ -230,8 +230,8 @@ def test_create_overwrite_replaces_existing_log(tmp_path):
 
 
 def test_open_existing_reopen_and_append(tmp_path):
-    # The documented resume flow: reopen a cleanly-closed log and append more; every record
-    # survives, in order.
+    # Resuming as documented: a log that was closed normally is reopened and appended to. All
+    # records are kept, in order.
     path = str(tmp_path / "reopen.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
@@ -246,8 +246,8 @@ def test_open_existing_reopen_and_append(tmp_path):
 
 
 def test_open_existing_recover_false_is_nondestructive_on_clean_log(tmp_path):
-    # recover=False seeks to the raw end instead of scan-truncating; on a clean log it must
-    # append without dropping anything.
+    # With recover=False the writer does not scan the log and goes to the end of the file. On an
+    # intact log, appending then removes nothing.
     path = str(tmp_path / "norecover.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
@@ -256,19 +256,20 @@ def test_open_existing_recover_false_is_nondestructive_on_clean_log(tmp_path):
     with CpHMDLogWriter.openExisting(path, sync=False, recover=False) as log:
         log.append(step=2, time=2.0, pH=7.0, states=[1, 1])
 
-    assert os.path.getsize(path) > size_before          # appended at the end, nothing truncated
+    assert os.path.getsize(path) > size_before          # appended at the end, nothing was removed
     records = loadLog(path, statesAsDict=False)["records"]
     assert [r["step"] for r in records] == [1, 2]
 
 
 @pytest.mark.parametrize("offset, match", [
-    (0, "magic"),                       # first magic byte
-    (8, "Unsupported version"),         # version field
-    (20, "CRC"),                        # first header-payload byte -> CRC mismatch
+    (0, "magic"),                       # first byte of the magic
+    (8, "Unsupported version"),         # the version field
+    (20, "CRC"),                        # first byte of the header payload, so the CRC does not match
 ])
 def test_corrupt_header_rejected(tmp_path, offset, match):
-    # Flipping a byte in the magic, version, or payload must be caught on read, before any
-    # record is returned. The header CRC guards the payload; magic/version are checked first.
+    # A changed byte in the magic, the version or the payload must be detected when the header is
+    # read, before any record is returned. The header CRC protects the payload. The magic and the
+    # version are checked first.
     path = str(tmp_path / "corrupt_hdr.logbin")
     CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False).close()
 
@@ -283,28 +284,28 @@ def test_corrupt_header_rejected(tmp_path, offset, match):
 
 
 def test_record_crc_corruption_lenient_stops_strict_raises(tmp_path):
-    # Corrupt the LAST record's stored CRC (the 4 bytes just before its DONE marker). Lenient
-    # reads return the good prefix and stop; strict reads raise.
+    # Damage the stored CRC of the last record, which is in the 4 bytes before its commit marker. A
+    # lenient read returns the records before it and stops. A strict read raises.
     path = str(tmp_path / "rec_crc.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
         log.append(step=2, time=2.0, pH=7.0, states=[1, 1])
 
     with open(path, "r+b") as f:
-        f.seek(-8, os.SEEK_END)             # CRC := bytes[-8:-4], commit := bytes[-4:]
+        f.seek(-8, os.SEEK_END)             # the CRC is bytes[-8:-4], the commit marker bytes[-4:]
         original = f.read(1)
         f.seek(-8, os.SEEK_END)
         f.write(bytes([original[0] ^ 0xFF]))
 
     lenient = loadLog(path, statesAsDict=False)["records"]
-    assert [r["step"] for r in lenient] == [1]              # good record kept, corrupt one dropped
+    assert [r["step"] for r in lenient] == [1]              # the good record is kept, the damaged one is dropped
     with pytest.raises(ValueError, match="CRC"):
         loadLog(path, strict=True)
 
 
 def test_truncated_trailing_record_strict_raises_lenient_stops(tmp_path):
-    # A torn trailing frame with a correct length prefix but a truncated payload: lenient
-    # reads ignore it, strict reads raise.
+    # The last record has a correct length but its payload is cut short. A lenient read ignores it
+    # and a strict read raises.
     path = str(tmp_path / "torn_strict.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[0, 1])
@@ -312,8 +313,8 @@ def test_truncated_trailing_record_strict_raises_lenient_stops(tmp_path):
     payload_len = RECORD_FIXED.size + U64.size + 2 * 2      # 2 residues
     with open(path, "ab") as f:
         f.write(REC_MAGIC)
-        f.write(U64.pack(payload_len))                      # correct length...
-        f.write(b"\x00\x00")                                # ...but far short of the payload
+        f.write(U64.pack(payload_len))                      # a correct length
+        f.write(b"\x00\x00")                                # but far less than the payload
 
     lenient = loadLog(path, statesAsDict=False)["records"]
     assert [r["step"] for r in lenient] == [1]
@@ -322,16 +323,17 @@ def test_truncated_trailing_record_strict_raises_lenient_stops(tmp_path):
 
 
 def test_corrupt_record_commit_marker_lenient_stops_strict_raises(tmp_path):
-    # The LAST record is fully written but its DONE commit marker (final 4 bytes) is overwritten with
-    # a present-but-wrong value, so the record was never committed: lenient reads drop it, strict raise.
+    # The last record is written completely, but its commit marker (the last 4 bytes) is overwritten
+    # with a wrong value. The record was therefore never committed. A lenient read drops it and a
+    # strict read raises.
     path = str(tmp_path / "rec_commit.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
         log.append(step=2, time=2.0, pH=7.0, states=[1, 1])
 
     with open(path, "r+b") as f:
-        f.seek(-4, os.SEEK_END)             # the trailing REC_COMMIT ("DONE") marker
-        f.write(b"XXXX")                    # 4 bytes, present but not "DONE"
+        f.seek(-4, os.SEEK_END)             # the commit marker "DONE" (REC_COMMIT)
+        f.write(b"XXXX")                    # 4 bytes that are not "DONE"
 
     lenient = loadLog(path, statesAsDict=False)["records"]
     assert [r["step"] for r in lenient] == [1]              # the uncommitted record is dropped
@@ -340,8 +342,10 @@ def test_corrupt_record_commit_marker_lenient_stops_strict_raises(tmp_path):
 
 
 def _layout_sizes(tmp_path):
-    """(header_size, record_size) for the default 2-residue header, measured on disk so the
-    torn-frame offsets below do not hard-code the binary layout."""
+    """Return (header_size, record_size) for the default header with 2 residues.
+
+    The sizes are measured on disk, so the offsets of the cut records below do not depend on a
+    hard-coded binary layout."""
     hdr = str(tmp_path / "_probe_hdr.logbin")
     CpHMDLogWriter.create(hdr, _header(), overwrite=True, sync=False).close()
     header_size = os.path.getsize(hdr)
@@ -352,10 +356,10 @@ def _layout_sizes(tmp_path):
 
 
 def test_open_existing_crc_recovery_finds_a_bitrotted_record(tmp_path):
-    # A COMMITTED record whose payload has silently bit-rotted (framing, declared length and
-    # commit marker all still valid -- only the stored CRC no longer matches). The recovery scan
-    # must detect it; one that is asked to look at the framing alone cannot see it. The existing
-    # record-CRC test only exercises the *reader*.
+    # A byte in the payload of a committed record has changed on disk. The layout, the declared
+    # length and the commit marker are still valid, and only the stored CRC no longer matches. The
+    # recovery scan must detect this, which it cannot if it checks only the layout. The other test
+    # of the record CRC covers only the reader.
     header_size, record_size = _layout_sizes(tmp_path)
     path = str(tmp_path / "bitrot.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
@@ -363,7 +367,7 @@ def test_open_existing_crc_recovery_finds_a_bitrotted_record(tmp_path):
             log.append(step=step, time=float(step), pH=7.0, states=[step % 2, step % 3])
     assert os.path.getsize(path) == header_size + 3 * record_size
 
-    # Bit-rot the first payload byte of one record (leaves magic/length/commit intact).
+    # Change the first payload byte of one record. Magic, length and commit marker stay intact.
     def rot(index):
         with open(path, "r+b") as f:
             f.seek(header_size + index * record_size + len(REC_MAGIC) + U64.size)
@@ -372,28 +376,30 @@ def test_open_existing_crc_recovery_finds_a_bitrotted_record(tmp_path):
             f.write(bytes([byte[0] ^ 0xFF]))
     rot(2)
 
-    # Framing-only recovery keeps all three frames (it never checks the CRC).
+    # Recovery without the CRC check keeps all three records.
     with CpHMDLogWriter.openExisting(path, sync=False, recover=True, checkCRCOnRecover=False):
         pass
     assert os.path.getsize(path) == header_size + 3 * record_size
 
-    # CRC-aware recovery detects the bit-rot and truncates the last record.
+    # Recovery with the CRC check detects the damage and removes the last record.
     with CpHMDLogWriter.openExisting(path, sync=False) as log:
         assert os.path.getsize(path) == header_size + 2 * record_size
         log.append(step=99, time=99.0, pH=7.0, states=[1, 0])
     assert [r["step"] for r in loadLog(path, statesAsDict=False)["records"]] == [0, 1, 99]
 
-    # Before whole records it is not the end of a killed job, and cutting there would take those with it.
+    # Damage that is followed by whole records was not left by a killed job. Cutting the log there
+    # would remove those records too.
     rot(1)
     with open(path, "rb") as f:
         before = f.read()
-    with pytest.raises(ValueError, match=f"is damaged at byte {header_size + record_size}, and to continue it would cut off"):
+    with pytest.raises(ValueError, match=rf"is damaged at byte {header_size + record_size}, but there are complete records after this position\. "
+                                         rf"Continuing the log would delete them"):
         CpHMDLogWriter.openExisting(path, sync=False)
     with open(path, "rb") as f:
         assert f.read() == before
 
 
-def test_a_log_that_is_damaged_before_whole_records_is_not_read_as_a_short_one(tmp_path, recwarn):
+def test_damage_before_whole_records_is_an_error(tmp_path, recwarn):
     header_size, record_size = _layout_sizes(tmp_path)
     log_file = tmp_path / "damaged.logbin"
     path = str(log_file)
@@ -404,39 +410,43 @@ def test_a_log_that_is_damaged_before_whole_records_is_not_read_as_a_short_one(t
 
     readers = lambda: loadLog(path)["records"], lambda: list(iterRecords(path))
 
-    # What a killed job leaves at the end is a part of a record: nothing is said of it.
+    # A killed job leaves part of a record at the end. This gives no warning.
     log_file.write_bytes(whole[:-3])
     assert [[r["step"] for r in read()] for read in readers] == [[0, 1, 2, 3]] * 2
     CpHMDLogWriter.openExisting(path, sync=False).close()
     assert os.path.getsize(path) == header_size + 4 * record_size and not recwarn
-    # A block of zeros in the middle, as a failing disk leaves one.
+    # A block of zeros in the middle, as a failing disk can leave it.
     hole = header_size + 2 * record_size
     log_file.write_bytes(whole[:hole + 4] + bytes(record_size) + whole[hole + record_size + 4:])
     for read in readers:
-        with pytest.warns(UserWarning, match=r"damaged\.logbin' is damaged at its record 2\. It was read up to there, and "
-                                             r"the records behind that place are left out\.$") as said:
+        with pytest.warns(UserWarning, match=r"damaged\.logbin' is damaged at record 2\. The records before this position were read, and the rest "
+                                             r"is left out\.$") as said:
             assert [r["step"] for r in read()] == [0, 1]
         assert len(said) == 1 and not said[0].filename.startswith(os.path.dirname(cph_io.__file__))   # the caller's line
-    with pytest.raises(ValueError, match=r"Move it away and begin another log\. The two are analyzed together\."):
+    with pytest.raises(ValueError, match=r"Move the log away and start another one\. The two can be analyzed together\."):
         CpHMDLogWriter.openExisting(path, sync=False)
     with pytest.raises((EOFError, ValueError)):
         loadLog(path, strict=True)
-    # The whole records need not stand where they were: some bytes are lost, or a part of a record is before them.
+    # The whole records after the damage may also be shifted, because some bytes are missing or part
+    # of a record comes before them.
     for content in (whole[:hole] + whole[hole + 7:], whole[:hole + 9] + whole[hole:],
                     whole[:hole + 9] + whole[hole:hole + 11] + whole[-record_size:]):
         log_file.write_bytes(content)
-        with pytest.warns(UserWarning, match=r"is damaged at its record 2\."):
+        with pytest.warns(UserWarning, match=r"is damaged at record 2\."):
             assert [r["step"] for r in loadLog(path)["records"]] == [0, 1]
-        with pytest.raises(ValueError, match=f"is damaged at byte {hole}, and to continue it would cut off"):
+        with pytest.raises(ValueError, match=rf"is damaged at byte {hole}, but there are complete records after this position\. Continuing the log "
+                                             rf"would delete them"):
             CpHMDLogWriter.openExisting(path, sync=False)
         assert log_file.read_bytes() == content
 
 
 def _torn_frame_offsets(record_size):
-    """Truncation offsets (bytes into the 2nd record) that land inside each reader field, so a
-    strict read raises at that boundary and a lenient read stops after the good first record."""
+    """Return cut positions inside the 2nd record, one in each field that the reader reads.
+
+    The positions are in bytes from the start of the record. A strict read raises at each of them,
+    and a lenient read stops after the first record."""
     m, length, fixed = len(REC_MAGIC), U64.size, RECORD_FIXED.size
-    payload_len = fixed + length + 2 * 2                              # 2-residue record payload
+    payload_len = fixed + length + 2 * 2                              # payload of a record with 2 residues
     return {
         "incomplete length":       m + 3,
         "incomplete fixed fields": m + length + 2,
@@ -449,8 +459,8 @@ def _torn_frame_offsets(record_size):
 
 @pytest.mark.parametrize("boundary", list(_torn_frame_offsets(0)))
 def test_reader_torn_frame_boundaries_strict_vs_lenient(tmp_path, boundary):
-    # Walk every torn-frame boundary of the record reader: truncate the 2nd record partway into a
-    # given field; a lenient read returns the good prefix and stops, a strict read raises.
+    # Cut the 2nd record inside each field that the reader reads. A lenient read returns the first
+    # record and stops, and a strict read raises.
     header_size, record_size = _layout_sizes(tmp_path)
     path = str(tmp_path / "torn_walk.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
@@ -467,7 +477,8 @@ def test_reader_torn_frame_boundaries_strict_vs_lenient(tmp_path, boundary):
 
 
 def test_reader_bad_record_magic_strict_raises_lenient_stops(tmp_path):
-    # A full-length but wrong record magic after a good record: lenient stops, strict raises.
+    # A record magic of the full length but with wrong bytes follows a good record. A lenient read
+    # stops and a strict read raises.
     path = str(tmp_path / "bad_magic.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
@@ -479,7 +490,8 @@ def test_reader_bad_record_magic_strict_raises_lenient_stops(tmp_path):
 
 
 def test_reader_wrong_payload_length_strict_raises_lenient_stops(tmp_path):
-    # Valid magic but an impossible declared payload length: lenient stops, strict raises.
+    # The magic is valid but the declared payload length is impossible. A lenient read stops and a
+    # strict read raises.
     path = str(tmp_path / "bad_len.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
@@ -492,12 +504,12 @@ def test_reader_wrong_payload_length_strict_raises_lenient_stops(tmp_path):
 
 
 def test_corrupt_header_commit_marker_rejected(tmp_path):
-    # The header CRC covers only the payload; the trailing commit marker is a separate integrity
-    # check. Corrupt its last byte (past the CRC) and the header must be rejected on read.
+    # The header CRC covers only the payload, and the commit marker at the end is a separate check.
+    # Damage its last byte, which is after the CRC. Reading the header must then fail.
     path = str(tmp_path / "bad_hdr_commit.logbin")
     CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False).close()
     with open(path, "r+b") as f:
-        f.seek(-1, os.SEEK_END)                                      # last byte is the commit marker's
+        f.seek(-1, os.SEEK_END)                                      # the last byte of the commit marker
         last = f.read(1)
         f.seek(-1, os.SEEK_END)
         f.write(bytes([last[0] ^ 0xFF]))
@@ -505,28 +517,28 @@ def test_corrupt_header_commit_marker_rejected(tmp_path):
         readHeader(path)
 
 
-def test_insertion_codes_and_the_sorting_are_kept_in_the_header(tmp_path):
+def test_header_keeps_insertion_codes_and_sorted_flag(tmp_path):
     residues = _header()["residues"]
     with_code = {"0": {**residues["0"], "insertionCode": "A"}, "1": residues["1"]}
     header, ids = _decode_header_payload(_encode_header_payload(_header(residues=with_code, sortedByPH=True)))
     assert ids == ["0", "1"] and header["sortedByPH"] is True
     assert [residue["insertionCode"] for residue in header["residues"].values()] == ["A", ""]
     assert header["residues"]["0"] == {**with_code["0"], "protonCounts": None}
-    # A log that has neither is written as it was before there were any.
+    # A log without insertion codes and without sorting has the same bytes as before these existed.
     plain = _encode_header_payload(_header())
     assert plain == _encode_header_payload(_header(residues={key: {**own, "insertionCode": ""} for key, own in residues.items()},
                                                    sortedByPH=False))
     assert _decode_header_payload(plain)[0]["sortedByPH"] is False and b"{" not in plain
 
 
-def test_the_protons_of_each_state_are_kept_in_the_header():
+def test_header_keeps_proton_counts_of_states():
     residues = _header()["residues"]
     with_counts = {"0": residues["0"], "1": {**residues["1"], "protonCounts": [2, 1, 1]}}
     header, _ = _decode_header_payload(_encode_header_payload(_header(residues=with_counts)))
     assert [residue["protonCounts"] for residue in header["residues"].values()] == [None, [2, 1, 1]]
-    with pytest.raises(ValueError, match="Residue 1 has 3 states, and protonCounts for 2"):
+    with pytest.raises(ValueError, match="Residue 1 has 3 states, but protonCounts has 2"):
         _encode_header_payload(_header(residues={"0": residues["0"], "1": {**residues["1"], "protonCounts": [2, 1]}}))
-    # A log from before they were kept is of the same residues, one with other numbers is not.
+    # A log without proton counts matches the same residues. A log with other counts does not.
     older, other = _decode_header_payload(_encode_header_payload(_header()))[0], _header(residues={**with_counts, "1": {**with_counts["1"], "protonCounts": [1, 0, 0]}})
     other = _decode_header_payload(_encode_header_payload(other))[0]
     tables = [own["residues"] for own in (header, older, other)]
@@ -537,26 +549,26 @@ def test_the_protons_of_each_state_are_kept_in_the_header():
 
 
 def test_decode_header_payload_rejects_trailing_bytes():
-    # After the residue table is decoded, any leftover payload bytes signal a malformed header.
+    # Bytes left over after the residue table mean that the header is malformed.
     payload = _encode_header_payload(_header())
-    _decode_header_payload(payload)                                  # the clean payload decodes
+    _decode_header_payload(payload)                                  # the unchanged payload is decoded
     with pytest.raises(ValueError, match="trailing bytes"):
         _decode_header_payload(payload + b"\x00")
 
 
 @pytest.mark.parametrize("states, exc", [
-    ({}, KeyError),                     # dict missing the residue
-    ({"9": 0}, KeyError),               # dict keyed on a residue not in the header
-    ([], ValueError),                   # dense vector too short
-    ([0, 1], ValueError),               # dense vector too long (header has 1 residue)
-    (5, TypeError),                     # neither mapping nor sequence
-    ("0", TypeError),                   # a str is not an accepted state container
+    ({}, KeyError),                     # dict without the residue
+    ({"9": 0}, KeyError),               # dict with a residue that is not in the header
+    ([], ValueError),                   # list too short
+    ([0, 1], ValueError),               # list too long (the header has 1 residue)
+    (5, TypeError),                     # neither a mapping nor a sequence
+    ("0", TypeError),                   # a str is not accepted for the states
     ([40000], ValueError),             # state index above the int16 range
     ([-40000], ValueError),            # state index below the int16 range
 ])
 def test_invalid_states_rejected(tmp_path, states, exc):
-    # append validates the state argument against the header residues (presence, length, type,
-    # and int16 range) before writing anything.
+    # append() checks the states against the residues of the header before it writes anything: that
+    # no residue is missing, and the length, the type and the int16 range.
     path = str(tmp_path / "bad_states.logbin")
     with CpHMDLogWriter.create(path, _header1(), overwrite=True, sync=False) as log:
         with pytest.raises(exc):
@@ -564,7 +576,8 @@ def test_invalid_states_rejected(tmp_path, states, exc):
 
 
 def test_state_index_at_int16_bounds_roundtrips(tmp_path):
-    # The signed-int16 storage means the extreme in-range indices must survive a round-trip.
+    # States are stored as signed int16, so the largest and smallest values must survive a round
+    # trip.
     path = str(tmp_path / "bounds.logbin")
     with CpHMDLogWriter.create(path, _header1(), overwrite=True, sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[32767])
@@ -575,7 +588,7 @@ def test_state_index_at_int16_bounds_roundtrips(tmp_path):
 
 
 def test_append_after_close_raises(tmp_path):
-    # A closed writer must refuse further appends rather than write past a synced/closed file.
+    # A closed writer must not accept another record.
     path = str(tmp_path / "closed.logbin")
     log = CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False)
     log.close()
@@ -584,45 +597,46 @@ def test_append_after_close_raises(tmp_path):
 
 
 @pytest.mark.parametrize("sync", [False, True])
-def test_a_writer_refuses_a_log_that_another_writer_has_changed(tmp_path, sync):
-    # Every writer has a place of its own in the file, so two of them write over each other's
-    # records. The one that finds the file longer or shorter than it left it stops.
+def test_writer_refuses_log_changed_by_another_writer(tmp_path, sync):
+    # Every writer has its own position in the file, so two writers overwrite each other's records.
+    # A writer stops if the file is longer or shorter than it left it.
     path = str(tmp_path / "shared.logbin")
     first = CpHMDLogWriter.create(path, _header(), sync=sync)
     first.append(step=1, time=1.0, pH=7.0, states=[0, 0])
     first.flush()
-    second = CpHMDLogWriter.openExisting(path, sync=sync)    # stands after the record of step 1
+    second = CpHMDLogWriter.openExisting(path, sync=sync)    # its position is after the record of step 1
     second.append(step=2, time=2.0, pH=7.0, states=[1, 1])
     second.flush()
-    with pytest.raises(RuntimeError, match="shared.logbin' is .* bytes long, and this writer left it at"):
+    with pytest.raises(RuntimeError, match=r"shared\.logbin' has.*bytes, but this writer left it with"):
         first.append(step=3, time=3.0, pH=7.0, states=[0, 2])
-    with pytest.raises(RuntimeError, match="This writer writes nothing more"):
-        first.append(step=3, time=3.0, pH=7.0, states=[0, 2])   # and not when it is asked again
+    with pytest.raises(RuntimeError, match="This writer stops writing"):
+        first.append(step=3, time=3.0, pH=7.0, states=[0, 2])   # it is refused again on a second try
     first.close()
-    second.append(step=4, time=4.0, pH=7.0, states=[1, 0])   # alone again, the other goes on
+    second.append(step=4, time=4.0, pH=7.0, states=[1, 0])   # the other writer is now alone and continues
     second.close()
     assert [r["step"] for r in loadLog(path)["records"]] == [1, 2, 4]
 
-    # A file cut under its writer (emptied from a shell, say) is refused the same way.
+    # A file that is shortened while a writer has it open is refused in the same way, for example if
+    # it is emptied from a shell.
     log = CpHMDLogWriter.create(path, _header(), overwrite=True, sync=sync)
     log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
     log.flush()
     with open(path, "r+b") as handle:
         handle.truncate(os.path.getsize(path) - 3)
-    with pytest.raises(RuntimeError, match="something else has written to it or cut it"):
+    with pytest.raises(RuntimeError, match="Something else has written to it or shortened it"):
         log.append(step=2, time=2.0, pH=7.0, states=[0, 0])
     log.close()
 
 
-def test_a_refused_writer_does_not_write_what_it_had_buffered_either(tmp_path):
-    # Without a flush a record waits in its writer's buffer, and closing the writer would put it
-    # where the writer stands: over the record the other one wrote there in the meantime.
+def test_refused_writer_does_not_write_its_buffer(tmp_path):
+    # Without a flush a record stays in the buffer of its writer. Closing that writer would write it
+    # at the writer's position, over the record that the other writer put there in the meantime.
     path = str(tmp_path / "shared.logbin")
     first = CpHMDLogWriter.create(path, _header(), sync=False)
-    first.append(step=1, time=1.0, pH=7.0, states=[0, 0])    # waits in the first writer's buffer
+    first.append(step=1, time=1.0, pH=7.0, states=[0, 0])    # stays in the buffer of the first writer
     second = CpHMDLogWriter.openExisting(path, sync=False)
     second.append(step=2, time=2.0, pH=7.0, states=[1, 1])
-    second.flush()                                           # on disk, where step 1 would go
+    second.flush()                                           # written to disk, where step 1 would go
     with pytest.raises(RuntimeError, match="Two writers on one log"):
         first.append(step=3, time=3.0, pH=7.0, states=[0, 2])
     first.flush()
@@ -633,14 +647,14 @@ def test_a_refused_writer_does_not_write_what_it_had_buffered_either(tmp_path):
                                                                              (4, {"0": 1, "1": 0})]
 
 
-def test_a_writer_that_is_alone_is_never_refused(tmp_path):
-    # Whatever lies in its buffer and whenever that is handed over: many records, flushed at odd
-    # moments or not at all, written through a link, and read by others on the way.
+def test_single_writer_is_never_refused(tmp_path):
+    # Many records are written through a symbolic link, with flushes at irregular points or none,
+    # while another reader reads the log. The content must be right however the buffer is emptied.
     target = tmp_path / "long.logbin"
     link = tmp_path / "link.logbin"
     link.symlink_to(target)
     with CpHMDLogWriter.create(str(link), _header(), overwrite=True, sync=False) as log:
-        for step in range(3000):                              # several buffers full
+        for step in range(3000):                              # enough to fill the buffer several times
             log.append(step=step, time=0.0, pH=7.0, states=[step % 2, step % 3])
             if step % 700 == 0:
                 log.flush()
@@ -651,18 +665,18 @@ def test_a_writer_that_is_alone_is_never_refused(tmp_path):
 
 
 def test_int_keyed_states_dict_roundtrips(tmp_path):
-    # Residue ids are numeric strings in the header; a caller keying its states dict by int
-    # must still resolve (the int-key fallback in _get_state_value).
+    # The header stores residue ids as strings of numbers. A dict of states with int keys must also
+    # work (the fallback for int keys in _get_state_value).
     path = str(tmp_path / "intkeys.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
-        log.append(step=1, time=1.0, pH=7.0, states={0: 1, 1: 2})   # int keys, not "0"/"1"
+        log.append(step=1, time=1.0, pH=7.0, states={0: 1, 1: 2})   # int keys instead of "0" and "1"
 
     rec = loadLog(path, statesAsDict=True)["records"][0]
     assert rec["states"] == {"0": 1, "1": 2}
 
 
 def test_append_record_matches_append(tmp_path):
-    # The appendRecord dict adapter writes the same frame as the keyword append.
+    # appendRecord takes a dict and writes the same record as append with keywords.
     path = str(tmp_path / "adapter.logbin")
     with CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False) as log:
         log.appendRecord({"step": 7, "time": 3.5, "pH": 6.2, "states": {"0": 1, "1": 0}})
@@ -673,7 +687,8 @@ def test_append_record_matches_append(tmp_path):
 
 
 def test_sync_true_roundtrips(tmp_path):
-    # The other tests use sync=False for speed; exercise the default fsync-every-record path.
+    # The other tests use sync=False to be fast. This one uses the default, with an fsync after
+    # every record.
     path = str(tmp_path / "synced.logbin")
     with CpHMDLogWriter.create(path, _header(), sync=True) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[1, 2])
@@ -682,9 +697,9 @@ def test_sync_true_roundtrips(tmp_path):
 
 
 def test_flush_makes_records_readable_while_the_log_is_open(tmp_path):
-    # With sync=False a record waits in the writer's buffer; a reader (or a process killed right
-    # after) sees it only once flushed. FrameLogReporter relies on this to keep log and
-    # trajectory in step without paying for an fsync per frame.
+    # With sync=False a record stays in the buffer of the writer. A reader sees it only after a
+    # flush, and it is lost if the process is killed before that. FrameLogReporter relies on flush
+    # to keep the log in step with the trajectory without an fsync for every frame.
     path = str(tmp_path / "open.logbin")
     log = CpHMDLogWriter.create(path, _header(), sync=False)
     log.append(step=1, time=0.002, pH=7.0, states=[1, 2])
@@ -695,12 +710,13 @@ def test_flush_makes_records_readable_while_the_log_is_open(tmp_path):
     log.flush()
     assert [r["step"] for r in iterRecords(path)] == [1, 2]
     log.close()
-    log.flush()                                           # a no-op once closed
+    log.flush()                                           # does nothing once the log is closed
     assert len(loadLog(path)["records"]) == 2
 
 
-def test_frame_logs_are_told_from_protonation_logs_by_their_format(tmp_path):
-    # The strings are written into every log: changing one orphans the logs that hold the other.
+def test_format_distinguishes_frame_and_protonation_logs(tmp_path):
+    # These strings are written into every log. If one is changed, existing logs are no longer
+    # recognized.
     assert PROTONATION_LOG_FORMAT == "CpHMD_protonation_states_v1"
     assert FRAME_LOG_FORMAT == "CpHMD_trajectory_frames_v1"
     sweeps, frames = str(tmp_path / "run.pro"), str(tmp_path / "run.frames.pro")
@@ -711,8 +727,8 @@ def test_frame_logs_are_told_from_protonation_logs_by_their_format(tmp_path):
 
 
 def test_a_record_without_a_ph_marks_an_unknown_frame(tmp_path):
-    # The placeholder FrameLogReporter writes for a frame it has no record of: it round-trips,
-    # keeps its place among the records, and is recognized by its pH alone.
+    # FrameLogReporter writes a placeholder for a frame that has no record. It survives a round
+    # trip, keeps its place among the records, and is recognized by its pH alone.
     path = str(tmp_path / "run.frames.pro")
     with CpHMDLogWriter.create(path, _header(format=FRAME_LOG_FORMAT), sync=False) as log:
         log.append(step=5, time=0.01, pH=4.0, states=[1, 2])
@@ -725,17 +741,17 @@ def test_a_record_without_a_ph_marks_an_unknown_frame(tmp_path):
 
 
 def test_multichunk_state_vector_and_possible_states_roundtrip(tmp_path, monkeypatch):
-    # Shrink the chunk size so both int16-array paths span several chunks: the CRC'd record
-    # state vector (10 > 4) and the plain possible_states array (9 > 4). A miscounted chunk or
-    # a CRC not carried across chunks would corrupt the read; the exact round-trip proves it.
+    # Use a small chunk size, so that both int16 arrays span several chunks. These are the states of
+    # a record, which have a CRC (10 > 4), and possible_states, which has none (9 > 4). A wrong
+    # chunk count, or a CRC that is not carried over between chunks, would corrupt the data.
     monkeypatch.setattr(cph_io, "CHUNK_ITEMS", 4)
 
     residues = {
         str(i): {"name": "AS4", "chain": "A", "resSeq": i, "possible_states": [0, 1]}
         for i in range(10)
     }
-    residues["0"]["possible_states"] = list(range(9))       # crosses the non-CRC array path
-    states = [i % 2 for i in range(10)]                     # crosses the CRC array path
+    residues["0"]["possible_states"] = list(range(9))       # read without a CRC
+    states = [i % 2 for i in range(10)]                     # read with a CRC
 
     path = str(tmp_path / "chunks.logbin")
     with CpHMDLogWriter.create(path, _header(residues=residues), overwrite=True, sync=False) as log:
@@ -746,22 +762,23 @@ def test_multichunk_state_vector_and_possible_states_roundtrip(tmp_path, monkeyp
     assert decoded["records"][0]["states"] == states
 
 
-def test_a_writer_whose_log_was_removed_or_replaced_is_refused(tmp_path):
-    # A removed file keeps its length and takes what is written to it, into nothing: what tells
-    # is that it has no name left.
+def test_writer_of_removed_or_replaced_log_is_refused(tmp_path):
+    # A removed file keeps its length and still accepts data, which is then lost. The writer detects
+    # this because the file has no name anymore.
     path = str(tmp_path / "gone.logbin")
     log = CpHMDLogWriter.create(path, _header(), sync=False)
     log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
     log.flush()
     os.remove(path)
-    with pytest.raises(RuntimeError, match="gone.logbin' has been removed since this writer opened it"):
+    with pytest.raises(RuntimeError, match=r"gone\.logbin' was removed after this writer had opened it"):
         log.append(step=2, time=2.0, pH=7.0, states=[0, 0])
-    with pytest.raises(RuntimeError, match="This writer writes nothing more"):
+    with pytest.raises(RuntimeError, match="This writer stops writing"):
         log.append(step=2, time=2.0, pH=7.0, states=[0, 0])
     log.close()
     assert not os.path.exists(path)
 
-    # Another log made in its place, as long as the first writer's own: the length says nothing.
+    # Another log is created at the same path, with the same length as the file of the first writer.
+    # The length alone does not show the change.
     first = CpHMDLogWriter.create(path, _header(), sync=False)
     first.append(step=1, time=1.0, pH=7.0, states=[0, 0])
     first.flush()
@@ -777,7 +794,8 @@ def test_a_writer_whose_log_was_removed_or_replaced_is_refused(tmp_path):
     second.close()
     assert [r["step"] for r in loadLog(path)["records"]] == [10, 11]
 
-    # A file that had no name when its writer got it (a temporary file) is written as it is.
+    # A file that already had no name when the writer got it, such as a temporary file, is written
+    # normally.
     import tempfile
     with tempfile.TemporaryFile(dir=tmp_path) as handle:
         handle.write(open(path, "rb").read())
@@ -787,28 +805,28 @@ def test_a_writer_whose_log_was_removed_or_replaced_is_refused(tmp_path):
         assert handle.tell() > os.path.getsize(path)
 
 
-def test_a_writer_follows_its_file_and_not_its_name(tmp_path):
-    # A log that is renamed while it is written is written on, under its new name. What is then
-    # put where it was is another file, and its length says nothing of this one.
+def test_writer_keeps_writing_to_renamed_log(tmp_path):
+    # A log that is renamed while it is written is still written, under its new name. A file that is
+    # then put at the old path is a different file, and its length does not matter to this writer.
     path, kept = str(tmp_path / "run.logbin"), str(tmp_path / "kept.logbin")
     log = CpHMDLogWriter.create(path, _header(), sync=False)
     log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
     log.flush()
     os.rename(path, kept)
-    log.append(step=2, time=2.0, pH=7.0, states=[0, 0])    # nothing stands where it was
+    log.append(step=2, time=2.0, pH=7.0, states=[0, 0])    # no file at the old path
     log.flush()
     with open(path, "wb") as other:
         other.write(b"something else")
-    log.append(step=3, time=3.0, pH=7.0, states=[0, 0])    # another file stands there
+    log.append(step=3, time=3.0, pH=7.0, states=[0, 0])    # another file at the old path
     log.close()
     assert [r["step"] for r in loadLog(kept)["records"]] == [1, 2, 3]
     assert open(path, "rb").read() == b"something else"
 
 
-def test_records_that_wait_are_not_written_over_another_writers(tmp_path):
-    # With sync=False a record waits in its writer's buffer until a flush or the close, and two
-    # writers whose records all wait have seen nothing of each other when they append. The one
-    # that hands its records over second would put them over the first one's.
+def test_buffered_records_do_not_overwrite_other_writer(tmp_path):
+    # With sync=False records stay in the buffer until a flush or the close. Two writers may then
+    # both append without seeing each other. The one that writes its buffer second would overwrite
+    # the records of the first.
     path = str(tmp_path / "shared.logbin")
     first = CpHMDLogWriter.create(path, _header(), sync=False)
     second = CpHMDLogWriter.openExisting(path, sync=False)
@@ -820,10 +838,10 @@ def test_records_that_wait_are_not_written_over_another_writers(tmp_path):
     with pytest.raises(RuntimeError, match="Two writers on one log"):
         second.close()
     assert second.closed
-    second.close()                                           # closed all the same, and quiet now
+    second.close()                                           # closed anyway, and without another error
     assert [r["step"] for r in loadLog(path)["records"]] == [1, 2, 3]
 
-    # The same at a flush, after which the writer does nothing more.
+    # The same happens at a flush, after which the writer writes nothing more.
     first = CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False)
     second = CpHMDLogWriter.openExisting(path, sync=False)
     first.append(step=1, time=0.0, pH=7.0, states=[0, 0])
@@ -837,8 +855,9 @@ def test_records_that_wait_are_not_written_over_another_writers(tmp_path):
     first.close()
     assert [r["step"] for r in loadLog(path)["records"]] == [1, 2]
 
-    # A writer that holds nothing back is closed without a word, whatever became of its file:
-    # it does no harm, and the reporter that is kept while another continues its log is such a one.
+    # A writer with an empty buffer is closed without an error, whatever happened to its file,
+    # because it can do no harm. An example is a reporter that still exists while another one
+    # continues its log.
     idle = CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False)
     idle.append(step=1, time=0.0, pH=7.0, states=[0, 0])
     idle.flush()
@@ -849,13 +868,13 @@ def test_records_that_wait_are_not_written_over_another_writers(tmp_path):
     assert [r["step"] for r in loadLog(path)["records"]] == [1, 2]
 
 
-def test_a_refused_writer_needs_no_descriptor_to_drop_what_it_holds(tmp_path, monkeypatch):
-    # What waits in the buffer of a writer that is refused must not reach the file when the writer
-    # is closed. The file under the buffer is closed for that, which takes no descriptor (a process
-    # that has used up its own could not open another) and leaves none behind.
+def test_refused_writer_drops_buffer_without_descriptor(tmp_path, monkeypatch):
+    # The buffer of a refused writer must not reach the file when the writer is closed. For this,
+    # the file under the buffer is closed. This needs no new file descriptor, which a process
+    # without free descriptors could not open, and it leaves none open.
     path = str(tmp_path / "shared.logbin")
     first = CpHMDLogWriter.create(path, _header(), sync=False)
-    first.append(step=1, time=1.0, pH=7.0, states=[0, 0])    # waits
+    first.append(step=1, time=1.0, pH=7.0, states=[0, 0])    # stays in the buffer
     second = CpHMDLogWriter.openExisting(path, sync=False)
     second.append(step=2, time=2.0, pH=7.0, states=[1, 1])
     second.flush()
@@ -867,15 +886,16 @@ def test_a_refused_writer_needs_no_descriptor_to_drop_what_it_holds(tmp_path, mo
     with pytest.raises(RuntimeError, match="Two writers on one log"):
         first.append(step=3, time=3.0, pH=7.0, states=[0, 2])
     monkeypatch.undo()
-    assert first._file.closed                                # at once, not when the writer is closed
+    assert first._file.closed                                # closed immediately, not only with the writer
     first.close()
     second.close()
     assert [r["step"] for r in loadLog(path)["records"]] == [2]
 
 
-def test_a_new_log_is_not_made_over_a_file_that_is_there(tmp_path):
-    # Without overwrite a log is created only where there is none, also through a symbolic link:
-    # the link is written through if the file it points to does not exist, and refused if it does.
+def test_existing_file_is_not_replaced_without_overwrite(tmp_path):
+    # Without overwrite a log is created only if no file exists, also through a symbolic link. If
+    # the target of the link does not exist, the log is written through the link. If it exists, the
+    # log is refused.
     target, link = tmp_path / "target.logbin", tmp_path / "link.logbin"
     link.symlink_to(target)
     CpHMDLogWriter.create(str(link), _header(), sync=False).close()
@@ -883,24 +903,24 @@ def test_a_new_log_is_not_made_over_a_file_that_is_there(tmp_path):
     for path in (link, target):
         with pytest.raises(FileExistsError):
             CpHMDLogWriter.create(str(path), _header(), sync=False)
-    # What is no regular file is a file that is there, too: a device is written into only when
-    # the caller says so.
+    # A file that is not a regular file also counts as existing. A device is written to only if the
+    # caller asks for it.
     with pytest.raises(FileExistsError):
         CpHMDLogWriter.create(os.devnull, _header(), sync=False)
 
 
 @pytest.mark.parametrize("length", [2**64 - 1, 2**40, 10**6])
-def test_a_header_length_the_file_does_not_hold_is_refused_as_damage(tmp_path, length):
-    # Not asked of the file: 2**40 bytes would end in a MemoryError and 2**64 - 1 in an
-    # OverflowError, neither of which says that the header is damaged.
+def test_impossible_header_length_is_refused_as_damage(tmp_path, length):
+    # The damaged length must not be used to read from the file. 2**40 bytes would raise a
+    # MemoryError and 2**64 - 1 an OverflowError, and neither says that the header is damaged.
     path = tmp_path / "length.logbin"
     CpHMDLogWriter.create(str(path), _header(), sync=False).close()
     content = bytearray(path.read_bytes())
     content[12:20] = U64.pack(length)                        # after the magic and the version
     path.write_bytes(bytes(content))
-    with pytest.raises(ValueError, match=f"gives its length as {length} bytes, and the file holds"):
+    with pytest.raises(ValueError, match=f"has {length} bytes, but the file contains only"):
         readHeader(str(path))
-    with pytest.raises(ValueError, match="gives its length as"):
+    with pytest.raises(ValueError, match="the header has"):
         CpHMDLogWriter.openExisting(str(path))
     assert path.read_bytes() == bytes(content)
 
@@ -911,25 +931,25 @@ def test_a_header_length_the_file_does_not_hold_is_refused_as_damage(tmp_path, l
     b"CPHMDLG1\x01\x00",    # magic + a partial version field
 ])
 def test_read_header_on_truncated_file_raises(tmp_path, content):
-    # A file shorter than a full header must fail loudly, not read garbage.
+    # A file shorter than a full header must raise an error instead of returning wrong data.
     path = tmp_path / "trunc.logbin"
     path.write_bytes(content)
     with pytest.raises((EOFError, ValueError)):
         readHeader(str(path))
 
 
-def test_a_header_cut_short_says_where_the_file_ends(tmp_path):
-    # Inside its payload, the length says more than the file holds, which is the refusal of a
-    # damaged length. With the payload whole, it is the checksum or the marker that is missing.
+def test_truncated_header_error_names_what_is_missing(tmp_path):
+    # If the file ends inside the payload, the length is larger than the file, and it is reported as
+    # a damaged length. If the payload is complete, the checksum or the commit marker is reported as
+    # missing.
     path = tmp_path / "cut.logbin"
     CpHMDLogWriter.create(str(path), _header(), sync=False).close()
     whole = path.read_bytes()
-    fixed = 20                                               # the magic, the version, the length
+    fixed = 20                                               # magic, version and length
     length = U64.unpack(whole[12:fixed])[0]
     assert len(whole) == fixed + length + 4 + len(cph_io.HEADER_COMMIT)
     path.write_bytes(whole[:fixed + length - 5])             # five bytes of the payload are missing
-    with pytest.raises(ValueError, match=f"gives its length as {length} bytes, and the file holds "
-                                         f"{length - 5} after that"):
+    with pytest.raises(ValueError, match=f"has {length} bytes, but the file contains only {length - 5} more"):
         readHeader(str(path))
     for kept in (fixed + length, fixed + length + 2, len(whole) - 1):
         path.write_bytes(whole[:kept])
@@ -940,7 +960,7 @@ def test_a_header_cut_short_says_where_the_file_ends(tmp_path):
 @pytest.mark.parametrize("read", [readHeader, loadLog, lambda path: list(iterRecords(path))],
                          ids=["readHeader", "loadLog", "iterRecords"])
 @pytest.mark.parametrize("content", [b"", b"a text file, and no log at all\n"], ids=["empty", "text"])
-def test_what_is_no_log_is_named(tmp_path, read, content):
+def test_error_names_file_that_is_not_a_log(tmp_path, read, content):
     path = tmp_path / "notes.txt"
     path.write_bytes(content)
     for name in (str(path), path):
@@ -948,9 +968,9 @@ def test_what_is_no_log_is_named(tmp_path, read, content):
             read(name)
 
 
-def test_a_log_that_could_not_be_started_is_not_left_in_the_way(tmp_path, monkeypatch):
-    # The header cannot be written (a full disk), or the creation is interrupted: what was made
-    # is removed again, and the next attempt does not find a file of its own in its way.
+def test_failed_creation_leaves_no_file(tmp_path, monkeypatch):
+    # If the header cannot be written (a full disk), or the creation is interrupted, the new file is
+    # removed. The next attempt is then not blocked by it.
     path = tmp_path / "new.logbin"
 
     def full(handle):
@@ -968,7 +988,7 @@ def test_a_log_that_could_not_be_started_is_not_left_in_the_way(tmp_path, monkey
     CpHMDLogWriter.create(str(path), _header(), sync=False).close()
     assert loadLog(str(path))["records"] == []
 
-    # A symbolic link that leads nowhere is said to be one, and not a log that is there already.
+    # A symbolic link that cannot be resolved is reported as such, and not as an existing log.
     loop = tmp_path / "loop.logbin"
     loop.symlink_to(loop)
     for overwrite in (False, True):
@@ -982,12 +1002,12 @@ def test_a_log_that_could_not_be_started_is_not_left_in_the_way(tmp_path, monkey
 @pytest.mark.parametrize("overwrite", [False, True])
 @pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit, GeneratorExit, OSError])
 @pytest.mark.parametrize("through", ["create()", "the function that makes the file"])
-def test_a_log_that_is_stopped_when_its_file_has_just_been_made_is_not_left(tmp_path, monkeypatch, stop, overwrite,
+def test_interrupt_after_file_creation_leaves_no_file(tmp_path, monkeypatch, stop, overwrite,
                                                                            through):
-    # An interrupt does not wait for a statement to end: it may come when the file exists and
-    # nothing has been said of it yet. Whatever stops the call there, the file goes again, also
-    # where a log that was there has been removed to make room. The function that makes the file
-    # removes it, and so does create(), which calls it: each is asked, the function by itself.
+    # An interrupt can arrive at any point, also after the file exists but before the function has
+    # recorded it. The file must be removed wherever the call is stopped, also if an old log was
+    # removed to make room. The function that creates the file removes it, and so does create(),
+    # which calls that function. Both are tested, the function on its own.
     path = tmp_path / "new.logbin"
     if overwrite:
         CpHMDLogWriter.create(str(path), _header(system_name="before"), sync=False).close()
@@ -1016,13 +1036,13 @@ def test_a_log_that_is_stopped_when_its_file_has_just_been_made_is_not_left(tmp_
 @pytest.mark.parametrize("first", ["when the header is written", "when the file has just been made"])
 @pytest.mark.parametrize("second", ["in the removal", "in the look before it"])
 @pytest.mark.parametrize("through", ["create()", "the function that makes the file"])
-def test_a_second_interrupt_that_stops_the_removal_leaves_no_log_either(tmp_path, monkeypatch, first, second,
+def test_second_interrupt_during_removal_leaves_no_log(tmp_path, monkeypatch, first, second,
                                                                        through):
-    # Whoever presses Ctrl-C twice may stop the removal of the unfinished file as well, or the
-    # look at the file that comes before it. The function that made the file has put its name
-    # where create() finds it, and takes it out only when the file is gone: create() removes what
-    # the function was kept from removing, be it a whole header or a file with nothing in it yet.
-    # A look that is stopped keeps nothing: the file was the call's a moment ago, and goes.
+    # A second Ctrl-C may stop the removal of the unfinished file, or the check of the file before
+    # it. The function that created the file has stored its name where create() finds it. It takes
+    # the name out only when the file is gone. create() therefore removes what the function could
+    # not remove, whether it is a whole header or an empty file. An interrupted check does not keep
+    # the file either, because this call created it just before.
     path = tmp_path / "new.logbin"
     unlink, descriptor, stopped = os.unlink, os.open, []
 
@@ -1035,7 +1055,7 @@ def test_a_second_interrupt_that_stops_the_removal_leaves_no_log_either(tmp_path
             raise KeyboardInterrupt
         return open(name, mode, *args, **kwargs)
 
-    def looked_at(name, flags, *args, **kwargs):           # the look opens the file to read, by os.open
+    def looked_at(name, flags, *args, **kwargs):           # the check opens the file for reading with os.open
         if name == os.path.realpath(path) and not stopped:
             stopped.append(name)
             raise KeyboardInterrupt
@@ -1060,29 +1080,30 @@ def test_a_second_interrupt_that_stops_the_removal_leaves_no_log_either(tmp_path
     assert stopped == [os.path.realpath(path)]
     if through == "create()" or second == "in the look before it":
         assert list(tmp_path.iterdir()) == []
-    else:                                                  # by itself the function says what it left
+    else:                                                  # called on its own, the function reports what it left
         assert made == [os.path.realpath(path)] and path.exists()
 
 
 @pytest.mark.parametrize("stop", [OSError(errno.EMFILE, "Too many open files"), KeyboardInterrupt()],
                          ids=["no descriptor", "interrupt"])
-def test_a_log_that_gets_no_writer_is_not_left(tmp_path, monkeypatch, stop):
-    # The header is written, and the log cannot be opened to append to. A log with a header and
-    # nobody to write it would be in the way of the next attempt, as a file of somebody else's.
+def test_log_that_gets_no_writer_is_removed(tmp_path, monkeypatch, stop):
+    # The header is written but the log cannot be opened for appending. A log with only a header and
+    # no writer would block the next attempt, like a file of another program.
     path = tmp_path / "new.logbin"
 
     def fails(cls, path, **options):
         raise stop
 
     monkeypatch.setattr(CpHMDLogWriter, "openExisting", classmethod(fails))
-    for overwrite in (False, True, True):                  # the third time over nothing
+    for overwrite in (False, True, True):                  # in the third pass there is no old file
         with pytest.raises(type(stop)):
             CpHMDLogWriter.create(str(path), _header(), overwrite=overwrite, sync=False)
         assert list(tmp_path.iterdir()) == []
-    # What the call did not make, it does not remove: a pipe that the header was written into.
+    # The call does not remove what it did not create, such as a pipe that the header was written
+    # into.
     pipe = tmp_path / "pipe"
     os.mkfifo(pipe)
-    reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)    # so that opening it for writing returns
+    reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)    # so that opening the pipe for writing does not block
     monkeypatch.setattr(cph_io, "_sync_file", lambda handle: None)     # a pipe cannot be synced
     try:
         with pytest.raises(type(stop)):
@@ -1095,11 +1116,11 @@ def test_a_log_that_gets_no_writer_is_not_left(tmp_path, monkeypatch, stop):
     assert loadLog(str(path))["records"] == []
 
 
-def test_an_interrupt_between_the_header_and_the_opening_leaves_no_log(tmp_path):
-    # create() writes the header and then opens the log to append to. No instant between the two
-    # is uncovered: an interrupt that is raised when the first has just returned finds the file
-    # named where the method removes it from. (A trace function raises it there, at the first
-    # line of create() that runs after the header is written.)
+def test_interrupt_between_header_and_open_leaves_no_log(tmp_path):
+    # create() writes the header and then opens the log for appending. There must be no gap between
+    # the two. An interrupt right after the first step still finds the name of the file, so that
+    # create() can remove it. A trace function raises the interrupt at the first line of create()
+    # after the header is written.
     path = tmp_path / "new.logbin"
     create, write = CpHMDLogWriter.create.__func__.__code__, cph_io._write_new_file.__code__
     written = []
@@ -1127,19 +1148,19 @@ def test_an_interrupt_between_the_header_and_the_opening_leaves_no_log(tmp_path)
     assert written and list(tmp_path.iterdir()) == []
 
 
-def test_a_file_that_another_made_in_the_same_instant_is_not_removed(tmp_path, monkeypatch):
-    # The path was free when it was looked at and is taken when the file is to be made: the
-    # exclusive open refuses, and what stands there is another's log, which stays.
+def test_file_created_concurrently_is_not_removed(tmp_path, monkeypatch):
+    # The path is free when it is checked but taken when the file is created. The exclusive open
+    # then fails, and the file at the path, which is another log, is kept.
     path = tmp_path / "taken.logbin"
     with CpHMDLogWriter.create(str(path), _header(system_name="another's"), sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
-    monkeypatch.setattr(os.path, "lexists", lambda name: False)      # it was not there a moment ago
+    monkeypatch.setattr(os.path, "lexists", lambda name: False)      # the file did not exist at the check
     with pytest.raises(FileExistsError):
         CpHMDLogWriter.create(str(path), _header(), sync=False)
     taken = loadLog(str(path))
     assert taken["system_name"] == "another's" and [r["step"] for r in taken["records"]] == [1]
-    # ... also one that holds what this call would have written, to the last byte: the refusal
-    # of the open says whose it is, and nothing is looked at.
+    # The same holds if the other file contains exactly the bytes that this call would have written.
+    # The failed open shows that the file belongs to another, so it is not examined.
     same = tmp_path / "same.logbin"
     same.write_bytes(_another_log(same, 0))
     with pytest.raises(FileExistsError):
@@ -1149,7 +1170,7 @@ def test_a_file_that_another_made_in_the_same_instant_is_not_removed(tmp_path, m
 
 
 def _another_log(path, records=1, **header):
-    """A log as another process makes it: its bytes, written without a function of the module."""
+    """Write a log as another process would, from its bytes and without any function of the module."""
     scratch = str(path) + ".scratch"
     with CpHMDLogWriter.create(scratch, _header(**header), sync=False) as log:
         for step in range(1, records + 1):
@@ -1162,12 +1183,12 @@ def _another_log(path, records=1, **header):
 
 @pytest.mark.parametrize("stop", [KeyboardInterrupt, OSError], ids=["interrupt", "error"])
 @pytest.mark.parametrize("theirs", ["empty", "half a header", "a log with a record", "the same header and a record"])
-def test_a_file_that_another_has_put_there_since_is_not_removed_with_the_unfinished_one(tmp_path, monkeypatch,
+def test_cleanup_keeps_file_put_there_by_another(tmp_path, monkeypatch,
                                                                                         theirs, stop):
-    # Two processes that are told to replace one log, in the same instant: the second removes
-    # the file of the first and makes its own, between the first's header and the first's
-    # opening of the log. The first cannot go on, and what it removes then is what it made: a
-    # file that holds its header and nothing else. What stands at the path is the second's.
+    # Two processes replace the same log at the same moment. The second removes the file of the
+    # first and creates its own, after the first has written its header and before the first opens
+    # the log. The first cannot continue. It may then only remove what it created, a file with its
+    # header alone. The file at the path belongs to the second.
     path = tmp_path / "shared.logbin"
     content = {"empty": b"", "half a header": _another_log(path, 0, system_name="second")[:40],
                "a log with a record": _another_log(path, 1, system_name="second"),
@@ -1179,13 +1200,14 @@ def test_a_file_that_another_has_put_there_since_is_not_removed_with_the_unfinis
         with open(name, "xb") as other:
             other.write(content)
         if stop is OSError:
-            return opening(cls, name, **options)           # the first reads what is not its log
+            return opening(cls, name, **options)           # the first process now reads a log that is not its own
         raise stop()
 
     monkeypatch.setattr(CpHMDLogWriter, "openExisting", classmethod(the_second_replaces_it_first))
     if stop is OSError and theirs.endswith("a record"):
-        # ... unless what the second made is a log by then: two writers on one log, which is
-        # older than this and for the one who gave two processes one path to mend
+        # This changes if the file of the second process is already a log with records. Two writers
+        # then use one log. That problem is older than this case, and it has to be solved by whoever
+        # gave two processes the same path.
         CpHMDLogWriter.create(str(path), _header(), overwrite=True, sync=False).close()
     else:
         with pytest.raises((stop, EOFError, ValueError)):
@@ -1194,10 +1216,10 @@ def test_a_file_that_another_has_put_there_since_is_not_removed_with_the_unfinis
 
 
 @pytest.mark.parametrize("when", ["before the header is written out", "after it"])
-def test_what_is_no_regular_file_is_not_looked_at_as_the_unfinished_one(tmp_path, monkeypatch, when):
-    # The call made a regular file. A pipe that stands at the path when the call is stopped is
-    # another's, however it came there: it stays, and the look does not wait for somebody to
-    # write to it, as opening a pipe to read does.
+def test_cleanup_keeps_pipe_at_the_log_path(tmp_path, monkeypatch, when):
+    # The call created a regular file. A pipe that is at the path when the call is stopped belongs
+    # to another, however it got there. It is kept. The check must not wait for a writer either, as
+    # opening a pipe for reading normally does.
     path = tmp_path / "shared.logbin"
 
     def a_pipe_stands_there_now(*args, **options):
@@ -1214,10 +1236,10 @@ def test_what_is_no_regular_file_is_not_looked_at_as_the_unfinished_one(tmp_path
     assert stat.S_ISFIFO(os.stat(path).st_mode)
 
 
-def test_a_log_that_stood_there_is_not_removed_by_an_interrupt_before_it_is_refused(tmp_path, monkeypatch):
-    # overwrite=False and a file at the path: the call is on its way to FileExistsError. An
-    # interrupt that comes before the open has refused finds nothing of this call's to remove,
-    # also where the file holds the very header this call would have written.
+def test_interrupt_before_refusal_keeps_existing_log(tmp_path, monkeypatch):
+    # With overwrite=False and an existing file the call will raise FileExistsError. An interrupt
+    # before the open has failed must not remove that file, even if it contains exactly the header
+    # that this call would have written.
     path = tmp_path / "taken.logbin"
     CpHMDLogWriter.create(str(path), _header(), sync=False).close()
     content = path.read_bytes()
@@ -1236,8 +1258,8 @@ def test_a_log_that_stood_there_is_not_removed_by_an_interrupt_before_it_is_refu
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="the superuser reads every file")
-def test_a_file_that_cannot_be_read_is_not_taken_for_the_unfinished_one(tmp_path, monkeypatch):
-    # What the call removes it has looked at. A file that does not let itself be read is left.
+def test_cleanup_keeps_unreadable_file(tmp_path, monkeypatch):
+    # The call removes only files that it has examined. A file that cannot be read is kept.
     path = tmp_path / "shared.logbin"
 
     def the_second_replaces_it_first(cls, name, **options):
@@ -1253,9 +1275,9 @@ def test_a_file_that_cannot_be_read_is_not_taken_for_the_unfinished_one(tmp_path
     assert path.exists() and path.stat().st_size == 0
 
 
-def test_the_list_of_what_a_call_made_names_its_own_file_only(tmp_path, monkeypatch):
-    # The caller's list says what there is to remove. It does not name a file that another made
-    # between the last look and the open, ...
+def test_created_file_list_names_only_own_file(tmp_path, monkeypatch):
+    # The list of the caller names the files to remove. It must not name a file that another process
+    # created between the last check and the open.
     path = str(tmp_path / "new.logbin")
     theirs = _another_log(path, 1, system_name="another's")
 
@@ -1272,7 +1294,8 @@ def test_the_list_of_what_a_call_made_names_its_own_file_only(tmp_path, monkeypa
     monkeypatch.undo()
     assert made == [] and open(path, "rb").read() == theirs
 
-    # ... nor, in a list that is used a second time, a log that this call refused to replace,
+    # If the list is used a second time, it must also not name a log that this call refused to
+    # replace.
     if os.geteuid() != 0:
         os.chmod(path, 0o400)
         made = [path]
@@ -1282,7 +1305,7 @@ def test_the_list_of_what_a_call_made_names_its_own_file_only(tmp_path, monkeypa
         os.chmod(path, 0o600)
     os.remove(path)
 
-    # ... and it goes on naming a file of this call's that could not be removed.
+    # It must still name a file of this call that could not be removed.
     def full(handle):
         raise OSError(errno.ENOSPC, "No space left on device")
 
@@ -1299,25 +1322,25 @@ def test_the_list_of_what_a_call_made_names_its_own_file_only(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("ending", [os.sep, os.sep + ".", os.sep + ".."])
-def test_a_path_that_names_no_file_is_refused_before_a_log_is_replaced(tmp_path, ending):
-    # 'run.logbin/' is read as 'run.logbin' where the file is made and as it stands where the log
-    # is opened: the log that was there would be replaced, and the new one then removed.
+def test_path_naming_no_file_is_refused_before_replacing(tmp_path, ending):
+    # When the file is created, 'run.logbin/' is read as 'run.logbin', but it is used as it is when
+    # the log is opened. The existing log would be replaced and the new one then removed.
     path = tmp_path / "run.logbin"
     with CpHMDLogWriter.create(str(path), _header(system_name="kept"), sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
     for overwrite in (False, True):
         for name in (str(path) + ending, str(tmp_path / "new.logbin") + ending, ""):
-            with pytest.raises(ValueError, match="The log path '.*' names no file"):
+            with pytest.raises(ValueError, match="The log path '.*' is not a valid file"):
                 CpHMDLogWriter.create(name, _header(), overwrite=overwrite, sync=False)
     kept = loadLog(str(path))
     assert kept["system_name"] == "kept" and [r["step"] for r in kept["records"]] == [1]
     assert sorted(entry.name for entry in tmp_path.iterdir()) == ["run.logbin"]
-    # a NUL is in no file's name, and the message says that and not something of directories
+    # No file name contains a NUL byte. The message must say this and not mention directories.
     for name in (str(path) + "\0", os.fsencode(str(path)) + b"\0", "a\0b"):
-        with pytest.raises(ValueError, match=r"names no file: it holds a NUL character\.$"):
+        with pytest.raises(ValueError, match=r"is not a valid file name, because it contains a NUL character\.$"):
             CpHMDLogWriter.create(name, _header(), overwrite=True, sync=False)
-    with pytest.raises(ValueError, match=r"names no file: a path that is empty, or ends in a separator or in "
-                                         r"'\.' or '\.\.', is a directory's\.$"):
+    with pytest.raises(ValueError, match=r"is not a valid file name, because an empty path, or one that ends in a separator or in '\.' or '\.\.', "
+                                         r"belongs to a directory\.$"):
         CpHMDLogWriter.create(str(path) + os.sep, _header(), overwrite=True, sync=False)
     assert loadLog(str(path))["system_name"] == "kept"
 
@@ -1325,12 +1348,12 @@ def test_a_path_that_names_no_file_is_refused_before_a_log_is_replaced(tmp_path,
 @pytest.mark.parametrize("through, error", [("missing", FileNotFoundError), ("run.logbin", NotADirectoryError),
                                             ("a_file", NotADirectoryError)])
 @pytest.mark.parametrize("direct", [False, True])
-def test_a_log_is_not_replaced_through_a_path_that_the_system_does_not_open(tmp_path, monkeypatch, through, error,
+def test_unopenable_path_does_not_replace_log(tmp_path, monkeypatch, through, error,
                                                                             direct):
-    # 'missing/../run.logbin' names 'run.logbin' once its '..' is taken away with the name in front
-    # of it, which is how the file to make is found (os.path.realpath); the system does not open
-    # the log under that name, with no directory 'missing' or with a file in its place. The log that
-    # is there would be removed, a new one made, and that one removed when it cannot be opened.
+    # os.path.realpath() turns 'missing/../run.logbin' into 'run.logbin', and this finds the file to
+    # create. The system cannot open the log under the given name if the directory 'missing' does
+    # not exist or is a file. The existing log would be removed, a new one created, and that one
+    # removed again because it cannot be opened.
     monkeypatch.chdir(tmp_path)
     with CpHMDLogWriter.create("run.logbin", _header(system_name="kept"), sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
@@ -1346,16 +1369,16 @@ def test_a_log_is_not_replaced_through_a_path_that_the_system_does_not_open(tmp_
                 else:
                     CpHMDLogWriter.create(name, _header(), overwrite=overwrite, sync=False)
             assert (tmp_path / "run.logbin").read_bytes() == content
-            # nor is a new one made where the name that was given does not lead
+            # and no new log is created at a place other than the given name
             new = os.path.join(os.path.dirname(name), os.fsencode("new.logbin") if isinstance(name, bytes) else "new.logbin")
             with pytest.raises(error):
                 cph_io._write_new_file(new, _header(), overwrite=overwrite)
-    # a file where a directory is asked for, without a '..' behind it
+    # a file is used as a directory, without '..' after it
     with pytest.raises(NotADirectoryError):
         CpHMDLogWriter.create(os.path.join("a_file", "new.logbin"), _header(), overwrite=True, sync=False)
     assert sorted(entry.name for entry in tmp_path.iterdir()) == ["a_file", "run.logbin"]
     assert (tmp_path / "a_file").read_text() == "kept"
-    # through a directory that is one, the log is replaced as under its plain name
+    # through a real directory the log is replaced as under its plain name
     (tmp_path / "results").mkdir()
     CpHMDLogWriter.create(os.path.join("results", os.pardir, "run.logbin"), _header(system_name="second"),
                           overwrite=True, sync=False).close()
@@ -1365,10 +1388,10 @@ def test_a_log_is_not_replaced_through_a_path_that_the_system_does_not_open(tmp_
 @pytest.mark.parametrize("target, error", [("missing/../run.logbin", FileNotFoundError),
                                            ("a_file/../run.logbin", NotADirectoryError),
                                            ("run.logbin/", NotADirectoryError)])
-def test_a_log_is_not_replaced_through_a_link_that_the_system_does_not_follow(tmp_path, monkeypatch, target, error):
-    # What a link says is a path like any other. os.path.realpath() finds 'run.logbin' in each of
-    # these, and the system finds nothing: the log that is there would be removed for one that cannot
-    # be opened under the name that was given.
+def test_unfollowable_link_does_not_replace_log(tmp_path, monkeypatch, target, error):
+    # The target of a link is a path like any other. os.path.realpath() resolves each of these to
+    # 'run.logbin', but the system does not. The existing log would be removed for a new one that
+    # cannot be opened under the given name.
     monkeypatch.chdir(tmp_path)
     with CpHMDLogWriter.create("run.logbin", _header(system_name="kept"), sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
@@ -1381,13 +1404,13 @@ def test_a_log_is_not_replaced_through_a_link_that_the_system_does_not_follow(tm
                 CpHMDLogWriter.create(name, _header(), overwrite=overwrite, sync=False)
             assert (tmp_path / "run.logbin").read_bytes() == content
     assert sorted(entry.name for entry in tmp_path.iterdir()) == ["a_file", "a_link", "run.logbin"]
-    # ... and one that it follows is written through
+    # A link that the system can follow is written through.
     os.symlink("run.logbin", "another")
     CpHMDLogWriter.create("another", _header(system_name="second"), overwrite=True, sync=False).close()
     assert os.path.islink("another") and loadLog("run.logbin")["system_name"] == "second"
 
 
-def test_a_log_path_is_taken_as_text_as_bytes_and_as_a_path_object(tmp_path):
+def test_log_path_may_be_str_bytes_or_path(tmp_path):
     import pathlib
     for k, name in enumerate((str(tmp_path / "text.logbin"), os.fsencode(str(tmp_path / "bytes.logbin")),
                               pathlib.Path(tmp_path) / "object.logbin")):
@@ -1398,19 +1421,19 @@ def test_a_log_path_is_taken_as_text_as_bytes_and_as_a_path_object(tmp_path):
         read = loadLog(os.fsdecode(name))
         assert read["system_name"] == f"again {k}" and [r["step"] for r in read["records"]] == [10 + k]
     assert sorted(entry.name for entry in tmp_path.iterdir()) == ["bytes.logbin", "object.logbin", "text.logbin"]
-    # ... and one that names no file is refused in each of the three
+    # A path that names no file is refused in all three cases.
     for name in (str(tmp_path) + os.sep, os.fsencode(str(tmp_path)) + os.fsencode(os.sep),
                  pathlib.Path(tmp_path) / os.pardir):
         assert cph_io._names_no_file(name)
-        with pytest.raises(ValueError, match="names no file"):
+        with pytest.raises(ValueError, match="is not a valid file"):
             CpHMDLogWriter.create(name, _header(), sync=False)
 
 
-def test_the_look_at_an_unfinished_file_opens_a_regular_file_only_and_leaves_no_descriptor(tmp_path, monkeypatch):
-    # What the call made is a regular file. A pipe, a link or a directory that stands at the path
-    # when the call is stopped is another's: it is not opened (somebody may wait at a pipe's other
-    # end, and a link leads to a file elsewhere), it stays, and the look answers that nothing of
-    # the call's is left.
+def test_cleanup_opens_only_regular_files_without_leaks(tmp_path, monkeypatch):
+    # The call created a regular file. A pipe, a link or a directory that is at the path when the
+    # call is stopped belongs to another. It is not opened, because a process may be waiting at the
+    # other end of a pipe, and a link leads to a file elsewhere. It is kept, and the check reports
+    # that nothing of this call is left.
     header = cph_io._header_bytes(_header())
     opened = []
     plain_open = os.open
@@ -1422,7 +1445,7 @@ def test_the_look_at_an_unfinished_file_opens_a_regular_file_only_and_leaves_no_
 
     monkeypatch.setattr(os, "open", recording)
     target, link, pipe, directory = (str(tmp_path / name) for name in ("target", "link", "pipe", "directory"))
-    with open(target, "wb") as handle:                       # what an unfinished file of the call's would hold
+    with open(target, "wb") as handle:                       # the content that an unfinished file of this call would have
         handle.write(header[:20])
     os.symlink(target, link)
     os.mkfifo(pipe)
@@ -1431,8 +1454,8 @@ def test_the_look_at_an_unfinished_file_opens_a_regular_file_only_and_leaves_no_
         assert cph_io._remove_unfinished(other, header) is True
         assert os.path.lexists(other)
     assert opened == [] and os.path.islink(link) and open(target, "rb").read() == header[:20]
-    # the call's own file is opened without waiting and without following a link, read and removed,
-    # and its descriptor is closed
+    # The file of the call is opened without blocking and without following a link, then read and
+    # removed. Its descriptor is closed.
     assert cph_io._remove_unfinished(target, header) is True and not os.path.exists(target)
     (name, flags, descriptor), = opened
     assert name == target
@@ -1440,17 +1463,17 @@ def test_the_look_at_an_unfinished_file_opens_a_regular_file_only_and_leaves_no_
         assert hasattr(os, flag) and flags & getattr(os, flag), flag
     with pytest.raises(OSError):
         os.fstat(descriptor)
-    # a directory that takes the file's place between the look and the open: the descriptor that
-    # the open handed out is closed when it turns out to be no file's
+    # A directory replaces the file between the check and the open. The descriptor returned by the
+    # open is closed once it turns out not to belong to a regular file.
     del opened[:]
     monkeypatch.setattr(os, "lstat", lambda path, **options: os.stat(__file__))   # "a regular file"
     assert cph_io._remove_unfinished(directory, header) is True and os.path.isdir(directory)
     (name, flags, descriptor), = opened
     with pytest.raises(OSError):
         os.fstat(descriptor)
-    # ... and a pipe that does: what was opened is asked once more whether it is a file, so the
-    # pipe is not read (it reads as empty with nobody at its other end, which an unfinished file
-    # of the call's may be) and stays
+    # The same with a pipe. The opened object is checked again for being a regular file, so the pipe
+    # is not read and is kept. A pipe with no writer reads as empty, and an unfinished file of the
+    # call may also be empty.
     del opened[:]
     assert cph_io._remove_unfinished(pipe, header) is True and stat.S_ISFIFO(os.stat(pipe).st_mode)
     (name, flags, descriptor), = opened
@@ -1458,9 +1481,9 @@ def test_the_look_at_an_unfinished_file_opens_a_regular_file_only_and_leaves_no_
         os.fstat(descriptor)
 
 
-def test_what_stopped_a_log_is_not_hidden_by_a_removal_that_fails(tmp_path, monkeypatch):
-    # The file that could not be finished cannot be removed either: the caller is told why the
-    # log was not written, which is what there is to act on.
+def test_failed_removal_does_not_hide_original_error(tmp_path, monkeypatch):
+    # The unfinished file cannot be removed either. The error must still report why the log was not
+    # written, because that is what the user can act on.
     path = tmp_path / "new.logbin"
 
     def full(handle):
@@ -1479,10 +1502,10 @@ def test_what_stopped_a_log_is_not_hidden_by_a_removal_that_fails(tmp_path, monk
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="the superuser is refused nothing")
-def test_a_log_is_replaced_only_where_its_file_and_its_directory_allow(tmp_path):
-    # create(overwrite=True) removes the log and makes a new file, which the directory decides.
-    # A log that was write-protected is kept all the same, as it was when logs were emptied in
-    # place; and one in a directory that cannot be written to stays, whatever it allows itself.
+def test_overwrite_respects_file_and_directory_permissions(tmp_path):
+    # create(overwrite=True) removes the log and creates a new file, which only needs a writable
+    # directory. A write-protected log is kept anyway, as when logs were emptied in place. A log in
+    # a directory that is not writable also stays, whatever its own permissions are.
     folder = tmp_path / "logs"
     folder.mkdir()
     path, link = folder / "kept.logbin", tmp_path / "link.logbin"
@@ -1507,10 +1530,10 @@ def test_a_log_is_replaced_only_where_its_file_and_its_directory_allow(tmp_path)
     assert link.is_symlink() and loadLog(str(path))["system_name"] == "new"
 
 
-def test_a_log_that_is_replaced_is_a_new_file_and_its_old_writer_is_told(tmp_path):
-    # create(overwrite=True) over a log that a writer still has open. Emptied in place, the file
-    # would still be the old writer's, and at the length that writer left it, it would write on,
-    # into the new log.
+def test_overwrite_makes_new_file_and_stops_old_writer(tmp_path):
+    # create(overwrite=True) replaces a log that a writer still has open. If the file were emptied
+    # in place, it would still be the file of the old writer. Once it reached the length that the
+    # old writer left, that writer would write into the new log.
     path = str(tmp_path / "replaced.logbin")
     old = CpHMDLogWriter.create(path, _header(), sync=False)
     old.append(step=1, time=1.0, pH=7.0, states=[0, 0])
@@ -1518,25 +1541,25 @@ def test_a_log_that_is_replaced_is_a_new_file_and_its_old_writer_is_told(tmp_pat
     new = CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False)
     new.append(step=101, time=1.0, pH=7.0, states=[1, 1])
     new.flush()
-    assert os.path.getsize(path) == os.lseek(old._file.fileno(), 0, os.SEEK_CUR)   # the length says nothing
-    with pytest.raises(RuntimeError, match="has been removed since this writer opened it, or another file"):
+    assert os.path.getsize(path) == os.lseek(old._file.fileno(), 0, os.SEEK_CUR)   # the length does not show the change
+    with pytest.raises(RuntimeError, match="was removed after this writer had opened it, or another file"):
         old.append(step=2, time=2.0, pH=7.0, states=[0, 0])
     old.close()
     new.append(step=102, time=2.0, pH=7.0, states=[1, 0])
     new.close()
     assert [r["step"] for r in loadLog(path)["records"]] == [101, 102]
 
-    # Through a symbolic link it is the file the link points to that is replaced; the link stays.
+    # Through a symbolic link, the file that the link points to is replaced, and the link is kept.
     target, link = tmp_path / "target.logbin", tmp_path / "link.logbin"
     link.symlink_to(target)
     CpHMDLogWriter.create(str(link), _header(), sync=False).close()
     CpHMDLogWriter.create(str(link), _header(system_name="second"), overwrite=True, sync=False).close()
     assert link.is_symlink() and loadLog(str(target))["system_name"] == "second"
 
-    # What is no regular file is not removed to make room: a pipe stays a pipe.
+    # A file that is not a regular file is not removed to make room, so a pipe stays a pipe.
     pipe = str(tmp_path / "pipe")
     os.mkfifo(pipe)
-    reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)      # so that opening it for writing returns
+    reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)      # so that opening the pipe for writing does not block
     try:
         try:
             cph_io._write_new_file(pipe, _header(), overwrite=True)
@@ -1547,9 +1570,9 @@ def test_a_log_that_is_replaced_is_a_new_file_and_its_old_writer_is_told(tmp_pat
         os.close(reader)
 
 
-def test_a_synced_writer_holds_nothing_back_and_closes_without_a_word(tmp_path):
-    # With sync=True a record has left the writer when append() returns. A writer that is kept
-    # while another continues its log can then do no harm, and closes as an idle one does.
+def test_idle_synced_writer_closes_silently(tmp_path):
+    # With sync=True a record is on disk when append() returns. A writer that still exists while
+    # another continues its log can then do no harm, and it closes like an idle one.
     path = str(tmp_path / "kept.logbin")
     idle = CpHMDLogWriter.create(path, _header(), sync=True)
     idle.append(step=1, time=0.0, pH=7.0, states=[0, 0])
@@ -1561,14 +1584,14 @@ def test_a_synced_writer_holds_nothing_back_and_closes_without_a_word(tmp_path):
 
 
 @pytest.mark.parametrize("ask", ["append", "flush", "close"])
-def test_a_record_that_waits_is_not_written_to_a_log_that_was_removed(tmp_path, ask):
-    # Nothing of the writer's has reached the file yet, so its length is as the writer left it:
-    # that the file has no name any more is all there is to tell.
+def test_buffered_record_for_removed_log_is_refused(tmp_path, ask):
+    # The writer has not written anything to the file yet, so the length is as it left it. Only the
+    # missing name shows that the file is gone.
     path = str(tmp_path / "gone.logbin")
     log = CpHMDLogWriter.create(path, _header(), sync=False)
-    log.append(step=1, time=1.0, pH=7.0, states=[0, 0])     # waits in the buffer
+    log.append(step=1, time=1.0, pH=7.0, states=[0, 0])     # stays in the buffer
     os.remove(path)
-    with pytest.raises(RuntimeError, match="has been removed since this writer opened it"):
+    with pytest.raises(RuntimeError, match="was removed after this writer had opened it"):
         if ask == "append":
             log.append(step=2, time=2.0, pH=7.0, states=[0, 0])
         else:
@@ -1577,21 +1600,21 @@ def test_a_record_that_waits_is_not_written_to_a_log_that_was_removed(tmp_path, 
     assert not os.path.exists(path)
 
 
-def test_a_writer_that_is_dropped_unclosed_asks_its_file_like_one_that_is_closed(tmp_path):
-    # The buffer of a file object is written out when the object is collected, unasked. A writer
-    # that is dropped with records waiting, after another has taken the log, would put them over
-    # that one's records.
+def test_dropped_unclosed_writer_checks_its_file(tmp_path):
+    # Python writes out the buffer of a file object when the object is collected. A writer that is
+    # dropped with records in its buffer, after another has taken over the log, would overwrite the
+    # records of that one.
     path = str(tmp_path / "dropped.logbin")
     first = CpHMDLogWriter.create(path, _header(), sync=False)
     for step in (1, 2):
-        first.append(step=step, time=0.0, pH=7.0, states=[0, 0])     # they wait
+        first.append(step=step, time=0.0, pH=7.0, states=[0, 0])     # they stay in the buffer
     with CpHMDLogWriter.openExisting(path, sync=False) as second:
         for step in (101, 102, 103):
             second.append(step=step, time=0.0, pH=7.0, states=[1, 1])
     del first
     gc.collect()
     assert [r["step"] for r in loadLog(path)["records"]] == [101, 102, 103]
-    # One that is alone has its records written, as it had.
+    # A writer that is alone still writes its records.
     alone = CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False)
     alone.append(step=1, time=0.0, pH=7.0, states=[0, 0])
     del alone
@@ -1599,34 +1622,36 @@ def test_a_writer_that_is_dropped_unclosed_asks_its_file_like_one_that_is_closed
     assert [r["step"] for r in loadLog(path)["records"]] == [1]
 
 
-def test_a_writer_that_is_collected_says_nothing_and_writes_what_waits(tmp_path, monkeypatch):
+def test_collected_writer_writes_its_buffer_silently(tmp_path, monkeypatch):
     said = []
     monkeypatch.setattr(sys, "unraisablehook", lambda unraisable: said.append(unraisable.exc_value))
-    # One that was never finished, as openExisting() leaves it when its file cannot be opened: it
-    # has nothing to close, and says so to nobody.
+    # A writer that was never fully set up, as openExisting() leaves one when the file cannot be
+    # opened, has nothing to close and reports nothing.
     unfinished = CpHMDLogWriter.__new__(CpHMDLogWriter)
     del unfinished
     gc.collect()
     assert said == []
-    # One whose file fails as it is closed.
+    # A writer whose file fails while it is closed.
     path = str(tmp_path / "cycle.logbin")
     failing = CpHMDLogWriter.create(path, _header(), sync=False)
-    handle, failing._file = failing._file, None            # close() meets an AttributeError
+    handle, failing._file = failing._file, None            # close() raises an AttributeError
     del failing
     gc.collect()
     handle.close()
     assert said == []
-    # One in a reference cycle, which only the collector finds. It finalizes the objects of a
-    # cycle in the order they were made, and the file object, asked first, would close the file
-    # under the writer: the records that wait would be lost, or written unasked.
+    # A writer in a reference cycle is only found by the garbage collector. The collector finalizes
+    # the objects of a cycle in the order of their creation. If it started with the file object, the
+    # file would be closed under the writer, and the records in the buffer would be lost or written
+    # without a check.
     log = CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False)
     for step in (1, 2):
-        log.append(step=step, time=0.0, pH=7.0, states=[0, 0])       # they wait
+        log.append(step=step, time=0.0, pH=7.0, states=[0, 0])       # they stay in the buffer
     log.itself = log
     del log
     gc.collect()
     assert said == [] and [r["step"] for r in loadLog(path)["records"]] == [1, 2]
-    # ... and it is asked as a writer that is closed is: not over another's records.
+    # It is checked like a writer that is closed normally, so it does not overwrite another's
+    # records.
     first = CpHMDLogWriter.create(path, _header(), overwrite=True, sync=False)
     for step in (1, 2):
         first.append(step=step, time=0.0, pH=7.0, states=[0, 0])
@@ -1639,10 +1664,10 @@ def test_a_writer_that_is_collected_says_nothing_and_writes_what_waits(tmp_path,
     assert said == [] and [r["step"] for r in loadLog(path)["records"]] == [101, 102, 103]
 
 
-def test_a_writer_alive_when_the_interpreter_ends_asks_its_file_as_well(tmp_path):
-    # When the interpreter shuts down, the modules are taken apart before the last objects go. A
-    # writer that is closed only then finds the module os gone; it has to ask its file all the
-    # same, or its waiting records go over those of the writer that continued the log.
+def test_writer_checks_its_file_at_interpreter_exit(tmp_path):
+    # When the interpreter shuts down, modules are torn down before the last objects. A writer that
+    # is closed at that point finds that the module os is gone. It must still check its file, or its
+    # buffered records overwrite those of the writer that continued the log.
     path = tmp_path / "kept.logbin"
     script = textwrap.dedent(f"""
         import os, sys
@@ -1671,9 +1696,9 @@ def test_a_writer_alive_when_the_interpreter_ends_asks_its_file_as_well(tmp_path
     (dict(step=None), TypeError),
     (dict(step=2**70), struct.error),
 ])
-def test_a_record_that_cannot_be_packed_leaves_nothing_behind(tmp_path, bad, error):
-    # Its magic and length went into the buffer before the step, time and pH were packed, and the
-    # records appended after it could not be read.
+def test_unpackable_record_writes_nothing(tmp_path, bad, error):
+    # The magic and the length were already in the buffer when packing the step, time and pH failed,
+    # and the records appended after that could not be read.
     path = str(tmp_path / "packed.logbin")
     with CpHMDLogWriter.create(path, _header(), sync=False) as log:
         log.append(step=1, time=1.0, pH=7.0, states=[0, 0])
@@ -1689,8 +1714,10 @@ def test_a_record_that_cannot_be_packed_leaves_nothing_behind(tmp_path, bad, err
 # ---------------------------------------------------------------------------
 
 def _live_single_site(pH=7.0, seed=None):
-    """One AS4-like site (2 states) + a water, real topology, on the Reference platform --
-    the same shape proven end-to-end in test_ncmc, so runNCMCStage really switches."""
+    """Return a simulation with one AS4-like site (2 states) and a water, with a real topology.
+
+    It runs on the Reference platform. test_ncmc uses the same setup, so runNCMCStage really
+    switches."""
     system = mm.System()
     nb = mm.NonbondedForce()
     for _ in range(3):                                      # OD1, HD11, water O
@@ -1724,9 +1751,10 @@ def _live_single_site(pH=7.0, seed=None):
 
 
 def _two_site_header_sim():
-    """Two titratable residues with different state counts (2 and 3), real topology, so the
-    header exercises multi-residue metadata and possible_states. Never swept, so the made-up
-    3-state residue needs no pKa data."""
+    """Return a simulation with two titratable residues of 2 and 3 states and a real topology.
+
+    The header then contains metadata for several residues and their possible_states. The simulation
+    is never swept, so the invented residue with 3 states needs no pKa data."""
     system = mm.System()
     nb = mm.NonbondedForce()
     for _ in range(6):
@@ -1771,7 +1799,8 @@ def _two_site_header_sim():
 
 
 def _topology_less_sim(pH=7.0):
-    """A topology-less CpHSimulation (residueIndex used for the log's resSeq fallback)."""
+    """Return a CpHSimulation without a topology, so that the resSeq of the log falls back to
+    residueIndex."""
     system = mm.System()
     nb = mm.NonbondedForce()
     for _ in range(2):
@@ -1794,18 +1823,19 @@ def _topology_less_sim(pH=7.0):
 
 
 # ---------------------------------------------------------------------------
-# Simulation wiring: header construction
+# Connection to the simulation: the header
 # ---------------------------------------------------------------------------
 
 def _opened_and_closed(sim, path, **label):
-    """A new log of ``sim``, opened as a reporter opens it (when the simulation first asks when a
-    record is due) and closed again without a record."""
+    """Open a new log of ``sim`` as a reporter does and close it without a record.
+
+    A reporter opens its log when the simulation first asks when a record is due."""
     reporter = ProtonationReporter(path, 1, sync=False, **label)
     reporter.describeNextReport(sim)
     reporter.close()
 
 
-def test_a_reporters_log_gets_its_header_from_the_sites(tmp_path):
+def test_reporter_log_header_is_built_from_sites(tmp_path):
     sim = _two_site_header_sim()
     sim.pH = 7.0
     path = str(tmp_path / "run.logbin")
@@ -1813,7 +1843,7 @@ def test_a_reporters_log_gets_its_header_from_the_sites(tmp_path):
 
     header = readHeader(path)
     assert header["system_name"] == "dipeptide"
-    assert header["temperature_K"] == pytest.approx(298.15)   # createCpHMDIntegrator default
+    assert header["temperature_K"] == pytest.approx(298.15)   # the default of createCpHMDIntegrator
     assert header["ionic_strength_M"] == pytest.approx(0.1)
 
     residues = header["residues"]
@@ -1830,44 +1860,44 @@ def test_topology_less_header_falls_back_to_residue_index(tmp_path):
     _opened_and_closed(sim, path)
 
     res = readHeader(path)["residues"]["5"]                  # residueIndex 5 -> key "5"
-    assert res["chain"] == ""                                 # no topology -> empty chain
+    assert res["chain"] == ""                                 # no topology, so the chain is empty
     assert res["resSeq"] == 5                                 # falls back to residueIndex
     assert res["possible_states"] == [0, 1]
 
 
 # ---------------------------------------------------------------------------
-# Simulation wiring: a record's step is the MD clock
+# Connection to the simulation: the step of a record is the MD clock
 # ---------------------------------------------------------------------------
 
 def test_ncmc_switch_does_not_advance_md_clock(tmp_path):
-    # Regression: the NCMC switch snapshots and restores the context step count/time, so a
-    # sweep that fires a real switch (previously +~140 steps) leaves the MD clock untouched,
-    # and the records that follow it are at the steps the dynamics reached.
+    # The NCMC switch saves and restores the step count and time of the context. A sweep with a real
+    # switch therefore leaves the MD clock unchanged, and the records after it are at the steps that
+    # the dynamics reached.
     sim = _live_single_site(pH=7.0, seed=12)                 # this seed fires a real switch
     assert sim.currentStep == 0
     path = str(tmp_path / "restored.logbin")
     reporter = ProtonationReporter(path, 10, sync=False)
     sim.reporters.append(reporter)
     sim.titrate()
-    assert sim.titration.numSwitches == 1                    # or the rest would assert nothing
-    assert sim.currentStep == 0                              # switch restored the clock
+    assert sim.titration.numSwitches == 1                    # otherwise the rest would test nothing
+    assert sim.currentStep == 0                              # the switch restored the clock
     assert sim.context.getState().getTime().value_in_unit(u.picosecond) == 0.0
 
     for _ in range(3):
-        sim.step(10)                                         # structural MD between sweeps
+        sim.step(10)                                         # MD between sweeps
         sim.titrate()
     reporter.close()
     records = loadLog(path)["records"]
-    assert [r["step"] for r in records] == [10, 20, 30]      # advances only with MD, by 10
+    assert [r["step"] for r in records] == [10, 20, 30]      # the step advances only with MD, by 10
     assert [r["time"] for r in records] == pytest.approx([0.02, 0.04, 0.06])
 
 
 # ---------------------------------------------------------------------------
-# By how much a run comes out too high in its box, in every record
+# The box offset in every record
 # ---------------------------------------------------------------------------
 
 def _oldLog(path, records):
-    """A log as version 1 of the format has it, whose records end with the pH."""
+    """Write a log in version 1 of the format, whose records end after the pH."""
     header = cph_io._encode_header_payload(_header())
     with open(path, "wb") as f:
         f.write(b"CPHMDLG1" + struct.pack("<IQ", 1, len(header)) + header + struct.pack("<I", zlib.crc32(header)) + b"HEND")
@@ -1880,7 +1910,7 @@ def _numbered(count, **more):
     return [{"step": k, "time": 0.002 * k, "pH": 4.0, "states": {"0": 1, "1": 2}, **more} for k in range(count)]
 
 
-def test_a_record_holds_the_offset_of_its_box_where_it_is_known(tmp_path):
+def test_record_keeps_box_offset_when_known(tmp_path):
     path = str(tmp_path / "states.pro")
     written = [*_numbered(2, boxOffset=1.1), *_numbered(1)]
     with CpHMDLogWriter.create(path, _header(), sync=False) as log:
@@ -1892,33 +1922,36 @@ def test_a_record_holds_the_offset_of_its_box_where_it_is_known(tmp_path):
     assert "boxOffset" not in loadLog(path)["records"][3]
 
 
-def test_a_log_of_the_first_version_is_read_and_continued_as_it_is(tmp_path):
+def test_version_1_log_is_read_and_stays_version_1(tmp_path):
     path = str(tmp_path / "old.pro")
     records = _numbered(3)
     _oldLog(path, records)
     size = os.path.getsize(path)
     assert readHeader(path)["version"] == 1 and loadLog(path)["records"] == records
-    # Continued with a record that was cut short, it stays one of version 1: there is no place for an offset.
+    # A version 1 log that is continued after a cut record stays in version 1, which has no place
+    # for an offset.
     with open(path, "r+b") as handle:
         handle.truncate(size - 5)
     with CpHMDLogWriter.openExisting(path, sync=False) as log:
         log.appendRecord({**records[2], "boxOffset": 1.1})
     assert os.path.getsize(path) == size and loadLog(path)["records"] == records
-    # Damage before a whole record is found in it as in a new one, also far behind the header.
+    # Damage before a whole record is detected in such a log as in a new one, also far behind the
+    # header.
     many = _numbered(10)
     _oldLog(path, many)
     record = (os.path.getsize(path) - size) // 7
     with open(path, "r+b") as handle:
         handle.seek(-2 * record + 20, os.SEEK_END)
         handle.write(b"\xff\xff")
-    with pytest.warns(UserWarning, match="is damaged at its record 8"):
+    with pytest.warns(UserWarning, match="is damaged at record 8"):
         assert loadLog(path)["records"] == many[:8]
 
 
-def test_a_header_that_says_more_than_is_known_is_refused(tmp_path, monkeypatch):
-    # The records behind it may be made in another way. (They were read as none, and cut off when the log was continued.)
+def test_header_with_unknown_field_is_refused(tmp_path, monkeypatch):
+    # The records after this point may have another format. The log must not be read as if they were
+    # absent, and continuing it must not cut them off.
     path = str(tmp_path / "newer.pro")
     dumps = json.dumps
     monkeypatch.setattr(cph_io.json, "dumps", lambda more, **settings: dumps({**more, "charges": True}, **settings))
-    with pytest.raises(ValueError, match="The header says charges, which this version of Protonica does not know"):
+    with pytest.raises(ValueError, match="The header contains charges, which this version of Protonica does not know"):
         CpHMDLogWriter.create(path, _header(sortedByPH=True), sync=False)

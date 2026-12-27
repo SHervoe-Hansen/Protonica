@@ -1,8 +1,11 @@
 """
-The shipped ``protonica/data/ff19SB-constph.xml`` is what ``tools/ff19sb/make_ff19sb_constph.py`` writes from
-OpenMM's ff19SB and the two charge tables (``tools/ff19sb/ff19sb_constph_charges.json`` for the side chains,
-``ff19sb_constph_termini.json`` for the termini): a table edited without regenerating the file, or the other
-way round, fails here.
+Check that the shipped ``protonica/data/ff19SB-constph.xml`` matches the output of
+``tools/ff19sb/make_ff19sb_constph.py``.
+
+The script builds it from OpenMM's ff19SB and the two charge tables,
+``tools/ff19sb/ff19sb_constph_charges.json`` for the side chains and ``ff19sb_constph_termini.json``
+for the termini. The test fails if a table is edited without regenerating the file, or the file
+without the table.
 """
 import importlib.util
 import os
@@ -25,14 +28,15 @@ def _generator():
     return module
 
 
-def test_the_shipped_force_field_regenerates_from_its_charge_tables(tmp_path):
+def test_shipped_force_field_matches_generator_output(tmp_path):
     generator = _generator()
     with open(_SHIPPED, encoding="utf-8") as fh:
         shipped = fh.read()
-    # The file names the ff19SB file it was made from, by its checksum, and the OpenMM that brought it. Another OpenMM
-    # with the same ff19SB file makes the same force field, and names itself.
+    # The file records the checksum of the ff19SB file that it was made from and the OpenMM version
+    # that shipped it. Another OpenMM with the same ff19SB file produces the same force field and
+    # writes its own version.
     if generator._sha256(generator.SOURCE) not in shipped:
-        pytest.skip("the shipped file was generated from another ff19SB file than this OpenMM has")
+        pytest.skip("the shipped file was generated from a different ff19SB file than this OpenMM has")
     out = tmp_path / "ff19SB-constph.xml"
     generator.main(str(out))
     named = re.search(r"from OpenMM (\S+)'s amber19", shipped).group(1)

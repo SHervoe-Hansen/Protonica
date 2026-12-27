@@ -11,8 +11,8 @@ from protonica.titration_data import (AngleTerm, Atom, BondTerm, CMAPTerm, Excep
 
 @pytest.fixture
 def site() -> TitrationSite:
-    # Mock titration site with two protonation states.
-    # Added "index" to the mock atoms since the modeller normally assigns them.
+    # Mock titration site with two protonation states. The mock atoms have an "index", which the
+    # modeller normally assigns.
     state0 = ProtonationState(
         atoms=[
             Atom(name="A", index=0, nonbondedParams=NonBondedParams(charge=0.0, sigma=1.0, epsilon=0.0)),
@@ -30,8 +30,7 @@ def site() -> TitrationSite:
         protonCount=1
     )
 
-    # Notice: atom_indices and atomNames are removed from the constructor
-    # as they are now derived dynamically by the dataclass methods!
+    # The constructor takes no atom indices or atom names. The methods of the dataclass derive them.
     site = TitrationSite(
         residueIndex=0,
         residueName="TEST",
@@ -41,22 +40,22 @@ def site() -> TitrationSite:
     return site
 
 
-def test_tiration_site(site: TitrationSite):
-    # Test if atom index is correctly set using the new getter method
+def test_titration_site_keeps_state_parameters(site: TitrationSite):
+    # the atom indices are returned for every atom of each state
     for state in site.protonationStates:
         assert len(site.getAtomIndices()) == len(state.atoms)
 
     truth_0 = [0.0, 0.1, -0.1]
     truth_1 = [0.1, 0.2, -0.2]
 
-    # Replaced map() with direct list evaluations for Python 3 assertions
+    # charges of the atoms in both states
     charges_0 = [atom.nonbondedParams.charge for atom in site.protonationStates[0].atoms]
     charges_1 = [atom.nonbondedParams.charge for atom in site.protonationStates[1].atoms]
 
     assert charges_0 == truth_0
     assert charges_1 == truth_1
 
-    # Test if NonBondedParams are correctly set
+    # the NonBondedParams are set correctly
     truth_sigma = [1.0, 1.0, 1.0]
     truth_epsilon = [0.0, 0.0, 0.0]
 
@@ -87,10 +86,10 @@ def test_titration_site_atom_names_empty_when_no_states():
 
 
 def test_get_titratable_hydrogens_flags_toggling_hydrogens_only():
-    # A titratable proton must (a) toggle between zero and non-zero charge across states AND (b) be a
-    # hydrogen by name. "HD1" toggles and is a hydrogen -> returned. "OD1" also drops to 0.0 here but
-    # is a heavy atom -> excluded (a heavy atom reaching zero charge must not be mistaken for a
-    # titratable proton). "HG" is a hydrogen but never toggles -> excluded.
+    # A titratable proton must change between zero and non-zero charge across the states and must be
+    # a hydrogen by name. "HD1" does both, so it is returned. "OD1" also drops to 0.0 here, but it
+    # is a heavy atom and must not be taken for a titratable proton. "HG" is a hydrogen that never
+    # changes, so it is excluded.
     def _atom(name, charge):
         return Atom(name=name, index=0, nonbondedParams=NonBondedParams(charge=charge, sigma=1.0, epsilon=0.0))
 
@@ -103,7 +102,7 @@ def test_get_titratable_hydrogens_flags_toggling_hydrogens_only():
     assert site.getTitratableHydrogens() == ["HD1"]
 
 
-def test_state_accessors(site: TitrationSite):
+def test_site_state_accessors_return_current_state(site: TitrationSite):
     assert site.getNumStates() == 2
     assert site.getCurrentStateIndex() == 0
     assert site.getCurrentState() is site.protonationStates[0]
@@ -116,10 +115,9 @@ def test_get_random_state_returns_a_different_state(site: TitrationSite):
     assert chosen is site.protonationStates[1]
 
 
-def test_get_random_state_without_rng_builds_a_default(site: TitrationSite):
-    # Called with no rng argument, the method must build a default generator internally (the
-    # rng-is-None branch). With only two states the alternative is deterministic (state 1), so the
-    # assertion holds regardless of the default generator's draw.
+def test_get_random_state_works_without_rng(site: TitrationSite):
+    # Without an rng argument, the method must create a default generator. With only two states the
+    # alternative is always state 1, whatever the generator draws.
     assert site.getRandomState() is site.protonationStates[1]
 
 
@@ -134,7 +132,7 @@ def test_get_random_state_requires_two_states():
 
 
 def test_get_random_state_never_returns_current_with_many_states():
-    # With >2 states the alternative is drawn at random; it must never be the current one.
+    # With more than 2 states the alternative is random, but it must never be the current state.
     states = [ProtonationState(atoms=[], referenceEnergy=float(i), protonCount=i)
               for i in range(4)]
     site = TitrationSite(residueIndex=0, residueName="T",
@@ -145,8 +143,8 @@ def test_get_random_state_never_returns_current_with_many_states():
     assert drawn == {0, 1, 3}             # every other state is reachable
 
 
-def test_a_state_keeps_in_tuples_what_it_is_given_in_lists():
-    # (A list could be changed afterwards, by whoever has it.)
+def test_state_converts_lists_to_tuples():
+    # A list could be changed afterwards by the code that passed it in.
     atoms, map_ = [Atom("A", 0), Atom("B", 1)], [0.0] * 4
     state = ProtonationState(atoms=atoms, exceptions=[ExceptionParams(0)], bonds=[BondTerm(["A", "B"], 0.1, 1.0)],
                              angles=[AngleTerm(["A", "B", "C"], 2.0, 1.0)], torsions=[TorsionTerm(["A", "B", "C", "D"], 2, 0.0, 1.0)],
@@ -157,7 +155,8 @@ def test_a_state_keeps_in_tuples_what_it_is_given_in_lists():
     assert state.cmap.energies == (0.0,) * 4 and state.cmap.atoms == ("A",) * 8
     assert state.bonds[0].atoms == ("A", "B") and state.angles[0].atoms == ("A", "B", "C") and state.torsions[0].atoms == ("A", "B", "C", "D")
     assert all(isinstance(one, tuple) for one in (state.exceptions, state.bonds, state.angles, state.torsions))
-    # Another one that differs in something, and copies in every way, are states like it.
+    # A state with a changed field can be made with replace(), and every kind of copy equals the
+    # original.
     other = replace(state, protonCount=1)
     assert other.protonCount == 1 and other.atoms is state.atoms and state.protonCount == 0
     assert copy.deepcopy(state) == state == pickle.loads(pickle.dumps(state)) and hash(copy.copy(state)) == hash(state)

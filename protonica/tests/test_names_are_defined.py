@@ -1,9 +1,9 @@
 """
-Every name that the repository's Python files read is one that something defines.
+Check that every name read by the Python files of the repository is defined somewhere.
 
-The scripts under ``examples/`` run for hours, and no test runs them from end to end. A variable that a
-change took away and a later line still reads is a ``NameError`` in the middle of such a run. (It happened.)
-The symbol table of a file knows such a name without running the file.
+The scripts under ``examples/`` run for hours, and no test runs them from start to end. A later line
+may still read a variable that a change removed. That is a ``NameError`` in the middle of such a
+run. The symbol table of a file finds such a name without running the file.
 """
 import ast
 import builtins
@@ -23,7 +23,7 @@ _OF_A_MODULE = {"__file__", "__name__", "__doc__", "__path__", "__spec__", "__pa
 
 
 def _star_imported(source, filename):
-    """The names that the ``from ... import *`` lines of ``source`` bring, as Python brings them."""
+    """Return the names that the ``from ... import *`` lines of ``source`` import, as Python does."""
     names = set()
     for node in ast.walk(ast.parse(source, filename)):
         if isinstance(node, ast.ImportFrom) and node.names[0].name == "*":
@@ -33,16 +33,17 @@ def _star_imported(source, filename):
 
 
 def undefined_names(source, filename="<source>"):
-    """``(function, name)`` for every name of ``source`` that is looked up in the module and is
-    neither one of the module's own nor a builtin."""
+    """Return ``(function, name)`` for every undefined name of ``source``.
+
+    These are the names that are looked up in the module and are neither defined there nor builtins."""
     module = symtable.symtable(source, filename, "exec")
     defined = _OF_A_MODULE | {symbol.get_name() for symbol in module.get_symbols()
                               if symbol.is_assigned() or symbol.is_imported() or symbol.is_namespace()}
     defined |= _star_imported(source, filename)
     tables = [module]
-    for table in tables:                                     # (grows while it is walked)
+    for table in tables:                                     # the list grows while it is traversed
         tables.extend(table.get_children())
-        if table is not module:                              # `global x; x = ...` in a function
+        if table is not module:                              # a ``global x; x = ...`` inside a function
             defined |= {symbol.get_name() for symbol in table.get_symbols()
                         if symbol.is_declared_global() and symbol.is_assigned()}
     return [(table.get_name(), symbol.get_name()) for table in tables for symbol in table.get_symbols()
@@ -51,8 +52,9 @@ def undefined_names(source, filename="<source>"):
 
 
 def _python_files():
-    """The files git tracks, or all there are where the tree is an export without git. (A script
-    that somebody keeps in ``dev/`` without tracking it is that person's own.)"""
+    """Return the files tracked by git, or all files if the tree is an export without git.
+
+    An untracked script in ``dev/`` belongs to whoever keeps it there."""
     try:
         listed = subprocess.run(["git", "ls-files", "*.py"], cwd=_ROOT, capture_output=True, text=True,
                                 check=True).stdout.splitlines()
@@ -64,7 +66,7 @@ def _python_files():
     return sorted(path for path in listed if os.path.isfile(os.path.join(_ROOT, path)))
 
 
-def test_the_check_sees_a_name_that_nothing_defines():
+def test_check_finds_undefined_name():
     source = (
         "import os\n"
         "LIMIT = 3\n"
@@ -82,18 +84,19 @@ def test_the_check_sees_a_name_that_nothing_defines():
     assert sorted(undefined_names(source)) == [("Kept", "also_gone"), ("inner", "gone"), ("top", "missing")]
 
 
-def test_the_check_knows_what_a_star_import_brings():
+def test_check_resolves_star_imports():
     source = (
         "from openmm import *\n"
         "from protonica import *\n"
         "def run():\n"
         "    return CpHSimulation, DATA_DIR, replica_exchange, kelvin\n"
         "print(run, Platform, _openmm)\n")
-    # Python brings no name that starts with an underscore, and of protonica only what its __all__ lists.
+    # A star import brings no name that starts with an underscore, and from protonica only the names
+    # in its __all__.
     assert sorted(undefined_names(source)) == [("run", "kelvin"), ("run", "replica_exchange"), ("top", "_openmm")]
 
 
-def test_every_name_a_file_reads_is_defined():
+def test_every_name_read_in_a_file_is_defined():
     files = _python_files()
     for expected in ("protonica/titration.py", "tools/ff19sb/make_ff19sb_constph.py",
                      "examples/anniversary_hewl/run_hewl.py"):

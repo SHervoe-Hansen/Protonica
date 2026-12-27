@@ -1,22 +1,26 @@
 """
 Tests of the titratable termini of ff19SB-constph.xml.
 
-They check that
+They check the following:
 
-- the force field gives every N-terminal template of ff19SB two states on its own types (the charged
-  amine and the neutral one, H3 a dummy) while the template keeps ff19SB's charges, and every C-terminal
-  template but cystine's and hydroxyproline's a four-placement template CX4 (carboxylate and the acid on
-  four placements, typed as ASH's carboxyl), each naming its family; that the forms sum to their charges,
-  the atoms a family does not switch carry one charge, the generic family shares its terminal main
-  chain and keeps ff19SB's side chains but on CB's group, and a chain of plain termini builds the same
-  System as OpenMM's ff19SB;
-- the modeller finds the termini that the force field titrates, names a terminus's atoms as its template
-  does, gives a C terminus its four dummy protons in the AS4 convention in place of an acid proton, and
-  takes them off a C terminus that is not selected (what it refuses is in test_modeller.py);
-- every vertex of a terminal site is the plain ff19SB form with the state's charges, plus the bonded
-  terms of its dummies and the four-placement representation, at the built and at a displaced geometry;
-- the pKa and the reference free energy are looked up under the family, and a constant-pH run keeps its
-  bookkeeping.
+- Every N-terminal template of ff19SB has two states on its own atom types, the charged amine and
+  the neutral one with H3 as dummy. The template keeps the charges of ff19SB.
+- Every C-terminal template except those of cystine and hydroxyproline has a four-placement template
+  CX4. It contains the carboxylate and the acid on four placements, typed like the carboxyl group of
+  ASH. Each of these templates names its family.
+- The charges of each form sum to its net charge, and the atoms that a family does not switch have
+  the same charge in every state. The generic family shares its terminal main chain and keeps the
+  side chain charges of ff19SB, except on the CB group. A chain of plain termini builds the same
+  System as OpenMM's ff19SB.
+- The modeller finds the termini that the force field titrates and names the atoms of a terminus as
+  its template does. It gives a C terminus its four dummy protons in the AS4 convention in place of
+  an acid proton. It removes them from a C terminus that is not selected. test_modeller.py covers
+  what it refuses.
+- Every vertex of a terminal site is the plain ff19SB form with the charges of the state, plus the
+  bonded terms of its dummies and the four-placement representation. This is checked at the built
+  and at a displaced geometry.
+- The pKa and the reference free energy are looked up under the family, and a constant-pH run keeps
+  its bookkeeping.
 """
 import math
 import os
@@ -49,7 +53,8 @@ FF19SB = "amber19/protein.ff19SB.xml"
 FF19SB_CONSTPH = os.path.join(str(DATA_DIR), "ff19SB-constph.xml")
 CONSTPH_XML = os.path.join(str(DATA_DIR), "amber10-constph.xml")
 SYSTEM_KWARGS = dict(nonbondedMethod=app.NoCutoff, constraints=None, rigidWater=False, removeCMMotion=False)
-#: the C terminus's placements (oxygen, proton) of states 1-4; on each oxygen the syn proton first
+#: The placements (oxygen, proton) of the C terminus for states 1-4. On each oxygen the syn proton
+#: comes first.
 PLACEMENTS = [("OXT", "HXT1"), ("OXT", "HXT2"), ("O", "HO1"), ("O", "HO2")]
 C_DUMMIES = {"HO1", "HO2", "HXT1", "HXT2"}
 #: the terminal main chain of the generic families
@@ -62,8 +67,9 @@ SWITCHING = {"NTERM": {"N", "H1", "H2", "H3", "CA", "HA"}, "NTERM_GLY": {"N", "H
              "CTERM_PRO": {"CA", "HA", "C", "O", "OXT"} | C_DUMMIES}
 STANDARD = ["ALA", "ARG", "ASN", "ASP", "CYS", "CYX", "GLN", "GLU", "GLY", "HID", "HIE", "HIP", "ILE", "LEU", "LYS",
             "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL"]
-#: (residue, terminus) the vertex tests build: the three families' fitted residues and generic members
-#: with a charged or titratable side chain kept in its template's form
+#: The (residue, terminus) pairs for the vertex tests. They contain the fitted residues of the three
+#: families and generic members with a charged or titratable side chain, which keeps the form of its
+#: template.
 CASES = [("ALA", "N"), ("GLY", "N"), ("PRO", "N"), ("LYS", "N"), ("HIS", "N"),
          ("ALA", "C"), ("GLY", "C"), ("PRO", "C"), ("ASP", "C"), ("TYR", "C")]
 
@@ -89,10 +95,12 @@ def _family(residue, terminus):
 
 def _terminal_peptide(residue, terminus):
     """
-    A residue with one free terminus: the shipped X-NME or ACE-X for alanine, glycine and proline
-    (the compounds the charges were fitted on), else the shipped ACE-X-NME with a cap removed (an N
-    terminus loses ACE and the amide proton; a C terminus loses NME, whose N becomes OXT at a
-    carboxylate bond length).
+    Return a residue with one free terminus.
+
+    For alanine, glycine and proline this is the shipped X-NME or ACE-X, which are the compounds
+    that the charges were fitted on. Otherwise a cap is removed from the shipped ACE-X-NME. An N
+    terminus loses ACE and the amide proton. A C terminus loses NME, and its N becomes OXT at the
+    bond length of a carboxylate.
     """
     if residue in ("ALA", "GLY", "PRO"):
         name = f"{residue}-NME.pdb" if terminus == "N" else f"ACE-{residue}.pdb"
@@ -135,10 +143,11 @@ def _terminal_index(structure, terminus):
 
 def _titrated(ff, structure, termini, **stages):
     """
-    A CpHModeller of ``structure`` with ``termini`` (``(residue index, "N" or "C")``, ...) made
-    titratable and no side chain. The hydrogens that are added are left where OpenMM places them:
-    these tests compare energies at one geometry, whichever it is, and the relaxation has tests of
-    its own (test_modeller.py). ``stages`` goes to ``_addTitratableHydrogens``.
+    Return a CpHModeller of ``structure`` with the ``termini`` made titratable and no side chain.
+
+    ``termini`` is ``(residue index, "N" or "C")``, and so on. The added hydrogens stay where OpenMM
+    places them. These tests compare energies at one geometry, whatever it is, and test_modeller.py
+    tests the relaxation. ``stages`` is passed to ``_addTitratableHydrogens``.
     """
     modeller = CpHModeller(structure.topology, structure.positions)
     stages.setdefault("relax", False)
@@ -147,7 +156,7 @@ def _titrated(ff, structure, termini, **stages):
 
 
 def _build(ff, residue, terminus, **stages):
-    """One terminus made titratable: topology, positions, system, sites, modeller."""
+    """Make one terminus titratable and return the topology, positions, system, sites and modeller."""
     structure = _terminal_peptide(residue, terminus)
     modeller = _titrated(ff, structure, [(_terminal_index(structure, terminus), terminus)], **stages)
     topology, positions = modeller.topology, modeller.positions
@@ -164,8 +173,10 @@ def _energy(system, positions):
 
 def _bound_context(system, topology, sites, replaced=None):
     """
-    The Context as CpHSimulation builds it: terms attached, exceptions bound, offsets registered.
-    ``replaced``, a list, receives what attachStateDependentTerms reports.
+    Return the Context as CpHSimulation builds it: terms attached, exceptions bound, offsets
+    registered.
+
+    If ``replaced`` is a list, it receives what attachStateDependentTerms reports.
     """
     terms = attachStateDependentTerms(system, topology, sites)
     if replaced is not None:
@@ -185,7 +196,7 @@ def _displaced(positions, seed=11, scale=0.01):
 
 
 # ---------------------------------------------------------------------------
-# The plain ff19SB forms a terminal site is at its vertices
+# The plain ff19SB forms of a terminal site at its vertices
 # ---------------------------------------------------------------------------
 
 def _charges(state, renames=None, dummies=()):
@@ -195,15 +206,19 @@ def _charges(state, renames=None, dummies=()):
 
 def _plain_forms(ff, openmm_ff19sb, kind, plain=None):
     """
-    ``(force field, forms)``: plain ff19SB in which each state of the terminal kind is a residue
-    template with the state's charges, and per state (template, dummies, renames). An N terminus's
-    charged form is its own template, the neutral one that template without H3; a C terminus's
-    carboxylate is its own template, the acid that template with its proton (HXT) on OXT or on O, typed
-    as ASH's carboxyl (independently of the file under test), each placement the acid with its proton
-    renamed HXT. The acid on O keeps the residue's atom order (O before OXT): ff19SB's improper on the
-    carboxyl carbon of an alpha-carboxylic acid is a wildcard one, whose atoms OpenMM orders by their
-    place in the template, so that order is part of the form (an acid built with the oxygens' names
-    swapped instead has the improper of the mirror image).
+    Return ``(force field, forms)`` for the states of a terminal kind.
+
+    The force field is plain ff19SB with a residue template for each state, with the charges of that
+    state. ``forms`` gives (template, dummies, renames) for each state. The charged form of an N
+    terminus is its own template, and the neutral form is that template without H3. The carboxylate
+    of a C terminus is its own template. The acid is that template with its proton (HXT) on OXT or
+    on O, typed like the carboxyl group of ASH, independently of the file under test. Each placement
+    is the acid with its proton renamed HXT.
+
+    The acid on O keeps the atom order of the residue (O before OXT). The ff19SB improper on the
+    carboxyl carbon of an alpha-carboxylic acid is a wildcard improper. OpenMM orders its atoms by
+    their position in the template, so the order is part of the form. Swapping the names of the
+    oxygens instead would give the improper of the mirror image.
     """
     states = ff.getResidueStates(kind)
     plain = plain or app.ForceField(FF19SB)
@@ -227,7 +242,7 @@ def _plain_forms(ff, openmm_ff19sb, kind, plain=None):
             amine.addExternalBond(index[template.atoms[i].name])
         plain.registerResidueTemplate(amine)
         forms = [(kind, set(), {}), (kind + "-neutral", {"H3"}, {})]
-        if len(states) == 3:                 # proline's other invertomer: H2 the dummy, H3 the real proton
+        if len(states) == 3:                 # the other invertomer of proline: H2 is the dummy and H3 the real proton
             forms.append((kind + "-neutral", {"H2"}, {"H3": "H2"}))
             assert _charges(states[2], renames={"H3": "H2"}, dummies={"H2"}) == neutral
         return plain, forms
@@ -242,7 +257,8 @@ def _plain_forms(ff, openmm_ff19sb, kind, plain=None):
     for oxygen in ("OXT", "O"):
         other = swapped[oxygen]
         retype = {oxygen: ash["OD2"].type, other: ash["OD1"].type}
-        # on O, O takes the hydroxyl's charge and OXT the carbonyl's
+        # with the proton on O, O gets the charge of the hydroxyl oxygen and OXT that of the
+        # carbonyl oxygen
         charge = {a: acid_charges[swapped.get(a, a) if oxygen == "O" else a] for a in acid_charges}
         acid = app.ForceField._TemplateData(f"{base}-acid-{oxygen}")
         for atom in template.atoms:
@@ -260,7 +276,8 @@ def _plain_forms(ff, openmm_ff19sb, kind, plain=None):
     forms = [(base, set(C_DUMMIES), {})]
     for oxygen, proton in PLACEMENTS:
         forms.append((f"{base}-acid-{oxygen}", C_DUMMIES - {proton}, {proton: "HXT"}))
-    # every placement is the same acid: the shipped states agree with the one the templates are made from
+    # Every placement is the same acid. The shipped states must agree with the one that the
+    # templates are made from.
     for k, (oxygen, proton) in enumerate(PLACEMENTS, start=1):
         roles = {proton: "HXT", **(swapped if oxygen == "O" else {})}
         assert _charges(states[k], renames=roles, dummies=forms[k][1]) == acid_charges, (kind, k)
@@ -269,9 +286,11 @@ def _plain_forms(ff, openmm_ff19sb, kind, plain=None):
 
 def _plain_system(plain, topology, positions, residueIndex, form, others=None, **system_kwargs):
     """
-    The plain system in which the terminal residue is ``form`` and each residue of ``others`` (``{index:
-    form}``, the other titrated residues) is its own: dummies deleted, atoms renamed. ``system_kwargs``
-    override the module's createSystem arguments.
+    Return the plain system in which the terminal residue is ``form``.
+
+    Each residue of ``others`` (``{index: form}``, the other titrated residues) gets its own form.
+    Dummies are deleted and atoms renamed. ``system_kwargs`` override the createSystem arguments of
+    the module.
     """
     forms = dict(others or {})
     forms[residueIndex] = form
@@ -288,7 +307,8 @@ def _plain_system(plain, topology, positions, residueIndex, form, others=None, *
 
 
 def _terms_of(system, atoms, to_topology, minimum=1):
-    """The bonded terms of ``system`` touching at least ``minimum`` of ``atoms``, in topology indices."""
+    """Return the bonded terms of ``system`` that involve at least ``minimum`` of ``atoms``, in
+    topology indices."""
     def plain_numbers(params):
         return tuple(v._value if isinstance(v, u.Quantity) else v for v in params)
     terms = []
@@ -315,7 +335,8 @@ _CONSTPH_PLAIN = []
 
 
 def _constph_plain():
-    """OpenMM's own ForceField of ff19SB-constph.xml (no Protonica machinery), built once."""
+    """Return OpenMM's own ForceField of ff19SB-constph.xml, without the Protonica machinery, built
+    once."""
     if not _CONSTPH_PLAIN:
         _CONSTPH_PLAIN.append(app.ForceField(FF19SB_CONSTPH))
     return _CONSTPH_PLAIN[0]
@@ -323,11 +344,14 @@ def _constph_plain():
 
 def _dummy_energy(plain, forms, topology, positions, residueIndex, state, others=None, **system_kwargs):
     """
-    What the dummies add at a vertex: each dummy's bonded terms in the plain form of the first state in
-    which it is real, and, for a C terminus, the terms OpenMM builds from ff19SB-constph.xml that couple
-    two of its four protons (the HO-OH-HO angle and the OH-C-HO-HO improper on each oxygen). ``others``
-    gives the other titrated residues a plain form (:func:`_plain_system`); ``system_kwargs`` the
-    System's constraints, under which a dummy's bond to a constrained hydrogen is no term at all.
+    Return what the dummies add at a vertex.
+
+    This is the sum of the bonded terms of each dummy, in the plain form of the first state in which
+    it is real. For a C terminus, the terms that couple two of its four protons are added, as OpenMM
+    builds them from ff19SB-constph.xml. These are the HO-OH-HO angle and the OH-C-HO-HO improper on
+    each oxygen. ``others`` gives the other titrated residues a plain form (:func:`_plain_system`).
+    ``system_kwargs`` are the constraints of the System. With them, the bond of a dummy to a
+    constrained hydrogen is not a term.
     """
     residue = list(topology.residues())[residueIndex]
     index_of = {a.name: a.index for a in residue.atoms()}
@@ -366,7 +390,7 @@ def _dummy_energy(plain, forms, topology, positions, residueIndex, state, others
 # The force field
 # ---------------------------------------------------------------------------
 
-def test_every_n_terminal_template_titrates_on_its_own_types_and_keeps_ff19sb_charges(ff, openmm_ff19sb):
+def test_n_terminal_templates_keep_types_and_ff19sb_charges(ff, openmm_ff19sb):
     names = ["N" + r for r in STANDARD]
     assert sorted(n for n in ff.listTitratableResidues() if n.startswith("N") and len(n) == 4) == sorted(names)
     for name in names:
@@ -377,7 +401,7 @@ def test_every_n_terminal_template_titrates_on_its_own_types_and_keeps_ff19sb_ch
         assert ff.getResidueFamily(name) == _family(name[1:], "N")
         assert not ff.statesChangeAtomTypes(name)
         amine = sum(a.name in ("H1", "H2", "H3") for a in native.atoms)
-        # a secondary amine (proline) has a second neutral state, its other nitrogen invertomer
+        # a secondary amine (proline) has a second neutral state, the other nitrogen invertomer
         dummies = ["H3"] if amine == 3 else ["H3", "H2"]
         assert [s.protonCount for s in states] == [amine] + [amine - 1] * len(dummies)
         for state in states:
@@ -396,7 +420,7 @@ def test_every_n_terminal_template_titrates_on_its_own_types_and_keeps_ff19sb_ch
             assert sum(a.nonbondedParams.charge for a in state.atoms) == pytest.approx(want, abs=1e-9)
 
 
-def test_every_c_terminal_template_has_a_four_placement_template(ff, openmm_ff19sb):
+def test_c_terminal_templates_have_four_proton_placements(ff, openmm_ff19sb):
     names = ["C" + r + "4" for r in STANDARD if r != "CYX"]
     assert sorted(n for n in ff.listTitratableResidues() if n.startswith("C") and n.endswith("4")) == sorted(names)
     assert "CCYX4" not in ff._templates and "CHYP4" not in ff._templates
@@ -419,13 +443,13 @@ def test_every_c_terminal_template_has_a_four_placement_template(ff, openmm_ff19
             assert sum(a.nonbondedParams.charge for a in state.atoms) == pytest.approx(total + (s > 0), abs=1e-9)
             real = {a.name for a in state.atoms if a.name in C_DUMMIES and a.nonbondedParams.charge != 0.0}
             assert real == (set() if s == 0 else {PLACEMENTS[s - 1][1]})
-        # the template is the carboxylate's charges with both oxygens typed as hydroxyls
+        # the template has the charges of the carboxylate, with both oxygens typed as hydroxyls
         template = {a.name: a for a in ff._templates[name].atoms}
         assert {template[n].type for n in ("O", "OXT")} == {ash["OD2"]}
         assert all(template[n].parameters["charge"] == 0.0 for n in C_DUMMIES)
 
 
-def test_the_families_hold_their_switching_atoms_and_the_generic_main_chain(ff, openmm_ff19sb):
+def test_families_switch_expected_atoms_share_main_chain(ff, openmm_ff19sb):
     main_chain = {}
     for name in ff.listTitratableResidues():
         family = ff.getResidueFamily(name)
@@ -449,14 +473,15 @@ def test_the_families_hold_their_switching_atoms_and_the_generic_main_chain(ff, 
                               if cb in (i, j) and template.atoms[j if i == cb else i].element.symbol == "H"}
             side = set(native) - set(MAIN_CHAIN[terminus]) - group
             assert all(charges[0][a] == pytest.approx(native[a], abs=1e-12) for a in side), name
-            # what keeps the residue integral sits on CB's group, and is small
+            # the charge needed to keep the residue charge integral is on the CB group and is small
             residual = sum(charges[0][a] - native[a] for a in group)
             assert abs(residual) < 0.2, (name, residual)
 
 
-def test_a_chain_of_plain_termini_builds_openmms_system(openmm_ff19sb):
-    # every N- and C-terminal template, each a one-residue chain's end next to NME or ACE: the constant-pH
-    # file builds the same System as OpenMM's ff19SB (the four-placement templates match no plain terminus)
+def test_plain_termini_chain_matches_openmm_system(openmm_ff19sb):
+    # Every N- and C-terminal template is used as the end of a one-residue chain next to NME or ACE.
+    # The constant-pH file must build the same System as OpenMM's ff19SB. The four-placement
+    # templates match no plain terminus.
     topology = app.Topology()
     for residue in STANDARD + ["HYP"]:
         for terminus in ("N", "C"):
@@ -484,12 +509,12 @@ def test_a_chain_of_plain_termini_builds_openmms_system(openmm_ff19sb):
 # The modeller
 # ---------------------------------------------------------------------------
 
-def test_the_modeller_finds_the_termini_that_the_force_field_titrates(ff):
+def test_modeller_finds_titratable_termini(ff):
     for residue, terminus in CASES:
         structure = _terminal_peptide(residue, terminus)
         modeller = CpHModeller(structure.topology, structure.positions)
-        # everything that titrates is the one terminus: a residue with a side chain that would
-        # titrate inside a chain is at the end of this one, and is left out with a warning
+        # Only the one terminus titrates. A side chain that would titrate inside a chain is at the
+        # end of this chain, so it is left out with a warning.
         if residue in ("LYS", "HIS", "ASP", "TYR"):
             with pytest.warns(UserWarning, match="are left out") as caught:
                 modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE)
@@ -500,10 +525,10 @@ def test_the_modeller_finds_the_termini_that_the_force_field_titrates(ff):
                 modeller.addTitratableHydrogens(ff, termini=True, platform=REFERENCE)
         assert [(s.residueIndex, s.family) for s in modeller.getTitrationSites()] == \
             [(_terminal_index(structure, terminus), _family(residue, terminus))]
-    # capped residues have no terminus; amber10-constph.xml titrates none
+    # Capped residues have no terminus, and amber10-constph.xml titrates no terminus.
     capped = app.PDBFile(os.path.join(str(DATA_DIR), "pdbs", "ACE-LYS-NME.pdb"))
     modeller = CpHModeller(capped.topology, capped.positions)
-    with pytest.warns(UserWarning, match="states for none of the chain ends of this structure"):
+    with pytest.warns(UserWarning, match="states for the chain ends of this structure"):
         modeller.addTitratableHydrogens(ff, residues=[], termini=True, platform=REFERENCE)
     assert modeller.getTitrationSites() == []
     structure = _terminal_peptide("LYS", "N")
@@ -514,7 +539,7 @@ def test_the_modeller_finds_the_termini_that_the_force_field_titrates(ff):
     assert modeller.getTitrationSites() == []
 
 
-def test_a_terminus_takes_the_names_of_its_template_and_a_c_terminus_its_dummies(ff):
+def test_terminus_gets_template_names_and_dummies(ff):
     topology, positions, system, sites, modeller = _build(ff, "LYS", "N")
     residue = list(topology.residues())[0]
     assert {"H1", "H2", "H3"} <= {a.name for a in residue.atoms()} and "H" not in {a.name for a in residue.atoms()}
@@ -532,14 +557,14 @@ def test_a_terminus_takes_the_names_of_its_template_and_a_c_terminus_its_dummies
             angle = _dihedral_deg(*(x[atoms[n]] for n in ("CA", "C", oxygen, proton)))
             assert abs((angle - want + 180.0) % 360.0 - 180.0) < 1.0, (proton, angle)
             assert np.linalg.norm(np.asarray(x[atoms[oxygen]]) - np.asarray(x[atoms[proton]])) == \
-                pytest.approx(0.096, abs=1e-5)                       # placed to the micrometre of a nm
+                pytest.approx(0.096, abs=1e-5)                       # placed to within 1e-5 nm
     bonded = {frozenset((a.name, b.name)) for a, b in topology.bonds() if a.residue is residue and b.residue is residue}
     assert {frozenset((o, h)) for o, h in PLACEMENTS} <= bonded
 
 
-def test_an_acid_proton_of_a_c_terminus_makes_way_for_the_dummies(ff):
-    # as a neutral C terminus may arrive. Under CHARMM's names it is in test_modeller.py, as is the
-    # structure that keeps its dummies where they are when it is prepared a second time.
+def test_c_terminus_acid_proton_is_replaced_by_dummies(ff):
+    # A neutral C terminus may arrive like this. test_modeller.py covers the CHARMM names and a
+    # structure that keeps its dummies in place when it is prepared a second time.
     modeller = _titrated(ff, _with_acid_proton(_terminal_peptide("ALA", "C")), [(1, "C")])
     names = {a.name for a in list(modeller.topology.residues())[1].atoms()}
     assert "HXT" not in names and C_DUMMIES <= names
@@ -547,7 +572,7 @@ def test_an_acid_proton_of_a_c_terminus_makes_way_for_the_dummies(ff):
 
 
 def _with_acid_proton(structure):
-    """``structure`` (ACE-X) with HXT on X's OXT, as a neutral C terminus may arrive."""
+    """Return ``structure`` (ACE-X) with HXT on the OXT of X, as a neutral C terminus may arrive."""
     topology = app.Topology()
     chain = topology.addChain()
     new, positions = {}, []
@@ -567,17 +592,17 @@ def _with_acid_proton(structure):
     return app.Modeller(topology, positions * u.nanometer)
 
 
-def test_dummies_of_a_c_terminus_in_the_wrong_basin_are_found_and_stay_where_the_turn_is_left_out(ff, tmp_path):
+def test_wrong_basin_c_terminus_dummies_are_reported(ff, tmp_path):
     topology, positions, system, sites, _ = _build(ff, "ALA", "C")
     atoms = {a.name: a.index for a in list(topology.residues())[1].atoms()}
     x = list(positions.value_in_unit(u.nanometer))
-    x[atoms["HO1"]], x[atoms["HO2"]] = x[atoms["HO2"]], x[atoms["HO1"]]      # HO1 and HO2 trade places
+    x[atoms["HO1"]], x[atoms["HO2"]] = x[atoms["HO2"]], x[atoms["HO1"]]      # swap HO1 and HO2
     path = tmp_path / "swapped.pdb"
     with open(path, "w") as fh:
         app.PDBFile.writeFile(topology, x * u.nanometer, fh)
     pdb = app.PDBFile(str(path))
-    # The public call turns them (test_modeller.py). Without that stage nothing moves, and the check
-    # by itself says which protons are in the other one's basin.
+    # The public method turns the protons (test_modeller.py). Without that step nothing moves, and
+    # the check reports which protons are in the basin of the other one.
     again = _titrated(ff, pdb, [(1, "C")], fixOrientation=False)
     after = again.positions.value_in_unit(u.nanometer)
     assert [a.name for a in again.topology.atoms()] == [a.name for a in pdb.topology.atoms()]
@@ -590,9 +615,9 @@ def test_dummies_of_a_c_terminus_in_the_wrong_basin_are_found_and_stay_where_the
     assert sorted(a.name for a in again.topology.atoms() if turned[a.index] != after[a.index]) == ["HO1", "HO2"]
 
 
-def test_a_c_terminus_not_titrated_loses_the_dummies_of_an_earlier_build(ff, openmm_ff19sb, tmp_path):
-    # a structure that Protonica wrote and that is read back carries the dummies; left untitrated,
-    # the C terminus must be ff19SB's own (CALA), not the four-placement template
+def test_untitrated_c_terminus_loses_earlier_dummies(ff, openmm_ff19sb, tmp_path):
+    # A structure that Protonica wrote and that is read back contains the dummies. If the C terminus
+    # is not titrated, it must be the ff19SB terminus (CALA) and not the four-placement template.
     topology, positions, system, sites, _ = _build(ff, "ALA", "C")
     path = tmp_path / "built.pdb"
     with open(path, "w") as fh:
@@ -633,9 +658,11 @@ def test_vertices_reproduce_the_plain_ff19sb_forms(ff, openmm_ff19sb, residue, t
 
 def _dipeptide(first=0):
     """
-    Two neighboring residues of lysozyme (examples/anniversary_hewl/4LYT_cphmd.pdb), the second given
-    an OXT where the next residue's N was, in the PDB's atom order: from the first, Lys1-Val2, a chain
-    whose N terminus (NLYS) and C terminus (CVAL4) are neighbors.
+    Return two neighboring residues of lysozyme (examples/anniversary_hewl/4LYT_cphmd.pdb).
+
+    The second one gets an OXT where the N of the next residue was, in the atom order of the PDB.
+    With ``first`` as the first residue, the chain is Lys1-Val2. Its N terminus (NLYS) and C
+    terminus (CVAL4) are neighbors.
     """
     path = os.path.join(os.path.dirname(str(DATA_DIR)), "..", "examples", "anniversary_hewl", "4LYT_cphmd.pdb")
     pdb = app.PDBFile(path)
@@ -664,8 +691,9 @@ def _dipeptide(first=0):
 @pytest.mark.skipif(not os.path.exists(os.path.join(os.path.dirname(str(DATA_DIR)), "..", "examples", "anniversary_hewl",
                                                     "4LYT_cphmd.pdb")), reason="lysozyme structure not available")
 def test_neighboring_termini_reproduce_every_combination(ff, openmm_ff19sb):
-    # the two termini of a dipeptide share a scaled 1-4 pair whose atoms both switch, CA(1)-CA(2): every
-    # combination of their states is the plain forms plus the dummies, which needs the cross-site term
+    # The two termini of a dipeptide share a scaled 1-4 pair, CA(1)-CA(2), in which both atoms
+    # switch. Every combination of their states must be the plain forms plus the dummies, which
+    # needs the cross-site term.
     modeller = _titrated(ff, _dipeptide(), [(0, "N"), (1, "C")])
     sites = modeller.getTitrationSites()
     topology, positions = modeller.topology, modeller.positions
@@ -702,10 +730,11 @@ def test_neighboring_termini_reproduce_every_combination(ff, openmm_ff19sb):
 
 @pytest.mark.skipif(not os.path.exists(os.path.join(os.path.dirname(str(DATA_DIR)), "..", "examples", "anniversary_hewl",
                                                     "4LYT_cphmd.pdb")), reason="lysozyme structure not available")
-@pytest.mark.parametrize("first", [18, 1])               # lysozyme's Asn19-Tyr20 and Val2-Phe3
-def test_a_c_terminus_in_the_pdbs_atom_order_reproduces_the_forms(ff, openmm_ff19sb, first):
-    # OpenMM orders a wildcard improper's outer atoms by the residue's atom order, here the PDB's and not
-    # the template's: the aromatic ring's impropers stay as OpenMM builds them for this residue
+@pytest.mark.parametrize("first", [18, 1])               # Asn19-Tyr20 and Val2-Phe3 of lysozyme
+def test_c_terminus_in_pdb_atom_order_matches_forms(ff, openmm_ff19sb, first):
+    # OpenMM orders the outer atoms of a wildcard improper by the atom order of the residue. Here
+    # this is the order of the PDB and not of the template. The impropers of the aromatic ring must
+    # stay as OpenMM builds them for this residue.
     modeller = _titrated(ff, _dipeptide(first), [(1, "C")])
     sites = modeller.getTitrationSites()
     topology, positions = modeller.topology, modeller.positions
@@ -727,14 +756,14 @@ def test_a_c_terminus_in_the_pdbs_atom_order_reproduces_the_forms(ff, openmm_ff1
 
 
 @pytest.mark.parametrize("residue, terminus", [("ALA", "N"), ("PRO", "C")])
-def test_solvated_pme_vertices_match_the_forms(ff, openmm_ff19sb, residue, terminus):
+def test_solvated_pme_vertices_match_forms(ff, openmm_ff19sb, residue, terminus):
     structure = _terminal_peptide(residue, terminus)
     index = _terminal_index(structure, terminus)
     water = CpHForceField(FF19SB_CONSTPH, "amber14/tip3p.xml")
     modeller = _titrated(water, structure, [(index, terminus)])
     dry_topology, dry_positions = modeller.topology, modeller.positions
     modeller.addSolvent(water, model="tip3p", padding=0.8 * u.nanometer, neutralize=False)
-    sites = modeller.getTitrationSites()           # taken after the solvent: the solute stays first
+    sites = modeller.getTitrationSites()           # the sites are read after solvation, and the solute stays first
     kwargs = dict(nonbondedMethod=app.PME, nonbondedCutoff=0.8 * u.nanometer, constraints=None, rigidWater=False,
                   ewaldErrorTolerance=1e-6, useDispersionCorrection=False)
     system = water.createSystem(modeller.topology, **kwargs)
@@ -759,11 +788,12 @@ def test_solvated_pme_vertices_match_the_forms(ff, openmm_ff19sb, residue, termi
 
 
 # ---------------------------------------------------------------------------
-# pKa, reference energies, bookkeeping
+# pKa values, reference energies and bookkeeping
 # ---------------------------------------------------------------------------
 
 def _two_termini(ff):
-    """ALA-NME and ACE-GLY side by side, both termini titrated: topology, positions, system, sites."""
+    """Return the topology, positions, system and sites of ALA-NME next to ACE-GLY, both termini
+    titrated."""
     n_terminal, c_terminal = _terminal_peptide("ALA", "N"), _terminal_peptide("GLY", "C")
     shifted = [mm.Vec3(p.x + 1.5, p.y, p.z) for p in c_terminal.positions.value_in_unit(u.nanometer)] * u.nanometer
     n_terminal.add(c_terminal.topology, shifted)
@@ -778,7 +808,7 @@ def _gref(values):
     return ReferenceEnergies(values)
 
 
-def test_the_pka_and_the_reference_energy_are_the_familys(ff):
+def test_pka_and_reference_energy_are_set_per_family(ff):
     topology, positions, system, sites = _two_termini(ff)
     assert [s.referenceKey for s in sites] == ["NTERM", "CTERM_GLY"]
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
@@ -788,16 +818,17 @@ def test_the_pka_and_the_reference_energy_are_the_familys(ff):
     assert [s.macrostate for s in n_site.protonationStates] == [("default",), ()]
     assert [s.macrostate for s in c_site.protonationStates] == [()] + 4 * [("default",)]
     rt = (u.MOLAR_GAS_CONSTANT_R * 300 * u.kelvin).in_units_of(u.kilojoule_per_mole)
-    # a map keyed by the residue templates has nothing for the family
-    with pytest.raises(ValueError, match="No reference energy defined for NTERM"):
+    # a map that is keyed by residue templates has no entry for the family
+    with pytest.raises(ValueError, match="no reference energy for NTERM"):
         protonationBias(Proposal([0], [0], [1]), [n_site, c_site], sim.titration.pKaMap,
                          _gref({"NALA": 0.0, "CGLY4": 0.0}).asDict(), 7.0, rt)
-    # deprotonating the amine: nu = -1 for H3, so -(ln10 RT (pH - 8.0) + 11.0)
+    # deprotonating the amine: nu = -1 for H3, so the bias is -(ln10 RT (pH - 8.0) + 11.0)
     bias = protonationBias(Proposal([0], [0], [1]), [n_site, c_site], sim.titration.pKaMap,
                             sim.getReferenceEnergies().asDict(), 9.0, rt)
     assert bias.value_in_unit(u.kilojoule_per_mole) == pytest.approx(
         -(np.log(10) * rt.value_in_unit(u.kilojoule_per_mole) * (9.0 - 8.0) + 11.0))
-    # protonating the carboxylate on any placement: nu = +1, so ln10 RT (pH - 3.67) - 7.0
+    # protonating the carboxylate on any placement: nu = +1, so the bias is ln10 RT (pH - 3.67) -
+    # 7.0
     for k in range(1, 5):
         bias = protonationBias(Proposal([1], [0], [k]), [n_site, c_site], sim.titration.pKaMap,
                                 sim.getReferenceEnergies().asDict(), 3.0, rt)
@@ -805,7 +836,7 @@ def test_the_pka_and_the_reference_energy_are_the_familys(ff):
             np.log(10) * rt.value_in_unit(u.kilojoule_per_mole) * (3.0 - 3.67) - 7.0)
 
 
-def test_the_neutral_n_terminal_proline_is_one_macrostate_of_two_invertomers(ff):
+def test_neutral_proline_invertomers_form_one_macrostate(ff):
     from protonica.calibration import channelMicrostates
     from protonica.titration import assignMacrostates
     import json
@@ -825,8 +856,8 @@ def test_the_neutral_n_terminal_proline_is_one_macrostate_of_two_invertomers(ff)
     assert biases[0] == pytest.approx(biases[1])
     assert protonationBias(Proposal([0], [1], [2]), sites, pka, _gref({"NTERM_PRO": 5.0}).asDict(), 9.0, rt) \
         .value_in_unit(u.kilojoule_per_mole) == pytest.approx(0.0)
-    # channelMicrostates' (protonated states, deprotonated state) form cannot hold two deprotonated
-    # microstates: it points to channelEdges, which can
+    # The (protonated states, deprotonated state) form of channelMicrostates cannot contain two
+    # deprotonated microstates. The error points to channelEdges, which can.
     with pytest.raises(NotImplementedError, match="channelEdges"):
         channelMicrostates(site, "default")
     topology, positions, system, sites, _ = _build(ff, "ALA", "C")
@@ -836,13 +867,15 @@ def test_the_neutral_n_terminal_proline_is_one_macrostate_of_two_invertomers(ff)
 
 
 @pytest.mark.parametrize("dg", [(30.0, 34.0), (30.0, 30.0), (30.0, 45.0)])
-def test_the_deprotonated_side_reference_titrates_the_proline_amine_at_its_pka(ff, dg):
-    """END-TO-END contract for a channel with two DEPROTONATED microstates, the deprotonated-side
-    counterpart of test_moves' half-protonation test: charging free energies of the two invertomer
-    edges -> combineChannel(side="deprotonated") -> the real SingleSiteMove kernel with
-    assignMacrostates and protonationBias at pH = pKa -> the protonated macrostate at 50/50 and the
-    invertomers within the neutral one in their own Boltzmann ratio. The protonated-side formula would
-    be off by +0.26 and +2.0 pKa in the first and last case."""
+def test_deprotonated_side_reference_gives_proline_pka(ff, dg):
+    """Test a channel with two deprotonated microstates end to end.
+
+    This is the counterpart of the half-protonation test in test_moves for the deprotonated side.
+    The charging free energies of the two invertomer edges are combined by
+    combineChannel(side="deprotonated"). The real SingleSiteMove kernel is then run with
+    assignMacrostates and protonationBias at pH = pKa. The protonated macrostate must be populated
+    50/50. The invertomers within the neutral macrostate must have their own Boltzmann ratio. The
+    formula of the protonated side would be off by +0.26 and +2.0 pKa in the first and last case."""
     import json
     from protonica.calibration import combineChannel
     from protonica.moves import SingleSiteMove
@@ -859,7 +892,7 @@ def test_the_deprotonated_side_reference_titrates_the_proline_amine_at_its_pka(f
     pka = pKaMap["residues"][site.referenceKey]["default"]
     reference, _std, weights = combineChannel(list(dg), [0.0, 0.0], temperature, "deprotonated")
     gref = _gref({site.referenceKey: reference}).asDict()
-    free_energy = [0.0, dg[0], dg[1]]                  # G(protonated) = 0; dg = G(invertomer) - G(protonated)
+    free_energy = [0.0, dg[0], dg[1]]                  # G(protonated) = 0 and dg = G(invertomer) - G(protonated)
     rt = kt * u.kilojoule_per_mole
     data = TitrationData([site])
     counts = [0, 0, 0]
@@ -877,10 +910,11 @@ def test_the_deprotonated_side_reference_titrates_the_proline_amine_at_its_pka(f
     assert counts[1] / max(1, counts[1] + counts[2]) == pytest.approx(weights[0], abs=0.02)
 
 
-def test_the_sampler_reaches_the_proline_invertomers_in_their_proportions(ff):
-    # instantaneous switches at a fixed geometry: the chain samples exp(-(E_k + B_k)/kT) / g_k, g_k the
-    # number of microstates of state k's macrostate (1 charged, 2 neutral), the carboxylates' convention
-    random.seed(7)                                          # the build: Modeller places the hydrogens
+def test_sampler_reproduces_proline_invertomer_populations(ff):
+    # Instantaneous switches at a fixed geometry. The chain samples exp(-(E_k + B_k)/kT) / g_k. Here
+    # g_k is the number of microstates of the macrostate of state k (1 charged, 2 neutral), as for
+    # the carboxylates.
+    random.seed(7)                                          # seeds the placement of the hydrogens by Modeller
     topology, positions, system, sites, _ = _build(ff, "PRO", "N")
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0),
@@ -895,7 +929,7 @@ def test_the_sampler_reaches_the_proline_invertomers_in_their_proportions(ff):
         return sim.context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
     e = np.array([energy(k) for k in range(3)])
     ph = 8.0
-    g_ref = (e[1] - e[0]) - 0.3 * rt                 # the first invertomer 0.3 kT above the charged amine
+    g_ref = (e[1] - e[0]) - 0.3 * rt                 # the first invertomer is 0.3 kT above the charged amine
     sim.setReferenceEnergy("NTERM_PRO", g_ref)
     bias = np.array([0.0, -g_ref, -g_ref])
     weights = np.exp(-(e + bias - (e + bias).min()) / rt) / np.array([1, 2, 2])
@@ -911,11 +945,12 @@ def test_the_sampler_reaches_the_proline_invertomers_in_their_proportions(ff):
 
 
 def test_bookkeeping_stays_consistent_through_the_moves(ff):
-    # instantaneous switches at a fixed geometry (no MD between them), with reference energies that make
-    # deprotonating the amine and the syn acid on OXT cost kT ln 2: those deprotonations are accepted half
-    # the time and the reverse protonations always (the other placements sit higher), so both sites flip
-    # back and forth, and the globals follow the states
-    random.seed(20261219)                                   # the build: Modeller places the hydrogens
+    # Instantaneous switches at a fixed geometry, with no MD between them. The reference energies
+    # make deprotonating the amine and the syn acid on OXT cost kT ln 2. Those deprotonations are
+    # accepted half of the time and the reverse protonations always, because the other placements
+    # are higher in energy. Both sites therefore flip back and forth, and the global parameters
+    # follow the states.
+    random.seed(20261219)                                   # seeds the placement of the hydrogens by Modeller
     topology, positions, system, sites = _two_termini(ff)
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                         moveSet=MoveSet(pairProbability=0.0),
@@ -931,7 +966,8 @@ def test_bookkeeping_stays_consistent_through_the_moves(ff):
         sim.protonation.setStateVector(vector)
         return sim.context.getState(getEnergy=True).getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
     e = {v: energy(list(v)) for v in ((0, 1), (1, 1), (0, 0))}
-    # the bias of a deprotonation is -(RT ln10 (pH - pKa) + G): G = work - RT ln10 (pH - pKa) - RT ln 2
+    # the bias of a deprotonation is -(RT ln10 (pH - pKa) + G), so G = work - RT ln10 (pH - pKa) -
+    # RT ln 2
     sim.setReferenceEnergy(
         "NTERM", (e[(1, 1)] - e[(0, 1)]) - np.log(10) * rt * (ph - 8.0) - rt * np.log(2))
     sim.setReferenceEnergy(
@@ -953,7 +989,7 @@ def test_bookkeeping_stays_consistent_through_the_moves(ff):
     assert seen[0] == {0, 1} and 0 in seen[1] and len(seen[1]) > 1, seen
 
 
-def test_the_pre_screen_and_the_validator_use_the_family(ff):
+def test_pre_screen_and_validator_use_family(ff):
     from protonica.calibration import CalibrationProtocol, identifyTransformations, titrationFraction
     from protonica.prescreen import InherentPKaPrescreen
     import json
@@ -962,7 +998,8 @@ def test_the_pre_screen_and_the_validator_use_the_family(ff):
         pka = json.load(fh)
     screen = InherentPKaPrescreen()
     screen.validate(sites)
-    # deprotonating the amine at pH 9: -ln10 (9 - 8.0); protonating the acid at pH 3: ln10 (3 - 3.67)
+    # Deprotonating the amine at pH 9 gives -ln10 (9 - 8.0). Protonating the acid at pH 3 gives ln10
+    # (3 - 3.67).
     assert screen.inherentBiasKT(Proposal([0], [0], [1]), sites, pka, 9.0) == pytest.approx(-np.log(10))
     assert screen.inherentBiasKT(Proposal([1], [0], [2]), sites, pka, 3.0) == pytest.approx(np.log(10) * (3.0 - 3.67))
     sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
@@ -975,7 +1012,7 @@ def test_the_pre_screen_and_the_validator_use_the_family(ff):
     assert "CGLY4" not in sim.getReferenceEnergies().getResidues()
 
 
-def test_titration_curves_read_the_termini_with_their_force_field(tmp_path):
+def test_titration_curves_need_force_field_for_termini(tmp_path):
     from protonica.io import CpHMDLogWriter, PROTONATION_LOG_FORMAT
     from protonica.analysis import TitrationCurves
     header = {"format": PROTONATION_LOG_FORMAT, "system_name": "x", "temperature_K": 300.0, "ionic_strength_M": 0.0,
@@ -992,7 +1029,7 @@ def test_titration_curves_read_the_termini_with_their_force_field(tmp_path):
     assert sorted(s.resname for s in curves.sites) == ["CALA4", "NALA"]
 
 
-def test_the_symmetry_report_reads_the_c_terminal_placements():
+def test_symmetry_report_covers_c_terminal_placements():
     class Result:
         def __init__(self, deltaG):
             self.deltaG, self.std = deltaG, 0.1

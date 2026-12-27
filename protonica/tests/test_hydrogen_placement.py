@@ -1,24 +1,24 @@
 """
-Hydrogen-placement correctness tests for ``CpHModeller.addTitratableHydrogens``.
+Tests of hydrogen placement in ``CpHModeller.addTitratableHydrogens``.
 
-These validate that, across the matrix of the ``addHydrogens`` / ``fixOrientation`` stages
-(which the private ``CpHModeller._addTitratableHydrogens`` can leave out), the modeller
-produces *safe and correct* structures whose carboxyl dummy-proton geometry
-matches the AMBER/tleap reference structures in ``tests/amber`` (bond lengths, C-O-H
-angles, and cis/trans basin per named proton).
+They run the modeller with and without the ``addHydrogens`` and ``fixOrientation`` stages, which the
+private ``CpHModeller._addTitratableHydrogens`` can skip. In each case the modeller must give a safe
+and correct structure. The geometry of the carboxyl dummy protons must match the Amber/tleap
+reference structures in ``tests/amber``. This covers bond lengths, C-O-H angles and the cis/trans
+basin of each named proton.
 
-``Modeller.addHydrogens`` starts each hydrogen at a random place, so the tests that place
-hydrogens do it once for each of ``SEEDS``. The proton-less inputs are derived from the AMBER reference by
-stripping the titratable protons, so these checks compare the *internal* geometry (bond
-lengths, C-O-H angles, cis/trans basin) of the newly placed protons against AMBER; the
-exact-position round-trip is covered separately below.
+``Modeller.addHydrogens`` starts each hydrogen at a random position. Tests that place hydrogens
+therefore repeat the placement for each of ``SEEDS``. The inputs without protons are made by
+removing the titratable protons from the Amber reference. These tests therefore compare the internal
+geometry of the new protons with Amber, meaning bond lengths, C-O-H angles and cis/trans basin. A
+separate round-trip test below compares exact positions.
 
 Extending to more residues
 --------------------------
-Add an entry to ``CARBOXYL_RESIDUES`` with the leap reference, the standard (non-cpH)
-residue name, the two dihedral-defining carbons, and each oxygen's (cis_proton,
-trans_proton) pair; the proton-less input is derived automatically from the AMBER files.
-The whole matrix below then runs for the new residue.
+Add an entry to ``CARBOXYL_RESIDUES``. It needs the leap reference, the standard (non-cpH) residue
+name, the two carbons that define the dihedral and the (cis_proton, trans_proton) pair of each
+oxygen. The input without protons is derived automatically from the Amber files. All the tests below
+then run for the new residue.
 """
 import functools
 import os
@@ -45,33 +45,35 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
 XML = os.path.join(_ROOT, "protonica", "data", "amber10-constph.xml")
 AMBER_DIR = os.path.join(_HERE, "amber")
-REFERENCE = mm.Platform.getPlatformByName("Reference")     # where the same seed gives the same structure, to the last bit
+REFERENCE = mm.Platform.getPlatformByName("Reference")     # with this platform, the same seed gives a bit-identical structure
 
-# Modeller.addHydrogens starts a hydrogen at a place drawn from Python's generator, and then minimizes for at most 50 steps.
-# The tests below place the hydrogens once from each of these seeds, and name the one that fails. What OpenMM leaves is not
-# yet right: on each carboxyl oxygen the two protons are the wrong way round for half of the seeds.
+# Modeller.addHydrogens starts a hydrogen at a position drawn from Python's random generator and
+# minimizes for at most 50 steps. The tests below place the hydrogens once with each of these seeds
+# and report the seed that fails. The result of OpenMM is not yet correct. On each carboxyl oxygen,
+# the two protons are exchanged for half of the seeds.
 #
-# With PLACEMENT_SEEDS="2000 3000" in the environment they take the seeds from 2000 to 2999 instead: for a search, when OpenMM
-# or the placement has changed.
+# With PLACEMENT_SEEDS="2000 3000" in the environment, the seeds 2000 to 2999 are used instead. This
+# is useful for a search after OpenMM or the placement has changed.
 SEEDS = range(*map(int, (os.environ.get("PLACEMENT_SEEDS") or "0 50").split()))
-# The bond of a cysteine's thiol is wrong more rarely, by more than 0.05 A for two or three seeds in a thousand. The first
-# three of these leave it at 1.53, 1.57 and 1.50 A, where the force field has 1.34 A. The other two leave the proton where one
-# more minimization gives up (found among 45 754 seeds). They do so with OpenMM 8.4.0, 8.5.2 and 8.6.1 alike.
+# The thiol bond of a cysteine is wrong less often. It is off by more than 0.05 A for two or three
+# seeds in a thousand. The first three of these seeds give 1.53, 1.57 and 1.50 A, while the force
+# field has 1.34 A. With the other two, the proton ends where one more minimization gives up (found
+# among 45,754 seeds). This happens with OpenMM 8.4.0, 8.5.2 and 8.6.1 alike.
 STRAINED_THIOL_SEEDS = (863, 914, 1347, 5991, 9448)
 
-# Tolerances for "essentially matches AMBER" (see module docstring / measured spread).
+# Tolerances for agreement with Amber (see the module docstring and the measured spread).
 OH_TOL_A = 0.06      # O-H bond length, angstrom
 ANGLE_TOL_DEG = 10.0  # C-O-H angle, degrees
-DIH_TOL_DEG = 25.0   # cis/trans dihedral vs AMBER, degrees
-# Per-atom position tolerance for the round-trip test. Heavy atoms / non-titratable H are
-# untouched (match to <1e-3 A); re-placed carboxyl protons land within ~0.13 A of AMBER
-# (the residual is essentially the O-H bond-length difference: AMBER places some at 1.00 A,
-# the modeller at the 0.96 A force-field equilibrium).
+DIH_TOL_DEG = 25.0   # cis/trans dihedral vs Amber, degrees
+# Position tolerance per atom for the round-trip test. Heavy atoms and non-titratable hydrogens are
+# not moved and match to better than 1e-3 A. Carboxyl protons that are placed again are within about
+# 0.13 A of Amber. The difference is mainly the O-H bond length. Amber places some at 1.00 A, and
+# the modeller places them at the force-field equilibrium of 0.96 A.
 PROTON_POS_TOL_A = 0.25
 
-# Carboxyl titratable residues that have an AMBER reference. Each oxygen's protons are
-# listed (cis_proton ~0deg, trans_proton ~180deg) following the AMBER leap convention:
-# the second-numbered proton (HD12/HD22, HE12/HE22) is cis, the first-numbered is trans.
+# Titratable carboxyl residues with an Amber reference. The protons of each oxygen are listed as
+# (cis_proton at about 0 deg, trans_proton at about 180 deg), following the Amber leap convention.
+# The second proton by number (HD12/HD22, HE12/HE22) is cis and the first is trans.
 CARBOXYL_RESIDUES = {
     "AS4": {
         "leap": "ACE-AS4-NME_leap.pdb",
@@ -149,8 +151,10 @@ def _protonless(res):
 
 def _build(res, addHydrogens, fixOrientation, seed=0):
     """
-    Run the modeller on residue `res` without its titratable protons, with or without its two
-    stages; return (modeller, sites). ``seed`` is that of the places the hydrogens start from.
+    Run the modeller on residue `res` without its titratable protons and return (modeller, sites).
+
+    Each of the two stages can be switched off. ``seed`` sets the starting positions of the
+    hydrogens.
     """
     source = _protonless(res)
     modeller = CpHModeller(source.topology, source.positions)
@@ -170,30 +174,32 @@ def _expected_basin(cfg, proton):
 
 
 # ==========================================================================
-# Reference sanity: AMBER leap really does use cis(~0)/trans(~180) as configured
+# Check that the Amber leap references use cis (about 0 deg) and trans (about 180 deg) as configured
 # ==========================================================================
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
 def test_amber_reference_uses_configured_convention(res):
     cfg = CARBOXYL_RESIDUES[res]
     ref = _amber_reference_geometry(res)
     for _o, h_cis, h_trans in cfg["oxygens"]:
-        assert ref[h_cis]["basin"] == "cis", f"{res} {h_cis} not cis in AMBER leap"
-        assert ref[h_trans]["basin"] == "trans", f"{res} {h_trans} not trans in AMBER leap"
+        assert ref[h_cis]["basin"] == "cis", f"{res} {h_cis} not cis in Amber leap"
+        assert ref[h_trans]["basin"] == "trans", f"{res} {h_trans} not trans in Amber leap"
 
 
 # ==========================================================================
-# addHydrogens=True, fixOrientation=True  ->  matches AMBER geometry, wherever a hydrogen started
+# addHydrogens=True, fixOrientation=True gives the Amber geometry for any starting position
 # ==========================================================================
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
-def test_add_and_fix_matches_amber_geometry(res):
+def test_added_and_fixed_hydrogens_match_amber_geometry(res):
     """
-    The full add-hydrogens + orientation-fix pipeline must place every carboxyl dummy proton
-    in its AMBER cis/trans basin -- with matching bond length, C-O-H angle and dihedral --
-    wherever ``Modeller.addHydrogens`` started it.
+    Every carboxyl dummy proton must be in its Amber cis/trans basin after hydrogens are added and
+    the orientation is fixed.
 
-    The fix rotates any wrong-basin proton about the C-O axis, so it corrects BOTH an
-    inverted pair and two geminal protons in one basin. The second case did not come up in
-    17 630 placements, and is built by hand in
+    The bond length, C-O-H angle and dihedral must also match, for every starting position that
+    ``Modeller.addHydrogens`` chooses.
+
+    The fix rotates any proton in the wrong basin about the C-O axis. It therefore corrects an
+    exchanged pair and also two geminal protons in one basin. The second case did not occur in 17
+    630 placements. It is built manually in
     ``test_modeller.test_two_dummies_of_one_oxygen_in_one_basin_are_parted_by_a_turn``.
     """
     cfg = CARBOXYL_RESIDUES[res]
@@ -208,34 +214,35 @@ def test_add_and_fix_matches_amber_geometry(res):
         geo = _proton_geometry(coords, cfg)
 
         for h in protons:
-            # correct AMBER-convention basin
+            # the basin follows the Amber convention
             assert geo[h]["basin"] == _expected_basin(cfg, h), (
                 f"[{res} seed {seed}] {h} basin {geo[h]['basin']} != expected")
-            # geometry essentially matches AMBER reference
+            # the geometry matches the Amber reference
             assert geo[h]["oh"] == pytest.approx(ref[h]["oh"], abs=OH_TOL_A), (
-                f"[{res} seed {seed}] {h} O-H length {geo[h]['oh']:.3f} vs AMBER {ref[h]['oh']:.3f}")
+                f"[{res} seed {seed}] {h} O-H length {geo[h]['oh']:.3f} vs Amber {ref[h]['oh']:.3f}")
             assert geo[h]["coh"] == pytest.approx(ref[h]["coh"], abs=ANGLE_TOL_DEG), (
-                f"[{res} seed {seed}] {h} C-O-H angle {geo[h]['coh']:.1f} vs AMBER {ref[h]['coh']:.1f}")
+                f"[{res} seed {seed}] {h} C-O-H angle {geo[h]['coh']:.1f} vs Amber {ref[h]['coh']:.1f}")
             assert abs(_norm180(geo[h]["dih"] - ref[h]["dih"])) < DIH_TOL_DEG, (
-                f"[{res} seed {seed}] {h} dihedral {geo[h]['dih']:.1f} vs AMBER {ref[h]['dih']:.1f}")
+                f"[{res} seed {seed}] {h} dihedral {geo[h]['dih']:.1f} vs Amber {ref[h]['dih']:.1f}")
 
 
 # ==========================================================================
-# addHydrogens=True, fixOrientation=False  ->  geometry valid & collision-free,
-# one cis + one trans per oxygen, but labels may be inverted. The modeller gives
-# no warning of that (its public call always fixes the orientation), so the labels
-# are read with its own check.
+# addHydrogens=True, fixOrientation=False gives a valid geometry without clashes, with one cis and
+# one trans proton on each oxygen, but the names may be exchanged. The modeller does not warn about
+# this, because its public call always fixes the orientation. The names are therefore checked with
+# the modeller's own check.
 # ==========================================================================
 def _mislabeled(modeller):
-    """True if a carboxyl dummy proton of the modeller's structure is in the wrong cis/trans
-    basin for its name, as the modeller's own check reports it (``_orientCarboxylProtons``
-    with ``fix=False``, which moves nothing)."""
+    """Return whether any carboxyl dummy proton is in the wrong cis/trans basin for its name.
+
+    This uses the check of the modeller, ``_orientCarboxylProtons`` with ``fix=False``, which moves
+    nothing."""
     positions = modeller.positions.value_in_unit(nanometer)
     return bool(_orientCarboxylProtons(modeller.topology, positions, fix=False)[1]["incorrect"])
 
 
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
-def test_add_without_fix_is_valid_but_may_be_mislabeled(res):
+def test_unfixed_hydrogens_are_valid_but_may_be_mislabeled(res):
     cfg = CARBOXYL_RESIDUES[res]
     protons = [h for _o, hc, ht in cfg["oxygens"] for h in (hc, ht)]
 
@@ -247,42 +254,42 @@ def test_add_without_fix_is_valid_but_may_be_mislabeled(res):
         geo = _proton_geometry(coords, cfg)
         for h in protons:
             assert h in coords
-            # geometry is physically valid regardless of labeling
+            # the geometry is physically valid with either naming
             assert 0.85 < geo[h]["oh"] < 1.10, f"[{res} seed {seed}] {h}"
             assert 95.0 < geo[h]["coh"] < 130.0, f"[{res} seed {seed}] {h}"
-        # each oxygen holds exactly one cis and one trans proton (no collision)
+        # each oxygen has exactly one cis and one trans proton, so they do not collide
         for _o, h_cis, h_trans in cfg["oxygens"]:
             assert {geo[h_cis]["basin"], geo[h_trans]["basin"]} == {"cis", "trans"}, (
                 f"[{res} seed {seed}] {_o} protons not split cis/trans: "
                 f"{geo[h_cis]['basin']}, {geo[h_trans]['basin']}")
-        # and the modeller's own check tells whether a label is wrong
+        # and the check of the modeller detects a wrong name
         wrong = [h for h in protons if geo[h]["basin"] != _expected_basin(cfg, h)]
         assert _mislabeled(modeller) == bool(wrong), f"[{res} seed {seed}] {wrong}"
         mislabeled += bool(wrong)
 
-    # The seeds hold both kinds: without the fix the labels are right in about one placement of four.
-    if len(SEEDS) >= 50:                                   # (not when a few are looked at again)
+    # The seeds contain both cases. Without the fix, the names are correct in about one placement of
+    # four.
+    if len(SEEDS) >= 50:                                   # skipped when only a few seeds are rerun
         assert 0 < mislabeled < len(SEEDS)
 
 
 # ==========================================================================
-# addHydrogens=False on a proton-less input  ->  clear ValueError (not KeyError)
+# addHydrogens=False on an input without protons raises a clear ValueError (not KeyError)
 # ==========================================================================
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
 @pytest.mark.parametrize("fixOrientation", [True, False])
-def test_no_addH_on_protonless_input_raises_clearly(res, fixOrientation):
-    with pytest.raises(ValueError, match=r"lacks atoms that its protonation states name: \[.*\]\. "
-                                         r"Its hydrogens were not added"):
+def test_no_add_hydrogens_without_protons_raises(res, fixOrientation):
+    with pytest.raises(ValueError, match=r"lacks atoms of its protonation states: \[.*\]\. Its hydrogens were not added"):
         _build(res, addHydrogens=False, fixOrientation=fixOrientation)
 
 
 # ==========================================================================
-# addHydrogens=False on the fully-protonated leap structure  ->  coords preserved,
-# already in the AMBER basin (fix is a no-op).
+# addHydrogens=False on the fully protonated leap structure keeps the coordinates, which are already
+# in the Amber basin, so the fix does nothing.
 # ==========================================================================
 @pytest.mark.parametrize("res", list(CARBOXYL_RESIDUES))
 @pytest.mark.parametrize("fixOrientation", [True, False])
-def test_no_addH_on_protonated_input_preserves_coords(res, fixOrientation):
+def test_no_add_hydrogens_keeps_protonated_coords(res, fixOrientation):
     cfg = CARBOXYL_RESIDUES[res]
     pdb = PDBFile(os.path.join(AMBER_DIR, cfg["leap"]))
     before = np.array(pdb.positions.value_in_unit(angstrom))
@@ -294,7 +301,8 @@ def test_no_addH_on_protonated_input_preserves_coords(res, fixOrientation):
         modeller._addTitratableHydrogens(ff, [1], addHydrogens=False, fixOrientation=fixOrientation)
     after = np.array(modeller.positions.value_in_unit(angstrom))
 
-    # No hydrogens added; already in the correct basin so fix must not move anything.
+    # No hydrogens are added. The protons are already in the correct basin, so the fix must not move
+    # anything.
     assert after.shape == before.shape
     assert np.max(np.abs(after - before)) < 1e-4, "coordinates changed for already-correct input"
 
@@ -315,15 +323,14 @@ def _coords_by_name(topology, positions):
 
 def _amber_stripped_source(res, protons):
     """
-    Load the AMBER reference for `res` and delete the named `protons`, returning
-    ``(stripped_modeller, amber_topology, amber_positions)``.
+    Load the Amber reference for `res` and delete the named `protons`.
 
-    ``stripped_modeller`` is a proton-less input whose heavy atoms and non-titratable
-    hydrogens are the AMBER reference, with the full bond graph intact (derived via
-    :func:`amber_input`, which loads through the prmtop since a bare AS4/GL4 PDB carries no
-    intra-residue bonds). ``amber_topology``/``amber_positions`` are the untouched
-    reference, so feeding the stripped input back through the modeller isolates exactly what
-    the modeller *places*.
+    Return ``(stripped_modeller, amber_topology, amber_positions)``. ``stripped_modeller`` is the
+    input without these protons. Its heavy atoms and non-titratable hydrogens are those of the Amber
+    reference, with all bonds. It is made with :func:`amber_input`, which loads through the prmtop,
+    because a bare AS4/GL4 PDB file has no bonds inside the residue.
+    ``amber_topology``/``amber_positions`` are the unchanged reference. Passing the stripped input
+    through the modeller therefore shows exactly what the modeller places.
     """
     reference = amber_input(res)
     stripped = amber_input(res, strip=protons)
@@ -331,34 +338,33 @@ def _amber_stripped_source(res, protons):
 
 
 # ==========================================================================
-# Round trip for ALL titratable residues, atom by atom and by name: this compares Cartesian
-# coordinates rather than internal geometry.
+# Round trip for all titratable residues, comparing Cartesian coordinates atom by atom and by name
+# instead of internal geometry.
 #
-# For every titratable residue: strip its titratable proton(s), re-add via the modeller,
-# and confirm heavy atoms / non-titratable H are untouched and each re-placed proton has
-# the correct bond length to its parent heavy atom.
+# For every titratable residue, remove its titratable protons and add them again with the modeller.
+# Heavy atoms and non-titratable hydrogens must not move. Each new proton must have the correct bond
+# length to its parent heavy atom.
 #
-# NB: a tight Cartesian match is asserted only for protons whose position is *determined*
-# by the local geometry (AS4/GL4 after the syn/anti fix; LYS's ammonium H). CYS's thiol
-# S-H and TYR's phenol O-H are FREELY ROTATABLE, so their absolute position legitimately
-# differs from the leap rotamer -- only their bond length (an FF quantity) is checked.
-# The charges and bonded terms of these residues are validated exhaustively in
-# test_charge_states.py and test_amber_reference.py.
+# A close Cartesian match is required only for protons whose position is determined by the local
+# geometry (AS4/GL4 after the syn/anti fix and the ammonium H of LYS). The thiol S-H of CYS and the
+# phenol O-H of TYR rotate freely, so their position may differ from the leap rotamer. Only their
+# bond length, a force-field quantity, is checked. test_charge_states.py and test_amber_reference.py
+# check the charges and bonded terms of these residues in full.
 # ==========================================================================
-# titratable proton -> parent heavy atom (the proton whose charge toggles across states).
+# titratable proton to parent heavy atom (the proton whose charge changes between states)
 TITRATABLE_H_PARENT = {
     "AS4": {"HD11": "OD1", "HD12": "OD1", "HD21": "OD2", "HD22": "OD2"},
     "GL4": {"HE11": "OE1", "HE12": "OE1", "HE21": "OE2", "HE22": "OE2"},
     "CYS": {"HG": "SG"},
     "LYS": {"HZ1": "NZ"},
     "TYR": {"HH": "OH"},
-    # Histidine's two ring N-H protons: both are rebuilt to form HIP (see the modeller's HIP
-    # variant handling). They sit in the imidazole plane, so their positions are determined.
+    # Both ring N-H protons of histidine are rebuilt to form HIP (see the HIP variant handling of
+    # the modeller). They lie in the imidazole plane, so their positions are determined.
     "HIP": {"HD1": "ND1", "HE2": "NE2"},
 }
-# Protons whose absolute position is geometry-determined (safe to check Cartesian match).
-# HIP's ring N-H are fixed by the planar sp2 imidazole geometry (unlike a freely-rotatable
-# thiol/hydroxyl), and land within ~0.02 A of the AMBER reference.
+# Protons whose position is determined by the geometry, so that a Cartesian comparison is safe. The
+# planar sp2 imidazole fixes the ring N-H of HIP, unlike a freely rotating thiol or hydroxyl. They
+# are within about 0.02 A of the Amber reference.
 POSITION_DETERMINED = {"AS4", "GL4", "LYS", "HIP"}
 BOND_LEN_TOL_A = 0.05
 
@@ -379,27 +385,27 @@ def test_reprotonation_bond_geometry_matches_amber(res):
         modeller.addTitratableHydrogens(ff, residues=[list(modeller.topology.residues())[1]], platform=REFERENCE)
         produced = _coords_by_name(modeller.topology, modeller.positions)
 
-        # heavy atoms and non-titratable hydrogens must be untouched
+        # heavy atoms and non-titratable hydrogens must not move
         for name, ref in amber.items():
             if name in protons:
                 continue
             assert name in produced, f"[{res} seed {seed}] produced missing atom {name}"
             assert np.linalg.norm(produced[name] - ref) < 1e-3, f"[{res} seed {seed}] {name} moved"
 
-        # each re-placed titratable proton: present, correct bond length to its parent, and
-        # (where the position is determined) close to the AMBER Cartesian position
+        # Each new titratable proton must be present with the correct bond length to its parent.
+        # Where the position is determined, it must also be close to the Amber position.
         for h, parent in parents.items():
             assert h in produced, f"[{res} seed {seed}] titratable proton {h} was not placed"
             l_prod = float(np.linalg.norm(produced[h] - produced[parent]))
             l_amber = float(np.linalg.norm(amber[h] - amber[parent]))
             assert l_prod == pytest.approx(l_amber, abs=BOND_LEN_TOL_A), (
-                f"[{res} seed {seed}] {parent}-{h} bond length {l_prod:.3f} vs AMBER {l_amber:.3f} A")
+                f"[{res} seed {seed}] {parent}-{h} bond length {l_prod:.3f} vs Amber {l_amber:.3f} A")
             if res in POSITION_DETERMINED:
                 d = float(np.linalg.norm(produced[h] - amber[h]))
                 assert d < PROTON_POS_TOL_A, (
-                    f"[{res} seed {seed}] geometry-determined proton {h} is {d:.3f} A from AMBER")
+                    f"[{res} seed {seed}] geometry-determined proton {h} is {d:.3f} A from Amber")
 
-        # and at rest, wherever a freely rotatable one has turned to
+        # There must also be almost no force on it, wherever a freely rotating proton ended up.
         if context is None:
             context = mm.Context(ff.createSystem(modeller.topology), mm.VerletIntegrator(0.001), REFERENCE)
         context.setPositions(modeller.positions)
@@ -411,22 +417,24 @@ def test_reprotonation_bond_geometry_matches_amber(res):
 
 
 # ==========================================================================
-# The dummy protons under dynamics: the force field alone keeps each in its basin.
+# Dummy protons during dynamics. The force field alone keeps each one in its basin.
 #
-# With the constant-pH carboxyl impropers of amber10-constph.xml the bonded terms keep the AS4
-# dummy protons in the cis/trans basins they were placed in; no restraint is added for it. The
-# two slow tests below check that directly:
-#   * at 300 K the protons stay put, and
-#   * at 1200 K they still cross between the basins (a double well, not a frozen single well).
+# The constant-pH carboxyl impropers of amber10-constph.xml keep the AS4 dummy protons in their
+# initial cis/trans basins without any restraint. The two slow tests below check this:
+#
+# * at 300 K the protons stay in place,
+# * at 1200 K they still cross between the basins, so the potential is a double well and not a
+#   single frozen well.
 # ==========================================================================
 def _count_basin_flips(temperature, n_blocks=2500, steps_per_block=100, seed=2024):
     """
-    Run Langevin MD at ``temperature`` (K) on the aspartate model compound in vacuum, prepared by
-    the modeller, and count the (block, proton) samples that lie outside the proton's initial
-    cis/trans basin.
+    Count the samples in which a carboxyl proton has left its initial cis/trans basin.
 
-    The site is in its first state, fully deprotonated, so all four carboxyl protons are
-    charge-free dummies that only the bonded terms hold.
+    Run Langevin MD at ``temperature`` (K) on the aspartate model compound in vacuum, prepared by
+    the modeller. One sample is one proton after one block.
+
+    The site is in its first state, fully deprotonated, so all four carboxyl protons are uncharged
+    dummies that only the bonded terms restrain.
     """
     cfg = CARBOXYL_RESIDUES["AS4"]
     modeller, sites = _build("AS4", addHydrogens=True, fixOrientation=True)
@@ -435,7 +443,7 @@ def _count_basin_flips(temperature, n_blocks=2500, steps_per_block=100, seed=202
     system = forcefield.createSystem(topology)
 
     integrator = createCpHMDIntegrator(langevinTemperature=temperature * kelvin)
-    integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(seed)       # the thermostat's noise
+    integrator.getIntegrator(MD_INTEGRATOR_INDEX).setRandomNumberSeed(seed)       # noise of the thermostat
     simulation = CpHSimulation(topology, system, integrator, sites,
                                platform=mm.Platform.getPlatformByName("Reference"),
                                referenceEnergies=bundledEnergies())   # in vacuum
@@ -462,30 +470,31 @@ def _count_basin_flips(temperature, n_blocks=2500, steps_per_block=100, seed=202
 
 
 @pytest.mark.slow
-# TODO: replace this vacuum device with a capped amino acid in explicit water at 298.15 K
-def test_native_forcefield_localizes_carboxyl_hydrogens():
+# TODO: replace this vacuum setup with a capped amino acid in explicit water at 298.15 K
+def test_force_field_keeps_carboxyl_hydrogens_in_basin():
     """
     The force field alone keeps the AS4 dummy protons in their initial cis/trans basins at 300 K.
     """
     flips = _count_basin_flips(temperature=300)
-    # A genuine syn<->anti crossing at 300 K is essentially forbidden (the barrier is many kT) and
-    # would PERSIST -- inflating the count into the hundreds like the 1200 K control below. Allow a
-    # handful of counts only for a proton sampled transiently at the +-90 deg basin edge, so the
-    # test asserts localization without a zero-tolerance knife-edge (the thermostat is seeded).
+    # A real syn/anti crossing at 300 K is practically impossible, since the barrier is many kT. It
+    # would also persist and raise the count into the hundreds, as in the 1200 K test below. A few
+    # counts are allowed for a proton that is briefly sampled at the edge of the basin near +-90
+    # deg. The thermostat is seeded.
     assert flips <= 5, (
         f"the force field failed to localize the carboxyl dummy protons at 300 K "
         f"({flips} basin excursions detected)")
 
 
 @pytest.mark.slow
-# TODO: replace this vacuum device with a capped amino acid in explicit water at 298.15 K
+# TODO: replace this vacuum setup with a capped amino acid in explicit water at 298.15 K
 def test_carboxyl_hydrogens_can_flip_at_high_temperature():
     """
-    Complementary control: the cis/trans basins form a genuine double well, not a frozen single
-    well. A hot bath (1200 K) drives basin-to-basin crossings. (At 300 K -- see the localization
-    test -- these crossings are effectively absent.)
+    Check that the cis/trans basins are a double well and not a single frozen well.
+
+    At 1200 K the protons cross between the basins. At 300 K such crossings practically do not occur
+    (see the localization test).
     """
     flips = _count_basin_flips(temperature=1200)
-    # Measured spread is ~1000-5000 crossings; assert a floor well below that (not merely > 0) so
-    # the double-well control has real teeth against a spuriously frozen basin.
+    # The measured spread is about 1000-5000 crossings. The threshold is well below that and not
+    # merely above 0, so that a wrongly frozen basin is detected.
     assert flips > 100, f"expected many basin crossings at 1200 K (got {flips})"

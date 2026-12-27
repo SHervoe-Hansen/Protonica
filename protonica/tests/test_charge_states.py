@@ -1,23 +1,23 @@
 """
-Validate every protonation-state's charges against the AMBER cpin files.
+Check the charges of every protonation state against the Amber cpin files.
 
-The ``.cpin`` (constant-pH input) files in ``tests/amber`` are AMBER's authoritative
-definition of each titratable residue's protonation states:
+The ``.cpin`` (constant-pH input) files in ``tests/amber`` are Amber's authoritative definition of
+the protonation states of each titratable residue:
 
-  * ``CHRGDAT`` -- per-state partial charges (flat, ``num_states x num_atoms``),
-  * ``PROTCNT`` -- proton count per state,
-  * ``STATEINF(0)%FIRST_ATOM/NUM_ATOMS/NUM_STATES`` -- layout of the titratable residue.
+  * ``CHRGDAT`` contains the partial charges of each state (flat, ``num_states x num_atoms``).
+  * ``PROTCNT`` contains the proton count of each state.
+  * ``STATEINF(0)%FIRST_ATOM/NUM_ATOMS/NUM_STATES`` describe the layout of the titratable residue.
 
-These tests confirm the native constant-pH XML preparation (``amber10-constph.xml``,
-parsed by :class:`CpHForceField`) reproduces the AMBER charge states exactly, for every
-titratable residue that has an AMBER reference. Partial charges and proton counts are
-force-field quantities and therefore solvent-model-independent, so they transfer directly.
+These tests confirm that the native constant-pH XML preparation (``amber10-constph.xml``, parsed by
+:class:`CpHForceField`) reproduces the Amber charge states exactly, for every titratable residue
+with an Amber reference. Partial charges and proton counts are force-field quantities. They do not
+depend on the solvent model, so they can be used directly.
 
-NOTE: the cpin's ``STATENE`` (reference state energies) are deliberately NOT validated
-here. They are calibrated for AMBER's Generalized-Born implicit-solvent constant-pH model
-and are solvent-dependent; this project targets full explicit-solvent CpHMD, whose
-reference free energies (g_k) must be calibrated separately and do not derive from the GB
-cpin values.
+NOTE: the reference state energies in ``STATENE`` of the cpin files are deliberately NOT checked
+here. They are calibrated for Amber's constant-pH model with Generalized Born implicit solvent and
+depend on the solvent. This project targets CpHMD in full explicit solvent. Its reference free
+energies (g_k) must be calibrated separately and cannot be derived from the GB values in the cpin
+files.
 """
 import os
 import re
@@ -40,7 +40,7 @@ RESIDUES = ["AS4", "GL4", "CYS", "LYS", "TYR", "HIP"]
 # Minimal cpin (Fortran namelist) parser
 # --------------------------------------------------------------------------
 def _grab_floats(txt, key):
-    """Return the numeric list assigned to `key` in a cpin namelist."""
+    """Return the list of numbers assigned to `key` in a cpin namelist."""
     m = re.search(key + r"\s*=\s*([-0-9.eE,\s]+?)(?:,\s*[A-Z]|/|\n\s*[A-Z])", txt)
     assert m, f"key {key} not found in cpin"
     return [float(x) for x in re.findall(r"[-+0-9.eE]+", m.group(1))]
@@ -52,19 +52,19 @@ def parse_cpin(path):
     num_states = int(re.search(r"NUM_STATES=(\d+)", txt).group(1))
     first_atom = int(re.search(r"FIRST_ATOM=(\d+)", txt).group(1))
     charges = np.array(_grab_floats(txt, "CHRGDAT")).reshape(num_states, num_atoms)
-    # STATENE is intentionally not parsed: it is GB-implicit-solvent-calibrated and does
-    # not apply to this explicit-solvent model (see module docstring).
+    # STATENE is not read on purpose. It is calibrated for GB implicit solvent and does not apply to
+    # this explicit-solvent model (see the module docstring).
     return {
         "charges": charges,                               # [state][atom]
         "protcnt": [int(round(x)) for x in _grab_floats(txt, "PROTCNT")],
         "num_atoms": num_atoms,
         "num_states": num_states,
-        "first_atom": first_atom,                         # 1-indexed into the parm7
+        "first_atom": first_atom,                         # index into the parm7, starting at 1
     }
 
 
 def _cpin_and_atom_names(res):
-    """Return (parsed cpin, ordered atom names of the titratable residue)."""
+    """Return the parsed cpin and the ordered atom names of the titratable residue."""
     cp = parse_cpin(os.path.join(AMBER_DIR, f"ACE-{res}-NME.cpin"))
     prm = AmberPrmtopFile(os.path.join(AMBER_DIR, f"ACE-{res}-NME.parm7"))
     atoms = list(prm.topology.atoms())
@@ -81,8 +81,8 @@ def ff():
 # --------------------------------------------------------------------------
 # Tests
 # --------------------------------------------------------------------------
-# (State count vs cpin num_states is asserted inside test_per_state_charges_match_cpin below,
-#  so the standalone test_state_count_matches_cpin was dropped as redundant.)
+# test_per_state_charges_match_cpin below also checks the number of states against num_states of the
+# cpin.
 
 
 @pytest.mark.parametrize("res", RESIDUES)
@@ -94,7 +94,7 @@ def test_proton_counts_match_cpin(res, ff):
 
 @pytest.mark.parametrize("res", RESIDUES)
 def test_per_state_charges_match_cpin(res, ff):
-    """The core check: XML per-state charges reproduce the AMBER cpin CHRGDAT exactly."""
+    """Check that the charges of each state in the XML equal CHRGDAT of the Amber cpin exactly."""
     cp, names = _cpin_and_atom_names(res)
     states = ff.getResidueStates(res)
     assert len(states) == cp["num_states"]
@@ -112,12 +112,13 @@ def test_per_state_charges_match_cpin(res, ff):
 
 @pytest.mark.parametrize("res", RESIDUES)
 def test_net_charge_per_state_is_integer(res, ff):
-    """Each protonation state must carry an integer net charge (protonation changes it by 1)."""
+    """Check that each protonation state has an integer net charge (protonation changes it by 1)."""
     for k, state in enumerate(ff.getResidueStates(res)):
         net = sum(a.nonbondedParams.charge for a in state.atoms)
         assert net == pytest.approx(round(net), abs=2e-3), (
             f"{res} state {k}: non-integer net charge {net:.4f}")
 
 
-# (No reference-energy test: the cpin STATENE is GB-implicit-solvent-specific and does
-#  not apply to this explicit-solvent model; g_k is calibrated separately. See docstring.)
+# There is no test of the reference energies. STATENE of the cpin is specific to GB implicit solvent
+# and does not apply to this explicit-solvent model, and g_k is calibrated separately. See the
+# module docstring.

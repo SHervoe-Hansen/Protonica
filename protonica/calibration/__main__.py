@@ -1,4 +1,4 @@
-"""``python -m protonica.calibration``: the command ``protonica calibrate``."""
+"""Run the command ``protonica calibrate`` as ``python -m protonica.calibration``."""
 import sys
 
 from . import main

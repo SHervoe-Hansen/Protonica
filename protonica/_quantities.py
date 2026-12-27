@@ -1,14 +1,14 @@
 """
-Dimensional arguments: an ``openmm.unit`` quantity, or a bare number in OpenMM's unit.
+Arguments with a unit, given as an ``openmm.unit`` quantity or as a bare number.
 
-The arguments that go through here take either, as OpenMM's own arguments do, and their names say
-nothing about the unit: ``padding=1.2*nanometer`` and ``padding=1.2`` are the same request.
-Inside, the package works with plain numbers, and what it hands back (the fields of a result, an
-attribute) is a plain number as well, in the unit its description gives. :func:`inUnit` is the one
-place where an argument is turned into that number.
+Both forms are accepted, as for the arguments of OpenMM itself, and a bare number is in the unit of
+OpenMM. For example, ``padding=1.2*nanometer`` and ``padding=1.2`` mean the same. The names of the
+arguments do not mention the unit. Inside the package, all values are plain numbers. The fields of a
+result and the attributes are plain numbers as well, in the unit that their description gives. All
+arguments with a unit are converted by :func:`inUnit`.
 
-The module itself does not import OpenMM, so that the modules which have to stay importable without
-it can use it; OpenMM is looked at only when a quantity is actually passed.
+This module does not import OpenMM, because it is also used by modules that must work without it.
+OpenMM is only imported when a quantity is passed.
 """
 import math
 import operator
@@ -26,17 +26,17 @@ def inUnit(value: Any, unit: str, name: str, optional: bool = False) -> Optional
     Parameters
     ----------
     value : openmm.unit.Quantity or number
-        A quantity of a compatible unit, or a bare number, which is taken to be in ``unit``
-        already. Anything ``float()`` turns into one number counts as a number (an int, a numpy
-        scalar, a zero-dimensional array), except a bool and a string.
+        A quantity with a compatible unit, or a bare number that is already in ``unit``. Anything
+        that ``float()`` converts to one number counts as a number (an int, a NumPy scalar, a
+        zero-dimensional array), except a bool and a string.
     unit : str
-        The name of the unit in :mod:`openmm.unit` that the package works in for this argument
-        (``"nanometer"``, ``"bar"``, ``"kelvin"``, ``"molar"``, or a power, ``"nanometer**-3"``), which
-        is also what a bare number means.
+        The name of the unit in :mod:`openmm.unit` that the package uses for this argument
+        (``"nanometer"``, ``"bar"``, ``"kelvin"``, ``"molar"``, or a power, ``"nanometer**-3"``). A
+        bare number is taken to be in this unit.
     name : str
-        The argument's name, for the error.
+        The name of the argument, for the error message.
     optional : bool, default=False
-        Whether the argument may be left out: ``None`` then stays ``None``.
+        Whether the argument can be omitted. ``None`` is then returned as ``None``.
 
     Returns
     -------
@@ -45,23 +45,23 @@ def inUnit(value: Any, unit: str, name: str, optional: bool = False) -> Optional
     Raises
     ------
     TypeError
-        If ``value`` is a quantity of another dimension, is neither a quantity nor a number, or is
-        ``None`` for an argument that has to be given.
+        If ``value`` is a quantity with another dimension, if it is neither a quantity nor a number,
+        or if it is ``None`` and the argument is not optional.
     """
     if value is None:
         if optional:
             return None
-        raise TypeError(f"{name} has to be given: an openmm.unit quantity, or a number in {unit}.")
+        raise TypeError(f"{name} is missing. Give an openmm.unit quantity or a number in {unit}.")
     if hasattr(value, "value_in_unit"):
         from openmm import unit as openmm_unit
         base, _, power = unit.partition("**")
         target = getattr(openmm_unit, base) ** int(power or 1)
         if not value.unit.is_compatible(target):
-            raise TypeError(f"{name} must be a quantity compatible with {unit}, or a bare number "
-                            f"(taken to be in {unit}); got a quantity in {value.unit.get_name()}.")
+            raise TypeError(f"{name} must be a quantity compatible with {unit} or a number in {unit}, got a "
+                            f"quantity in {value.unit.get_name()}.")
         return float(value.value_in_unit(target))
-    refusal = TypeError(f"{name} must be an openmm.unit quantity or a number (taken to be in "
-                        f"{unit}), got {type(value).__name__}.")
+    refusal = TypeError(f"{name} must be an openmm.unit quantity or a number in {unit}, got "
+                        f"{type(value).__name__}.")
     if isinstance(value, (bool, str, bytes)) or getattr(value, "ndim", 0) != 0:
         raise refusal
     try:
@@ -72,44 +72,48 @@ def inUnit(value: Any, unit: str, name: str, optional: bool = False) -> Optional
 
 def checkedCount(value: Any, name: str, least: int = 0, of: str = "", hint: str = "") -> int:
     """
-    Return a count (of steps, of sweeps) as an ``int`` no smaller than ``least``, or refuse it.
+    Return a count (of steps, of sweeps) as an ``int`` of at least ``least``, or raise an error.
 
-    ``int()`` alone would cut 2.5 down to 2 and take ``True`` as 1, and a run of another length
-    than the one written would say nothing. Taken are an ``int`` and what stands for one (a NumPy
-    integer), and a float with no fraction (``1e6``, a NumPy float of any width), which OpenMM's
-    ``step()`` takes as well; a NumPy array without dimensions that holds one such number
-    (``np.array(5)``, what arithmetic on NumPy numbers can leave) is taken for it, an array with
-    a shape (``np.array([5])``) is not. Other kinds of number (a ``Fraction``, a ``Decimal``) are
-    not.
+    ``int()`` alone is not enough, because it turns 2.5 into 2 and ``True`` into 1. A run would then
+    have a different length than the user asked for, without any message. These values are accepted:
+
+    * an ``int`` or an equivalent type, such as a NumPy integer
+    * a float without a fraction (``1e6``, or a NumPy float of any width), which ``step()`` of
+      OpenMM accepts as well
+    * a NumPy array without dimensions that contains one such number (``np.array(5)``), which can
+      result from arithmetic with NumPy numbers
+
+    An array with a shape (``np.array([5])``) is refused, and so are other kinds of numbers (a
+    ``Fraction``, a ``Decimal``).
 
     Parameters
     ----------
     value
-        What was given.
+        The value to check.
     name : str
-        The name it was given under, for the message.
+        The name of the argument, for the error message.
     least : int, default=0
-        The smallest value allowed.
+        The smallest allowed value.
     of : str, optional
-        What is counted, appended to the refusal (``" of MD steps"``).
+        What is counted. It is added to the error message (``" of MD steps"``).
     hint : str, optional
-        What to do instead, appended to the refusal of a number that is too small.
+        What to do instead. It is added to the error message for a number that is too small.
 
     Raises
     ------
     TypeError
         If ``value`` is not a whole number (a bool, a float with a fraction, a string).
     ValueError
-        If it is smaller than ``least``.
+        If ``value`` is smaller than ``least``.
     """
-    refusal = TypeError(f"{name} has to be a whole number{of}, not {value!r}.")
+    refusal = TypeError(f"{name} must be a whole number{of}, not {value!r}.")
     if isinstance(value, np.ndarray) and value.ndim == 0:
-        value = value[()]                                  # an array of one number is that number
+        value = value[()]                                  # take the number out of the array
     if isinstance(value, (bool, np.bool_)):
         raise refusal
     if isinstance(value, (float, np.floating)):
-        # A fraction, an infinity, not a number. Asked of the number as it is: float() of a wider
-        # one would round its fraction away first.
+        # Refuse a fraction, an infinity and NaN. The value is checked in its own type, because
+        # float() could round away the fraction of a wider NumPy float.
         if not np.isfinite(value) or value != np.floor(value):
             raise refusal
         value = int(value)
@@ -119,25 +123,26 @@ def checkedCount(value: Any, name: str, least: int = 0, of: str = "", hint: str 
         except TypeError:
             raise refusal from None
     if value < least:
-        raise ValueError(f"{name} has to be at least {least}, not {value}{hint}.")
+        raise ValueError(f"{name} must be at least {least}, not {value}{hint}.")
     return value
 
 
 def checkedNumber(value: Any, what: str) -> float:
     """
-    Return a number without a unit as a ``float``, or refuse it. ``what`` names it in a refusal.
+    Return a number without a unit as a ``float``, or raise an error.
 
-    ``float()`` alone would take ``"7"``, and ``True`` as 1.0, and let through what is no number at
-    all (``nan``), under which every comparison is false.
+    ``what`` is the name of the number in the error message. ``float()`` alone is not enough. It
+    accepts ``"7"``, it turns ``True`` into 1.0, and it lets ``nan`` pass, for which every
+    comparison is false.
 
     Raises
     ------
     TypeError
-        If ``value`` is not a number (a string, bytes, a bool or ``None`` included).
+        If ``value`` is not a number. This includes a string, bytes, a bool and ``None``.
     ValueError
-        If it is not finite.
+        If ``value`` is not finite.
     """
-    refusal = TypeError(f"{what} has to be a number, not {value!r}.")
+    refusal = TypeError(f"{what} must be a number, not {value!r}.")
     if isinstance(value, (bool, np.bool_, str, bytes, bytearray, memoryview)):
         raise refusal
     try:
@@ -145,14 +150,16 @@ def checkedNumber(value: Any, what: str) -> float:
     except (TypeError, ValueError, OverflowError):
         raise refusal from None
     if not math.isfinite(number):
-        raise ValueError(f"{what} has to be a finite number, not {value!r}.")
+        raise ValueError(f"{what} must be a finite number, not {value!r}.")
     return number
 
 
 def checkedPH(pH: Any, what: str = "The pH") -> Optional[float]:
     """
-    Return a pH as a float (``None`` stays ``None``, the pH not being set), or refuse it as
-    :func:`checkedNumber` does: under a pH that is not a number a run accepts nothing and says
-    nothing. ``what`` names the number in a refusal (a model pKa is checked here too).
+    Return a pH as a float, or raise the same errors as :func:`checkedNumber`.
+
+    ``None`` means that the pH is not set, and it is returned as ``None``. If the pH were NaN, a run
+    would accept no moves and give no message. ``what`` is the name of the number in the error
+    message, because the pKa of a model compound is checked here as well.
     """
     return None if pH is None else checkedNumber(pH, what)

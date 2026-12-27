@@ -36,7 +36,7 @@ def xmlFile(tmp_path):
     return str(file_path)
 
 def test_parse_protons(xmlFile):
-    """Test that CpHForceField correctly parses protonation states."""
+    """Test that CpHForceField parses protonation states correctly."""
     ff = CpHForceField(xmlFile)
     states = ff.getResidueStates("ASP")
     assert len(states) == 2
@@ -48,7 +48,7 @@ def test_parse_protons(xmlFile):
 def test_list_titratable_residues(xmlFile):
     """The listed titratable residues are exactly those with a <Protons> block in the XML."""
     ff = CpHForceField(xmlFile)
-    # The test fixture XML defines exactly one titratable residue (ASP).
+    # The XML of the fixture defines exactly one titratable residue (ASP).
     assert list(ff.listTitratableResidues()) == ["ASP"]
 
 
@@ -59,13 +59,13 @@ def test_get_states_returns_protonation_state_objects(xmlFile):
     assert all(isinstance(s, ProtonationState) for s in states)
 
 
-def test_get_states_unknown_residue_returns_empty(xmlFile):
+def test_get_states_of_unknown_residue_is_empty(xmlFile):
     ff = CpHForceField(xmlFile)
     assert ff.getResidueStates("NOTARESIDUE") == []
 
 
-def test_the_states_that_a_force_field_hands_out_are_its_own_and_cannot_be_changed(xmlFile):
-    # Every site of a residue type begins with the same states, so a change to one would be a change to all.
+def test_returned_states_are_cached_and_immutable(xmlFile):
+    # All sites of a residue type start with the same states, so a change to one would change all.
     ff = CpHForceField(xmlFile)
     first, second = ff.getResidueStates("ASP"), ff.getResidueStates("ASP")
     assert first and all(a is b for a, b in zip(first, second))
@@ -73,12 +73,12 @@ def test_the_states_that_a_force_field_hands_out_are_its_own_and_cannot_be_chang
                                (first[0].atoms[0], "index", 12345), (first[0].atoms[0].nonbondedParams, "charge", 99.0)):
         with pytest.raises(dataclasses.FrozenInstanceError):
             setattr(thing, name, value)
-    # The list is the caller's.
+    # The returned list belongs to the caller.
     first.clear()
     assert ff.getResidueStates("ASP") == second and isinstance(ff.protonationStates["ASP"], tuple)
 
 
-# Protons atom with neither explicit sigma/epsilon nor a resolvable type default.
+# A Protons atom with neither explicit sigma/epsilon nor a type default.
 TEST_XML_MISSING_LJ = """
 <ForceField>
     <Residue name="ASP">
@@ -93,14 +93,14 @@ TEST_XML_MISSING_LJ = """
 
 
 def test_missing_lj_parameters_raises(tmp_path):
-    """A Protons atom with no LJ parameters and no default must raise a clear error."""
+    """A Protons atom without LJ parameters and without a default must raise a clear error."""
     path = tmp_path / "bad_ff.xml"
     path.write_text(TEST_XML_MISSING_LJ)
     with pytest.raises(ValueError, match="Missing sigma/epsilon"):
         CpHForceField(str(path))
 
 
-# A Protons atom giving exactly one of sigma/epsilon (here sigma, no epsilon, no type default).
+# A Protons atom with only one of sigma/epsilon, here sigma without epsilon and no type default.
 TEST_XML_HALF_LJ = """
 <ForceField>
     <Residue name="ASP">
@@ -115,15 +115,15 @@ TEST_XML_HALF_LJ = """
 
 
 def test_half_specified_lj_raises(tmp_path):
-    # Exactly one of sigma/epsilon is a slip: refuse with a precise message rather than silently
-    # using type defaults or the misleading "no explicit values" error.
+    # Giving only one of sigma/epsilon is a mistake. It must be refused with a precise message, not
+    # replaced by type defaults or reported with the misleading "no explicit values" error.
     path = tmp_path / "half_ff.xml"
     path.write_text(TEST_XML_HALF_LJ)
     with pytest.raises(ValueError, match="sigma without epsilon"):
         CpHForceField(str(path))
 
 
-# Two states whose index attributes disagree with document order (index="1" appears first).
+# Two states whose index attributes do not follow the document order (index="1" comes first).
 TEST_XML_STATE_INDEX_OUT_OF_ORDER = """
 <ForceField>
     <Residue name="ASP">
@@ -141,8 +141,8 @@ TEST_XML_STATE_INDEX_OUT_OF_ORDER = """
 
 
 def test_state_index_out_of_document_order_raises(tmp_path):
-    # States are consumed positionally, so an index attribute disagreeing with document order is
-    # rejected rather than silently binding the wrong g_k / proton_count.
+    # States are used by their position. An index attribute that disagrees with the document order
+    # is therefore rejected, so that a wrong g_k or proton_count is never assigned silently.
     path = tmp_path / "reordered_ff.xml"
     path.write_text(TEST_XML_STATE_INDEX_OUT_OF_ORDER)
     with pytest.raises(ValueError, match="index"):
@@ -153,18 +153,19 @@ def test_state_index_out_of_document_order_raises(tmp_path):
 # Parsing of the real constant-pH force field
 # =========================================================
 
-def test_real_forcefield_parses_expected_residues():
+def test_shipped_force_field_has_expected_residues():
     ff = CpHForceField(XML)
     titratable = ff.listTitratableResidues()
     for res in ("AS4", "GL4", "CYS", "LYS", "TYR", "HIP"):
         assert res in titratable, f"{res} missing from titratable residues"
 
 
-def test_real_forcefield_as4_states_and_lj_resolution():
+def test_shipped_as4_states_have_full_nonbonded_params():
     """
-    AS4 parses into 5 states, and every state atom has fully-resolved nonbonded
-    parameters -- exercising the type-default sigma/epsilon fallback (the real XML's
-    <Protons> atoms carry only a type, not explicit sigma/epsilon).
+    AS4 is parsed into 5 states, and every atom of each state has complete nonbonded parameters.
+
+    The <Protons> atoms of the real XML have only a type and no explicit sigma/epsilon, so this
+    tests the fallback to the type defaults.
     """
     ff = CpHForceField(XML)
     states = ff.getResidueStates("AS4")
@@ -178,7 +179,7 @@ def test_real_forcefield_as4_states_and_lj_resolution():
 
 
 # =========================================================
-# Malformed-XML edge cases: clear errors, not cryptic ones
+# Malformed XML gives clear errors
 # =========================================================
 
 def _one_residue_xml(charge="-0.8", g_k="0.0", protonCount="0", atom_name='name="OD1"'):
@@ -220,7 +221,7 @@ def test_non_numeric_proton_count_raises(tmp_path):
 
 
 def test_missing_charge_attribute_raises(tmp_path):
-    # No charge attribute at all -> clear "missing" error, not a None/KeyError crash.
+    # A missing charge attribute gives a clear "missing" error, not a None or KeyError crash.
     xml = _one_residue_xml().replace('charge="-0.8" ', "")
     path = _write_ff(tmp_path, xml)
     with pytest.raises(ValueError, match="Required attribute 'charge' is missing"):
@@ -253,22 +254,21 @@ _DUPLICATE_RESIDUE_XML = """
 """
 
 
-def test_duplicate_residue_definition_warns_and_last_wins(tmp_path):
+def test_duplicate_protons_block_warns_and_last_one_wins(tmp_path):
     path = _write_ff(tmp_path, _DUPLICATE_RESIDUE_XML)
     with pytest.warns(UserWarning, match="Duplicate <Protons> definition for residue 'ASP'"):
         ff = CpHForceField(path)
     states = ff.getResidueStates("ASP")
     assert len(states) == 1
-    assert states[0].protonCount == 1  # the later definition overrode the earlier one
+    assert states[0].protonCount == 1  # the later definition replaced the earlier one
 
 
 # ---------------------------------------------------------------------------
-# loadFile reads protonation states, as the constructor does (it loads through loadFile)
+# loadFile reads protonation states, like the constructor, which loads through loadFile
 #
-# The constructor used to parse <Protons> itself, from the files it was given, and loadFile was
-# OpenMM's: a file loaded afterwards gave its templates and none of its states, without a word. The
-# per-state bonded terms were derived from a second force field read again from the constructor's
-# files, so a parameter file loaded later reached the System and not the states.
+# A file that is loaded after the constructor must provide its states as well as its templates. The
+# bonded terms of each state are derived from the whole force field, so a parameter file that is
+# loaded later must reach the states and not only the System.
 # ---------------------------------------------------------------------------
 
 import copy                                    # noqa: E402
@@ -293,8 +293,10 @@ FF19SB = os.path.join(_DATA, "ff19SB-constph.xml")
 
 
 def _hip_overlay(tmp_path, with_protons=True):
-    """amber10's HIP as a template of override level 1 with another backbone N charge, in a file
-    of its own; with its states (the first g_k changed too), or without a <Protons> block."""
+    """Write amber10's HIP to its own file as a template of override level 1.
+
+    The backbone N charge is changed. The file has its states, with the first g_k changed too, or no
+    <Protons> block."""
     root = ET.parse(XML).getroot()
     residue = next(r for r in root.find("Residues").findall("Residue") if r.get("name") == "HIP")
     residue.set("override", "1")
@@ -315,7 +317,7 @@ def _hip_overlay(tmp_path, with_protons=True):
     return str(path), charge
 
 
-def test_loadFile_reads_the_protonation_states():
+def test_loadfile_reads_protonation_states():
     constructed = CpHForceField(XML)
     loaded = CpHForceField("tip3p.xml")
     assert loaded.listTitratableResidues() == []
@@ -326,17 +328,19 @@ def test_loadFile_reads_the_protonation_states():
         assert loaded.getResidueStates(name) == constructed.getResidueStates(name)
 
 
-def test_the_constructor_reads_each_file_once():
+def test_constructor_reads_each_file_once():
     with warnings.catch_warnings():
-        warnings.simplefilter("error")                  # no "Duplicate <Protons> definition"
+        warnings.simplefilter("error")                  # no "Duplicate <Protons> definition" warning
         forcefield = CpHForceField(XML, "tip3p.xml")
     assert len(forcefield.listTitratableResidues()) == 14
     assert "HOH" in forcefield._templates
 
 
-def test_the_states_do_not_depend_on_how_the_files_were_handed_over():
-    """ff19SB, whose states carry derived bonded terms and families, with its water: everything in
-    the constructor, the water loaded afterwards, and the water first."""
+def test_states_do_not_depend_on_how_files_are_loaded():
+    """Check ff19SB, whose states have derived bonded terms and families, together with its water.
+
+    The three cases are both files in the constructor, the water loaded afterwards and the water
+    loaded first."""
     together = CpHForceField(FF19SB, "amber19/opc.xml")
     water_later = CpHForceField(FF19SB)
     water_later.loadFile("amber19/opc.xml")
@@ -350,10 +354,12 @@ def test_the_states_do_not_depend_on_how_the_files_were_handed_over():
             assert other.getResidueStates(name) == together.getResidueStates(name)
 
 
-def test_a_parameter_file_loaded_later_reaches_the_per_state_bonded_terms(tmp_path):
-    """A torsion defined for the thiol by a file loaded after the constructor is in the System the
-    force field builds, so it has to be in the terms derived for the states as well: they replace
-    the System's when the residue is titrated."""
+def test_later_parameter_file_updates_state_bonded_terms(tmp_path):
+    """A torsion that a later file defines for the thiol is in the System that the force field
+    builds.
+
+    It must therefore also be in the terms derived for the states, because these replace the terms
+    of the System when the residue is titrated."""
     modification = tmp_path / "thiol_torsion.xml"
     modification.write_text(
         '<ForceField>\n <PeriodicTorsionForce>\n'
@@ -367,7 +373,7 @@ def test_a_parameter_file_loaded_later_reaches_the_per_state_bonded_terms(tmp_pa
                 for state in forcefield.getResidueStates("CYS")]
 
     forcefield = CpHForceField(FF19SB)
-    before = thiol_torsion(forcefield)                  # derived once, before the file comes
+    before = thiol_torsion(forcefield)                  # derived once, before the file is loaded
     assert before[0] and all(k != 5.0 for state in before for _periodicity, k in state)
     forcefield.loadFile(str(modification))
     after = thiol_torsion(forcefield)
@@ -376,9 +382,11 @@ def test_a_parameter_file_loaded_later_reaches_the_per_state_bonded_terms(tmp_pa
 
 
 @pytest.mark.parametrize("order", ["base first", "overlay first", "overlay loaded later"])
-def test_the_states_of_a_residue_follow_the_template_in_force(tmp_path, order):
-    """Where two files define a residue, OpenMM keeps the template of the higher override level
-    whatever the order. The states have to be that template's, not those of the file read last."""
+def test_states_follow_active_template(tmp_path, order):
+    """If two files define a residue, OpenMM keeps the template with the higher override level in
+    any order.
+
+    The states must belong to that template, not to the file that was read last."""
     overlay, charge = _hip_overlay(tmp_path)
     if order == "base first":
         forcefield = CpHForceField(XML, overlay)
@@ -399,7 +407,7 @@ def test_the_states_of_a_residue_follow_the_template_in_force(tmp_path, order):
 
 
 @pytest.mark.parametrize("one_call", [True, False])
-def test_a_template_overridden_without_states_takes_the_states_away(tmp_path, one_call):
+def test_override_without_states_removes_states(tmp_path, one_call):
     plain, _charge = _hip_overlay(tmp_path, with_protons=False)
     with pytest.warns(UserWarning, match="HIP.*protonation states"):
         if one_call:
@@ -433,12 +441,13 @@ def test_open_files_are_read(kind):
         loaded.loadFile(stream)
     for forcefield in (constructed, loaded):
         assert len(forcefield.listTitratableResidues()) == 14
-        # The shipped force field is recognized by its content, also when it comes as a stream.
+        # The shipped force field is recognized by its content, also when it is given as a stream.
         assert forcefield.getResidueStates("AS4") == CpHForceField(XML).getResidueStates("AS4")
 
 
-def test_a_bundled_force_field_is_recognized_when_it_comes_as_a_stream():
-    # By its content, as from a path: every bundled constant-pH file, not the shipped one alone.
+def test_bundled_force_field_is_recognized_from_stream():
+    # Every bundled constant-pH file is recognized by its content, as from a path, not only the
+    # shipped one.
     bundled = os.path.join(os.path.dirname(XML), "ff19SB-constph.xml")
     forcefield = CpHForceField("tip3p.xml")
     with open(bundled, "rb") as stream:
@@ -449,14 +458,14 @@ def test_a_bundled_force_field_is_recognized_when_it_comes_as_a_stream():
     assert {state.source for state in shipped.getResidueStates("TYR")} == {"amber10-constph.xml"}
 
 
-def test_a_stream_that_is_not_the_shipped_force_field_claims_no_file():
+def test_other_stream_is_not_recognized_as_bundled():
     forcefield = CpHForceField("tip3p.xml")
     forcefield.loadFile(io.StringIO(TEST_XML_WITH_NONBONDED))
     assert [state.source for state in forcefield.getResidueStates("ASP")] == ["<open file>"] * 2
 
 
-def test_a_template_generator_may_load_a_file_while_a_system_is_built():
-    """OpenMM's template generators call forcefield.loadFile(stream) from inside createSystem."""
+def test_template_generator_can_load_file_in_create_system():
+    """OpenMM's template generators call forcefield.loadFile(stream) from within createSystem."""
     ffxml = ('<ForceField><AtomTypes><Type name="zz-X" class="zz-X" element="Xe" mass="131.29"/></AtomTypes>'
              '<Residues><Residue name="ZZZ"><Atom name="X1" type="zz-X" charge="0.0"/></Residue></Residues>'
              '<NonbondedForce coulomb14scale="0.8333333333333334" lj14scale="0.5">'
@@ -474,11 +483,11 @@ def test_a_template_generator_may_load_a_file_while_a_system_is_built():
     topology = app.Topology()
     topology.addAtom("X1", app.element.xenon, topology.addResidue("ZZZ", topology.addChain()))
     assert forcefield.createSystem(topology).getNumParticles() == 1
-    states = forcefield.getResidueStates("HIP")          # derived after the generator's load
+    states = forcefield.getResidueStates("HIP")          # derived after the load by the generator
     assert len(states) == 3 and states[0].torsions
 
 
-def test_a_resname_prefix_is_carried_by_the_states():
+def test_resname_prefix_applies_to_states():
     forcefield = CpHForceField("tip3p.xml")
     forcefield.loadFile(XML, resname_prefix="P_")
     names = forcefield.listTitratableResidues()
@@ -486,8 +495,9 @@ def test_a_resname_prefix_is_carried_by_the_states():
     assert all(name.startswith("P_") and name in forcefield._templates for name in names)
 
 
-def test_states_that_cannot_be_read_leave_the_states_as_they_were(tmp_path):
-    # (This file gives the base method nothing to register; the tests after it do.)
+def test_invalid_states_leave_states_unchanged(tmp_path):
+    # The base method has nothing to register from this file. The following tests use files where it
+    # does.
     bad = tmp_path / "bad.xml"
     bad.write_text('<ForceField><Residue name="XXX"><Protons><State index="0" g_k="0.0" proton_count="0">'
                    '<Atom name="A" charge="0.0"/></State></Protons></Residue></ForceField>')
@@ -497,34 +507,35 @@ def test_states_that_cannot_be_read_leave_the_states_as_they_were(tmp_path):
         forcefield.loadFile(str(bad))
     assert {name: forcefield.getResidueStates(name)
             for name in forcefield.listTitratableResidues()} == before
-    forcefield.loadFile("tip3p.xml")                     # and the force field is still usable
+    forcefield.loadFile("tip3p.xml")                     # the force field is still usable
     assert len(forcefield.listTitratableResidues()) == 14
 
 
-def test_the_bundled_force_fields_load_by_name(tmp_path, monkeypatch):
+def test_bundled_force_fields_load_by_name(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert len(CpHForceField("amber10-constph.xml", "tip3p.xml").listTitratableResidues()) == 14
     assert "AS4" in CpHForceField("ff19SB-constph.xml").listTitratableResidues()
     later = CpHForceField("tip3p.xml")
     later.loadFile("amber10-constph.xml")
     assert len(later.listTitratableResidues()) == 14
-    with pytest.raises(ValueError, match="Could not locate file"):      # OpenMM's own error
+    with pytest.raises(ValueError, match="Could not locate file"):      # the error of OpenMM itself
         CpHForceField("no-such-force-field.xml")
 
-    # A file of that name in the working directory comes first, as for any OpenMM force field.
+    # A file of that name in the working directory takes precedence, as with any OpenMM force field.
     (tmp_path / "amber10-constph.xml").write_text(TEST_XML_WITH_NONBONDED)
     assert CpHForceField("amber10-constph.xml").listTitratableResidues() == ["ASP"]
 
 
-def test_no_bundled_force_field_shares_its_name_with_one_of_openmm():
-    """Protonica's directory is searched last, so a bundled file must not be shadowed by OpenMM's."""
+def test_bundled_file_names_do_not_clash_with_openmm():
+    """The directory of Protonica is searched last, so OpenMM must not have a file with the same
+    name."""
     for name in os.listdir(_DATA):
         if name.endswith(".xml"):
             assert not any(os.path.isfile(os.path.join(directory, name))
                            for directory in _dataDirectories()[:-1]), name
 
 
-def test_a_force_field_copies_and_pickles():
+def test_force_field_can_be_copied_and_pickled():
     forcefield = CpHForceField(XML)
     for clone in (copy.deepcopy(forcefield), pickle.loads(pickle.dumps(forcefield))):
         clone.loadFile("tip3p.xml")
@@ -533,9 +544,11 @@ def test_a_force_field_copies_and_pickles():
     assert "HOH" not in forcefield._templates
 
 
-def test_a_derivation_that_failed_is_tried_again(monkeypatch):
-    """The residue used to be marked as derived before the derivation ran, so a failure left its
-    states without bonded terms for every later request, and nothing said so."""
+def test_failed_derivation_is_retried(monkeypatch):
+    """A failed derivation of bonded terms must be repeated on the next request.
+
+    Otherwise the states of the residue would stay without bonded terms, and no error would be
+    raised."""
     forcefield = CpHForceField(FF19SB)
     derive = CpHForceField._deriveBondedTerms
     calls = []
@@ -553,34 +566,39 @@ def test_a_derivation_that_failed_is_tried_again(monkeypatch):
     assert calls == ["CYS", "CYS"]
 
 
-def test_dummies_that_no_state_has_a_bond_for_are_named_in_their_order():
-    # (They come out of a set, whose order is another one in each process.)
+def test_unbonded_dummies_are_named_in_order():
+    # The dummies come from a set, whose order differs between processes.
     states = [dataclasses.replace(state, bonds=()) for state in CpHForceField(FF19SB).getResidueStates("AS4")]
-    with pytest.raises(ValueError, match=r"^AS4 state 0: no state has bonded terms for the dummy proton\(s\) "
-                                         r"\['HD11', 'HD12', 'HD21', 'HD22'\]$"):
+    with pytest.raises(ValueError, match=r"^AS4 state 0: no state has bonded terms for the dummy protons \['HD11', 'HD12', 'HD21', 'HD22'\]$"):
         CpHForceField._giveDummiesTheirRealTerms("AS4", states)
 
 
 # ---------------------------------------------------------------------------
-# What the review of the loadFile override found
+# Loading force-field files
 #
-# A load registers templates in the base method and reads their states afterwards. Where the two
-# could come apart, the states described a template that was not in force: a load that failed half
-# way, states on a <Residue> element OpenMM does not read, a template registered directly, a path
-# the base method could read and the override could not, parameters another file redefined.
+# loadFile() first registers the residue templates in the base method and then reads their states.
+# These tests check cases in which the two could end up inconsistent:
+#
+# * a load that fails halfway,
+# * states on a <Residue> element that OpenMM does not read,
+# * a template registered directly,
+# * a path that only the base method could read,
+# * parameters that another file redefines.
 # ---------------------------------------------------------------------------
 
 def _summary(forcefield):
-    """What a failed load must leave alone."""
+    """Return the content that a failed load must not change."""
     return ({name: template.overrideLevel for name, template in forcefield._templates.items()},
             sorted(forcefield._atomTypes),
             {name: forcefield.getResidueStates(name) for name in forcefield.listTitratableResidues()})
 
 
-def test_a_load_that_fails_in_a_protons_block_is_undone(tmp_path):
-    """The base method has registered the file's templates by the time a <Protons> block turns out
-    unreadable. Left there, the overlay's template would be in force with the states of the one it
-    replaced, and the corrected file would be refused for its override level."""
+def test_failed_protons_block_load_is_rolled_back(tmp_path):
+    """The base method has already registered the templates when a <Protons> block turns out to be
+    invalid.
+
+    If they stayed, the template of the overlay would be used with the states of the replaced one.
+    The corrected file would also be refused because of its override level."""
     good, _charge = _hip_overlay(tmp_path)
     bad = tmp_path / "hip_bad.xml"
     text = open(good).read()
@@ -593,14 +611,15 @@ def test_a_load_that_fails_in_a_protons_block_is_undone(tmp_path):
         forcefield.loadFile(str(bad))
     assert forcefield._templates["HIP"].overrideLevel == 0
     assert _summary(forcefield) == before
-    forcefield.loadFile(good)                              # so the corrected file loads
+    forcefield.loadFile(good)                              # so the corrected file can be loaded
     assert forcefield._templates["HIP"].overrideLevel == 1
     assert forcefield.getResidueStates("HIP")[0].referenceEnergy == 111.0
 
 
-def test_a_load_the_base_method_gives_up_on_part_way_is_undone(tmp_path):
-    """Two files in one call, the second of which OpenMM refuses after it has registered the
-    first: a template of the same name at the same override level."""
+def test_partial_openmm_load_failure_is_rolled_back(tmp_path):
+    """One call loads two files, and OpenMM refuses the second after it has registered the first.
+
+    Both define a template of the same name with the same override level."""
     good, _charge = _hip_overlay(tmp_path)
     again = tmp_path / "hip_again.xml"
     shutil.copy(good, again)
@@ -609,13 +628,14 @@ def test_a_load_the_base_method_gives_up_on_part_way_is_undone(tmp_path):
     with pytest.raises(ValueError, match="same override level"):
         forcefield.loadFile((good, str(again)))
     assert _summary(forcefield) == before
-    forcefield.loadFile("tip3p.xml")                       # and it goes on working
+    forcefield.loadFile("tip3p.xml")                       # and the force field still works
     assert "HOH" in forcefield._templates and len(forcefield.listTitratableResidues()) == 14
 
 
 def _hip_outside_residues(tmp_path, with_protons):
-    """amber10's HIP element with another first g_k, directly under <ForceField>: where OpenMM
-    reads no template from it."""
+    """Return amber10's HIP element with another first g_k, directly under <ForceField>.
+
+    OpenMM reads no template from this location."""
     root = ET.parse(XML).getroot()
     residue = next(r for r in root.find("Residues").findall("Residue") if r.get("name") == "HIP")
     residue.set("override", "1")
@@ -630,14 +650,14 @@ def _hip_outside_residues(tmp_path, with_protons):
     return str(path)
 
 
-def test_states_outside_residues_do_not_shadow_a_template(tmp_path):
+def test_states_outside_residues_are_refused(tmp_path):
     forcefield = CpHForceField(XML)
     before = _summary(forcefield)
     with pytest.raises(ValueError, match="outside <Residues>"):
         forcefield.loadFile(_hip_outside_residues(tmp_path, with_protons=True))
     assert _summary(forcefield) == before
-    # Without a <Protons> block such an element says nothing here, as it says nothing to OpenMM:
-    # it used to take the states of the template in force away.
+    # Without a <Protons> block, such an element has no effect here, as it has none in OpenMM. In
+    # particular, it must not remove the states of the current template.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         forcefield.loadFile(_hip_outside_residues(tmp_path, with_protons=False))
@@ -681,9 +701,10 @@ _ACID_STATES_ONLY = '<ForceField><Residue name="ACD">' + _ACID_PROTONS.replace(
 
 
 @pytest.mark.parametrize("template_has_states", [True, False])
-def test_a_template_takes_the_place_of_states_read_without_one(tmp_path, template_has_states):
-    """A file of states and nothing else is read for a residue without a template. When the
-    template arrives, its own element decides, whatever the override levels."""
+def test_later_template_replaces_states_read_without_one(tmp_path, template_has_states):
+    """A file with only states is read for a residue that has no template yet.
+
+    When the template is loaded, its own element decides, whatever the override levels are."""
     forcefield = CpHForceField(_write_ff(tmp_path, _ACID_STATES_ONLY, "states_only.xml"))
     assert forcefield.getResidueStates("ACD")[0].referenceEnergy == 5.0
     template = _write_ff(tmp_path, _PLAIN_ACID.format(
@@ -698,13 +719,13 @@ def test_a_template_takes_the_place_of_states_read_without_one(tmp_path, templat
         with pytest.warns(UserWarning, match="loses its protonation states"):
             forcefield.loadFile(template)
         assert forcefield.listTitratableResidues() == []
-    # The other way round, the template is there first and the states-only file is refused.
+    # In the reverse order, the template is loaded first and the file with only states is refused.
     other = CpHForceField(template)
     with pytest.raises(ValueError, match="outside <Residues>"):
         other.loadFile(_write_ff(tmp_path, _ACID_STATES_ONLY, "states_only_again.xml"))
 
 
-def test_a_template_registered_directly_takes_the_states_of_the_one_it_replaces():
+def test_directly_registered_template_removes_states():
     forcefield = CpHForceField(XML)
     template = copy.deepcopy(forcefield._templates["HIP"])
     template.overrideLevel = 1
@@ -712,10 +733,11 @@ def test_a_template_registered_directly_takes_the_states_of_the_one_it_replaces(
         forcefield.registerResidueTemplate(template)
     assert "HIP" not in forcefield.listTitratableResidues()
     assert forcefield.getResidueStates("HIP") == []
-    forcefield.loadFile("tip3p.xml")                       # a later, unrelated load is not disturbed
+    forcefield.loadFile("tip3p.xml")                       # a later, unrelated load is not affected
     assert len(forcefield.listTitratableResidues()) == 13
 
-    # A template for a name without one, and one that loses to the template in force, change nothing.
+    # A template for a name without states, or one with a lower level than the current one, changes
+    # nothing.
     forcefield = CpHForceField(XML)
     lower = copy.deepcopy(forcefield._templates["AS4"])
     lower.overrideLevel = -1
@@ -729,9 +751,12 @@ def test_a_template_registered_directly_takes_the_states_of_the_one_it_replaces(
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
-def test_a_path_that_can_be_read_only_once_is_read(tmp_path):
-    """A pipe (or the /dev/fd/N of a shell's process substitution) is a path and not a regular
-    file. The base method read it, and nothing was left for the states: templates and no word."""
+def test_read_once_path_is_loaded(tmp_path):
+    """Read a path that is not a regular file, such as a pipe or the /dev/fd/N of a process
+    substitution.
+
+    Such a path can be read only once. The base method must not use it up, because the templates
+    would then be loaded without states and without a warning."""
     pipe = str(tmp_path / "forcefield.pipe")
     os.mkfifo(pipe)
     with open(XML, "rb") as handle:
@@ -751,15 +776,16 @@ def test_a_path_that_can_be_read_only_once_is_read(tmp_path):
     assert forcefield.getResidueStates("HIP") == CpHForceField(XML).getResidueStates("HIP")
 
 
-def test_a_bundled_force_field_loads_from_a_path_object(tmp_path, monkeypatch):
+def test_bundled_force_field_loads_from_path_object(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     forcefield = CpHForceField(pathlib.Path("amber10-constph.xml"), pathlib.Path("tip3p.xml"))
     assert len(forcefield.listTitratableResidues()) == 14 and "HOH" in forcefield._templates
     assert CpHForceField(pathlib.Path(XML)).getResidueStates("HIP") == forcefield.getResidueStates("HIP")
 
 
-def test_a_file_in_a_registered_data_directory_loads_by_name(tmp_path, monkeypatch):
-    """What an ``openmm.forcefielddir`` entry point adds: a directory OpenMM looks names up in."""
+def test_file_in_registered_data_dir_loads_by_name(tmp_path, monkeypatch):
+    """Do what an ``openmm.forcefielddir`` entry point does: add a directory where OpenMM looks up
+    names."""
     from openmm.app import forcefield as openmm_forcefield
     registered = tmp_path / "registered"
     registered.mkdir()
@@ -772,16 +798,17 @@ def test_a_file_in_a_registered_data_directory_loads_by_name(tmp_path, monkeypat
     assert state.referenceEnergy == 111.0 and state.source == os.path.abspath(overlay)
 
 
-def test_an_error_in_an_open_file_names_the_file(tmp_path):
+def test_error_in_open_file_names_file(tmp_path):
     path = tmp_path / "broken.xml"
     path.write_text("<ForceField><Residues>")
     with open(path) as handle, pytest.raises(Exception, match="broken.xml"):
         CpHForceField(handle)
 
 
-def test_lennard_jones_parameters_another_file_redefines_reach_the_states(tmp_path):
-    """The states take a type's parameters from the force field as it stands, which is what
-    createSystem uses, and then they are no longer the states of their own file alone."""
+def test_redefined_lj_parameters_reach_states(tmp_path):
+    """The states take the parameters of a type from the whole force field, as createSystem does.
+
+    If another file redefines them, the states no longer come from their own file alone."""
     from openmm import NonbondedForce, unit
 
     acid = _write_ff(tmp_path, _PLAIN_ACID.format(protons=_ACID_PROTONS.format(g_k="0.0")), "acid.xml")
@@ -809,14 +836,14 @@ def test_lennard_jones_parameters_another_file_redefines_reach_the_states(tmp_pa
     def sources(forcefield):
         return sorted({state.source for state in forcefield.getResidueStates("ACD")})
 
-    # Alone, and with the other file loaded first (the type's last definition is the acid's own):
-    # the file's parameters, and states that are the file's.
+    # Alone, or with the other file loaded first, the last definition of the type is that of the
+    # acid. The parameters and states are those of its file.
     for forcefield in (CpHForceField(acid), CpHForceField(redefined, acid)):
         in_system, in_state, source = oxygen(forcefield)
         assert in_system == in_state == (0.31, 0.41)
         assert source == os.path.abspath(acid) and sources(forcefield) == [source]
-    # With the other file loaded after it, in one call or two: the redefined parameters, in the
-    # System and in the states alike, and a source that says so.
+    # If the other file is loaded afterwards, in one call or two, the System and the states both use
+    # the new parameters, and the source reports this.
     later = CpHForceField(acid)
     later.loadFile(redefined)
     for forcefield in (CpHForceField(acid, redefined), later):
@@ -826,7 +853,7 @@ def test_lennard_jones_parameters_another_file_redefines_reach_the_states(tmp_pa
         assert sources(forcefield) == [source]
 
 
-def test_a_derivation_that_fails_part_way_leaves_no_terms_behind(monkeypatch):
+def test_partial_derivation_failure_leaves_no_terms(monkeypatch):
     forcefield = CpHForceField(FF19SB)
     read = CpHForceField._withBondedTerms
     calls = []
@@ -840,12 +867,12 @@ def test_a_derivation_that_fails_part_way_leaves_no_terms_behind(monkeypatch):
     monkeypatch.setattr(CpHForceField, "_withBondedTerms", staticmethod(fails_on_the_second_state))
     with pytest.raises(RuntimeError):
         forcefield.getResidueStates("CYS")
-    assert calls[0].torsions                               # the first state's terms had been read
+    assert calls[0].torsions                               # the terms of the first state had been read
     assert all(not state.torsions and not state.bonds for state in forcefield.protonationStates["CYS"])
-    assert all(state.torsions for state in forcefield.getResidueStates("CYS"))     # and again, whole
+    assert all(state.torsions for state in forcefield.getResidueStates("CYS"))     # and the derivation is complete on the next request
 
 
-def test_a_prefixed_residue_whose_states_change_types_says_why_it_cannot_be_derived():
+def test_prefixed_residue_with_type_changes_raises():
     forcefield = CpHForceField("tip3p.xml")
     forcefield.loadFile(FF19SB, resname_prefix="P_")
     with pytest.raises(NotImplementedError, match="resname_prefix"):
@@ -853,7 +880,7 @@ def test_a_prefixed_residue_whose_states_change_types_says_why_it_cannot_be_deri
 
 
 # ---------------------------------------------------------------------------
-# What the review of those fixes found: the copy a load takes must not get in the way
+# Copies of the force field made during a load
 # ---------------------------------------------------------------------------
 
 def _unreadable_states(tmp_path):
@@ -863,10 +890,12 @@ def _unreadable_states(tmp_path):
     return str(bad)
 
 
-def test_a_template_generator_stays_the_callers_own_object(tmp_path):
-    """A generator is often a method of an object with caches and locks of its own (those of
-    openmmforcefields are). The copy a load takes leaves it alone: a lock cannot be copied, and a
-    copy put back after a failed load would no longer be the object the caller goes on using."""
+def test_template_generator_is_not_copied(tmp_path):
+    """A template generator is often a method of an object with its own caches and locks.
+
+    This is the case in openmmforcefields. The copy that a load makes must not include the
+    generator. A lock cannot be copied, and after a failed load a restored copy would no longer be
+    the object that the caller uses."""
     class Generator:
         def __init__(self):
             self.lock = threading.Lock()
@@ -881,7 +910,7 @@ def test_a_template_generator_stays_the_callers_own_object(tmp_path):
     forcefield.registerTemplateGenerator(generator.generate)
     forcefield.loadFile("tip3p.xml")
     assert "HOH" in forcefield._templates and len(forcefield.listTitratableResidues()) == 14
-    # A load that registers a template and then fails is still undone, lock or no lock ...
+    # A load that registers a template and then fails is still undone, even with the lock.
     good, _charge = _hip_overlay(tmp_path)
     bad = tmp_path / "hip_bad.xml"
     bad.write_text(open(good).read().replace('g_k="111.0"', 'g_k="not a number"'))
@@ -889,33 +918,37 @@ def test_a_template_generator_stays_the_callers_own_object(tmp_path):
         forcefield.loadFile(str(bad))
     assert forcefield._templates["HIP"].overrideLevel == 0
     assert not getattr(failure.value, "__notes__", [])
-    # ... and the generator is the caller's object still.
+    # The generator is still the object of the caller.
     assert [g.__self__ for g in forcefield._templateGenerators] == [generator]
 
 
-def test_a_residue_template_that_is_there_twice_is_refused_with_the_files_that_hold_it():
-    """OpenMM names the template alone. The water files of its amber14 folder hold the cerium ion, CE, which
-    is the name of a nucleotide of amber10, and nothing in the refusal says what the two have to do with it."""
+def test_duplicate_template_error_names_both_files():
+    """A duplicate residue template is refused with the names of the files that contain it.
+
+    OpenMM names only the template. The water files in its amber14 folder define the cerium ion CE,
+    which is also the name of an amber10 nucleotide. OpenMM's message does not explain this
+    connection."""
     def notes(load):
         with pytest.raises(ValueError, match="Residue template .* already exists") as failure:
             load()
         return failure.value.__notes__
 
     (note,) = notes(lambda: CpHForceField("amber10-constph.xml", "amber14/tip3p.xml"))
-    assert note == ("CE is a residue template of amber10-constph.xml and of amber14/tip3p.xml. With amber10-constph.xml "
-                    "go the water files of OpenMM's top folder, such as tip3p.xml, and ions_jc_tip3p.xml for the ions.")
+    assert note == ("CE is a residue template of amber10-constph.xml and of amber14/tip3p.xml. With amber10-constph.xml, "
+                    "use the water files in the top folder of OpenMM, such as tip3p.xml, and ions_jc_tip3p.xml for the ions.")
     (note,) = notes(lambda: CpHForceField(XML).loadFile("amber14/tip3p.xml"))
     assert note.startswith("CE is a residue template of amber14/tip3p.xml and of a file loaded before. With amber10")
-    # The advice is for that one clash; a file that another one includes is named as well.
+    # The advice applies only to this clash. A file that is included by another one is also named.
     assert notes(lambda: CpHForceField("ff19SB-constph.xml", "amber19-all.xml")) == [
         "ALA is a residue template of ff19SB-constph.xml and of amber19/protein.ff19SB.xml."]
     assert notes(lambda: CpHForceField("spce.xml").loadFile(("tip3p.xml", "tip3p.xml"), resname_prefix="X")) == [
         "XHOH is a residue template of tip3p.xml and of tip3p.xml."]
 
 
-def test_a_force_field_no_copy_can_be_taken_of_still_loads(tmp_path):
-    """OpenMM's AMOEBA parameters cannot be copied, for one. Such a force field is loaded without
-    the way back, and a load that fails says what that means."""
+def test_uncopyable_force_field_still_loads(tmp_path):
+    """Some force fields cannot be copied, for example OpenMM's AMOEBA parameters.
+
+    Such a force field is loaded without the possibility to undo, and a failed load says so."""
     forcefield = CpHForceField(XML)
     forcefield.something_uncopyable = threading.Lock()
     forcefield.loadFile("tip3p.xml")
@@ -932,14 +965,16 @@ def test_amoeba_loads_a_second_file():
     assert forcefield.listTitratableResidues() == []
 
 
-def test_a_path_object_resolves_its_includes_as_the_base_method_does(tmp_path, monkeypatch):
-    """OpenMM looks for an included file next to the including one only when that is given as a
-    str. The states have to be read from the file OpenMM loaded, so a path object goes on as one."""
+def test_path_object_includes_resolve_as_in_openmm(tmp_path, monkeypatch):
+    """OpenMM finds an included file next to the including file only if that is given as a str.
+
+    The states must be read from the file that OpenMM loaded, so a path object is passed on as a
+    str."""
     folder = tmp_path / "d"
     folder.mkdir()
     (folder / "main.xml").write_text('<ForceField><Include file="inc.xml"/></ForceField>')
     (folder / "inc.xml").write_text(_PLAIN_ACID.format(protons=_ACID_PROTONS.format(g_k="7.0")))
-    # A file of the same name in the working directory: another template, and no states.
+    # A file of the same name in the working directory, with another template and no states.
     (tmp_path / "inc.xml").write_text(_PLAIN_ACID.format(protons="").replace('charge="-0.8"', 'charge="-0.3"'))
     monkeypatch.chdir(tmp_path)
     for main in (pathlib.Path("d/main.xml"), "d/main.xml"):
@@ -948,7 +983,7 @@ def test_a_path_object_resolves_its_includes_as_the_base_method_does(tmp_path, m
         assert forcefield.getResidueStates("ACD")[0].referenceEnergy == 7.0
 
 
-def test_a_template_registered_for_states_read_without_one_has_to_fit_them(tmp_path):
+def test_registered_template_must_fit_existing_states(tmp_path):
     template = CpHForceField(_write_ff(tmp_path, _PLAIN_ACID.format(protons=""), "template.xml"))._templates["ACD"]
 
     fits = CpHForceField(_write_ff(tmp_path, _ACID_STATES_ONLY, "states_only.xml"))
@@ -960,63 +995,60 @@ def test_a_template_registered_for_states_read_without_one_has_to_fit_them(tmp_p
     other = copy.deepcopy(template)
     other.atoms[1].name = "HX"
     does_not_fit = CpHForceField(_write_ff(tmp_path, _ACID_STATES_ONLY, "states_only_again.xml"))
-    with pytest.warns(UserWarning, match="names atoms its protonation states do not describe"):
+    with pytest.warns(UserWarning, match="has atoms that are not in its protonation states"):
         does_not_fit.registerResidueTemplate(other)
     assert does_not_fit.listTitratableResidues() == []
-    # ... each of them every atom of the template: one atom more, and one less, is another residue
+    # Each state must have exactly the atoms of the template. One atom more or less means another
+    # residue.
     longer = copy.deepcopy(template)
     longer.addAtom(copy.deepcopy(template.atoms[1]))
     longer.atoms[2].name = "H2"
     shorter = CpHForceField(_write_ff(tmp_path, _PLAIN_ACID.format(protons="").replace(
         '<Atom name="H1" type="acid-H" charge="0.0"/>', "").replace('<Bond atomName1="O1" atomName2="H1"/>', ""),
         "shorter.xml"))._templates["ACD"]
-    for k, (registered, reason) in enumerate(((longer, "names atoms its protonation states do not describe"),
-                                             (shorter, "lacks atoms that its protonation states name"))):
+    for k, (registered, reason) in enumerate(((longer, "has atoms that are not in its protonation states"),
+                                             (shorter, "lacks atoms of its protonation states"))):
         forcefield = CpHForceField(_write_ff(tmp_path, _ACID_STATES_ONLY, f"states_only_{k}.xml"))
-        with pytest.warns(UserWarning, match=rf"Residue 'ACD' loses its protonation states: a template registered "
-                                             rf"directly \(override level 0\) {reason}\."):
+        with pytest.warns(UserWarning, match=rf"Residue 'ACD' loses its protonation states, because a template that "
+                                             rf"was registered directly \(override level 0\) {reason}\."):
             forcefield.registerResidueTemplate(registered)
         assert forcefield.listTitratableResidues() == []
-    # ... and one state that does not describe an atom of the template is enough for the first reason
+    # One state that lacks an atom of the template is enough for the first reason.
     uneven = _ACID_STATES_ONLY.replace('<Atom name="H1" charge="0.4" sigma="0.2" epsilon="0.2"/>', "")
     assert uneven != _ACID_STATES_ONLY
     forcefield = CpHForceField(_write_ff(tmp_path, uneven, "states_uneven.xml"))
-    with pytest.warns(UserWarning, match=r"\(override level 0\) names atoms its protonation states do not describe\."):
+    with pytest.warns(UserWarning, match=r"\(override level 0\) has atoms that are not in its protonation states\."):
         forcefield.registerResidueTemplate(copy.deepcopy(template))
     assert forcefield.listTitratableResidues() == []
 
 
-def test_a_state_names_every_atom_of_its_template_and_no_other(tmp_path):
-    # Each state gives every atom of the residue the charge it has in that state. An atom that a
-    # state left out would keep the template's charge in it, whatever the other states say of the
-    # atom, and the simulation could not tell a site of such states from one that does not fit its
-    # residue.
+def test_state_atoms_must_match_template_atoms(tmp_path):
+    # Each state gives every atom of the residue its charge in that state. An atom that a state left
+    # out would keep the charge of the template, whatever the other states say. The simulation could
+    # then not distinguish a site with such states from one that does not fit its residue.
     whole = _ACID_PROTONS.format(g_k="0.0")
     part = whole.replace('<Atom name="O1" charge="-0.5"/><Atom name="H1" charge="0.4"/>',
                          '<Atom name="O1" charge="-0.5"/>')
     more = whole.replace('<Atom name="H1" charge="0.0"/>',
                          '<Atom name="H1" charge="0.0"/><Atom name="H2" charge="0.0" sigma="0.1" epsilon="0.0"/>')
-    # ... and each atom once: of two entries for one atom the second would be the one written
+    # Each atom must appear only once, because a second entry would overwrite the first.
     twice = whole.replace('<Atom name="O1" charge="-0.5"/><Atom name="H1" charge="0.4"/>',
                           '<Atom name="O1" charge="-0.5"/><Atom name="H1" charge="0.4"/><Atom name="O1" charge="9.0"/>')
     assert whole not in (part, more, twice)
     for k, (protons, message) in enumerate((
-            (twice, r"Residue 'ACD' state 1 names the atom 'O1' twice\. A state gives each atom of its residue "
-                    r"one charge\.$"),
-            (part, r"Residue 'ACD' state 1 does not name the atoms \['H1'\] of the residue's template \(override "
-                   r"level 0\)\. Every state names every atom of its residue, with the charge the atom has in "
-                   r"that state, also where the charge is the same in each\.$"),
-            (more, r"Residue 'ACD' state 0 names atoms \['H2'\] that the residue's template \(override level 0\) "
-                   r"does not have\.$"))):
+            (twice, r"^State 1 of residue 'ACD' contains the atom 'O1' twice\. A state must give one charge for each atom of its residue\.$"),
+            (part, r"^State 1 of residue 'ACD' does not contain the atoms \['H1'\] of its template \(override level 0\)\. Every state must list all atoms of "
+                   r"the residue with their charges, even if a charge is the same in all states\.$"),
+            (more, r"^State 0 of residue 'ACD' contains the atoms \['H2'\], which the template of the residue \(override level 0\) does not have\.$"))):
         with pytest.raises(ValueError, match=message):
             CpHForceField(_write_ff(tmp_path, _PLAIN_ACID.format(protons=protons), f"refused_{k}.xml"))
-        # ... and a force field that is asked to load such a file afterwards is left as it was
+        # A force field that fails to load such a file later stays unchanged.
         forcefield = CpHForceField(_write_ff(tmp_path, _PLAIN_ACID.format(protons=whole), f"whole_{k}.xml"))
         with pytest.raises(ValueError, match=message.replace("level 0", "level 1")):
             forcefield.loadFile(_write_ff(tmp_path, _PLAIN_ACID.format(protons=protons).replace(
                 '<Residue name="ACD">', '<Residue name="ACD" override="1">'), f"over_{k}.xml"))
         assert [a.name for a in forcefield.getResidueStates("ACD")[1].atoms] == ["O1", "H1"]
-    # the shipped force fields hold to it
+    # the shipped force fields satisfy this rule
     for name in ("ff19SB-constph.xml", "amber10-constph.xml"):
         shipped = CpHForceField(name)
         for residue in shipped.listTitratableResidues():
@@ -1024,9 +1056,9 @@ def test_a_state_names_every_atom_of_its_template_and_no_other(tmp_path):
             assert all({atom.name for atom in state.atoms} == atoms for state in shipped.getResidueStates(residue))
 
 
-def test_bonds_that_a_file_gives_by_the_numbers_of_the_atoms_are_read_too(tmp_path):
-    # OpenMM's older Amber files have them so, amber99sbildn.xml and those of its time: a titratable residue
-    # added to one of them needs the bonds for the terms of its states.
+def test_bonds_given_by_atom_index_are_read(tmp_path):
+    # The older Amber files of OpenMM, such as amber99sbildn.xml, are like this. A titratable
+    # residue that is added to one of them needs the bonds for the terms of its states.
     root = ET.parse(os.path.join(os.path.dirname(protonica.__file__), "data", "ff19SB-constph.xml")).getroot()
     for residue in root.find("Residues"):
         number = {atom.get("name"): str(i) for i, atom in enumerate(residue.findall("Atom"))}
@@ -1044,29 +1076,30 @@ def test_bonds_that_a_file_gives_by_the_numbers_of_the_atoms_are_read_too(tmp_pa
 
 
 @pytest.mark.parametrize("name, template, proton", [("ASP", "ASH", "HD2"), ("GLU", "GLH", "HE2")])
-def test_an_acid_whose_template_gives_its_proton_no_charge_is_refused(name, template, proton):
-    # The ASH and GLH of amber10-constph.xml are the deprotonated residues with a proton of charge zero.
+def test_acid_with_uncharged_proton_is_refused(name, template, proton):
+    # The ASH and GLH of amber10-constph.xml are the deprotonated residues with an uncharged proton.
     given = app.PDBFile(os.path.join(_DATA, "pdbs", f"ACE-{name}-NME.pdb"))
     acid = app.Modeller(given.topology, given.positions)
     acid.addHydrogens(pH=2.0, platform=mm.Platform.getPlatformByName("Reference"))
     assert proton in {a.name for a in acid.topology.atoms()}
 
     def charge(forcefield, topology):
-        system = forcefield.createSystem(topology)                         # (which its forces live as long as)
+        system = forcefield.createSystem(topology)                         # the forces live only as long as the System
         force = next(f for f in system.getForces() if isinstance(f, mm.NonbondedForce))
         return sum(force.getParticleParameters(i)[0]._value for i in range(system.getNumParticles()))
 
     amber10 = CpHForceField("amber10-constph.xml")
-    message = (rf"do not titrate: {name} 2\. This force field's residue templates of them \(ASH and GLH\) give that "
-               r"proton no charge, so that each would be simulated with the charge -1")
+    message = (rf"do not titrate: {name} 2\. The residue templates of this force field for them \(ASH and GLH\) give this proton no charge\. Each "
+               rf"residue would be simulated with the charge -1")
     with pytest.raises(ValueError, match=message):
         amber10.createSystem(acid.topology)
-    with pytest.raises(ValueError, match=message):                        # a template that the caller names is the same
+    with pytest.raises(ValueError, match=message):                        # also with a template that the caller names
         amber10.createSystem(acid.topology, residueTemplates={list(acid.topology.residues())[1]: template})
-    with pytest.raises(ValueError, match=message):                        # and Modeller builds its Systems by it
+    with pytest.raises(ValueError, match=message):                        # Modeller also uses it to build its Systems
         app.Modeller(acid.topology, acid.positions).addSolvent(amber10, padding=0.5 * u.nanometer)
-    assert charge(amber10, given.topology) == pytest.approx(-1.0, abs=1e-4)                   # deprotonated it is fine
-    # not of a force field that has the acids, nor of this one with the charges of its templates put right
+    assert charge(amber10, given.topology) == pytest.approx(-1.0, abs=1e-4)                   # the deprotonated form is accepted
+    # A force field that has the acids is not refused, nor is this one after its template charges
+    # are fixed.
     ff19SB = CpHForceField("ff19SB-constph.xml")
     assert charge(ff19SB, acid.topology) == pytest.approx(0.0, abs=1e-4)
     charges = {a.name: a.parameters["charge"] for a in ff19SB._templates[template].atoms}
@@ -1080,8 +1113,9 @@ def test_an_acid_whose_template_gives_its_proton_no_charge_is_refused(name, temp
     assert charge(corrected, acid.topology) == pytest.approx(0.0, abs=1e-4)
 
 
-def test_the_templates_of_the_residues_may_come_as_a_list(monkeypatch):
-    # So they do from OpenMM 8.2, in the order of the residues: every createSystem() asked such a list for its items().
+def test_template_matches_may_be_a_list(monkeypatch):
+    # From OpenMM 8.2 on, the templates can be a list in the order of the residues. createSystem()
+    # must not call items() on it.
     given = app.PDBFile(os.path.join(_DATA, "pdbs", "ACE-ASP-NME.pdb")).topology
     amber10 = CpHForceField("amber10-constph.xml")
     for name in ("ASP", "ASH"):
@@ -1098,7 +1132,7 @@ def test_the_templates_of_the_residues_may_come_as_a_list(monkeypatch):
                         asked()
 
 
-def test_of_many_acids_whose_protons_have_no_charge_five_are_named():
+def test_uncharged_proton_error_names_five_acids():
     given = app.PDBFile(os.path.join(_DATA, "pdbs", "ACE-ASP-NME.pdb"))
     acid = app.Modeller(given.topology, given.positions)
     acid.addHydrogens(pH=2.0, platform=mm.Platform.getPlatformByName("Reference"))

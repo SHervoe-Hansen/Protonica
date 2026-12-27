@@ -1,24 +1,24 @@
-Where the files of this folder come from
-========================================
+Origin of the files in this folder
+==================================
 
 amber10-constph.xml
     Adapted from protons/app/data/amber10-constph.xml (generated 2018-10-24) of protons, a package for constant-pH
     molecular dynamics by the Chodera laboratory, https://github.com/choderalab/protons. protons is distributed
-    under the MIT License, which is copied below.
+    under the MIT License, which is reproduced below.
 
 ff19SB-constph.xml
-    Made from amber19/protein.ff19SB.xml of OpenMM, https://openmm.org, which is distributed under the MIT License
-    (its notice is inside the file), and from amber10-constph.xml.
+    Generated from amber10-constph.xml and from amber19/protein.ff19SB.xml of OpenMM, https://openmm.org. OpenMM is
+    distributed under the MIT License, and its notice is inside the file.
 
 ions_jc_tip3p.xml
-    The ion parameters of Joung and Cheatham, J. Phys. Chem. B 2008, 112, 9020, written down for this package.
+    Ion parameters of Joung and Cheatham, J. Phys. Chem. B 2008, 112, 9020. The file was written for this package.
 
 carboxylprotons.xml, pKa.json, pdbs/, reference_energies/
-    Made for this package.
+    Created for this package.
 
 
-The licence of protons
-----------------------
+License of protons
+------------------
 
 MIT License
 

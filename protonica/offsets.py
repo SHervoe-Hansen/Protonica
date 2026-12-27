@@ -1,20 +1,24 @@
 """
-offsets.py: Drive protonation-state switches through OpenMM ``NonbondedForce`` parameter
-offsets and global parameters, instead of per-step ``setParticleParameters`` +
-``updateParametersInContext``.
+offsets.py: Switches protonation states with the parameter offsets and global parameters of the
+OpenMM ``NonbondedForce``. They replace ``setParticleParameters`` and ``updateParametersInContext``,
+which would otherwise be called in every step of a switch.
 
-Each titratable site is given one global parameter per *extra* protonation state (a site with
-``M`` states gets ``M - 1`` globals). With the site's base parameters set to a chosen reference
-state ``r``, and each global ``lambda_s`` carrying the offset ``state_s - state_r`` on every
-changing particle and 1-4 exception, the site's states become the vertices of a simplex in that
-global space: the reference is all globals zero, and state ``s`` is ``lambda_s = 1`` with the
-rest zero. Because a particle's effective parameters are an affine function of the globals, a
-straight line in global space is exact linear interpolation of the parameters with the endpoints
-reproduced exactly, so an NCMC switch between any two states is a walk along the edge joining
-their vertices. All offsets are fixed at build time; switching only calls
-``Context.setParameter``. The full rationale, including why the delivery is exact and what the
-scheme does and does not carry, is in the "Delivering the switch: parameter offsets" page of the
-theory documentation (``docs/theory/parameter-offsets.md``).
+Each titratable site has one global parameter for every *extra* protonation state, so a site with
+``M`` states has ``M - 1`` of them. The base parameters of the site are those of a reference state
+``r``. The global parameter ``lambda_s`` has the offset ``state_s - state_r`` on every particle and
+every 1-4 exception that changes. The states of the site are then the vertices of a simplex in the
+space of these global parameters. In the reference state, all of them are zero. In state ``s``,
+``lambda_s = 1`` and the others are zero.
+
+The effective parameters of a particle are an affine function of the global parameters. A straight
+line in the space of the global parameters is therefore an exact linear interpolation of the
+particle parameters, and it reproduces both end points exactly. An NCMC switch between any two
+states is a walk along the edge that joins their vertices.
+
+All offsets are fixed at build time, and a switch only calls ``Context.setParameter``. The complete
+explanation is in the theory documentation, on the page "Delivering the switch: parameter offsets"
+(``docs/theory/parameter-offsets.md``). It shows why the interpolation is exact, and what the
+offsets include and do not include.
 
 This software is part of the Protonica project, which provides a Python-based
 implementation of constant-pH molecular dynamics (CpHMD) simulations using OpenMM.
@@ -61,46 +65,50 @@ import openmm as mm
 
 from .titration_data import NonBondedParams, TitrationSite
 
-# An offset whose every component is below this magnitude is not registered: a particle or
-# exception that does not change between the reference state and state ``s`` needs no coupling to
-# state ``s``'s global parameter. Purely an optimization; correctness does not depend on it.
+# An offset is not registered if all of its components are smaller than this value. A particle or
+# exception that is the same in the reference state and in state ``s`` does not have to depend on
+# the global parameter of state ``s``. This is only an optimization, and the result is correct
+# without it.
 _MIN_OFFSET_SCALE = 1e-12
 
-#: What every global parameter of a :class:`ProtonationLambdas` map is named after: the prefix,
-#: then the site index and the state index. A saved state or checkpoint carries the globals under
-#: these names, which is how one written for other titration sites is told apart.
+#: Prefix of the name of every global parameter of a :class:`ProtonationLambdas` map. It is followed
+#: by the index of the site and the index of the state. A saved state or checkpoint contains the
+#: global parameters under these names. A file that was written for other titration sites can
+#: therefore be recognized.
 GLOBAL_PREFIX = "protonica_lambda_"
 
-#: The global parameter under which a simulation stores :meth:`ProtonationLambdas.identity`, the
-#: number that says which sites its protonation globals belong to.
+#: Name of the global parameter in which a simulation stores :meth:`ProtonationLambdas.identity`.
+#: This number identifies the sites to which the global parameters of the protonation states belong.
 SITES_PARAMETER = "protonica_sites"
 
 
 class ProtonationLambdas:
     """
-    Map each titratable site's protonation states onto ``NonbondedForce`` global parameters.
+    Maps the protonation states of all sites to global parameters of the ``NonbondedForce``.
 
-    One instance owns every global parameter and parameter offset used to switch protonation
-    states, and is the only object that touches the offset API. It is used in two phases:
+    One instance owns all global parameters and parameter offsets that switch protonation states. It
+    is the only object that uses OpenMM's offset API. It is used in two phases:
 
-    * **Build time** -- :meth:`register` is called once on the system's ``NonbondedForce``
-      *before* the ``Context`` is created. It sets each site's base parameters to its reference
-      state and adds the globals and offsets.
-    * **Run time** -- :meth:`setState`, :meth:`setStateVector`, and :meth:`interpolated`
-      select or interpolate states purely by returning/setting global-parameter values, which
-      the caller pushes with ``Context.setParameter`` (cheap; no ``updateParametersInContext``).
+    * When the simulation is built, :meth:`register` is called once for the ``NonbondedForce`` of
+      the system, *before* the ``Context`` is created. It sets the base parameters of each site to
+      its reference state and adds the global parameters and the offsets.
+    * During a run, :meth:`setState`, :meth:`setStateVector` and :meth:`interpolated` select a state
+      or interpolate between two states. They do this only with values of global parameters. The
+      first two write the values into the ``Context``. The last one returns them, and the caller
+      passes them to ``Context.setParameter``. This is cheap, because ``updateParametersInContext``
+      is not needed.
 
     Parameters
     ----------
     titrationSites : sequence of TitrationSite
-        The titratable residues, with their protonation states already bound to topology atom
-        indices (``Atom.index`` set) and, if the system defines scaled 1-4 exceptions, their
-        per-state :class:`~protonica.titration_data.ExceptionParams` populated (by
-        :func:`~protonica.nonbondedexceptions.bindNonbondedExceptions`).
+        The titratable residues. Every atom of their protonation states must already have its index
+        in the topology (``Atom.index``). If the system has scaled 1-4 exceptions, each state must
+        also contain its :class:`~protonica.titration_data.ExceptionParams`. They are added by
+        :func:`~protonica.nonbondedexceptions.bindNonbondedExceptions`.
     referenceStateIndex : int, default=0
-        Index of the state used as the affine base for every site. The choice is arbitrary for
-        correctness (every state is reproduced exactly regardless); state 0 is the natural
-        default and, for the carboxylates, is the fully deprotonated form.
+        The index of the state that is the affine base of every site. The results do not depend on
+        this choice, because every state is reproduced exactly. State 0 is the natural default. For
+        the carboxylates, it is the fully deprotonated form.
     """
 
     def __init__(self, titrationSites: Sequence[TitrationSite],
@@ -108,7 +116,8 @@ class ProtonationLambdas:
         self.titrationSites = list(titrationSites)
         self.referenceStateIndex = int(referenceStateIndex)
         self._registered = False
-        # Per site: {stateIndex: global_parameter_name} for every NON-reference state.
+        # For each site, {stateIndex: global_parameter_name} for every state except the reference
+        # state.
         self._names: List[Dict[int, str]] = []
         for siteIndex, site in enumerate(self.titrationSites):
             ref = self._reference_index(site)
@@ -118,10 +127,11 @@ class ProtonationLambdas:
                 if stateIndex != ref
             })
 
-    # ------------------------------------------------------------------ naming / reference
+    # ------------------------------------------------------------------ names and reference states
 
     def _reference_index(self, site: TitrationSite) -> int:
-        """Reference-state index for a site, clamped to a valid state (0 if out of range)."""
+        """Return the index of the reference state of a site, or 0 if the site has no state with
+        this index."""
         n = len(site.protonationStates)
         if 0 <= self.referenceStateIndex < n:
             return self.referenceStateIndex
@@ -133,87 +143,97 @@ class ProtonationLambdas:
 
     def globalName(self, siteIndex: int, stateIndex: int) -> str:
         """
-        Return the global-parameter name that selects a (non-reference) state of a site.
+        Return the name of the global parameter that selects one state of a site.
 
         Raises
         ------
         KeyError
-            If ``stateIndex`` is the site's reference state, which has no global parameter
-            (it is selected by setting all of the site's globals to zero).
+            If ``stateIndex`` is the reference state of the site. This state has no global
+            parameter. It is selected by setting all global parameters of the site to zero.
         """
         try:
             return self._names[siteIndex][stateIndex]
         except KeyError:
             raise KeyError(
-                f"State {stateIndex} of site {siteIndex} is the reference state and has no "
-                f"global parameter (it is selected by setting the site's globals to zero).")
+                f"State {stateIndex} of site {siteIndex} is the reference state and has no global parameter. It "
+                "is selected by setting all global parameters of the site to zero.")
 
     def names(self) -> List[str]:
-        """Return every global-parameter name owned by this map, across all sites."""
+        """Return the names of all global parameters of this map, for all sites."""
         return [name for siteNames in self._names for name in siteNames.values()]
 
     def siteNames(self, siteIndex: int) -> List[str]:
         """
-        Return the global-parameter names owned by one site.
+        Return the names of the global parameters of one site.
 
-        Empty for a single-state site (which needs no global). Setting all of them to zero selects
-        that site's reference state, which is also the setting under which the force's *base*
-        parameters are the ones the ``Context`` evaluates; a fresh Context built from the System
-        starts there unless the defaults say otherwise.
+        The list is empty for a site with a single state, which needs no global parameter. If all of
+        them are set to zero, the site is in its reference state, and the ``Context`` evaluates the
+        *base* parameters of the force. A new Context from the System starts in this state, unless
+        the defaults of the global parameters are different.
         """
         return list(self._names[siteIndex].values())
 
-    # ------------------------------------------------------------------ build-time registration
+    # ------------------------------------------------------------------ registration at build time
 
     def register(self, nonbondedForce: mm.NonbondedForce) -> None:
         """
-        Set base parameters to the reference state and add the globals and offsets.
+        Set the base parameters to the reference state and add the global parameters and offsets.
 
-        Must be called exactly once, on the system's ``NonbondedForce``, *before* the
-        ``Context`` is created (adding globals or offsets to a live ``Context`` is not
-        supported by OpenMM). For each site this (1) writes the reference state's parameters as
-        the force's base per-particle and per-exception parameters, (2) adds one global
-        parameter per non-reference state, defaulting to the value that selects the site's
-        current state, and (3) adds the ``state_s - state_r`` offsets on every changing
-        particle and switchable 1-4 exception. Because every switchable exception ends up
-        carrying an offset, it stays in the non-excluded partition even when its reference-state
-        value is zero, so no separate partition seeding is required.
+        This method must be called exactly once, for the ``NonbondedForce`` of the system and
+        *before* the ``Context`` is created. OpenMM does not support adding global parameters or
+        offsets to an existing ``Context``. The method does the following for each site:
+
+        1. It writes the parameters of the reference state as the base parameters of the particles
+           and exceptions of the force.
+        2. It adds one global parameter for each state except the reference state. The defaults of
+           these parameters select the current state of the site.
+        3. It adds the offsets ``state_s - state_r`` for every particle and every switchable 1-4
+           exception that changes.
+
+        OpenMM treats an exception as a pure exclusion if its parameters are zero and it has no
+        offset. Every switchable exception has an offset, so this does not happen to it, even if its
+        value in the reference state is zero. No other preparation is needed.
 
         Parameters
         ----------
         nonbondedForce : openmm.NonbondedForce
-            The force to register globals and offsets on (the same instance that will be in the
-            ``System`` when the ``Context`` is built).
+            The force to which the global parameters and offsets are added. It must be the same
+            instance that is in the ``System`` when the ``Context`` is created.
 
         Raises
         ------
         RuntimeError
-            If called more than once.
+            If the method is called more than once.
         ValueError
-            If ``nonbondedForce`` already carries this map's global parameters (see below), or a
-            site's atom has no topology index, or a state omits an atom present in the reference
-            state, or the exception ordering differs between a site's states.
+            In the following cases:
+
+            - ``nonbondedForce`` already has a global parameter with a name from this map (see
+              below).
+            - An atom of a site has no index in the topology.
+            - An atom of the reference state is missing in another state.
+            - The order of the exceptions differs between the states of a site.
 
         Notes
         -----
-        The names are checked against the force up front because OpenMM accepts duplicate global
-        parameter names silently. Registering twice on one force (which happens when the same
-        ``System`` is handed to two ``CpHSimulation`` builds) would therefore leave it quietly
-        carrying two copies of every global and offset. Build each simulation from its own
-        ``System``.
+        The names are compared with those in the force first, because OpenMM accepts two global
+        parameters with the same name without an error. This would happen if the same ``System``
+        were used for two ``CpHSimulation`` objects. The force would then have every global
+        parameter and every offset twice, without any message. Use a separate ``System`` for each
+        simulation.
         """
         if self._registered:
             raise RuntimeError("ProtonationLambdas.register has already been called.")
 
-        # Checked before anything is added, so a rejected call leaves the force untouched.
+        # This is checked before anything is added, so that a refused call does not change the
+        # force.
         existing = {nonbondedForce.getGlobalParameterName(i)
                     for i in range(nonbondedForce.getNumGlobalParameters())}
         clashes = sorted(set(self.names()) & existing)
         if clashes:
             raise ValueError(
-                f"The NonbondedForce already defines {len(clashes)} of this map's global "
-                f"parameters (e.g. {clashes[0]!r}), so parameter offsets have already been "
-                f"registered on it. A System serves one simulation: make another with createSystem()."
+                f"The NonbondedForce already has {len(clashes)} of the global parameters of this map (e.g. "
+                f"{clashes[0]!r}), so parameter offsets were already registered on it. A System can only be used "
+                "for one simulation. Create another one with createSystem()."
             )
 
         for siteIndex, site in enumerate(self.titrationSites):
@@ -224,20 +244,22 @@ class ProtonationLambdas:
             ref_state = states[ref_index]
             ref_atoms = self._atoms_by_index(ref_state, siteIndex)
 
-            # 1. Base per-particle parameters := reference state, so that "all globals zero"
-            #    reproduces the reference exactly.
+            # 1. Set the base parameters of the particles to the reference state. If all global
+            #    parameters are zero, the reference state is then reproduced exactly.
             for index, ref_nb in ref_atoms.items():
                 nonbondedForce.setParticleParameters(
                     index, ref_nb.charge, ref_nb.sigma, ref_nb.epsilon)
 
-            # 2. Base 1-4 exception parameters := reference state. The offsets added in (3) keep
-            #    each switchable exception non-excluded even when this base is zero.
+            # 2. Set the base parameters of the 1-4 exceptions to the reference state. The offsets
+            #    from step 3 keep every switchable exception from being an exclusion, even if these
+            #    base parameters are zero.
             for exc in ref_state.exceptions:
                 nonbondedForce.setExceptionParameters(
                     exc.exceptionIndex, exc.particle1, exc.particle2,
                     exc.chargeProduct, exc.sigma, exc.epsilon)
 
-            # 3. One global per non-reference state, carrying the state - reference offsets.
+            # 3. Add one global parameter for each state except the reference state. Its offsets are
+            #    the differences between this state and the reference state.
             for stateIndex, state in enumerate(states):
                 if stateIndex == ref_index:
                     continue
@@ -249,9 +271,8 @@ class ProtonationLambdas:
                 for index, ref_nb in ref_atoms.items():
                     if index not in state_atoms:
                         raise ValueError(
-                            f"Atom index {index} is present in the reference state of site "
-                            f"{siteIndex} but missing from state {stateIndex}; every state of "
-                            f"a site must describe the same atoms.")
+                            f"Atom index {index} is in the reference state of site {siteIndex} but not in state "
+                            f"{stateIndex}. Every state of a site must contain the same atoms.")
                     tgt_nb = state_atoms[index]
                     d_charge = tgt_nb.charge - ref_nb.charge
                     d_sigma = tgt_nb.sigma - ref_nb.sigma
@@ -265,8 +286,8 @@ class ProtonationLambdas:
                     ref_exc = ref_state.exceptions[position]
                     if exc.exceptionIndex != ref_exc.exceptionIndex:
                         raise ValueError(
-                            f"Exception ordering differs between states of site {siteIndex}; "
-                            f"bindNonbondedExceptions keeps a site's states aligned.")
+                            f"The order of the exceptions differs between the states of site {siteIndex}. "
+                            "bindNonbondedExceptions keeps the states of a site in the same order.")
                     d_charge = exc.chargeProduct - ref_exc.chargeProduct
                     d_sigma = exc.sigma - ref_exc.sigma
                     d_epsilon = exc.epsilon - ref_exc.epsilon
@@ -277,19 +298,19 @@ class ProtonationLambdas:
 
         self._registered = True
 
-    # ------------------------------------------------------------------ run-time driving
+    # ------------------------------------------------------------------ states during a run
 
     def vertex(self, siteIndex: int, stateIndex: int) -> Dict[str, float]:
         """
-        Return the global-parameter values that select one state of a site (a simplex vertex).
+        Return the parameter values that select one state of a site (a vertex of the simplex).
 
-        The reference state maps to every one of the site's globals at ``0.0``; a non-reference
-        state ``s`` maps to ``lambda_s = 1.0`` with the site's other globals at ``0.0``.
+        For the reference state, all global parameters of the site are ``0.0``. For another state
+        ``s``, ``lambda_s = 1.0`` and the other global parameters of the site are ``0.0``.
 
         Raises
         ------
         IndexError
-            If ``stateIndex`` is not a valid state of the site.
+            If the site has no state with the index ``stateIndex``.
         """
         n_states = len(self.titrationSites[siteIndex].protonationStates)
         if not 0 <= stateIndex < n_states:
@@ -298,23 +319,26 @@ class ProtonationLambdas:
                 f"(has {n_states} states).")
         siteNames = self._names[siteIndex]
         values = {name: 0.0 for name in siteNames.values()}
-        if stateIndex in siteNames:            # non-reference: raise its own lambda to 1
+        if stateIndex in siteNames:            # not the reference state, so its own lambda is 1
             values[siteNames[stateIndex]] = 1.0
         return values
 
     def setState(self, context: mm.Context, siteIndex: int, stateIndex: int) -> None:
-        """Select a discrete state of one site by setting its global parameters on ``context``."""
+        """Select a state of one site by setting its global parameters in ``context``."""
         for name, value in self.vertex(siteIndex, stateIndex).items():
             context.setParameter(name, value)
 
     def setStateVector(self, context: mm.Context, stateVector: Sequence[int]) -> None:
         """
-        Select a discrete state for every site (authoritative; used to assert or revert states).
+        Select a state for every site.
+
+        All global parameters are set, whatever their values were before. This is used to make sure
+        that the context has the given states, or to go back to earlier states.
 
         Raises
         ------
         ValueError
-            If ``stateVector`` does not have one entry per site.
+            If ``stateVector`` does not have one entry for each site.
         """
         if len(stateVector) != len(self.titrationSites):
             raise ValueError(
@@ -325,22 +349,25 @@ class ProtonationLambdas:
 
     def identity(self) -> float:
         """
-        Return a number that identifies the sites of this map: which residues they are, in which
-        order, on which atoms, and which state of each is which.
+        Return a number that identifies the sites of this map.
 
-        The globals are named by position (``protonica_lambda_<site>_<state>``), so two sets of
-        sites of the same shape have the same names: two acids, listed in either order, or a
-        histidine whose two tautomers were listed the other way round. Stored in the Context
-        beside the globals (under :data:`SITES_PARAMETER`), this number travels with every saved
-        state and checkpoint and tells such a file apart. It is an integer below 2**48, exact as a
-        parameter value.
+        It depends on the residues of the sites, on their order, on their atoms, and on the order of
+        the states of each site. The number is needed because the global parameters are named by
+        position (``protonica_lambda_<site>_<state>``). Two sets of sites with the same numbers of
+        states therefore have the same names. This is the case if two acids are listed in a
+        different order, or if the two tautomers of a histidine are.
 
-        A state is described by its proton count and by which of its atoms carry no charge, the
-        protons that are not there, and not by the charges themselves: sites built from a force
-        field whose charges were refitted are the same sites. The order in which a site lists its
-        atoms does not enter either.
+        The number is stored in the Context next to the global parameters (as
+        :data:`SITES_PARAMETER`). It is therefore contained in every saved state and checkpoint, and
+        a file that was written for other sites can be recognized. The number is an integer below
+        2**48, so it is exact as the value of a parameter.
+
+        A state is described by its number of protons and by the names of its atoms without a
+        charge. These are the protons that are missing in the state. The charges themselves are not
+        used, so sites from a force field with refitted charges count as the same sites. The order
+        in which a site lists its atoms is not used either.
         """
-        def number(value):                  # one spelling for an int, whatever type it came as
+        def number(value):                  # gives the same text for every integer type
             return None if value is None else int(value)
 
         described = []
@@ -357,20 +384,22 @@ class ProtonationLambdas:
 
     def decode(self, values: Mapping[str, float]) -> List[Optional[int]]:
         """
-        Return the state of every site that a set of global-parameter values selects.
+        Return the state of every site that is selected by a set of global parameter values.
 
-        The inverse of :meth:`vertex`, site by site. ``values`` maps this map's global names to
-        their values: a Context's parameters, or those stored in a saved state. A site whose globals
-        sit on the vertex of one of its states decodes to that state's index, and a site whose
-        globals sit anywhere else (part way along an edge, as inside a switch or a lambda window)
-        decodes to ``None``. The comparison is exact: every write that selects a state stores 0.0 or
-        1.0, and a state file or a checkpoint returns them bit for bit. A site with one state owns no
-        global and decodes to that state.
+        This is the inverse of :meth:`vertex` for each site. ``values`` contains the values of the
+        global parameters by name. They can be the parameters of a Context or those in a saved
+        state. If the values of a site are the vertex of one of its states, the index of this state
+        is returned for the site. Otherwise, ``None`` is returned for it. The site is then partway
+        along an edge, as during a switch or in a lambda window.
+
+        The comparison is exact. Everything that selects a state writes 0.0 or 1.0, and a state file
+        or a checkpoint returns these values bit for bit. A site with a single state has no global
+        parameter, and this state is returned for it.
 
         Raises
         ------
         KeyError
-            If ``values`` lacks one of this map's globals.
+            If one of the global parameters of this map is missing in ``values``.
         """
         states: List[Optional[int]] = []
         for siteIndex, site in enumerate(self.titrationSites):
@@ -383,24 +412,24 @@ class ProtonationLambdas:
     def edge(self, siteIndex: int, fromState: int,
              toState: int) -> Dict[str, Tuple[float, float]]:
         """
-        Return the ``fromState -> toState`` edge as ``{globalName: (start, delta)}``.
+        Return the edge ``fromState -> toState`` as ``{globalName: (start, delta)}``.
 
-        The walk along the edge is affine in the protocol coordinate,
-        ``value(lam) = start + lam * delta``, with ``start`` the ``fromState`` vertex and
-        ``delta`` the step to the ``toState`` vertex. Because the vertices are the simplex
-        corners, ``start`` is 0 or 1 and ``delta`` is -1, 0, or +1, so ``lam = 1`` reproduces the
-        target vertex *exactly* in floating point.
+        The path is affine in the protocol coordinate, ``value(lam) = start + lam * delta``. In this
+        formula, ``start`` is the vertex of ``fromState`` and ``delta`` is the step to the vertex of
+        ``toState``. The vertices are the corners of the simplex, so ``start`` is 0 or 1 and
+        ``delta`` is -1, 0 or +1. With ``lam = 1``, the target vertex is therefore reproduced
+        *exactly* in floating point.
 
-        This is the form the NCMC switch needs when it is driven inside the propagator
-        (:func:`protonica.integrator.createCpHMDIntegrator` with ``titrationSites``): the two
-        coefficients are written to the integrator once per move, and its ``addComputeGlobal`` step
-        rebuilds ``value(lam)`` on every segment without crossing back into Python.
-        :meth:`interpolated` is the same expression evaluated on the host.
+        The NCMC switch needs this form when it runs inside the propagator
+        (:func:`protonica.integrator.createCpHMDIntegrator` with ``titrationSites``). The two
+        coefficients are written to the integrator once per move. In every segment, the
+        ``addComputeGlobal`` step of the integrator then calculates ``value(lam)`` without going
+        back to Python. The method :meth:`interpolated` evaluates the same expression on the host.
 
         Raises
         ------
         IndexError
-            If either state index is not a valid state of the site.
+            If the site has no state with one of the two indices.
         """
         start = self.vertex(siteIndex, fromState)
         end = self.vertex(siteIndex, toState)
@@ -409,16 +438,17 @@ class ProtonationLambdas:
     def interpolated(self, siteIndex: int, fromState: int, toState: int,
                      lam: float) -> Dict[str, float]:
         """
-        Return the site's global values a fraction ``lam`` along the ``fromState -> toState`` edge.
+        Return the parameter values of a site at the fraction ``lam`` of an edge.
 
-        ``lam = 0`` gives the ``fromState`` vertex and ``lam = 1`` the ``toState`` vertex; in
-        between, each global is the linear blend of the two vertices. Feeding these to
-        ``Context.setParameter`` interpolates the site's parameters exactly linearly.
+        ``lam = 0`` gives the vertex of ``fromState`` and ``lam = 1`` the vertex of ``toState``. In
+        between, each global parameter is interpolated linearly between the two vertices. If the
+        values are passed to ``Context.setParameter``, the parameters of the site are interpolated
+        exactly linearly.
 
-        Evaluated as ``start + lam * delta`` from :meth:`edge`, which is the expression the
-        on-device switch computes, so the two delivery paths agree to the last bit rather than
-        merely to round-off. (With vertices at 0 and 1 this is exact either way, so the choice of
-        form costs nothing here and removes a way for the two paths to drift apart.)
+        The values are calculated as ``start + lam * delta`` from :meth:`edge`. The on-device switch
+        uses the same expression, so the two agree to the last bit and not only to round-off.
+        Because the vertices are at 0 and 1, another form would be exact as well. This form
+        therefore costs nothing here, and it rules out one way in which the two could differ.
         """
         return {name: start + lam * delta
                 for name, (start, delta) in self.edge(siteIndex, fromState, toState).items()}
@@ -427,12 +457,14 @@ class ProtonationLambdas:
 
     @staticmethod
     def _atoms_by_index(state, siteIndex: int) -> Dict[int, NonBondedParams]:
-        """Map ``atom.index -> nonbondedParams`` for a state, rejecting unbound atoms."""
+        """Return the mapping ``atom.index -> nonbondedParams`` of a state.
+
+        An error is raised if an atom has no index in the topology."""
         mapping: Dict[int, NonBondedParams] = {}
         for atom in state.atoms:
             if atom.index is None:
                 raise ValueError(
-                    f"Atom {atom.name!r} of site {siteIndex} has no topology index; bind the "
-                    f"site to a topology before registering parameter offsets.")
+                    f"Atom {atom.name!r} of site {siteIndex} has no topology index. Bind the site to a topology "
+                    "before you register the parameter offsets.")
             mapping[atom.index] = atom.nonbondedParams
         return mapping

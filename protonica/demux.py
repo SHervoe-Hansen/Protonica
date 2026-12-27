@@ -1,36 +1,40 @@
 """
 demux.py: Sort the output of a pH replica-exchange run by pH.
 
-In pH replica exchange the coordinates stay with their replica and the pH moves, so each replica
-writes a trajectory that wanders over the pH ladder, while most analysis wants the ensemble at one
-pH: every frame sampled at pH 4, whichever replica held that pH at the time. This module turns one
-file per replica into one file per pH::
+In pH replica exchange the coordinates stay with their replica and the pH moves between the
+replicas. The trajectory of a replica therefore visits many pH values. Most analyses need the
+ensemble at one pH instead, for example all frames that were sampled at pH 4, whichever replica had
+this pH at the time. This module turns one file per replica into one file per pH::
 
     protonica demux "replica_*.xtc"
 
-writes ``pH_<value>.xtc`` for every pH of the ladder, each with a frame log ``pH_<value>.frames.pro``
-that holds the step, time and protonation states of its frames.
+This command writes ``pH_<value>.xtc`` for every pH of the ladder. Each of these files has a frame
+log ``pH_<value>.frames.pro`` with the step, the time and the protonation states of its frames.
 
-A trajectory file does not say which pH its frames were sampled at. That is read from the frame log
-a :class:`~protonica.reporters.FrameLogReporter` wrote beside each trajectory, one record per frame
-and in the same call as the frame. Demultiplexing takes three steps:
+A trajectory file does not contain the pH at which its frames were sampled. The pH is read from the
+frame log that a :class:`~protonica.reporters.FrameLogReporter` has written next to each trajectory.
+This log has one record per frame, written in the same call as the frame. The files are sorted in
+three steps:
 
 1. *Pair.* Frame ``i`` of ``replica_03.xtc`` is described by record ``i`` of
-   ``replica_03.frames.pro``. If a run was killed between a frame and its record, the two differ in
-   length by one and the unpaired tail is left out.
-2. *Match.* The frames of different replicas are matched by simulation step. If every log holds
-   the same sequence of steps they are matched one by one; if some replica lacks frames the others
-   have, by the value of the step, keeping the steps all replicas have.
-3. *Check.* At every matched step each pH of the ladder must occur exactly once among the replicas.
-   Anything else (a replica missing from the input, a file of another run among them, a damaged
-   log) is an error rather than a guess.
+   ``replica_03.frames.pro``. If a run was killed between a frame and its record, the lengths of the
+   two files differ by one, and the unpaired frame at the end is left out.
+2. *Match.* The frames of different replicas are matched by the simulation step. If all logs have
+   the same sequence of steps, the frames are matched one by one. If a replica lacks frames that the
+   others have, the frames are matched by the value of the step, and only the steps that all
+   replicas have are kept.
+3. *Check.* At every matched step, each pH of the ladder must occur exactly once among the replicas.
+   Anything else raises an error, and nothing is guessed. Possible reasons are a replica that is
+   missing in the input, a file of another run, or a damaged log.
 
-:func:`planDemux` does steps 2 and 3 for the logs alone, frame logs or protonation logs, and returns
-the result as arrays, which is all that is needed to sort trajectories of a format this module does
-not write. For XTC, :func:`demuxXTC` then copies every frame byte for byte into the file of its pH,
-which is fast, loses nothing to a second compression, and needs no trajectory library. Only the step
-and time in the frame header are replaced, by the simulation's own, since OpenMM numbers the frames
-it writes by their count. Protonation logs (``replica_*.pro``) are sorted the same way by
+:func:`planDemux` does steps 2 and 3 for the logs alone, which can be frame logs or protonation logs.
+It returns the result as arrays. This is all that is needed to sort trajectories in a format that
+this module does not write.
+
+For XTC files, :func:`demuxXTC` then copies every frame byte by byte into the file of its pH. This
+is fast, needs no trajectory library and avoids the loss of a second compression. Only the step and
+the time in the header of each frame are replaced by those of the simulation, because OpenMM numbers
+the frames by their count. Protonation logs (``replica_*.pro``) are sorted in the same way by
 :func:`demuxLogs`.
 
 This software is part of the Protonica project, which provides a Python-based
@@ -87,10 +91,11 @@ from .io import CpHMDLogWriter, _expand, _file_key, _sameResidues, isFrameLog, i
 
 PathOrPattern = Union[str, "os.PathLike[str]"]
 
-#: A trajectory's frame log is named after the trajectory, with this in place of the extension.
+#: The frame log of a trajectory has the name of the trajectory, with this suffix in place of the
+#: extension.
 FRAME_LOG_SUFFIX = ".frames.pro"
 
-XTC_MAGIC = 1995                # the classic XTC frame; 2023 marks the format for very large systems
+XTC_MAGIC = 1995                # the usual XTC format, while 2023 marks the one for very large systems
 _XTC_INT32_MAX = 2**31 - 1
 
 
@@ -101,19 +106,19 @@ _XTC_INT32_MAX = 2**31 - 1
 @dataclass
 class XTCIndex:
     """
-    Where the frames of an XTC file lie.
+    The positions of the frames in an XTC file.
 
     Attributes
     ----------
     path : str
-        The file.
+        The path of the file.
     natoms : int
-        Atoms per frame (0 for a file without a whole frame).
+        The number of atoms per frame (0 for a file without a complete frame).
     offsets, sizes : numpy.ndarray
-        Byte offset and length of every whole frame, in file order.
+        The byte offset and the length of every complete frame, in the order of the file.
     trailing : int
-        Bytes after the last whole frame: 0 for an intact file, more if the writer was killed
-        while writing a frame.
+        The number of bytes after the last complete frame. This is 0 for an intact file, and more if
+        the writer was killed while it wrote a frame.
     """
     path: str
     natoms: int
@@ -126,18 +131,19 @@ class XTCIndex:
 
     @property
     def end(self) -> int:
-        """The byte at which the last whole frame ends."""
+        """The byte offset at which the last complete frame ends."""
         return int(self.offsets[-1] + self.sizes[-1]) if len(self.offsets) else 0
 
 
 def indexXTC(path: PathOrPattern) -> XTCIndex:
     """
-    Locate the frames of an XTC file from their headers, without decompressing any coordinates.
+    Find the frames of an XTC file from their headers, without decompressing any coordinates.
 
-    A frame is a header of big-endian fields (magic number, atom count, step, time, box, atom count
-    again) followed, for more than nine atoms, by the precision, the bounds of the integer grid and
-    the byte length of the compressed coordinates, padded to a multiple of four; for nine atoms or
-    fewer the coordinates follow uncompressed.
+    A frame starts with a header of big-endian fields. These are the magic number, the number of
+    atoms, the step, the time, the box and the number of atoms again. For more than nine atoms, the
+    next fields are the precision, the bounds of the integer grid and the byte length of the
+    compressed coordinates. The compressed coordinates follow, padded to a multiple of four bytes.
+    For nine atoms or fewer, the coordinates follow without compression.
 
     Parameters
     ----------
@@ -147,14 +153,14 @@ def indexXTC(path: PathOrPattern) -> XTCIndex:
     Returns
     -------
     XTCIndex
-        The frames found. A half-written frame at the end is not counted; its bytes are reported in
-        ``trailing``.
+        The frames that were found. An incomplete frame at the end is not counted, but the number of
+        its bytes is given in ``trailing``.
 
     Raises
     ------
     ValueError
-        If the file is not XTC, is in the large-system format (magic number 2023), or its frames
-        differ in atom count.
+        If the file is not an XTC file, if it has the format for very large systems (magic number
+        2023), or if its frames have different numbers of atoms.
     """
     path = os.fspath(path)
     offsets: List[int] = []
@@ -173,10 +179,10 @@ def indexXTC(path: PathOrPattern) -> XTCIndex:
                 if magic == 2023:
                     raise ValueError(f"{path} is in the XTC format for very large systems (magic "
                                      f"number 2023), which is not supported.")
-                raise ValueError(f"{path} is not an XTC file: no frame starts at byte {position}.")
+                raise ValueError(f"{path} is not an XTC file, because no frame starts at byte {position}.")
             if offsets and atoms != natoms:
-                raise ValueError(f"{path}: frame {len(offsets)} has {atoms} atoms, the ones before "
-                                 f"it {natoms}.")
+                raise ValueError(f"{path}: frame {len(offsets)} has {atoms} atoms, but the frames before it have "
+                                 f"{natoms}.")
             natoms = atoms
             if atoms <= 9:
                 length = 56 + 12 * atoms
@@ -194,35 +200,38 @@ def indexXTC(path: PathOrPattern) -> XTCIndex:
 
 
 # ============================================================
-# Which record belongs to which pH
+# Assigning the records to the pH values
 # ============================================================
 
 @dataclass
 class DemuxPlan:
     """
-    Where every record of a set of replica logs belongs on the pH ladder.
+    The position of every record of the replica logs on the pH ladder.
 
-    The records are matched across replicas into *sets* of one record per replica, all at the same
-    simulation step. With ``n`` sets and ``m`` replicas:
+    The records of the replicas are matched into *sets*. Each set has one record per replica, and
+    all of them belong to the same simulation step. In the shapes below, ``n`` is the number of sets
+    and ``m`` the number of replicas.
 
     Attributes
     ----------
     logs : list of str
-        The logs, one per replica, in the order they were given.
+        The logs, one per replica, in the order in which they were given.
     ladder : numpy.ndarray
-        The ``m`` pH values, ascending.
+        The ``m`` pH values in ascending order.
     steps, times : numpy.ndarray
-        Shape ``(n,)``: the simulation step of each set, and its time in ps (as the first log has it).
+        Shape ``(n,)``. The simulation step of each set, and its time in ps as given in the first
+        log.
     records : numpy.ndarray
-        Shape ``(n, m)``: ``records[t, r]`` is the index, in log ``r``, of its record in set ``t``.
-        For a frame log it is also the index of the frame in the trajectory.
+        Shape ``(n, m)``. ``records[t, r]`` is the index of the record in log ``r`` that belongs to
+        set ``t``. For a frame log this is also the index of the frame in the trajectory.
     pHIndex : numpy.ndarray
-        Shape ``(n, m)``: ``pHIndex[t, r]`` is the ladder position replica ``r`` is at in set ``t``.
-        Every row is a permutation of ``range(m)``.
+        Shape ``(n, m)``. ``pHIndex[t, r]`` is the position of replica ``r`` on the ladder in set
+        ``t``. Every row is a permutation of ``range(m)``.
     numRecords : list of int
-        How many records each log holds, matched or not.
+        The number of records in each log, whether they were matched or not.
     notes : list of str
-        What was left out and why (unpaired tails, steps some replica lacks, unknown frames).
+        What was left out and why (unpaired ends of files, steps that are missing in a replica,
+        unknown frames).
     """
     logs: List[str]
     ladder: np.ndarray
@@ -238,22 +247,24 @@ class DemuxPlan:
 
     @property
     def replicaAt(self) -> np.ndarray:
-        """Shape ``(n, m)``: ``replicaAt[t, k]`` is the replica at position ``k`` in set ``t``."""
+        """The replica at each position of the ladder, with shape ``(n, m)``.
+
+        ``replicaAt[t, k]`` is the replica at position ``k`` in set ``t``."""
         return np.argsort(self.pHIndex, axis=1)
 
     def source(self, k: int) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Where the trajectory at one pH comes from.
+        Return the replicas and frames from which the trajectory at one pH is built.
 
         Parameters
         ----------
         k : int
-            A ladder position; the pH is ``ladder[k]``.
+            A position on the ladder. Its pH is ``ladder[k]``.
 
         Returns
         -------
         replica, record : numpy.ndarray
-            Frame ``t`` of the trajectory at that pH is frame ``record[t]`` of replica
+            Frame ``t`` of the trajectory at this pH is frame ``record[t]`` of replica
             ``replica[t]`` (an index into :attr:`logs`).
         """
         replica = self.replicaAt[:, k]
@@ -261,7 +272,7 @@ class DemuxPlan:
 
 
 def _read_clock(path: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Step, time and pH of every record of a log."""
+    """Return the step, the time and the pH of every record of a log."""
     steps: List[int] = []
     times: List[float] = []
     pHs: List[float] = []
@@ -278,47 +289,48 @@ def _plural(count: int, noun: str) -> str:
 
 def planDemux(logs: Sequence[PathOrPattern], *, limits: Optional[Sequence[int]] = None) -> DemuxPlan:
     """
-    Match the records of one log per replica by step and place each on the pH ladder.
+    Match the records of the replica logs by step, and find the position of each on the pH ladder.
 
     Parameters
     ----------
     logs : sequence of str or path-like
-        One log per replica, frame logs or protonation logs. All replicas of the run, and nothing
-        else.
+        One log per replica, either frame logs or protonation logs. The logs of all replicas of the
+        run must be given, and nothing else.
     limits : sequence of int, optional
-        Per log, how many of its records to consider. For frame logs, the number of frames in the
-        trajectory, so that a record without a frame is not used.
+        The number of records to use from each log. For a frame log this is the number of frames in
+        the trajectory, so that a record without a frame is not used.
 
     Returns
     -------
     DemuxPlan
-        The matched sets and the ladder position of every replica in each.
+        The matched sets, with the ladder position of every replica in each of them.
 
     Raises
     ------
     ValueError
-        If the records cannot be matched, or if at some step the replicas are not at each pH of the
-        ladder exactly once.
+        If the records cannot be matched, or if there is a step at which the replicas do not have
+        each pH of the ladder exactly once.
     """
     logs = [os.fspath(path) for path in logs]
     if not logs:
-        raise ValueError("No logs to sort by pH.")
+        raise ValueError("There are no logs to sort by pH.")
     full = [_read_clock(path) for path in logs]
     numRecords = [len(steps) for steps, _, _ in full]
     if limits is None:
         limits = numRecords
     elif len(limits) != len(logs):
-        raise ValueError(f"{len(limits)} limits for {len(logs)} logs.")
+        raise ValueError(f"There are {len(limits)} limits for {len(logs)} logs.")
     clocks = [(steps[:limit], pHs[:limit]) for (steps, _, pHs), limit in zip(full, limits)]
     names = [os.path.basename(path) for path in logs]
     notes: List[str] = []
 
-    # A record whose pH is not a number marks a frame nothing is known about (see
-    # protonica.io.isVoidRecord); it holds its place but can be matched with nothing.
+    # A record whose pH is NaN marks a frame about which nothing is known (see
+    # protonica.io.isVoidRecord). It keeps its place, but it cannot be matched with any other
+    # record.
     known = [~np.isnan(pHs) for _, pHs in clocks]
     unknown = sum(int(np.count_nonzero(~k)) for k in known)
     if unknown:
-        notes.append(f"{_plural(unknown, 'record')} marked as unknown left out")
+        notes.append(f"left out {_plural(unknown, 'record')} marked as unknown")
 
     shortest = min(len(steps) for steps, _ in clocks)
     reference = np.full(shortest, -1, dtype=np.int64)
@@ -327,25 +339,26 @@ def planDemux(logs: Sequence[PathOrPattern], *, limits: Optional[Sequence[int]] 
     in_step = all(np.array_equal(steps[:shortest][k[:shortest]], reference[k[:shortest]])
                   for (steps, _), k in zip(clocks, known))
     if in_step:
-        # The logs hold the same steps in the same order: record i of one is record i of another.
-        # This is the ordinary case, and the only one that covers a run continued with its step
-        # counter starting over.
+        # The logs contain the same steps in the same order, so record i of one log belongs to
+        # record i of the others. This is the usual case. It is also the only one that works for a
+        # run that was continued with its step count starting over.
         for name, (steps, _) in zip(names, clocks):
             if len(steps) > shortest:
-                notes.append(f"{name}: last {_plural(len(steps) - shortest, 'record')} left out, "
-                             f"which not every replica has")
+                notes.append(f"{name}: {_plural(len(steps) - shortest, 'record')} at the end left out, because not "
+                             "every replica has these steps")
         keep = np.flatnonzero(np.all([k[:shortest] for k in known], axis=0))
         records = np.repeat(keep[:, None], len(logs), axis=1)
         set_steps = reference[keep]
     else:
-        # Otherwise match by the value of the step, which needs it to identify a record.
+        # Otherwise the records are matched by the value of the step. For this, a step must identify
+        # a single record.
         positions = []
         for name, (steps, _), k in zip(names, clocks, known):
             if np.any(np.diff(steps[k]) <= 0):
                 raise ValueError(
-                    f"The logs do not hold the same steps record by record, and the steps of {name} "
-                    f"do not increase throughout, so its records cannot be matched by step either. "
-                    f"Sort the parts of a run that restarted its step counter separately.")
+                    f"The records of the logs do not have the same steps, and the steps of {name} do not always "
+                    "increase, so its records cannot be matched by step either. If a run restarted its step "
+                    "counter, sort its parts separately.")
             positions.append(np.flatnonzero(k))
         set_steps = clocks[0][0][known[0]]
         for (steps, _), k in zip(clocks[1:], known[1:]):
@@ -355,8 +368,8 @@ def planDemux(logs: Sequence[PathOrPattern], *, limits: Optional[Sequence[int]] 
             columns.append(position[np.searchsorted(steps[k], set_steps)])
             dropped = len(position) - len(set_steps)
             if dropped:
-                notes.append(f"{name}: {_plural(dropped, 'record')} left out, at steps not every "
-                             f"replica has")
+                notes.append(f"{name}: {_plural(dropped, 'record')} left out, because not every replica has these "
+                             "steps")
         records = np.column_stack(columns)
     if len(set_steps) == 0:
         raise ValueError("The logs have no step in common: " + ", ".join(
@@ -369,17 +382,15 @@ def planDemux(logs: Sequence[PathOrPattern], *, limits: Optional[Sequence[int]] 
         t = 0 if len(np.unique(ladder)) != len(logs) else int(odd[0])
         hint = ""
         if len(logs) > 1 and len(np.unique(pH[t])) == 1:
-            hint = (" If these records are from before PHReplicaExchange placed the replicas on the "
-                    "ladder, such as those of an equilibration at one pH, they cannot be sorted: "
-                    "attach the reporters once it is constructed.")
+            hint = (" If these records were written before PHReplicaExchange assigned the replicas to the "
+                    "ladder, for example during an equilibration at one pH, they cannot be sorted. Add the "
+                    "reporters after you have created it.")
         raise ValueError(
             f"At step {int(set_steps[t])} the {len(logs)} replicas are at pH "
-            f"{', '.join(f'{v:g}' for v in pH[t])}, "
-            + ("which is not each pH once." if t == 0 else
-               f"not once at each of {', '.join(f'{v:g}' for v in ladder)} as at step "
-               f"{int(set_steps[0])}.")
-            + " Give the logs of all replicas of one job, and nothing else (a later job that wrote files of its "
-              "own is sorted by itself)." + hint)
+            f"{', '.join(f'{v:g}' for v in pH[t])}, " + ("where some values occur more than once." if t == 0 else
+               f"which are not the values {', '.join(f'{v:g}' for v in ladder)} of step {int(set_steps[0])}.")
+            + " Give the logs of all replicas of one job, and nothing else. If a later job wrote its own files, "
+            "sort them separately." + hint)
     return DemuxPlan(logs, ladder, set_steps, full[0][1][records[:, 0]], records,
                      np.searchsorted(ladder, pH), numRecords, notes)
 
@@ -390,8 +401,10 @@ def planDemux(logs: Sequence[PathOrPattern], *, limits: Optional[Sequence[int]] 
 
 def pHLabels(ladder: Iterable[float]) -> List[str]:
     """
-    The pH values as they appear in file names: with as few decimals as tell them all exactly, and
-    at least one (``["-1.0", "0.0", "2.5"]``, or ``["2.25", "2.50"]``).
+    Return the pH values as they appear in file names.
+
+    They have as few decimals as are needed to give all of them exactly, but at least one
+    (``["-1.0", "0.0", "2.5"]``, or ``["2.25", "2.50"]``).
     """
     values = [float(v) + 0.0 for v in ladder]                    # + 0.0 turns -0.0 into 0.0
     for decimals in range(1, 7):
@@ -402,25 +415,27 @@ def pHLabels(ladder: Iterable[float]) -> List[str]:
 
 
 def frameLogPath(trajectory: PathOrPattern, suffix: str = FRAME_LOG_SUFFIX) -> str:
-    """The frame log that goes with a trajectory: its name with ``suffix`` for its extension."""
+    """Return the path of the frame log of a trajectory, with ``suffix`` in place of the extension."""
     return os.path.splitext(os.fspath(trajectory))[0] + suffix
 
 
 @dataclass
 class _Group:
-    """Files that are sorted together: where their records belong, and the files to write, in ladder order."""
+    """Files that are sorted together, with the plan for their records and the files to write in
+    ladder order."""
     plan: DemuxPlan
     logs: List[str]
     trajectories: List[str] = field(default_factory=list)
-    indexes: List[XTCIndex] = field(default_factory=list)               # of the trajectories that are read
+    indexes: List[XTCIndex] = field(default_factory=list)               # for the trajectories that are read
 
 
 def _check_outputs(outputs: Sequence[str], inputs: Sequence[str], overwrite: bool) -> None:
-    """Refuse to write over the input, over each other, or (unasked) over existing files."""
+    """Check that no output replaces an input, another output or, without ``overwrite``, an existing
+    file."""
     files = [_file_key(path) for path in outputs]
     same = sorted({path for path, file in zip(outputs, files) if files.count(file) > 1})
     if same:
-        raise ValueError(f"Two of the files to write are the same file: {', '.join(same)}")
+        raise ValueError(f"Two of the output files are the same file: {', '.join(same)}")
     taken = {_file_key(path) for path in inputs}
     clash = [path for path, file in zip(outputs, files) if file in taken]
     if clash:
@@ -428,31 +443,34 @@ def _check_outputs(outputs: Sequence[str], inputs: Sequence[str], overwrite: boo
                          f"--out-prefix, or leave the sorted files out of the input.")
     existing = [path for path in outputs if os.path.exists(path)]
     if existing and not overwrite:
-        raise FileExistsError(f"{', '.join(existing)} already exist{'s' if len(existing) == 1 else ''}; "
-                              f"pass overwrite=True (--overwrite) to replace them.")
+        raise FileExistsError(f"{', '.join(existing)} already exist{'s' if len(existing) == 1 else ''}. Pass "
+                              "overwrite=True (--overwrite) to replace them.")
     for path in existing:
         if not os.path.isfile(path):
             raise ValueError(f"{path} is not a file that can be replaced.")
-        open(path, "r+b").close()                                # (one that is write-protected is kept)
+        open(path, "r+b").close()                                # a write-protected file raises an error and is kept
 
 
 def _shared_header(logs: Sequence[str]) -> dict:
-    """The header the sorted logs get: that of the replicas' logs, which must describe one system."""
+    """Return the header for the sorted logs.
+
+    It is taken from the logs of the replicas, which must all describe the same system."""
     headers = [readHeader(path) for path in logs]
     for path, header in zip(logs[1:], headers[1:]):
-        for key, what in (("format", "is another kind of log than"),
-                          ("residues", "titrates other residues than"),
-                          ("temperature_K", "was run at another temperature than")):
+        for key, what in (("format", "is not the same kind of log as"),
+                          ("residues", "does not have the same titratable residues as"),
+                          ("temperature_K", "was not run at the same temperature as")):
             if not (_sameResidues(header[key], headers[0][key]) if key == "residues" else header[key] == headers[0][key]):
                 raise ValueError(f"{os.path.basename(path)} {what} {os.path.basename(logs[0])}.")
-    # (The protons of the states are in the newer logs, and what one of them says is so for all.)
+    # Only newer logs contain the number of protons in each state. If one of the logs has these
+    # numbers, they are valid for all of them.
     residues = {residueId: next((header["residues"][residueId] for header in headers if header["residues"][residueId].get("protonCounts") is not None), own)
                 for residueId, own in headers[0]["residues"].items()}
     return {**headers[0], "residues": residues, "sortedByPH": True}
 
 
 def _write_frames(group: _Group, paths: Sequence[str]) -> None:
-    """Copy every matched frame into the trajectory of the pH it was sampled at."""
+    """Copy every matched frame into the trajectory of the pH at which it was sampled."""
     plan = group.plan
     renumber = int(plan.steps.max()) > _XTC_INT32_MAX
     with ExitStack() as opened:
@@ -467,16 +485,16 @@ def _write_frames(group: _Group, paths: Sequence[str]) -> None:
                 sink = sinks[plan.pHIndex[t, r]]
                 sink.write(frame[:8])                            # magic number, atom count
                 sink.write(clock)                                # step, time
-                sink.write(frame[16:])                           # box and coordinates, untouched
+                sink.write(frame[16:])                           # box and coordinates, unchanged
 
 
 def _write_logs(plan: DemuxPlan, header: dict, paths: Sequence[str]) -> None:
-    """Copy every matched record into the log of the pH it was sampled at."""
+    """Copy every matched record into the log of the pH at which it was sampled."""
     with ExitStack() as opened:
         writers = [opened.enter_context(CpHMDLogWriter.create(path, header, overwrite=True, sync=False))
                    for path in paths]
-        # Every replica's log is read once, front to back, all of them in step with the sets, so
-        # that each pH's log is filled in the order of the steps.
+        # The logs of all replicas are read side by side, each of them once and from start to end.
+        # The log of each pH is therefore written in the order of the steps.
         streams = [enumerate(iterRecords(path)) for path in plan.logs]
         for t in range(len(plan)):
             for r, stream in enumerate(streams):
@@ -487,15 +505,16 @@ def _write_logs(plan: DemuxPlan, header: dict, paths: Sequence[str]) -> None:
                         break
 
 
-#: What a sorted file is called until all of them are complete: its name, with this after it.
+#: This suffix is added to the names of the sorted files until all of them are complete.
 _UNFINISHED = ".unfinished"
 
 
 def _place(path: str) -> str:
-    """The file that a path to write stands for: a link is written through, and stays."""
+    """Return the file that is written for a path. A symbolic link is followed, and the link itself
+    is kept."""
     with suppress(FileNotFoundError):
-        os.stat(path)                    # (refuses a link that leads back to itself)
-    while os.path.islink(path):          # (as it is written: missing/../a.pro is not a.pro)
+        os.stat(path)                    # raises an error if a link leads back to itself
+    while os.path.islink(path):          # the path is used as written, because missing/../a.pro is not a.pro
         path = os.path.join(os.path.dirname(path), os.readlink(path))
     return path
 
@@ -504,10 +523,13 @@ def _sort(groups: Sequence[_Group], overwrite: bool) -> None:
     """
     Write the files of all groups.
 
-    Each is written beside its place, and they take their places, one after the other, when all of them are
-    complete. So a call that fails before that, be it for a full disk or an interrupt, leaves what was there, and
-    nothing of its own. (One that is killed leaves its unfinished files, and the next one is refused until they
-    are deleted: they could be those of a call that is running.)
+    Each file is first written under a temporary name next to its final path. When all files are
+    complete, they are moved to their final paths one after the other. If the call fails before they
+    are moved, for example because of a full disk or an interrupt, the existing files are unchanged
+    and no new files are left behind.
+
+    If the call is killed, its unfinished files remain. The next call then raises an error until
+    they are deleted, because they could belong to a call that is still running.
     """
     outputs = [path for group in groups for path in group.trajectories + group.logs]
     inputs = [path for group in groups for path in [index.path for index in group.indexes] + group.plan.logs]
@@ -517,21 +539,21 @@ def _sort(groups: Sequence[_Group], overwrite: bool) -> None:
     unfinished = {path: place + _UNFINISHED for path, place in places.items()}
     made: List[str] = []
     try:
-        for name in unfinished.values():                         # all of them, before the first is filled
+        for name in unfinished.values():                         # create all of them before the first one is filled
             try:
                 open(name, "xb").close()
             except FileExistsError:
-                raise FileExistsError(f"{name} is there: another call is writing it, or one was killed. Delete what a "
-                                      f"killed one left.") from None
+                raise FileExistsError(f"{name} already exists. Either another process is writing it, or a process "
+                                      "was killed while writing it. In the second case, delete the file.") from None
             made.append(name)
         for group, header in zip(groups, headers):
             if group.trajectories:
                 _write_frames(group, [unfinished[path] for path in group.trajectories])
             _write_logs(group.plan, header, [unfinished[path] for path in group.logs])
-        _check_outputs(outputs, inputs, overwrite)               # again: a file may have come since
+        _check_outputs(outputs, inputs, overwrite)               # check again, because a file may have been created since
         for path, name in unfinished.items():
             with suppress(OSError):
-                shutil.copymode(path, name)                      # (the permissions of a file that was there)
+                shutil.copymode(path, name)                      # keep the permissions of an existing file
             os.replace(name, places[path])
     except BaseException:
         for name in made:
@@ -541,7 +563,7 @@ def _sort(groups: Sequence[_Group], overwrite: bool) -> None:
 
 
 def _group_logs(logs: Sequence[PathOrPattern], outPrefix: str, suffix: str) -> _Group:
-    """What :func:`demuxLogs` is to do."""
+    """Return the plan and the output files for :func:`demuxLogs`."""
     plan = planDemux(logs)
     return _Group(plan, [f"{outPrefix}{label}{suffix}" for label in pHLabels(plan.ladder)])
 
@@ -554,22 +576,25 @@ def demuxLogs(logs: Sequence[PathOrPattern], outPrefix: str = "pH_", *, suffix: 
     Parameters
     ----------
     logs : sequence of str or path-like
-        The logs of all replicas of a run: protonation logs or frame logs, not a mixture.
+        The logs of all replicas of a run. They can be protonation logs or frame logs, but not a
+        mixture.
     outPrefix : str, default ``"pH_"``
-        The log at pH 4 is written to ``<outPrefix>4.0<suffix>``; it may hold a directory.
+        The beginning of the output names, which can contain a directory. The log at pH 4 is written
+        to ``<outPrefix>4.0<suffix>``.
     suffix : str, default=".pro"
-        Extension of the files written.
+        The extension of the files that are written.
     overwrite : bool, default=False
-        Replace existing files instead of refusing to. They are replaced when all the new ones are complete,
-        so there has to be space for both. Until then the new ones have ``.unfinished`` after their names.
-        A call that is killed leaves them so: delete them before the next one.
+        Replace existing files instead of raising an error. They are replaced when all new files are
+        complete, so there must be space for both. Until then the names of the new files end in
+        ``.unfinished``. If the call is killed, these files remain and must be deleted before the
+        next call.
 
     Returns
     -------
     plan : DemuxPlan
-        How the records were matched and placed.
+        How the records were matched and assigned to the ladder.
     outputs : list of str
-        The files written, in ladder order.
+        The files that were written, in ladder order.
     """
     group = _group_logs(logs, outPrefix, suffix)
     _sort([group], overwrite)
@@ -577,7 +602,7 @@ def demuxLogs(logs: Sequence[PathOrPattern], outPrefix: str = "pH_", *, suffix: 
 
 
 def _group_trajectories(paths: Sequence[PathOrPattern], outPrefix: str, frameLogSuffix: str) -> _Group:
-    """What :func:`demuxXTC` is to do."""
+    """Return the plan and the output files for :func:`demuxXTC`."""
     trajectories = [os.fspath(path) for path in paths]
     frame_logs = [frameLogPath(path, frameLogSuffix) for path in trajectories]
     for trajectory, log in zip(trajectories, frame_logs):
@@ -586,12 +611,12 @@ def _group_trajectories(paths: Sequence[PathOrPattern], outPrefix: str, frameLog
                 f"{trajectory} has no frame log {log}, so the pH of its frames is not known. Write "
                 f"trajectories through protonica.reporters.FrameLogReporter.")
         if not isFrameLog(readHeader(log)):
-            raise ValueError(f"{log} is not a frame log: its records are not one per frame of "
+            raise ValueError(f"{log} is not a frame log. It does not have one record for each frame of "
                              f"{trajectory}.")
     indexes = [indexXTC(path) for path in trajectories]
     for index in indexes[1:]:
         if len(index) and len(indexes[0]) and index.natoms != indexes[0].natoms:
-            raise ValueError(f"{index.path} has {index.natoms} atoms per frame, {indexes[0].path} "
+            raise ValueError(f"{index.path} has {index.natoms} atoms per frame, but {indexes[0].path} has "
                              f"{indexes[0].natoms}.")
 
     plan = planDemux(frame_logs, limits=[len(index) for index in indexes])
@@ -599,14 +624,14 @@ def _group_trajectories(paths: Sequence[PathOrPattern], outPrefix: str, frameLog
     for index, records in zip(indexes, plan.numRecords):
         name = os.path.basename(index.path)
         if index.trailing:
-            notes.append(f"{name}: a half-written frame at its end left out")
+            notes.append(f"{name}: incomplete frame at the end left out")
         if records != len(index):
-            notes.append(f"{name}: {_plural(len(index), 'frame')} but {_plural(records, 'record')} in "
-                         f"its frame log; the first {min(records, len(index))} are paired")
+            notes.append(f"{name}: {_plural(len(index), 'frame')} but {_plural(records, 'record')} in its frame "
+                         f"log, so only the first {min(records, len(index))} are used")
     plan.notes[:0] = notes
     if int(plan.steps.max()) > _XTC_INT32_MAX:
-        plan.notes.append("steps beyond the 32-bit field of an XTC frame: frames numbered from 0 "
-                          "instead (their frame logs hold the steps)")
+        plan.notes.append("the steps do not fit into the 32-bit field of an XTC frame, so the frames are "
+                          "numbered from 0 (the frame logs contain the steps)")
     labels = pHLabels(plan.ladder)
     return _Group(plan, [f"{outPrefix}{label}{frameLogSuffix}" for label in labels],
                   [f"{outPrefix}{label}.xtc" for label in labels], indexes)
@@ -616,40 +641,40 @@ def demuxXTC(trajectories: Sequence[PathOrPattern], outPrefix: str = "pH_", *,
               frameLogSuffix: str = FRAME_LOG_SUFFIX, overwrite: bool = False
               ) -> Tuple[DemuxPlan, List[str]]:
     """
-    Sort one XTC trajectory per replica into one per pH, by the frame logs written beside them.
+    Sort one XTC trajectory per replica into one per pH, with the help of their frame logs.
 
-    Every frame is copied as the bytes it is. In its header the step and time are replaced by the
-    simulation's own, taken from the frame's record (OpenMM writes the frame count times the report
-    interval there). Should a step exceed what the 32-bit field holds, the frames of that file are
-    numbered from 0 instead. Each trajectory written gets a frame log of its own, so its frames
-    keep their step, time and protonation states.
+    Every frame is copied byte by byte. Only the step and the time in its header are replaced by
+    those of the simulation, which are taken from the record of the frame. OpenMM writes the frame
+    count times the report interval into these fields. If a step is too large for the 32-bit field,
+    the frames are numbered from 0 instead. Each new trajectory gets its own frame log, so the step,
+    the time and the protonation states of its frames are kept.
 
     Parameters
     ----------
     trajectories : sequence of str or path-like
         The XTC files of all replicas of a run. The frame log of ``X.xtc`` is ``X<frameLogSuffix>``.
     outPrefix : str, default ``"pH_"``
-        The frames at pH 4 are written to ``<outPrefix>4.0.xtc``, their frame log to
-        ``<outPrefix>4.0<frameLogSuffix>``.
+        The beginning of the output names. The frames at pH 4 are written to ``<outPrefix>4.0.xtc``,
+        and their frame log is written to ``<outPrefix>4.0<frameLogSuffix>``.
     frameLogSuffix : str, default=".frames.pro"
-        What a frame log is called, for the ones read and the ones written.
+        The suffix of the frame logs, both of those that are read and of those that are written.
     overwrite : bool, default=False
-        Replace existing files instead of refusing to (see :func:`demuxLogs`).
+        Replace existing files instead of raising an error (see :func:`demuxLogs`).
 
     Returns
     -------
     plan : DemuxPlan
-        How the frames were matched and placed.
+        How the frames were matched and assigned to the ladder.
     outputs : list of str
-        The trajectories written, in ladder order.
+        The trajectories that were written, in ladder order.
 
     Raises
     ------
     FileNotFoundError
         If a trajectory has no frame log.
     ValueError
-        If a file is not XTC, the trajectories differ in atom count, or the frames cannot be matched
-        and placed (see :func:`planDemux`).
+        If a file is not an XTC file, if the trajectories have different numbers of atoms, or if the
+        frames cannot be matched and assigned to the ladder (see :func:`planDemux`).
     """
     group = _group_trajectories(trajectories, outPrefix, frameLogSuffix)
     _sort([group], overwrite)
@@ -661,29 +686,29 @@ def demuxXTC(trajectories: Sequence[PathOrPattern], outPrefix: str = "pH_", *,
 # ============================================================
 
 def _report(what: str, plan: DemuxPlan, outputs: Sequence[str], also: str = "") -> None:
-    """Print what one group of files was sorted into."""
+    """Print a summary of one group of sorted files."""
     for note in plan.notes:
         print(f"note: {note}", file=sys.stderr)
-    print(f"{len(plan.logs)} replicas · pH {', '.join(pHLabels(plan.ladder))} · "
+    print(f"{len(plan.logs)} replicas, pH {', '.join(pHLabels(plan.ladder))}, "
           f"{_plural(len(plan), what)} per pH")
     print(f"wrote {outputs[0]} ... {outputs[-1]}{also}" if len(outputs) > 2 else
           f"wrote {', '.join(outputs)}{also}")
 
 
 def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.demux") -> int:
-    """``protonica demux FILES... [--out-prefix P] [--frame-log-suffix S] [--overwrite]``."""
+    """Run ``protonica demux FILES... [--out-prefix P] [--frame-log-suffix S] [--overwrite]``."""
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="Sort the files of a pH replica-exchange run, one per replica, into one per pH. "
-                    "XTC trajectories are sorted by the frame logs written beside them "
-                    "(protonica.reporters.FrameLogReporter); logs given without a trajectory by "
-                    "their own records.")
+        description="Sort the files of a pH replica-exchange run, which are one per replica, into one file per "
+                    "pH. XTC trajectories are sorted with the frame logs next to them "
+                    "(protonica.reporters.FrameLogReporter). Logs without a trajectory are sorted by their own "
+                    "records.")
     parser.add_argument("files", nargs="+",
-                        help="the trajectories (.xtc) and/or the logs (.pro) of all replicas, "
-                             "or glob patterns (quote the patterns)")
+                        help="trajectories (.xtc) or logs (.pro) of all replicas, or glob patterns (quote the "
+                             "patterns)")
     parser.add_argument("--out-prefix", default="pH_",
-                        help="write <prefix><pH>.xtc, <prefix><pH>.frames.pro and <prefix><pH>.pro "
-                             "(default: pH_); it may hold a directory")
+                        help="beginning of the output names <prefix><pH>.xtc, <prefix><pH>.frames.pro and "
+                             "<prefix><pH>.pro, which can contain a directory (default: pH_)")
     parser.add_argument("--frame-log-suffix", default=FRAME_LOG_SUFFIX,
                         help="the frame log of X.xtc is X<suffix> (default: %(default)s)")
     parser.add_argument("--overwrite", action="store_true", help="replace existing output files")
@@ -696,19 +721,19 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "python -m protonica.
         other = [path for path in files if path not in trajectories and path not in logs]
         if other:
             raise ValueError(
-                f"{', '.join(other)}: only XTC trajectories (.xtc) and protonation or frame logs "
-                f"(.pro) are sorted here. For another trajectory format, protonica.demux.planDemux "
-                f"gives the replica and frame of every frame at each pH.")
+                f"{', '.join(other)}: only XTC trajectories (.xtc) and protonation or frame logs (.pro) can be "
+                "sorted here. For other trajectory formats, protonica.demux.planDemux returns the replica and "
+                "the frame number of every frame at each pH.")
         paired = {_file_key(frameLogPath(path, args.frame_log_suffix)) for path in trajectories}
         logs = [path for path in logs if _file_key(path) not in paired]
         frame_logs = [path for path in logs if isFrameLog(readHeader(path))]
         protonation_logs = [path for path in logs if path not in frame_logs]
         if trajectories and frame_logs:
             raise ValueError(
-                f"{', '.join(frame_logs)}: frame logs without their trajectory among the files. Give "
-                f"frame logs with their trajectories, or on their own.")
+                f"{', '.join(frame_logs)}: the trajectories of these frame logs are not among the files. Give the "
+                "frame logs together with their trajectories, or only frame logs.")
 
-        groups = []                                              # with what their files hold
+        groups = []                                              # each with a name for the content of its files
         if trajectories:
             groups.append((_group_trajectories(trajectories, args.out_prefix, args.frame_log_suffix), "frame",
                            f", each with its {args.frame_log_suffix}"))

@@ -1,6 +1,9 @@
 """
-Which pair of protonation states tells the free energy of a proton (:func:`identifyTransformations`, :func:`channelMicrostates`,
-:func:`channelEdges`), and how the free energies of states that are one form make its reference energy (:func:`combineChannel`).
+Select the protonation states that define a reference energy and combine their free energies.
+
+The pair of states for a proton comes from :func:`identifyTransformations`,
+:func:`channelMicrostates` or :func:`channelEdges`. If a form has several states,
+:func:`combineChannel` combines their free energies into one reference energy.
 """
 import math
 from dataclasses import dataclass
@@ -13,28 +16,30 @@ from .._quantities import inUnit
 from ..titration_data import ProtonationState, TitrationSite, _toggling_protons
 from ._estimators import MbarChargingResult
 
-if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
+if TYPE_CHECKING:  # only for type hints, because a runtime import would be circular
     from ..cphsimulation import CpHSimulation
 
 
 @dataclass
 class Transformation:
     """
-    One (protonated -> deprotonated) charge transformation defining a proton's ``Delta G_ref``.
+    The change from a protonated to a deprotonated state that defines the ``Delta G_ref`` of a
+    proton.
 
     Attributes
     ----------
     key : str
-        The reference-energy key this transformation calibrates: a titratable-proton name
-        (e.g. ``"HD1"``) or ``"default"`` for single-pKa sites (the carboxylates, LYS, ...).
+        The key of the reference energy that this transformation calibrates. It is the name of a
+        titratable proton (e.g. ``"HD1"``), or ``"default"`` for sites with a single pKa (the
+        carboxylates, LYS, ...).
     protonatedState : int
-        Index of the protonated state (lambda=0). For a named proton this is the fully
-        protonated form; for ``"default"`` it is a representative protonated microstate.
+        Index of the protonated state (lambda=0). For a named proton this is the fully protonated
+        form. For ``"default"`` it is a representative protonated microstate.
     deprotonatedState : int
-        Index of the deprotonated state (lambda=1) -- the protonated state with exactly this
+        Index of the deprotonated state (lambda=1). This is the protonated state with exactly this
         proton removed.
     toggling : tuple of str
-        Names of the proton(s) whose charge switches between the two states.
+        Names of the protons whose charge is switched between the two states.
     """
 
     key: str
@@ -45,19 +50,20 @@ class Transformation:
 
 def _proton_on(state: ProtonationState, name: str) -> bool:
     """
-    Whether a named atom carries a non-zero charge (is "on") in a state.
+    Return whether a named atom has a non-zero charge in a state, which means that the proton is
+    present.
 
     Parameters
     ----------
     state : ProtonationState
         The state to inspect.
     name : str
-        Atom name.
+        Name of the atom.
 
     Returns
     -------
     bool
-        ``True`` if the atom is present with non-zero charge.
+        ``True`` if the state contains the atom with a non-zero charge.
     """
     for atom in state.atoms:
         if atom.name == name:
@@ -66,55 +72,59 @@ def _proton_on(state: ProtonationState, name: str) -> bool:
 
 
 def _checkKeys(site: TitrationSite, keys: Sequence[str]) -> None:
-    """Refuse a ``"default"`` that does not stand for one proton of the site, whose value could be
-    neither estimated nor validated: beside values by name, or for a site that loses several."""
+    """Refuse the key ``"default"`` if it does not stand for one proton of the site.
+
+    This is the case if other keys name single protons, or if the site can lose several protons. The
+    value could then be neither estimated nor validated."""
     if "default" not in keys:
         return
     counts = [state.protonCount for state in site.protonationStates]
     named = [key for key in keys if key != "default"]
     if named or max(counts) - min(counts) > 1:
         raise ValueError(
-            f"One value for all the protons of a residue ('default') is calibrated for a residue that loses "
-            f"one proton; {site.residueName} "
-            + (f"has values by name beside it ({', '.join(map(repr, named))})" if named else
-               f"loses {max(counts) - min(counts)}")
-            + ". Give each of its protons a pKa of its own (setReferencePKa(residue, value, proton=...)).")
+            "A single value for all protons of a residue ('default') can only be calibrated for a residue that "
+            f"loses one proton, but {site.residueName} "
+            + (f"has separate values for {', '.join(map(repr, named))}" if named else
+               f"loses {max(counts) - min(counts)} protons")
+            + ". Give each of its protons its own pKa (setReferencePKa(residue, value, proton=...)).")
 
 
 def identifyTransformations(site: TitrationSite, keys: Sequence[str]) -> List[Transformation]:
     """
-    Map each reference-energy key to the state pair whose charging free energy defines it.
+    Return the pair of states whose charging free energy defines the reference energy of each key.
 
-    Every channel is referenced to the fully protonated form (the maximum proton-count state),
-    matching the reference-energy schema. A named proton's transformation removes only that
-    proton from the fully protonated state; the ``"default"`` key (single-pKa sites) uses a
-    representative protonated microstate down to the fully deprotonated state.
+    Every channel starts from the fully protonated form, which is the state with the most protons.
+    The tables of reference energies use the same convention. The transformation of a named proton
+    removes only this proton from the fully protonated state. The key ``"default"`` is for sites
+    with a single pKa. It goes from a representative protonated microstate to the fully deprotonated
+    state.
 
     Parameters
     ----------
     site : TitrationSite
-        The titratable residue (of the model compound).
+        The titratable residue of the model compound.
     keys : sequence of str
-        Reference-energy keys to calibrate, from the residue's ``pKa`` / reference maps
-        (e.g. ``["default"]`` or ``["HD1", "HE2"]``).
+        The keys of the reference energies to calibrate, from the pKa values or the reference
+        energies of the residue (e.g. ``["default"]`` or ``["HD1", "HE2"]``).
 
     Returns
     -------
     list of Transformation
-        One transformation per key.
+        One transformation for each key.
 
     Raises
     ------
     ValueError
-        If a key cannot be resolved to a single-proton state pair.
+        If a key does not correspond to a pair of states that differ by a single proton.
 
     Notes
     -----
-    The ``"default"`` transformation keeps only a single representative protonated microstate and
-    is used for the titration validator (:func:`titrationFraction`), which counts every microstate
-    of the form that each of the two states belongs to. The estimator does **not** use it for
-    multi-microstate channels: :func:`calibrateSite` combines the full microstate set via
-    :func:`channelEdges` and :func:`channelChargingFreeEnergy` to avoid a single-rotamer bias.
+    The ``"default"`` transformation contains only a single representative protonated microstate. It
+    is used for the validation by titration (:func:`titrationFraction`), which counts every
+    microstate of the two forms to which the states belong. The estimator does **not** use it for
+    channels with several microstates, because a single rotamer would bias the result. For these
+    channels, :func:`calibrateSite` combines all microstates with :func:`channelEdges` and
+    :func:`channelChargingFreeEnergy`.
     """
     _checkKeys(site, keys)
     states = site.protonationStates
@@ -144,39 +154,39 @@ def identifyTransformations(site: TitrationSite, keys: Sequence[str]) -> List[Tr
 def _state_with_proton_removed(site: TitrationSite, protonatedState: int,
                                proton: str) -> int:
     """
-    Find the state equal to ``protonatedState`` but with only ``proton`` switched off.
+    Find the state that differs from ``protonatedState`` only by the missing ``proton``.
 
     Parameters
     ----------
     site : TitrationSite
         The titratable residue.
     protonatedState : int
-        Index of the (fully protonated) reference state.
+        Index of the reference state, which is fully protonated.
     proton : str
         Name of the titratable proton to remove.
 
     Returns
     -------
     int
-        Index of the state with ``proton`` off and every other titratable proton unchanged.
+        Index of the state without ``proton`` in which all other titratable protons are unchanged.
 
     Raises
     ------
     ValueError
-        If no such state exists, or ``protonatedState`` does not hold the proton.
+        If there is no such state, or if ``protonatedState`` does not have the proton.
     """
     states = site.protonationStates
     titratable = set(site.getTitratableHydrogens())
     if proton not in titratable:
         raise ValueError(
-            f"{proton!r} is not a titratable proton of residue {site.residueName} "
-            f"(titratable: {sorted(titratable)}); cannot calibrate this channel."
+            f"{proton!r} is not a titratable proton of residue {site.residueName}. Its titratable protons are "
+            f"{sorted(titratable)}."
         )
     if not _proton_on(states[protonatedState], proton):
         raise ValueError(
-            f"The fully protonated state of residue {site.residueName} (state {protonatedState}) does not hold "
-            f"{proton!r}, so there is nothing to remove: its protons are placements of one, a carboxylic "
-            f"acid's say, which are one channel ('default')."
+            f"The fully protonated state of residue {site.residueName} (state {protonatedState}) does not contain "
+            f"{proton!r}, so this proton cannot be removed. The protons of the residue are different positions of "
+            "one proton, as in a carboxylic acid. They form a single channel with the key 'default'."
         )
     others = titratable - {proton}
     reference_on = {name: _proton_on(states[protonatedState], name) for name in others}
@@ -187,37 +197,40 @@ def _state_with_proton_removed(site: TitrationSite, protonatedState: int,
         if all(_proton_on(state, name) == reference_on[name] for name in others):
             return idx
     raise ValueError(
-        f"Residue {site.residueName} has no state with {proton!r} removed and the other "
-        f"titratable protons unchanged; cannot reference this channel to the protonated form."
+        f"Residue {site.residueName} has no state in which {proton!r} is removed and the other titratable protons "
+        "are unchanged, so this channel cannot be calibrated."
     )
 
 
 def channelMicrostates(site: TitrationSite, key: str) -> Tuple[List[int], int]:
     """
-    Protonated microstate indices and the shared deprotonated index for one reference channel.
+    Return the protonated microstates and the common deprotonated state of a channel.
 
-    The ``"default"`` channel (carboxylates, CYS, LYS, TYR, ...) spans ALL maximum-proton-count
-    microstates -- e.g. a carboxylate's four syn/anti x OD1/OD2 rotamers -- against the
-    minimum-proton-count (fully deprotonated) state, so they can be Boltzmann-combined into one
-    macrostate reference energy (see :func:`macrostateChargingFreeEnergy`). A site with several
-    minimum-proton-count microstates (the neutral N-terminal proline's two invertomers) is refused
-    here: :func:`channelEdges` and :func:`combineChannel` describe and combine such a channel. A named channel
-    (e.g. histidine ``"HD1"`` / ``"HE2"``) resolves to its single ``(protonated, deprotonated)``
-    pair via :func:`identifyTransformations`.
+    For the ``"default"`` channel (carboxylates, CYS, LYS, TYR, ...), these are *all* microstates
+    with the maximum number of protons and the state with the minimum number of protons. A
+    carboxylate, for example, has four syn/anti x OD1/OD2 rotamers. The microstates can then be
+    combined with Boltzmann weights into one macrostate reference energy (see
+    :func:`macrostateChargingFreeEnergy`).
+
+    A site with several microstates in its deprotonated form is refused here. An example is the
+    neutral N-terminal proline with its two invertomers. Use :func:`channelEdges` and
+    :func:`combineChannel` for such a channel. A named channel (e.g. ``"HD1"`` / ``"HE2"`` of
+    histidine) has a single ``(protonated, deprotonated)`` pair, which comes from
+    :func:`identifyTransformations`.
 
     Parameters
     ----------
     site : TitrationSite
         The titratable residue.
     key : str
-        Reference-energy key: ``"default"`` or a titratable-proton name.
+        The key of the reference energy, which is ``"default"`` or the name of a titratable proton.
 
     Returns
     -------
     protonatedStates : list of int
-        Indices of the protonated microstates for this channel.
+        Indices of the protonated microstates of this channel.
     deprotonatedState : int
-        The shared deprotonated state index (lambda = 1 endpoint).
+        Index of the common deprotonated state (the end point at lambda = 1).
     """
     proton_counts = [s.protonCount for s in site.protonationStates]
     if key == "default":
@@ -225,11 +238,11 @@ def channelMicrostates(site: TitrationSite, key: str) -> Tuple[List[int], int]:
         deprotonated = [i for i, pc in enumerate(proton_counts) if pc == min(proton_counts)]
         if len(deprotonated) > 1:
             raise NotImplementedError(
-                f"{site.residueName}: the default channel's deprotonated form has {len(deprotonated)} "
-                f"microstates (states {deprotonated}; the N-terminal proline's two nitrogen invertomers, "
-                f"say), which this function's (protonated states, deprotonated state) form cannot hold; "
-                f"use channelEdges and combineChannel. (Naming one proton's channel would calibrate a "
-                f"single microstate, which is not the macrostate's reference energy.)")
+                f"{site.residueName}: the deprotonated form of the default channel has {len(deprotonated)} "
+                f"microstates (states {deprotonated}), for example the two invertomers of the nitrogen in an "
+                "N-terminal proline. This function can only return one deprotonated state. Use channelEdges and "
+                "combineChannel instead. The channel of a single proton is not a substitute, because it "
+                "calibrates one microstate and not the reference energy of the macrostate.")
         return protonated, deprotonated[0]
     transform = identifyTransformations(site, [key])[0]
     return [transform.protonatedState], transform.deprotonatedState
@@ -237,29 +250,35 @@ def channelMicrostates(site: TitrationSite, key: str) -> Tuple[List[int], int]:
 
 def channelEdges(site: TitrationSite, key: str) -> Tuple[List[Tuple[int, int]], str]:
     """
-    The charging edges of one reference channel and the side its microstates sit on.
+    Return the edges of a channel and the side on which it has several microstates.
 
-    Each edge is a ``(protonated state, deprotonated state)`` pair, one charging free energy
-    (:func:`chargingFreeEnergyMBAR`). A channel whose protonated form has several microstates
-    against one deprotonated state (a carboxylic acid's four placements) sits on the
-    ``"protonated"`` side, as :func:`channelMicrostates` describes it; one whose deprotonated form
-    has several microstates against one protonated state -- the neutral N-terminal proline's two
-    nitrogen invertomers -- on the ``"deprotonated"`` side. A single edge is ``"protonated"``.
-    :func:`combineChannel` turns the edges' free energies into the channel's reference energy.
+    An edge is a ``(protonated state, deprotonated state)`` pair and stands for one charging free
+    energy (:func:`chargingFreeEnergyMBAR`). There are two sides:
+
+    * On the ``"protonated"`` side, the protonated form has several microstates and the deprotonated
+      form has one. An example is a carboxylic acid with the four placements of its proton. This is
+      the case that :func:`channelMicrostates` describes. A single edge is also on this side.
+    * On the ``"deprotonated"`` side, the deprotonated form has several microstates and the
+      protonated form has one. An example is the neutral N-terminal proline with the two invertomers
+      of its nitrogen.
+
+    The free energies of the edges are combined into the reference energy of the channel with
+    :func:`combineChannel`.
 
     Parameters
     ----------
     site : TitrationSite
         The titratable residue.
     key : str
-        Reference-energy key: ``"default"`` or a titratable-proton name.
+        The key of the reference energy, which is ``"default"`` or the name of a titratable proton.
 
     Returns
     -------
     edges : list of (int, int)
-        The channel's ``(protonated, deprotonated)`` state pairs.
+        The ``(protonated, deprotonated)`` pairs of states of the channel.
     side : str
-        ``"protonated"`` or ``"deprotonated"``: which form's microstates the edges run over.
+        ``"protonated"`` or ``"deprotonated"``. This is the form whose microstates differ between
+        the edges.
 
     Raises
     ------
@@ -274,8 +293,8 @@ def channelEdges(site: TitrationSite, key: str) -> Tuple[List[Tuple[int, int]], 
     deprotonated = [i for i, pc in enumerate(proton_counts) if pc == min(proton_counts)]
     if len(protonated) > 1 and len(deprotonated) > 1:
         raise NotImplementedError(
-            f"{site.residueName}: both forms of the default channel have several microstates "
-            f"({protonated} and {deprotonated}); a reference energy over both is not implemented.")
+            f"{site.residueName}: both forms of the default channel have several microstates ({protonated} and "
+            f"{deprotonated}). A reference energy for this case is not implemented.")
     if len(deprotonated) > 1:
         return [(protonated[0], d) for d in deprotonated], "deprotonated"
     return [(p, deprotonated[0]) for p in protonated], "protonated"
@@ -284,32 +303,36 @@ def channelEdges(site: TitrationSite, key: str) -> Tuple[List[Tuple[int, int]], 
 def combineChannel(deltas: Sequence[float], stds: Sequence[float], temperature: float,
                     side: str = "protonated") -> Tuple[float, float, np.ndarray]:
     r"""
-    A channel's reference energy from the charging free energies of its edges (:func:`channelEdges`).
+    Combine the charging free energies of the edges of a channel (:func:`channelEdges`) into its
+    reference energy.
 
-    On the ``"protonated"`` side this is :func:`boltzmannCombineReferenceEnergies`. On the
-    ``"deprotonated"`` side, with :math:`\Delta G_j = G(\text{deprotonated microstate } j) -
-    G(\text{protonated})`, the degeneracy-free macrostate reference energy -- the same convention,
-    the deprotonated form's free energy the mean over its microstates rather than the sum -- is
+    On the ``"protonated"`` side this is the same as :func:`boltzmannCombineReferenceEnergies`. The
+    ``"deprotonated"`` side follows the same convention without degeneracy. The free energy of the
+    deprotonated form is the average over its microstates and not the sum.
+
+    With :math:`\Delta G_j = G(\text{deprotonated microstate } j) - G(\text{protonated})`, the
+    reference energy of the macrostate is
 
     .. math::  \Delta G_{\mathrm{ref}}^{\mathrm{macro}}
                = -k_BT \, \ln \Big( \tfrac{1}{N} \sum_j e^{-\Delta G_j/k_BT} \Big),
 
-    dominated by the most stable microstate (smallest :math:`\Delta G_j`); the weights are those
-    microstates' Boltzmann weights and the errors combine as there.
+    which is dominated by the most stable microstate (the one with the smallest :math:`\Delta G_j`).
+    The weights are the Boltzmann weights of these microstates, and the errors are combined in the
+    same way as on the other side.
 
     Parameters
     ----------
     deltas, stds : sequence of float
-        The edges' charging free energies and their standard errors (kJ/mol).
+        The charging free energies of the edges and their standard errors (kJ/mol).
     temperature : openmm.unit.Quantity or float
-        Temperature; a bare number is in K.
+        The temperature (a bare number is in K).
     side : str, default="protonated"
-        The side :func:`channelEdges` reported.
+        The side that :func:`channelEdges` returned.
 
     Returns
     -------
     (float, float, numpy.ndarray)
-        The reference energy, its propagated error and the edges' weights.
+        The reference energy, its propagated error and the weights of the edges.
     """
     if side == "protonated":
         return boltzmannCombineReferenceEnergies(deltas, stds, temperature)
@@ -323,74 +346,82 @@ def boltzmannCombineReferenceEnergies(
         deltas: Sequence[float], stds: Sequence[float], temperature: float,
 ) -> Tuple[float, float, np.ndarray]:
     r"""
-    Combine per-microstate charging free energies into one **macrostate** reference energy.
+    Combine the charging free energies of several microstates into one **macrostate** reference
+    energy.
 
-    A titratable macrostate can be represented by several microstates that share the same
-    deprotonated endpoint -- most importantly a protonated carboxylic acid (Asp/Glu), whose
-    ``-COOH`` has four microstates (proton on either oxygen :math:`\times` syn/anti). The
-    microstates need not be degenerate (syn and anti differ by several kJ/mol), so picking one
-    representative would bias :math:`\Delta G_{\mathrm{ref}}`; they are combined as the
-    **Boltzmann average** (log-mean-exp) instead.
+    A titratable macrostate can have several microstates that share the same deprotonated state. The
+    most important example is a protonated carboxylic acid (Asp/Glu). Its ``-COOH`` group has four
+    microstates, because the proton can be on either oxygen, in a syn or an anti orientation. The
+    microstates do not have to be degenerate, and syn and anti differ by several kJ/mol. A single
+    representative would therefore bias :math:`\Delta G_{\mathrm{ref}}`. The microstates are
+    combined as the **Boltzmann average** (log-mean-exp) instead.
 
-    **Convention -- degeneracy-free reference (2026-09).** The average (``mean``), not the sum,
-    is deliberate and is one half of a two-part contract with the titration move base: Protonica's
-    :class:`~protonica.moves.SingleSiteMove` proposes a macrostate uniformly and then a microstate
-    uniformly *within* it, reporting ``log_q = 0``. That kernel's within-target ``1/g`` factor
-    divides the representational degeneracy out of the sampled macrostate populations, so the
-    reference paired with it must be degeneracy-free too -- one ``dG_ref`` per experimental pKa,
-    reducing to the common microstate value in the degenerate limit. Pairing that kernel with the
-    Boltzmann *sum* (which carries the :math:`+k_BT\ln N` rotamer entropy) removes the entropy
-    twice: every carboxylate then titrates :math:`k_BT\ln 4 = 3.44` kJ/mol (0.60 pKa) too acidic,
-    which is exactly what the pH = pKa validation measured before this convention was fixed.
-    The price is a bookkeeping offset for OUTSIDE comparisons: the *physical* macrostate
-    deprotonation free energy (what a macrostate-resolved MBAR or Crooks measurement returns)
-    equals this reference **plus** :math:`k_BT\ln N`. Per-microstate comparisons need no offset.
+    The reference energy does not contain the degeneracy of the macrostate. The average (``mean``)
+    is used on purpose, and not the sum, because the reference energy has to match the proposal of
+    the titration moves. :class:`~protonica.moves.SingleSiteMove` chooses a macrostate uniformly and
+    then a microstate uniformly *within* it, and it reports ``log_q = 0``. The factor ``1/g`` within
+    the target macrostate divides the degeneracy of the representation out of the sampled
+    populations of the macrostates. The reference energy that belongs to this proposal must
+    therefore not contain the degeneracy either. There is one ``dG_ref`` for each experimental pKa.
+    In the degenerate limit it is the common value of the microstates.
 
-    With ``dG_i = G(deprotonated) - G(microstate i)`` (each from
-    :func:`chargingFreeEnergyMBAR`, all referenced to the *same* deprotonated state) the
-    macrostate reference energy is
+    If this proposal were combined with the Boltzmann *sum*, which contains the rotamer entropy
+    :math:`+k_BT\ln N`, the entropy would be removed twice. Every carboxylate would then titrate
+    :math:`k_BT\ln 4 = 3.44` kJ/mol (0.60 pKa) too acidic. The validation at pH = pKa detects
+    exactly this shift.
+
+    An offset is needed for comparisons with values from other sources. The *physical* deprotonation
+    free energy of the macrostate is this reference **plus** :math:`k_BT\ln N`. It is the value that
+    an MBAR or Crooks measurement returns if it resolves only the macrostates. Comparisons of single
+    microstates need no offset.
+
+    The free energy of each microstate is ``dG_i = G(deprotonated) - G(microstate i)``. It comes
+    from :func:`chargingFreeEnergyMBAR` and always refers to the *same* deprotonated state. The
+    reference energy of the macrostate is
 
     .. math::  \Delta G_{\mathrm{ref}}^{\mathrm{macro}}
                = k_BT \, \ln \Big( \tfrac{1}{N} \sum_i e^{+\Delta G_{\mathrm{ref},i}/k_BT} \Big).
 
-    The **positive** exponent and prefactor are correct (not the textbook
-    :math:`-k_BT\ln\,\mathrm{mean}\, e^{-G/k_BT}`): ``dG_i`` is defined in the *deprotonation*
-    direction (:math:`G_\mathrm{deprot}-G_i`) and enters the macrostate quantity with a leading
-    minus, so both signs flip. In the degenerate limit (all ``dG_i = d``) it gives exactly
-    :math:`d` -- no spurious :math:`k_BT\ln N` from how many microstates represent the
-    macrostate -- and in general it is dominated by the most stable microstate (largest
-    ``dG_i``).
+    The exponent and the prefactor are **positive**, unlike in the textbook formula
+    :math:`-k_BT\ln\,\mathrm{mean}\, e^{-G/k_BT}`. The reason is that ``dG_i`` is defined in the
+    direction of the *deprotonation* (:math:`G_\mathrm{deprot}-G_i`). It enters the macrostate
+    quantity with a minus sign, so both signs change. In the degenerate limit (all ``dG_i = d``) the
+    result is exactly :math:`d`. It does not contain a spurious :math:`k_BT\ln N` that depends on
+    how many microstates represent the macrostate. In general, the result is dominated by the most
+    stable microstate, which has the largest ``dG_i``.
 
-    **Error propagation.** The result is a weighted log-sum-exp with
-    :math:`\partial \Delta G^{\mathrm{macro}}/\partial \Delta G_i = w_i`, the Boltzmann weight
-    :math:`w_i = e^{\Delta G_i/k_BT}/\sum_j e^{\Delta G_j/k_BT}` (:math:`\sum_i w_i = 1`). The
-    microstate estimates are independent MD runs, so their bootstrap errors are independent and
-    combine as :math:`\sigma_{\mathrm{macro}}^2 = \sum_i (w_i\,\sigma_i)^2` (first-order/delta
-    method -- accurate while :math:`\sigma_i \ll k_BT`, which holds here: ``sigma ~ 0.4`` vs.
-    ``kT ~ 2.5`` kJ/mol; note combining equally-weighted equivalent rotamers *reduces* the error,
-    e.g. two identical microstates give :math:`\sigma/\sqrt2`).
+    The errors are propagated to first order (delta method). The result is a weighted log-sum-exp,
+    and its derivative :math:`\partial \Delta G^{\mathrm{macro}}/\partial \Delta G_i = w_i` is the
+    Boltzmann weight :math:`w_i = e^{\Delta G_i/k_BT}/\sum_j e^{\Delta G_j/k_BT}`, with
+    :math:`\sum_i w_i = 1`.
+
+    The estimates of the microstates come from independent MD runs, so their bootstrap errors are
+    independent and combine as :math:`\sigma_{\mathrm{macro}}^2 = \sum_i (w_i\,\sigma_i)^2`. This is
+    accurate as long as :math:`\sigma_i \ll k_BT`. The condition is met here, with ``sigma ~ 0.4``
+    and ``kT ~ 2.5`` kJ/mol. The error becomes *smaller* if equivalent rotamers with equal weights
+    are combined. Two identical microstates, for example, give :math:`\sigma/\sqrt2`.
 
     Parameters
     ----------
     deltas : sequence of float
-        Per-microstate charging free energies ``dG_i`` (kJ/mol), all referenced to the same
+        The charging free energies ``dG_i`` of the microstates (kJ/mol), all relative to the same
         deprotonated state.
     stds : sequence of float
-        Their bootstrap standard errors (kJ/mol). ``nan`` in any entry propagates to a ``nan``
-        macrostate error.
+        Their bootstrap standard errors (kJ/mol). If one of them is ``nan``, the error of the
+        macrostate is ``nan`` as well.
     temperature : openmm.unit.Quantity or float
-        Temperature; a bare number is in K (uses the same ``MOLAR_GAS_CONSTANT_R`` as the sampling
-        ``kT``).
+        The temperature (a bare number is in K). It is multiplied by the same
+        ``MOLAR_GAS_CONSTANT_R`` as in the ``kT`` of the sampling.
 
     Returns
     -------
     dg_macro : float
-        Macrostate reference energy (kJ/mol).
+        The reference energy of the macrostate (kJ/mol).
     std_macro : float
-        Propagated standard error (kJ/mol), or ``nan`` if any input error is ``nan``.
+        The propagated standard error (kJ/mol), or ``nan`` if one of the given errors is ``nan``.
     weights : numpy.ndarray
-        Boltzmann weights ``w_i`` (sum to 1) -- the occupancy each microstate carries in the
-        macrostate.
+        The Boltzmann weights ``w_i``, which sum to 1. They are the populations of the microstates
+        within the macrostate.
     """
     deltas = np.asarray(deltas, dtype=float)
     stds = np.asarray(stds, dtype=float)
@@ -399,11 +430,12 @@ def boltzmannCombineReferenceEnergies(
     kt = (u.MOLAR_GAS_CONSTANT_R.value_in_unit(u.kilojoule_per_mole / u.kelvin)
           * inUnit(temperature, "kelvin", "temperature"))
     x = deltas / kt
-    shift = float(np.max(x))                                   # log-sum-exp stabilization
+    shift = float(np.max(x))                                   # keeps the log-sum-exp stable
     log_z = shift + math.log(float(np.sum(np.exp(x - shift))))
-    # log-MEAN-exp: the degeneracy-free convention (see the docstring). The physical macrostate
-    # free energy is this value + kT ln N; the -ln N here is what pairs the reference with
-    # SingleSiteMove's degeneracy-dividing uniform-macro/uniform-micro proposal (log_q = 0).
+    # This is the log-mean-exp, the convention without degeneracy (see the docstring). The physical
+    # free energy of the macrostate is this value + kT ln N. The term -ln N is needed to match the
+    # proposal of SingleSiteMove. It chooses a macrostate and then a microstate uniformly, which
+    # divides the degeneracy out (log_q = 0).
     dg_macro = kt * (log_z - math.log(deltas.size))
     weights = np.exp(x - log_z)                                # w_i = e^{x_i}/Z, sums to 1
     if np.any(~np.isfinite(stds)):
@@ -416,20 +448,22 @@ def boltzmannCombineReferenceEnergies(
 def titratableProtonName(state: ProtonationState, atomNames: Sequence[str],
                            titratableNames: Set[str]) -> Optional[str]:
     """
-    Name of the single 'real' (non-zero-charge) titratable proton carried by a protonated
-    microstate, or ``None`` if it carries none.
+    Return the name of the titratable proton that is present in a protonated microstate, or ``None``
+    if there is none.
 
-    Used to label a carboxylate microstate by which oxygen/rotamer holds the proton (its
-    syn/anti x OD1/OD2 identity) for :func:`carboxylateSymmetryReport`.
+    A proton is present if its charge is not zero. The name shows which oxygen of a carboxylate has
+    the proton, and in which rotamer (syn/anti x OD1/OD2). :func:`carboxylateSymmetryReport` uses it
+    as the label of the microstate.
 
     Parameters
     ----------
     state : ProtonationState
         The microstate to inspect.
     atomNames : sequence of str
-        Atom names indexed by topology atom index (``atomNames[atom.index]``).
+        The names of the atoms by their index in the topology (``atomNames[atom.index]``).
     titratableNames : set of str
-        The site's titratable-proton names (e.g. ``TitrationSite.getTitratableHydrogens()``).
+        The names of the titratable protons of the site (e.g.
+        ``TitrationSite.getTitratableHydrogens()``).
 
     Returns
     -------
@@ -450,44 +484,47 @@ def carboxylateSymmetryReport(
         *, thresholdSigma: float = 2.5,
 ) -> Optional[Dict[str, Any]]:
     """
-    OD1/OD2 symmetry convergence check for a four-microstate carboxylate macrostate.
+    Check the convergence of a carboxylate with four microstates by comparing its two oxygens.
 
-    The two microstates that differ ONLY in which carboxyl oxygen carries the proton (same
-    syn/anti rotamer) are related by the residue's local symmetry, so their charging free
-    energies must agree within error; a difference beyond the threshold flags under-converged
-    sampling rather than physics (the real syn-vs-anti split is carried by the Boltzmann
-    weights, not this check). Returns ``None`` when the input is not a resolvable
-    four-microstate carboxylate.
+    Two microstates of the same rotamer (syn or anti) differ *only* in the carboxyl oxygen that has
+    the proton. They are related by the local symmetry of the residue, so their charging free
+    energies must agree within the error. A difference above the threshold means that the sampling
+    has not converged. A C terminus is an exception. The order of the atoms in an improper torsion
+    of ff19SB makes its two oxygens differ by 0.1 to 0.3 kJ/mol. The real difference between syn and
+    anti is contained in the Boltzmann weights and is not checked here. The function returns
+    ``None`` if the input is not a carboxylate with four microstates that can be identified.
 
-    **Rotamer naming.** ``syn``/``anti`` here are the chemists' labels, read off the
-    ``H-O-C=O`` dihedral: syn (Z) is the proton eclipsing the carbonyl (~0 deg), anti (E)
-    points away (~180 deg). Measured on the AMBER/tleap reference structures and reproduced by
-    the modeller (see ``modeller.CARBOXYL_GEOMETRY`` and
-    ``tests/test_hydrogen_placement.py``), the FIRST-numbered proton on each oxygen
-    (HD11/HD21, HE11/HE21) is the syn one -- the rotamer ~2 kcal/mol more stable that carries
-    ~95% of the macrostate weight -- and the second-numbered is anti. Beware the modeller's own
-    ``cis``/``trans`` vocabulary: it classifies by the ``C-C-O-H`` dihedral, which for a planar
-    carboxyl differs from ``H-O-C=O`` by exactly 180 deg, so the modeller's "trans" IS syn.
-    Mixing the two conventions is how these labels were once swapped here.
+    The labels ``syn`` and ``anti`` have their usual chemical meaning and describe the ``H-O-C=O``
+    dihedral. In syn (Z) the proton eclipses the carbonyl group (about 0 deg), and in anti (E) it
+    points away from it (about 180 deg). The first proton on each oxygen (HD11/HD21, HE11/HE21) is
+    the syn one, and the second one is anti. This was measured on the Amber/tleap reference
+    structures, and the modeller reproduces it (see ``modeller.CARBOXYL_GEOMETRY`` and
+    ``tests/test_hydrogen_placement.py``). The syn rotamer is more stable by about 2 kcal/mol and
+    has about 95 % of the weight of the macrostate.
+
+    The words ``cis`` and ``trans`` in the modeller have a different meaning. They describe the
+    ``C-C-O-H`` dihedral, which differs from ``H-O-C=O`` by exactly 180 deg in a planar carboxyl
+    group. The "trans" proton of the modeller is therefore syn. If the two conventions are mixed,
+    the labels are swapped.
 
     Parameters
     ----------
     namedMicrostates : sequence of (int, MbarChargingResult, str or None)
-        ``(stateIndex, charging_result, real_proton_name)`` per protonated microstate; the
-        proton name (e.g. ``"HD11"``; a C terminus's ``"HXT1"``, ``"HO1"``) supplies the syn/anti
-        label -- its last character is ``"1"`` for the syn proton (H-O-C=O ~0 deg), ``"2"`` for anti
-        (~180 deg).
+        ``(stateIndex, charging_result, real_proton_name)`` for each protonated microstate. The
+        syn/anti label comes from the name of the proton, for example ``"HD11"``, or ``"HXT1"`` and
+        ``"HO1"`` at a C terminus. The last character of the name is ``"1"`` for the syn proton
+        (H-O-C=O about 0 deg) and ``"2"`` for the anti proton (about 180 deg).
     thresholdSigma : float, default=2.5
-        Flagging threshold in combined-SEM units. A calibration runs four of these tests
-        (2 carboxylates x 2 rotamers), so the Sidak-corrected 5% family-wise threshold is
-        ``2.50`` -- a bare 2.0 would flag one healthy calibration in six.
+        The threshold in units of the combined standard error. A calibration makes four of these
+        tests (2 carboxylates x 2 rotamers), so the Sidak-corrected threshold for a family-wise
+        error of 5% is ``2.50``. A threshold of 2.0 would flag one healthy calibration in six.
 
     Returns
     -------
     dict or None
-        ``{"consistent": bool, "threshold_sigma": float, "syn": {...}, "anti": {...}}`` -- per
-        rotamer the OD1-OD2 free energy difference, its combined SEM, and whether it lies
-        within the threshold.
+        ``{"consistent": bool, "threshold_sigma": float, "syn": {...}, "anti": {...}}``. The entry
+        of each rotamer contains the free-energy difference between OD1 and OD2, its combined
+        standard error, and whether it is within the threshold.
     """
     if len(namedMicrostates) != 4:
         return None
@@ -495,7 +532,7 @@ def carboxylateSymmetryReport(
     for stateIndex, result, name in namedMicrostates:
         if not name or name[-1] not in ("1", "2"):
             return None
-        rotamer = "syn" if name[-1] == "1" else "anti"    # HD11/HD21, HXT1/HO1: H-O-C=O ~0 (syn, dominant)
+        rotamer = "syn" if name[-1] == "1" else "anti"    # HD11/HD21 and HXT1/HO1 have H-O-C=O near 0 deg (syn, dominant)
         by_rotamer.setdefault(rotamer, []).append((stateIndex, result))
     if sorted(len(v) for v in by_rotamer.values()) != [2, 2]:
         return None
@@ -515,6 +552,7 @@ def carboxylateSymmetryReport(
 
 
 def _channelKeys(simulation: "CpHSimulation", site: TitrationSite) -> List[str]:
-    """The keys a site's reference energies are calibrated under: the entries of its residue's pKa,
-    and ``"default"`` for a residue without a pKa."""
+    """Return the keys of the reference energies that are calibrated for a site.
+
+    They are the entries in the pKa of its residue, or ``"default"`` for a residue without a pKa."""
     return list(simulation.getReferencePKas().get(site.referenceKey, {"default": None}))

@@ -1,6 +1,7 @@
 """
-The top level of the package: the names a script imports from ``protonica``, by name or with a star, which
-are loaded when they are asked for.
+The top level of the package.
+
+A script imports names from ``protonica``, by name or with a star, and they are loaded on first use.
 """
 import ast
 import importlib
@@ -19,7 +20,7 @@ import protonica
 ROOT = pathlib.Path(protonica.__file__).resolve().parent.parent
 
 
-def test_a_star_gives_what_a_script_needs():
+def test_star_import_gives_public_names():
     names = {}
     exec("from protonica import *", names)
     del names["__builtins__"]
@@ -31,25 +32,25 @@ def test_a_star_gives_what_a_script_needs():
 
 
 @pytest.mark.parametrize("name", [name for name in protonica.__all__ if name != "DATA_DIR"])
-def test_a_name_is_what_its_module_defines(name):
+def test_exported_name_matches_module_definition(name):
     module = importlib.import_module(f"protonica.{protonica._MODULES[name]}")
     assert getattr(protonica, name) is getattr(module, name)
     assert getattr(protonica, name).__module__ == module.__name__
 
 
-def test_the_lists_of_names_agree():
-    """What a star gives, the modules that the names are loaded from, and what an editor reads."""
+def test_name_lists_agree():
+    """Check the names of a star import, the modules they are loaded from and what an editor reads."""
     assert sorted(protonica.__all__) == sorted([*protonica._MODULES, "DATA_DIR"])
     (block,) = [node for node in ast.parse(pathlib.Path(protonica.__file__).read_text()).body if isinstance(node, ast.If)]
     assert {alias.name: node.module for node in block.body for alias in node.names} == protonica._MODULES
 
 
 @pytest.mark.parametrize("module", [openmm, openmm.app, openmm.unit], ids=lambda module: module.__name__)
-def test_a_star_replaces_no_name_of_openmm(module):
+def test_star_import_does_not_shadow_openmm_names(module):
     assert not set(protonica.__all__) & set(dir(module))
 
 
-def test_the_package_alone_loads_neither_openmm_nor_numpy():
+def test_package_import_does_not_load_openmm_or_numpy():
     script = ("import sys, protonica\n"
               "assert {'CpHSimulation', '__version__'} <= set(dir(protonica))\n"
               "assert protonica.DATA_DIR.is_dir() and protonica.__version__\n"
@@ -64,17 +65,17 @@ def test_the_package_alone_loads_neither_openmm_nor_numpy():
 
 @pytest.mark.parametrize("missing, told", [("openmm", "Protonica needs OpenMM, .*mamba install"),
                                            ("protonica.modeller", "import of protonica.modeller halted")])
-def test_a_missing_openmm_is_told_with_how_to_install_it(missing, told):
+def test_missing_openmm_error_explains_installation(missing, told):
     # pip does not install it with the package. (None stands for a module that cannot be imported.)
     script = f"import sys\nsys.modules[{missing!r}] = None\nimport protonica\nfrom protonica import *\n"
     run = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True)
     assert run.returncode == 1 and re.match(f"ModuleNotFoundError: {told}", run.stderr.splitlines()[-1]), run.stderr
 
 
-def test_a_name_that_is_not_there_is_told_as_of_any_module():
+def test_unknown_name_raises_usual_module_error():
     with pytest.raises(AttributeError, match="module 'protonica' has no attribute 'Simulation'"):
         protonica.Simulation
     with pytest.raises(ImportError, match="cannot import name 'HybridGBEngine' from 'protonica'"):
         from protonica import HybridGBEngine  # noqa: F401
-    from protonica import hybrid                    # a module is imported from it as before
+    from protonica import hybrid                    # a module can still be imported from it
     assert hybrid.HybridGBEngine.__module__ == "protonica.hybrid"

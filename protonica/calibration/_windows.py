@@ -1,6 +1,8 @@
 """
-The finished parts of a calculation, in a folder: what lets one that was stopped go on. Those of an estimate are its lambda windows, and
-those of a titration are stretches of it.
+Store the finished parts of a calculation in a folder, so that it can continue after it was stopped.
+
+For the estimate of a free energy, these parts are the lambda windows. For a titration, they are
+stretches of its sweeps.
 """
 import hashlib
 import itertools
@@ -15,22 +17,25 @@ from openmm import unit as u
 
 from ..ncmc import _BAROSTAT_TYPES
 
-# What a piece says of where it ended.
+# The arrays that describe the end of a piece.
 _END = ("box", "positions", "velocities")
 
-# By how much the volumes of two boxes may differ that are to be one. (A box that is pinned at its mean volume after some 50 ps is off by 0.3 %.)
+# The largest relative difference between the volumes of two boxes that count as the same box. If a
+# box is fixed at its mean volume after about 50 ps, this volume is off by 0.3 %.
 _SAME_VOLUME = 0.01
 
 
 def writeWhole(path: str, write: Callable[[Any], None], mode: str = "w", replace: bool = True) -> bool:
     """
-    Have ``write(file)`` fill a file that is under ``path`` when it is complete and on the disk, and not before.
+    Write a file with ``write(file)``, so that it appears under ``path`` only when it is complete
+    and on the disk.
 
-    Whoever looks for ``path`` meanwhile, on this node or another, finds what was there or nothing. Without ``replace`` a file that
-    is there already stays, also if another process puts it there in this moment. Returns whether the file is the one
-    that was written.
+    Until then, every process that looks for ``path``, on this node or another, finds the previous
+    file or nothing. Without ``replace``, an existing file is kept, even if another process creates
+    it at this moment. The function returns whether the file at ``path`` is the one that was
+    written.
     """
-    unfinished = f"{path}.{os.getpid()}-{os.urandom(4).hex()}.tmp"           # (two nodes can have the same process number)
+    unfinished = f"{path}.{os.getpid()}-{os.urandom(4).hex()}.tmp"           # two nodes can have the same process number
     try:
         with open(unfinished, mode, encoding=None if "b" in mode else "utf-8") as file:
             write(file)
@@ -55,10 +60,13 @@ def writeWhole(path: str, write: Callable[[Any], None], mode: str = "w", replace
 
 def fingerprintOf(simulation: Any) -> str:
     """
-    A number that two simulations share if they have the same System and atoms, whatever the seeds of their random numbers are.
+    Return a hash that is the same for two simulations with the same System and the same atoms.
 
-    Parameters count to ten digits: the last ones can differ between processors, and one machine may make a campaign for another. The box does not
-    count: a barostat changes it, and that of a compound that is solvated again differs by where its hydrogens were put. (:func:`fixedVolumeOf` has it.)
+    The seeds of the random numbers are not included. Only ten digits of each parameter are used,
+    because the last digits can differ between processors, and a campaign may be created on one
+    machine for another. The box is not included either, because a barostat changes it. The box of a
+    compound also differs if the compound is solvated again, because the hydrogens are then placed
+    differently. The volume of the box is available from :func:`fixedVolumeOf`.
     """
     system = re.sub(r'\b(?:randomSeed|openmmVersion)="[^"]*"|<PeriodicBoxVectors>.*?</PeriodicBoxVectors>', "",
                     mm.XmlSerializer.serialize(simulation.system), flags=re.S)
@@ -68,7 +76,8 @@ def fingerprintOf(simulation: Any) -> str:
 
 
 def fixedVolumeOf(simulation: Any) -> Optional[float]:
-    """The volume of a box that stays as it is, in nm^3. ``None`` with a barostat at work, and without a box."""
+    """Return the volume of a box that does not change, in nm^3. The result is ``None`` if a
+    barostat is active or if there is no box."""
     system = simulation.system
     if not system.usesPeriodicBoundaryConditions() or any(isinstance(force, _BAROSTAT_TYPES) and force.getFrequency() > 0 for force in system.getForces()):
         return None
@@ -79,73 +88,78 @@ class KeptPieces:
     """
     The finished pieces of one calculation.
 
-    A piece is one file: the arrays that were sampled in it, where it ended (positions, velocities and box, from which the next one
-    starts), and what it is a piece of. A calculation that is stopped loses the piece that it was in.
+    Each piece is one file. It contains the arrays that were sampled, the positions, velocities and
+    box at its end, and a description of the calculation to which it belongs. The next piece starts
+    from this end. If a calculation is stopped, only the unfinished piece is lost.
 
     Parameters
     ----------
     directory : str
-        The folder that pieces are written to. It is made if there is none.
+        The folder to which the pieces are written. It is created if it does not exist.
     earlier : sequence of str, optional
-        Folders with pieces of the same calculation that others have left, the latest first. Nothing is written to them.
+        Folders with pieces of the same calculation that other processes have left, the latest
+        first. Nothing is written to them.
     name : str, default="window"
-        What a piece is called, in the names of the files and in messages.
+        The name of a piece in file names and messages.
     """
 
     def __init__(self, directory: str, earlier: Sequence[str] = (), name: str = "window") -> None:
         self.directory, self.name = os.fspath(directory), name
         self.earlier = [os.fspath(path) for path in earlier]
         self._settings: Dict[str, Any] = {}
-        self._last: Dict[str, np.ndarray] = {}                               # where the last of the pieces that were read ended
+        self._last: Dict[str, np.ndarray] = {}                               # the end of the last piece that was read
 
     def read(self, settings: Dict[str, Any]) -> List[Dict[str, np.ndarray]]:
         """
-        The arrays of the pieces that are finished, from the first on.
+        Return the arrays of the finished pieces, starting with the first one.
 
-        ``settings`` says, in terms that JSON has, what a piece depends on. The pieces of another calculation are refused. (Its ``"volume"`` may be
-        one that differs by a percent.) A file that cannot be read, as a node that dies can leave one, is no piece, and the calculation goes on before it.
+        ``settings`` describes everything on which a piece depends, in a form that JSON can store.
+        Pieces of another calculation are refused. The ``"volume"`` in the settings may differ by
+        one percent. A file that cannot be read does not count as a piece, and the calculation
+        continues before it. A node that dies can leave such a file.
         """
         self._settings, pieces = json.loads(json.dumps(settings)), []
         here = self._settings
         for path, content in self._pieces():
             there = json.loads(str(content.pop("settings")))
-            different = [f"{key} is {there.get(key)} there, and {here.get(key)} here"
-                         for key in sorted(there) if not _same(key, there[key], here.get(key))]        # (an older one may not say all that this one asks)
+            different = [f"{key} is {there.get(key)} there and {here.get(key)} here"
+                         for key in sorted(there) if not _same(key, there[key], here.get(key))]        # an older file may not contain all of the settings, so only those that it has are compared
             if different:
-                raise ValueError(f"{os.path.dirname(path)} holds {self.name} files of another calculation ({'; '.join(different)}). Give this one a "
-                                 f"folder of its own.")
+                raise ValueError(f"{os.path.dirname(path)} contains {self.name} files of another calculation "
+                                 f"({', '.join(different)}). Use another folder for this one.")
             self._last = {key: content.pop(key) for key in _END}
             pieces.append(content)
         return pieces
 
     def count(self) -> int:
-        """How many pieces are finished and can be read, from the first on."""
+        """Return how many pieces are finished and can be read, counted from the first one."""
         return sum(1 for _ in self._pieces())
 
     def _pieces(self) -> Iterator[Tuple[str, Dict[str, np.ndarray]]]:
-        """The pieces from the first on, up to one that is in none of the folders: its file, and all that is in it."""
+        """Yield the path and the content of each piece, starting with the first one. This ends at
+        the first piece that is in none of the folders."""
         for index in itertools.count():
             for folder in (self.directory, *self.earlier):
                 path = os.path.join(folder, f"{self.name}_{index:03d}.npz")
                 try:
-                    with np.load(path) as file:                              # (every array is read: a file can be damaged anywhere)
+                    with np.load(path) as file:                              # every array is read, because a file can be damaged anywhere
                         content = {key: file[key] for key in {*file.files, "settings", *_END}}
                     json.loads(str(content["settings"]))
                     break
-                except Exception:                                            # (np.load has no one error for a damaged file)
+                except Exception:                                            # np.load can raise various errors for a damaged file
                     continue
             else:
                 return
             yield path, content
 
     def goOn(self, context: mm.Context) -> None:
-        """Put a Context where the last of the pieces that were read ended."""
+        """Set a Context to the end of the last piece that was read."""
         context.setPeriodicBoxVectors(*self._last["box"])
         context.setPositions(self._last["positions"])
         context.setVelocities(self._last["velocities"])
 
     def write(self, index: int, context: mm.Context, **arrays: np.ndarray) -> None:
-        """Keep a piece that is finished, with where it ended."""
+        """Save a finished piece together with the positions, velocities and box at its end."""
         os.makedirs(self.directory, exist_ok=True)
         state = context.getState(getPositions=True, getVelocities=True)
         if not np.isfinite(state.getPositions(asNumpy=True).value_in_unit(u.nanometer)).all():
@@ -158,7 +172,7 @@ class KeptPieces:
 
 
 def _same(key: str, there: Any, here: Any) -> bool:
-    """Whether two settings are the same."""
+    """Return whether two settings are the same."""
     if key == "volume" and there is not None and here is not None:
         return abs(there - here) <= _SAME_VOLUME * here
     return there == here

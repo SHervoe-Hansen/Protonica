@@ -1,5 +1,5 @@
 """
-The model compounds: the structures that the package has, and a compound in its box of water, ready to be sampled.
+Find the model compounds and prepare them in a box of water for the sampling.
 """
 import contextlib
 import glob
@@ -18,7 +18,7 @@ from ..cphforcefield import CpHForceField
 from ..integrator import createCpHMDIntegrator
 from ..modeller import TITRATABLE_NAME_MAP, CpHModeller
 
-if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
+if TYPE_CHECKING:  # only for type hints, because a runtime import would be circular
     from ..cphsimulation import CpHSimulation
 
 
@@ -53,136 +53,151 @@ def buildSolvatedModelCompound(
     engine=None,
 ) -> "CpHSimulation":
     """
-    Prepare a solvated model-compound simulation ready for :func:`calibrateSite`.
+    Prepare a solvated simulation of a model compound that is ready for :func:`calibrateSite`.
 
-    Makes the titratable site(s) of ``source`` (e.g. a capped ACE-X-NME structure) with a
-    :class:`~protonica.modeller.CpHModeller`, solvates it in an explicit-water PME box, minimizes,
-    and wraps everything as a :class:`~protonica.cphsimulation.CpHSimulation` on the chosen
-    platform. The sites are in the order of their residues.
+    The titratable sites of ``source`` (e.g. a capped ACE-X-NME structure) are created with a
+    :class:`~protonica.modeller.CpHModeller`. The compound is then solvated in a box of explicit
+    water with PME, and minimized. The result is a :class:`~protonica.cphsimulation.CpHSimulation`
+    on the chosen platform. Its sites are in the order of their residues.
 
     Parameters
     ----------
     source : object
-        The model-compound structure; anything with ``.topology`` and ``.positions``
-        (an ``openmm.app.PDBFile`` or ``Modeller``), typically a capped single residue.
+        The structure of the model compound, usually a capped single residue. It can be any object
+        with ``.topology`` and ``.positions``, such as an ``openmm.app.PDBFile`` or a ``Modeller``.
     forcefield : CpHForceField
-        The constant-pH force field. It must be able to parameterize the water model -- pass
-        the water/ion XML(s) via ``extraForcefieldFiles`` (e.g. ``["tip3p.xml"]``) if the
-        force field does not already include them (they are loaded in place).
+        The constant-pH force field. It must have the parameters of the water model. If it does not
+        contain them yet, pass the XML files for the water and the ions with
+        ``extraForcefieldFiles`` (e.g. ``["tip3p.xml"]``). They are loaded into this object.
     extraForcefieldFiles : sequence of str, optional
-        Additional force-field XML files (water, ions) to load into ``forcefield`` before
-        solvation.
+        Additional XML files (water, ions) that are loaded into ``forcefield`` before the solvation.
     residues : list, optional
-        The side chains to titrate, as
-        :meth:`~protonica.modeller.CpHModeller.addTitratableHydrogens` takes them: ``None`` (the
-        default) for every residue that titrates, or a list of residue names (``"ASP"``) and
-        ``Residue`` objects of ``source.topology``; an empty list for none.
+        The side chains to titrate, as in
+        :meth:`~protonica.modeller.CpHModeller.addTitratableHydrogens`. ``None`` (the default)
+        selects every residue that titrates. A list can contain residue names (``"ASP"``) and
+        ``Residue`` objects of ``source.topology``. An empty list selects none.
     termini : bool or list, default=False
-        The chain termini to titrate, as the same method takes them: ``False`` for none, ``True``
-        for every terminus the force field titrates, or a list of ``(residue, "N" or "C")`` with
-        ``Residue`` objects of ``source.topology``.
+        The chain termini to titrate, as in the same method. ``False`` selects none, and ``True``
+        selects every terminus that the force field titrates. A list must contain pairs of the form
+        ``(residue, "N" or "C")`` with ``Residue`` objects of ``source.topology``.
     waterModel : str, optional
-        The box of water that :meth:`~protonica.modeller.CpHModeller.addSolvent` takes. Left out, it is the one with as
-        many sites as the water of the force field: ``"tip3p"`` for three, ``"tip4pew"`` for four (OPC), ``"tip5p"`` for five.
+        The water box for :meth:`~protonica.modeller.CpHModeller.addSolvent`. The default is the box
+        with as many sites as the water of the force field. This is ``"tip3p"`` for three sites,
+        ``"tip4pew"`` for four (OPC) and ``"tip5p"`` for five.
     padding : openmm.unit.Quantity or float, default=1.2 nm
-        Solvent padding; a bare number is in nm. Must keep the box edge above
+        The solvent padding (a bare number is in nm). It must keep the edge of the box longer than
         ``2 * nonbondedCutoff``.
     ionicStrength : openmm.unit.Quantity or float, default=0
-        Added-salt ionic strength; a bare number is in mol/L.
+        The ionic strength of the added salt (a bare number is in mol/L).
     neutralize : bool, default=False
-        Whether ``addSolvent`` adds ions for the net charge that the compound has in the first
-        state of its sites; one that starts neutral, as a protonated aspartic acid does, gets none.
-        The ions keep their charge when a site is titrated, so the charge of the box still changes
-        by one, and the uniform background of the lattice sum takes it up with either setting. (An
-        ion that takes the opposite step, the co-ion scheme, is not implemented.)
+        Whether ``addSolvent`` adds ions that compensate the net charge of the compound in the first
+        state of its sites. A compound that starts neutral, such as a protonated aspartic acid, gets
+        none. The ions keep their charge when a site is titrated, so the charge of the box still
+        changes by one. With both settings, this change is compensated by the uniform background of
+        the lattice sum. The co-ion scheme, in which an ion takes the opposite step, is not
+        implemented.
     positiveIon, negativeIon : str, default="Na+", "Cl-"
-        Ion names for salt/neutralization.
+        Names of the ions for the salt and the neutralization.
     nonbondedCutoff : openmm.unit.Quantity or float, default=1.0 nm
-        PME real-space cutoff; a bare number is in nm.
+        The real-space cutoff of PME (a bare number is in nm).
     constraints : object, default=openmm.app.HBonds
-        Constraint specification for ``createSystem``.
+        The constraints for ``createSystem``.
     rigidWater : bool, default=True
         Whether water is rigid.
     temperature, friction, timestep : openmm.unit.Quantity
-        Thermostat temperature, Langevin friction, and MD time step for the integrator. The time
-        step is that of the dynamics and of the switches.
+        The temperature of the thermostat, the Langevin friction and the MD time step of the
+        integrator. The time step is used for the dynamics and for the switches.
     minimize : bool, default=True
-        Whether to energy-minimize after building.
+        Whether to minimize the energy after the system has been built.
     minimizeIterations : int, default=0
-        ``maxIterations`` for the minimizer (``0`` = until convergence).
+        ``maxIterations`` for the minimizer. ``0`` minimizes until convergence.
     pressure : openmm.unit.Quantity or float, optional
-        Pressure (a bare number is in bar) for a ``MonteCarloBarostat`` added to the System before
-        the Context is built. ``None`` (the default) leaves the box at the density that ``addSolvent``
-        packs, which is 6 to 8 % too low in the box of a compound. For a run at 1 bar the reference
-        energy of cysteine is then 4.6 kJ/mol (0.8 pKa units) too high, and that of lysine is not
-        changed. Set it (1.0) to sample the lambda windows at constant pressure; the density relaxes
-        in the first few picoseconds. **A reference energy calibrated at constant pressure is for
-        runs at constant pressure**, and one from a box as it was packed for runs in such a box.
+        The pressure (a bare number is in bar) of a ``MonteCarloBarostat``, which is added to the
+        System before the Context is built. With ``None`` (the default) the box keeps the density
+        that ``addSolvent`` gives it. In the box of a compound, this density is 6 to 8 % too low.
+        For a run at 1 bar, the reference energy of cysteine is then 4.6 kJ/mol (0.8 pKa units) too
+        high, and that of lysine is not changed.
+
+        Set the pressure (1.0) to sample the lambda windows at constant pressure. The density
+        relaxes in the first few picoseconds. **A reference energy that was calibrated at constant
+        pressure is for runs at constant pressure.** A reference energy from a box as ``addSolvent``
+        packed it is for runs in such a box.
     barostatInterval : int, default=25
-        Steps between the barostat's volume-move attempts. Ignored without ``pressure``.
+        The number of steps between two volume moves that the barostat attempts. It is ignored
+        without ``pressure``.
     equilibrationSteps : int, default=0
-        MD steps run once after minimization, before the simulation is returned, so the density
-        is relaxed and every lambda window starts from the same equilibrated box. With
-        ``pressure`` set this is the constant-pressure relaxation; without it, plain NVT.
+        MD steps that are run once after the minimization, before the simulation is returned. They
+        relax the density, and every lambda window then starts from the same equilibrated box. With
+        ``pressure`` these steps are run at constant pressure, and without it at constant volume
+        (NVT).
     pinBoxAfterEquilibration : bool, default=False
-        Sample at constant volume: once ``equilibrationSteps`` is done, the box is set to its mean
-        volume over the second half of those steps and the barostat is switched off. What must match
-        between a calibration and the run that uses it is the density, not the ensemble (at 1 bar
-        the two free energies differ by ``p dV``, about 0.0015 kJ/mol). Give the mean some time: the
-        volume of a compound's box fluctuates by 1.3 %, worth 0.9 kJ/mol for cysteine, and its mean
-        over 50 ps is still off by 0.3 %, over 250 ps by 0.14 %. Ignored without ``pressure``.
+        Sample at constant volume. After the ``equilibrationSteps``, the box is set to its mean
+        volume over the second half of these steps, and the barostat is switched off. A calibration
+        and the run that uses it must have the same density, but they do not need the same ensemble.
+        At 1 bar the two free energies differ by ``p dV``, which is about 0.0015 kJ/mol.
+
+        The mean needs some time. The volume of the box of a compound fluctuates by 1.3 %, which
+        corresponds to 0.9 kJ/mol for cysteine. A mean over 50 ps is still off by 0.3 %, and one
+        over 250 ps by 0.14 %. The option is ignored without ``pressure``.
     moveSet : MoveSet, optional
-        The move set forwarded to :class:`~protonica.cphsimulation.CpHSimulation`. The default moves
-        single sites, which is all that a compound with one site can do.
+        The move set for the :class:`~protonica.cphsimulation.CpHSimulation`. The default moves
+        single sites, which is the only possible move for a compound with one site.
     referenceEnergies : ReferenceEnergies, str or os.PathLike, optional
-        The table of reference energies, or the path of its file. Forwarded to
-        :class:`~protonica.cphsimulation.CpHSimulation`, which without one finds the bundled
-        table of the compound's force field, the water it was solvated in and the engine, and is
-        not made where there is none. For a calibration it is a blank table,
-        ``ReferenceEnergies()``, as :func:`calibrateReferenceEnergies` passes.
+        The table of reference energies, or the path of its file. It is passed on to
+        :class:`~protonica.cphsimulation.CpHSimulation`. Without it, the simulation uses the bundled
+        table for the force field of the compound, the water of the box and the engine. If there is
+        no such table, the simulation is not created. For a calibration, pass a blank table
+        (``ReferenceEnergies()``), as :func:`calibrateReferenceEnergies` does.
     platform : openmm.Platform, optional
-        Compute platform (e.g. the CUDA platform) for hydrogen addition and the simulation.
+        The compute platform (e.g. CUDA) for adding the hydrogens and for the simulation.
     platformProperties : dict, optional
-        Properties of the platform that is named. On a GPU the simulation computes in mixed precision
-        unless they name another (see :class:`~protonica.cphsimulation.CpHSimulation`).
+        The properties of the given platform. On a GPU, the simulation computes in mixed precision,
+        unless another precision is given here (see
+        :class:`~protonica.cphsimulation.CpHSimulation`).
     engine : NCMCEngine or HybridGBEngine, optional
-        How a titration move is carried out (see :class:`~protonica.cphsimulation.CpHSimulation`,
-        to which it is forwarded): an :class:`~protonica.ncmc.NCMCEngine` with the length of the
-        switch and what is held fixed during it, which only affect the validation switch and not
-        the estimator's dynamics, or a :class:`~protonica.hybrid.HybridGBEngine`, with which
-        :func:`calibrateSite` estimates the hybrid (GB) reference energies. ``None`` is
-        ``NCMCEngine()``. Anything that is not an engine is refused before anything is built.
+        The engine that carries out the titration moves. It is passed on to
+        :class:`~protonica.cphsimulation.CpHSimulation`. An :class:`~protonica.ncmc.NCMCEngine`
+        contains the length of the switch and the atoms that are held fixed during it. These
+        settings only affect the switches of the validation, and not the dynamics of the estimator.
+        With a :class:`~protonica.hybrid.HybridGBEngine`, :func:`calibrateSite` estimates the
+        reference energies of the hybrid engine (GB). ``None`` means ``NCMCEngine()``. Anything that
+        is not an engine is refused before anything is built.
     seed : int, optional
-        The simulation's seed (see :class:`~protonica.cphsimulation.CpHSimulation`); the starting
-        velocities are drawn from it too. ``None`` draws one, kept as ``simulation.seed``. It does
-        not reach the hydrogens and ions placed while the structure is built, which OpenMM's
-        ``Modeller`` draws from Python's ``random`` module (``random.seed`` fixes those).
+        The seed of the simulation (see :class:`~protonica.cphsimulation.CpHSimulation`). It also
+        determines the starting velocities. ``None`` draws a new seed and stores it as
+        ``simulation.seed``. The seed does not affect the positions of the hydrogens and ions that
+        are placed while the structure is built. The ``Modeller`` of OpenMM draws them with the
+        ``random`` module of Python, and ``random.seed`` makes them reproducible.
 
     Returns
     -------
     CpHSimulation
-        A minimized, solvated model-compound simulation with velocities set, ready for
+        A minimized, solvated simulation of the model compound with velocities. It is ready for
         :func:`calibrateSite` and :func:`titrationFraction`.
 
     Raises
     ------
     ValueError
-        If the structure gets no titration site: ``residues`` and ``termini`` select nothing in it
-        that titrates under the force field (a side chain the structure does not have, a terminus of
-        a force field without states for termini, or a terminus that was not asked for), which is
-        refused before anything is solvated. If ``pinBoxAfterEquilibration`` is set with a
-        ``pressure`` and without ``equilibrationSteps``.
-    TypeError
-        If ``engine`` is not an engine, or ``residues`` or ``termini`` are not what
-        :meth:`~protonica.modeller.CpHModeller.addTitratableHydrogens` takes.
-    """
-    from ..cphsimulation import _checkedEngine                  # local: no top-level cphsimulation cycle
+        If the structure has no titration site, because ``residues`` and ``termini`` select nothing
+        in it that titrates under the force field. Examples are a side chain that the structure does
+        not have, a terminus with a force field that has no states for termini, and a terminus that
+        was not selected. This error is raised before anything is solvated.
 
-    # Something that is not an engine is refused here as CpHSimulation refuses it, before the force
-    # field is loaded into and the structure built.
+        The error is also raised if ``pinBoxAfterEquilibration`` is set with a ``pressure`` but
+        without ``equilibrationSteps``.
+    TypeError
+        If ``engine`` is not an engine, or if
+        :meth:`~protonica.modeller.CpHModeller.addTitratableHydrogens` does not accept ``residues``
+        or ``termini``.
+    """
+    from ..cphsimulation import _checkedEngine                  # imported here to avoid a circular import
+
+    # Anything that is not an engine is refused here, in the same way as in CpHSimulation. This
+    # happens before files are loaded into the force field and before the structure is built.
     engine = _checkedEngine(engine)
 
-    # Quantities or bare numbers at the door, before a file is loaded, and plain numbers from here on.
+    # The arguments can be Quantities or bare numbers. They are checked before a file is loaded. The
+    # lengths, the ionic strength and the pressure are plain numbers from here on.
     _checkNumbers(temperature=temperature, pressure=pressure, ionicStrength=ionicStrength, padding=padding, nonbondedCutoff=nonbondedCutoff,
                   timestep=timestep)
     padding = inUnit(padding, "nanometer", "padding")
@@ -191,8 +206,9 @@ def buildSolvatedModelCompound(
     pressure = inUnit(pressure, "bar", "pressure", optional=True)
     pinned = pinBoxAfterEquilibration and pressure is not None
     if pinned and equilibrationSteps < 1:
-        raise ValueError("pinBoxAfterEquilibration keeps the box at its mean volume over the equilibration, so it "
-                         "needs equilibrationSteps; without them it would keep the density that addSolvent packs.")
+        raise ValueError("pinBoxAfterEquilibration fixes the box at its mean volume during the equilibration, so "
+                         "it needs equilibrationSteps. Without them, the box would keep the density that "
+                         "addSolvent gives it.")
 
     for xml in extraForcefieldFiles:
         forcefield.loadFile(xml)
@@ -208,7 +224,9 @@ def buildSolvatedModelCompound(
         platform=platform, platformProperties=platformProperties, seed=seed, engine=engine)
 
 
-#: For numbers without a unit: the one that they are taken in, the lowest and the highest that can be meant, and what else a number beyond is likely to be in.
+#: The plausible ranges for numbers without a unit. Each entry contains the assumed unit, the lowest
+#: and the highest plausible value, and the unit that was probably meant if a number is outside of
+#: this range.
 _PLAUSIBLE = {
     "temperature": ("K", 200.0, 800.0, "degrees Celsius"),
     "pressure": ("bar", 0.0, 2.0e4, "Pa"),
@@ -220,36 +238,42 @@ _PLAUSIBLE = {
 
 
 def _checkNumbers(**values: Any) -> None:
-    """Refuse a number without a unit that can hardly be meant in the one that it is taken in. (One that comes with its unit is meant.)"""
+    """Refuse a number without a unit if it is not plausible in the assumed unit. A number with a
+    unit is always accepted."""
     for name, value in values.items():
         if name in _PLAUSIBLE and isinstance(value, (int, float)):
             unit, lowest, highest, other = _PLAUSIBLE[name]
             if not lowest <= value <= highest:
-                raise ValueError(f"{name} = {value:g}: a number without a unit is in {unit} here, and this can hardly be meant. Is it in {other}?")
+                raise ValueError(f"{name} = {value:g}: a number without a unit is in {unit} here, so this value "
+                                 f"is probably wrong. Is it in {other}?")
 
 
 def _waterBoxFor(forcefield: CpHForceField) -> str:
-    """The box of water with as many sites as the water of a force field, which is its template for a HOH."""
+    """Return the water box with as many sites as the water of a force field, which is its template
+    for HOH."""
     water = forcefield._templates.get("HOH")
     return "tip3p" if water is None else {4: "tip4pew", 5: "tip5p"}.get(len(water.atoms), "tip3p")
 
 
 @contextlib.contextmanager
 def _adviceOnWater(waterModel: str) -> Iterator[None]:
-    """What to do about water that OpenMM finds no template for. (It speaks of extra particles, or of another water that is a little like it.)"""
+    """Explain what to do if OpenMM finds no template for the water.
+
+    The original message of OpenMM only mentions extra particles, or another water that is similar."""
     try:
         yield
     except ValueError as error:
         if re.search(r"No template found for residue \d+ \(HOH\)", str(error)) is None:
             raise
-        raise ValueError(f"The force field has no template for the water that the box was filled with ({waterModel}). Give the file of a water model as well, "
-                         f"\"tip3p.xml\" with amber10-constph.xml and \"amber19/opc.xml\" with ff19SB-constph.xml, and leave waterModel= out: the box is then "
-                         f"filled with that water. (If its file has another name for it than HOH, name the box by the number of its sites: \"tip3p\" for three, "
-                         f"\"tip4pew\" for four, \"tip5p\" for five.)") from error
+        raise ValueError(f"The force field has no template for the water in the box ({waterModel}). Add the file "
+                         'of a water model, which is "tip3p.xml" for amber10-constph.xml and "amber19/opc.xml" '
+                         "for ff19SB-constph.xml, and leave out waterModel=. The box is then filled with this "
+                         "water. If the file does not use the name HOH for its water, set waterModel= by the "
+                         'number of sites: "tip3p" for three, "tip4pew" for four and "tip5p" for five.') from error
 
 
 def _structureIn(path: Any) -> Any:
-    """The structure in a file, PDB or mmCIF by its ending."""
+    """Return the structure in a PDB or mmCIF file. The ending of the name determines the format."""
     path = os.fspath(path)
     return app.PDBxFile(path) if path.lower().endswith((".cif", ".mmcif", ".pdbx")) else app.PDBFile(path)
 
@@ -257,27 +281,32 @@ def _structureIn(path: Any) -> Any:
 def _solvatedCompound(source: Any, forcefield: CpHForceField, *, residues: Any = None, termini: Any = False,
                      waterModel: Optional[str] = None, padding: Any = 1.2, ionicStrength: Any = 0.0, neutralize: bool = False,
                      positiveIon: str = "Na+", negativeIon: str = "Cl-", platform: Any = None) -> CpHModeller:
-    """The structure of a compound with its titratable hydrogens, in water: the first half of :func:`buildSolvatedModelCompound`."""
+    """Return the structure of a compound with its titratable hydrogens and with water.
+
+    This is the first half of :func:`buildSolvatedModelCompound`."""
     padding, ionicStrength = inUnit(padding, "nanometer", "padding"), inUnit(ionicStrength, "molar", "ionicStrength")
     waterModel = waterModel or _waterBoxFor(forcefield)
     modeller = CpHModeller(source.topology, source.positions)
-    # (in the first state of each site, for a force field whose sites have no model pKa yet as well)
+    # With pH=None each site is in its first state. This also works for a force field whose sites
+    # have no model pKa yet.
     modeller.addTitratableHydrogens(forcefield, residues=residues, termini=termini, pH=None, platform=platform)
-    # A model compound is built to be titrated. Without a site, calibrateReferenceEnergies would go
-    # through the structure and give back nothing for it, without a word.
+    # A model compound is built to be titrated, so it must have a site. Otherwise
+    # calibrateReferenceEnergies would process the structure and return no value for it, without any
+    # message.
     if not modeller.getTitrationSites():
         raise ValueError(
-            f"The model compound has no titration site: with residues={residues!r} and "
-            f"termini={termini!r} nothing in the structure titrates under this force field. A side "
-            f"chain inside a chain titrates when the force field has protonation states for its residue, "
-            f"and a chain terminus only when termini= asks for it.")
+            f"The model compound has no titration site. With residues={residues!r} and termini={termini!r}, "
+            "nothing in the structure titrates with this force field. A side chain inside a chain titrates if "
+            "the force field has protonation states for its residue. A chain terminus titrates only if it is "
+            "selected with termini=.")
     with _adviceOnWater(waterModel):
         modeller.addSolvent(
             forcefield, model=waterModel, padding=padding * u.nanometers,
             ionicStrength=ionicStrength * u.molar, neutralize=neutralize,
             positiveIon=positiveIon, negativeIon=negativeIon,
         )
-        # (Up to OpenMM 8.5 addSolvent finds this out. From 8.6 on it is only found when the System is built.)
+        # Up to OpenMM 8.5, addSolvent finds this error. From OpenMM 8.6 on, it is only found when
+        # the System is built.
         for residue in forcefield.getUnmatchedResidues(modeller.topology):
             if residue.name == "HOH":
                 raise ValueError(f"No template found for residue {residue.index} (HOH)")
@@ -290,8 +319,10 @@ def _simulationOf(modeller: CpHModeller, forcefield: CpHForceField, *, nonbonded
                  pressure: Optional[float] = None, barostatInterval: int = 25, equilibrationSteps: int = 0, pinned: bool = False,
                  moveSet: Any = None, referenceEnergies: Any = None, platform: Any = None, platformProperties: Any = None,
                  seed: Optional[int] = None, engine: Any = None) -> "CpHSimulation":
-    """A compound in its box as a simulation that is ready to be sampled: the second half of :func:`buildSolvatedModelCompound`."""
-    from ..cphsimulation import CpHSimulation                   # local: no top-level cphsimulation cycle
+    """Return the simulation of a compound in its box, ready to be sampled.
+
+    This is the second half of :func:`buildSolvatedModelCompound`."""
+    from ..cphsimulation import CpHSimulation                   # imported here to avoid a circular import
 
     system = forcefield.createSystem(
         modeller.topology, nonbondedMethod=app.PME,
@@ -299,20 +330,21 @@ def _simulationOf(modeller: CpHModeller, forcefield: CpHForceField, *, nonbonded
         constraints=constraints, rigidWater=rigidWater,
     )
 
-    # The barostat has to be on the System BEFORE the Context is built, and it is added here
-    # rather than left to the caller because the density it fixes is not a detail: Modeller's
-    # addSolvent under-packs the box by several percent, which is worth 4.6 kJ/mol (0.8 pKa
-    # units) in the Delta G_ref of cysteine. It stays out
-    # of every NCMC switch -- the switching propagator omits addUpdateContextState and
-    # protonica.ncmc.suspendBarostats pins the frequency to zero for the duration -- so the
-    # switch remains the fixed-volume, volume-preserving map the work accounting assumes.
+    # The barostat must be in the System before the Context is built. It is added here and not left
+    # to the caller, because the density matters. The addSolvent method of Modeller packs the box
+    # several percent too loosely, and this changes the Delta G_ref of cysteine by 4.6 kJ/mol (0.8
+    # pKa units). The barostat does not act during an NCMC switch. The switching propagator has no
+    # addUpdateContextState, and protonica.ncmc.suspendBarostats sets the frequency to zero for the
+    # duration of the switch. The switch is therefore still a volume-preserving map at fixed volume,
+    # as the calculation of the work assumes.
     #
-    # Sampling the lambda windows at constant pressure rather than pinning the box afterwards is
-    # deliberate. For a volume-preserving switch drawn from the isothermal-isobaric ensemble the
-    # fluctuation theorem still holds exactly: conditioning on V gives
-    # P_f(W|V)/P_r(-W|V) = exp[beta(W - dF(V))], the volume distributions of the two end states
-    # satisfy P_A(V)/P_B(V) = exp[beta dF(V)] exp[-beta dG], and the dF(V) cancel to leave
-    # P_f(W)/P_r(-W) = exp[beta(W - dG)]. What comes out is the constant-pressure free energy.
+    # The lambda windows are sampled at constant pressure on purpose, and the box is not pinned by
+    # default. The fluctuation theorem is still exact for a volume-preserving switch that starts
+    # from the isothermal-isobaric ensemble:
+    # - At a given volume V, P_f(W|V)/P_r(-W|V) = exp[beta(W - dF(V))].
+    # - For the volumes of the two end states, P_A(V)/P_B(V) = exp[beta dF(V)] exp[-beta dG].
+    # - The terms with dF(V) cancel, which leaves P_f(W)/P_r(-W) = exp[beta(W - dG)].
+    # The result is the free energy at constant pressure.
     barostat = None
     if pressure is not None:
         barostat = mm.MonteCarloBarostat(pressure * u.bar, temperature, barostatInterval)
@@ -333,8 +365,8 @@ def _simulationOf(modeller: CpHModeller, forcefield: CpHForceField, *, nonbonded
     if minimize:
         simulation.minimizeEnergy(maxIterations=minimizeIterations)
     simulation.context.setVelocitiesToTemperature(temperature, simulation.random.randrange(1, 2**31))
-    # Relax the density ONCE here, so every lambda window starts from the same equilibrated box
-    # rather than each one paying its own transient.
+    # The density is relaxed once here. Every lambda window then starts from the same equilibrated
+    # box and does not have to relax it again.
     if pinned:
         _equilibrateAndPin(simulation, barostat, equilibrationSteps)
     elif equilibrationSteps:
@@ -344,12 +376,12 @@ def _simulationOf(modeller: CpHModeller, forcefield: CpHForceField, *, nonbonded
 
 def _equilibrateAndPin(simulation: "CpHSimulation", barostat: mm.MonteCarloBarostat, steps: int) -> None:
     """
-    Run ``steps`` of dynamics at constant pressure, set the box to its mean volume over the second
-    half of them, and switch the ``barostat`` off.
+    Run ``steps`` steps at constant pressure, set the box to its mean volume over the second half of
+    them, and switch the ``barostat`` off.
 
-    The volume at the last step would not do: it is one draw from a distribution that is 1.3 % wide
-    in the box of a compound. The box is scaled as the barostat scales it, with every molecule moved
-    as a whole.
+    The volume at the last step is not suitable, because it is a single value from a distribution
+    that is 1.3 % wide in the box of a compound. The box is scaled in the same way as by the
+    barostat, with every molecule moved as a whole.
     """
     context = simulation.context
     simulation.step(steps - steps // 2)
@@ -367,14 +399,15 @@ def _equilibrateAndPin(simulation: "CpHSimulation", barostat: mm.MonteCarloBaros
     vectors = state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(u.nanometer)
     context.setPeriodicBoxVectors(*(scale * vectors * u.nanometer))
     context.setPositions(positions * u.nanometer)
-    # Frequency zero takes effect on the live Context, exactly as protonica.ncmc.suspendBarostats
-    # relies on.
+    # A frequency of zero takes effect in the existing Context. protonica.ncmc.suspendBarostats
+    # relies on this as well.
     barostat.setFrequency(0)
 
 
 _BUNDLED_COMPOUNDS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "pdbs")
 
-#: The compounds of the terminal families of ff19SB: alanine pentapeptides with the residue at the end that titrates and the other end capped.
+#: The compounds for the terminal families of ff19SB. They are alanine pentapeptides that have the
+#: residue of the family at the end that titrates. The other end is capped.
 _TERMINAL_COMPOUNDS = {
     "NTERM": "H-AAAAA-NH2.pdb", "NTERM_GLY": "H-GAAAA-NH2.pdb", "NTERM_PRO": "H-PAAAA-NH2.pdb",
     "CTERM": "Ac-AAAAA-OH.pdb", "CTERM_GLY": "Ac-AAAAG-OH.pdb", "CTERM_PRO": "Ac-AAAAP-OH.pdb",
@@ -384,27 +417,30 @@ _TERMINAL_COMPOUNDS = {
 def discoverModelCompounds(directory: Optional[str] = None,
                              pattern: str = "ACE-*-NME.pdb", termini: bool = False) -> Dict[str, str]:
     """
-    Find capped model-compound structures in a directory, keyed by residue name.
+    Find the structures of capped model compounds in a directory and return their paths by residue
+    name.
 
-    Matches ``ACE-<NAME>-NME.pdb`` files and returns ``{NAME: path}`` (e.g. ``ACE-ASP-NME.pdb``
-    -> ``"ASP"``). These carry standard residue names; the modeller maps them to the
-    constant-pH names (ASP -> AS4, HIS -> HIP, ...) when it makes the site.
+    A file ``ACE-<NAME>-NME.pdb`` is returned as ``{NAME: path}``. For example, the name for
+    ``ACE-ASP-NME.pdb`` is ``"ASP"``. The structures contain standard residue names. The modeller
+    changes them to the constant-pH names (ASP to AS4, HIS to HIP, ...) when it creates the site.
 
     Parameters
     ----------
     directory : str, optional
-        Directory to search. Defaults to the capped model compounds bundled with Protonica
-        (``protonica/data/pdbs``).
+        The directory to search. The default is the one with the capped model compounds that come
+        with Protonica (``protonica/data/pdbs``).
     pattern : str, optional
-        Glob pattern for the capped model compounds (default ``"ACE-*-NME.pdb"``).
+        The glob pattern for the capped model compounds. The default is ``"ACE-*-NME.pdb"``.
     termini : bool, default=False
-        Add the six compounds that Protonica has for the ends of a chain, by the names of the
-        families in ff19SB (``"NTERM"``, ``"CTERM_PRO"``). They titrate with ``termini=True``.
+        Also return the six compounds that Protonica has for the ends of a chain. Their names are
+        those of the families in ff19SB (e.g. ``"NTERM"``, ``"CTERM_PRO"``). They are titrated with
+        ``termini=True``.
 
     Returns
     -------
     dict
-        ``{residueName: structure_path}``, sorted by name.
+        ``{residueName: structure_path}``, sorted by name. With ``termini=True`` the compounds for
+        the ends of a chain come last.
     """
     if directory is None:
         directory = _BUNDLED_COMPOUNDS
@@ -423,31 +459,37 @@ def discoverModelCompounds(directory: Optional[str] = None,
 
 def _checkedPKas(pKas: Optional[Mapping[str, Any]], forcefieldFiles: Sequence[str] = ()) -> Dict[str, Any]:
     """
-    ``pKas=`` as a dict. A name that a residue has in structures, and its site not, is refused, and so is one that no site of a force field goes by: nobody
-    would look for it.
+    Return ``pKas=`` as a dict, and refuse the names that cannot be used.
+
+    A name is refused if structures use it for a residue but its site has a different one. A name is
+    also refused if no site of the force field has it, because its value would never be used.
     """
     for residue in pKas or {}:
         key = TITRATABLE_NAME_MAP.get(residue, residue)
         if key != residue:
-            raise ValueError(f"pKas= goes by the keys of the titration sites, and that of {residue} is {key}.")
+            raise ValueError(f"The keys of pKas= must be the keys of the titration sites. The key of {residue} is "
+                             f"{key}.")
     if pKas and forcefieldFiles:
         forcefield = CpHForceField(*forcefieldFiles)
         known = dict.fromkeys(forcefield.getResidueFamily(name) or name for name in forcefield.listTitratableResidues())
         strange = [residue for residue in pKas if residue not in known]
         if strange:
-            raise ValueError(f"pKas= names {', '.join(strange)}, and the sites of this force field go by {', '.join(known)}.")
+            raise ValueError(f"pKas= contains {', '.join(strange)}, but the sites of this force field have the "
+                             f"keys {', '.join(known)}.")
     return dict(pKas or {})
 
 
 def _tellStrangePKas(pKas: Mapping[str, Any], keys: Iterable[str], stacklevel: int = 3) -> None:
-    """Warn of a pKa that no site has taken."""
+    """Warn about pKa values that no site has used."""
     strange = [residue for residue in pKas if residue not in keys]
     if strange:
-        warnings.warn(f"pKas= names {', '.join(strange)}, and the sites of the structures go by {', '.join(keys)}.", UserWarning, stacklevel=stacklevel)
+        warnings.warn(f"pKas= contains {', '.join(strange)}, but the sites of the structures have the keys "
+                      f"{', '.join(keys)}.", UserWarning, stacklevel=stacklevel)
 
 
 def _setPKas(simulation: "CpHSimulation", pKas: Mapping[str, Any]) -> None:
-    """Give a simulation the model pKa of those residues that are among its sites: a number for each, or ``{proton: number}``."""
+    """Set the model pKa of the residues that are among the sites of a simulation. Each value is a
+    number or ``{proton: number}``."""
     keys = {site.referenceKey for site in simulation.titrationSites}
     for residue, own in pKas.items():
         if residue in keys:
@@ -456,7 +498,8 @@ def _setPKas(simulation: "CpHSimulation", pKas: Mapping[str, Any]) -> None:
 
 
 def _structureToDict(topology: app.Topology, positions: Any) -> Dict[str, Any]:
-    """A structure in terms that JSON has, with every name, number and bond as it is."""
+    """Convert a structure to types that JSON supports. All names, numbers and bonds are kept as
+    they are."""
     residues = {residue: index for index, residue in enumerate(topology.residues())}
     box = topology.getPeriodicBoxVectors()
     return {
@@ -472,7 +515,7 @@ def _structureToDict(topology: app.Topology, positions: Any) -> Dict[str, Any]:
 
 
 def _structureFromDict(record: Dict[str, Any]) -> CpHModeller:
-    """The structure of a :func:`_structureToDict`."""
+    """Return the structure from a dict that :func:`_structureToDict` has made."""
     topology = app.Topology()
     chains = [topology.addChain(id) for id in record["chains"]]
     residues = [topology.addResidue(name, chains[chain], id, insertionCode) for chain, name, id, insertionCode in record["residues"]]

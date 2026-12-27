@@ -1,23 +1,24 @@
 """
-Review tests for the segment order of the NCMC switch, complementing ``test_segment_order.py``.
+Review tests for the segment order of the NCMC switch, in addition to ``test_segment_order.py``.
 
-These pin what the first round of tests left open:
+They check what the other file leaves open:
 
-- the round trip with the per-DOF freeze mask in force (the production arrangement: the titrating
-  residue pinned, the surroundings relaxing), on the host-driven and the on-device path;
-- the host-driven loop and the on-device program agreeing with the mask on, under either order;
-- chaining armed pieces (``armNCMCSwitch`` / ``step``, as a driver of one's own may do):
-  two pieces reproduce one switch under either order, and the chain stays its own time reversal
-  under the symmetric order;
-- the on-device work after the structural integrator has moved the atoms, with no
-  ``Context.setParameter`` in between (no stale cached energy);
-- a legacy on-device program without the ``ncmc_symmetric`` marker reads as perturb-first, is
-  refused by a symmetric driver, and runs identically to the current perturb-first program;
-- the first law for the bookkeeping: the change of the total energy over a switch is the protocol
-  work up to the shadow work of the integrator, under either order;
-- Crooks/Jarzynski consistency of the default switch sampled from equilibrium on a cheap system;
+- the round trip with the per-DOF freeze mask on, as in production, where the titrating residue is
+  frozen and the surroundings relax, both with the host loop and on the device,
+- the agreement of the host loop and the on-device program with the mask on, for either order,
+- chained armed pieces (``armNCMCSwitch`` / ``step``, as a user-written driver may do). Two pieces
+  reproduce one switch for either order, and with the symmetric order the chain remains its own time
+  reversal,
+- the on-device work after the structural integrator has moved the atoms, without a
+  ``Context.setParameter`` in between, so that no old cached energy is used,
+- a legacy on-device program without the ``ncmc_symmetric`` marker. It is read as perturb-first, a
+  symmetric driver refuses it, and it runs exactly like the current perturb-first program,
+- the first law, by which the change of the total energy over a switch equals the protocol work up
+  to the shadow work of the integrator, for either order,
+- the Crooks and Jarzynski consistency of the default switch sampled from equilibrium on a cheap
+  system,
 - a live ``CpHSimulation`` titration with the default order on a system with constraints, and the
-  round trip of its own move (freeze mask set by the simulation, program built by the simulation).
+  round trip of its own move, with the freeze mask and the program set up by the simulation.
 """
 import numpy as np
 import pytest
@@ -63,12 +64,13 @@ _KT = (u.MOLAR_GAS_CONSTANT_R * 300 * u.kelvin).value_in_unit(_KJ)
 
 
 # ---------------------------------------------------------------------------
-# A cluster: a rigid titrating diatomic in a shell of charged Lennard-Jones particles, one of them a
-# rigid pair, all held together by a harmonic confinement. Nonperiodic, double precision.
+# A cluster with a rigid titrating diatomic in a shell of charged Lennard-Jones particles, one of
+# them a rigid pair, all kept together by a harmonic confinement. Nonperiodic, double precision.
 # ---------------------------------------------------------------------------
 
 def _site(dq):
-    """Two states: the diatomic's dipole shrinks by ``dq`` on each atom in state 1."""
+    """Return a site with two states, where state 1 shrinks the dipole of the diatomic by ``dq`` on
+    each atom."""
     return TitrationSite(residueIndex=0, residueName="T", currentState=0, protonationStates=[
         ProtonationState(atoms=[Atom("A", 0, NonBondedParams(0.5, 0.3, 0.4)),
                                 Atom("B", 1, NonBondedParams(-0.5, 0.3, 0.4))], protonCount=1),
@@ -80,8 +82,10 @@ def _site(dq):
 def _cluster(dq=0.4, n_solvent=8, stepsPerSegment=None, segmentOrder=SEGMENT_ORDER_SYMMETRIC,
              vv_dt_fs=1.0, friction=5.0, seed=5):
     """
-    Returns ``(system, site, lambdas, compound, context)``. ``stepsPerSegment=None`` gives the plain
-    propagator (the host-driven loop); otherwise the on-device program for that segment and order.
+    Return ``(system, site, lambdas, compound, context)``.
+
+    With ``stepsPerSegment=None`` the propagator is the plain one, for the host loop. Otherwise it
+    is the on-device program for that segment length and order.
     """
     rng = np.random.RandomState(3)
     site = _site(dq)
@@ -118,9 +122,9 @@ def _cluster(dq=0.4, n_solvent=8, stepsPerSegment=None, segmentOrder=SEGMENT_ORD
     else:
         compound = createCpHMDIntegrator(titrationSites=[site], stepsPerSegment=stepsPerSegment,
                                          segmentOrder=segmentOrder, **kwargs)
-    # The Reference platform serves every integrator from one random-number generator, which each
-    # stochastic integrator reseeds when the context is created, and a seed of zero means a fresh
-    # random one; so every sub-integrator gets a fixed seed here, before the context exists.
+    # The Reference platform uses one random-number generator for all integrators. Each stochastic
+    # integrator reseeds it when the context is created, and a seed of zero means a new random seed.
+    # Every sub-integrator therefore gets a fixed seed here, before the context exists.
     for i in range(compound.getNumIntegrators()):
         setter = getattr(compound.getIntegrator(i), "setRandomNumberSeed", None)
         if setter is not None:
@@ -153,7 +157,8 @@ def _move(context, compound, lambdas, stepsPerSegment, numSegments, segmentOrder
 
 
 def _reverse(context, move):
-    """The momentum reversal of the structural (leapfrog) integrator's state, in place, projected."""
+    """Reverse the momenta of the state of the structural (leapfrog) integrator in place, with
+    projection."""
     md = move.compoundIntegrator.getIntegrator(MD_INTEGRATOR_INDEX)
     v = context.getState(getVelocities=True).getVelocities(asNumpy=True)
     context.setVelocities(leapfrogReversedVelocities(context, v, md.getStepSize(),
@@ -162,7 +167,8 @@ def _reverse(context, move):
 
 
 def _reversed_velocities(context, move):
-    """The reversal of the context's velocities where it stands, leaving the context as it is."""
+    """Return the reversed velocities of the context at its current state, without changing the
+    context."""
     v = context.getState(getVelocities=True).getVelocities(asNumpy=True)
     _reverse(context, move)
     reversed_v = _phase(context)[1]
@@ -172,9 +178,11 @@ def _reversed_velocities(context, move):
 
 def _round_trip(move, context):
     """
-    Forward 0 -> 1 kept, momentum reversal, reverse 1 -> 0 kept, in the structural integrator's
-    variables (the switch converts its half-step velocities at both ends); returns
-    (dx, dv, W_F + W_R, x0, x2), dv against the reversal of the start.
+    Run a round trip and return ``(dx, dv, W_F + W_R, x0, x2)``.
+
+    The round trip is a kept forward switch 0 -> 1, a momentum reversal and a kept reverse switch 1
+    -> 0. It is done in the variables of the structural integrator, because the switch converts its
+    half-step velocities at both ends. ``dv`` is measured against the reversal of the start.
     """
     x0, v0 = _phase(context)
     target = _reversed_velocities(context, move)
@@ -197,9 +205,9 @@ def _round_trip(move, context):
 @pytest.mark.parametrize("on_device", [False, True])
 @pytest.mark.parametrize("segmentOrder", SEGMENT_ORDERS)
 def test_round_trip_with_the_freeze_mask(on_device, segmentOrder):
-    # The production arrangement: the titrating residue (and one solvent particle) pinned by the
-    # per-DOF mask while the rest relaxes. The pinned atoms never move under either order; the
-    # round trip is exact only under the symmetric order.
+    # As in production, the titrating residue and one solvent particle are frozen by the per-DOF
+    # mask while the rest relaxes. The frozen atoms never move with either order. The round trip is
+    # exact only with the symmetric order.
     frozen = (0, 1, 4)
     stepsPerSegment, numSegments = 6, 5
     system, site, lambdas, compound, context = _cluster(
@@ -207,7 +215,7 @@ def test_round_trip_with_the_freeze_mask(on_device, segmentOrder):
     setFrozenAtoms(compound.getIntegrator(NCMC_INTEGRATOR_INDEX), frozen, system.getNumParticles())
     move = _move(context, compound, lambdas, stepsPerSegment, numSegments, segmentOrder)
     dx, dv, dw, x0, x2 = _round_trip(move, context)
-    assert np.array_equal(x2[list(frozen)], x0[list(frozen)])          # pinned atoms: not a bit
+    assert np.array_equal(x2[list(frozen)], x0[list(frozen)])          # frozen atoms have not moved by a bit
     if segmentOrder == SEGMENT_ORDER_SYMMETRIC:
         assert dx < 1e-12 and dv < 1e-10 and abs(dw) < 1e-9
     else:
@@ -237,8 +245,11 @@ def test_host_and_device_paths_agree_with_the_freeze_mask(segmentOrder):
 
 def _chained_switch(context, compound, lambdas, pieces, fromState, toState):
     """
-    ``pieces``: fractions of the edge, in order, each with its segment count. Arm, step, read the
-    work, and arm again from where the globals stand.
+    Run one switch in pieces and return the work.
+
+    ``pieces`` lists fractions of the edge in order, each with its number of segments. For each
+    piece the propagator is armed, stepped and read, and the next one starts from the current values
+    of the globals.
     """
     propagator = compound.getIntegrator(NCMC_INTEGRATOR_INDEX)
     edge = lambdas.edge(0, fromState, toState)
@@ -259,9 +270,9 @@ def _chained_switch(context, compound, lambdas, pieces, fromState, toState):
 
 
 @pytest.mark.parametrize("segmentOrder", SEGMENT_ORDERS)
-def test_two_armed_pieces_reproduce_one_switch(segmentOrder):
-    # A piece boundary falls between two segments, so a chain of pieces IS the single switch under
-    # either order: same work, same end point.
+def test_two_chained_pieces_match_one_switch(segmentOrder):
+    # The boundary between pieces falls between two segments, so a chain of pieces IS the single
+    # switch for either order, with the same work and end point.
     results = []
     for pieces in (((1.0, 8),), ((0.5, 4), (0.5, 4))):
         system, site, lambdas, compound, context = _cluster(stepsPerSegment=6, segmentOrder=segmentOrder)
@@ -273,11 +284,10 @@ def test_two_armed_pieces_reproduce_one_switch(segmentOrder):
     assert np.allclose(results[0][2], results[1][2], atol=1e-10)
 
 
-def test_chained_symmetric_pieces_are_their_own_time_reversal():
-    # A time-symmetric arrangement of pieces (equal pieces here) under the symmetric segment order
-    # is a palindrome as a whole, so the chained forward switch, momentum flip, chained reverse
-    # switch returns to the start -- the property protocol_scan.py's symmetric-in-time family
-    # relies on.
+def test_chained_symmetric_pieces_are_reversible():
+    # Pieces that are symmetric in time, here equal ones, form a palindrome under the symmetric
+    # segment order. The chained forward switch, momentum flip and chained reverse switch therefore
+    # return to the start. The symmetric-in-time family of protocol_scan.py relies on this.
     system, site, lambdas, compound, context = _cluster(stepsPerSegment=6)
     x0, v0 = _phase(context)
     work_f = _chained_switch(context, compound, lambdas, ((0.25, 2), (0.5, 4), (0.25, 2)), 0, 1)
@@ -295,11 +305,11 @@ def test_chained_symmetric_pieces_are_their_own_time_reversal():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("segmentOrder", SEGMENT_ORDERS)
-def test_on_device_work_is_evaluated_at_the_current_coordinates_after_md(segmentOrder):
-    # stepsPerSegment = 0 and one segment: the work is U(1, x) - U(0, x) at the CURRENT x. After a
-    # first switch has primed the program's cached energy, the Langevin integrator (index 0) moves
-    # the atoms; the next switch is armed and stepped with no Context.setParameter in between, and
-    # must still see the new coordinates.
+def test_on_device_work_uses_coordinates_after_md(segmentOrder):
+    # With stepsPerSegment = 0 and one segment the work is U(1, x) - U(0, x) at the CURRENT x. A
+    # first switch fills the cached energy of the program. Then the Langevin integrator (index 0)
+    # moves the atoms. The next switch is armed and stepped without a Context.setParameter in
+    # between, and it must still see the new coordinates.
     system, site, lambdas, compound, context = _cluster(stepsPerSegment=0, segmentOrder=segmentOrder)
     propagator = compound.getIntegrator(NCMC_INTEGRATOR_INDEX)
     edge = lambdas.edge(0, 0, 1)
@@ -323,7 +333,7 @@ def test_on_device_work_is_evaluated_at_the_current_coordinates_after_md(segment
             context.setParameter(name, start)
         return work
 
-    first = device_W()                                   # primes the cached energy at x_0
+    first = device_W()                                   # fills the cached energy at x_0
     compound.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
     compound.step(200)
     second = device_W()
@@ -336,7 +346,8 @@ def test_on_device_work_is_evaluated_at_the_current_coordinates_after_md(segment
 # ---------------------------------------------------------------------------
 
 def _legacy_perturb_first_propagator(lambdas, stepsPerSegment, dt=1.0 * u.femtosecond):
-    """The on-device program as the original code wrote it: no ``ncmc_symmetric`` global."""
+    """Return the on-device program as the original code wrote it, without the ``ncmc_symmetric``
+    global."""
     integrator = mm.CustomIntegrator(dt)
     integrator.setConstraintTolerance(_TOL)
     integrator.addPerDofVariable(NCMC_MOBILE_VARIABLE, 1.0)
@@ -365,7 +376,7 @@ def _legacy_perturb_first_propagator(lambdas, stepsPerSegment, dt=1.0 * u.femtos
     return integrator
 
 
-def test_legacy_program_without_the_marker_is_perturb_first_and_still_runs():
+def test_program_without_order_marker_runs_as_perturb_first():
     system, site, lambdas, compound, context = _cluster(stepsPerSegment=5,
                                                         segmentOrder=SEGMENT_ORDER_PERTURB_FIRST)
     # The current perturb-first program, as the reference.
@@ -390,11 +401,11 @@ def test_legacy_program_without_the_marker_is_perturb_first_and_still_runs():
     context2.setPositions(x0 * _NM)
     context2.setVelocities(v0 * _NMPS)
     lambdas.setStateVector(context2, [0])
-    # A driver asking for the (default) symmetric order refuses it loudly ...
+    # A driver that asks for the symmetric order, which is the default, raises an error ...
     with pytest.raises(ValueError, match="segmentOrder"):
         _move(context2, legacy, lambdas, 5, 4, SEGMENT_ORDER_SYMMETRIC).run(
             Proposal(sites=[0], oldStates=[0], newStates=[1]))
-    # ... and the failed attempt left the Context on the old-state vertex with x0 intact.
+    # ... and the failed attempt leaves the Context at the old state with x0 unchanged.
     assert lambdas.vertex(0, 0) == {name: context2.getParameter(name) for name in lambdas.names()}
     assert np.array_equal(_phase(context2)[0], x0)
     # A perturb-first driver runs it, and it is the same switch as the current perturb-first program.
@@ -410,16 +421,18 @@ def test_legacy_program_without_the_marker_is_perturb_first_and_still_runs():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("segmentOrder", SEGMENT_ORDERS)
-def test_total_energy_change_is_the_protocol_work_up_to_shadow_work(segmentOrder):
-    # Only the perturbations change H; the propagation conserves it up to the O(dt^2) shadow work.
-    # The two energy reads of a segment must therefore straddle nothing but the parameter change,
-    # or H(end) - H(start) would drift away from W by a whole propagation block's worth.
+def test_total_energy_change_matches_work_within_shadow_work(segmentOrder):
+    # Only the perturbations change H. The propagation conserves it up to the shadow work of order
+    # dt^2. Nothing but the parameter change may therefore lie between the two energy reads of a
+    # segment. Otherwise H(end) - H(start) would differ from W by the contribution of a whole
+    # propagation block.
     system, site, lambdas, compound, context = _cluster(stepsPerSegment=8, segmentOrder=segmentOrder)
     compound.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
     compound.step(300)
     move = _move(context, compound, lambdas, 8, 6, segmentOrder)
-    # H at the switch's own synchronous velocities: at the start the structural integrator's half-step
-    # velocity converted and projected, as the move starts the switch; at the end the switch's own
+    # H is computed with the synchronous velocities of the switch. At the start these are the
+    # converted and projected half-step velocities of the structural integrator, as at the start of
+    # a move. At the end they are those of the switch
     masses = np.array([system.getParticleMass(i).value_in_unit(u.dalton) for i in range(system.getNumParticles())])
     def h(velocities):
         kinetic = 0.5 * float((masses[:, None] * velocities ** 2).sum())
@@ -456,7 +469,7 @@ def _equilibrium_works(dq, fromState, toState, numSamples, md_steps, stepsPerSeg
         cached = cacheState(context)
         work, _ = move.run(Proposal(sites=[0], oldStates=[fromState], newStates=[toState]))
         works.append(work.value_in_unit(_KJ))
-        restoreState(context, cached)                                # Crooks sampling: no acceptance
+        restoreState(context, cached)                                # Crooks sampling without an acceptance step
         lambdas.setStateVector(context, [fromState])
     return np.array(works)
 
@@ -469,9 +482,11 @@ def _jarzynski(works):
 
 def _block_bootstrap_sigma(works_f, works_r, block, n_boot, rng):
     """
-    Standard error of J(W_F) + J(W_R), the Jarzynski estimates of dF from the two directions, by a
-    block bootstrap: the works are consecutive samples of one chain and stay correlated over several
-    samples, which an independent-sample bootstrap would ignore.
+    Return the standard error of J(W_F) + J(W_R) from a block bootstrap.
+
+    J is the Jarzynski estimate of dF from one direction. The works are consecutive samples of one
+    chain and stay correlated over several samples. A bootstrap of independent samples would ignore
+    this.
     """
     def resample(works):
         n_blocks = len(works) // block
@@ -480,7 +495,8 @@ def _block_bootstrap_sigma(works_f, works_r, block, n_boot, rng):
 
 
 def _bar(works_f, works_r):
-    """Bennett's acceptance ratio, equal sample sizes, by bisection on its self-consistency equation."""
+    """Return Bennett's acceptance ratio for equal sample sizes, by bisection on its
+    self-consistency equation."""
     def residual(dF):
         return (np.mean(1.0 / (1.0 + np.exp(np.clip((works_f - dF) / _KT, -500, 500))))
                 - np.mean(1.0 / (1.0 + np.exp(np.clip((works_r + dF) / _KT, -500, 500)))))
@@ -494,13 +510,13 @@ def _bar(works_f, works_r):
     return 0.5 * (lo + hi)
 
 
-def test_default_switch_is_crooks_consistent_on_the_cluster():
-    # Forward and reverse switches sampled from the two equilibria (the protonation state restored
-    # after every switch) must agree on the free-energy difference: Jarzynski in either direction
-    # and BAR within the statistical error, and the second law in both directions. A small charge
-    # change keeps the work spread below kT so that the exponential averages are well conditioned;
-    # 1 ps of Langevin dynamics between samples leaves them correlated over a few samples, which the
-    # block bootstrap of the error accounts for.
+def test_default_switch_obeys_crooks_theorem():
+    # Forward and reverse switches are sampled from the two equilibria, and the protonation state is
+    # restored after every switch. They must agree on the free-energy difference. Jarzynski in
+    # either direction and BAR must match within the statistical error, and the second law must hold
+    # in both directions. A small charge change keeps the spread of the work below kT, so that the
+    # exponential averages are well conditioned. With 1 ps of Langevin dynamics between samples they
+    # stay correlated over a few samples, which the block bootstrap of the error accounts for.
     n, dq = 300, 0.06
     works_f = _equilibrium_works(dq, 0, 1, n, 1000, 4, 4, seed=21)
     works_r = _equilibrium_works(dq, 1, 0, n, 1000, 4, 4, seed=22)
@@ -519,9 +535,11 @@ def test_default_switch_is_crooks_consistent_on_the_cluster():
 
 def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4, seed=None, freeze=None):
     """
-    A titratable 'AS4' residue (two atoms, rigid) in a confined cluster of rigid three-site
-    'HOH' molecules. Everything moves during a switch, with RATTLE on the constraints; with
-    freeze='solute' CpHSimulation pins the residue, and the waters alone relax.
+    Return a confined cluster with a rigid titratable 'AS4' residue of two atoms and rigid
+    three-site 'HOH' molecules.
+
+    Everything moves during a switch, with RATTLE on the constraints. With freeze='solute'
+    CpHSimulation freezes the residue, and only the waters relax.
     """
     system = mm.System()
     nb = mm.NonbondedForce()
@@ -536,8 +554,8 @@ def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4, seed=N
         system.addParticle(12.0)
         nb.addParticle(0.0, 0.3, 0.5)
     system.addConstraint(0, 1, 0.1)
-    # The waters sit on the six octahedral directions, 0.5 nm out, each with its hydrogens pointing
-    # along two tangents, so no two molecules overlap; the energy is minimized below anyway.
+    # The waters are placed 0.5 nm out in the six octahedral directions, each with its hydrogens
+    # along two tangents, so that no two molecules overlap. The energy is minimized below anyway.
     directions = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
     for i in range(n_waters):
         hoh = top.addResidue("HOH", chain, id=str(i + 2))
@@ -585,15 +603,15 @@ def _live_simulation(n_waters=6, perturbationSteps=3, propagationSteps=4, seed=N
     return sim, site
 
 
-@pytest.mark.parametrize("freeze, held", [(None, set()), ("solute", {0, 1})])          # (AS4 is all of the solute)
+@pytest.mark.parametrize("freeze, held", [(None, set()), ("solute", {0, 1})])          # AS4 is the whole solute
 def test_live_cphsimulation_titrates_with_the_default_order_and_constraints(freeze, held):
     sim, site = _live_simulation(seed=4321, freeze=freeze)
     switch = ncmcOnDeviceSwitch(sim.compoundIntegrator.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert switch.segmentOrder == SEGMENT_ORDER_SYMMETRIC and switch.stepsPerSegment == 4
     assert set(sim.frozenAtoms or ()) == held
-    # A pH at which the site is undecided: the chemical bias of 0 -> 1 (one proton gained) is
-    # ln10*RT*(pH - pKa) + dG_ref, so the pH is chosen to cancel the instantaneous energy change
-    # of the move at the starting configuration, leaving the sweeps to accept and reject by the work.
+    # The pH is chosen so that the site is undecided. The chemical bias of 0 -> 1 (one proton
+    # gained) is ln10*RT*(pH - pKa) + dG_ref. This pH cancels the instantaneous energy change of the
+    # move at the starting configuration, so the sweeps accept and reject based on the work.
     from protonica.titration import protonationBias
     manager = sim.titration
     proposal = Proposal(sites=[0], oldStates=[0], newStates=[1])
@@ -609,7 +627,7 @@ def test_live_cphsimulation_titrates_with_the_default_order_and_constraints(free
     sim.run(10 * 25)                                                    # ten sweeps, 25 steps apart
     assert manager.numAttempts >= 3                                     # switches really ran
     assert sim.context.getStepCount() == 10 * 25                       # the switch left no steps on the clock
-    # The Context sits exactly on the vertex of the state the bookkeeping says it is in.
+    # The Context is exactly at the state that the bookkeeping reports.
     state = sim.protonation.getStateVector()[0]
     assert {name: sim.context.getParameter(name) for name in sim._lambdas.names()} == sim._lambdas.vertex(0, state)
     # The constraints survived the switches.
@@ -622,28 +640,28 @@ def test_live_cphsimulation_titrates_with_the_default_order_and_constraints(free
 
 
 @pytest.mark.parametrize("freeze", [None, "solute"])
-def test_cphsimulation_move_round_trip_is_exact_with_its_own_mask_and_program(freeze):
-    # The production object graph end to end: the program CpHSimulation built (symmetric, on the
-    # device), the mask it set (nothing, or the titrating residue pinned), rigid solvent under RATTLE.
+def test_cphsimulation_move_round_trip_is_exact(freeze):
+    # The whole production setup, with the symmetric on-device program built by CpHSimulation, the
+    # mask it sets (nothing, or the frozen titrating residue) and rigid solvent under RATTLE.
     sim, site = _live_simulation(propagationSteps=6, perturbationSteps=4, freeze=freeze)
     sim.pH = 4.0
     sim.compoundIntegrator.setCurrentIntegrator(MD_INTEGRATOR_INDEX)
     sim.compoundIntegrator.step(100)
-    # Start on the constraint manifold (see the next test for what happens otherwise).
+    # Start on the constraint manifold (the next test shows what happens otherwise).
     sim.context.applyVelocityConstraints(_TOL)
     move = sim.titration.ncmcMove
     dx, dv, dw, x0, x2 = _round_trip(move, sim.context)
-    assert np.array_equal(x2[:2], x0[:2]) or freeze is None            # the pinned residue
+    assert np.array_equal(x2[:2], x0[:2]) or freeze is None            # the frozen residue
     assert dx < 1e-9 and dv < 1e-7 and abs(dw) < 1e-7                  # RATTLE at 1e-10 tolerance
 
 
-def test_round_trip_from_langevin_velocities_projects_them_onto_the_constraint_manifold():
-    # Not a segment-order effect, but easy to mistake for one when measuring round trips in a
-    # running simulation: the LFMiddle Langevin
-    # integrator leaves the velocities slightly off the constraint manifold (its random kick comes
-    # after its velocity-constraint step). Every velocity change of the move projects onto the
-    # constraints, so the round trip returns the projected reversal of v0, exactly, and not its raw
-    # reversal; positions and the work round-trip exactly, and never depend on the discarded component.
+def test_round_trip_projects_langevin_velocities():
+    # This is not an effect of the segment order, but it is easy to mistake for one when round trips
+    # are measured in a running simulation. The LFMiddle Langevin integrator leaves the velocities
+    # slightly off the constraint manifold, because its random kick comes after its
+    # velocity-constraint step. Every velocity change of the move projects onto the constraints. The
+    # round trip therefore returns exactly the projected reversal of v0 and not the raw reversal.
+    # Positions and work return exactly and never depend on the discarded component.
     sim, site = _live_simulation(propagationSteps=6, perturbationSteps=4)
     sim.pH = 4.0
     sim.compoundIntegrator.setCurrentIntegrator(MD_INTEGRATOR_INDEX)

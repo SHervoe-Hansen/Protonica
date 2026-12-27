@@ -1,5 +1,5 @@
 """
-From model compounds to a table of reference energies: :func:`calibrateReferenceEnergies`.
+Calibrate a table of reference energies from model compounds (:func:`calibrateReferenceEnergies`).
 """
 import dataclasses
 import math
@@ -21,56 +21,65 @@ from ._validation import ChannelCalibration, _validate_and_refine
 def _tellLabel(keyword: str, given: Optional[str], earlier: Sequence[Optional[str]], name: str,
                answer: Optional[str], words: str, stacklevel: int = 3) -> None:
     """
-    Warn of what a compound that has been built, and is about to be sampled, does to a label of the
-    table: a label that was ``given`` and its data contradicts, or one the table will lack, because
-    the compound has no ``answer`` (``words`` say what was found) or another than the ``earlier``
-    compounds. It is said once.
+    Warn about a problem with a label of the table, after a compound was built and before it is
+    sampled.
+
+    There are two problems. The first is a label that was ``given`` but does not agree with the data
+    of the compound. The second is that the table will have no label. This happens if the compound
+    has none (``answer`` is ``None``, and ``words`` say what was found), or if its label differs
+    from that of the ``earlier`` compounds. The second warning is given only once.
     """
     asked = {"forcefield": "the force field of its titration sites",
              "waterModel": "the water model of its box"}[keyword]
     if given is not None:
         if answer is not None and answer != given:
-            warnings.warn(f"{name}: the table is labelled {keyword}={given!r}, as it was given, and "
-                          f"{asked} is {answer!r}.", UserWarning, stacklevel=stacklevel)
+            warnings.warn(f"{name}: the table gets the label {keyword}={given!r} that was given, but {asked} is "
+                          f"{answer!r}.", UserWarning, stacklevel=stacklevel)
     elif None in earlier or len(set(earlier)) > 1:
-        return                                                # said, of a compound before this one
+        return                                                # an earlier compound has already caused the warning
     elif answer is None:
-        warnings.warn(f"{name}: {asked} has no name ({words}), so the table gets no label for it and "
-                      f"no simulation can tell whether the table is for it. Name it with {keyword}=.",
+        warnings.warn(f"{name}: {asked} has no name ({words}), so the table gets no label for it. A simulation "
+                      f"then cannot check whether the table fits. Give a name with {keyword}=.",
                       UserWarning, stacklevel=stacklevel)
     elif earlier and answer != earlier[0]:
-        warnings.warn(f"{name}: {asked} is {answer!r}, and that of the compounds before it is "
-                      f"{earlier[0]!r}: one table is for one of them, so it gets no label for it. "
-                      f"Name it with {keyword}=, or calibrate them apart.", UserWarning, stacklevel=stacklevel)
+        warnings.warn(f"{name}: {asked} is {answer!r}, but it is {earlier[0]!r} for the compounds before it. A "
+                      "table can only be for one of them, so this one gets no label for it. Give a name with "
+                      f"{keyword}=, or calibrate the compounds separately.", UserWarning, stacklevel=stacklevel)
 
 
 def _modelLabel(model: Optional[str], neutralized: bool, engine: Any = None, stacklevel: int = 3) -> Optional[str]:
     """
-    The label of a table's neutralization scheme: the one that was given, or else the engine's, with a warning if they differ or the
-    boxes were ``neutralized`` with ions, for which the NCMC engine has no name.
+    Return the label for the neutralization scheme of a table.
+
+    This is the label that was given, or otherwise the one of the engine. A warning is given if the
+    two differ. The NCMC engine has no name for boxes that were ``neutralized`` with ions. In this
+    case, there is a warning if no label was given.
     """
     from ..ncmc import NCMCEngine
     engine = engine or NCMCEngine()
     own = None if neutralized else engine.referenceModel
     if model is None and own is None:
         warnings.warn(
-            f"The boxes are neutralized with ions (neutralize=True), which is another scheme "
-            f"than {engine.referenceModel!r}, the engine's own: the table gets no label for its "
-            f"model. Name the scheme with model=.", UserWarning, stacklevel=stacklevel)
+            "The boxes are neutralized with ions (neutralize=True), which differs from "
+            f"{engine.referenceModel!r}, the scheme of the engine. The table therefore gets no label for its "
+            "model. Give a name for the scheme with model=.", UserWarning, stacklevel=stacklevel)
     elif model is not None and own is not None and model != own:
         warnings.warn(
-            f"The table is labelled model={model!r}, as it was given, and the engine's model is "
-            f"{own!r} ({type(engine).__name__}.referenceModel).", UserWarning, stacklevel=stacklevel)
+            f"The table gets the label model={model!r} that was given, but the model of the engine is {own!r} "
+            f"({type(engine).__name__}.referenceModel).", UserWarning, stacklevel=stacklevel)
     return own if model is None else model
 
 
 def _atOneDensity(boxes: Sequence[Tuple[float, Optional[str]]], relaxed: bool = True) -> Tuple[Optional[float], List[float]]:
     """
-    The water density that a table names, and what to add to the free energy of each channel (kJ/mol) to have it for that density.
+    Return the water density of a table, and what must be added to the free energy of each channel
+    (kJ/mol) to convert it to this density.
 
-    ``boxes`` has the water molecules per nm^3 of each channel's box and the name of the water. A larger compound leaves less room for water, and
-    the free energies depend on it (:func:`boxOffset`): by up to 0.06 pH units for the residues. A table names one density, the
-    mean. Boxes that were not ``relaxed`` hold thin water, for which the formula is not, so their table names none.
+    ``boxes`` contains the number of water molecules per nm^3 in the box of each channel, and the
+    name of the water model. A larger compound leaves less room for water, and the free energies
+    depend on this (:func:`boxOffset`). For the residues, the effect is up to 0.06 pH units. A table
+    has one density, which is the mean of the boxes. If the boxes were not ``relaxed``, their water
+    has a low density. The formula is not valid for such water, so the table then has no density.
     """
     known = [density for density, _ in boxes if math.isfinite(density)]
     if not relaxed or not known:
@@ -82,9 +91,11 @@ def _atOneDensity(boxes: Sequence[Tuple[float, Optional[str]]], relaxed: bool = 
 
 def _gbRecord(engine: Any, boxSalt: float) -> Dict[str, Any]:
     """
-    The ``"gb"`` record of a hybrid table's metadata: the settings of the engine that its energies
-    were calibrated with, under the names the bundled table has them under, and the salt that was
-    added to the explicit box, in mol/L.
+    Return the ``"gb"`` record for the metadata of a hybrid table.
+
+    It contains the settings of the engine with which the energies were calibrated, under the same
+    names as in the bundled table. It also contains the salt that was added to the explicit box, in
+    mol/L.
     """
     return {"model": engine.gbModel, "saltcon_M": engine.saltConcentration,
             "carboxylate_radius_nm": engine.carboxylateRadius,
@@ -117,129 +128,153 @@ def calibrateReferenceEnergies(
     """
     Calibrate the reference deprotonation free energies of several model compounds.
 
-    For each structure it builds a fresh solvated model-compound simulation
-    (:func:`buildSolvatedModelCompound`), estimates the free energies of every titratable site
-    (:func:`calibrateSite`) and, when ``validate`` is set, titrates each channel at ``pH = pKa``
-    (which moves its value too if ``refineRounds`` is set). What comes back is
-    the table of reference energies that :class:`~protonica.cphsimulation.CpHSimulation` takes as
-    ``referenceEnergies=``, by the key of each site (``AS4``, ``HIP``, ``NTERM``): the refined
-    value of a channel if it has one, else the estimate. ``table.save("my.json")`` writes
-    it, and ``table.getChannelCalibration("AS4")`` is what was measured for a channel.
+    For each structure, a new solvated simulation of the model compound is built
+    (:func:`buildSolvatedModelCompound`). The free energies of all its titratable sites are then
+    estimated (:func:`calibrateSite`).
 
-    The table is labelled with what it was calibrated for, which is what a simulation finds a
-    bundled table by and compares a passed one with. The labels are read from the compounds as
-    they were built: their force field from the titration sites, their water from the ``System``,
-    and the model from the engine. ``forcefield=``, ``waterModel=`` and ``model=`` give a label
-    where the data has none, for a constant-pH force field of your own above all.
+    If ``validate`` is set, each channel is also titrated at ``pH = pKa``. If ``refineRounds`` is
+    set as well, this titration changes the value of the channel.
 
-    A residue of your own is an entry like the others, once the force field has its states: give its
-    model pKa with ``pKas=``.
+    The function returns the table of reference energies that
+    :class:`~protonica.cphsimulation.CpHSimulation` accepts as ``referenceEnergies=``. The table
+    contains the values by the key of each site (``AS4``, ``HIP``, ``NTERM``). The value of a
+    channel is the refined one if it exists, and otherwise the estimate. ``table.save("my.json")``
+    writes the table to a file, and ``table.getChannelCalibration("AS4")`` returns the results that
+    were measured for a channel.
+
+    The labels of the table say what it was calibrated for. A simulation uses them to find a bundled
+    table, and to check a table that is passed to it. They are read from the compounds as they were
+    built. The label of the force field comes from the titration sites, that of the water from the
+    ``System``, and that of the model from the engine. If the data contain no label, it can be given
+    with ``forcefield=``, ``waterModel=`` or ``model=``. This is mainly needed for a constant-pH
+    force field of the user.
+
+    A new residue is calibrated like the others, as soon as the force field contains its states. Its
+    model pKa is given with ``pKas=``.
 
     Parameters
     ----------
     structures : dict of {str: str}
-        ``{name: structure_path}`` of capped model compounds, PDB or mmCIF (e.g. from
-        :func:`discoverModelCompounds`). Names are for messages only; the table goes by the key
-        of the built site.
+        ``{name: structure_path}`` of the capped model compounds, as PDB or mmCIF files (e.g. from
+        :func:`discoverModelCompounds`). The names are only used in messages. The table uses the key
+        of the site that was built.
     forcefieldFiles : sequence of str
-        Force-field XML files. The first must be the constant-pH XML (with ``<Protons>``
-        blocks); the rest (water, ions) are loaded into a fresh force field per structure.
+        The XML files of the force field. The first one must be the constant-pH file (with
+        ``<Protons>`` blocks). The others contain the water and the ions. A new force field is
+        created from these files for each structure.
     protocol : CalibrationProtocol or str, optional
-        The schedule, or the name of a :meth:`~CalibrationProtocol.preset`. The default is ``"standard"``.
+        The schedule, or the name of a :meth:`~CalibrationProtocol.preset`. The default is
+        ``"standard"``.
     validate : bool, default=False
-        Titrate each channel at ``pH = pKa`` as well, where a right reference
-        energy gives ``fractionProtonated`` 0.5. Adds a full constant-pH run per channel, or one for
-        each round of ``refineRounds``, so it is much more expensive than the estimate alone.
+        Also titrate each channel at ``pH = pKa``. If the reference energy is right,
+        ``fractionProtonated`` is 0.5. This adds a full constant-pH run for each channel, or one for
+        each round of ``refineRounds``. It is therefore much more expensive than the estimate alone.
     refineRounds : int, default=0
-        With ``validate``, the number of rounds in which a channel is titrated and its value moved by
-        what the titration finds. ``0`` titrates it once and keeps the estimate, so the titration only
-        says whether it is right. A refined value takes the place of the estimate, and its noise is the
-        titration's: a few tenths of a kJ/mol for 2000 sweeps, which is more than the standard error of
-        a converged estimate. A channel that was found in one form only keeps its estimate, with a
-        warning.
+        The number of rounds in which a channel is titrated and its value is corrected by the
+        result. This needs ``validate``. With ``0`` each channel is titrated once and the estimate
+        is kept, so the titration only shows whether the estimate is right. A refined value replaces
+        the estimate and contains the noise of the titration. This noise is a few tenths of a kJ/mol
+        for 2000 sweeps, which is more than the standard error of a converged estimate. If a channel
+        was found in only one of its forms, the estimate is kept and a warning is given.
     neutralize : bool, default=False
-        Whether each box gets ions for the charge that its compound starts with (see
+        Whether each box gets ions that compensate the initial charge of its compound (see
         :func:`buildSolvatedModelCompound`).
     temperature : openmm.unit.Quantity, default=298.15 K
-        Simulation temperature; also recorded in the table's metadata.
+        The temperature of the simulations. It is also recorded in the metadata of the table.
     pressure : openmm.unit.Quantity or float, default=1.0 bar
-        The pressure at which the compounds are sampled (a bare number is in bar), which should be that
-        of the runs the table is for. ``None`` keeps each box at the density that ``addSolvent`` packs,
-        6 to 8 % too low, for runs in boxes that are kept so as well (see
-        :func:`buildSolvatedModelCompound`).
+        The pressure at which the compounds are sampled (a bare number is in bar). It should be the
+        pressure of the runs for which the table is made. With ``None``, each box keeps the density
+        that ``addSolvent`` gives it, which is 6 to 8 % too low. The table is then for runs in boxes
+        that keep this density as well (see :func:`buildSolvatedModelCompound`).
     ionicStrength : openmm.unit.Quantity or float, default=0
-        Ionic strength of the salt added to the box (a bare number is in mol/L); also recorded in
-        the metadata. A table of the hybrid engine records the salt of its GB energies there
-        instead (``engine.saltConcentration``), which is what its energies depend on, and this
-        one in its ``"gb"`` record.
+        The ionic strength of the salt that is added to the box (a bare number is in mol/L). It is
+        also recorded in the metadata. For the hybrid engine, the metadata contains the salt
+        concentration of the GB energies instead (``engine.saltConcentration``), because the
+        energies depend on it. The salt of the box is then in the ``"gb"`` record.
     platform : openmm.Platform, optional
-        Compute platform (e.g. the CUDA platform).
+        The compute platform (e.g. CUDA).
     platformProperties : dict, optional
-        Properties of the platform that is named. On a GPU every simulation computes in mixed
-        precision unless they name another.
+        The properties of the given platform. On a GPU, every simulation computes in mixed
+        precision, unless another precision is given here.
     solvation : dict, optional
-        Extra keyword arguments for :func:`buildSolvatedModelCompound` (``equilibrationSteps``,
-        ``padding``, ``nonbondedCutoff``, ``minimize``, ``engine``, ...), but none of those that are
-        arguments of this function. Passing ``"engine": HybridGBEngine(...)`` here calibrates the hybrid
-        engine's GB reference energies instead. A ``referenceEnergies`` here is what the
-        simulations start from in place of a blank table: a value it holds for a channel is in
-        force while the other channels are validated. It may not hold a value for a single proton
-        of a residue whose protons are calibrated as one channel (``"default"``).
+        Additional keyword arguments for :func:`buildSolvatedModelCompound` (``equilibrationSteps``,
+        ``padding``, ``nonbondedCutoff``, ``minimize``, ``engine``, ...). The arguments of this
+        function are not allowed here. With ``"engine": HybridGBEngine(...)`` the GB reference
+        energies of the hybrid engine are calibrated instead.
+
+        If ``referenceEnergies`` is given here, the simulations start from it and not from a blank
+        table. A value that it contains for a channel is used while the other channels are
+        validated. It must not contain a value for a single proton of a residue whose protons are
+        calibrated as one channel (``"default"``).
     pKas : dict, optional
-        Model pKa of residues that Protonica has none for, by the keys of their sites: ``{"XYZ": 4.5}``,
-        or for each proton that leaves at a pKa of its own ``{"XYZ": {"HA": 3.0, "HB": 9.1}}``. They
-        say which channels a residue has, and at which pH each is validated.
+        The model pKa values of residues for which Protonica has none, by the keys of their sites,
+        as in ``{"XYZ": 4.5}``. If each proton leaves at its own pKa, give one value for each of
+        them, as in ``{"XYZ": {"HA": 3.0, "HB": 9.1}}``. These values define which channels a
+        residue has, and at which pH each channel is validated.
     forcefield : str, optional
-        The label of the force field. ``None`` (the default) takes the one of the bundled file
-        that the states of every compound were read from (``"amber10"``, ``"ff19sb"``). The states
-        of another file have no label until they are given one here.
+        The label of the force field. With ``None`` (the default) it is the label of the bundled
+        file from which the states of every compound were read (``"amber10"``, ``"ff19sb"``). The
+        states from any other file have no label unless one is given here.
     waterModel : str, optional
-        The label of the water model. ``None`` takes the model that the water of every compound's
-        ``System`` is. (The water the boxes are built with is ``solvation={"waterModel": ...}``
-        and the water file among ``forcefieldFiles``.)
+        The label of the water model. With ``None`` (the default) it is the model of the water in
+        the ``System`` of every compound. The water of the boxes is not set here. It is chosen with
+        ``solvation={"waterModel": ...}`` and with the water file in ``forcefieldFiles``.
     model : str, optional
-        The label of the neutralization scheme. ``None`` takes the engine's, its
-        ``referenceModel``. Boxes with the ions of ``neutralize=True`` are another scheme than
-        the NCMC engine's, which has no name until it is given one here.
+        The label of the neutralization scheme. With ``None`` (the default) it is the
+        ``referenceModel`` of the engine. Boxes with the ions of ``neutralize=True`` belong to a
+        different scheme than that of the NCMC engine. This scheme has no name unless one is given
+        here.
     verbose : bool, default=True
-        Print per-structure progress and results.
+        Print the progress and the results for each structure.
 
     Returns
     -------
     ReferenceEnergies
-        The table, with what was measured for each channel behind
-        :meth:`~protonica.referenceenergies.ReferenceEnergies.getChannelCalibration` (a
-        :class:`ChannelCalibration`: the estimate, its standard error and, when validated, the
-        titrated fraction and the refined value). Every compound leaves another share of its box to
-        the water, which the free energies depend on (:func:`boxOffset`), so each is given for the
-        water density that the table names, the mean of all.
+        The table. :meth:`~protonica.referenceenergies.ReferenceEnergies.getChannelCalibration`
+        returns what was measured for each channel, as a :class:`ChannelCalibration`. This is the
+        estimate, its standard error and, if the channel was validated, the titrated fraction and
+        the refined value. The compounds leave different shares of their boxes to the water, and the
+        free energies depend on this (:func:`boxOffset`). All values are therefore given for one
+        water density. It is the mean of all boxes, and it is recorded in the table.
 
     Raises
     ------
     ValueError
-        If ``refineRounds`` is negative, or set without ``validate``; if a channel that is to be
-        validated has no pKa, or a ``referenceEnergies`` of ``solvation``
-        holds a value for a single proton of a residue that is calibrated as a whole (either stops
-        the calibration when the compound has been built, before it is sampled); if the estimate of
-        a channel is not a finite number (it stops there, before anything is validated with it).
+        The error is raised in the following cases:
+
+        * ``refineRounds`` is negative, or it is set without ``validate``.
+        * A name in ``pKas`` does not belong to any site that the force field has.
+        * A channel that is to be validated has no pKa.
+        * The ``referenceEnergies`` in ``solvation`` contain a value for a single proton of a
+          residue that is calibrated as a whole.
+        * The estimate of a channel is not a finite number.
+
+        The second error stops the calibration before anything is built. The third and the fourth
+        stop it after the compound was built and before it is sampled. The last one stops it before
+        anything is validated with the estimate.
     TypeError
-        If the ``"engine"`` of ``solvation`` is not an engine, or ``solvation`` holds an argument of
-        this function.
+        If the ``"engine"`` in ``solvation`` is not an engine, or if ``solvation`` contains an
+        argument of this function.
 
     Warns
     -----
     UserWarning
-        If the table will lack a label because the data has none for it, or the compounds give
-        different ones; if a label that was given is not what the data says; or if two sites go by
-        one key, of which the table holds the later. It comes when the compound has been built and
-        before it is sampled, so that a long calibration can be stopped for it. At the end, if
-        ``pKas`` names something that no site goes by.
+        A warning is given in the following cases:
+
+        * The table will not have a label, because the data contain none or because the compounds
+          have different ones.
+        * A label that was given does not agree with the data.
+        * Two sites have the same key. The table then contains the value of the later one.
+        * A name in ``pKas`` does not belong to any site of the structures.
+
+        The last warning is given at the end. The others are given when the compound has been built
+        and before it is sampled, so that a long calibration can be stopped.
     RuntimeWarning
-        If two neighboring lambda windows hardly overlap (:func:`chargingFreeEnergyMBAR`): the
-        estimate is then not to be trusted, whatever its standard error. If a window is too short for
-        a standard error, or a channel could not be refined.
+        If two neighboring lambda windows hardly overlap (:func:`chargingFreeEnergyMBAR`). The
+        estimate then cannot be trusted, whatever its standard error is. The warning is also given
+        if a window is too short for a standard error, or if a channel could not be refined.
     """
-    from ..cphsimulation import _checkedEngine                 # local: no top-level cphsimulation cycle
+    from ..cphsimulation import _checkedEngine                 # imported here to avoid a circular import
     from ..hybrid import HybridGBEngine
 
     protocol, pKas = _protocolOf(protocol), _checkedPKas(pKas, forcefieldFiles)
@@ -247,34 +282,35 @@ def calibrateReferenceEnergies(
     twice = [name for name in ("neutralize", "temperature", "pressure", "ionicStrength", "platform",
                                "platformProperties") if name in solvation]
     if twice:
-        raise TypeError(f"{', '.join(twice)}: not in solvation=, but as an argument of "
-                        f"calibrateReferenceEnergies itself.")
+        raise TypeError(f"{', '.join(twice)} must not be in solvation=. It is an argument of "
+                        "calibrateReferenceEnergies.")
     if refineRounds < 0 or (refineRounds and not validate):
-        raise ValueError(f"refineRounds={refineRounds}: " + (
-            "the number of rounds cannot be negative." if refineRounds < 0 else
-            "a value is refined with what its titration finds, so it needs validate=True."))
+        raise ValueError(f"refineRounds={refineRounds}: "
+                         + ("the number of rounds cannot be negative." if refineRounds < 0 else
+                            "the refinement uses the result of the validation, so it needs validate=True."))
     pressure = inUnit(pressure, "bar", "pressure", optional=True)
     engine = _checkedEngine(solvation.get("engine"))
     hybrid = isinstance(engine, HybridGBEngine)
     metadata = ({"gb": _gbRecord(engine, inUnit(ionicStrength, "molar", "ionicStrength"))}
                 if hybrid else None)
-    # What a table cannot be labelled with is refused here, not when the sampling is done.
+    # Labels and settings that a table cannot have are refused here, and not after the sampling.
     ReferenceEnergies(forcefield=forcefield, waterModel=waterModel, model=model,
                       temperature=temperature, ionicStrength=ionicStrength, metadata=metadata)
-    # The scheme is the engine's, but for a box that is neutralized with ions, which the energies of
-    # the NCMC engine depend on (those of the hybrid engine are the solute's alone).
+    # The scheme is that of the engine, except for a box that is neutralized with ions. The energies
+    # of the NCMC engine depend on these ions. The energies of the hybrid engine come from the
+    # solute alone.
     model = _modelLabel(model, neutralize and not hybrid, engine)
     labels = {"forcefield": forcefield, "waterModel": waterModel}
     answers: Dict[str, List[Optional[str]]] = {keyword: [] for keyword in labels}
-    # Calibrate from a blank table, with either engine: the settings being calibrated may have no
-    # bundled table yet (another force field, another water), or one that the simulation would
-    # refuse (the hybrid engine's salt and radius). It names nothing, so there is nothing for the
-    # simulation to compare. Each channel takes its fresh estimate; the validator injects the
-    # value under test.
+    # The calibration starts from a blank table with either engine. There may be no bundled table
+    # for these settings yet, for example with another force field or water model. The simulation
+    # could also refuse the bundled table because of the salt or the radius of the hybrid engine. A
+    # blank table has no labels, so the simulation has nothing to compare. Each channel gets its new
+    # estimate, and the validation sets the value that it tests.
     solvation.setdefault("referenceEnergies", ReferenceEnergies())
     results: Dict[str, Dict[str, ChannelCalibration]] = {}
-    boxes: Dict[Tuple[str, str], Tuple[float, Optional[str]]] = {}      # waters over volume and the water, for each channel
-    compounds: Dict[str, str] = {}                            # the compound each key was calibrated on
+    boxes: Dict[Tuple[str, str], Tuple[float, Optional[str]]] = {}      # water molecules per volume and the water model, for each channel
+    compounds: Dict[str, str] = {}                            # the compound on which each key was calibrated
 
     for name, path in structures.items():
         if verbose:
@@ -289,23 +325,23 @@ def calibrateReferenceEnergies(
             **solvation,
         )
         _setPKas(simulation, pKas)
-        # What the data says of the labels, before the hours of sampling.
+        # Compare the labels with the data before the hours of sampling.
         for keyword, (answer, words) in (
                 ("forcefield", forceFieldOf(simulation.titrationSites)),
                 ("waterModel", waterModelOf(simulation.topology, simulation.system))):
             _tellLabel(keyword, labels[keyword], answers[keyword], name, answer, words)
             answers[keyword].append(answer)
-        given = simulation.getReferenceEnergies()              # what the caller supplied, if anything
+        given = simulation.getReferenceEnergies()              # the table of the caller, if there is one
         supplied = {residue: given.getChannels(residue) for residue in given.getResidues()}
-        # And what would stop the calibration after them.
+        # Also look for errors that would stop the calibration after the sampling.
         for site in simulation.titrationSites:
             residue, keys = site.referenceKey, _channelKeys(simulation, site)
             single = [channel for channel in supplied.get(residue, []) if channel != "default"]
             if single and "default" in keys:
                 raise ValueError(
-                    f"{name}: the referenceEnergies in solvation= hold values for single protons of "
-                    f"{residue} ({', '.join(single)}), which is calibrated as one channel for all of "
-                    f"them. Give {residue} one value there, or none.")
+                    f"{name}: the referenceEnergies in solvation= contain values for single protons of {residue} "
+                    f"({', '.join(single)}), but this residue is calibrated as one channel for all its protons. "
+                    f"Give one value for {residue}, or none.")
             if validate:
                 for key in keys:
                     try:
@@ -315,14 +351,14 @@ def calibrateReferenceEnergies(
                                          f"cannot be validated (validate=True).") from None
             if residue in compounds:
                 warnings.warn(
-                    f"{name}: its site goes by {residue}, as one of {compounds[residue]} does. The table "
-                    f"holds one value for {residue}: that of the site which is calibrated last. "
-                    f"Calibrate them apart to have both.", UserWarning, stacklevel=2)
+                    f"{name}: its site has the key {residue}, which a site of {compounds[residue]} also has. The "
+                    f"table contains one value for {residue}, which is that of the site that is calibrated last. "
+                    "Calibrate them separately to get both values.", UserWarning, stacklevel=2)
             compounds[residue] = name
-        # The estimates of every site first: a titration proposes moves on every site of
-        # the structure, so each must have a value by then. The table starts blank; each channel
-        # takes its fresh estimate, and only a value the caller supplied is left alone. The
-        # titration then injects the channel under test.
+        # The estimates of all sites come first. A titration proposes moves on every site of the
+        # structure, so each of them must have a value by then. The table is blank at the start, and
+        # each channel gets its new estimate. Only the values that the caller has given are kept.
+        # The titration then sets the value of the channel that it tests.
         site_estimates = []
         for siteIndex, site in enumerate(simulation.titrationSites):
             estimates = calibrateSite(simulation, protocol, siteIndex=siteIndex)
@@ -332,8 +368,8 @@ def calibrateReferenceEnergies(
             for key, (deltaG, _std) in estimates.items():
                 if not math.isfinite(deltaG):
                     raise ValueError(
-                        f"{name}: the estimator gave {deltaG} for {site.referenceKey}:{key}, which "
-                        f"is no reference energy, so the table has nothing to hold for it.")
+                        f"{name}: the estimator returned {deltaG} for {site.referenceKey}:{key}, which is not a "
+                        "valid reference energy, so the table gets no value for it.")
                 if key not in supplied.get(site.referenceKey, []):
                     simulation.setReferenceEnergy(site.referenceKey, deltaG, proton=key)
             site_estimates.append(estimates)
@@ -350,18 +386,18 @@ def calibrateReferenceEnergies(
                         temperature, protocol, siteIndex, refineRounds,
                     )
                     if key in supplied.get(site.referenceKey, []):
-                        simulation.setReferenceEnergy(                       # the caller's value again
+                        simulation.setReferenceEnergy(                       # back to the value of the caller
                             site.referenceKey, given.getReferenceEnergy(site.referenceKey, proton=key),
                             proton=key)
                 else:
                     channels[key] = ChannelCalibration(deltaG, std)
                 if verbose:
-                    from ..analysis import _ENOUGH_TRANSITIONS           # local: the analysis imports what a run does not need
+                    from ..analysis import _ENOUGH_TRANSITIONS           # imported here, because the analysis imports modules that a run does not need
                     cal = channels[key]
                     line = (f"[calibrate]   {site.referenceKey}:{key} = "
                             f"{cal.deltaG:.2f} +/- {cal.std:.2f} kJ/mol")
                     if cal.fractionProtonated is not None:
-                        line += f"; {cal.fractionProtonated:.3f} protonated at pH = pKa"
+                        line += f", {cal.fractionProtonated:.3f} protonated at pH = pKa"
                         if cal.numTransitions is not None and cal.numTransitions < _ENOUGH_TRANSITIONS:
                             line += f" (UNDER-SAMPLED: {cal.numTransitions} transitions)"
                     if cal.deltaGRefined is not None:
@@ -370,7 +406,8 @@ def calibrateReferenceEnergies(
             results[site.referenceKey] = channels
 
     _tellStrangePKas(pKas, results)
-    # (In a box that is not relaxed the water is thin, and the formula of the offset is for water that is missing.)
+    # In a box that is not relaxed, the water has a low density. The formula of the offset describes
+    # the effect of missing water and is not valid in this case.
     density, shifts = _atOneDensity([boxes[residue, key] for residue, channels in results.items() for key in channels],
                                     relaxed=pressure is not None and not hybrid)
     moved = any(abs(shift) >= 0.005 for shift in shifts)
@@ -381,7 +418,7 @@ def calibrateReferenceEnergies(
                                                 deltaGRefined=None if cal.deltaGRefined is None else cal.deltaGRefined + shift)
     for keyword, said in answers.items():
         if labels[keyword] is None and len(set(said)) == 1:
-            labels[keyword] = said[0]                         # (None, where no compound has an answer)
+            labels[keyword] = said[0]                         # None if no compound has a label
     table = ReferenceEnergies(
         {residue: {key: cal.value for key, cal in channels.items()}
          for residue, channels in results.items()},
@@ -392,7 +429,8 @@ def calibrateReferenceEnergies(
     table._calibrations = results
     if verbose:
         if moved:
-            print(f"[calibrate] for {density:.2f} water molecules per nm^3, the mean of the boxes (above, each value is that of its own):")
+            print(f"[calibrate] for {density:.2f} water molecules per nm^3, the mean of all boxes (the values "
+                  "above belong to the density of their own box):")
             for residue, channels in results.items():
                 for key, cal in channels.items():
                     print(f"[calibrate]   {residue}:{key} = {cal.value:.2f} kJ/mol")

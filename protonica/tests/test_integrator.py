@@ -1,18 +1,18 @@
 """
-Unit tests for protonica.integrator: the CpHMD CompoundIntegrator and the NCMC-switch
-freeze mask.
+Unit tests for protonica.integrator: the CpHMD CompoundIntegrator and the freeze mask of the NCMC
+switch.
 
-The NCMC propagator (index 1) carries a per-DOF ``mobile`` mask so the frozen-solute
-protocol can hold the solute fixed while only the solvent water relaxes during a switch.
-The mask lives on that integrator alone, so structural MD (index 0) still moves everything.
-``selectFrozenAtoms`` resolves the ``freeze`` selection ("solute" -> non-water) to atom
-indices and rejects the unimplemented whole-system-relaxes mode.
+The NCMC propagator (index 1) has a per-DOF ``mobile`` mask. With it the frozen-solute protocol can
+keep the solute fixed while only the water relaxes during a switch. The mask belongs to that
+integrator only, so structural MD (index 0) still moves everything. ``selectFrozenAtoms`` turns the
+``freeze`` selection ("solute" means all but water) into atom indices and rejects the mode in which
+the whole system relaxes, which is not implemented.
 
-The propagator also has to leave the box and the momenta alone: it omits ``addUpdateContextState``,
-which is where a Monte Carlo barostat attempts its volume moves and an Andersen thermostat its
-velocity collisions, so neither can act during a switch (the driver-side guards for propagators
-built elsewhere are ``protonica.ncmc.suspendBarostats`` and ``suspendThermostats``, tested in
-test_ncmc.py).
+The propagator must also leave the box and the momenta unchanged. It omits
+``addUpdateContextState``, the step at which a Monte Carlo barostat attempts its volume moves and an
+Andersen thermostat its velocity collisions, so neither can act during a switch. Propagators built
+elsewhere are protected by ``protonica.ncmc.suspendBarostats`` and ``suspendThermostats`` in the
+driver, which are tested in test_ncmc.py.
 """
 import numpy as np
 import pytest
@@ -42,7 +42,7 @@ from protonica.tests._seeds import seedIntegrators
 # ---------------------------------------------------------------------------
 
 def _two_particle_context(integrator):
-    """Two free particles (no forces), each drifting at +1 nm/ps along x from x = 0 and 1."""
+    """Return two free particles (no forces) at x = 0 and 1, each drifting at +1 nm/ps along x."""
     system = mm.System()
     nb = mm.NonbondedForce()
     for _ in range(2):
@@ -99,12 +99,13 @@ def _site(residueIndex):
 
 def _barostatted_lj_context(compound, box=2.5, n=64):
     """
-    A periodic Lennard-Jones gas under a seeded MonteCarloBarostat that attempts every step.
+    Return a periodic Lennard-Jones gas with a seeded MonteCarloBarostat that attempts a move at
+    every step.
 
-    Deliberately a dilute gas well away from its equilibrium density, so the barostat's volume
-    moves are accepted readily and a barostat that is allowed to act shows up as an unmistakable
-    box change within a couple of hundred steps. Every random stream (barostat, Langevin, initial
-    velocities) is seeded, so the box trajectory is reproducible on the Reference platform.
+    The gas is dilute on purpose and far from its equilibrium density. The volume moves of the
+    barostat are then accepted readily, and a barostat that is allowed to act changes the box
+    clearly within a couple of hundred steps. All random streams (barostat, Langevin, initial
+    velocities) are seeded, so the box trajectory is reproducible on the Reference platform.
     """
     system = mm.System()
     system.setDefaultPeriodicBoxVectors(mm.Vec3(box, 0, 0), mm.Vec3(0, box, 0), mm.Vec3(0, 0, box))
@@ -128,7 +129,7 @@ def _barostatted_lj_context(compound, box=2.5, n=64):
     return system, barostat, ctx
 
 
-def test_the_gas_of_these_tests_is_the_same_every_time():
+def test_barostatted_lj_gas_is_reproducible():
     volumes = []
     for _ in range(2):
         *_, ctx = _barostatted_lj_context(createCpHMDIntegrator())
@@ -143,7 +144,7 @@ def _volume(ctx):
 
 
 def _switching_sites():
-    """One 2-state site and one 3-state site: three switching globals between them."""
+    """Return one 2-state site and one 3-state site, with three switching globals in total."""
     def state(charges, protons):
         return ProtonationState(
             atoms=[Atom(name, index, NonBondedParams(q, 0.3, 0.5))
@@ -160,11 +161,12 @@ def _switching_sites():
 
 
 def _switching_system(sites):
-    """One particle per site, with the sites' offsets and globals registered on the force.
+    """Return one particle per site, with the offsets and globals of the sites registered on the
+    force.
 
-    The on-device propagator writes those globals as CONTEXT parameters, so they have to exist in
-    the System before the Context is built -- which is the same ordering
-    :class:`~protonica.cphsimulation.CpHSimulation` already enforces for the offsets themselves.
+    The on-device propagator writes these globals as CONTEXT parameters, so they must exist in the
+    System before the Context is built. :class:`~protonica.cphsimulation.CpHSimulation` already
+    requires the same order for the offsets.
     """
     system = mm.System()
     nb = mm.NonbondedForce()
@@ -202,7 +204,7 @@ def test_ncmc_propagator_freezes_masked_atom():
 
 
 def test_ncmc_propagator_default_mask_moves_everything():
-    # Without setFrozenAtoms the mask defaults to all-mobile -> a plain VV propagator.
+    # Without setFrozenAtoms all particles are mobile, which gives a plain VV propagator.
     compound = createCpHMDIntegrator()
     system, ctx = _two_particle_context(compound)
 
@@ -214,15 +216,15 @@ def test_ncmc_propagator_default_mask_moves_everything():
 
 
 def test_md_integrator_ignores_ncmc_freeze_mask():
-    # The mask lives on the NCMC integrator only; structural MD (index 0) still moves a particle
+    # The mask belongs to the NCMC integrator only. Structural MD (index 0) still moves a particle
     # that is frozen for NCMC.
     #
-    # Give particle 0 a fast +20 nm/ps drift so its ballistic motion dominates the Langevin thermal
-    # spread. With the helper's default +1 nm/ps the drift (~0.06 nm over 30 steps) is comparable to
-    # the thermal random walk (v_thermal ~ 1.6 nm/ps for a 1 amu particle at 298 K), and -- because
-    # both scale with time, so more steps cannot help -- an unlucky thermal draw could cancel the
-    # drift and leave the particle near its start, which made this assertion flake. At +20 nm/ps the
-    # drift is ~12x the thermal velocity, so the particle reliably moves regardless of the draw.
+    # Give particle 0 a fast drift of +20 nm/ps, so that its ballistic motion is larger than the
+    # thermal spread of the Langevin dynamics. With the default drift of +1 nm/ps (~0.06 nm over 30
+    # steps), an unlucky thermal draw could cancel the drift and leave the particle near its start,
+    # and the test would be flaky. The thermal velocity of a 1 amu particle at 298 K is about 1.6
+    # nm/ps, and both motions grow with time, so more steps would not help. At +20 nm/ps the drift
+    # is about 12 times the thermal velocity, and the particle reliably moves.
     compound = createCpHMDIntegrator()
     system, ctx = _two_particle_context(compound)
     ctx.setVelocities([mm.Vec3(20, 0, 0), mm.Vec3(20, 0, 0)] * u.nanometer / u.picosecond)
@@ -239,12 +241,13 @@ def test_md_integrator_ignores_ncmc_freeze_mask():
 # ---------------------------------------------------------------------------
 
 def test_selectFrozenAtoms_solute_freezes_non_water():
-    # "solute" = everything but water: AS4 (0,1,2) + ALA (3,4) freeze; HOH (5,6,7) relaxes.
+    # "solute" means everything but water. AS4 (0,1,2) and ALA (3,4) freeze, and HOH (5,6,7)
+    # relaxes.
     assert selectFrozenAtoms(_titratable_topology(), "solute") == {0, 1, 2, 3, 4}
 
 
 def test_selectFrozenAtoms_titratable_freezes_only_titratable_residues():
-    # "titratable" = only residues hosting a site: AS4 (0,1,2); ALA and water relax.
+    # "titratable" means only residues with a site. AS4 (0,1,2) freezes, and ALA and water relax.
     frozen = selectFrozenAtoms(_titratable_topology(), "titratable", titrationSites=[_site(0)])
     assert frozen == {0, 1, 2}
 
@@ -255,10 +258,9 @@ def test_selectFrozenAtoms_titratable_requires_sites():
 
 
 def test_selectFrozenAtoms_none_freezes_nothing():
-    # freeze=None pins nothing, so the whole system relaxes during the switch. NCMC itself is
-    # indifferent to the selection; what constrains this setting is the move set, and that is
-    # enforced by CpHSimulation and TitrationManager, which know it -- not here, which sees only
-    # the topology.
+    # freeze=None freezes nothing, so the whole system relaxes during the switch. NCMC itself works
+    # with any selection. The limits on this setting come from the move set. CpHSimulation and
+    # TitrationManager know the move set and enforce them. This function only sees the topology.
     assert selectFrozenAtoms(_solute_water_topology(), None) == set()
     assert selectFrozenAtoms(None, None) == set()          # no topology needed to pin nothing
 
@@ -269,19 +271,19 @@ def test_selectFrozenAtoms_unknown_selection_raises():
 
 
 def test_selectFrozenAtoms_titratable_missing_residue_index_raises():
-    # A titration site pointing at a residue index absent from the topology gets a descriptive
-    # ValueError, not a bare KeyError (the sites and the topology must come from the same system).
+    # A titration site with a residue index that is not in the topology must give a descriptive
+    # ValueError and not a bare KeyError. The sites and the topology must come from the same system.
     with pytest.raises(ValueError, match="residue index"):
         selectFrozenAtoms(_titratable_topology(), "titratable", titrationSites=[_site(999)])
 
 
 def test_integrator_indices_match_the_compound_layout():
-    # Every other test names the two integrators through these constants, so this is the one place
-    # their values are pinned: index 0 holds the Langevin structural sampler and index 1 the
-    # freeze-capable velocity-Verlet propagator. Renumbering the constants without renumbering
-    # addIntegrator (or the reverse) fails here rather than silently writing the freeze mask onto
-    # the MD integrator, which would hold the solute fixed during structural sampling and raise
-    # nothing at all.
+    # The other tests refer to the two integrators through these constants, so their values are
+    # checked only here. Index 0 is the Langevin structural sampler and index 1 the velocity-Verlet
+    # propagator that can freeze atoms. The constants and the order of addIntegrator must be changed
+    # together. Otherwise the freeze mask could silently be written to the MD integrator, which
+    # would hold the solute fixed during structural sampling without any error. This test fails in
+    # that case.
     assert (MD_INTEGRATOR_INDEX, NCMC_INTEGRATOR_INDEX) == (0, 1)
 
     compound = createCpHMDIntegrator()
@@ -293,8 +295,8 @@ def test_integrator_indices_match_the_compound_layout():
 
 
 def test_createCpHMDIntegrator_applies_non_default_parameters():
-    # The defaults are exercised everywhere else; pin that the non-default knobs actually reach both
-    # integrators of the compound (index 0 Langevin MD, index 1 NCMC velocity-Verlet).
+    # The defaults are used everywhere else. This checks that non-default settings reach both
+    # integrators of the compound, the Langevin MD (index 0) and the NCMC velocity Verlet (index 1).
     integ = createCpHMDIntegrator(
         langevinTemperature=310.0 * u.kelvin,
         langevinFrictionCoefficient=2.0 * u.picosecond**-1,
@@ -314,12 +316,12 @@ def test_createCpHMDIntegrator_applies_non_default_parameters():
 
 
 # ---------------------------------------------------------------------------
-# Freeze mask vs. forces and constraints (the parts the free-particle tests can't see)
+# Freeze mask with forces and constraints, which the free-particle tests cannot check
 # ---------------------------------------------------------------------------
 
-def test_ncmc_freeze_holds_atom_under_force():
-    # A frozen atom under a REAL force must neither drift NOR accumulate velocity -- this
-    # distinguishes "mask on the position drift only" from "mask on the velocity kicks too".
+def test_ncmc_frozen_atom_does_not_move_under_force():
+    # A frozen atom under a REAL force must neither drift NOR gain velocity. This distinguishes a
+    # mask that acts only on the position update from one that also acts on the velocity kicks.
     system = mm.System()
     for _ in range(2):
         system.addParticle(1.0)
@@ -349,12 +351,12 @@ def test_ncmc_freeze_holds_atom_under_force():
 # ---------------------------------------------------------------------------
 
 def test_ncmc_propagator_has_no_update_context_state_step():
-    # The structural invariant behind the tests below: UpdateContextState is the step that lets a
-    # Force act between time steps, and it is where a Monte Carlo barostat attempts its volume
-    # moves and an Andersen thermostat its velocity collisions. The propagator must not carry it.
-    # Bind the compound to a name: the integrators belong to it, so reading a step off
-    # createCpHMDIntegrator().getIntegrator(...) inline would introspect a freed object and report
-    # an empty program, which passes this assertion for the wrong reason.
+    # The tests below rely on this property. UpdateContextState is the step at which a Force can act
+    # between time steps. A Monte Carlo barostat attempts its volume moves there, and an Andersen
+    # thermostat its velocity collisions. The propagator must not contain it. The compound is bound
+    # to a name because it owns the integrators. Reading a step from
+    # createCpHMDIntegrator().getIntegrator(...) inline would look into a freed object and report an
+    # empty program, so the assertion would pass for the wrong reason.
     compound = createCpHMDIntegrator()
     ncmc = compound.getIntegrator(NCMC_INTEGRATOR_INDEX)
     step_types = [ncmc.getComputationStep(i)[0] for i in range(ncmc.getNumComputations())]
@@ -363,9 +365,9 @@ def test_ncmc_propagator_has_no_update_context_state_step():
 
 
 def test_barostat_does_not_move_the_box_during_ncmc_propagation():
-    # A barostat attempting a volume move every single step still leaves the box untouched while
-    # the NCMC propagator runs. The positive control below shows the barostat is live and eager:
-    # the same barostat, same context, resizes the box under the structural-MD integrator.
+    # A barostat that attempts a volume move at every step still leaves the box unchanged while the
+    # NCMC propagator runs. The positive control below shows that the barostat is active: in the
+    # same context it resizes the box under the structural-MD integrator.
     compound = createCpHMDIntegrator()
     _, barostat, ctx = _barostatted_lj_context(compound)
     assert barostat.getFrequency() == 1
@@ -382,9 +384,9 @@ def test_barostat_does_not_move_the_box_during_ncmc_propagation():
 
 
 def test_ncmc_propagator_freeze_mask_holds_under_a_barostat():
-    # The physical reason the box must not move: a volume move rescales the centroid of every
-    # molecule, frozen ones included, so a barostat acting during a switch would drag the pinned
-    # solute along with it and change the inter-site geometry the proposal densities assume.
+    # The box must not move for a physical reason. A volume move rescales the centroid of every
+    # molecule, including frozen ones. A barostat that acts during a switch would therefore move the
+    # frozen solute and change the geometry between sites that the proposal densities assume.
     compound = createCpHMDIntegrator()
     system, _, ctx = _barostatted_lj_context(compound)
     frozen = {0, 1, 2}
@@ -401,13 +403,12 @@ def test_ncmc_propagator_freeze_mask_holds_under_a_barostat():
 
 
 def test_thermostat_does_not_redraw_velocities_during_ncmc_propagation():
-    # The momenta a switch starts from are its own: an Andersen thermostat, which collides through
-    # the same UpdateContextState hook, cannot redraw them while the NCMC propagator runs. The
-    # system carries no forces, so the propagator conserves the velocities exactly and any
-    # difference at all would be a collision. There is no positive control here -- the Langevin MD
-    # at index 0 changes velocities on its own account, so it would prove nothing -- but the live
-    # collision-frequency parameter shows the thermostat is attached and armed rather than absent;
-    # that it is eager enough to fire at this rate is the business of test_ncmc.py, which lets it.
+    # A switch keeps its own momenta. An Andersen thermostat collides through the same
+    # UpdateContextState step, so it cannot redraw them while the NCMC propagator runs. The system
+    # has no forces, so the propagator conserves the velocities exactly and any difference would be
+    # a collision. There is no positive control here, because the Langevin MD at index 0 changes
+    # velocities by itself and would prove nothing. The collision frequency parameter shows that the
+    # thermostat is attached and active. test_ncmc.py shows that it fires at this rate.
     system = mm.System()
     for _ in range(32):
         system.addParticle(12.0)
@@ -430,9 +431,9 @@ def test_thermostat_does_not_redraw_velocities_during_ncmc_propagation():
 
 
 def test_ncmc_propagator_conserves_energy_with_constraints():
-    # Rigid triangle (3 constraints) under a harmonic tether. The SHAKE velocity correction
-    # (x - x1)/dt is load-bearing on constrained DOFs: dropping it inflates the total-energy
-    # drift by ~10x. This gives that term teeth (the free-particle freeze tests can't).
+    # A rigid triangle (3 constraints) with a harmonic tether. The SHAKE velocity correction (x -
+    # x1)/dt matters for constrained degrees of freedom. Without it the drift of the total energy is
+    # about 10 times larger. The free-particle freeze tests cannot detect this.
     system = mm.System()
     for m in (16.0, 1.0, 1.0):
         system.addParticle(m)
@@ -459,21 +460,22 @@ def test_ncmc_propagator_conserves_energy_with_constraints():
             u.kilojoule_per_mole))
 
     drift = max(energies) - min(energies)
-    assert drift < 500.0        # corrected propagator ~130; uncorrected drifts ~2100
+    assert drift < 500.0        # drift is ~130 with the corrected propagator and ~2100 without
 
 
 # ---------------------------------------------------------------------------
 # The on-device switching program
 #
-# With titrationSites and stepsPerSegment, the propagator carries the whole NCMC segment --
-# perturbation, work accumulation, propagation -- so one step() is one segment and NCMCDriver runs
-# a switch with a single call. Without them it is the plain per-MD-step propagator every test above
-# exercises, which is what keeps a caller-supplied CompoundIntegrator working.
+# With titrationSites and stepsPerSegment the propagator contains the whole NCMC segment, which is
+# perturbation, work accumulation and propagation. One step() is then one segment, and NCMCDriver
+# runs a switch with a single call. Without them it is the plain propagator that takes one MD step
+# per step(), which all tests above use. A CompoundIntegrator supplied by the caller therefore keeps
+# working.
 # ---------------------------------------------------------------------------
 
-def test_plain_propagator_carries_no_on_device_switch():
-    # The default build is unchanged, and ncmcOnDeviceSwitch says so -- which is how NCMCDriver
-    # decides to fall back to the host-driven loop.
+def test_plain_propagator_has_no_on_device_switch():
+    # The default build is unchanged, and ncmcOnDeviceSwitch reports this. NCMCDriver then falls
+    # back to the loop on the host.
     compound = createCpHMDIntegrator()
     assert ncmcOnDeviceSwitch(compound.getIntegrator(NCMC_INTEGRATOR_INDEX)) is None
 
@@ -499,10 +501,10 @@ def test_on_device_propagator_reports_its_protocol_and_globals():
 
 
 def test_on_device_propagator_unrolls_the_propagation():
-    # The unrolling is not cosmetic: with a single propagation step in the program, every path from
-    # it wraps around to the work accumulation's energy read, so OpenMM computes the energy on
-    # every MD step (~25% slower) and the saving disappears. Written out, only the last step of a
-    # segment can reach it.
+    # Unrolling the program matters for speed. With a single propagation step in the program, every
+    # path from it wraps around to the energy read of the work accumulation. OpenMM then computes
+    # the energy at every MD step, which is about 25 % slower, and the gain is lost. With the steps
+    # written out, only the last step of a segment reaches the energy read.
     sites = _switching_sites()
     n_globals = len(ProtonationLambdas(sites).names())
     plain = createCpHMDIntegrator()
@@ -516,14 +518,14 @@ def test_on_device_propagator_unrolls_the_propagation():
             program = _program(compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
             constrain_positions = program.count(mm.CustomIntegrator.ConstrainPositions)
             assert constrain_positions == stepsPerSegment
-            # 2 energy reads + index + lambda + one write per switching global, and the propagation
-            # -- the same length whichever side of the perturbation the steps sit on.
+            # 2 energy reads, index, lambda, one write per switching global and the propagation. The
+            # length is the same on whichever side of the perturbation the steps are.
             assert len(program) == 4 + n_globals + stepsPerSegment * per_step
 
 
 def test_on_device_propagator_with_zero_propagation_has_no_dynamics():
-    # stepsPerSegment=0 is the instantaneous limit the correctness tests use: perturbation and
-    # work only, no propagation at all.
+    # stepsPerSegment=0 is the instantaneous limit used by the correctness tests, with only
+    # perturbation and work and no propagation.
     sites = _switching_sites()
     compound = createCpHMDIntegrator(titrationSites=sites, stepsPerSegment=0)
     program = _program(compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
@@ -534,8 +536,8 @@ def test_on_device_propagator_with_zero_propagation_has_no_dynamics():
 
 
 def test_on_device_propagator_has_no_update_context_state_step():
-    # The invariant of test_ncmc_propagator_has_no_update_context_state_step must survive the
-    # bigger program: a barostat or thermostat still cannot act during a switch.
+    # The property checked by test_ncmc_propagator_has_no_update_context_state_step must also hold
+    # for the larger program. A barostat or thermostat still cannot act during a switch.
     compound = createCpHMDIntegrator(titrationSites=_switching_sites(), stepsPerSegment=6)
     program = _program(compound.getIntegrator(NCMC_INTEGRATOR_INDEX))
     assert program
@@ -543,7 +545,7 @@ def test_on_device_propagator_has_no_update_context_state_step():
 
 
 def test_on_device_propagator_keeps_the_freeze_mask():
-    # setFrozenAtoms writes the per-DOF 'mobile' variable, which the bigger program still carries.
+    # setFrozenAtoms writes the per-DOF variable 'mobile', which the larger program still has.
     sites = _switching_sites()
     compound = createCpHMDIntegrator(titrationSites=sites, stepsPerSegment=4)
     system = _switching_system(sites)
@@ -556,10 +558,11 @@ def test_on_device_propagator_keeps_the_freeze_mask():
 
 
 def test_on_device_propagator_needs_the_globals_registered_first():
-    # The program writes the switching globals as CONTEXT parameters, so they have to be on the
-    # NonbondedForce before the Context is built. CpHSimulation already registers them there (it
-    # has to: offsets cannot be added to a live Context), so this only bites someone assembling a
-    # Context by hand -- and it should bite loudly rather than silently not switching.
+    # The program writes the switching globals as CONTEXT parameters, so they must be on the
+    # NonbondedForce before the Context is built. CpHSimulation already registers them there,
+    # because offsets cannot be added to a live Context. The problem can therefore only occur for
+    # someone who builds a Context directly. It must raise an error and not silently skip the
+    # switch.
     sites = _switching_sites()
     compound = createCpHMDIntegrator(titrationSites=sites, stepsPerSegment=2)
     bare = mm.System()                                   # no ProtonationLambdas registered
@@ -573,8 +576,9 @@ def test_on_device_propagator_needs_the_globals_registered_first():
 
 
 def test_createCpHMDIntegrator_requires_both_on_device_arguments():
-    # Half a specification cannot build the program: the propagation is unrolled stepsPerSegment
-    # times and needs one addComputeGlobal per site global, so both are structural.
+    # An incomplete specification cannot build the program. The propagation is unrolled
+    # stepsPerSegment times and needs one addComputeGlobal per site global, so both arguments are
+    # needed.
     with pytest.raises(ValueError, match="both titrationSites and stepsPerSegment"):
         createCpHMDIntegrator(titrationSites=_switching_sites())
     with pytest.raises(ValueError, match="both titrationSites and stepsPerSegment"):
@@ -582,7 +586,7 @@ def test_createCpHMDIntegrator_requires_both_on_device_arguments():
 
 
 def test_createCpHMDIntegrator_rejects_negative_steps_per_segment():
-    with pytest.raises(ValueError, match=">= 0"):
+    with pytest.raises(ValueError, match="must not be negative"):
         createCpHMDIntegrator(titrationSites=_switching_sites(), stepsPerSegment=-1)
 
 
@@ -601,7 +605,7 @@ def test_armNCMCSwitch_writes_the_edge_and_resets_the_accumulator():
     assert readNCMCWork(propagator) == 0.0
     assert propagator.getGlobalVariableByName("ncmc_index") == 0.0
     assert propagator.getGlobalVariableByName("ncmc_nseg") == 40.0
-    # State 1 ramps down and state 2 ramps up; the two-state site's global stands still.
+    # State 1 ramps down and state 2 ramps up. The global of the two-state site does not change.
     assert propagator.getGlobalVariableByName(f"{lambdas.globalName(1, 1)}_start") == 1.0
     assert propagator.getGlobalVariableByName(f"{lambdas.globalName(1, 1)}_delta") == -1.0
     assert propagator.getGlobalVariableByName(f"{lambdas.globalName(1, 2)}_start") == 0.0
@@ -610,8 +614,8 @@ def test_armNCMCSwitch_writes_the_edge_and_resets_the_accumulator():
 
 
 def test_armNCMCSwitch_rejects_a_global_the_propagator_cannot_drive():
-    # Building the integrator from different titration sites than the switch uses has to fail
-    # loudly rather than silently leaving that site behind.
+    # An integrator built from other titration sites than the switch uses must raise an error. It
+    # must not silently leave a site behind.
     sites = _switching_sites()
     compound = createCpHMDIntegrator(titrationSites=sites, stepsPerSegment=2)
     with pytest.raises(mm.OpenMMException, match="protonica_lambda_9_1"):
@@ -619,8 +623,9 @@ def test_armNCMCSwitch_rejects_a_global_the_propagator_cannot_drive():
                       {"protonica_lambda_9_1": (0.0, 1.0)}, numSegments=4)
 
 
-def test_a_step_of_the_relaxation_keeps_the_velocity_that_its_friction_leaves():
-    # Nothing acts on a free particle, and at a temperature of nearly zero no noise does: each step is exp(-friction*dt).
+def test_propagator_friction_scales_velocity_at_each_step():
+    # No forces act on a free particle, and at a temperature near zero there is no noise, so each
+    # step only scales the velocity by exp(-friction*dt).
     compound = createCpHMDIntegrator(langevinTemperature=1e-12 * u.kelvin, vvStepSize=2.0 * u.femtoseconds,
                                      propagatorFriction=50.0 / u.picosecond)
     system = mm.System()

@@ -1,5 +1,6 @@
 """
-Peptides from their sequence, for the model compounds that Protonica does not have: :func:`buildPeptide`.
+Build peptides from their sequence, for model compounds that are not part of Protonica
+(:func:`buildPeptide`).
 """
 import math
 import os
@@ -13,13 +14,15 @@ from openmm import unit as u
 from ..modeller import CpHModeller
 from ._compounds import _BUNDLED_COMPOUNDS, _structureIn
 
-# The backbone: bond lengths in Angstrom and angles in degrees (Engh and Huber, Acta Cryst. A 1991, 47, 392), and the polyproline-II
-# conformation that short peptides favor in water.
+# The backbone, with bond lengths in Angstrom and angles in degrees (Engh and Huber, Acta Cryst. A
+# 1991, 47, 392). The torsions are those of the polyproline-II conformation, which short peptides
+# favor in water.
 _N_CA, _CA_C, _C_N, _C_O, _C_OXT, _N_H = 1.458, 1.525, 1.329, 1.231, 1.25, 1.01
 _N_CA_C, _CA_C_N, _C_N_CA, _CA_C_O, _CA_C_OXT = 111.2, 116.2, 121.7, 120.5, 117.0
 _PHI, _PHI_PROLINE, _PSI = -75.0, -65.0, 145.0
 
-# The side chains that are there: those of the compounds, and the others from a crystal structure.
+# The files that contain the side chains. The residues of the model compounds are taken from these
+# compounds, and the others from a crystal structure.
 _SIDE_CHAINS = {
     **{name: f"ACE-{name}-NME.pdb" for name in ("ASP", "CYS", "GLU", "HIS", "LYS", "TYR")}, "ALA": "ALA-NME.pdb", "PRO": "PRO-NME.pdb",
     **dict.fromkeys(("ARG", "ASN", "GLN", "ILE", "LEU", "MET", "PHE", "SER", "THR", "TRP", "VAL"), "side_chains.pdb"),
@@ -32,10 +35,13 @@ def buildPeptide(sequence: Sequence[str], *, residueFiles: Optional[Mapping[str,
     """
     Build a peptide from its sequence, to calibrate or validate a residue in it.
 
-    The backbone is extended, in the polyproline-II conformation that short peptides favor in water, and the side chains are taken from
-    crystal structures. There are heavy atoms only: :meth:`~protonica.modeller.CpHModeller.addTitratableHydrogens`, which every calibration
-    begins with, adds the hydrogens, and the minimization in water relaxes the rest. A residue of your own needs a structure file that
-    has it (an entry of the Protein Data Bank, say) and its bonds, from that file or from the force field::
+    The backbone is extended, in the polyproline-II conformation that short peptides favor in water.
+    The side chains are taken from crystal structures. The peptide contains only heavy atoms, apart
+    from the two hydrogens of an NHE cap. The other hydrogens are added by
+    :meth:`~protonica.modeller.CpHModeller.addTitratableHydrogens`, which is the first step of every
+    calibration, and the minimization in water relaxes the rest. A residue that Protonica does not
+    know needs a structure file that contains it, for example an entry of the Protein Data Bank. Its
+    bonds are taken from the force field or from the structure file. For example::
 
         peptide = buildPeptide(["ACE", "SEP", "NME"], residueFiles={"SEP": "1abc.pdb"},
                                forcefield=CpHForceField("my_ff.xml"))
@@ -45,13 +51,16 @@ def buildPeptide(sequence: Sequence[str], *, residueFiles: Optional[Mapping[str,
     Parameters
     ----------
     sequence : sequence of str
-        The residues from the N terminus on, by their three-letter names. ``"ACE"`` caps the first and ``"NME"`` or ``"NHE"`` (an amide,
-        -NH2) the last. Without a cap the end is free.
+        The three-letter names of the residues, starting at the N terminus. ``"ACE"`` caps the first
+        residue, and ``"NME"`` or ``"NHE"`` (an amide, -NH2) caps the last one. An end without a cap
+        is free.
     residueFiles : dict of {str: str}, optional
-        For each residue that is none of the twenty of proteins, or shall have another side chain, a structure file (PDB or mmCIF) in which
-        it occurs. The first one of that name is taken.
+        A structure file (PDB or mmCIF) for each residue that is not one of the twenty residues of
+        proteins, or that should have another side chain. The first residue with this name in the
+        file is used.
     forcefield : CpHForceField or openmm.app.ForceField, optional
-        The force field from whose template a residue of your own gets its bonds, where the file does not say them.
+        The force field with a template for a residue that Protonica does not know. If there is such
+        a template, the bonds of the residue are taken from it and not from the file.
 
     Returns
     -------
@@ -61,21 +70,23 @@ def buildPeptide(sequence: Sequence[str], *, residueFiles: Optional[Mapping[str,
     Raises
     ------
     ValueError
-        If a residue is not known, is not in the file that is named for it or lacks a backbone atom there, or its bonds are not known;
-        if a cap is not at its end.
+        If a residue is not known, if it is not in the file that was given for it, or if it lacks a
+        backbone atom there. The error is also raised if the bonds of a residue are not known, or if
+        a cap is not at its end of the chain.
     """
     names = [str(name).upper() for name in sequence]
     for k, name in enumerate(names):
         if (name == "ACE" and k > 0) or (name in ("NME", "NHE") and k < len(names) - 1):
-            raise ValueError(f"{name} is a cap of the {'first' if name == 'ACE' else 'last'} residue, and here it is residue {k + 1} of {len(names)}.")
+            raise ValueError(f"{name} is a cap and can only be the {'first' if name == 'ACE' else 'last'} "
+                             f"residue, but here it is residue {k + 1} of {len(names)}.")
     if not [name for name in names if name not in ("ACE", "NME", "NHE")]:
-        raise ValueError("A peptide has at least one amino acid.")
+        raise ValueError("A peptide needs at least one amino acid.")
     sideChains = {name: _sideChain(name, (residueFiles or {}).get(name), forcefield)
                   for name in dict.fromkeys(names) if name not in ("ACE", "NME", "NHE", "GLY")}
 
     topology, positions = app.Topology(), []
-    chain, there = topology.addChain("A"), []                        # there: the atoms and their places, for each residue
-    before: Tuple[np.ndarray, ...] = ()                              # three atoms from which the next is placed
+    chain, there = topology.addChain("A"), []                        # there: the atoms of each residue, by name
+    before: Tuple[np.ndarray, ...] = ()                              # the three atoms from which the next one is placed
     for k, name in enumerate(names):
         residue, atoms = topology.addResidue(name, chain, str(k + 1)), {}
 
@@ -95,7 +106,7 @@ def buildPeptide(sequence: Sequence[str], *, residueFiles: Optional[Mapping[str,
             nitrogen = add("N", "N", _placed(*before, _C_N, _CA_C_N, psi))
             if name == "NME":
                 add("C", "C", _placed(before[1], before[2], nitrogen, _N_CA, _C_N_CA, 180.0))
-            else:                                                    # (OpenMM has no hydrogens for this one)
+            else:                                                    # OpenMM has no hydrogens for NHE
                 for hydrogen, torsion in (("HN1", 0.0), ("HN2", 180.0)):
                     add(hydrogen, "H", _placed(before[1], before[2], nitrogen, _N_H, 120.0, torsion))
             continue
@@ -133,7 +144,8 @@ def buildPeptide(sequence: Sequence[str], *, residueFiles: Optional[Mapping[str,
 
 
 def _placed(a: np.ndarray, b: np.ndarray, c: np.ndarray, bond: float, angle: float, torsion: float) -> np.ndarray:
-    """Where an atom is that is ``bond`` from ``c``, with this angle to ``b`` and this torsion to ``a``."""
+    """Return the position of an atom at the distance ``bond`` from ``c``, with this angle to ``b``
+    and this torsion to ``a``."""
     angle, torsion = math.radians(angle), math.radians(torsion)
     along = (c - b) / np.linalg.norm(c - b)
     normal = np.cross(b - a, along)
@@ -143,17 +155,22 @@ def _placed(a: np.ndarray, b: np.ndarray, c: np.ndarray, bond: float, angle: flo
 
 
 def _onto(these: np.ndarray, those: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-    """The rotation and the shift that bring some points as near to others as they come (Kabsch)."""
+    """Return the rotation and the shift that superimpose one set of points on another as closely as
+    possible (Kabsch)."""
     left, _, right = np.linalg.svd((these - these.mean(axis=0)).T @ (those - those.mean(axis=0)))
     rotation = right.T @ np.diag([1.0, 1.0, np.sign(np.linalg.det(right.T @ left.T))]) @ left.T
     return rotation, those.mean(axis=0) - rotation @ these.mean(axis=0)
 
 
 def _sideChain(name: str, path: Optional[str], forcefield: Any) -> Tuple[np.ndarray, List[Tuple[str, str, np.ndarray]], List[Tuple[str, str]]]:
-    """Of a residue the places of N, CA and C in a structure (Angstrom), its other heavy atoms there, and its bonds by names."""
+    """Read the side chain of a residue from a structure file.
+
+    Returns the positions of N, CA and C (in Angstrom), the other heavy atoms of the residue and its
+    bonds, by atom name."""
     if path is None:
         if name not in _SIDE_CHAINS:
-            raise ValueError(f"{name} is none of the twenty residues of proteins. Name a structure file that has it: residueFiles={{{name!r}: \"1abc.pdb\"}}.")
+            raise ValueError(f"{name} is not one of the twenty standard amino acids. Give a structure file that "
+                             f'contains it, as in residueFiles={{{name!r}: "1abc.pdb"}}.')
         path = os.path.join(_BUNDLED_COMPOUNDS, _SIDE_CHAINS[name])
     structure = _structureIn(path)
     places = np.array(structure.getPositions(asNumpy=True).value_in_unit(u.angstrom))
@@ -163,7 +180,8 @@ def _sideChain(name: str, path: Optional[str], forcefield: Any) -> Tuple[np.ndar
     atoms = {atom.name: atom for atom in residue.atoms() if atom.element is not None and atom.element.symbol != "H"}
     missing = [atom for atom in ("N", "CA", "C") if atom not in atoms]
     if missing:
-        raise ValueError(f"{name} in {path} has no atom {', '.join(missing)}, by which its side chain is put onto the peptide.")
+        raise ValueError(f"{name} in {path} has no atom {', '.join(missing)}, which is needed to attach its side "
+                         "chain to the peptide.")
     own = [(atom.name, atom.element.symbol, places[atom.index]) for atom in atoms.values() if atom.name not in _BACKBONE]
     bonds: List[Tuple[str, str]] = []
     if name not in _SIDE_CHAINS and name != "GLY":
@@ -174,7 +192,8 @@ def _sideChain(name: str, path: Optional[str], forcefield: Any) -> Tuple[np.ndar
         bound = {atom for bond in bonds for atom in bond}
         loose = [atom for atom in atoms if atom not in bound]
         if loose:
-            raise ValueError(f"{name}: the bonds of {', '.join(loose)} are not known. The file {path} does not say them"
-                             + (", and the force field has no template of that name with these atoms." if forcefield is not None else
-                                ": give the force field that has the residue (forcefield=)."))
+            raise ValueError(f"{name}: the bonds of {', '.join(loose)} are not known. The file {path} does not "
+                             "contain them"
+                             + (", and the force field has no template with this name and these atoms." if forcefield is not None else
+                                ". Give the force field that has the residue (forcefield=)."))
     return np.array([places[atoms[atom].index] for atom in ("N", "CA", "C")]), own, bonds

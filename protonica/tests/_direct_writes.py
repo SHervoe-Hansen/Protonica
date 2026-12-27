@@ -1,14 +1,17 @@
 """
-A second way to the parameters that a switch reaches with parameter offsets: written straight into the
-``NonbondedForce``. The tests compare the two, and drive with it what does not depend on how a switch is realized.
+Write the parameters of a switch directly into the ``NonbondedForce``.
+
+This is a second way to reach the parameters that a switch sets with parameter offsets. The tests
+compare the two. They also use this one for behavior that does not depend on how a switch is done.
 """
 
 
 def writeInterpolated(nonbonded, atomsFrom, atomsTo, lam, exceptionsFrom=(), exceptionsTo=()):
     """
-    Set the base parameters to ``(1 - lam) * from + lam * to``; updating the Context is the caller's.
+    Set the base parameters to ``(1 - lam) * from + lam * to``.
 
-    In a force that carries offsets, these are the parameters in force only while every global is zero.
+    The caller updates the Context. In a force with offsets these parameters only apply while every
+    global is zero.
     """
     def between(first, second):
         return (1 - lam) * first + lam * second

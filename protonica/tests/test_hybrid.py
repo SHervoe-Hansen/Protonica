@@ -1,12 +1,12 @@
 """
 Tests for the hybrid explicit/implicit-solvent titration engine (protonica.hybrid).
 
-The GB side is checked against AMBER itself: the ``tests/amber`` prmtops carry the mbondi2 radii
-tleap assigns, and the cpin files every state's charges, so a GB solute built by Protonica from
-the constant-pH XML must reproduce OpenMM's GB energy of the AMBER prmtop, state by state. The
-move side is checked for what makes it the Amber scheme: an attempt never touches the explicit
-Context, a rejection has nothing to undo, and an acceptance switches the charges and relaxes the
-solvent with the solute held fixed.
+The GB part is checked against Amber itself. The prmtop files in ``tests/amber`` have the mbondi2
+radii that tleap assigns, and the cpin files have the charges of every state. A GB solute built by
+Protonica from the constant-pH XML must therefore give the OpenMM GB energy of the Amber prmtop,
+state by state. The move is checked for what makes it the Amber scheme. An attempt never touches the
+explicit Context, a rejection has nothing to undo, and an acceptance switches the charges and
+relaxes the solvent with the solute held fixed.
 """
 import itertools
 import math
@@ -42,7 +42,8 @@ REFERENCE = mm.Platform.getPlatformByName("Reference")
 
 
 def _vacuum_compound(res):
-    """ACE-<res>-NME from the AMBER golden files, parameterized from the XML (no solvent)."""
+    """Return ACE-<res>-NME from the Amber golden files, parameterized from the XML, without
+    solvent."""
     ff = CpHForceField(XML)
     source = amber_input(res)
     modeller = CpHModeller(source.topology, source.positions)
@@ -56,15 +57,18 @@ def _vacuum_compound(res):
 
 
 def _compound_beside_a_water(res):
-    """The vacuum compound with one TIP3P water beside it, by which a simulation knows its water
-    model and so finds its table of reference energies."""
+    """Return the vacuum compound with one TIP3P water beside it.
+
+    A simulation needs the water to recognize the water model, and so to find its table of reference
+    energies."""
     system, topology, positions, sites = _vacuum_compound(res)
     return system, topology, addOneWater(topology, system, positions), sites
 
 
 def _bundle(monkeypatch, tmp_path, metadata, residues, name="amber10_tip3p/hybrid_obc1.json"):
-    """Make the bundled tables a folder that holds this one, which says of itself what its name
-    says and whatever ``metadata`` adds; its path is returned."""
+    """Point the bundled tables to a folder that contains this table and return its path.
+
+    The table is described by its name and by the additional ``metadata``."""
     import json
     import protonica.referenceenergies as referenceenergies
     path = tmp_path / "reference_energies" / name
@@ -76,16 +80,18 @@ def _bundle(monkeypatch, tmp_path, metadata, residues, name="amber10_tip3p/hybri
 
 
 def _cpinutil_radii(prmtop, gb_force, radius_nm):
-    """Apply Amber cpinutil.py's ``change RADII :AS4,GL4,PRN@OD=,OE=,O1=,O2= 1.3`` to a GB force
-    built from the raw tleap prmtop (ParmEd is not a test dependency): the intrinsic radius moves,
-    the screening factor stays."""
+    """Apply the Amber cpinutil.py command ``change RADII :AS4,GL4,PRN@OD=,OE=,O1=,O2= 1.3`` to a GB
+    force.
+
+    The force is built from the raw tleap prmtop, because ParmEd is not a test dependency. The
+    intrinsic radius changes and the screening factor stays."""
     for atom in prmtop.topology.atoms():
         if atom.residue.name in ("AS4", "GL4", "PRN") and atom.name.startswith(
                 ("OD", "OE", "O1", "O2")):
             params = list(gb_force.getParticleParameters(atom.index))
             if isinstance(gb_force, mm.GBSAOBCForce):          # (charge, radius, scale)
                 gb_force.setParticleParameters(atom.index, params[0], radius_nm, params[2])
-            else:                                               # (charge, or, sr): offset radii
+            else:                                               # (charge, or, sr) with offset radii
                 offset_radius = radius_nm - 0.009
                 screen = params[2] / params[1]
                 gb_force.setParticleParameters(
@@ -93,8 +99,10 @@ def _cpinutil_radii(prmtop, gb_force, radius_nm):
 
 
 def _amber_gb_context(res, implicit, salt_M, carboxylateRadius=None):
-    """OpenMM's GB energy of the AMBER prmtop, the GB force alone in force group 1, with
-    cpinutil.py's carboxylate radius applied when given."""
+    """Return the OpenMM GB energy context of the Amber prmtop, with the GB force alone in force
+    group 1.
+
+    The carboxylate radius of cpinutil.py is applied if given."""
     prmtop = app.AmberPrmtopFile(os.path.join(AMBER_DIR, f"ACE-{res}-NME.parm7"))
     inpcrd = app.AmberInpcrdFile(os.path.join(AMBER_DIR, f"ACE-{res}-NME.rst7"))
     system = prmtop.createSystem(nonbondedMethod=app.NoCutoff, implicitSolvent=implicit,
@@ -103,7 +111,7 @@ def _amber_gb_context(res, implicit, salt_M, carboxylateRadius=None):
     gb_force = None
     for force in system.getForces():
         is_gb = isinstance(force, (mm.CustomGBForce, mm.GBSAOBCForce))
-        force.setForceGroup(1 if is_gb else 0)      # SWIG proxies: compare by type, not identity
+        force.setForceGroup(1 if is_gb else 0)      # SWIG proxies, so compare types and not identity
         if is_gb:
             gb_force = force
     if carboxylateRadius is not None:
@@ -135,7 +143,7 @@ def test_gb_model_names_resolve_case_insensitively():
         resolveGBModel("igb2")
 
 
-def test_options_defaults_are_ambers_explicit_solvent_setup():
+def test_option_defaults_match_amber_explicit_solvent():
     opts = HybridGBEngine()
     assert opts.gbModel == "OBC1"                          # igb=2
     assert opts.saltConcentration == 0.1                 # saltcon=0.1
@@ -154,14 +162,14 @@ def test_options_reject_invalid_settings(kwargs):
         HybridGBEngine(**kwargs)
 
 
-def test_the_dielectric_constants_are_plain_numbers_and_nothing_else_is_taken():
-    # They go into the record of a table of reference energies, which is written as JSON.
+def test_dielectric_constants_must_be_plain_numbers():
+    # These values go into the record of a table of reference energies, which is written as JSON.
     opts = HybridGBEngine(soluteDielectric=np.int64(2), solventDielectric=np.float32(80.0))
     assert (opts.soluteDielectric, opts.solventDielectric) == (2.0, 80.0)
     assert type(opts.soluteDielectric) is type(opts.solventDielectric) is float
     for name in ("soluteDielectric", "solventDielectric"):
         for given, error in (("2", TypeError), (True, TypeError), (None, TypeError), (float("nan"), ValueError)):
-            with pytest.raises(error, match=f"^{name} has to be a "):
+            with pytest.raises(error, match=f"^{name} must be a"):
                 HybridGBEngine(**{name: given})
 
 
@@ -189,7 +197,7 @@ def test_solute_selection_strips_water_and_monatomic_ions():
 
 
 # ---------------------------------------------------------------------------
-# The GB solute against AMBER
+# The GB solute against Amber
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("res", RESIDUES)
@@ -198,9 +206,9 @@ def test_solute_selection_strips_water_and_monatomic_ions():
 @pytest.mark.parametrize("carboxylateRadius", [0.13, None])
 def test_gb_energy_matches_amber_prmtop_in_every_state(res, model, implicit, salt_M,
                                                        carboxylateRadius):
-    # The prmtop carries tleap's mbondi2 radii (the OBC standard set) and the cpin every state's
-    # charges; with cpinutil.py's carboxylate radius applied (or not, for None), Protonica's solute,
-    # built from the XML alone, must give the same GB energy.
+    # The prmtop has the mbondi2 radii of tleap (the standard OBC set) and the cpin file has the
+    # charges of every state. With the carboxylate radius of cpinutil.py applied, or not for None,
+    # the solute that Protonica builds from the XML alone must give the same GB energy.
     system, topology, positions, sites = _vacuum_compound(res)
     gb = GBSoluteModel(system, topology, sites,
                        HybridGBEngine(gbModel=model, saltConcentration=salt_M,
@@ -228,8 +236,9 @@ def test_gb_energy_matches_amber_prmtop_in_every_state(res, model, implicit, sal
 
 @pytest.mark.parametrize("res", RESIDUES)
 def test_solute_nonbonded_energy_matches_explicit_parameters_in_every_state(res):
-    # The GB solute's NonbondedForce (its own parameter offsets, exceptions remapped) must carry
-    # exactly the Coulomb + LJ of the CpHSimulation it was built from, in every state.
+    # The NonbondedForce of the GB solute has its own parameter offsets and remapped exceptions. It
+    # must give exactly the Coulomb and LJ energy of the CpHSimulation it was built from, in every
+    # state.
     system, topology, positions, sites = _vacuum_compound(res)
     for force in system.getForces():
         force.setForceGroup(1 if isinstance(force, mm.NonbondedForce) else 0)
@@ -272,13 +281,14 @@ def test_switch_energy_is_the_state_difference_and_resyncs():
         energies.append(gb.energy())
     delta = gb.switchEnergy(positions, None, [0], [(0, 3)])
     assert delta == pytest.approx(energies[3] - energies[0], abs=1e-9)
-    assert gb.states == [3]                               # left in the after state ...
+    assert gb.states == [3]                               # left in the state after the move ...
     assert gb.switchEnergy(positions, None, [2], [(0, 1)]) == pytest.approx(
-        energies[1] - energies[2], abs=1e-9)              # ... and resynced by the next call
+        energies[1] - energies[2], abs=1e-9)              # ... and synchronized again by the next call
 
 
-def test_a_solute_that_stands_behind_water_has_the_energies_of_one_that_stands_alone():
-    # The atoms of a site, and its 1-4 exceptions, have other numbers in the solute than in the system where water comes first.
+def test_solute_after_water_has_same_energies_as_alone():
+    # When water comes first in the system, the atoms of a site and its 1-4 exceptions have other
+    # numbers there than in the solute.
     system, topology, positions, sites = _vacuum_compound("AS4")
     alone = GBSoluteModel(system, topology, sites, HybridGBEngine(), platform=REFERENCE)
     alone.setPositions(positions)
@@ -299,7 +309,8 @@ def test_a_solute_that_stands_behind_water_has_the_energies_of_one_that_stands_a
     states, sites[0].currentState = list(sites[0].protonationStates), 3
     behind = GBSoluteModel(system, modeller.topology, sites, HybridGBEngine(), platform=REFERENCE)
     behind.setPositions(modeller.positions)
-    # The numbers of the solute are in states of the model's own, and it begins in the state that the site has.
+    # The solute numbers are kept in states that belong to the model, and the model starts in the
+    # state of the site.
     assert all(a is b for a, b in zip(sites[0].protonationStates, states)) and behind.states == [3]
     alone.setStates([3])
     assert behind.energy() == pytest.approx(alone.energy(), abs=1e-6)
@@ -357,7 +368,7 @@ def test_solute_split_across_the_box_is_reassembled():
     assert gb.energy() == pytest.approx(whole, abs=1e-6)
 
 
-# The box vectors of `addSolvent(boxShape=...)`, for a box of length 1.
+# The box vectors of `addSolvent(boxShape=...)` for a box of length 1.
 _BOXES = {"cube": np.eye(3),
           "octahedron": np.array([[1, 0, 0], [1 / 3, 2 * math.sqrt(2) / 3, 0],
                                   [-1 / 3, math.sqrt(2) / 3, math.sqrt(6) / 3]]),
@@ -365,7 +376,7 @@ _BOXES = {"cube": np.eye(3),
 
 
 @pytest.mark.parametrize("shape", sorted(_BOXES))
-def test_the_nearest_image_is_the_shortest_of_all(shape):
+def test_nearest_image_is_shortest(shape):
     box = 5.0 * _BOXES[shape]
     delta = np.random.default_rng(4).uniform(-9.0, 9.0, (300, 3))
     cells = np.array(list(itertools.product(range(-6, 7), repeat=3)))
@@ -378,13 +389,16 @@ def test_the_nearest_image_is_the_shortest_of_all(shape):
 
 @pytest.mark.parametrize("shape", sorted(_BOXES))
 @pytest.mark.parametrize("sizes", [(20, 20), (20, 20, 20), (20, 24, 20), (30, 28, 4)], ids=str)
-def test_a_complex_is_put_back_together_in_a_box_of_any_shape(sizes, shape):
+def test_complex_is_reassembled_in_any_box_shape(sizes, shape):
     """
-    Straight molecules in a row, end to end, in the box that ``addSolvent(padding=1 nm)`` gives them, turned
-    every way and with every atom in some other cell. The neighbors are up to 0.45 box lengths apart, where
-    wrapping by one box vector after another is not enough, and the two ends of three are more than half a box
-    apart. The largest molecule, which is in place first, is at one end or in the middle. A short one at the end
-    of the row can have its center nearer to an image of the first than to its neighbor.
+    Check that straight molecules in a row are put back together.
+
+    The molecules lie end to end in the box that ``addSolvent(padding=1 nm)`` gives them, turned in
+    every direction, with every atom in some other cell. Neighbors are up to 0.45 box lengths apart,
+    where wrapping by one box vector after another is not enough. The two ends of three molecules
+    are more than half a box apart. The largest molecule, which is placed first, is at one end or in
+    the middle. A short molecule at the end of the row can have its center closer to an image of the
+    first than to its neighbor.
     """
     rng = np.random.default_rng(6)
     molecule = np.repeat(np.arange(len(sizes)), sizes)
@@ -401,14 +415,16 @@ def test_a_complex_is_put_back_together_in_a_box_of_any_shape(sizes, shape):
 
 
 def _compact(rng, radius, number):
-    """A round molecule: its atoms, from the middle outwards, and a bond from each to the nearest one before it."""
+    """Return a round molecule: atoms ordered from the middle outwards, each bonded to the nearest
+    earlier one."""
     x = rng.normal(size=(number, 3))
     x *= radius * np.cbrt(np.sort(rng.random(number)))[:, None] / np.linalg.norm(x, axis=1)[:, None]
     return x, [(int(np.argmin(np.linalg.norm(x[:atom] - x[atom], axis=1))), atom) for atom in range(1, number)]
 
 
 def _chains_with_arms(rng):
-    """Two round chains whose arms of 3 nm lie side by side: the centers are farther apart than two images."""
+    """Return two round chains with arms of 3 nm side by side, so that the centers are farther apart
+    than two images."""
     arm = np.linspace(1.6, 4.6, 24)[:, None] * [1.0, 0.0, 0.0] + [0.0, 0.25, 0.0]
     molecules = []
     for turn, at in (([1, 1, 1], [0.0, 0.0, 0.0]), ([-1, -1, 1], [6.2, 0.0, 0.0])):
@@ -420,7 +436,8 @@ def _chains_with_arms(rng):
 
 
 def _chains_and_a_ligand(rng, atoms=200):
-    """Two round chains that touch, and a small molecule on the second, on a side that is turned away from the first."""
+    """Return two round chains that touch and a small molecule on the second one, on a side that
+    faces away from the first."""
     while True:
         side = rng.normal(size=3)
         side /= np.linalg.norm(side)
@@ -432,8 +449,10 @@ def _chains_and_a_ligand(rng, atoms=200):
 
 
 def _chains_that_a_third_holds_together(_rng):
-    """Two long chains side by side, 2.2 nm apart, and a short one between them near their ends. An image of the second
-    can be nearer to the first than 2.2 nm."""
+    """Return two long chains side by side, 2.2 nm apart, with a short one between them near their
+    ends.
+
+    An image of the second chain can be closer to the first than 2.2 nm."""
     def straight(number, start, along):
         return (np.array(start) + 0.15 * np.arange(number)[:, None] * np.array(along),
                 [(atom, atom + 1) for atom in range(number - 1)])
@@ -446,8 +465,9 @@ def _chains_that_a_third_holds_together(_rng):
                                               (_chains_that_a_third_holds_together, 40),
                                               (lambda rng: _chains_and_a_ligand(rng, atoms=1500), 10)],
                          ids=["arms", "ligand", "bridge", "many atoms"])
-def test_a_molecule_is_put_beside_the_one_that_it_touches(molecules, turns, shape):
-    # The one whose center is the nearest, with those of all images, was another in up to half of the turns.
+def test_molecule_is_imaged_next_to_its_contact(molecules, turns, shape):
+    # Choosing the image with the nearest center would give another result in up to half of the
+    # turns.
     rng = np.random.default_rng(3)
     for _ in range(turns):
         parts, bonds, x = molecules(rng), [], np.empty((0, 3))
@@ -461,7 +481,7 @@ def test_a_molecule_is_put_beside_the_one_that_it_touches(molecules, turns, shap
         assert whole - whole[0] == pytest.approx(x - x[0], abs=1e-9)
 
 
-def test_a_solute_that_has_not_moved_is_not_put_together_again(monkeypatch):
+def test_unmoved_solute_is_not_reassembled(monkeypatch):
     system, topology, positions, box, sites = _two_molecule_solute()
     gb = GBSoluteModel(system, topology, sites, HybridGBEngine(), platform=REFERENCE)
     calls, imager = [], gb._imager
@@ -480,7 +500,8 @@ def test_a_solute_that_has_not_moved_is_not_put_together_again(monkeypatch):
 
 @pytest.mark.parametrize("where", ["put together", "loaded"])
 def test_a_solute_is_loaded_again_after_an_interruption(monkeypatch, where):
-    # The coordinates counted as loaded, and the energies went on being those of the ones before.
+    # If setting the coordinates is interrupted, they must not count as loaded, or later energies
+    # would still belong to the old coordinates.
     system, topology, positions, box, sites = _two_molecule_solute()
     gb = GBSoluteModel(system, topology, sites, HybridGBEngine(), platform=REFERENCE)
     moved = positions.copy()
@@ -497,7 +518,7 @@ def test_a_solute_is_loaded_again_after_an_interruption(monkeypatch, where):
             return getattr(context, name)
 
         def setPositions(self, x):
-            context.setPositions(x)                 # Ctrl-C is noticed as a call returns
+            context.setPositions(x)                 # Ctrl-C is noticed when a call returns
             raise KeyboardInterrupt
 
     def interrupted(x, vectors):
@@ -509,7 +530,7 @@ def test_a_solute_is_loaded_again_after_an_interruption(monkeypatch, where):
             patch.setattr(gb, *(("_imager", interrupted) if where == "put together" else ("context", Interrupted())))
             with pytest.raises(KeyboardInterrupt):
                 gb.setPositions(moved, box)
-        assert gb.energy() == pytest.approx(right[where == "put together"])           # of what the Context holds
+        assert gb.energy() == pytest.approx(right[where == "put together"])           # matching the coordinates that the Context has
         gb.setPositions(own, box)
         for told in (gb.energy(), gb.energy({NONBONDED_GROUP, GB_GROUP})):          # (the second is not kept)
             assert told == pytest.approx(energy)
@@ -517,8 +538,8 @@ def test_a_solute_is_loaded_again_after_an_interruption(monkeypatch, where):
 
 @pytest.mark.parametrize("before", [True, False], ids=["before", "after"])
 @pytest.mark.parametrize("owner, call", [("_lambdas", "setState"), ("_gb_force", "updateParametersInContext")])
-def test_the_states_are_set_again_after_an_interruption(monkeypatch, owner, call, before):
-    # They counted as set as soon as the first of the two forces had them.
+def test_states_are_set_again_after_interruption(monkeypatch, owner, call, before):
+    # The states must not count as set when only the first of the two forces has them.
     system, topology, positions, box, sites = _two_molecule_solute()
     gb = GBSoluteModel(system, topology, sites, HybridGBEngine(), platform=REFERENCE)
     gb.setPositions(positions, box)
@@ -551,7 +572,7 @@ def test_the_states_are_set_again_after_an_interruption(monkeypatch, owner, call
 
 @pytest.mark.parametrize("sizes, compared", [((10, 20), (10, 20)), ((30_000, 1), (15_000, 1)), ((1, 30_000), (1, 15_000)),
                                              ((290, 290), (145, 145)), ((1960, 14), (980, 14)), ((3000, 3000), (150, 150))])
-def test_of_large_molecules_every_so_many_atoms_are_compared(monkeypatch, sizes, compared):
+def test_large_molecules_are_compared_by_atom_subsample(monkeypatch, sizes, compared):
     numbers = []
     monkeypatch.setattr("protonica.hybrid._minimumImage", lambda apart, box: numbers.append(len(apart)) or apart)
     rng = np.random.default_rng(4)
@@ -583,7 +604,7 @@ def _snapshot(sim):
             np.array(state.getVelocities(asNumpy=True).value_in_unit(u.nanometer / u.picosecond)))
 
 
-def test_hybrid_simulation_wires_the_hybrid_move(solvated_hybrid):
+def test_hybrid_simulation_uses_hybrid_move(solvated_hybrid):
     sim = solvated_hybrid
     move = sim.titration.move
     assert isinstance(move, HybridGBMove)
@@ -591,7 +612,7 @@ def test_hybrid_simulation_wires_the_hybrid_move(solvated_hybrid):
     assert move.driver.numSegments == 1
     n_solute = len(move.gbModel.soluteAtoms)
     assert 0 < n_solute < sim.system.getNumParticles()   # the water is stripped
-    assert sim.getReferenceEnergies().model == "hybrid_obc1"      # found: amber10, TIP3P, the engine's model
+    assert sim.getReferenceEnergies().model == "hybrid_obc1"      # found from amber10, TIP3P and the model of the engine
 
 
 def test_hybrid_run_leaves_the_explicit_context_untouched(solvated_hybrid):
@@ -614,7 +635,7 @@ def test_hybrid_run_leaves_the_explicit_context_untouched(solvated_hybrid):
 def test_hybrid_accept_switches_charges_and_relaxes_only_the_solvent(solvated_hybrid):
     sim = solvated_hybrid
     sim.protonation.setStateVector([0])
-    sim.context.applyConstraints(1e-6)          # OpenMM 8.4 minimizes to within 1e-4 of them, and a step mends that
+    sim.context.applyConstraints(1e-6)          # OpenMM 8.4 minimizes to within 1e-4 of the constraints, and one step corrects that
     before_x, _ = _snapshot(sim)
     proposal = Proposal(sites=[0], oldStates=[0], newStates=[1])
 
@@ -644,20 +665,22 @@ def test_hybrid_work_is_the_gb_energy_change(solvated_hybrid):
     e4 = gb.energy()
     work, _ = sim.titration.move.run(Proposal(sites=[0], oldStates=[0], newStates=[4]))
     assert work.value_in_unit(u.kilojoule_per_mole) == pytest.approx(e4 - e0, abs=1e-9)
-    # Protonating the carboxylate costs GB energy of the order of AMBER's AS4 reference
+    # Protonating the carboxylate costs a GB energy of the order of the AS4 reference of Amber
     # (STATENE 26.9 kcal/mol = 112.5 kJ/mol), which the reference energy then cancels.
     assert 60.0 < e4 - e0 < 180.0
 
 
 def test_hybrid_sweeps_follow_the_reference_energy(solvated_hybrid):
-    # A reference energy far larger than the GB energy change drives the site to one side and
-    # holds it there; SingleSiteMove may propose null stays, so sweep until it has moved.
+    # A reference energy much larger than the change of the GB energy drives the site to one side
+    # and keeps it there. SingleSiteMove may propose to keep the state, so sweep until the site has
+    # moved.
     sim = solvated_hybrid
     sim.random.seed(1)
     site = sim.titrationSites[0]
     sim.pH = 4.0
-    # dG_ref enters as +nu*dG_ref, the correction that cancels the force field's own protonation
-    # energy, so a large negative value favors protonation and a large positive one disfavors it.
+    # dG_ref enters as +nu*dG_ref, the correction that cancels the protonation energy of the force
+    # field itself. A large negative value therefore favors protonation and a large positive one
+    # disfavors it.
     for dg_ref, protons in ((-1.0e4, 1), (1.0e4, 0)):
         sim.setReferenceEnergy("AS4", dg_ref)
         sim.resetTitrationStatistics()
@@ -680,7 +703,7 @@ def test_hybrid_calibration_estimator_runs(solvated_hybrid):
     protocol = CalibrationProtocol(equilibrationSteps=2, productionSteps=6, sampleInterval=2,
                                    numBootstrap=5, seed=1)
     dg, std = hybridChargingFreeEnergy(sim, 1, 0, protocol)
-    # G(A-) - G(AH): deprotonating costs minus the GB protonation energy.
+    # G(A-) - G(AH), because deprotonation costs minus the GB protonation energy.
     assert -180.0 < dg < -60.0
     assert math.isfinite(std)
     assert sim.protonation.getStateVector() == [0]         # the site is put back
@@ -691,15 +714,17 @@ def test_hybrid_calibration_estimator_runs(solvated_hybrid):
 
 
 def test_an_interrupt_while_an_accepted_move_is_carried_out_undoes_it(solvated_hybrid, monkeypatch):
-    """The accepted move reaches the explicit system through a relaxation switch. An interrupt at
-    its end leaves neither the new charges nor the relaxed solvent behind."""
+    """Check that an interrupt while an accepted move is carried out undoes it.
+
+    The accepted move reaches the explicit system through a relaxation switch. An interrupt at its
+    end leaves neither the new charges nor the relaxed solvent behind."""
     sim = solvated_hybrid
     sim.protonation.setStateVector([0])
     before_x, before_v = _snapshot(sim)
     monkeypatch.setattr(sim.titration, "_acceptMove", lambda *args, **kwargs: True)
 
     def interrupted(*args, **kwargs):
-        # The relaxation has run: the Context holds the new charges and a solvent that moved.
+        # The relaxation has run, so the Context has the new charges and a solvent that moved.
         assert sim.protonation.getContextStateVector() == [1]
         assert not np.array_equal(_snapshot(sim)[0], before_x)
         raise KeyboardInterrupt
@@ -713,8 +738,10 @@ def test_an_interrupt_while_an_accepted_move_is_carried_out_undoes_it(solvated_h
 
 
 def test_an_interrupt_after_an_accepted_move_was_carried_out_keeps_it(solvated_hybrid, monkeypatch):
-    """Once the charges are switched and the solvent is relaxed, the move is decided. An interrupt
-    in the bookkeeping that follows must not put the old state back on the relaxed solvent."""
+    """Check that an interrupt after an accepted move was carried out keeps it.
+
+    Once the charges are switched and the solvent is relaxed, the move is decided. An interrupt in
+    the bookkeeping that follows must not restore the old state on the relaxed solvent."""
     sim = solvated_hybrid
     sim.protonation.setStateVector([0])
     before_x, _ = _snapshot(sim)
@@ -739,9 +766,9 @@ def test_an_interrupt_after_an_accepted_move_was_carried_out_keeps_it(solvated_h
 # Construction guards
 # ---------------------------------------------------------------------------
 
-def test_the_hybrid_engine_has_no_switching_protocol_to_set():
-    # A switch belongs to the NCMC engine. The hybrid engine takes the place of that engine, so a
-    # count or a driver has nowhere to be passed beside it, and it takes none itself.
+def test_hybrid_engine_refuses_switching_protocol_options():
+    # A switch belongs to the NCMC engine. The hybrid engine replaces that engine, so a step count
+    # or a driver cannot be passed together with it. It has no such arguments either.
     for argument in ("perturbationSteps", "propagationSteps", "driver", "rejectionVelocities"):
         with pytest.raises(TypeError, match=argument):
             HybridGBEngine(**{argument: 10})
@@ -763,16 +790,14 @@ def test_hybrid_defaults_find_the_shipped_obc1_calibration():
 
 
 def test_hybrid_without_calibrated_reference_energies_is_refused():
-    # The table of another GB model, or of the NCMC engine, does not stand in for the one that
-    # is missing, and the System is as it was.
+    # A table of another GB model or of the NCMC engine does not replace the missing one, and the
+    # System is left unchanged.
     system, topology, _positions, sites = _compound_beside_a_water("AS4")
     untouched = mm.XmlSerializer.serialize(system)
-    with pytest.raises(ValueError, match=r"none is bundled for the force field amber10, the water tip3p and "
-                                         r"the model hybrid_obc2 of its engine \(it would be "
-                                         r"amber10_tip3p/hybrid_obc2\.json\); the reference energies of the "
-                                         r"hybrid engine are GB charging free energies of one GB model.*"
-                                         r"The bundled tables are amber10_tip3p/charge_accumulation\.json, "
-                                         r"amber10_tip3p/hybrid_obc1\.json"):
+    with pytest.raises(ValueError, match=r"none is bundled for the force field amber10, the water tip3p and the model hybrid_obc2 of its engine "
+                                         r"\(its name would be amber10_tip3p/hybrid_obc2\.json\)\. The reference energies of the hybrid engine "
+                                         r"are GB charging free energies, which are only valid for one GB model.*The bundled tables are "
+                                         r"amber10_tip3p/charge_accumulation\.json, amber10_tip3p/hybrid_obc1\.json"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                       engine=HybridGBEngine(gbModel="OBC2"))         # no hybrid_obc2.json
     assert mm.XmlSerializer.serialize(system) == untouched
@@ -793,7 +818,8 @@ def test_in_memory_reference_energies_replace_the_file():
 # ---------------------------------------------------------------------------
 
 def _mobile_temperature(sim):
-    """Kinetic temperature of the atoms the freeze mask leaves mobile (rigid waters: 6 DOF each)."""
+    """Return the kinetic temperature of the atoms that the freeze mask leaves mobile (rigid waters
+    with 6 DOF each)."""
     state = sim.context.getState(getVelocities=True)
     v = state.getVelocities(asNumpy=True).value_in_unit(u.nanometer / u.picosecond)
     mobile = sorted(set(range(sim.system.getNumParticles())) - sim.frozenAtoms)
@@ -817,7 +843,7 @@ def test_relaxation_propagator_is_langevin_only_when_asked(thermostat):
     if thermostat:
         assert propagator.getGlobalVariableByName("ncmc_friction") == pytest.approx(
             sim.compoundIntegrator.getIntegrator(0).getFriction().value_in_unit(u.picosecond ** -1))
-    # The NCMC engine never gets one: its switch must stay deterministic.
+    # The NCMC engine never gets one, because its switch must stay deterministic.
     system, topology, _positions, sites = _vacuum_compound("AS4")
     ncmc = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                          referenceEnergies=bundledEnergies())
@@ -827,8 +853,8 @@ def test_relaxation_propagator_is_langevin_only_when_asked(thermostat):
 
 
 def test_thermostatted_relaxation_brings_hot_solvent_to_temperature():
-    # Strong friction so a short relaxation thermalizes: water started at 1000 K must come down
-    # to ~298 K (velocity Verlet would keep it hot), and the solute must not move.
+    # Strong friction, so that a short relaxation thermalizes. Water started at 1000 K must cool to
+    # about 298 K, whereas velocity Verlet would keep it hot, and the solute must not move.
     sim = buildSolvatedModelCompound(
         amber_input("AS4"), CpHForceField(XML),
         extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,
@@ -847,11 +873,11 @@ def test_thermostatted_relaxation_brings_hot_solvent_to_temperature():
     assert 220.0 < _mobile_temperature(sim) < 380.0
 
 
-def test_a_velocity_verlet_relaxation_hands_back_half_step_velocities():
-    # relaxationThermostat=False: the relaxation propagates with velocity Verlet, so the move starts it
-    # from the synchronous velocity u + dt F/2m and the accepted move hands the end point back as
-    # v - dt F/2m. A frozen atom outside every constraint keeps its synchronous velocity through the
-    # relaxation, so it comes back as u0 + dt (F0 - F1)/2m, with the forces before and after.
+def test_velocity_verlet_relaxation_returns_half_step_velocities():
+    # With relaxationThermostat=False the relaxation uses velocity Verlet. The move therefore starts
+    # it from the synchronous velocity u + dt F/2m, and the accepted move returns the end point as v
+    # - dt F/2m. A frozen atom without constraints keeps its synchronous velocity during the
+    # relaxation. It therefore comes back as u0 + dt (F0 - F1)/2m, with the forces before and after.
     from protonica.ncmc import leapfrogKick
     sim = buildSolvatedModelCompound(
         amber_input("AS4"), CpHForceField(XML),
@@ -870,19 +896,18 @@ def test_a_velocity_verlet_relaxation_hands_back_half_step_velocities():
     k1 = kick()
     constrained = {p for c in range(sim.system.getNumConstraints()) for p in sim.system.getConstraintParameters(c)[:2]}
     free = [i for i in sorted(sim.frozenAtoms) if i not in constrained]
-    assert free and np.abs(k0[free] - k1[free]).max() > 1e-6           # the state change moved their forces
+    assert free and np.abs(k0[free] - k1[free]).max() > 1e-6           # the state change altered their forces
     assert np.allclose(u1[free], u0[free] + 0.5 * (k0[free] - k1[free]), rtol=0, atol=1e-10)
 
 
 def test_hybrid_refuses_a_bundled_table_calibrated_at_another_salt(tmp_path, monkeypatch):
-    # The name of a table does not carry the GB salt, so the recorded ionic strength is checked,
+    # The name of a table does not include the GB salt, so the recorded ionic strength is checked
     # before the System is touched.
     _bundle(monkeypatch, tmp_path, {"conditions": {"ionic_strength": 0.0}}, {"AS4": {"default": -120.0}})
     system, topology, _positions, sites = _compound_beside_a_water("AS4")
     untouched = mm.XmlSerializer.serialize(system)
-    with pytest.raises(ValueError, match=r"The reference energies of the bundled table "
-                                         r"amber10_tip3p/hybrid_obc1\.json do not belong to this engine: they "
-                                         r"were calibrated at a GB salt of 0\.0 M, and this run screens at 0\.1 M"):
+    with pytest.raises(ValueError, match=r"The reference energies of the bundled table amber10_tip3p/hybrid_obc1\.json are not valid for this "
+                                         r"engine, because they were calibrated with a GB salt concentration of 0\.0 M, but this run uses 0\.1 M"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                       engine=HybridGBEngine())
     assert mm.XmlSerializer.serialize(system) == untouched
@@ -892,9 +917,9 @@ def test_hybrid_refuses_a_bundled_table_calibrated_at_another_salt(tmp_path, mon
     assert sim.getReferenceEnergy("AS4") == -120.0
 
 
-_SOLUTE = ("they were calibrated with a dielectric constant of 1.0 for the solute, and this run uses 2.0 "
+_SOLUTE = ("they were calibrated with a dielectric constant of 1.0 for the solute, but this run uses 2.0 "
            "(HybridGBEngine.soluteDielectric)")
-_SOLVENT = ("they were calibrated with a dielectric constant of 78.5 for the solvent, and this run uses 80.0 "
+_SOLVENT = ("they were calibrated with a dielectric constant of 78.5 for the solvent, but this run uses 80.0 "
             "(HybridGBEngine.solventDielectric)")
 
 
@@ -904,60 +929,59 @@ _SOLVENT = ("they were calibrated with a dielectric constant of 78.5 for the sol
     ({"solute_dielectric": 1.0, "solvent_dielectric": 78.5}, {"solventDielectric": 80.0}, [_SOLVENT]),
     ({"solute_dielectric": 1.0, "solvent_dielectric": 78.5}, {"soluteDielectric": 2.0, "solventDielectric": 80.0},
      [_SOLUTE, _SOLVENT]),
-    ({}, {"soluteDielectric": 2.0}, []),                    # a table without a record says nothing of it
+    ({}, {"soluteDielectric": 2.0}, []),                    # a table without a record states nothing about it
 ])
-def test_a_hybrid_table_is_compared_in_its_dielectric_constants(tmp_path, monkeypatch, recwarn, recorded, settings,
+def test_hybrid_table_with_other_dielectrics_is_refused(tmp_path, monkeypatch, recwarn, recorded, settings,
                                                                differs):
     path = _bundle(monkeypatch, tmp_path, {"conditions": {"ionic_strength": 0.1}, "gb": recorded},
                    {"CYS": {"default": -120.0}})
     system, topology, _positions, sites = _compound_beside_a_water("CYS")
     untouched = mm.XmlSerializer.serialize(system)
     engine = HybridGBEngine(**settings)
-    # the table that is found is refused, before the System is touched
+    # the table that is found automatically is refused before the System is touched
     if differs:
         with pytest.raises(ValueError) as refusal:
             CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE, engine=engine)
-        assert f"do not belong to this engine: {'; '.join(differs)}. Match the calibration" in str(refusal.value)
+        assert f"are not valid for this engine, because {', and '.join(differs)}. Use the settings of the calibration" in str(refusal.value)
         assert mm.XmlSerializer.serialize(system) == untouched
     else:
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE, engine=engine)
         assert not recwarn.list
         system, topology, _positions, sites = _compound_beside_a_water("CYS")
-    # and the one that is passed is used, with a warning
+    # and a table passed by the caller is used, with a warning
     CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE, engine=engine,
                   referenceEnergies=path)
     assert [str(w.message) for w in recwarn.list] == [
-        f"The table passed as referenceEnergies= says of itself what this simulation does not bear out: "
-        f"{'; '.join('by its records, ' + sentence for sentence in differs)}. It is used as it is."] * bool(differs)
+        f"The table passed as referenceEnergies= does not match this simulation, because "
+        f"{', and '.join('its energies ' + sentence.removeprefix('they ') for sentence in differs)}. It is used anyway."] * bool(differs)
 
 
 def test_the_shipped_table_is_refused_under_another_dielectric_constant():
-    # With 2 inside the solute for 1, the energy of deprotonating an aspartate is another by more
-    # than 100 kJ/mol, and the shipped table was used without a word.
+    # With a solute dielectric of 2 instead of 1, the deprotonation energy of an aspartate differs
+    # by more than 100 kJ/mol, so the shipped table must not be used silently.
     system, topology, _positions, sites = _compound_beside_a_water("AS4")
-    with pytest.raises(ValueError, match=r"bundled table amber10_tip3p/hybrid_obc1\.json do not belong to this "
-                                         r"engine: they were calibrated with a dielectric constant of 1\.0 for "
-                                         r"the solute, and this run uses 2\.0"):
+    with pytest.raises(ValueError, match=r"bundled table amber10_tip3p/hybrid_obc1\.json are not valid for this engine, because they were "
+                                         r"calibrated with a dielectric constant of 1\.0 for the solute, but this run uses 2\.0"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                       engine=HybridGBEngine(soluteDielectric=2.0))
 
 
-def test_a_small_difference_of_the_salt_is_a_difference(tmp_path, monkeypatch):
+def test_small_salt_difference_is_refused(tmp_path, monkeypatch):
     _bundle(monkeypatch, tmp_path, {"conditions": {"ionic_strength": 0.1}}, {"CYS": {"default": -120.0}})
     system, topology, _positions, sites = _compound_beside_a_water("CYS")
-    with pytest.raises(ValueError, match=r"at a GB salt of 0\.1 M, and this run screens at 0\.101 M"):
+    with pytest.raises(ValueError, match=r"with a GB salt concentration of 0\.1 M, but this run uses 0\.101 M"):
         CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                       engine=HybridGBEngine(saltConcentration=0.101))
 
 
-def test_a_table_that_is_passed_is_told_of_another_salt_and_used(tmp_path, monkeypatch, recwarn):
-    # What is an error for the table a simulation finds is a warning for the one it is given.
+def test_passed_table_with_other_salt_warns_and_is_used(tmp_path, monkeypatch, recwarn):
+    # A mismatch is an error for the table that a simulation finds and a warning for a table passed
+    # by the caller.
     path = _bundle(monkeypatch, tmp_path, {"conditions": {"ionic_strength": 0.0}}, {"AS4": {"default": -120.0}})
     system, topology, _positions, sites = _compound_beside_a_water("AS4")
-    with pytest.warns(UserWarning, match=r"The table passed as referenceEnergies= says of itself what this "
-                                         r"simulation does not bear out: by its records, they were calibrated at "
-                                         r"a GB salt of 0\.0 M, and this run screens at 0\.1 M "
-                                         r"\(HybridGBEngine\.saltConcentration\)\. It is used as it is\."):
+    with pytest.warns(UserWarning, match=r"The table passed as referenceEnergies= does not match this simulation, because its energies "
+                                         r"were calibrated with a GB salt concentration of 0\.0 M, but this run uses 0\.1 M "
+                                         r"\(HybridGBEngine\.saltConcentration\)\. It is used anyway\."):
         sim = CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                             engine=HybridGBEngine(carboxylateRadius=None), referenceEnergies=path)
     assert sim.getReferenceEnergy("AS4") == -120.0
@@ -968,24 +992,25 @@ def test_a_table_that_is_passed_is_told_of_another_salt_and_used(tmp_path, monke
     assert not recwarn.list
 
 
-def test_a_table_is_compared_with_the_engine_it_is_of(recwarn):
-    # The ionic strength that the NCMC engine's table records is that of its explicit box, not a
-    # GB salt: a table of another model is told of its model, and of nothing it records.
+def test_table_is_compared_only_with_its_own_engine(recwarn):
+    # The ionic strength recorded in the table of the NCMC engine belongs to its explicit box and is
+    # not a GB salt. For a table of another model the warning only names the model and nothing else
+    # that the table records.
     system, topology, _positions, sites = _compound_beside_a_water("AS4")
     CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                   engine=HybridGBEngine(), referenceEnergies="amber10_tip3p/charge_accumulation.json")
     told = [str(w.message) for w in recwarn.list if issubclass(w.category, UserWarning)]
-    assert told == ["The table passed as referenceEnergies= says of itself what this simulation does not bear "
-                    "out: it is of the model 'charge_accumulation', and the engine's is 'hybrid_obc1' "
-                    "(HybridGBEngine.referenceModel). It is used as it is."]
+    assert told == ["The table passed as referenceEnergies= does not match this simulation, because it is for the "
+                    "model 'charge_accumulation', but the model of the engine is 'hybrid_obc1' "
+                    "(HybridGBEngine.referenceModel). It is used anyway."]
     recwarn.clear()
-    # A table that names no model and records a salt is one of this engine's as far as it says.
+    # A table that names no model and records a salt is treated as a table of this engine.
     system, topology, _positions, sites = _compound_beside_a_water("AS4")
     CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
                   engine=HybridGBEngine(), referenceEnergies=ReferenceEnergies({"AS4": -120.0}, ionicStrength=0.0))
     told = [str(w.message) for w in recwarn.list if issubclass(w.category, UserWarning)]
-    assert len(told) == 1 and "by its records, they were calibrated at a GB salt of 0.0 M, and this run " \
-        "screens at 0.1 M" in told[0]
+    assert len(told) == 1 and "because its energies were calibrated with a GB salt concentration of 0.0 M, but this " \
+        "run uses 0.1 M" in told[0]
     recwarn.clear()
     # The NCMC engine has no salt of its own to compare with.
     system, topology, _positions, sites = _compound_beside_a_water("AS4")
@@ -995,16 +1020,17 @@ def test_a_table_is_compared_with_the_engine_it_is_of(recwarn):
 
 
 _RADII = [
-    # recorded ("no record", or a radius: None is the standard one), wanted, residue, the table that
-    # is found is refused, the table that is passed is warned of
-    ("no record", 0.13, "AS4", True, False),   # a table from before the option: calibrated at the standard radius
+    # The columns are the recorded value, the wanted radius, the residue and two flags. The recorded
+    # value is "no record" or a radius, where None is the standard one. The flags say whether a
+    # table that is found is refused and whether a table that is passed gets a warning
+    ("no record", 0.13, "AS4", True, False),   # a table from before the option, calibrated at the standard radius
     (None, 0.13, "AS4", True, True),
     (0.13, None, "GL4", True, True),
     (0.13, 0.131, "AS4", True, True),
     (0.13, 0.13, "AS4", False, False),
     ("no record", None, "AS4", False, False),
     (None, None, "AS4", False, False),
-    ("no record", 0.13, "CYS", False, False),  # no carboxylate titrates: the radius cannot matter
+    ("no record", 0.13, "CYS", False, False),  # no carboxylate is titrated, so the radius cannot matter
     (None, 0.13, "CYS", False, False),
     (0.13, None, "CYS", False, False),
 ]
@@ -1031,8 +1057,8 @@ def test_hybrid_checks_the_carboxylate_radius_only_where_it_matters(tmp_path, mo
                                   platform=REFERENCE,
                                   engine=HybridGBEngine(carboxylateRadius=wanted))
     if refused:
-        with pytest.raises(ValueError, match=f"calibrated with the carboxylate-oxygen GB radius at {_nm(recorded)}, "
-                                             f"and this run uses {_nm(wanted)} "):
+        with pytest.raises(ValueError, match=f"calibrated with {_nm(recorded)} as the GB radius of the carboxylate "
+                                             f"oxygens, but this run uses {_nm(wanted)} "):
             build()
         assert mm.XmlSerializer.serialize(system) == untouched
     else:
@@ -1040,9 +1066,10 @@ def test_hybrid_checks_the_carboxylate_radius_only_where_it_matters(tmp_path, mo
 
 
 @pytest.mark.parametrize("recorded,wanted,res,refused,warned", _RADII)
-def test_a_table_that_is_passed_is_told_of_the_radius_it_records(tmp_path, monkeypatch, recwarn,
+def test_passed_table_with_other_radius_warns(tmp_path, monkeypatch, recwarn,
                                                                  recorded, wanted, res, refused, warned):
-    # A table that records no radius claims none: the simulation it is passed to says nothing.
+    # A table that records no radius makes no claim about it, so there is no warning when it is
+    # passed to a simulation.
     path = _radius_table(monkeypatch, tmp_path, recorded)
     system, topology, _positions, sites = _compound_beside_a_water(res)
     CpHSimulation(topology, system, createCpHMDIntegrator(), sites, platform=REFERENCE,
@@ -1050,15 +1077,15 @@ def test_a_table_that_is_passed_is_told_of_the_radius_it_records(tmp_path, monke
     told = [str(w.message) for w in recwarn.list if issubclass(w.category, UserWarning)]
     if warned:
         assert len(told) == 1
-        assert (f"by its records, they were calibrated with the carboxylate-oxygen GB radius at {_nm(recorded)}, and "
+        assert (f"its energies were calibrated with {_nm(recorded)} as the GB radius of the carboxylate oxygens, but "
                 f"this run uses {_nm(wanted)} (HybridGBEngine.carboxylateRadius) and titrates a carboxylate") in told[0]
     else:
         assert not told
 
 
 def test_hybrid_model_compound_titrates_with_the_shipped_reference_energies():
-    # buildSolvatedModelCompound(hybrid=...) loads the shipped hybrid file like any simulation,
-    # so a hybrid model compound runs out of the box (HIS: both channels must be there).
+    # buildSolvatedModelCompound(hybrid=...) loads the shipped hybrid file like any simulation, so a
+    # hybrid model compound works without further setup. For HIS both channels must be present.
     sim = buildSolvatedModelCompound(
         amber_input("HIP"), CpHForceField(XML),
         extraForcefieldFiles=["tip3p.xml"], padding=0.8, nonbondedCutoff=0.7,

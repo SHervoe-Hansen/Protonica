@@ -1,6 +1,9 @@
 """
-Whether a nonequilibrium switch is what the acceptance criterion takes it for, and which one is worth its time:
-:func:`crooksTest` and :func:`scanSwitch`.
+Test nonequilibrium switches and compare their efficiency.
+
+The function :func:`crooksTest` checks whether a switch fulfills the assumptions of the acceptance
+criterion. The function :func:`scanSwitch` compares several switches, to find the most efficient
+one.
 """
 import contextlib
 import glob
@@ -27,67 +30,83 @@ from ._charging import _isHybrid
 from ._estimators import _bar_point
 from ._windows import fingerprintOf, writeWhole
 
-if TYPE_CHECKING:  # avoid a runtime import cycle; only for type hints
+if TYPE_CHECKING:  # only for type hints, because a runtime import would be circular
     from ..cphsimulation import CpHSimulation
     from ..ncmc import NCMCEngine
 
-#: With fewer chains than this in a direction their scatter alone is no error.
+#: With fewer chains than this in one direction, their scatter alone is not a reliable error.
 _ENOUGH_CHAINS = 4
 
 
 class CrooksTest:
     """
-    The works of a switch between two protonation states in both directions, and what they say.
+    The work values of a switch between two protonation states in both directions, and their
+    analysis.
 
-    By Crooks' theorem the works of a switch that starts from equilibrium, and those of the switch back, are related at every work ``W``:
+    Crooks' theorem relates the work values of a switch that starts from equilibrium to those of the
+    reverse switch. At every work ``W`` it says:
 
     ``RT ln(P_forward(W) / P_reverse(-W)) = W - deltaG``
 
-    The acceptance criterion rests on that. So the left side, drawn against ``W``, has to be a line of slope 1. Another slope means that a switch does
-    not start from equilibrium, or is not reversible, and then the populations of a run are wrong, whatever its reference energies are.
+    The acceptance criterion is based on this relation. If the left side is plotted against ``W``,
+    it has to be a line of slope 1. Another slope means that a switch does not start from
+    equilibrium, or that it is not reversible. The populations of a run are then wrong, whatever its
+    reference energies are.
 
-    A slope of 1 is necessary and not sufficient. Each switch is taken back, so the test says nothing of what a run does with one that it
-    accepts.
+    A slope of 1 is necessary, but it is not sufficient. Each switch of the test is taken back, so
+    the test does not show what a run does after it has accepted a switch.
 
-    Made by :func:`crooksTest`, or from works that are there: a list of arrays for each direction, one for each independent chain.
+    The function :func:`crooksTest` returns an object of this class. It can also be created from
+    existing work values. For each direction, they are given as a list of arrays, with one array for
+    each independent chain.
 
     Parameters
     ----------
     forward, reverse : sequence of array
-        The works in kJ/mol of the deprotonation, and of the protonation in its own sign, one array for each chain. That of a switch which
-        came apart is no number (``nan``).
+        The work values in kJ/mol of the deprotonation and of the protonation, with one array for
+        each chain. The work of the protonation has its own sign and is not reversed. A switch that
+        became unstable has the value ``nan``.
     temperature : openmm.unit.Quantity or float
-        The temperature; a bare number is in K.
+        The temperature. A bare number is in K.
     switchTime : openmm.unit.Quantity or float, optional
-        How long one switch takes; a bare number is in ps.
+        The duration of one switch. A bare number is in ps.
     about : str, optional
-        What the works are of. It is kept with them, and :meth:`load` puts works together only if it is the same.
+        A description of the switch and the system. It is stored with the work values, and
+        :meth:`load` combines files only if they have the same description.
     titrationInterval, timestep, numSites : optional
-        What a run does between two switches, for :meth:`acceptedPerNanosecond`: the steps between two sweeps, their length (a bare number is in
-        ps), and the titration sites that share them. The defaults are 500 steps of 2 fs and one site.
+        The settings of a run that determine what happens between two switches. They are the number
+        of steps between two sweeps, the length of a step (a bare number is in ps) and the number of
+        titration sites that share these steps. They are used by :meth:`acceptedPerNanosecond`. The
+        defaults are 500 steps of 2 fs and one site.
 
     Attributes
     ----------
     forward, reverse : list of numpy.ndarray
-        The works in kJ/mol, one array for each chain.
+        The work values in kJ/mol, one array for each chain.
     temperature, switchTime : float
-        In K and ps (``nan`` if it is not known).
+        The temperature in K and the duration of a switch in ps (``nan`` if it is not known).
     about : str
-        What the works are of.
+        The description of the switch and the system.
     titrationInterval, timestep, numSites : int, float, int
-        What a run does between two switches (``timestep`` in ps).
+        The settings of a run between two switches (``timestep`` in ps).
     deltaG, deltaGSD : float
-        The free energy of the deprotonation by BAR, in kJ/mol, and its standard error. It is that of these two states, as
-        :func:`chargingFreeEnergyMBAR` gives it from equilibrium sampling, and the two have to agree.
+        The free energy of the deprotonation from BAR in kJ/mol, and its standard error. It is the
+        free energy between these two states. It has to agree with the result of
+        :func:`chargingFreeEnergyMBAR`, which comes from equilibrium sampling.
     slope, slopeSD : float
-        The slope, which has to be 1, and its standard error: from a logistic regression of the direction on the work, which needs no
-        bins. ``nan`` if the works of the two directions do not overlap, or would not without one of the chains.
+        The slope, which has to be 1, and its standard error. They come from a logistic regression
+        of the direction on the work, which needs no bins. The value is ``nan`` if the work values
+        of the two directions do not overlap, or if they would not overlap without one of the
+        chains.
     dissipation : tuple of float
-        By how much the mean work exceeds the free energy, in kJ/mol, forward and reverse.
+        The difference between the mean work and the free energy in kJ/mol, for the forward and the
+        reverse direction.
     acceptance, acceptanceSD : float
-        The part of the switches that are accepted at the pH where both states are equally likely.
+        The fraction of the switches that are accepted at the pH at which both states are equally
+        likely, and its standard error.
     numFailed : int
-        How many switches came apart, so that their work is no number. They count as refused. (A run ends with an error at one whose coordinates are lost.)
+        The number of switches that became unstable and have no work value. They count as rejected.
+        In a run, such a switch causes an error if its coordinates are lost.
     """
 
     def __init__(self, forward: Iterable[Any], reverse: Iterable[Any], temperature: Any, switchTime: Any = math.nan, about: str = "", *,
@@ -95,7 +114,7 @@ class CrooksTest:
         self.forward, self.reverse = _chains(forward), _chains(reverse)
         self.numFailed = sum(int(np.sum(~np.isfinite(works))) for works in (*self.forward, *self.reverse))
         if not self.forward or not self.reverse:
-            raise ValueError("The theorem is about the works of both directions.")
+            raise ValueError("Crooks' theorem needs the work values of both directions.")
         self.titrationInterval, self.timestep, self.numSites = int(titrationInterval), inUnit(timestep, "picosecond", "timestep"), int(numSites)
         self.temperature = inUnit(temperature, "kelvin", "temperature")
         self.switchTime, self.about = inUnit(switchTime, "picosecond", "switchTime"), str(about)
@@ -105,21 +124,25 @@ class CrooksTest:
         self.deltaGSD, self.slopeSD, self.acceptanceSD, *_ = self._errors()
 
     def _found(self, forward: Sequence[np.ndarray], reverse: Sequence[np.ndarray]) -> np.ndarray:
-        """The free energy, the slope, the acceptance and the dissipations of these works."""
+        """Return the free energy, the slope, the acceptance and the two dissipations of these work
+        values."""
         there, back = _sound(forward), _sound(reverse)
-        if not len(there) or not len(back):                          # (all of one direction came apart, and nothing is accepted)
+        if not len(there) or not len(back):                          # every switch of one direction became unstable, so nothing is accepted
             return np.array([math.nan, math.nan, 0.0, math.nan, math.nan])
         deltaG = _bar_point(there / self._RT, back / self._RT) * self._RT
-        accepted = 0.5 * (np.exp(-np.maximum(there - deltaG, 0.0) / self._RT).sum() / sum(map(len, forward))       # (of all: one that came apart is refused)
+        accepted = 0.5 * (np.exp(-np.maximum(there - deltaG, 0.0) / self._RT).sum() / sum(map(len, forward))       # divided by the number of all switches, because an unstable one is rejected
                           + np.exp(-np.maximum(back + deltaG, 0.0) / self._RT).sum() / sum(map(len, reverse)))
         return np.array([deltaG, _slope(there / self._RT, -back / self._RT), accepted, there.mean() - deltaG, back.mean() + deltaG])
 
     def _errors(self) -> np.ndarray:
         """
-        Standard errors by the jackknife over independent chains. If these are few, that error is a guess, and the larger is taken of it and of the
-        one over some ten pieces of the chains.
+        Calculate the standard errors with the jackknife over independent chains.
 
-        Works of one chain are not independent: its water and its rotamers move on in nanoseconds.
+        If there are only a few chains, this error is a rough guess. The jackknife is then repeated
+        with about ten pieces of the chains, and the larger of the two errors is used.
+
+        The work values of one chain are not independent, because its water and its rotamers take
+        nanoseconds to change.
         """
         errors = [np.full(5, math.nan)]
         if min(len(self.forward), len(self.reverse)) >= 2:
@@ -144,58 +167,71 @@ class CrooksTest:
     @property
     def obeyed(self) -> Optional[bool]:
         """
-        Whether the slope is 1 within three standard errors. ``None`` if the works of the two directions overlap too little to tell: a switch that is
-        right can be too short for the test.
+        ``True`` if the slope is 1 within three standard errors.
+
+        The value is ``None`` if the work values of the two directions do not overlap enough to
+        decide this. A correct switch can be too short for the test.
         """
         return None if math.isnan(self.slope) or math.isnan(self.slopeSD) else bool(abs(self.slope - 1.0) <= 3.0 * self.slopeSD)
 
     def acceptedPerNanosecond(self, titrationInterval: Optional[int] = None, timestep: Any = None, numSites: Optional[int] = None) -> float:
         """
-        How many changes of state are accepted in a nanosecond of computed dynamics, at the pH where both states are equally likely.
+        Return the number of accepted changes of state per nanosecond of computed dynamics.
 
-        That is what a switch is worth: a longer one is accepted more often, and costs more. A sweep gives each site one move, half of the
-        moves of a site with two forms propose to stay as it is and run no switch, and all sites share the dynamics between two sweeps. So a switch
-        goes with ``2 * titrationInterval / numSites`` steps of dynamics. (Of a histidine's moves, which has three forms, it is a third. That makes some percent.)
+        The number applies to the pH at which both states are equally likely. It measures the
+        efficiency of a switch, because a longer switch is accepted more often but also costs more.
+        A sweep makes one move for each site, and all sites share the dynamics between two sweeps.
+        For a site with two forms, half of the moves propose the current form and run no switch.
+        There are therefore ``2 * titrationInterval / numSites`` steps of dynamics for each switch.
+        For histidine, which has three forms, only a third of the moves run no switch. This changes
+        the number by a few percent.
 
         Parameters
         ----------
         titrationInterval : int, optional
-            The steps between two sweeps, as :class:`~protonica.cphsimulation.CpHSimulation` takes it. This and the next two are those of the simulation that was
-            tested, unless the switch is for another one.
+            The number of steps between two sweeps, as for
+            :class:`~protonica.cphsimulation.CpHSimulation`. The defaults of this argument and the
+            next two are the values of the simulation that was tested. Give other values if the
+            switch is meant for another simulation.
         timestep : openmm.unit.Quantity or float, optional
-            The length of these steps; a bare number is in ps.
+            The length of these steps. A bare number is in ps.
         numSites : int, optional
-            The titration sites of the simulation.
+            The number of titration sites of the simulation.
         """
         steps, sites = self.titrationInterval if titrationInterval is None else titrationInterval, self.numSites if numSites is None else numSites
         between = 2.0 * steps * (self.timestep if timestep is None else inUnit(timestep, "picosecond", "timestep")) / sites
         return self.acceptance / (1e-3 * (self.switchTime + between))
 
     def printReport(self, file: Any = None) -> None:
-        """Print what the works say."""
+        """Print a report of the results."""
         file, chains = file or sys.stdout, (len(self.forward), len(self.reverse))
-        print(f"\n━━━ Crooks' theorem, {sum(map(len, self.forward))} switches forward and {sum(map(len, self.reverse))} back ━━━", file=file)
-        verdict = ("the works of the two directions hardly overlap: take a longer switch, or more of them" if self.obeyed is None else
-                   "NOT 1: the switch does not start from equilibrium, or is not reversible" if not self.obeyed else
-                   "off 1 by more than its error: take more switches" if abs(self.slope - 1.0) > 2.0 * self.slopeSD else
-                   "1, as it has to be" if self.slopeSD <= 0.15 else "1 within an error that says little: take more switches")
+        print(f"\n━━━ Crooks' theorem, {sum(map(len, self.forward))} forward and {sum(map(len, self.reverse))} "
+              "reverse switches ━━━", file=file)
+        verdict = (("the work values of the two directions hardly overlap, use a longer switch or more switches" if self.obeyed is None else
+                      ("NOT 1, because the switch does not start from equilibrium or is not reversible" if not self.obeyed else
+                         ("differs from 1 by more than its error, use more switches" if abs(self.slope - 1.0) > 2.0 * self.slopeSD else
+                            ("1, as expected" if self.slopeSD <= 0.15 else
+                               "1 within a large error, use more switches")))))
         slope = "--" if self.obeyed is None else f"{self.slope:.2f} ± {self.slopeSD:.2f}"
         if math.isfinite(self.deltaG):
             print(f"  slope               {slope:>15}   {verdict}", file=file)
             print(f"  free energy         {self.deltaG:8.2f} ± {self.deltaGSD:.2f} kJ/mol", file=file)
-            print(f"  dissipated          {self.dissipation[0]:8.2f} forward, {self.dissipation[1]:.2f} back (kJ/mol)", file=file)
+            print(f"  dissipated          {self.dissipation[0]:8.2f} forward, {self.dissipation[1]:.2f} reverse "
+                  "(kJ/mol)", file=file)
         print(f"  accepted            {100.0 * self.acceptance:8.1f} ± {100.0 * self.acceptanceSD:.1f} % where both states are equally likely", file=file)
         if self.numFailed:
-            print(f"  {self._failures()}: the step is too long for them, or an atom without a radius met a charge.", file=file)
+            print(f"  {self._failures()}. The time step is too long for these switches, or an atom without a "
+                  "radius came too close to a charge.", file=file)
         if min(chains) < _ENOUGH_CHAINS:
-            print(f"  The error is that of {min(chains)} chain{'s' * (min(chains) > 1)} and can be too small: it does not know of motions that take longer than a "
-                  f"chain. Take eight.", file=file)
+            print(f"  The error comes from only {min(chains)} chain{'s' * (min(chains) > 1)} and can be too "
+                  "small, because it does not include motions that are slower than a chain. Use eight chains.", file=file)
 
     def _failures(self) -> str:
-        return f"{self.numFailed} of {sum(map(len, (*self.forward, *self.reverse)))} switches came apart and count as refused"
+        return (f"{self.numFailed} of {sum(map(len, (*self.forward, *self.reverse)))} switches became unstable, "
+                "which counts as a rejection")
 
     def save(self, path: Union[str, os.PathLike]) -> None:
-        """Write the works to a file (NumPy's ``.npz``), from which :meth:`load` reads them."""
+        """Write the work values to a file in NumPy's ``.npz`` format, which :meth:`load` can read."""
         works = {f"{name}_{k:03d}": chain for name, own in (("forward", self.forward), ("reverse", self.reverse)) for k, chain in enumerate(own)}
         settings = json.dumps({name: getattr(self, name) for name in ("temperature", "switchTime", "about", "titrationInterval", "timestep", "numSites")})
         writeWhole(os.fspath(path), lambda file: np.savez(file, settings=settings, **works), mode="wb")
@@ -203,18 +239,22 @@ class CrooksTest:
     @classmethod
     def load(cls, paths: Union[str, os.PathLike, Iterable[Union[str, os.PathLike]]]) -> "CrooksTest":
         """
-        The works of one file, or of several together: the tests that several jobs have made of the same switch. Each job is one chain then, because its
-        own chains have followed one another. The jobs can begin from different structures of one molecule, each in a box of its own.
+        Read the work values from one file, or combine those from several files.
+
+        Several files can come from several jobs that have tested the same switch. Each job then
+        counts as one chain, because its own chains followed one another. The jobs can start from
+        different structures of one molecule, each in its own box.
 
         Parameters
         ----------
         paths : str or path-like, glob pattern, or iterable of them
-            The files that :meth:`save` wrote.
+            The files that :meth:`save` has written.
 
         Raises
         ------
         ValueError
-            If the files are of different molecules, sites, states, engines or waters, or of switches of another length or temperature.
+            If the files belong to different molecules, sites, states, engines or water models, or
+            if their switches have different lengths or temperatures.
         """
         given = [paths] if isinstance(paths, (str, os.PathLike)) else list(paths)
         files = [file for path in map(os.fspath, given) for file in ([path] if os.path.exists(path) else sorted(glob.glob(path)))]
@@ -228,8 +268,9 @@ class CrooksTest:
                 settings = settings or own
                 different = [name for name in ("about", "switchTime", "temperature") if repr(own[name]) != repr(settings[name])]
                 if different:
-                    raise ValueError(f"{path} is about something else than the files before it: "
-                                     + "; ".join(f"{name} is {own[name]}, and {settings[name]} in these" for name in different) + ".")
+                    raise ValueError(f"{path} belongs to a different test than the files before it: "
+                                     + ", ".join(f"{name} is {own[name]} instead of {settings[name]}" for name in different)
+                                     + ".")
                 for direction, chains in works.items():
                     chains.append([file[name] for name in sorted(file.files) if name.startswith(direction)])
         works = {direction: jobs[0] if len(jobs) == 1 else [np.concatenate(job) for job in jobs] for direction, jobs in works.items()}
@@ -237,27 +278,30 @@ class CrooksTest:
 
     def plot(self, path: str, title: str = "", dpi: int = 150) -> bool:
         """
-        Draw the works of both directions, and the line that the theorem demands with what was found.
+        Plot the work values of both directions, and compare the result with the line that the
+        theorem requires.
 
         Returns
         -------
         bool
-            False, with a warning and without a file, if matplotlib is not installed, or if no work of one direction is a number.
+            ``False`` if no file was written, because matplotlib is not installed or because one
+            direction has no valid work value. A warning is given in both cases.
         """
         if not math.isfinite(self.deltaG):
-            warnings.warn(f"{self._failures()}: there are no works to draw.", UserWarning, stacklevel=2)
+            warnings.warn(f"{self._failures()}, so there are no work values to plot.", UserWarning, stacklevel=2)
             return False
         try:
             import matplotlib                                        # noqa: F401
         except ImportError:
-            warnings.warn("matplotlib is not installed, so the works are not drawn (pip install matplotlib).", UserWarning, stacklevel=2)
+            warnings.warn("matplotlib is not installed, so the work values are not plotted (pip install "
+                          "matplotlib).", UserWarning, stacklevel=2)
             return False
         self._figure(title).savefig(path, dpi=dpi, facecolor="white")
         return True
 
     def _figure(self, title: str) -> Any:
         from matplotlib.figure import Figure
-        blue, orange, ink, grey, faint = "#257de0", "#d9730d", "#191919", "#666666", "#dcdcdc"
+        blue, orange, ink, gray, faint = "#257de0", "#d9730d", "#191919", "#666666", "#dcdcdc"
         there, back = _sound(self.forward), -_sound(self.reverse)
         figure = Figure(figsize=(7.4, 3.2), layout="constrained")
         figure.get_layout_engine().set(w_pad=0.1, h_pad=0.06)
@@ -269,18 +313,18 @@ class CrooksTest:
             left.stairs(count / (len(works) * width), edges, color=color, linewidth=1.6, fill=False, label=name)
             left.stairs(count / (len(works) * width), edges, color=color, alpha=0.14, fill=True)
         left.legend(loc="upper left", frameon=False, fontsize=8, labelcolor=ink, handlelength=1.4, borderaxespad=0.2)
-        left.axvline(self.deltaG, color=grey, linestyle=(0, (4, 2.5)), linewidth=1.1)
+        left.axvline(self.deltaG, color=gray, linestyle=(0, (4, 2.5)), linewidth=1.1)
         left.set_title("Works", loc="left", fontsize=9, fontweight="bold", color=ink)
-        left.set_title(f"ΔG {self.deltaG:.2f} ± {self.deltaGSD:.2f} kJ/mol".replace("-", "−"), loc="right", fontsize=8, color=grey)
+        left.set_title(f"ΔG {self.deltaG:.2f} ± {self.deltaGSD:.2f} kJ/mol".replace("-", "−"), loc="right", fontsize=8, color=gray)
         left.margins(y=0.14)
-        lowest, highest = max(there.min(), back.min()), min(there.max(), back.max())         # (the works that both directions have)
+        lowest, highest = max(there.min(), back.min()), min(there.max(), back.max())         # the range of work values that occurs in both directions
         if highest > lowest:
             edges = np.linspace(lowest, highest, 9)
             middles, width = 0.5 * (edges[1:] + edges[:-1]), edges[1] - edges[0]
             counts = [np.histogram(works, bins=edges)[0] for works in (there, back)]
         both = (counts[0] > 0) & (counts[1] > 0)
         line = np.array([edges[0] - 9 * width, edges[-1] + 9 * width])
-        right.plot(line, line - self.deltaG, color=grey, linestyle=(0, (4, 2.5)), linewidth=1.1)
+        right.plot(line, line - self.deltaG, color=gray, linestyle=(0, (4, 2.5)), linewidth=1.1)
         if both.any():
             forward, reverse = counts[0][both], counts[1][both]
             ratio = self._RT * np.log(forward / len(there) / (reverse / len(back)))
@@ -290,17 +334,17 @@ class CrooksTest:
             span = middles[both][[0, -1]] - self.deltaG
             right.set_ylim(min(span[0], (ratio - 2 * self._RT).min()) - width, max(span[1], (ratio + 2 * self._RT).max()) + width)
         right.set_title("Crooks' theorem", loc="left", fontsize=9, fontweight="bold", color=ink)
-        right.set_title("too little overlap for a slope" if self.obeyed is None else f"slope {self.slope:.2f} ± {self.slopeSD:.2f}", loc="right", fontsize=8, color=grey)
-        start = max(right.get_xlim()[0], right.get_ylim()[0] + self.deltaG)                  # (the line has its name where it enters the panel)
-        right.annotate("slope 1", (start, start - self.deltaG), xytext=(26, 2), textcoords="offset points", fontsize=8, color=grey)
+        right.set_title("too little overlap for a slope" if self.obeyed is None else f"slope {self.slope:.2f} ± {self.slopeSD:.2f}", loc="right", fontsize=8, color=gray)
+        start = max(right.get_xlim()[0], right.get_ylim()[0] + self.deltaG)                  # the label of the line is placed where the line enters the panel
+        right.annotate("slope 1", (start, start - self.deltaG), xytext=(26, 2), textcoords="offset points", fontsize=8, color=gray)
         for panel, name in ((left, "density (mol/kJ)"), (right, "RT ln[P$_\\mathrm{f}$(W) / P$_\\mathrm{r}$(−W)] (kJ/mol)")):
             panel.set_xlabel("work W (kJ/mol)", fontsize=8, color=ink)
             panel.set_ylabel(name, fontsize=8, color=ink)
             panel.grid(color=faint, linewidth=0.8)
             panel.set_axisbelow(True)
             panel.spines[["top", "right"]].set_visible(False)
-            panel.spines[["left", "bottom"]].set_color(grey)
-            panel.tick_params(labelsize=8, length=3, color=grey, labelcolor=ink)
+            panel.spines[["left", "bottom"]].set_color(gray)
+            panel.tick_params(labelsize=8, length=3, color=gray, labelcolor=ink)
         if title:
             figure.suptitle(title, x=0.01, ha="left", fontsize=11, fontweight="bold", color=ink)
         return figure
@@ -310,53 +354,67 @@ def crooksTest(simulation: "CpHSimulation", protonatedState: int, deprotonatedSt
                numSamples: int = 25, sampleInterval: int = 5000, equilibrationSteps: int = 50_000,
                progress: Optional[Callable[[int, int], None]] = None) -> CrooksTest:
     """
-    Put the switch of a simulation to the test: run it between two protonation states in both directions, from equilibrium.
+    Test the switch of a simulation by running it between two protonation states in both directions.
 
-    The acceptance criterion takes the switch for a reversible one that starts from equilibrium. If it is, the works obey Crooks'
-    theorem (:class:`CrooksTest`), with a slope of 1 and the free energy that :func:`chargingFreeEnergyMBAR` finds for the same two states. This is
-    the test for a switch of your own, a force field of your own, or a system in which something else than the solvent has to follow the charge: a
-    side chain, a metal ion. No move is made, and the pH and the reference energies do not matter.
+    The acceptance criterion assumes that the switch is reversible and that it starts from
+    equilibrium. If this is true, the work values obey Crooks' theorem (:class:`CrooksTest`). The
+    slope is then 1, and the free energy is the one that :func:`chargingFreeEnergyMBAR` gives for
+    the same two states. Use this test for a new switch or a new force field. It is also useful for
+    a system in which something other than the solvent has to follow the charge, such as a side
+    chain or a metal ion. The test makes no moves, so the pH and the reference energies do not
+    matter.
 
-    Each chain goes from new velocities through ``equilibrationSteps`` in the state that the switch starts from, and has then one switch in every
-    ``sampleInterval`` steps. The chains follow one another, forward and back in turn, so their scatter knows nothing of motions that take longer than
-    that equilibration: of a side chain that turns once in some nanoseconds. For these, run the test in several jobs that begin from different structures and
-    put them together with :meth:`CrooksTest.load`. The simulation is put back as it was at the end. The default length is 20 ns of dynamics for a
-    switch of 40 ps, half an hour on a recent GPU for a model compound.
+    Each chain starts with new velocities and runs ``equilibrationSteps`` in the state in which the
+    switch starts. After that, it runs one switch after every ``sampleInterval`` steps. The chains
+    follow one another, alternately forward and reverse. Their scatter therefore does not include
+    motions that take longer than this equilibration, such as a side chain that turns once in some
+    nanoseconds. For such a system, run the test in several jobs that start from different
+    structures, and combine the results with :meth:`CrooksTest.load`. At the end, the simulation is
+    restored to its previous state. With the default settings and a switch of 40 ps, the test takes
+    20 ns of dynamics. This is half an hour on a recent GPU for a model compound.
 
     Parameters
     ----------
     simulation : CpHSimulation
-        The simulation, with an NCMC engine and positions that have relaxed. The other sites stay in the states that they are in.
+        The simulation, which needs an NCMC engine and relaxed positions. The other sites stay in
+        their current states.
     protonatedState, deprotonatedState : int
-        The two states of the site, as for :func:`chargingFreeEnergyMBAR`. :func:`channelEdges` tells which make a channel.
+        The two states of the site, as for :func:`chargingFreeEnergyMBAR`. The function
+        :func:`channelEdges` returns the states of a channel.
     siteIndex : int, default=0
-        The titration site.
+        The index of the titration site.
     chains : int, default=8
-        How many chains to run in each direction. The error comes from the scatter between them.
+        The number of chains in each direction. The error is calculated from the scatter between
+        them.
     numSamples : int, default=25
-        The switches of each chain.
+        The number of switches in each chain.
     sampleInterval : int, default=5000
-        The steps of dynamics before each switch.
+        The number of steps of dynamics before each switch.
     equilibrationSteps : int, default=50000
-        The steps of dynamics at the start of each chain. The solvent, and whatever else follows the charge, has to be in equilibrium with the
-        state by then: a slope below or above 1 that comes back to 1 with a longer equilibration says that it was not.
+        The number of steps of dynamics at the start of each chain. After these steps, the solvent
+        and everything else that follows the charge has to be in equilibrium with the state. If the
+        slope is below or above 1, and a longer equilibration brings it back to 1, the equilibration
+        was too short.
     progress : callable, optional
-        Called as ``progress(done, total)`` after each switch: ``lambda done, total: print(done, "of", total, flush=True)``.
+        A function that is called as ``progress(done, total)`` after each switch, for example
+        ``lambda done, total: print(done, "of", total, flush=True)``.
 
     Returns
     -------
     CrooksTest
-        The works, the slope, the free energy and what a move costs. A switch that comes apart is counted, and the test goes on.
+        The work values, the slope, the free energy and the cost of a move. A switch that becomes
+        unstable is counted, and the test continues.
 
     Raises
     ------
     TypeError
-        If the simulation has the hybrid engine, whose moves are no switches.
+        If the simulation has the hybrid engine, because its moves are not switches.
 
     Warns
     -----
     UserWarning
-        If the box stays at another volume than the one at 1 bar, as one that ``addSolvent`` has just packed: the free energy is then that of this box.
+        If the volume of the box stays different from the one at 1 bar, as in a box that
+        ``addSolvent`` has just packed. The free energy then belongs to this box.
     """
     _warnOfLooseBox(simulation)
     works, = _sampledWorks([simulation], protonatedState, deprotonatedState, siteIndex, chains, numSamples, sampleInterval, equilibrationSteps, progress)
@@ -368,11 +426,12 @@ def scanSwitch(makeSimulation: Callable[["NCMCEngine"], "CpHSimulation"], engine
                equilibrationSteps: int = 50_000, titrationInterval: Optional[int] = None, numSites: Optional[int] = None,
                progress: Optional[Callable[[int, int], None]] = None, verbose: bool = True) -> Dict[str, CrooksTest]:
     """
-    Compare switches of different length or make, to choose the one that is worth its time.
+    Compare switches of different length or type, to choose the most efficient one.
 
-    Every engine runs its switch from the same configurations, which the first one's simulation samples, so that they differ by the switch
-    alone. A longer switch dissipates less and is accepted more often, and it costs more: the number to look at is
-    :meth:`CrooksTest.acceptedPerNanosecond`. ::
+    Every engine runs its switch from the same configurations, which are sampled with the first
+    simulation. The results therefore differ only because of the switch. A longer switch dissipates
+    less work and is accepted more often, but it also costs more. The number to compare is
+    :meth:`CrooksTest.acceptedPerNanosecond`. The following example compares four lengths::
 
         engines = {f"{0.8 * steps:g} ps": NCMCEngine(propagationSteps=steps)
                    for steps in (12, 24, 50, 100)}
@@ -387,22 +446,24 @@ def scanSwitch(makeSimulation: Callable[["NCMCEngine"], "CpHSimulation"], engine
     Parameters
     ----------
     makeSimulation : callable
-        Makes the simulation for an engine: of the same system each time, with its positions set. Each needs a ``System``, an integrator and sites
-        of its own (``modeller.getTitrationSites()`` gives new ones at each call).
+        A function that creates the simulation for an engine. The system has to be the same each
+        time, and the positions must be set. Each simulation needs a separate ``System``, integrator
+        and list of sites (``modeller.getTitrationSites()`` returns new sites at each call).
     engines : dict
-        The engines by the names that they shall have in the table.
+        The engines. The keys are the names that they have in the table.
     protonatedState, deprotonatedState, siteIndex, chains, numSamples, sampleInterval, equilibrationSteps, progress
         As for :func:`crooksTest`.
     titrationInterval, numSites : int, optional
-        The steps between two sweeps and the number of titration sites of the runs that the engine is for, where these are not those of the
-        simulations (:meth:`CrooksTest.acceptedPerNanosecond`).
+        The number of steps between two sweeps and the number of titration sites in the runs for
+        which the engine is meant. They are only needed if they differ from those of the simulations
+        (:meth:`CrooksTest.acceptedPerNanosecond`).
     verbose : bool, default=True
-        Print the table, and before it how far the scan is, at every tenth part.
+        Print the table at the end, and the progress after every tenth of the scan.
 
     Returns
     -------
     dict
-        ``{name: CrooksTest}``.
+        The results, as ``{name: CrooksTest}``.
     """
     simulations, began = [makeSimulation(engine) for engine in engines.values()], time.monotonic()
     _warnOfLooseBox(simulations[0])
@@ -432,26 +493,31 @@ def scanSwitch(makeSimulation: Callable[["NCMCEngine"], "CpHSimulation"], engine
 def _warnOfLooseBox(simulation: "CpHSimulation") -> None:
     loose = _packedLoosely(simulation)
     if loose:
-        warnings.warn(f"The box of this simulation has not relaxed: {loose}. The free energy will be that of this box, which is 4.6 kJ/mol off for a cysteine "
-                      f"in one that addSolvent has just packed. Let it relax with a barostat (pressure= and equilibrationSteps= of buildSolvatedModelCompound).",
+        warnings.warn(f"The box of this simulation has not relaxed: {loose}. The free energy will belong to this "
+                      "density. For a cysteine in a box directly after addSolvent, the error is 4.6 kJ/mol. "
+                      "Relax the box with a barostat (pressure= and equilibrationSteps= of "
+                      "buildSolvatedModelCompound).",
                       UserWarning, stacklevel=3)
 
 
 def _sampledWorks(simulations: Sequence["CpHSimulation"], protonatedState: int, deprotonatedState: int, siteIndex: int, chains: int, numSamples: int,
                   sampleInterval: int, equilibrationSteps: int, progress: Optional[Callable[[int, int], None]]) -> List[CrooksTest]:
-    """The works of each simulation's switch, from configurations that the first of them samples."""
+    """Run the switch of each simulation from configurations that the first simulation samples, and
+    return the work values."""
     first = simulations[0]
     if any(_isHybrid(simulation) for simulation in simulations):
-        raise TypeError("The moves of the hybrid engine are no switches: their work is the GB energy of one configuration in two states.")
+        raise TypeError("The moves of the hybrid engine are not switches. Their work is the difference in the GB "
+                        "energy of one configuration between two states.")
     if len({fingerprintOf(simulation) for simulation in simulations}) > 1:
-        raise ValueError("makeSimulation has to give a simulation of the same system for each engine: they start from the same configurations.")
+        raise ValueError("makeSimulation must return a simulation of the same system for each engine, because "
+                         "all engines start from the same configurations.")
     generator = random.Random(f"{first.seed} crooks {first.currentStep}")
     works: List[Dict[int, List[List[float]]]] = [{protonatedState: [], deprotonatedState: []} for _ in simulations]
     done, total = 0, 2 * chains * numSamples
     with contextlib.ExitStack() as after:
         for simulation in simulations:
             after.enter_context(_putBack(simulation))
-            simulation._followIntegrator()                           # (as before every sweep: its step size may have been changed since it was made)
+            simulation._followIntegrator()                           # as before every sweep, because the step size may have changed since the simulation was created
         states = [site.currentState for site in first.titrationSites]
         for _ in range(chains):
             for start, end in ((protonatedState, deprotonatedState), (deprotonatedState, protonatedState)):
@@ -466,14 +532,14 @@ def _sampledWorks(simulations: Sequence["CpHSimulation"], protonatedState: int, 
                     first.step(sampleInterval)
                     now = first.context.getState(getPositions=True, getVelocities=True)
                     for simulation, own in zip(simulations, works):
-                        if simulation is not first:                  # (the box first: positions are of a box)
+                        if simulation is not first:                  # the box comes first, because the positions belong to it
                             simulation.context.setPeriodicBoxVectors(*now.getPeriodicBoxVectors())
                             simulation.context.setPositions(now.getPositions(asNumpy=True))
                             simulation.context.setVelocities(now.getVelocities(asNumpy=True))
                         move = simulation.titration.ncmcMove
                         try:
                             work, before = move.run(proposal)
-                        except mm.OpenMMException as error:          # (the move has put everything back)
+                        except mm.OpenMMException as error:          # the move has already restored the simulation
                             if "NaN" not in str(error):
                                 raise
                             work = math.nan * u.kilojoule_per_mole
@@ -496,11 +562,15 @@ def _sampledWorks(simulations: Sequence["CpHSimulation"], protonatedState: int, 
 
 def _aboutSwitch(simulation: "CpHSimulation", siteIndex: int, protonatedState: int, deprotonatedState: int) -> str:
     """
-    What the works of a switch are of: the site, its two states, those of the other sites, the engine, the water, whether there are ions, and a number for the
-    molecules in the box and the parameters of the states.
+    Return a description of the switch and the system to which the work values belong.
 
-    How many waters and ions there are does not count. Jobs that begin from different structures of one molecule have a different number of them each, and say
-    the same here.
+    It names the site and its two states, the states of the other sites, the engine and the water,
+    and it says whether there are ions. It also contains a number that is calculated from the
+    molecules in the box and the parameters of the two states.
+
+    The number of water molecules and ions is not part of the description. It differs between jobs
+    that start from different structures of one molecule, and these jobs should have the same
+    description.
     """
     site, residues = simulation.titrationSites[siteIndex], [] if simulation.topology is None else list(simulation.topology.residues())
     others = [str(other.currentState) for k, other in enumerate(simulation.titrationSites) if k != siteIndex]
@@ -510,13 +580,15 @@ def _aboutSwitch(simulation: "CpHSimulation", siteIndex: int, protonatedState: i
     parameters = [(atom.name, repr(atom.nonbondedParams)) for state in (protonatedState, deprotonatedState) for atom in site.protonationStates[state].atoms]
     number = hashlib.sha256(repr((molecules, parameters, None if water else words)).encode("utf-8")).hexdigest()[:12]
     return (f"{site.referenceKey} (residue {site.residueIndex}), state {protonatedState} to {deprotonatedState}"
-            + (f" beside sites in state {', '.join(others)}" if others else "") + f", {simulation.engine!r}, in {water or 'a water of its own'}"
+            + (f" with other sites in state {', '.join(others)}" if others else "")
+            + f", {simulation.engine!r}, in {water or 'a custom water model'}"
             + (" with ions" if len(molecules) < len(solutes) else "") + f", molecules {number}")
 
 
 @contextlib.contextmanager
 def _putBack(simulation: "CpHSimulation") -> Iterator[None]:
-    """Leave a simulation as it was: where its atoms are, its clock and its states. Its reporters hear nothing meanwhile."""
+    """Restore the positions, the clock and the states of a simulation at the end of a ``with``
+    block. Its reporters are not called in the meantime."""
     before = simulation.context.getState(getPositions=True, getVelocities=True, getParameters=False)
     states, reporters = [site.currentState for site in simulation.titrationSites], list(simulation.reporters)
     simulation.reporters.clear()
@@ -525,37 +597,40 @@ def _putBack(simulation: "CpHSimulation") -> Iterator[None]:
     finally:
         simulation.reporters.extend(reporters)
         simulation.setProtonationStates(states)
-        simulation.context.setState(before)                          # (its time and step count as well)
+        simulation.context.setState(before)                          # this also restores the time and the step count
 
 
 def _chains(works: Iterable[Any]) -> List[np.ndarray]:
-    """The works of one direction, an array for each chain. Numbers that are given as they are, are one chain."""
+    """Return the work values of one direction, with one array for each chain. A plain list of
+    numbers counts as one chain."""
     works = list(works)
     return [np.asarray(own, dtype=float) for own in ([works] if works and np.ndim(works[0]) == 0 else works) if len(own)]
 
 
 def _sound(chains: Sequence[np.ndarray]) -> np.ndarray:
-    """The works of all chains together, without those that are no numbers."""
+    """Return the work values of all chains together, without those that are not finite."""
     works = np.concatenate(chains) if chains else np.zeros(0)
     return works[np.isfinite(works)]
 
 
 def _pieces(chains: Sequence[np.ndarray]) -> List[np.ndarray]:
-    """Some ten pieces of the chains of a direction."""
+    """Divide the chains of one direction into about ten pieces."""
     each = max(2, math.ceil(10 / len(chains)))
     return [piece for works in chains for piece in np.array_split(works, min(each, len(works)))]
 
 
 def _slope(there: np.ndarray, back: np.ndarray) -> float:
     """
-    The slope of ``ln(P_forward(W) / P_reverse(-W))`` against ``W`` (both in RT), by logistic regression.
+    Calculate the slope of ``ln(P_forward(W) / P_reverse(-W))`` against ``W`` (both in RT) by
+    logistic regression.
 
-    ``back`` holds the works of the reverse switch with their sign changed. Of the works at one ``W``, the part that comes from the forward
-    switches is a logistic function of ``W``, whose slope is the one that is looked for (Shirts et al., Phys. Rev. Lett. 2003, 91, 140601,
-    where it is taken to be 1).
+    ``back`` contains the work values of the reverse switch with the opposite sign. The fraction of
+    the values at one ``W`` that come from the forward switches is a logistic function of ``W``, and
+    the slope of this function is the result. The method is that of Shirts et al., Phys. Rev. Lett.
+    2003, 91, 140601, where the slope is assumed to be 1.
     """
     if there.min() >= back.max() or there.max() <= back.min():
-        return math.nan                                              # (any slope is steep enough for works that do not overlap)
+        return math.nan                                              # without an overlap, the slope can be arbitrarily steep
     works, forward = np.concatenate([there, back]), np.concatenate([np.ones(len(there)), np.zeros(len(back))])
     middle, width = works.mean(), works.std() or 1.0
     x = np.stack([np.ones(len(works)), (works - middle) / width])

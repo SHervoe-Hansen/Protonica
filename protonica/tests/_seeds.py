@@ -1,12 +1,13 @@
-"""One random number seed for a compound integrator that a test puts together itself."""
+"""Set one random number seed on a compound integrator that a test assembles itself."""
 
 
 def seedIntegrators(compound, seed):
     """
-    Give ``seed`` to every integrator of ``compound`` that takes one.
+    Set ``seed`` on every integrator of ``compound`` that accepts one.
 
-    On the Reference platform all of them draw from one generator, and each seeds it when the Context is made,
-    so the last one decides: a seed on the first alone seeds nothing. (CpHSimulation sees to it by itself.)
+    On the Reference platform all integrators draw from one generator. Each seeds it when the
+    Context is made, so the last one decides, and a seed on the first one alone has no effect.
+    CpHSimulation handles this by itself.
     """
     for index in range(compound.getNumIntegrators()):
         integrator = compound.getIntegrator(index)

@@ -1,5 +1,5 @@
 """
-The switch put to the proof: Crooks' theorem, and switches of different length compared.
+Tests of the switching moves with the Crooks theorem and with switches of different length.
 """
 import math
 import re
@@ -21,63 +21,70 @@ _RT = 8.31446261815324e-3 * 298.15
 
 
 def _works(seed, dissipation, deltaG=-380.0, chains=8, each=25, wider=1.0):
-    """Works that obey the theorem: of two normal distributions whose widths follow from what is dissipated. (With another width of one they do not.)"""
+    """Return work values that obey the theorem.
+
+    They are two normal distributions whose widths follow from the dissipated work. With ``wider``
+    different from 1 they do not obey it."""
     generator, width = np.random.default_rng(seed), math.sqrt(2.0 * dissipation * _RT)
     return ([generator.normal(deltaG + dissipation, width, each) for _ in range(chains)],
             [generator.normal(-deltaG + dissipation, wider * width, each) for _ in range(chains)])
 
 
 @pytest.mark.parametrize("dissipation", [2.5, 7.5, 15.0])
-def test_works_that_obey_the_theorem_have_a_slope_of_one(dissipation):
-    # A fit on a histogram gives 0.72 to 0.87 for such works, and would condemn a switch that is right.
+def test_crooks_obeying_works_have_slope_of_one(dissipation):
+    # A fit to a histogram gives 0.72 to 0.87 for such work values and would reject a correct
+    # switch.
     found = [CrooksTest(*_works(seed, dissipation), 298.15) for seed in range(40)]
     slopes, energies = np.array([[one.slope, one.slopeSD] for one in found]), np.array([[one.deltaG, one.deltaGSD] for one in found])
     assert abs(slopes[:, 0].mean() - 1.0) < 0.08 and abs(energies[:, 0].mean() + 380.0) < 0.35
-    # The errors are those of the scatter.
+    # The reported errors agree with the scatter.
     assert slopes[:, 1].mean() == pytest.approx(slopes[:, 0].std(), rel=0.35) and energies[:, 1].mean() == pytest.approx(energies[:, 0].std(), rel=0.35)
     assert sum(one.obeyed for one in found) >= 38
-    # Of the moves that dissipate normally so many are accepted where both states are equally likely.
+    # For normally distributed dissipated work, this fraction of moves is accepted when both states
+    # are equally likely.
     assert np.mean([one.acceptance for one in found]) == pytest.approx(math.erfc(math.sqrt(dissipation / _RT) / 2.0), abs=0.015)
     assert np.mean([one.dissipation for one in found], axis=0) == pytest.approx([dissipation] * 2, abs=0.5)
 
 
-def test_a_switch_that_breaks_the_theorem_is_found_out(capsys):
+def test_switch_breaking_crooks_theorem_is_detected(capsys):
     found = CrooksTest(*_works(1, 7.5, wider=0.5, each=100), 298.15)
     assert not found.obeyed and abs(found.slope - 1.0) > 0.3
     found.printReport()
-    assert "NOT 1: the switch does not start from equilibrium" in capsys.readouterr().out
+    assert "NOT 1, because the switch does not start from equilibrium" in capsys.readouterr().out
 
 
-def test_what_the_works_say_is_printed(capsys):
+def test_crooks_report_is_printed(capsys):
     found = CrooksTest(*_works(2, 7.5, each=50), 298.15 * u.kelvin, 40.0 * u.picosecond)
     found.printReport()
     printed = capsys.readouterr().out
-    assert "400 switches forward and 400 back" in printed and "1, as it has to be" in printed and "one chain" not in printed
+    assert "400 forward and 400 reverse switches" in printed and "1, as expected" in printed and "The error comes from only" not in printed
     assert f"{found.deltaG:.2f} ± {found.deltaGSD:.2f} kJ/mol" in printed
     CrooksTest(*_works(2, 7.5, each=4), 298.15).printReport()
-    assert "an error that says little" in capsys.readouterr().out
+    assert "1 within a large error, use more switches" in capsys.readouterr().out
 
 
-def test_works_that_do_not_overlap_have_no_slope(capsys):
+def test_non_overlapping_works_give_no_slope(capsys):
     found = CrooksTest([[10.0, 11.0, 12.0]] * 4, [[-5.0, -6.0, -7.0]] * 4, 300.0)
     assert math.isnan(found.slope) and found.obeyed is None and found.acceptance < 1.0
     found.printReport()
     printed = capsys.readouterr().out
-    assert "hardly overlap: take a longer switch" in printed and "nan" not in printed.splitlines()[2]
+    assert "hardly overlap, use a longer switch" in printed and "nan" not in printed.splitlines()[2]
     with pytest.raises(ValueError, match="both directions"):
         CrooksTest([[1.0]], [], 300.0)
 
 
-def test_a_switch_that_is_too_short_for_the_test_is_not_condemned(capsys):
-    # The works of 25 to 40 kJ/mol that are dissipated overlap in a few, and without one of the chains in none.
+def test_too_short_switch_is_not_reported_as_wrong(capsys):
+    # With 25 to 40 kJ/mol of dissipated work, the two distributions overlap in only a few values,
+    # and without one of the chains in none.
     found = [CrooksTest(*_works(seed, 32.0), 298.15) for seed in range(40)]
     assert sum(one.obeyed is None for one in found) > 5 and sum(one.obeyed is False for one in found) <= 1
     next(one for one in found if one.obeyed is None).printReport()
     assert "NOT 1" not in capsys.readouterr().out
 
 
-def test_the_length_of_a_switch_is_that_of_its_own_steps():
-    # The dynamics and the switch can have steps of their own, and a step that was changed since is the one of both.
+def test_switch_time_uses_switching_time_step():
+    # The dynamics and the switch can have different time steps. A time step that is changed
+    # afterwards applies to both.
     from protonica.tests.test_hybrid import _vacuum_compound
     system, topology, positions, sites = _vacuum_compound("CYS")
     own = CpHSimulation(topology, system, createCpHMDIntegrator(langevinStepSize=2.0 * u.femtosecond, vvStepSize=0.5 * u.femtosecond), sites,
@@ -95,8 +102,8 @@ def test_the_length_of_a_switch_is_that_of_its_own_steps():
     assert changed.compoundIntegrator.getIntegrator(1).getStepSize() / u.femtosecond == pytest.approx(1.0)
 
 
-def test_the_error_of_one_chain_is_said_to_be_that(capsys):
-    # A chain whose works drift is cut into pieces, so that at least that is in the error.
+def test_report_warns_about_a_single_chain(capsys):
+    # A chain whose work values drift is cut into pieces, so that the drift shows up in the error.
     generator = np.random.default_rng(4)
     drift = np.repeat(np.linspace(-8.0, 8.0, 10), 20)
     there, back = generator.normal(-372.5, 6.1, 200) + drift, generator.normal(387.5, 6.1, 200) - drift
@@ -104,44 +111,48 @@ def test_the_error_of_one_chain_is_said_to_be_that(capsys):
     shuffled = CrooksTest([generator.permutation(there)], [generator.permutation(back)], 298.15)
     assert one.deltaG == pytest.approx(shuffled.deltaG) and one.deltaGSD > 2.0 * shuffled.deltaGSD
     one.printReport()
-    assert "The error is that of 1 chain and can be too small" in capsys.readouterr().out
+    assert "The error comes from only 1 chain and can be too small" in capsys.readouterr().out
     assert math.isnan(CrooksTest([[1.0]], [[0.0]], 298.15).deltaGSD)
 
 
-def test_the_error_of_two_or_three_chains_is_not_that_of_their_pieces(capsys):
-    # Chains that differ by 3 kJ/mol, as if a side chain had turned in some of them.
+def test_error_of_few_chains_includes_chain_spread(capsys):
+    # Chains that differ by 3 kJ/mol, as if a side chain had rotated in some of them.
     generator, found = np.random.default_rng(8), []
     for _ in range(60):
         there, back = _works(int(generator.integers(2**31)), 7.5, chains=3, each=40)
         found.append(CrooksTest([works + generator.normal(0.0, 3.0) for works in there], [works - generator.normal(0.0, 3.0) for works in back], 298.15))
     assert np.mean([one.deltaGSD for one in found]) > 0.6 * np.std([one.deltaG for one in found])
     found[0].printReport()
-    assert "The error is that of 3 chains and can be too small" in capsys.readouterr().out
+    assert "The error comes from only 3 chains and can be too small" in capsys.readouterr().out
 
 
-def test_a_slope_between_two_and_three_errors_is_not_called_right(capsys):
+def test_report_flags_slope_off_by_more_than_error(capsys):
     found = CrooksTest(*_works(2, 7.5, each=50), 298.15)
-    for off, said in ((0.5, "1, as it has to be"), (2.5, "off 1 by more than its error: take more switches"), (3.5, "NOT 1")):
+    for off, said in ((0.5, "1, as expected"), (2.5, "differs from 1 by more than its error, use more switches"), (3.5, "NOT 1")):
         found.slope = 1.0 - off * found.slopeSD
         found.printReport()
         assert f"± {found.slopeSD:.2f}   {said}" in capsys.readouterr().out
 
 
-def test_a_switch_is_worth_what_it_accepts_in_the_time_that_it_takes():
+def test_accepted_per_ns_accounts_for_simulation_time():
     found = CrooksTest(*_works(5, 7.5), 298.15, 40.0)
-    # Half of the moves of a site with two forms run no switch: two intervals of 10 ps go with one of 40 ps, or a fifth of that for ten sites.
+    # Half of the moves of a site with two forms run no switch. Each switch of 40 ps therefore comes
+    # with the dynamics of two intervals of 10 ps. In the case with ten sites the interval is 20 ps,
+    # but the sites share it, so each switch comes with 4 ps.
     assert found.acceptedPerNanosecond(5000) == pytest.approx(found.acceptance / 0.060)
     assert found.acceptedPerNanosecond(2500, 4.0 * u.femtosecond) == pytest.approx(found.acceptance / 0.060)
     assert found.acceptedPerNanosecond(10000, numSites=10) == pytest.approx(found.acceptance / 0.044)
-    # Without them it is that of the run that the works are from, which a simulation without settings has every ps.
+    # Without arguments, the values of the run that produced the work values are used. A simulation
+    # with default settings makes a sweep every ps.
     assert found.acceptedPerNanosecond() == pytest.approx(found.acceptance / 0.042)
     own = CrooksTest(*_works(5, 7.5), 298.15, 40.0, titrationInterval=2500, timestep=4.0 * u.femtosecond, numSites=5)
     assert own.acceptedPerNanosecond() == pytest.approx(found.acceptance / 0.044) and own.acceptedPerNanosecond(5000) == pytest.approx(found.acceptance / 0.048)
 
 
 @pytest.mark.parametrize("perturbationSteps", [10, 160])
-def test_what_a_switch_is_worth_is_what_a_run_gets_from_it(monkeypatch, perturbationSteps):
-    # At the pH where both states are equally likely. (The charge in the well is no proton, so the acceptance is given its free energy here.)
+def test_accepted_per_ns_matches_a_real_run(monkeypatch, perturbationSteps):
+    # This is done at the pH where both states are equally likely. The charge in the well is not a
+    # proton, so its free energy is given to the acceptance here.
     import protonica.titration as titration
     exact = _exact()
     monkeypatch.setattr(titration, "protonationBias", lambda proposal, *_: (-exact if proposal.newStates[0] == 1 else exact) * u.kilojoule_per_mole)
@@ -160,41 +171,42 @@ def test_what_a_switch_is_worth_is_what_a_run_gets_from_it(monkeypatch, perturba
     assert (two.titrationInterval, two.timestep, two.numSites) == (50, pytest.approx(0.002), 2)
 
 
-def test_switches_that_came_apart_count_as_refused(capsys, tmp_path):
+def test_failed_switches_count_as_rejected(capsys, tmp_path):
     there, back = _works(7, 7.5)
     whole = CrooksTest(there, back, 298.15)
     there[2] = np.append(there[2], [math.nan, math.inf] * 25)
     found = CrooksTest(there, back, 298.15, titrationInterval=700, numSites=3)
     assert (found.numFailed, found.slope, found.deltaG, found.dissipation) == (50, whole.slope, whole.deltaG, whole.dissipation) and whole.numFailed == 0
-    # Of the 250 switches forward 200 are whole. (Both directions are accepted alike, up to noise.)
+    # 200 of the 250 forward switches completed. Both directions are accepted equally, up to noise.
     assert found.acceptance == pytest.approx(whole.acceptance * 0.9, rel=0.02) and found.acceptance < whole.acceptance
     found.printReport()
-    assert "  50 of 450 switches came apart and count as refused: the step is too long" in capsys.readouterr().out
+    assert "  50 of 450 switches became unstable, which counts as a rejection. The time step is too long" in capsys.readouterr().out
     found.save(tmp_path / "failed.npz")
     again = CrooksTest.load(tmp_path / "failed.npz")
     assert (again.numFailed, again.acceptance, again.titrationInterval, again.numSites) == (50, found.acceptance, 700, 3)
     if pytest.importorskip("matplotlib"):
         assert found.plot(str(tmp_path / "failed.png"))
-    # All of them: nothing is accepted, and nothing else is known.
+    # If all switches fail, nothing is accepted and nothing else is known.
     none = CrooksTest([[math.nan, math.nan]], back, 298.15)
     assert none.acceptance == none.acceptanceSD == 0.0 and math.isnan(none.deltaG) and none.obeyed is None
     none.printReport()
     said = capsys.readouterr().out
-    assert "2 of 202 switches came apart" in said and "0.0 ± " in said and "nan ±" not in said and "slope" not in said
-    with pytest.warns(UserWarning, match="there are no works to draw"):
+    assert "2 of 202 switches became unstable" in said and "0.0 ± " in said and "nan ±" not in said and "slope" not in said
+    with pytest.warns(UserWarning, match="there are no work values to plot"):
         assert not none.plot(str(tmp_path / "none.png"))
-    with pytest.raises(ValueError, match="the works of both directions"):
+    with pytest.raises(ValueError, match="the work values of both directions"):
         CrooksTest([], back, 298.15)
-    # One chain can be given as it is.
+    # A single chain can be passed directly.
     assert CrooksTest(there[0], back[0], 298.15).deltaG == CrooksTest([there[0]], [back[0]], 298.15).deltaG
 
 
-def test_the_works_of_several_jobs_are_chains_of_one_test(tmp_path):
-    # (Each has made its simulation anew, with a seed of its own.)
+def test_works_of_several_jobs_are_combined_as_chains(tmp_path):
+    # Each job creates its simulation anew, with its own seed.
     for seed in (1, 2):
         crooksTest(_compound(seed=seed), 0, 1, **_SHORT).save(tmp_path / f"own_{seed}.npz")
     assert len(CrooksTest.load(str(tmp_path / "own_*.npz")).forward) == 2
-    # Jobs that began in another shape of the molecule each differ by more than their own chains tell.
+    # Jobs that start from different conformations of the molecule differ by more than their own
+    # chains show.
     generator = np.random.default_rng(3)
     for k in range(6):
         there, back = _works(k, 7.5)
@@ -210,21 +222,23 @@ def test_the_works_of_several_jobs_are_chains_of_one_test(tmp_path):
     assert len(whole.forward) == len(whole.reverse) == 3 and np.array_equal(whole.forward[2], np.concatenate(parts[2].forward))
     assert whole.deltaG == CrooksTest.load([tmp_path / f"job_{k}.npz" for k in range(3)]).deltaG
     CrooksTest(*_works(1, 7.5), 298.15, 80.0).save(tmp_path / "job_9.npz")
-    with pytest.raises(ValueError, match="job_9.npz is about something else"):
+    with pytest.raises(ValueError, match=r"job_9\.npz belongs to a different test"):
         CrooksTest.load(str(tmp_path / "job_*.npz"))
-    # Those of two residues are not one test, though every other number is the same.
+    # Work values of two residues do not belong to one test, even though all other settings are the
+    # same.
     for residue in ("CYS", "LYS"):
         crooksTest(_compound(residue=residue), 0, 1, **_SHORT).save(tmp_path / f"of_{residue}.npz")
     assert re.match(r"LYS \(residue 1\), state 0 to 1, NCMCEngine\(.*\), in no water, molecules [0-9a-f]{12}$", CrooksTest.load(tmp_path / "of_LYS.npz").about)
-    with pytest.raises(ValueError, match="of_LYS.npz is about something else"):
+    with pytest.raises(ValueError, match=r"of_LYS\.npz belongs to a different test"):
         CrooksTest.load(str(tmp_path / "of_*.npz"))
     with pytest.raises(FileNotFoundError, match="none"):
         CrooksTest.load(str(tmp_path / "none*.npz"))
 
 
-def test_jobs_that_begin_from_different_structures_are_one_test(tmp_path):
-    # Each is solvated for itself, and has a number of water molecules of its own. What they have in common are the molecule, the site, its states, the engine and
-    # the water. (By how the structure was made, its chain has a name or not.)
+def test_jobs_with_different_structures_can_be_combined(tmp_path):
+    # Each compound is solvated separately and has its own number of water molecules. They share the
+    # molecule, the site, its states, the engine and the water model. Depending on how the structure
+    # was built, its chain has a name or not.
     from openmm import app
     from protonica.calibration import buildPeptide, buildSolvatedModelCompound, discoverModelCompounds
     from protonica.cphforcefield import CpHForceField
@@ -244,36 +258,37 @@ def test_jobs_that_begin_from_different_structures_are_one_test(tmp_path):
     job("other", source=longer)
     job("engine", perturbationSteps=3)
     job("water", water="spce.xml")
-    for name, what in (("other", r"about is CYS \(residue 2\)"), ("engine", r"about is .*; switchTime is 0\.012, and 0\.008 in these"),
-                       ("water", "about is .* in spce, .* in tip3p, "), ("salt_0", "about is .* in tip3p with ions, .* in tip3p, ")):
-        with pytest.raises(ValueError, match=f"{name}.npz is about something else than the files before it: {what}"):
+    for name, what in (("other", r"about is CYS \(residue 2\)"), ("engine", r"about is .*, switchTime is 0\.012 instead of 0\.008"),
+                       ("water", "about is .* in spce, .* instead of .* in tip3p, "), ("salt_0", "about is .* in tip3p with ions, .* instead of .* in tip3p, ")):
+        with pytest.raises(ValueError, match=rf"{name}\.npz belongs to a different test than the files before it: {what}"):
             CrooksTest.load([tmp_path / "job_0.npz", tmp_path / f"{name}.npz"])
 
 
-def test_a_site_beside_another_that_has_lost_its_proton_is_another_test(tmp_path):
+def test_works_with_other_site_states_are_not_combined(tmp_path):
     simulation = _chargeInAWell(charges=(_CHARGES, (0.05, 0.25)))
     for k, state in enumerate((0, 1)):
         simulation.setProtonationStates([0, state])
         crooksTest(simulation, 0, 1, **_SHORT).save(tmp_path / f"{k}.npz")
-    with pytest.raises(ValueError, match="1.npz is about something else .* beside sites in state 1, .* beside sites in state 0, "):
+    with pytest.raises(ValueError, match=r"1\.npz belongs to a different test.*with other sites in state 1,.*with other sites in state 0,"):
         CrooksTest.load(str(tmp_path / "?.npz"))
 
 
-def test_a_membrane_is_no_box_that_has_not_relaxed(monkeypatch):
-    # (Its volume is not known to better than a tenth. The packed box of a compound is told of.)
+def test_unknown_box_content_is_not_reported_as_unrelaxed(monkeypatch):
+    # The packed box of a compound is reported. No report is made if its volume cannot be estimated
+    # to within a tenth.
     import protonica.calibration._box as box
     from openmm import app
     from protonica.calibration import buildSolvatedModelCompound, discoverModelCompounds
     from protonica.cphforcefield import CpHForceField
     packed = buildSolvatedModelCompound(app.PDBFile(discoverModelCompounds()["CYS"]), CpHForceField("amber10-constph.xml", "tip3p.xml"), padding=0.8,
                                         nonbondedCutoff=0.7, minimize=False, platform=Platform.getPlatformByName("Reference"))
-    assert "at 1 bar its contents take up about" in box._packedLoosely(packed)
+    assert "the contents of the box have a volume of about" in box._packedLoosely(packed)
     contents = box._contentsOf(packed.topology)
     monkeypatch.setattr(box, "_contentsOf", lambda topology: contents._replace(others=0.5))
     assert box._packedLoosely(packed) == ""
 
 
-def test_the_works_are_drawn(tmp_path, monkeypatch):
+def test_works_are_plotted(tmp_path, monkeypatch):
     pytest.importorskip("matplotlib")
     found = CrooksTest(*_works(6, 7.5), 298.15)
     assert found.plot(str(tmp_path / "works.png"), "Cysteine") is True and (tmp_path / "works.png").stat().st_size > 10_000
@@ -289,11 +304,11 @@ def test_the_works_are_drawn(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# The switches themselves
+# The switching moves
 # ---------------------------------------------------------------------------
 
 def _compound(engine=None, seed=1, residue="CYS", **settings):
-    """A compound in vacuum: 23 atoms, whose switches take a millisecond."""
+    """Return a compound in vacuum with 23 atoms, whose switches take a millisecond."""
     from protonica.tests.test_hybrid import _vacuum_compound
     system, topology, positions, sites = _vacuum_compound(residue)
     simulation = CpHSimulation(topology, system, createCpHMDIntegrator(langevinTemperature=298.15 * u.kelvin), sites, seed=seed,
@@ -307,7 +322,7 @@ def _compound(engine=None, seed=1, residue="CYS", **settings):
 _SHORT = {"chains": 2, "numSamples": 3, "sampleInterval": 5, "equilibrationSteps": 20}
 
 
-def test_a_simulation_is_as_it_was_after_its_switch_was_tested():
+def test_crooks_test_restores_simulation():
     simulation, told = _compound(), []
 
     class Reporter:
@@ -327,7 +342,7 @@ def test_a_simulation_is_as_it_was_after_its_switch_was_tested():
     assert [len(chain) for chain in found.forward + found.reverse] == [3] * 4 and found.switchTime == pytest.approx(0.04) and found.temperature == 298.15
 
 
-def test_every_switch_starts_from_the_equilibrium_of_its_own_state(monkeypatch):
+def test_each_switch_starts_from_equilibrium_of_its_state(monkeypatch):
     simulation, seen = _compound(), []
     run, step = NCMCMove.run, CpHSimulation.step
 
@@ -345,7 +360,7 @@ def test_every_switch_starts_from_the_equilibrium_of_its_own_state(monkeypatch):
         chain = seen[7 * k:7 * k + 7]
         assert chain[0] == ("steps", 20, start) and [one[:3] for one in chain[1:]] == [("steps", 5, start), ("switch", start, end)] * 3
         assert all(one[3] == start for one in chain[2::2])
-        assert len({tuple(one[4].items()) for one in chain[2::2]}) == 1          # (the parameters are those of the state again)
+        assert len({tuple(one[4].items()) for one in chain[2::2]}) == 1          # the parameters are those of the state again
 
 
 def test_switches_are_compared_from_the_same_configurations(monkeypatch, capsys):
@@ -365,24 +380,25 @@ def test_switches_are_compared_from_the_same_configurations(monkeypatch, capsys)
     for one, other in zip(starts[2], starts[12]):
         assert one[0] == other[0] and np.allclose(one[1], other[1], atol=1e-12) and np.allclose(one[2], other[2], atol=1e-12)
     printed = capsys.readouterr().out
-    assert "  short     0.008 ps" in printed and f"{found['long'].acceptedPerNanosecond(100, numSites=4):8.1f}" in printed and "came apart" not in printed
-    scanSwitch(_compound, engines, 0, 1, **_SHORT)                   # (what a run of these simulations does, if nothing else is said)
+    assert "  short     0.008 ps" in printed and f"{found['long'].acceptedPerNanosecond(100, numSites=4):8.1f}" in printed and "became unstable" not in printed
+    scanSwitch(_compound, engines, 0, 1, **_SHORT)                   # what a run of these simulations does by default
     assert f"{found['long'].acceptance / (1e-3 * (0.048 + 2.0)):8.1f}" in capsys.readouterr().out
-    # It says how far it is, at every tenth part.
+    # The progress is reported at every tenth of the scan.
     told = []
     scanSwitch(_compound, engines, 0, 1, chains=2, numSamples=5, sampleInterval=2, equilibrationSteps=2, progress=lambda done, total: told.append((done, total)))
     said = re.findall(r"^\[\d\d:\d\d\] (\d+) of 20 configurations$", capsys.readouterr().out, re.M)
     assert said == [str(2 * k) for k in range(1, 11)] and told == [(k, 20) for k in range(1, 21)]
     scanSwitch(_compound, engines, 0, 1, **_SHORT, verbose=False)
     assert capsys.readouterr().out == ""
-    assert list(scanSwitch(_compound, dict(zip((2, 12), engines.values())), 0, 1, **_SHORT)) == [2, 12]      # (names can be numbers)
+    assert list(scanSwitch(_compound, dict(zip((2, 12), engines.values())), 0, 1, **_SHORT)) == [2, 12]      # names can be numbers
     with pytest.raises(ValueError, match="of the same system for each engine"):
         made = iter(("CYS", "LYS"))
         scanSwitch(lambda engine: _compound(engine, residue=next(made)), engines, 0, 1, **_SHORT)
 
 
-def test_a_compound_that_is_solvated_for_each_engine_is_one_system(monkeypatch):
-    # Hydrogens that are added are put at random, so each box of the acid is a little different: that of the first is taken for all.
+def test_switch_scan_reuses_one_solvated_box(monkeypatch):
+    # Added hydrogens are placed at random, so each box of the acid differs slightly. The box of the
+    # first one is used for all.
     from openmm import app
     from protonica.calibration import buildSolvatedModelCompound, discoverModelCompounds
     from protonica.cphforcefield import CpHForceField
@@ -401,8 +417,9 @@ def test_a_compound_that_is_solvated_for_each_engine_is_one_system(monkeypatch):
     assert len(boxes) == 4 and boxes[0] == boxes[1] and boxes[2] == boxes[3]
 
 
-def test_a_box_that_has_not_relaxed_is_told_of(recwarn):
-    # As addSolvent packs it, the box of a compound is 6 to 8 % too large, and cysteine 4.6 kJ/mol off. With a barostat it relaxes in the test.
+def test_unrelaxed_box_warns(recwarn):
+    # The box of a compound as addSolvent packs it is 6 to 8 % too large, which puts cysteine off by
+    # 4.6 kJ/mol. With a barostat it relaxes during the test.
     from openmm import app
     from protonica.calibration import buildSolvatedModelCompound, discoverModelCompounds
     from protonica.cphforcefield import CpHForceField
@@ -412,7 +429,7 @@ def test_a_box_that_has_not_relaxed_is_told_of(recwarn):
         return buildSolvatedModelCompound(app.PDBFile(discoverModelCompounds()["CYS"]), CpHForceField("amber10-constph.xml", "tip3p.xml"), padding=1.0,
                                           nonbondedCutoff=0.9, minimizeIterations=20, platform=Platform.getPlatformByName("CPU"), platformProperties={"Threads": "1"},
                                           engine=engine or NCMCEngine(perturbationSteps=2, propagationSteps=2), **more)
-    said = r"The box of this simulation has not relaxed: at 1 bar its contents take up about [\d.]+ nm\^3, and not [\d.]+ nm\^3"
+    said = r"The box of this simulation has not relaxed: the contents of the box have a volume of about.*nm\^3 at 1 bar, but the box has.*nm\^3"
     with pytest.warns(UserWarning, match=said) as caught:
         crooksTest(box(), 0, 1, **settings)
     with pytest.warns(UserWarning, match=said):
@@ -420,13 +437,13 @@ def test_a_box_that_has_not_relaxed_is_told_of(recwarn):
     assert [one.filename for one in caught if "relaxed" in str(one.message)] == [__file__]
     recwarn.clear()
     crooksTest(box(pressure=1.0), 0, 1, **settings)
-    crooksTest(_chargeInAWell(), 0, 1, **settings)                   # (it has no box, and no water)
+    crooksTest(_chargeInAWell(), 0, 1, **settings)                   # it has no box and no water
     assert not [one for one in recwarn if "relaxed" in str(one.message)]
 
 
-def test_the_moves_of_the_hybrid_engine_are_no_switches():
+def test_hybrid_engine_is_refused():
     from protonica.hybrid import HybridGBEngine
-    with pytest.raises(TypeError, match="no switches"):
+    with pytest.raises(TypeError, match="not switches"):
         crooksTest(_compound(HybridGBEngine()), 0, 1, **_SHORT)
 
 
@@ -435,8 +452,11 @@ _STIFFNESS, _DISTANCE, _CHARGES = 5000.0, 0.3, (0.35, 0.05)
 
 def _chargeInAWell(perturbationSteps=10, seed=1, charges=(_CHARGES,), switchStep=0.002):
     """
-    A charge that changes, in a harmonic well beside a fixed one: its free energy is an integral, and it is in equilibrium in 0.1 ps. For each pair of
-    ``charges`` there is one, thousands of nm from the others. (The well has a period of 0.3 ps: a ``switchStep`` of 0.1 ps does not hold it.)
+    Build a changing charge in a harmonic well next to a fixed charge.
+
+    Its free energy is an integral, and it reaches equilibrium within 0.1 ps. There is one such pair
+    for each entry of ``charges``, thousands of nm away from the others. The well has a period of
+    0.3 ps, so a ``switchStep`` of 0.1 ps is not stable.
     """
     from protonica.tests.test_calibration import _atom
     from protonica.titration_data import ProtonationState, TitrationSite
@@ -464,7 +484,10 @@ def _chargeInAWell(perturbationSteps=10, seed=1, charges=(_CHARGES,), switchStep
 
 
 def _exact(charges=_CHARGES):
-    """The free energy of taking the charge away, from the partition functions of both states (a sum over cylinders around the axis)."""
+    """Return the free energy of removing the charge.
+
+    It is computed from the partition functions of both states, as a sum over cylinders around the
+    axis."""
     x, r = np.meshgrid(np.linspace(-0.2, 0.7, 901), np.linspace(1e-4, 0.35, 700), indexing="ij")
     energies = [-(0.5 * _STIFFNESS * ((x - _DISTANCE) ** 2 + r ** 2) + 138.935456 * charge / np.hypot(x, r)) / _RT for charge in charges]
     before, after = (own.max() + math.log(np.sum(np.exp(own - own.max()) * r)) for own in energies)
@@ -472,7 +495,7 @@ def _exact(charges=_CHARGES):
 
 
 @pytest.mark.parametrize("perturbationSteps", [2, 10, 40])
-def test_a_switch_of_any_length_gives_the_exact_free_energy(perturbationSteps):
+def test_any_switch_length_gives_exact_free_energy(perturbationSteps):
     works = crooksTest(_chargeInAWell(perturbationSteps), 0, 1, chains=8, numSamples=50, sampleInterval=50, equilibrationSteps=500)
     assert _exact() == pytest.approx(-120.94, abs=0.01)
     assert works.obeyed and abs(works.deltaG - _exact()) < 4.0 * works.deltaGSD and works.deltaGSD < 1.0
@@ -480,8 +503,8 @@ def test_a_switch_of_any_length_gives_the_exact_free_energy(perturbationSteps):
     assert abs(works.deltaG - windows.deltaG) < 4.0 * math.hypot(works.deltaGSD, windows.std)
 
 
-def test_a_switch_that_comes_apart_does_not_take_the_test_with_it(capsys, monkeypatch):
-    # OpenMM raises an error in the middle of such a switch. The other engines go on.
+def test_unstable_switch_does_not_abort_test(capsys, monkeypatch):
+    # OpenMM raises an error in the middle of such a switch. The other engines continue.
     engines, short = {"sound": NCMCEngine(perturbationSteps=10, propagationSteps=2), "wild": NCMCEngine(perturbationSteps=400, propagationSteps=2)}, {
         "chains": 2, "numSamples": 5, "sampleInterval": 20, "equilibrationSteps": 50}
 
@@ -492,11 +515,12 @@ def test_a_switch_that_comes_apart_does_not_take_the_test_with_it(capsys, monkey
         assert found["wild"].numFailed == 20 and found["wild"].acceptance == 0.0
         assert found["sound"].numFailed == 0 and abs(found["sound"].deltaG - _exact()) < 10.0
         printed = capsys.readouterr().out
-        assert "  wild: 20 of 20 switches came apart and count as refused." in printed and "sound:" not in printed and "nan" not in printed
+        assert "  wild: 20 of 20 switches became unstable, which counts as a rejection." in printed and "sound:" not in printed and "nan" not in printed
     simulation = _chargeInAWell(400, switchStep=0.3)
     assert crooksTest(simulation, 0, 1, **short).numFailed == 20
-    simulation.step(10)                                              # (it is as it was, and goes on)
-    # (Whether a work comes out as nan, as here, or OpenMM finds a coordinate that is none first, as it does in water, is up to the platform.)
+    simulation.step(10)                                              # the simulation is unchanged and continues
+    # The platform decides whether the work becomes nan, as here, or whether OpenMM first finds a
+    # NaN coordinate, as it does in water.
     run = NCMCMove.run
 
     def ends(self, proposal):
@@ -507,13 +531,13 @@ def test_a_switch_that_comes_apart_does_not_take_the_test_with_it(capsys, monkey
         patched.setattr(NCMCMove, "run", ends)
         found = scanSwitch(lambda engine: _chargeInAWell(engine.perturbationSteps), engines, 0, 1, **short, verbose=False)
     assert (found["wild"].numFailed, found["sound"].numFailed) == (20, 0) and abs(found["sound"].deltaG - _exact()) < 10.0
-    # An error that is not about the switch is one of the test.
+    # An error that is not about the switch is passed on by the test.
     monkeypatch.setattr(NCMCMove, "run", lambda self, proposal: (_ for _ in ()).throw(mm.OpenMMException("The GPU has gone")))
     with pytest.raises(mm.OpenMMException, match="The GPU has gone"):
         crooksTest(_chargeInAWell(), 0, 1, **short)
 
 
-def test_the_site_that_is_named_is_the_one_that_is_switched():
+def test_requested_site_is_switched():
     both = (_CHARGES, (0.05, 0.25))
     simulation = _chargeInAWell(charges=both)
     simulation.setProtonationStates([1, 0])
@@ -522,8 +546,9 @@ def test_the_site_that_is_named_is_the_one_that_is_switched():
     assert [site.currentState for site in simulation.titrationSites] == [1, 0]
 
 
-def test_a_switch_that_does_not_start_from_equilibrium_is_found_out():
-    # The charge that was just changed has not moved yet when the switch back begins: the free energy is wrong by 15 kJ/mol, with a small error.
+def test_switch_from_non_equilibrium_is_detected():
+    # The charge that was just changed has not moved yet when the reverse switch begins. The free
+    # energy is then wrong by 15 kJ/mol, with a small error.
     works = crooksTest(_chargeInAWell(), 0, 1, chains=8, numSamples=50, sampleInterval=1, equilibrationSteps=0)
     assert abs(works.deltaG - _exact()) > 10.0 and works.deltaGSD < 1.0
     assert not works.obeyed and works.slope < 0.7

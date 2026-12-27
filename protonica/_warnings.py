@@ -1,5 +1,5 @@
 # protonica/_warnings.py
-"""Warnings that point at the line of the script, and not at one of this package or of OpenMM."""
+"""Warnings that point to a line of the user's script, and not to this package or OpenMM."""
 
 import os
 import sys
@@ -8,17 +8,18 @@ from typing import Type
 
 _HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "")
 
-#: Whether ``warnings.warn`` can pass over the files of a package by itself, as it can from Python 3.12 on.
+#: Whether ``warnings.warn`` can skip the files of a package. This is possible from Python 3.12 on.
 _PASSES_OVER = sys.version_info >= (3, 12)
 
 
 def warnTheScript(message: str, category: Type[Warning] = UserWarning) -> None:
     """
-    Give a warning at the line of the script that has brought it about.
+    Give a warning that points to the line of the user's script that caused it.
 
-    That is the innermost line that is neither in this package nor in OpenMM, which calls a reporter from files of its own.
+    This is the innermost line that is neither in this package nor in OpenMM. The files of OpenMM
+    must be skipped as well, because OpenMM calls the reporters from its own files.
     """
-    openmm = sys.modules.get("openmm")                          # (a log can be read without it)
+    openmm = sys.modules.get("openmm")                          # OpenMM may be missing, because a log can be read without it
     skipped = tuple(os.path.join(os.path.dirname(os.path.abspath(file)), "")
                     for file in (_HERE, getattr(openmm, "__file__", None)) if file)
     if _PASSES_OVER:

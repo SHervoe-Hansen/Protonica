@@ -90,7 +90,7 @@ def _require_attr(element: ET.Element, attribute: str) -> str:
 
 def _require_float(element: ET.Element, attribute: str) -> float:
     """
-    Return a required XML attribute parsed as a float, with a clear error on failure.
+    Return a required XML attribute as a float, or raise a clear error if this fails.
 
     Parameters
     ----------
@@ -102,12 +102,12 @@ def _require_float(element: ET.Element, attribute: str) -> float:
     Returns
     -------
     float
-        The attribute's value parsed as a float.
+        The attribute's value as a float.
 
     Raises
     ------
     ValueError
-        If the attribute is missing, or is present but not a valid floating-point number.
+        If the attribute is missing, or if it is not a valid floating-point number.
     """
     raw = _require_attr(element, attribute)
     try:
@@ -121,7 +121,7 @@ def _require_float(element: ET.Element, attribute: str) -> float:
 
 def _require_int(element: ET.Element, attribute: str) -> int:
     """
-    Return a required XML attribute parsed as an int, with a clear error on failure.
+    Return a required XML attribute as an int, or raise a clear error if this fails.
 
     Parameters
     ----------
@@ -133,12 +133,12 @@ def _require_int(element: ET.Element, attribute: str) -> int:
     Returns
     -------
     int
-        The attribute's value parsed as an int.
+        The attribute's value as an int.
 
     Raises
     ------
     ValueError
-        If the attribute is missing, or is present but not a valid integer.
+        If the attribute is missing, or if it is not a valid integer.
     """
     raw = _require_attr(element, attribute)
     try:
@@ -150,10 +150,11 @@ def _require_int(element: ET.Element, attribute: str) -> int:
         ) from None
 
 
-#: Protonica's own data directory, where the bundled force fields live.
+#: The data directory of Protonica, which contains the bundled force fields.
 _DATA_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 
-# The bundled constant-pH force fields by the SHA-256 of their files, read when first asked for.
+# The file names of the bundled constant-pH force fields, by the SHA-256 of their content. The table
+# is filled when it is needed for the first time.
 _BUNDLED_DIGESTS: Dict[str, str] = {}
 
 
@@ -164,8 +165,10 @@ def _digest(path: str) -> str:
 
 def _bundledDigests() -> Dict[str, str]:
     """
-    The bundled constant-pH force fields, every ``*-constph.xml`` of Protonica's data directory,
-    by the SHA-256 of their files: ``{digest: file name}``. Empty if none is there.
+    Return the bundled constant-pH force fields as ``{digest: file name}``.
+
+    The digest is the SHA-256 of the file. All files ``*-constph.xml`` in Protonica's data directory
+    are included. The result is empty if there are none.
     """
     if not _BUNDLED_DIGESTS and os.path.isdir(_DATA_DIRECTORY):
         for name in sorted(os.listdir(_DATA_DIRECTORY)):
@@ -176,19 +179,23 @@ def _bundledDigests() -> Dict[str, str]:
 
 def _state_source(path: str) -> str:
     """
-    What a state read from ``path`` records as its source: the file name of a bundled constant-pH
-    force field (``"amber10-constph.xml"``, ``"ff19SB-constph.xml"``), which is recognized by its
-    content wherever the file lives, and the file's absolute path for any other, so that a
-    modified file keeps no claim to the reference energies of a bundled one by its name alone.
+    Return the source that is recorded for a state read from ``path``.
+
+    For a bundled constant-pH force field this is the file name (``"amber10-constph.xml"``,
+    ``"ff19SB-constph.xml"``). These files are recognized by their content, wherever they are
+    stored. For any other file it is the absolute path. A modified file therefore does not get the
+    reference energies of a bundled one only because it has the same name.
     """
     return _bundledDigests().get(_digest(path)) or os.path.abspath(path)
 
 
 def _contentSource(content, label: Optional[str]) -> str:
     """
-    What a state read from an open file records as its source: the file name of a bundled
-    constant-pH force field if the content is that file's, and otherwise a label that names no
-    path (the file's name where it has one), which claims nothing.
+    Return the source that is recorded for a state read from an open file.
+
+    If the content is that of a bundled constant-pH force field, this is the name of the bundled
+    file. Otherwise it is a label and not a path. The label contains the name of the open file, if
+    it has one, and no reference energies belong to it.
     """
     raw = content.encode("utf-8") if isinstance(content, str) else content
     bundled = _bundledDigests().get(hashlib.sha256(raw).hexdigest())
@@ -199,29 +206,30 @@ def _contentSource(content, label: Optional[str]) -> str:
 
 def _dataDirectories() -> List[str]:
     """
-    Where a force-field file given by name is looked for, in order: OpenMM's data directory and
-    those registered with it (the ``openmm.forcefielddir`` entry points), which is where OpenMM
-    itself looks, and then Protonica's own. Protonica's comes last so that a bundled force field is
-    found by its name while no file of OpenMM's is shadowed.
+    Return the directories in which a force-field file is looked up by its name, in this order.
+
+    The first ones are OpenMM's data directory and the directories that are registered with it (the
+    ``openmm.forcefielddir`` entry points). OpenMM itself looks in the same places. The last one is
+    Protonica's data directory. A bundled force field is then found by its name, but it never hides
+    a file of OpenMM.
     """
     try:
         directories = list(_openmm_forcefield._getDataDirectories())
-    except Exception:                                    # a private function of OpenMM's
+    except Exception:                                    # a private function of OpenMM
         directories = [os.path.join(os.path.dirname(app.__file__), "data")]
     return directories + [_DATA_DIRECTORY]
 
 
-#: The residue templates of a carboxylic acid that holds its proton inside a chain and does not
-#: titrate, with the atom that is that proton (see CpHForceField._matchAllResiduesToTemplates).
+#: The residue templates of the carboxylic acids that are protonated, do not titrate and are inside
+#: a chain, with the name of the acidic proton (see CpHForceField._matchAllResiduesToTemplates).
 _ACID_PROTONS: Dict[str, str] = {"ASH": "HD2", "GLH": "HE2"}
 
 
 class CpHForceField(ForceField):
     """
-    Extension of OpenMM's ``ForceField`` to support constant-pH molecular dynamics (CpHMD).
+    An OpenMM ``ForceField`` with protonation states for constant-pH molecular dynamics (CpHMD).
 
-    This class parses additional protonation-state information encoded in
-    custom XML blocks of the form::
+    The protonation states are read from custom XML blocks of this form::
 
         <Residue name="AS4">
             ...
@@ -241,135 +249,146 @@ class CpHForceField(ForceField):
             </Protons>
         </Residue>
 
-    These blocks declare *all protonation microstates* for a titratable residue, and each state
-    names every atom of the residue's template with the charge it has in that state (the example
-    leaves atoms out). The parsed data are stored in :attr:`protonationStates` and can be queried
-    by other parts of the CpHMD machinery (the modeller, titration sites, NCMC kernels).
+    A block declares *all protonation microstates* of a titratable residue. Each state names every
+    atom of the residue template, with the charge that the atom has in this state. The example
+    leaves some atoms out. The states are stored in :attr:`protonationStates`, where the other parts
+    of the CpHMD code can read them (the modeller, the titration sites and the NCMC kernels).
 
-    All standard ``ForceField`` behavior (``createSystem`` etc.) is inherited; the ``<Protons>``
-    blocks are additional metadata that OpenMM's own parser ignores. One thing is refused that
-    OpenMM's class would let pass: an aspartic or glutamic acid that holds its proton and does not
-    titrate, when the force field's own residue template of it (ASH, GLH) gives the proton no
-    charge. The templates of ``amber10-constph.xml`` do: they are the deprotonated residues with a
-    proton of charge zero added, so that such a residue would be simulated with the charge -1.
-    Those of ``ff19SB-constph.xml`` are the acids.
+    All methods of the standard ``ForceField``, such as ``createSystem``, are inherited. The parser
+    of OpenMM ignores the ``<Protons>`` blocks.
 
-    A state's atoms may name a ``type``. When the types of a residue's atoms differ between its
-    states, the bonded terms of every state are derived from the force field by building each
-    state as a residue template (see :meth:`getResidueStates`), so that bonds, angles, torsions
-    and the CMAP map switch along with the charges and Lennard-Jones parameters.
+    This class refuses one case that OpenMM would accept. This is an aspartic or glutamic acid that
+    is protonated and does not titrate, if its residue template in the force field (ASH, GLH) gives
+    the proton no charge. The templates of ``amber10-constph.xml`` are of this kind. They are the
+    deprotonated residues with an additional proton of charge zero, so such a residue would be
+    simulated with the charge -1. The templates of ``ff19SB-constph.xml`` are the real acids.
 
-    A ``<Protons>`` block may name a ``family`` (``<Protons number_of_states="2" family="NTERM">``):
-    the key under which the residue's pKa and reference free energies are looked up, shared by every
-    residue template of the family, as the titratable termini of ``ff19SB-constph.xml`` share one per
-    family (see :meth:`getResidueFamily`).
+    The atoms of a state can have a ``type``. If the atom types of a residue differ between its
+    states, the bonded terms of each state are derived from the force field. For this purpose, each
+    state is built as a residue template (see :meth:`getResidueStates`). The bonds, angles, torsions
+    and the CMAP map then switch together with the charges and the Lennard-Jones parameters.
+
+    A ``<Protons>`` block can also name a ``family``, as in ``<Protons number_of_states="2"
+    family="NTERM">``. The pKa and the reference free energies of the residue are then looked up
+    under this name, and all residue templates of the family share them. The titratable termini of
+    ``ff19SB-constph.xml`` have such families (see :meth:`getResidueFamily`).
 
     Parameters
     ----------
     *xmlFiles : str, path-like or file
-        OpenMM XML force-field files, in any form :class:`openmm.app.ForceField` takes them; the
-        bundled ones are found by name (``CpHForceField("ff19SB-constph.xml", "amber19/opc.xml")``),
-        given as a ``str`` or a path object, though not where another file names one in an
-        ``<Include>``, which OpenMM resolves by itself.
-        ``<Protons>`` blocks are read from every one of them, and from every file loaded later with
-        :meth:`loadFile`, so the protonation states may live in the force field itself (the shipped
-        ``amber10-constph.xml`` and ``ff19SB-constph.xml``) or in a separate file loaded next to
-        a plain force field, whose residue templates override the plain ones with
-        ``override="1"``.
+        OpenMM XML force-field files, in any form that :class:`openmm.app.ForceField` accepts. The
+        bundled files are found by their name, which can be a ``str`` or a path object
+        (``CpHForceField("ff19SB-constph.xml", "amber19/opc.xml")``). This does not work for a name
+        in the ``<Include>`` of another file, because OpenMM looks up these names by itself.
+
+        ``<Protons>`` blocks are read from all of these files, and from every file that is loaded
+        later with :meth:`loadFile`. The protonation states can therefore be part of the force field
+        itself, as in the bundled files ``amber10-constph.xml`` and ``ff19SB-constph.xml``. They can
+        also be in a separate file that is loaded together with a plain force field. The residue
+        templates of this file then override the plain ones with ``override="1"``.
 
     Attributes
     ----------
     protonationStates : dict of {str: tuple of ProtonationState}
         Mapping ``residueName -> (ProtonationState, ...)``. Each
-        :class:`~protonica.titration_data.ProtonationState` holds its atoms (with
-        per-atom :class:`~protonica.titration_data.NonBondedParams` and atom types), its
-        reference energy ``g_k``, and its proton count; its bonds, angles, torsions and CMAP
-        map are filled on the first :meth:`getResidueStates` call for the residue, when its
-        states change atom types.
+        :class:`~protonica.titration_data.ProtonationState` contains its atoms, its reference energy
+        ``g_k`` and its proton count. Each atom has its
+        :class:`~protonica.titration_data.NonBondedParams` and its atom type. If the states of a
+        residue change atom types, their bonds, angles, torsions and CMAP map are added at the first
+        call of :meth:`getResidueStates` for this residue.
     protonationFamilies : dict of {str: str}
-        ``residueName -> family`` for the residues whose ``<Protons>`` block names one.
+        ``residueName -> family`` for the residues whose ``<Protons>`` block names a family.
     """
 
-    # residueName -> its states (declared at class level so the type is
-    # unambiguous to static analysis).
+    # The states of each residue, by the residue name. The attribute is declared at class level so
+    # that its type is clear to static analysis.
     protonationStates: Dict[str, Tuple[ProtonationState, ...]]
 
     def __init__(self, *xmlFiles) -> None:
         if not xmlFiles:
             raise TypeError("CpHForceField needs at least one XML file.")
-        # Own state first: the base constructor loads the files through self.loadFile().
+        # These attributes are set first, because the base constructor loads the files with
+        # self.loadFile().
         self.protonationStates = {}
         self.protonationFamilies: Dict[str, str] = {}
-        # residue name -> the <Residue> element its states are read from, and what belongs to it:
-        # (source of its file, override level of the element, Lennard-Jones defaults of its file,
-        # whether the element stands in <Residues>, where OpenMM reads the template from).
+        # For each residue name, the <Residue> element from which its states are read, and the
+        # origin of this element. The origin consists of the source of its file, its override level,
+        # the Lennard-Jones defaults of its file, and whether it is inside <Residues>, where OpenMM
+        # reads the templates.
         self._residue_elements: Dict[str, ET.Element] = {}
         self._residue_origins: Dict[str, Tuple[str, int, Dict[str, Dict[str, float]], bool]] = {}
         self._bonded_terms_derived: set = set()
-        # True while loadFile is at work, which registers templates and reads their states itself.
+        # True while loadFile() runs, because it registers templates and reads their states itself.
         self._loading = False
         # noinspection PyTypeChecker
         super().__init__(*xmlFiles)
 
     def loadFile(self, files, resname_prefix: str = '') -> None:
         """
-        Load XML files into the force field, with the protonation states they declare.
+        Load XML files into the force field, together with the protonation states that they declare.
 
-        Everything :meth:`openmm.app.ForceField.loadFile` does, for every form of argument it takes
-        (one file or a tuple of them; a path, a name to be found in the data directories, or an open
-        file), and then the ``<Protons>`` blocks of those files and of the files they
-        ``<Include>``. The constructor loads its files through here, so a file given to it and a
-        file loaded afterwards are treated alike::
+        This method does everything that :meth:`openmm.app.ForceField.loadFile` does, and it accepts
+        the same arguments. It takes one file or a tuple of files, each given as a path, as a name
+        in the data directories or as an open file. It then reads the ``<Protons>`` blocks of these
+        files and of the files that they ``<Include>``. The constructor also loads its files with
+        this method, so it makes no difference whether a file is given to the constructor or loaded
+        later::
 
             forcefield = CpHForceField('amber10-constph.xml')
             forcefield.loadFile('tip3p.xml')
 
         The states of a residue are those of the ``<Residue>`` element whose template the force
-        field keeps: where two files define a residue, the one with the higher ``override`` wins,
-        as for the template itself, in whatever order they are loaded. A template that overrides a
-        titratable one without a ``<Protons>`` block of its own takes the residue's states away
-        (with a warning). Everything derived is worked out again after each load: Lennard-Jones
-        parameters taken from atom types, and the per-state bonded terms, so that a file loaded
-        later that changes a parameter of a titratable residue reaches its states. Sites already
-        built hold their own copies and are not changed, like a ``System`` built earlier.
+        field keeps. If two files define a residue, the one with the higher ``override`` is used,
+        for the template and for the states. The order in which the files are loaded does not
+        matter. If the template of a titratable residue is overridden by one without a ``<Protons>``
+        block, the residue loses its states and a warning is given.
+
+        All derived values are calculated again after each load. These are the Lennard-Jones
+        parameters that come from atom types, and the bonded terms of each state. If a later file
+        changes a parameter of a titratable residue, the states of the residue therefore change as
+        well. Sites that already exist contain their own copies and are not changed, like a
+        ``System`` that was created earlier.
 
         Parameters
         ----------
         files : str, path-like, file or tuple
-            As for the base method. A name (a ``str`` or a path object) that is neither a path nor
-            found in OpenMM's data directories is looked for in Protonica's, so the bundled force
-            fields load by name. A file named in an ``<Include>`` is found as OpenMM finds it, next
-            to the including file or in OpenMM's directories.
+            The same as for the base method. If a name (a ``str`` or a path object) is neither a
+            path nor found in OpenMM's data directories, it is looked up in Protonica's data
+            directory. The bundled force fields can therefore be loaded by name. A file that is
+            named in an ``<Include>`` is found in the same way as in OpenMM, next to the including
+            file or in OpenMM's directories.
         resname_prefix : str, optional
-            Prepended to every residue name of the files, as by the base method; the protonation
-            states are stored under the prefixed names, like the templates.
+            A prefix for every residue name in the files, as in the base method. The protonation
+            states are stored under the names with the prefix, like the templates.
 
         Raises
         ------
         ValueError
-            If a ``<Protons>`` block cannot be read (see the class description for the format), if
-            a state names an atom its residue's template does not have, or does not name one that
-            it has (each state names every atom of its residue), or if a ``<Residue>``
-            element outside ``<Residues>``, where OpenMM reads no template, carries the states of a
-            residue the force field has a template for.
+            If a ``<Protons>`` block cannot be read (see the class description for the format). The
+            error is also raised if a state names an atom that the template of its residue does not
+            have, or if it does not name every atom of this template. It is also raised if a
+            ``<Residue>`` element outside ``<Residues>`` contains the states of a residue for which
+            the force field has a template. OpenMM does not read templates from such an element.
 
         Notes
         -----
-        A load that fails, in the base method or in a ``<Protons>`` block, leaves the force field
-        as it was before the call, templates and parameters included: a file half loaded would
-        leave templates in force that the protonation states do not describe. The way back is a
-        copy of the force field taken before the load. Template generators and matchers are the
-        caller's objects and are not copied. Where no copy can be taken (OpenMM's AMOEBA
-        parameters cannot be copied, for one), the files are loaded without one, and a load that
-        fails then says that the force field is to be built again.
+        If a load fails, in the base method or in a ``<Protons>`` block, the force field is the same
+        as before the call, including its templates and parameters. A file that is only half loaded
+        would otherwise leave templates that do not match the protonation states. For this purpose,
+        the force field is copied before the load. Template generators and matchers belong to the
+        caller and are not copied.
+
+        Some force fields cannot be copied, for example those with the AMOEBA parameters of OpenMM.
+        The files are then loaded without a copy. If such a load fails, the message says that the
+        force field has to be built again.
         """
         entries = list(files) if isinstance(files, tuple) else [files]
         handed: List[Any] = []
         loaded: List[Tuple[Any, Any]] = []               # (path or name, None) or (label, content)
 
         def substitute(content, name):
-            # What can be read only once is read here and handed on as a copy, under the name of
-            # the original, which is what the base method's error messages go by.
+            # Some inputs can be read only once. They are read here, and the base method gets a copy
+            # with the name of the original, because it uses this name in its error messages.
             stream = io.StringIO(content) if isinstance(content, str) else io.BytesIO(content)
             if name is not None:
                 stream.name = name
@@ -386,27 +405,28 @@ class CpHForceField(ForceField):
             except FileNotFoundError:
                 if (isinstance(entry, (str, os.PathLike)) and os.path.exists(entry)
                         and not os.path.isdir(entry)):
-                    # A path that is no regular file (a pipe, a /dev/fd/N of the shell): the base
-                    # method would read it, and then there would be nothing left to read here.
+                    # This path is not a regular file. It can be a pipe or a /dev/fd/N of the shell.
+                    # If the base method read it, there would be nothing left to read here.
                     with open(entry, "rb") as handle:
                         content = handle.read()
                     handed.append(substitute(content, os.fspath(entry)))
                     loaded.append((os.fspath(entry), content))
                 else:
-                    handed.append(entry)                 # the base says what it could not locate
+                    handed.append(entry)                 # the base method reports the error
                 continue
-            # The base gets a name as the caller gave it, and resolves it as it always has,
-            # unless only Protonica's own data directory has the file. A path object it would
-            # neither look up nor look next to for the files it includes, so that goes on as the
-            # path it resolves to, a str.
+            # A name is passed on as the caller gave it, so that the base method resolves it as
+            # usual. The exception is a file that exists only in Protonica's data directory. A path
+            # object is passed on as a str with the path that was found. The base method would not
+            # look up a path object in the data directories, and it would not search next to it for
+            # the files that it includes.
             if isinstance(path, os.PathLike) and isinstance(os.fspath(path), str):
                 path = os.fspath(path)
             handed.append(path if self._onlyBundled(entry) or not isinstance(entry, str) else entry)
             loaded.append((path, None))
 
-        # The base method registers what it reads as it goes, and the states are read after it, so
-        # a failure anywhere would leave templates in force that the states do not describe. Hence
-        # a copy of everything first, put back if the load does not go through.
+        # The base method registers the templates while it reads the files, and the states are read
+        # afterwards. A failure in between would leave templates that do not match the states. The
+        # force field is therefore copied first, and the copy is restored if the load fails.
         before, uncopied = self._copyOfEverything()
         self._loading = True
         try:
@@ -418,9 +438,9 @@ class CpHForceField(ForceField):
             for resName in passed_over:
                 if resName not in elements:
                     warnings.warn(
-                        f"Residue '{resName}' has no protonation states: its <Protons> block belongs "
-                        f"to a template that another of higher override level, without a <Protons> "
-                        f"block, replaces.", UserWarning)
+                        f"Residue '{resName}' has no protonation states. Its <Protons> block belongs to a "
+                        "template that is replaced by another one, which has a higher override level and no "
+                        "<Protons> block.", UserWarning)
             states, families = self._buildStates(elements, origins)
         except BaseException as failure:
             notes = [self._whereTwice(str(failure), loaded, resname_prefix)]
@@ -429,10 +449,10 @@ class CpHForceField(ForceField):
                 self.__dict__.update(before)
             else:
                 self._loading = False
-                notes.append("The force field could not be copied before this load "
-                             f"({type(uncopied).__name__}: {uncopied}), so the load could not be undone: "
-                             "its templates and its protonation states may no longer agree. Build the "
-                             "force field again.")
+                notes.append("The force field could not be copied before this file was loaded "
+                             f"({type(uncopied).__name__}: {uncopied}), so the failed load could not be undone. "
+                             "Its templates and its protonation states may no longer agree. Create the force "
+                             "field again.")
             for note in filter(None, notes):
                 if hasattr(failure, "add_note"):
                     failure.add_note(note)
@@ -446,14 +466,16 @@ class CpHForceField(ForceField):
 
     def _copyOfEverything(self):
         """
-        A copy of this force field's whole state, for :meth:`loadFile` to put back, and ``None``;
-        or ``None`` and the reason, if no copy can be taken.
+        Copy the whole state of this force field, so that :meth:`loadFile` can restore it.
 
-        References to the force field itself, which the parameter generators hold, stay what they
-        are. So do the template generators and matchers a caller registered: they are callables,
-        often bound to an object of the caller's with caches and locks of its own, which a load
-        does not change and which the caller goes on using. Only the lists that hold them are
+        Returns the copy and ``None``, or ``None`` and the exception if the force field cannot be
         copied.
+
+        References to the force field itself, which are stored in the parameter generators, are kept
+        as they are. The same applies to the template generators and matchers that the caller
+        registered. They are callables and often belong to an object of the caller that has its own
+        caches and locks. A load does not change them, and the caller continues to use them. Only
+        the lists that contain them are copied.
         """
         kept = {id(self): self}
         for registry in ("_templateGenerators", "_templateMatchers"):
@@ -464,19 +486,21 @@ class CpHForceField(ForceField):
                     kept[id(owner)] = owner
         try:
             return copy.deepcopy(self.__dict__, kept), None
-        except Exception as error:                   # something in it that cannot be copied
+        except Exception as error:                   # a part of it cannot be copied
             return None, error
 
     def registerResidueTemplate(self, template):
         """
         Register a residue template, as :meth:`openmm.app.ForceField.registerResidueTemplate` does.
 
-        A template registered directly (not read from a file by :meth:`loadFile`) that takes the
-        place of a titratable residue's template takes the residue's protonation states away, with
-        a warning: they described the template it replaces. So does one registered for a residue
-        whose states were read without a template, unless each state names every atom of it and no
-        other. Give a new template its states by loading it from a file with a ``<Protons>`` block
-        instead.
+        If a template that is registered directly replaces the template of a titratable residue, the
+        residue loses its protonation states and a warning is given, because the states described
+        the old template. This does not apply to the templates that :meth:`loadFile` reads from a
+        file.
+
+        A residue can also have states that were read before it had a template. It keeps them only
+        if each state names every atom of the new template and no other atoms. To give a new
+        template its states, load it from a file with a ``<Protons>`` block instead.
         """
         replaced = self._templates.get(template.name)
         super().registerResidueTemplate(template)
@@ -488,13 +512,13 @@ class CpHForceField(ForceField):
             atoms = {atom.name for atom in template.atoms}
             named = [{atom.name for atom in state.atoms} for state in self.protonationStates[name]]
             if all(state == atoms for state in named):
-                return                               # the states were waiting for this template
-            reason = ("names atoms its protonation states do not describe" if any(atoms - state for state in named)
-                      else "lacks atoms that its protonation states name")
+                return                               # the states came first and match this template
+            reason = (("has atoms that are not in its protonation states" if any(atoms - state for state in named) else
+                         "lacks atoms of its protonation states"))
         else:
-            reason = "replaces the one they described"
+            reason = "replaces the one that they belong to"
         warnings.warn(
-            f"Residue '{name}' loses its protonation states: a template registered directly "
+            f"Residue '{name}' loses its protonation states, because a template that was registered directly "
             f"(override level {template.overrideLevel}) {reason}.", UserWarning)
         for table in (self.protonationStates, self.protonationFamilies,
                       self._residue_elements, self._residue_origins):
@@ -503,16 +527,21 @@ class CpHForceField(ForceField):
 
     def _matchAllResiduesToTemplates(self, *args, **kwargs):
         """
-        OpenMM's choice of a residue template for each residue of a topology, with which
-        ``createSystem`` begins, and with it every method of ``Modeller`` that builds a System.
+        Choose a residue template for each residue of a topology, as OpenMM does, and check the
+        result.
+
+        ``createSystem`` begins with this step, and so does every method of ``Modeller`` that builds
+        a System.
 
         Raises
         ------
         ValueError
-            If a residue takes the template of a carboxylic acid whose proton has no charge.
+            If the template chosen for a residue is that of a carboxylic acid whose proton has no
+            charge.
         """
         chosen = super()._matchAllResiduesToTemplates(*args, **kwargs)
-        # (A dictionary in the latest versions of OpenMM. Before, a list in the order of the residues.)
+        # The latest versions of OpenMM return a dictionary here. Earlier versions return a list in
+        # the order of the residues.
         topology = kwargs["topology"] if "topology" in kwargs else args[1]
         matched = chosen.items() if isinstance(chosen, dict) else zip(topology.residues(), chosen)
         uncharged = {name for name, proton in _ACID_PROTONS.items() if name in self._templates
@@ -523,14 +552,15 @@ class CpHForceField(ForceField):
             named = ", ".join(f"{r.name} {r.id}" + (f" of chain {r.chain.id}" if str(r.chain.id).strip() else "")
                               for r in wrong[:5]) + (f" and {len(wrong) - 5} more" if len(wrong) > 5 else "")
             raise ValueError(
-                f"These residues hold the proton of their carboxylic acid and do not titrate: {named}. This force "
-                f"field's residue templates of them ({' and '.join(sorted(uncharged))}) give that proton no charge, so "
-                f"that each would be simulated with the charge -1, as if it were deprotonated. Let them titrate "
-                f"(residues= of CpHModeller.addTitratableHydrogens, which adds the other hydrogens as well, so do not "
-                f"call addHydrogens before it), or prepare them deprotonated: \"ASP\" and \"GLU\" in its variants= take "
-                f"the proton off a residue of that name (rename an ASH or a GLH first), and a residue that came without "
-                f"the proton gets none at a pH above 4.4. Or take a force field whose templates are the acids "
-                f"(ff19SB-constph.xml).")
+                f"These residues have the proton of their carboxylic acid but do not titrate: {named}. The "
+                f"residue templates of this force field for them ({' and '.join(sorted(uncharged))}) give this "
+                "proton no charge. Each residue would be simulated with the charge -1, as if it were "
+                "deprotonated. There are three solutions. Let the residues titrate with residues= of "
+                "CpHModeller.addTitratableHydrogens, which also adds the other hydrogens, so do not call "
+                'addHydrogens before it. Or prepare them without the proton. For this, use "ASP" and "GLU" in '
+                "variants= of the same method, after renaming an ASH or a GLH. A residue without the proton in "
+                "the structure gets none at a pH above 4.4. Or use a force field with templates for the acids "
+                "(ff19SB-constph.xml).")
         return chosen
 
     # -----------------------
@@ -538,11 +568,11 @@ class CpHForceField(ForceField):
     # -----------------------
     def getResidueStates(self, resName: str) -> List[ProtonationState]:
         """
-        Retrieve the protonation states for a given residue type.
+        Return the protonation states of a residue type.
 
-        They are those that the force field holds. A state is immutable, so whoever gets one cannot
-        disturb the force field or another site: a site is built from states of its own, which have the
-        indices of its atoms in addition.
+        These are the states of the force field itself. A state is immutable, so the caller cannot
+        change the force field or another site with it. A titration site has separate states, which
+        also contain the indices of its atoms.
 
         Parameters
         ----------
@@ -552,8 +582,8 @@ class CpHForceField(ForceField):
         Returns
         -------
         list of ProtonationState
-            The residue's protonation states, or an empty list if the residue is not
-            titratable (has no ``<Protons>`` block).
+            The protonation states of the residue. The list is empty if the residue is not
+            titratable, which means that it has no ``<Protons>`` block.
         """
         if resName in self.protonationStates:
             self._ensureBondedTerms(resName)
@@ -561,23 +591,25 @@ class CpHForceField(ForceField):
 
     def getResidueFamily(self, resName: str) -> Optional[str]:
         """
-        The family a residue's ``<Protons>`` block names, or ``None``.
+        Return the family that the ``<Protons>`` block of a residue names, or ``None``.
 
-        A site of the residue looks its pKa and reference free energies up under the family (see
-        :attr:`~protonica.titration_data.TitrationSite.referenceKey`), so that every residue template
-        of the family shares them: ``ff19SB-constph.xml`` gives each titratable terminus one of six
-        families, ``NTERM``, ``NTERM_GLY``, ``NTERM_PRO``, ``CTERM``, ``CTERM_GLY`` and ``CTERM_PRO``.
+        A site of this residue looks up its pKa and its reference free energies under the family
+        (see :attr:`~protonica.titration_data.TitrationSite.referenceKey`). All residue templates of
+        the family therefore share these values. ``ff19SB-constph.xml`` assigns each titratable
+        terminus to one of six families, ``NTERM``, ``NTERM_GLY``, ``NTERM_PRO``, ``CTERM``,
+        ``CTERM_GLY`` and ``CTERM_PRO``.
         """
         return self.protonationFamilies.get(resName)
 
     def listTitratableResidues(self) -> List[str]:
         """
-        List all residue names for which protonation states are defined.
+        Return the names of all residues for which protonation states are defined.
 
         Returns
         -------
         list of str
-            Residue identifiers that contain a ``<Protons>`` block, in insertion order.
+            The names of the residues with a ``<Protons>`` block, in the order in which they were
+            added.
         """
         return list(self.protonationStates.keys())
 
@@ -586,8 +618,10 @@ class CpHForceField(ForceField):
     # -----------------------
     def _whereTwice(self, refusal: str, loaded: Sequence[Tuple[Any, Any]], prefix: str) -> Optional[str]:
         """
-        Where the residue template is that OpenMM has just refused to register a second time: in which
-        of the files of the load, by the names OpenMM finds them under. ``None`` for any other refusal.
+        Describe which files contain a residue template that OpenMM refused to register twice.
+
+        The files are those of the current load, under the names by which OpenMM finds them. The
+        result is ``None`` if the load was refused for another reason.
         """
         template = re.match("Residue template (.+) with the same override level", refusal)
         if template is None:
@@ -598,21 +632,24 @@ class CpHForceField(ForceField):
                 if any(prefix + residue.get("name", "") == name for residue in root.iterfind("Residues/Residue")):
                     files.append(next((os.path.relpath(source, directory) for directory in _dataDirectories()
                                        if source.startswith(os.path.join(directory, ""))), source))
-        except Exception:                                # a file that cannot be read says nothing of it
+        except Exception:                                # one of the files cannot be read
             return None
         if not files:
             return None
         if len(files) == 1:
             files.append("a file loaded before")
-        advice = (" With amber10-constph.xml go the water files of OpenMM's top folder, such as tip3p.xml, and "
-                  "ions_jc_tip3p.xml for the ions." if name == "CE" else "")
+        advice = ((" With amber10-constph.xml, use the water files in the top folder of OpenMM, such as "
+                     "tip3p.xml, and ions_jc_tip3p.xml for the ions." if name == "CE" else
+                     ""))
         return f"{name} is a residue template of {' and of '.join(files)}.{advice}"
 
     def _loadedRoots(self, loaded: Sequence[Tuple[Any, Any]]) -> Iterator[Tuple[ET.Element, str]]:
         """
-        The root element and the source of every document a :meth:`loadFile` call loaded, in the
-        order the base method loads them: the files given, then the files they ``<Include>``, found
-        as the base finds them (next to the including file, else by name).
+        Yield the root element and the source of every document that a :meth:`loadFile` call loaded.
+
+        They have the same order as in the base method. The files that were given come first,
+        followed by the files that they ``<Include>``. An included file is also found in the same
+        way as in the base method, either next to the including file or by its name.
         """
         queue = list(loaded)
         seen = {os.path.realpath(label) for label, content in loaded if content is None}
@@ -641,23 +678,26 @@ class CpHForceField(ForceField):
                         elements: Dict[str, ET.Element], origins: Dict[str, Tuple],
                         passed_over: List[str]) -> None:
         """
-        Note, in ``elements`` and ``origins``, the ``<Residue>`` elements of one document that the
-        protonation states are to be read from.
+        Find the ``<Residue>`` elements of one document from which the protonation states are read.
 
-        A residue's states belong to the element whose template the force field keeps. An element
-        that lost to a template of higher ``override`` is passed over, as OpenMM passes its template
-        over (its name goes into ``passed_over`` if it had a ``<Protons>`` block, for the caller to
-        report a residue left without states); one that replaces a known element of lower
-        ``override`` takes its place, and takes the residue's states away if it has no ``<Protons>``
-        block.
+        The elements are stored in ``elements`` and their origins in ``origins``.
 
-        OpenMM reads templates from the ``<Residue>`` elements of ``<Residues>`` only. An element
-        anywhere else registers nothing, so it is read for its states only where it cannot
-        contradict a template: for a residue the force field has no template for (a file that holds
-        states and nothing else). With a template of that name in force it is refused, and without
-        a ``<Protons>`` block it is not looked at. Two such elements for one residue are the
-        duplicate definition the last of which wins, and an element in ``<Residues>`` that arrives
-        later takes the place of one outside whatever their levels.
+        The states of a residue belong to the element whose template the force field keeps. If
+        OpenMM skips the template of an element, because there is one with a higher ``override``,
+        the element is skipped here as well. If such an element has a ``<Protons>`` block, its name
+        is added to ``passed_over``, so that the caller can report a residue that is left without
+        states. An element that replaces a known one with a lower ``override`` takes its place. If
+        the new element has no ``<Protons>`` block, the residue loses its states.
+
+        OpenMM reads templates only from the ``<Residue>`` elements inside ``<Residues>``. An
+        element in any other place registers no template. Its states are therefore read only if they
+        cannot contradict a template, which means that the force field has no template for this
+        residue. This is the case for a file that contains only states. If there is a template with
+        this name, the element is refused. An element without a ``<Protons>`` block is ignored.
+
+        If there are two such elements for one residue, the residue is defined twice and the last
+        definition is used. An element inside ``<Residues>`` that is read later replaces one
+        outside, whatever their override levels are.
         """
         file_defaults: Dict[str, Dict[str, float]] = {}
         for nb_force in root.iter('NonbondedForce'):
@@ -668,17 +708,17 @@ class CpHForceField(ForceField):
                 if atomType and sigma is not None and epsilon is not None:
                     file_defaults[atomType] = {'sigma': float(sigma), 'epsilon': float(epsilon)}
 
-        section = root.find('Residues')              # the first one, as OpenMM takes it
+        section = root.find('Residues')              # the first one, as in OpenMM
         registered = ({id(residue) for residue in section.findall('Residue')}
                       if section is not None else set())
         for residue in root.iter('Residue'):
             protons = residue.find('Protons')
             inside = id(residue) in registered
             if not inside and protons is None:
-                continue                                 # no template and no states: nothing to read
+                continue                                 # neither a template nor states
             if residue.get('name') is None:
                 if protons is not None:
-                    _require_attr(residue, 'name')           # raises, naming the attribute
+                    _require_attr(residue, 'name')           # raises an error with the name of the attribute
                 continue
             resName = prefix + residue.get('name')
             level = int(residue.get('override', 0))
@@ -686,11 +726,10 @@ class CpHForceField(ForceField):
             if not inside:
                 if template is not None:
                     raise ValueError(
-                        f"Residue '{resName}' has a <Protons> block on a <Residue> element outside "
-                        f"<Residues>, where OpenMM reads no template, and the force field has a "
-                        f"template of that name: the states would describe an element that is not "
-                        f"the template in force. Move the element into <Residues> (with "
-                        f"override=\"1\" if it is to replace the template).")
+                        f"Residue '{resName}' has a <Protons> block in a <Residue> element outside <Residues>, "
+                        "where OpenMM does not read templates. The force field has another template with this "
+                        "name, and the states do not belong to it. Move the element into <Residues>, with "
+                        'override="1" if it should replace the template.')
             elif template is not None and level < template.overrideLevel:
                 if protons is not None:
                     passed_over.append(resName)
@@ -700,16 +739,15 @@ class CpHForceField(ForceField):
             if protons is None or not protons.findall('State'):
                 if replaces:
                     warnings.warn(
-                        f"Residue '{resName}' loses its protonation states: its template was "
-                        f"overridden (override level {level}) by one without a <Protons> block.",
+                        f"Residue '{resName}' loses its protonation states, because its template was overridden "
+                        f"(override level {level}) by one without a <Protons> block.",
                         UserWarning)
                     del elements[resName], origins[resName]
                 continue
             if known and not replaces:
                 warnings.warn(
-                    f"Duplicate <Protons> definition for residue '{resName}' in the "
-                    f"constant-pH force-field XML; the later definition overrides the "
-                    f"earlier one.",
+                    f"Duplicate <Protons> definition for residue '{resName}' in the constant-pH force-field XML. "
+                    "The later definition overrides the earlier one.",
                     UserWarning,
                 )
             elements[resName] = residue
@@ -720,23 +758,26 @@ class CpHForceField(ForceField):
         """
         Read the protonation states and families of every residue in ``elements``.
 
-        For each ``<Atom>`` of each ``<State>``, Lennard-Jones parameters are resolved with the
-        following precedence: explicit ``sigma``/``epsilon`` attributes on the atom; otherwise the
-        parameters of the atom's type in the force field as it now stands (which are the ones
-        ``createSystem`` uses, and which a file loaded later may have redefined); otherwise those of
-        the ``<NonbondedForce>`` section of the residue's own file, for a type the force field did
-        not register. Where the force field's parameters for a type are not the ones the residue's
-        own file gives it (another file redefined the type), the states say so in their ``source``:
-        they are no longer the states of that file alone, and reference energies calibrated for it
-        do not apply to them.
+        The Lennard-Jones parameters of each ``<Atom>`` in a ``<State>`` come from the first of
+        these sources that has them:
+
+        - the explicit attributes ``sigma`` and ``epsilon`` of the atom
+        - the parameters of the atom type in the force field as it is now
+        - the ``<NonbondedForce>`` section in the file of the residue, for a type that the force
+          field did not register
+
+        The second source contains the values that ``createSystem`` uses. A file that was loaded
+        later may have redefined them, and they are then different from those in the file of the
+        residue. The ``source`` of the states records this. They are no longer the states of that
+        file alone, and reference energies that were calibrated for the file do not apply to them.
 
         Raises
         ------
         ValueError
-            If an atom has neither explicit ``sigma``/``epsilon`` nor a default for its type, gives
-            one without the other, if the states are not indexed in document order, or if a state
-            names an atom the residue's template does not have, does not name one that it has, or
-            names one twice.
+            If an atom has neither explicit ``sigma``/``epsilon`` nor a default for its type, or if
+            it has only one of the two. The error is also raised if the states are not indexed in
+            document order. The same applies if a state names an atom that the template of the
+            residue does not have, omits one that it has, or names one twice.
         """
         table = self._typeLennardJonesDefaults()
         protonationStates: Dict[str, Tuple[ProtonationState, ...]] = {}
@@ -750,9 +791,10 @@ class CpHForceField(ForceField):
             residue_states: List[ProtonationState] = []
 
             for expected_index, state in enumerate(protons.findall('State')):
-                # States are consumed in document order and indexed positionally downstream, so an
-                # explicit index attribute (when present) must match that position -- otherwise a
-                # reordered or gapped index would silently bind the wrong g_k / proton_count.
+                # The states are read in document order, and the rest of the code identifies them by
+                # their position. If a state has an index attribute, it must match this position. A
+                # different order or a gap would otherwise assign the wrong g_k and proton_count
+                # without any error.
                 index_attr = state.get('index')
                 if index_attr is not None and int(index_attr) != expected_index:
                     raise ValueError(
@@ -763,14 +805,15 @@ class CpHForceField(ForceField):
                 for atom_elem in state.findall('Atom'):
                     name = _require_attr(atom_elem, 'name')
                     if any(atom.name == name for atom in atoms_list):
-                        # The second entry would win where the parameters are written, without a word.
+                        # Without this check, the second entry would be used without a warning.
                         raise ValueError(
-                            f"Residue '{resName}' state {expected_index} names the atom '{name}' twice. "
-                            f"A state gives each atom of its residue one charge.")
+                            f"State {expected_index} of residue '{resName}' contains the atom '{name}' twice. A "
+                            "state must give one charge for each atom of its residue.")
                     atomType = atom_elem.get('type') or template_types.get(name)
                     charge = _require_float(atom_elem, 'charge')
 
-                    # Resolve sigma & epsilon: explicit values first, then type defaults.
+                    # Explicit values of sigma and epsilon are used first, and then the defaults of
+                    # the type.
                     sigma_str = atom_elem.get('sigma')
                     epsilon_str = atom_elem.get('epsilon')
 
@@ -778,14 +821,15 @@ class CpHForceField(ForceField):
                         sigma = _require_float(atom_elem, 'sigma')
                         epsilon = _require_float(atom_elem, 'epsilon')
                     elif sigma_str is not None or epsilon_str is not None:
-                        # Exactly one of sigma/epsilon was given. Refuse rather than silently
-                        # discarding it for a type default (or falling through to the misleading
-                        # "no explicit values" error below): half a pair is almost always a slip.
+                        # Only one of sigma and epsilon was given, which is almost always a mistake.
+                        # It is refused here. Otherwise it would be replaced by the default of the
+                        # type without a warning, or the misleading error "no explicit values" would
+                        # be raised below.
                         given, missing = (('sigma', 'epsilon') if sigma_str is not None
                                           else ('epsilon', 'sigma'))
                         raise ValueError(
-                            f"Atom '{name}' in residue '{resName}' specifies {given} without "
-                            f"{missing}; give both sigma and epsilon explicitly, or neither."
+                            f"Atom '{name}' in residue '{resName}' specifies {given} without {missing}. Give both "
+                            "sigma and epsilon, or neither of them."
                         )
                     elif atomType and atomType in default_params:
                         sigma = default_params[atomType]['sigma']
@@ -801,7 +845,7 @@ class CpHForceField(ForceField):
                     nb_params = NonBondedParams(charge=charge, sigma=sigma, epsilon=epsilon)
                     atoms_list.append(Atom(name=name, nonbondedParams=nb_params, atomType=atomType))
 
-                # g_k -> referenceEnergy mapping.
+                # The attribute g_k is the reference energy.
                 p_state = ProtonationState(
                     atoms=atoms_list,
                     referenceEnergy=_require_float(state, 'g_k'),
@@ -814,8 +858,8 @@ class CpHForceField(ForceField):
                 changed = f"{source} (Lennard-Jones parameters of {', '.join(sorted(redefined))} from another file)"
                 residue_states = [replace(p_state, source=changed) for p_state in residue_states]
 
-            # The states have to describe the template that is in force for the residue: each of
-            # them every atom of it, and no other.
+            # The states must match the template that the force field uses for the residue. Each
+            # state has to name every atom of the template and no other atoms.
             template = self._templates.get(resName)
             if template is not None:
                 template_atoms = {atom.name for atom in template.atoms}
@@ -824,31 +868,32 @@ class CpHForceField(ForceField):
                     unknown = sorted(named - template_atoms)
                     if unknown:
                         raise ValueError(
-                            f"Residue '{resName}' state {stateIndex} names atoms {unknown} that the "
-                            f"residue's template (override level {template.overrideLevel}) does not have.")
+                            f"State {stateIndex} of residue '{resName}' contains the atoms {unknown}, which the "
+                            f"template of the residue (override level {template.overrideLevel}) does not have.")
                     unnamed = sorted(template_atoms - named)
                     if unnamed:
                         raise ValueError(
-                            f"Residue '{resName}' state {stateIndex} does not name the atoms {unnamed} of the "
-                            f"residue's template (override level {template.overrideLevel}). Every state "
-                            f"names every atom of its residue, with the charge the atom has in that state, "
-                            f"also where the charge is the same in each.")
+                            f"State {stateIndex} of residue '{resName}' does not contain the atoms {unnamed} of "
+                            f"its template (override level {template.overrideLevel}). Every state must list all "
+                            "atoms of the residue with their charges, even if a charge is the same in all states.")
 
             protonationStates[resName] = tuple(residue_states)
             family = protons.get('family')
             if family is not None:
                 if not family.strip():
-                    raise ValueError(f"Residue '{resName}' names an empty family in its <Protons> block.")
+                    raise ValueError(f"Residue '{resName}' has an empty family name in its <Protons> block.")
                 protonationFamilies[resName] = family
         return protonationStates, protonationFamilies
 
     @staticmethod
     def _resolveXmlPath(xmlFile):
         """
-        A force-field file given by path or by name, as a path: the file itself if it exists, else
-        the file of that name in the data directories (:func:`_dataDirectories`: OpenMM's, then
-        Protonica's own). Anything that is neither a ``str`` nor a path object (bytes, say) is
-        returned as it is, for OpenMM to take.
+        Return the path of a force-field file that is given by its path or by its name.
+
+        A file that exists is returned as it was given. Otherwise the data directories are searched
+        for a file with this name, first those of OpenMM and then the one of Protonica
+        (:func:`_dataDirectories`). An argument that is neither a ``str`` nor a path object, such as
+        bytes, is returned unchanged, and OpenMM has to handle it.
         """
         if not isinstance(xmlFile, (str, os.PathLike)):
             return xmlFile
@@ -862,12 +907,13 @@ class CpHForceField(ForceField):
             if os.path.isfile(candidate):
                 return candidate
         raise FileNotFoundError(
-            f"force-field file {xmlFile!r} not found: it is not a path, and neither OpenMM's data "
-            f"directories nor Protonica's ({_DATA_DIRECTORY}) hold a file of that name")
+            f"force-field file {xmlFile!r} not found. It is not an existing path, and the data directories of "
+            f"OpenMM and Protonica ({_DATA_DIRECTORY}) contain no file with this name")
 
     @staticmethod
     def _onlyBundled(xmlFile) -> bool:
-        """Whether a name resolves in Protonica's data directory and nowhere OpenMM looks."""
+        """Return whether a name is found only in Protonica's data directory, and not where OpenMM
+        looks."""
         if not isinstance(xmlFile, (str, os.PathLike)) or not isinstance(os.fspath(xmlFile), str):
             return False
         name = os.fspath(xmlFile)
@@ -877,11 +923,12 @@ class CpHForceField(ForceField):
                 and os.path.isfile(os.path.join(_DATA_DIRECTORY, name)))
 
     # -----------------------
-    # Per-state bonded terms
+    # Bonded terms of each state
     # -----------------------
 
     def _typeLennardJonesDefaults(self) -> Dict[str, Dict[str, float]]:
-        """``{atom type: {"sigma", "epsilon"}}`` from the force field's parsed nonbonded generator."""
+        """Return ``{atom type: {"sigma", "epsilon"}}`` from the nonbonded generator of the force
+        field."""
         defaults: Dict[str, Dict[str, float]] = {}
         for generator in getattr(self, "_forces", []):
             params = getattr(generator, "params", None)
@@ -895,7 +942,8 @@ class CpHForceField(ForceField):
         return defaults
 
     def statesChangeAtomTypes(self, resName: str) -> bool:
-        """Whether any atom of the residue has different types in different protonation states."""
+        """Return whether any atom of the residue has different types in different protonation
+        states."""
         types: Dict[str, set] = {}
         for state in self.protonationStates.get(resName, []):
             for atom in state.atoms:
@@ -903,27 +951,30 @@ class CpHForceField(ForceField):
         return any(len(t) > 1 for t in types.values())
 
     def _ensureBondedTerms(self, resName: str) -> None:
-        """Derive the per-state bonded terms once, for a residue whose states change atom types."""
+        """Derive the bonded terms of each state, once for each residue whose states change atom
+        types."""
         if resName in self._bonded_terms_derived:
             return
         if self.statesChangeAtomTypes(resName):
             self._deriveBondedTerms(resName)
-        # Marked only once the terms are there: a derivation that failed is tried again, where it
-        # used to leave the residue's states without their terms for every later request.
+        # The residue is marked only after its terms are complete. If the derivation fails, the next
+        # request tries it again. Otherwise that request would return states without bonded terms.
         self._bonded_terms_derived.add(resName)
 
     def _plainView(self) -> "CpHForceField":
         """
-        A throwaway force field that shares everything with this one except its template registry.
+        Return a temporary force field that shares everything with this one except the template
+        registry.
 
-        The per-state derivation registers temporary templates; on the view they never reach this
-        force field, and the view sees every atom type, parameter and template this one holds now,
-        however it came to hold them (files given by name or as open files, files loaded later,
-        templates registered by a generator). It replaces a second force field read again from the
-        files' names, which saw only what the constructor was given.
+        The derivation of the bonded terms registers temporary templates. They are added to the
+        temporary force field and never reach this one. The temporary force field contains all atom
+        types, parameters and templates that this one has now. It does not matter whether they come
+        from a file that was given by name, from an open file, from a file that was loaded later or
+        from a template generator. A second force field that is read again from the names of the
+        files would not have all of them.
         """
         view = copy.copy(self)
-        view._loading = True                 # its registrations are temporary and say nothing of states
+        view._loading = True                 # temporary templates must not change the states
         view._templates = dict(self._templates)
         view._templateSignatures = {signature: list(templates)
                                     for signature, templates in self._templateSignatures.items()}
@@ -933,40 +984,43 @@ class CpHForceField(ForceField):
         """
         Fill ``bonds``, ``angles``, ``torsions`` and ``cmap`` of every state of ``resName``.
 
-        Each state is registered as a residue template of its own, with the state's atom types,
-        on a throwaway copy of the force field; the residue is capped on the side of each external
-        bond (ACE-X-NME; a C-terminal residue ACE-X, an N-terminal one X-NME), built with it, and
-        every bonded term that touches the residue is read off the System. A proton that is
-        a dummy in a state keeps its type, so its terms come out the same in every state. Terms
-        that reach the caps are checked to be the same in every state (the backbone classes do
-        not change with the protonation), except the CMAP map, which is assigned per residue
-        type and may differ.
+        Each state is registered as a separate residue template with the atom types of the state, in
+        a temporary copy of the force field. The residue gets a cap at each of its external bonds.
+        This gives ACE-X-NME for a residue inside a chain, ACE-X for a C-terminal residue and X-NME
+        for an N-terminal one. A System is built for the capped residue with this template, and
+        every bonded term that contains an atom of the residue is read from it.
+
+        A proton that is a dummy in a state keeps its type, and its terms are the same in every
+        state. The terms that reach the caps are checked. They must be the same in every state,
+        because the atom classes of the backbone do not change with the protonation. The CMAP map is
+        an exception. It is assigned per residue type and may differ.
         """
         element = self._residue_elements[resName]
         atom_elems = element.findall('Atom')
         names = [a.get('name') for a in atom_elems]
         template_types = {a.get('name'): a.get('type') for a in atom_elems}
-        # The older files of OpenMM name the atoms of a bond by their numbers.
+        # In the older files of OpenMM, the atoms of a bond are given by their numbers.
         bonds = [(b.get('atomName1') or names[int(b.get('from'))], b.get('atomName2') or names[int(b.get('to'))])
                  for b in element.findall('Bond')]
         external = [b.get('atomName') or names[int(b.get('from'))] for b in element.findall('ExternalBond')]
         if not external or not set(external) <= {"C", "N"} or len(set(external)) != len(external):
             raise NotImplementedError(
-                f"{resName}: per-state bonded terms are derived in a peptide-capped compound, which "
-                f"needs the residue's external bonds to be N, C or both (found {external}).")
+                f"{resName}: the bonded terms of the states are derived in a compound with peptide caps, so the "
+                f"external bonds of the residue must be N, C or both (found {external}).")
         caps = (["ACE"] if "N" in external else []) + (["NME"] if "C" in external else [])
-        # a fresh copy per residue: the temporary templates registered below would otherwise
-        # make the copy's own template matching ambiguous for the next residue
+        # Each residue gets a new copy. Otherwise the temporary templates that are registered below
+        # would make the template matching of the copy ambiguous for the next residue.
         plain = self._plainView()
         for cap in caps:
             if cap not in plain._templates:
                 raise NotImplementedError(
-                    f"{resName}: deriving per-state bonded terms needs the {cap} template, by that "
-                    f"name (a force field loaded with resname_prefix has it under another, which "
-                    f"the derivation does not follow).")
+                    f"{resName}: a template with the name {cap} is needed to derive the bonded terms of the "
+                    "states. A force field that was loaded with resname_prefix has it under another name, which "
+                    "is not supported.")
         index_of = {name: i for i, name in enumerate(names)}
-        # Stored at the end: a derivation that fails part way leaves the states without terms, to be
-        # derived again, and not with half of them.
+        # The new states are stored at the end. If the derivation fails before that, the residue
+        # keeps its states without bonded terms and they are derived again later. It never has only
+        # a part of them.
         states = list(self.protonationStates[resName])
         for stateIndex, state in enumerate(states):
             state_types = {a.name: a.atomType for a in state.atoms}
@@ -978,8 +1032,8 @@ class CpHForceField(ForceField):
             template = ForceField._TemplateData(template_name)
             for name in names:
                 atomType = state_types[name] or template_types[name]
-                # the charge rides on the template atom for force fields that take it from the
-                # residue (UseAttributeFromResidue); the bonded terms do not depend on it
+                # The charge is set on the template atom for force fields that take it from the
+                # residue (UseAttributeFromResidue). The bonded terms do not depend on it.
                 template.addAtom(ForceField._TemplateAtomData(name, atomType,
                                                               plain._atomTypes[atomType].element,
                                                               {"charge": state_charges[name]}))
@@ -998,9 +1052,9 @@ class CpHForceField(ForceField):
             others = [type(f).__name__ for f in system.getForces() if isinstance(f, bonded)]
             if others or sum(isinstance(f, mm.HarmonicBondForce) for f in system.getForces()) > 1:
                 raise NotImplementedError(
-                    f"{resName}: the force field builds {others or ['a second HarmonicBondForce']}, "
-                    "whose terms the per-state derivation does not read; only harmonic bonds and "
-                    "angles, periodic torsions and the CMAP map switch with the state.")
+                    f"{resName}: the force field contains {others or ['a second HarmonicBondForce']}, whose terms "
+                    "cannot be derived for each state. Only harmonic bonds, harmonic angles, periodic torsions "
+                    "and CMAP terms can change with the state.")
             states[stateIndex] = self._withBondedTerms(state, system, topology, residue)
         states = self._giveDummiesTheirRealTerms(resName, states)
         from .titration_data import bondedTermTables
@@ -1011,22 +1065,25 @@ class CpHForceField(ForceField):
                     values = [t[kind].get(key) for t in tables]
                     if any(v != values[0] for v in values[1:]):
                         raise ValueError(
-                            f"{resName}: term {key} reaching a neighbor differs between states")
+                            f"{resName}: the term {key}, which includes atoms of a neighboring residue, differs "
+                            "between the states")
         self.protonationStates[resName] = tuple(states)
 
     @staticmethod
     def _giveDummiesTheirRealTerms(resName: str, states: Sequence[ProtonationState]) -> List[ProtonationState]:
         """
-        The states with the bonded terms of their dummies.
+        Return the states with the bonded terms of their dummy protons.
 
-        A proton that is a dummy in a state (a hydrogen with zero charge there and a charge in
-        another state) keeps the bonded terms of a state in which it is real, the same in every
-        state. Derived from the state's own types, its terms would depend on the types its
-        neighbors take in that state, and for some combinations the force field has no
-        parameter at all, which would let the dummy drift away. A term that couples two such
-        protons that are never real together (the two placements on one carboxyl oxygen) belongs
-        to no state: it is dropped from every state and left to the System as the residue
-        template builds it, a property of the representation rather than of a state.
+        A dummy proton is a hydrogen that has zero charge in this state and a charge in another one.
+        It gets the bonded terms of a state in which it is real, so its terms are the same in every
+        state. If they were derived from the atom types of the state itself, they would depend on
+        the types that its neighbors have in this state. For some combinations the force field has
+        no parameters at all, and the dummy could then drift away.
+
+        Some terms couple two such protons that are never real in the same state, for example the
+        two placements on one carboxyl oxygen. Such a term belongs to no state. It is removed from
+        every state, and the System keeps it as the residue template builds it. It is a property of
+        the representation and not of a state.
         """
         from .titration_data import orientedKey
 
@@ -1050,16 +1107,16 @@ class CpHForceField(ForceField):
                     for t in getattr(donor, kind):
                         involved = set(t.atoms) & dummies[i]
                         if not involved or (set(t.atoms) & titratable & dummies[j]):
-                            continue                  # not a dummy term here, or not fully real there
+                            continue                  # no dummy of this state, or also one of the other
                         key = orientedKey(t.atoms)
                         if donor_of_key.setdefault(key, j) != j:
-                            continue                       # an earlier state already supplied this term
+                            continue                       # already given by an earlier state
                         kept.append(t)
                 missing = [n for n in sorted(dummies[i])
                            if not any(n in t.atoms for t in kept) and kind == "bonds"]
                 if missing:
-                    raise ValueError(f"{resName} state {i}: no state has bonded terms for the dummy "
-                                     f"proton(s) {missing}")
+                    raise ValueError(f"{resName} state {i}: no state has bonded terms for the dummy protons "
+                                     f"{missing}")
                 terms[kind] = kept
             found.append(replace(state, **terms))
         return found
@@ -1067,8 +1124,10 @@ class CpHForceField(ForceField):
     @staticmethod
     def _cappedTopology(plain: ForceField, resName: str, names, template_types, bonds, caps=("ACE", "NME")):
         """
-        X capped by ``caps`` (ACE before it, NME after it: ACE-X-NME, ACE-X or X-NME) with X's atoms
-        from the residue element; returns the topology and X.
+        Return the topology of a residue X that is capped by ``caps``, and the residue X in it.
+
+        ACE is placed before the residue and NME after it. The result is ACE-X-NME, ACE-X or X-NME.
+        The atoms of X are those of its ``<Residue>`` element.
         """
         topology = app.Topology()
         chain = topology.addChain("A")
@@ -1100,7 +1159,8 @@ class CpHForceField(ForceField):
 
     @staticmethod
     def _withBondedTerms(state: ProtonationState, system: mm.System, topology: app.Topology, residue) -> ProtonationState:
-        """The state with every bonded and CMAP term of ``system`` that touches ``residue``."""
+        """Return the state with every bonded and CMAP term of ``system`` that contains an atom of
+        ``residue``."""
         tags: Dict[int, str] = {}
         own = set()
         for atom in topology.atoms():

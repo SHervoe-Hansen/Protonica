@@ -1,10 +1,10 @@
 """
-Where a Context computes, and in which precision.
+The platform and the precision of a Context.
 
-On a GPU, OpenMM computes in single precision unless it is told otherwise. The work of a titration
-switch is a sum of small differences between large energies, and in single precision its round-off
-biases the moves that are decided on it (docs/theory/finite-precision.md). So the Contexts of this
-package compute in mixed precision, unless the caller names another one: :func:`inMixedPrecision`.
+On a GPU, OpenMM uses single precision by default. The work of a titration switch is a sum of small
+differences between large energies. In single precision, the round-off in this sum biases the
+titration moves (docs/theory/finite-precision.md). The Contexts of this package therefore use mixed
+precision, unless the caller asks for another one (:func:`inMixedPrecision`).
 """
 import os
 import warnings
@@ -17,8 +17,9 @@ __all__ = ["inMixedPrecision"]
 
 def _refusal(platform: Any, properties: Dict[str, str], system: Optional[mm.System] = None
              ) -> Optional[mm.OpenMMException]:
-    """What OpenMM says if no Context of the System can be made so, or None: it is tried. (Without a System, on one
-    particle.)"""
+    """Try to create a Context and return the error from OpenMM, or ``None`` if it works.
+
+    Without a System, the Context is created for a single particle."""
     if system is None:
         system = mm.System()
         system.addParticle(1.0)
@@ -32,25 +33,29 @@ def _refusal(platform: Any, properties: Dict[str, str], system: Optional[mm.Syst
 def inMixedPrecision(platform: Optional[Any], properties: Optional[Mapping[str, str]] = None,
                      system: Optional[mm.System] = None, stacklevel: int = 2) -> Tuple[Any, Dict[str, str]]:
     """
-    The platform and the properties for a Context that computes in mixed precision, if the platform has
-    the choice and ``properties`` do not make it.
+    Return the platform and the properties for a Context in mixed precision.
 
-    The precision is written into the properties, and not made the default of the platform: a Context that
-    is reinitialized is made anew from the properties that it was given.
+    The precision is only set if the platform offers a choice and ``properties`` do not contain one.
+    It is written into the properties and does not become the default of the platform, because a
+    reinitialized Context is created again from the properties that it was given.
 
     Parameters
     ----------
     platform : openmm.Platform, optional
-        ``None`` takes the one that OpenMM would take: the one that the environment variable
-        ``OPENMM_DEFAULT_PLATFORM`` names, or else the fastest one that works here.
+        If it is ``None``, the platform is the one that OpenMM would use. This is the platform in
+        the environment variable ``OPENMM_DEFAULT_PLATFORM``, or else the fastest one that works on
+        this machine.
     properties : dict, optional
-        What the caller asks of the platform. A precision named here is kept, and so is one that was made
-        the platform's default (``setPropertyDefaultValue``).
+        The platform properties that the caller wants. A precision in these properties is kept. A
+        precision other than ``single`` that was set as the default of the platform
+        (``setPropertyDefaultValue``) is kept as well. A default of ``single`` is also what OpenMM
+        itself uses, so it is replaced.
     system : openmm.System, optional
-        What the Context will be of. Where no platform is named, each is tried on it: the fastest one may lack a
-        force that it has (one of a plugin). It is not changed.
+        The System of the Context. If no platform is given, each platform is tried with this System,
+        because the fastest one may not support one of its forces (for example a force from a
+        plugin). The System is not changed.
     stacklevel : int, default=2
-        Of the warning, as for :func:`warnings.warn` called here.
+        The stack level of the warning, as for a call of :func:`warnings.warn` in this function.
 
     Returns
     -------
@@ -60,20 +65,21 @@ def inMixedPrecision(platform: Optional[Any], properties: Optional[Mapping[str, 
     Raises
     ------
     ValueError
-        If ``properties`` come without a platform, or if the device of the platform that was named
-        computes in single precision only (the GPUs of Apple do).
+        If ``properties`` are given without a platform, or if the device of the given platform
+        supports only single precision (as Apple GPUs do).
     openmm.OpenMMException
-        What OpenMM says of a platform that was named and does not work, or that has no property of that name; or,
-        where none was named and none works, of the last one.
+        If the given platform does not work, or if it does not have a property of the given name. If
+        no platform is given and none works, the error of the last one is raised.
 
     Warns
     -----
     UserWarning
-        If no platform was named and a GPU is passed over because it computes in single precision only.
+        If no platform is given and a GPU is skipped because it supports only single precision.
     """
     chosen = dict(properties or {})
     if platform is None and chosen:
-        raise ValueError("platformProperties= are those of one platform: name it with platform=.")
+        raise ValueError("platformProperties= belongs to a specific platform. Select this platform with "
+                         "platform= as well.")
     default = os.environ.get("OPENMM_DEFAULT_PLATFORM")
     if platform is None and default:
         platform = mm.Platform.getPlatformByName(default)
@@ -84,7 +90,7 @@ def inMixedPrecision(platform: Optional[Any], properties: Optional[Mapping[str, 
     passedOver = None
     for platform in candidates:
         chosen = dict(properties or {})
-        unasked = (not any(name.endswith("Precision") for name in chosen)       # ("CudaPrecision", as it once was)
+        unasked = (not any(name.endswith("Precision") for name in chosen)       # also finds the older name "CudaPrecision"
                    and "Precision" in platform.getPropertyNames()
                    and platform.getPropertyDefaultValue("Precision") == "single")
         if unasked:
@@ -96,11 +102,11 @@ def inMixedPrecision(platform: Optional[Any], properties: Optional[Mapping[str, 
         singleOnly = unasked and _refusal(platform, {**chosen, "Precision": "single"}, on) is None
         if named and singleOnly:
             raise ValueError(
-                f"The device of the {platform.getName()} platform computes in single precision only, in which "
-                f"round-off biases the titration moves. Name another platform, such as "
-                f"platform=Platform.getPlatformByName(\"CPU\"), or accept the bias with "
-                f"platform=Platform.getPlatformByName(\"{platform.getName()}\"), "
-                f"platformProperties={{\"Precision\": \"single\"}}.") from refusal
+                f"The device of the {platform.getName()} platform only supports single precision, in which "
+                "rounding errors bias the titration moves. Select another platform, for example with "
+                'platform=Platform.getPlatformByName("CPU"), or accept the bias with '
+                f'platform=Platform.getPlatformByName("{platform.getName()}"), platformProperties={{"Precision": '
+                '"single"}.') from refusal
         if named:
             raise refusal
         if singleOnly:
@@ -109,7 +115,7 @@ def inMixedPrecision(platform: Optional[Any], properties: Optional[Mapping[str, 
         raise refusal
     if passedOver is not None:
         warnings.warn(
-            f"The GPU of the {passedOver} platform computes in single precision only, in which round-off biases the "
-            f"titration moves. It is passed over, and the {platform.getName()} platform is taken.",
+            f"The GPU of the {passedOver} platform only supports single precision, in which rounding errors bias "
+            f"the titration moves. The {platform.getName()} platform is used instead.",
             UserWarning, stacklevel=stacklevel)
     return platform, chosen

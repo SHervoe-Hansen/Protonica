@@ -1,6 +1,6 @@
 # protonica/__main__.py
 """
-The ``protonica`` command, for what is done with the files of a run once it is over, and for calibrations:
+The ``protonica`` command. It processes the files of a finished run, and it runs calibrations:
 
 .. code-block:: bash
 
@@ -9,8 +9,10 @@ The ``protonica`` command, for what is done with the files of a run once it is o
     protonica exchanges exchange.log                         # swap acceptance, round trips
     protonica calibrate settings.toml                        # reference free energies
 
-``protonica <command> --help`` describes a command. ``python -m protonica`` is the same, where the script is
-not on the path. Each of them is also a function: :meth:`protonica.analysis.TitrationCurves.fromLogs`,
+``protonica <command> --help`` describes a command.
+
+If the script is not on the path, ``python -m protonica`` does the same. The commands can also be
+used from Python, with :meth:`protonica.analysis.TitrationCurves.fromLogs`,
 :func:`protonica.demux.demuxXTC`, :func:`protonica.replica_exchange.loadExchangeLog` and
 :class:`protonica.calibration.CalibrationCampaign`.
 """
@@ -23,25 +25,28 @@ from typing import Optional, Sequence
 
 from . import __version__
 
-# The module whose main() a command is, and what the list of the commands says of it.
+# For each command, the module whose main() is called and the description in the list of commands.
 _COMMANDS = {
-    "analyze": ("analysis", "titration curves and pKa values, from the protonation logs"),
-    "demux": ("demux", "sort the files of a pH replica exchange, one per replica, into one per pH"),
-    "exchanges": ("replica_exchange", "swap acceptance and round trips of a pH replica exchange, from its exchange log"),
-    "calibrate": ("calibration", "reference energies of a force field, as tasks that many jobs share"),
+    "analyze": ("analysis", "calculate titration curves and pKa values from the protonation logs"),
+    "demux": ("demux", "sort the files of a pH replica exchange, which are one per replica, into one per pH"),
+    "exchanges": ("replica_exchange", "show the swap acceptance and the round trips of a pH replica exchange "
+                                      "from its exchange log"),
+    "calibrate": ("calibration", "calibrate the reference energies of a force field in tasks that many jobs can "
+                                 "share"),
 }
 
 
 def main(argv: Optional[Sequence[str]] = None, prog: str = "protonica") -> int:
     """
-    Run the command that the first word names with the words after it, and return its exit code.
+    Run the command given by the first argument with the other arguments, and return its exit code.
 
-    Only the module of that command is loaded: the list of the commands needs no OpenMM.
+    Only the module of this command is loaded, so the list of commands does not need OpenMM.
     """
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] in _COMMANDS:
         module, _ = _COMMANDS[argv[0]]
-        # A warning is for the person at the terminal here, to whom the file and the line that it comes from say nothing.
+        # Warnings are read by the user at the terminal here, so the file and the line of their
+        # origin are left out.
         usual, warnings.formatwarning = warnings.formatwarning, lambda message, *_, **__: f"warning: {message}\n"
         try:
             return import_module(f".{module}", __package__).main(argv[1:], prog=f"{prog} {argv[0]}")
@@ -49,8 +54,8 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "protonica") -> int:
             warnings.formatwarning = usual
 
     parser = argparse.ArgumentParser(
-        prog=prog, description="What is done with the files of a constant-pH run once it is over, and the calibration of a force field.",
-        epilog=f"'{prog} <command> --help' describes a command.")
+        prog=prog, description="Analyze the files of constant-pH simulations and calibrate force fields.",
+        epilog=f"Use '{prog} <command> --help' for the description of a command.")
     parser.add_argument("--version", action="version", version=f"protonica {__version__}")
     commands = parser.add_subparsers(title="commands", metavar="<command>", required=True)
     for name, (_, what) in _COMMANDS.items():
@@ -58,8 +63,8 @@ def main(argv: Optional[Sequence[str]] = None, prog: str = "protonica") -> int:
     if not argv:
         parser.print_help(sys.stderr)
         return 2
-    parser.parse_args(argv)                          # --help, --version, or no such command
-    parser.error("the command comes first")          # (`protonica -- analyze`)
+    parser.parse_args(argv)                          # handles --help, --version and unknown commands
+    parser.error("the command must come first")          # for example `protonica -- analyze`
 
 
 if __name__ == "__main__":

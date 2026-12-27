@@ -2,26 +2,30 @@
 """
 Protonica: constant-pH molecular dynamics for OpenMM.
 
-What a script needs is imported from here, by name (``from protonica import CpHSimulation``) or all at
-once (``from protonica import *``, as ``from openmm.app import *``). The names are those of ``__all__``;
-everything else is imported from its module. A name is loaded when it is first asked for, so that
-``import protonica`` alone needs no OpenMM.
+The names that a script usually needs can be imported from this package. Import them one by one
+(``from protonica import CpHSimulation``), or all at once (``from protonica import *``) in the same
+way as with ``from openmm.app import *``. These names are listed in ``__all__``. Everything else is
+imported from its own module.
+
+A name is only loaded when it is used for the first time. ``import protonica`` alone therefore does
+not need OpenMM.
 """
 
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-#: Protonica version.
+#: The version of Protonica.
 __version__ = "0.9.0.dev0"
 
-#: Absolute path to the bundled data directory, holding the constant-pH force field, the
-#: model-compound PDBs, the experimental reference pKa, and the calibrated reference energies.
-#: It is packaged inside ``protonica`` so it resolves identically from a source checkout and an
-#: installed distribution.
+#: Absolute path of the data directory. It contains the constant-pH force fields, the PDB files of
+#: the model compounds, the experimental reference pKa values and the calibrated reference energies.
+#: The directory is part of the ``protonica`` package, so the path is found in the same way in a
+#: source checkout and in an installed version.
 DATA_DIR = Path(__file__).resolve().parent / "data"
 
-# What ``from protonica import *`` gives. (Not __version__, which would replace a script's own.)
+# The names that ``from protonica import *`` imports. ``__version__`` is not among them, because it
+# would replace the ``__version__`` of a script.
 __all__ = [
     "DATA_DIR",
     "CpHForceField",
@@ -38,7 +42,7 @@ __all__ = [
     "TitrationCurves",
 ]
 
-# The module each of them is in.
+# The module of each name.
 _MODULES = {
     "CpHForceField": "cphforcefield",
     "CpHModeller": "modeller",
@@ -54,7 +58,7 @@ _MODULES = {
     "TitrationCurves": "analysis",
 }
 
-if TYPE_CHECKING:                            # the same, for an editor, which does not run what follows
+if TYPE_CHECKING:                            # the same imports for editors, which do not run the code below
     from .analysis import TitrationCurves
     from .cphforcefield import CpHForceField
     from .cphsimulation import CpHSimulation
@@ -76,10 +80,10 @@ def __getattr__(name):
         if error.name != "openmm":
             raise
         raise ModuleNotFoundError(
-            "Protonica needs OpenMM, which is not installed with it because pip cannot tell which GPU a machine has. "
-            "Install it with 'mamba install -c conda-forge openmm', or with 'pip install \"openmm[cuda12]\"' for an "
-            "NVIDIA GPU ('pip install openmm' for the CPU alone).", name="openmm") from None
-    globals()[name] = value                  # asked for once
+            "Protonica needs OpenMM, which is not installed automatically because pip cannot know which GPU a "
+            "machine has. Install it with 'mamba install -c conda-forge openmm'. With pip, use 'pip install "
+            "\"openmm[cuda12]\"' for an NVIDIA GPU or 'pip install openmm' for the CPU only.", name="openmm") from None
+    globals()[name] = value                  # so that this function is called only once per name
     return value
 
 

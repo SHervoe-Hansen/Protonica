@@ -1,11 +1,10 @@
 """
-One water molecule put beside a system that was built without solvent.
+Add one water molecule to a system that was built without solvent.
 
-A simulation that is given no table of reference energies finds the bundled one from the force
-field of its sites, its water model and its engine (``protonica.referenceenergies``), and the
-water model is read from a water molecule of the System. The tests that are about what is found
-build their compounds in vacuum, which is quick, and add the one molecule that answers the
-question.
+A simulation without a given table of reference energies finds the bundled one from the force field
+of its sites, its water model and its engine (``protonica.referenceenergies``). The water model is
+read from a water molecule of the System. Tests of this lookup build their compounds in vacuum,
+which is fast, and add one water molecule to define the water model.
 """
 import numpy as np
 import openmm as mm
@@ -14,14 +13,15 @@ from openmm import unit as u
 
 from protonica.referenceenergies import WATER_MODELS, ReferenceEnergies
 
-# The geometry of a three-site water (TIP3P's; nothing reads it but the constraints).
+# Geometry of a three-site water (TIP3P). Only the constraints use it.
 _OH = 0.09572
 _HH = 0.15139
 
 
 def underALatticeSum(system):
-    """Give ``system`` a box of 5 nm and the lattice sum that the bundled tables of the NCMC engine were
-    calibrated with (Ewald, the quick one of the three for a few atoms), and return it."""
+    """Give ``system`` a 5 nm box and the lattice sum of the bundled NCMC tables, and return it.
+
+    The tables were calibrated with Ewald, which is the fastest of the three for a few atoms."""
     system.setDefaultPeriodicBoxVectors(mm.Vec3(5, 0, 0), mm.Vec3(0, 5, 0), mm.Vec3(0, 0, 5))
     for force in system.getForces():
         if isinstance(force, mm.NonbondedForce):
@@ -31,21 +31,25 @@ def underALatticeSum(system):
 
 
 def bundledEnergies():
-    """The energies of the bundled table for amber10 in TIP3P without what the table says of itself, for a
-    System that it was not calibrated for (one in vacuum): the simulation would warn of the difference."""
+    """Return the energies of the bundled amber10 TIP3P table without its metadata.
+
+    This is for a System that the table was not calibrated for, such as one in vacuum, where the
+    simulation would otherwise warn about the difference."""
     return ReferenceEnergies(ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json").asDict()["residues"])
 
 
 def addOneWater(topology, system, positions, model="tip3p", name="HOH", hydrogenCharge=None):
     """
-    Add one rigid three-site water of ``model`` (a name of ``WATER_MODELS``) to ``topology`` and
-    ``system``, three nanometres beyond the atoms that are there, and return the positions with
-    its three atoms appended (a numpy Quantity in nm).
+    Add one rigid three-site water to ``topology`` and ``system``.
 
-    The residue goes by ``name`` in a chain of its own. Its particles get the model's parameters
-    in the System's ``NonbondedForce`` (``hydrogenCharge`` gives the hydrogens another charge, for
-    a water that is none of the table's), its three pairs are excluded and its three distances
-    constrained.
+    ``model`` is a name from ``WATER_MODELS``. The water is placed three nanometers beyond the
+    existing atoms. The positions with its three atoms appended are returned as a numpy Quantity in
+    nm.
+
+    The residue is named ``name`` and is in a chain of its own. Its particles get the parameters of
+    the model in the ``NonbondedForce`` of the System. ``hydrogenCharge`` gives the hydrogens
+    another charge, which makes a water that matches none of the tables. The three pairs are
+    excluded and the three distances are constrained.
     """
     particles, charge, sigma, epsilon = WATER_MODELS[model]
     assert particles == 3, f"{model} is not a three-site water"

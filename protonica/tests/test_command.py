@@ -1,6 +1,7 @@
 """
-The ``protonica`` command: its first word picks the module whose ``main()`` is run, and a file that cannot be
-used is an error in one line. (What the commands do with good files is in the tests of their modules.)
+Tests for the ``protonica`` command. Its first word selects the module whose ``main()`` is run, and
+a file that cannot be used gives an error of one line. The tests of the modules cover what the
+commands do with valid files.
 """
 import importlib
 import pathlib
@@ -25,7 +26,7 @@ def _run(*argv):
 
 @pytest.mark.parametrize("name, module", [("analyze", "analysis"), ("demux", "demux"), ("exchanges", "replica_exchange"),
                                           ("calibrate", "calibration")])
-def test_the_first_word_picks_the_command(monkeypatch, name, module):
+def test_first_argument_selects_command(monkeypatch, name, module):
     calls = []
     monkeypatch.setattr(importlib.import_module(f"protonica.{module}"), "main",
                         lambda argv, prog: calls.append((argv, prog)) or 7)
@@ -37,7 +38,7 @@ def test_the_first_word_picks_the_command(monkeypatch, name, module):
                      (["b.pro"], f"protonica {name}")]
 
 
-def test_the_commands_are_listed_without_loading_openmm():
+def test_help_lists_commands_without_loading_openmm():
     run = _run("-c", "import sys\n"
                      "from protonica.__main__ import main\n"
                      "try:\n"
@@ -49,15 +50,15 @@ def test_the_commands_are_listed_without_loading_openmm():
     assert run.returncode == 0, run.stderr
     assert run.stdout.startswith("usage: protonica ")
     for name in _COMMANDS:
-        assert re.search(rf"^    {name}\s+\w", run.stdout, re.M), run.stdout          # (Python 3.11 breaks the line behind a long name)
+        assert re.search(rf"^    {name}\s+\w", run.stdout, re.M), run.stdout          # Python 3.11 breaks the line after a long name
 
 
-def test_no_command_and_no_such_command_are_errors(capsys):
+def test_missing_or_unknown_command_is_an_error(capsys):
     assert main([]) == 2
     printed = capsys.readouterr()
     assert printed.out == "" and "protonica <command> --help" in printed.err and "exchanges" in printed.err
     for argv, message in ((["analyse", "a.pro"], "invalid choice: 'analyse'"),
-                          (["--", "analyze"], "invalid choice: '--'" if sys.version_info < (3, 12) else "the command comes first")):
+                          (["--", "analyze"], "invalid choice: '--'" if sys.version_info < (3, 12) else "the command must come first")):
         with pytest.raises(SystemExit) as stop:
             main(argv)
         assert stop.value.code == 2 and message in capsys.readouterr().err
@@ -66,23 +67,23 @@ def test_no_command_and_no_such_command_are_errors(capsys):
     assert not stop.value.code and capsys.readouterr().out == f"protonica {protonica.__version__}\n"
 
 
-def test_it_is_also_the_package_run_as_a_module(tmp_path):
+def test_command_runs_as_python_module(tmp_path):
     log = tmp_path / "exchange.log"
     log.write_text(_EXCHANGE_LOG)
     run = _run("-m", "protonica", "exchanges", str(log))
-    assert run.returncode == 0 and "2 replicas · pH 3, 4 · 1 round of swaps" in run.stdout, run.stderr
+    assert run.returncode == 0 and "2 replicas, pH 3, 4, 1 round of swaps" in run.stdout, run.stderr
     run = _run("-m", "protonica", "exchanges", str(tmp_path / "none.log"))
     assert run.returncode == 1 and run.stderr.startswith("error: ") and run.stderr.count("\n") == 1
-    # The usage is a line that can be typed: the script may not be on the path.
+    # The usage line can be typed as shown, also if the script is not on the path.
     assert _run("-m", "protonica", "exchanges", "--help").stdout.startswith("usage: python -m protonica exchanges ")
-    # The modules go on being commands by themselves.
+    # The modules still work as commands on their own.
     for name, (module, _) in _COMMANDS.items():
         assert _run("-m", f"protonica.{module}", "--help").stdout.startswith(f"usage: python -m protonica.{module} ")
 
 
 @pytest.mark.parametrize("name", list(_COMMANDS))
 @pytest.mark.parametrize("what", ["missing", "empty", "text", "directory"])
-def test_a_file_that_cannot_be_used_is_an_error_in_one_line(tmp_path, capsys, name, what):
+def test_unusable_file_gives_one_line_error(tmp_path, capsys, name, what):
     path = tmp_path / "replica_0.pro"
     if what == "directory":
         path.mkdir()
@@ -94,8 +95,9 @@ def test_a_file_that_cannot_be_used_is_an_error_in_one_line(tmp_path, capsys, na
     assert printed.out == ""
 
 
-def test_a_warning_of_a_command_is_a_sentence(monkeypatch, capsys):
-    # The file and the line that it comes from say nothing to the person at the terminal, and the source of that line even less.
+def test_command_warning_is_printed_as_sentence(monkeypatch, capsys):
+    # The file and line where a warning was raised, and the source of that line, do not help the
+    # user at the terminal.
     def warns(argv, prog):
         print(warnings.formatwarning("The windows are too short.", UserWarning, "deep/inside.py", 12, "value, other = inside(**settings)"), file=sys.stderr, end="")
         if argv:
@@ -106,16 +108,18 @@ def test_a_warning_of_a_command_is_a_sentence(monkeypatch, capsys):
     assert main(["calibrate"]) == 0 and capsys.readouterr().err == "warning: The windows are too short.\n"
     with pytest.raises(ZeroDivisionError):
         main(["calibrate", "x"])
-    assert warnings.formatwarning is usual                           # (for whoever calls the command from Python)
+    assert warnings.formatwarning is usual                           # for callers of the command from Python
 
 
-def test_the_installed_script_is_this_command():
+def test_installed_script_points_to_main():
     (module, function), = re.findall(r'"protonica = ([\w.]+):(\w+)"', (ROOT / "setup.py").read_text())
     assert getattr(importlib.import_module(module), function) is main
 
 
-def test_the_documentation_runs_commands_that_there_are():
-    """In its shell blocks, and in the docstrings of the examples and of the package."""
+def test_documented_commands_exist():
+    """Check that the documentation runs only commands that exist.
+
+    The check covers its shell blocks and the docstrings of the examples and of the package."""
     pages = [ROOT / "README.md", *(ROOT / "docs").rglob("*.md"), *(ROOT / "examples").rglob("*.md"),
              *(ROOT / "examples").rglob("*.py"), *(ROOT / "protonica").glob("*.py"),
              *(ROOT / "protonica" / "calibration").glob("*.py")]
