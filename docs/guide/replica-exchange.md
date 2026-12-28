@@ -124,9 +124,9 @@ The example script runs lysozyme in this way. With one job of 12 hours on eight 
 RMSE of 0.7 units compared with experiment. The README of the example contains the values.
 
 The swap acceptance decreases if the spacing of the ladder or the number of titrating sites increases. In the
-example, it is lowest between pH 3 and 5, where most of the acids titrate, with 8 to 9 %. If the acceptance of a
-pair in `remd.acceptance` drops toward zero, the ladder is too coarse at this point, and the replicas on the two
-sides no longer mix. Add pH values there.
+example, it is lowest between pH 3 and 5 of the ladder, where most of the acids titrate, with 8 to 9 %. If the
+acceptance of a pair in `remd.acceptance` drops toward zero, the ladder is too coarse at this point, and the
+replicas on the two sides no longer mix. Add pH values there.
 
 Each replica draws its random numbers from the seed of its own simulation. The swaps use the seed that rank 0
 passes to `PHReplicaExchange` as `seed=`. A simulation without a seed draws its own, so the replicas are

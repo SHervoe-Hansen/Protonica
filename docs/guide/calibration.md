@@ -51,7 +51,7 @@ protocol = "production"                         # same schedule as the amber10 t
 | `protocol` | One task | Time on a GH200 | Use it for |
 |---|---|---|---|
 | `"quick"` | 8 windows of 0.1 ns | a minute | a check that everything runs |
-| `"standard"` | 24 windows of 1 ns | half an hour | a value to about 0.5 kJ/mol, or 0.1 pKa units |
+| `"standard"` | 24 windows of 1 ns | 25 minutes | a value to about 0.5 kJ/mol, or 0.1 pKa units |
 | `"production"` | 24 windows of 100 ns | a day and a half | a table to publish, to a few hundredths of a kJ/mol |
 
 These times are for a capped residue in TIP3P. In OPC, which has four sites, they are a tenth longer. For the
@@ -64,6 +64,10 @@ as a turn of its backbone, which a window of 1 ns hardly samples. We repeated bo
 the thirteen values of ff19SB by 0.62 kJ/mol. The largest difference is 1.5 kJ/mol, for tyrosine in ff19SB. This
 is two to three times as much as the reported errors, which are 0.2 to 0.3 kJ/mol. If a value is important,
 repeat its calibration or use longer windows.
+
+The values from windows of 100 ns are much more accurate. We compared one free energy of each residue of amber10
+with the result of 80,000 [nonequilibrium switches](testing-the-switch.md) in each direction. The two methods
+agree to within 0.06 kJ/mol.
 
 You can also change single fields of a schedule ({class}`~protonica.calibration.CalibrationProtocol`), for
 example with `protocol = {preset = "production", numWindows = 32}`.

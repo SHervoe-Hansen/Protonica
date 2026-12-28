@@ -2,10 +2,10 @@
 
 ```{important}
 With the NCMC engine, the pKa values of a protein in explicit water are too high. For lysozyme with 1 nm of
-padding, the error is about one unit. The analysis corrects the pKa values for this, with the data that the logs
-contain about the box. The simulation itself is not corrected. If you give it pH 7, it shows this protein as it
-is at pH 5.9. The section [below](protein-box-offset) explains the reason, and what to do if the logs do not
-contain the offset.
+padding, the error is more than one unit. The analysis corrects the pKa values for this, with the data that the
+logs contain about the box. The simulation itself is not corrected. If you give it pH 7, it shows this protein
+as it is at a pH below 6. The section [below](protein-box-offset) explains the reason, and what to do if the
+logs do not contain the offset.
 ```
 
 When a proton is removed or added, the net charge of the simulation box changes. With particle-mesh Ewald, this
@@ -56,10 +56,10 @@ where $n_\text{cal}$ is the value of $n$ in the boxes of the calibration. The cu
 | amber10 in TIP3P | 2.224 kJ mol⁻¹ nm³ | 0.390 nm³ | 32.3 nm⁻³ |
 | ff19SB in OPC | 2.908 kJ mol⁻¹ nm³ | 0.509 nm³ | 32.6 nm⁻³ |
 
-A truncated octahedron of lysozyme with 1 nm of padding contains about 29.4 water molecules per nm³. Its pKa
-values are 1.1 units too high, and a run at pH 7 shows the protein as it is at pH 5.9. In a cube with 1.2 nm of
-padding, the numbers are 30.4 molecules and 0.7 units. The offset decreases as the volume of the box grows, and
-twice the volume gives half the offset.
+A truncated octahedron of lysozyme with 1 nm of padding contains about 29.4 water molecules per nm³. By this
+formula, its pKa values are 1.1 units too high, and a run at pH 7 shows the protein as it is at pH 5.9. In a
+cube with 1.2 nm of padding, the numbers are 30.4 molecules and 0.7 units. The offset decreases as the volume of
+the box grows. In a box with twice the volume, about 40 % of it is left.
 
 ```{figure} ../_static/box-offset.png
 :alt: Two panels. On the left, the mean potential against the distance from the protein, in a box with 1 nm of padding and in one with 3.5 nm. It is high inside the protein and below zero in the water, at -9.4 kJ/mol in the small box and at -3.2 in the large one. On the right, the offset of the pKa values against the padding. It falls from about 1.6 units at 0.8 nm to 0.3 units at 3.5 nm.
@@ -67,9 +67,9 @@ twice the volume gives half the offset.
 :name: box-offset-figure
 
 Lysozyme in boxes of different size. Left: the mean potential in TIP3P, by the distance from the protein. It is
-high inside the protein, and its mean over the box is zero, so it is below zero in the water. The smaller the box,
-the lower it is. Right: the offset of the pKa values that follows from this. The points were measured in
-simulations, and the lines show the formula of this section.
+high inside the protein, and its mean over the box is zero, so it is below zero in the water. The smaller the
+box, the lower it is. Right: the offset of the pKa values that follows from this. The points were measured in
+simulations, and the lines show the formula of this section. Both are relative to the boxes of the calibration.
 ```
 
 **The analysis corrects for the offset.** A {class}`~protonica.reporters.ProtonationReporter` writes the offset
@@ -140,18 +140,24 @@ The formula is only the leading term. It leaves out the charges of the protein, 
 its surface, and the size of the box. To see how much this is, we placed lysozyme into truncated octahedra with
 0.8 to 3.5 nm of padding and held it in its shape.
 
-**All sites move together.** In amber10 and TIP3P, we calculated the free energy of the deprotonation of an acid
-(Asp 101) and of a base (His 15) with 1.0 and with 2.5 nm of padding. In the smaller box, both are 5.4 kJ/mol
-higher, which corresponds to 0.94 pKa units. The formula gives 4.0 kJ/mol. After the correction, the two boxes
-therefore still differ by 0.24 units.
+**An acid and a base move together.** In amber10 and TIP3P, we calculated the free energy of the deprotonation
+of an acid (Asp 101) and of a base (His 15) with 1.0 and with 2.5 nm of padding. In the smaller box, both are
+5.4 kJ/mol higher, which corresponds to 0.94 pKa units. The formula gives 4.0 kJ/mol. After the correction, the
+two boxes therefore still differ by 0.24 units.
 
 **The size of the offset.** The offset can also be measured in the frames of a run. It is the mean potential of
 the water far from the protein, which would be zero in a box that contains only water. The
-[figure above](box-offset-figure) compares the measured values with the formula. The measured offset is nearly
-the same in both water models. With 1 nm of padding, it is 1.39 pKa units in TIP3P and 1.42 in OPC, and the
-formula gives 1.14 and 1.54. After the correction, the pKa values of lysozyme are therefore still too high by
-0.25 units in TIP3P, and too low by 0.12 units in OPC. A larger box reduces this error. We have tested this for
-one protein only, so the correction does not include it.
+[figure above](box-offset-figure) compares it with the formula. The boxes of the calibration have a small offset
+of their own. It was not measured but calculated with the formula, and it is subtracted from all values.
+
+The measured offset is nearly the same in both water models. With 1 nm of padding, it is 1.39 pKa units in TIP3P
+and 1.42 in OPC, and the formula gives 1.14 and 1.54. After the correction, the pKa values of lysozyme are
+therefore still too high by 0.25 units in TIP3P. In OPC they are too low by 0.12 units, which is not more than
+the uncertainty of the small boxes. The free energies above suggest that the error in TIP3P is somewhat larger,
+because the measured potential explains only 0.10 of the 0.24 units between the two boxes.
+
+A larger box reduces all of these errors. We have tested only one protein, so the correction does not include
+them.
 
 **Small compounds.** The effect of the size was also measured for two model compounds, between boxes of 2.3 nm,
 as in the calibration, and boxes of 6 nm. In the larger box, the reference energy of cysteine is 1.6 kJ/mol

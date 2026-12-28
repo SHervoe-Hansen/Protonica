@@ -124,10 +124,11 @@ The table shows the pKa values from one job, with 622 sweeps of every replica on
 
 The RMSE compared with experiment is 0.7 pKa units. The largest errors are those of His 15, which is too acidic,
 and of Asp 52, which is too basic. For His 15 we also calculated the free energy without any switches, with the
-protein held in its crystal structure. This gives a pKa of about 4 as well, so the error does not come from the
-titration, but probably from the force field. The experimental values were measured by NMR (Webb et al.,
-*Proteins* 2011, **79**, 685).
+protein held in its crystal structure. This gives a pKa of about 4 as well, so the switches are not the reason.
+It can be the force field, or the run may be too short for this residue. The experimental values were measured
+by NMR (Webb et al., *Proteins* 2011, **79**, 685).
 
-The run is too short for converged values. Most of the acids titrate between pH 3 and 5, and only 8 to 9 % of
-the swaps are accepted there. Only one of the replicas therefore went over the whole ladder and back. For your
-own protein, continue the run with more jobs, and add pH values in the range in which most of its sites titrate.
+The run is too short for converged values. Most of the acids titrate in the replicas between pH 3 and 5 of the
+ladder, and only 8 to 9 % of the swaps are accepted there. Only one of the replicas therefore went over the
+whole ladder and back. For your own protein, continue the run with more jobs, and add pH values in the range in
+which most of its sites titrate.

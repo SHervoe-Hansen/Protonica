@@ -74,8 +74,8 @@ sign from the line `cuda-version<=13.4` in `environment.yml` before you create t
 `mamba install -n protonica "cuda-version<=13.4"` afterwards. On a node, the header of `nvidia-smi` shows the
 version of its driver.
 
-With these libraries, the complete test suite passed on the nodes with OpenMM 8.4, 8.5 and 8.6. We recommend
-OpenMM 8.6, because it runs the dynamics of lysozyme 8 % faster than the older versions.
+With the libraries of 13.4, all tests for the GPU passed on the nodes, with OpenMM 8.4, 8.5 and 8.6. We
+recommend OpenMM 8.6, because it runs the dynamics of lysozyme 8 % faster than the older versions.
 
 ## Running with the queueing system
 

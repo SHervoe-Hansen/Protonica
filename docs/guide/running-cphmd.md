@@ -387,9 +387,9 @@ across the whole pH range. We recommend this for a protein.
 
 ```{important}
 In explicit water a protein titrates as if the pH were lower than the one that you set. For lysozyme with 1 nm
-of padding, the difference is about one unit. The reason is that less of its box is water than in the boxes of
-the calibration. The analysis corrects the pKa values for this and says so below the table. It reads the offset
-from the logs, but older logs do not contain it (see {ref}`protein-box-offset`).
+of padding, the difference is more than one unit. The reason is that less of its box is water than in the boxes
+of the calibration. The analysis corrects the pKa values for this and says so below the table. It reads the
+offset from the logs, but older logs do not contain it (see {ref}`protein-box-offset`).
 ```
 
 {mod}`protonica.analysis` turns a set of protonation logs into titration curves and fitted pKa values. These can

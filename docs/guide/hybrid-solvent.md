@@ -58,15 +58,17 @@ On a GPU this takes about twenty minutes. The protonated fraction should be with
 about a third to a half of the attempts should be accepted.
 
 For a protein, you can use the script in `examples/protein_ph_remd/`, which titrates lysozyme with
-{doc}`pH replica exchange <replica-exchange>`. It is written for the NCMC engine, so change four things:
+{doc}`pH replica exchange <replica-exchange>`. It is written for the NCMC engine, so change five things:
 
-- Create the simulation with `engine=HybridGBEngine(), moveSet=MoveSet(pairProbability=0.25)`. In a quarter of the
-  sweeps, two neighboring sites then try to pass a proton to each other. This is the closest equivalent to the moves
-  of two sites in Amber.
+- Add `from protonica.hybrid import HybridGBEngine` to the imports.
+- Create the simulation with `engine=HybridGBEngine(), moveSet=MoveSet(pairProbability=0.25)`. In a quarter of
+  the sweeps, two neighboring sites then try to pass a proton to each other. This is the closest equivalent to
+  the moves of two sites in Amber.
 - Set `titrationInterval` to 250 steps and `frameInterval` to 50,000 steps.
 - Set `equilibrationTime` to about 100 ns, because this engine makes long runs affordable.
 - Begin the ladder at a lower pH. With this engine, the pKa values have no
-  {ref}`offset from the box <protein-box-offset>`, so the lowest pH has to be lower to reach the most acidic sites.
+  {ref}`offset from the box <protein-box-offset>`, so the lowest pH has to be lower to reach the most acidic
+  sites.
 
 Such a run followed the setup of Swails, York and Roitberg (*J. Chem. Theory Comput.* 2014, **10**, 1341), with
 twelve pH values from −3 to 8, 116 ns of equilibration and 150 ns of exchange. Its pKa values have an RMSE of

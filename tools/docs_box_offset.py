@@ -89,7 +89,7 @@ def draw():
         right.plot(line, offsets(water, line), color=color, linewidth=1.8)
         _, measured, _ = offsets(water)
         right.plot([box[0] for box in BOXES[water]], measured, "o", markersize=7.5, color=color, markeredgecolor="white", markeredgewidth=0.9, label=name)
-    right.text(0.66, 0.03, "a co-ion would keep it at zero", ha="left", va="bottom", fontsize=8, color=GRAY)
+    right.text(0.66, 0.03, "with a co-ion, it should be zero", ha="left", va="bottom", fontsize=8, color=GRAY)
     right.set(xlim=(0.6, 3.7), ylim=(-0.12, 2.0), yticks=(0.0, 0.5, 1.0, 1.5, 2.0))
     right.set_xlabel("padding (nm)", fontsize=8, color=INK)
     right.set_ylabel("all pKa values are too high by", fontsize=8, color=INK)

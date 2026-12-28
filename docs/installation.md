@@ -71,10 +71,10 @@ driver of a cluster is often older. The first line of `nvidia-smi` shows the hig
 driver supports. If this is 13.4, for example, add `"cuda-version<=13.4"` to the list of packages.
 
 If the libraries are too new, OpenMM finds the GPU, but it stops with the error
-`CUDA_ERROR_UNSUPPORTED_PTX_VERSION`. A script that does not name a platform then runs with OpenCL or on the CPU
-instead. To test the installation, run `python -m openmm.testInstallation` on a machine with the GPU. If CUDA is
-missing from its list, conda may have installed a build of OpenMM without CUDA. `conda list cuda-nvrtc` then
-shows no package, and another version of Python or OpenMM usually helps.
+`CUDA_ERROR_UNSUPPORTED_PTX_VERSION`. A script that does not name a platform can then run with OpenCL or on the
+CPU, without an error. To test the installation, run `python -m openmm.testInstallation` on a machine with the
+GPU. If CUDA is missing from its list, conda may have installed a build of OpenMM without CUDA.
+`conda list cuda-nvrtc` then shows no package, and another version of Python or OpenMM usually helps.
 
 ## Checking the installation
 
