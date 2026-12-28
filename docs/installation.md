@@ -47,7 +47,8 @@ test suite passed with each of these combinations in December 2026, on Linux:
 | **OpenMM 8.5** | ✓ | ✓ | ✓ | ✓ | not built |
 | **OpenMM 8.6** | ✓ | ✓ | ✓ | ✓ | ✓ |
 
-NumPy can be any version from 1.25 to 2.5. However, OpenMM loads SciPy, which needs NumPy 1.26.4 or newer.
+The tests for a GPU also passed with OpenMM 8.4, 8.5 and 8.6, on a GH200 with the libraries of CUDA 12.9 and
+13.4. NumPy can be any version from 1.25 to 2.5. However, OpenMM loads SciPy, which needs NumPy 1.26.4 or newer.
 
 You can therefore build the environment around the other packages that you need. Name these packages, leave the
 versions open, and mamba finds versions that fit together:
@@ -67,8 +68,13 @@ pip install -e .
 
 **The CUDA libraries must not be newer than the driver of your GPU.** mamba installs the newest ones, and the
 driver of a cluster is often older. The first line of `nvidia-smi` shows the highest CUDA version that the
-driver supports. If this is 13.4, for example, add `"cuda-version<=13.4"` to the list of packages. To test
-whether OpenMM finds the GPU, run `python -m openmm.testInstallation`.
+driver supports. If this is 13.4, for example, add `"cuda-version<=13.4"` to the list of packages.
+
+If the libraries are too new, OpenMM finds the GPU, but it stops with the error
+`CUDA_ERROR_UNSUPPORTED_PTX_VERSION`. A script that does not name a platform then runs with OpenCL or on the CPU
+instead. To test the installation, run `python -m openmm.testInstallation` on a machine with the GPU. If CUDA is
+missing from its list, conda may have installed a build of OpenMM without CUDA. `conda list cuda-nvrtc` then
+shows no package, and another version of Python or OpenMM usually helps.
 
 ## Checking the installation
 

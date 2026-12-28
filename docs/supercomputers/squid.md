@@ -257,7 +257,7 @@ Every replica reports the same pH, or `comm.size` is 1
 `nvidia-smi` shows every `python` process on one GPU, and the run is eight times too slow
 : The script does not select a GPU for each rank (see {ref}`One replica per GPU <squid-one-replica-per-gpu>`).
 
-`CUDA` is missing from OpenMM's platform list
+`CUDA` is missing from OpenMM's platform list, or the error `CUDA_ERROR_UNSUPPORTED_PTX_VERSION`
 : The OpenMM from conda was built for a CUDA version that the driver does not support. Pin `cuda-version` as
   described above.
 

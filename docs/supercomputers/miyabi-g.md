@@ -68,10 +68,14 @@ The login nodes have no GPU, so OpenMM's platform list there is `['Reference', '
 to run in a job, and the test job below prints its result.
 
 The driver of the nodes (615.71.09 in December 2026) is made for CUDA 13.4, but `environment.yml` resolves to
-the libraries of 13.5 by now. Stay with the version of the driver. To do this, remove the comment sign from the
-line `cuda-version<=13.4` in `environment.yml` before you create the environment. You can also run
+the libraries of 13.5 by now. With these libraries, OpenMM stops with the error
+`CUDA_ERROR_UNSUPPORTED_PTX_VERSION`, so stay with the version of the driver. To do this, remove the comment
+sign from the line `cuda-version<=13.4` in `environment.yml` before you create the environment. You can also run
 `mamba install -n protonica "cuda-version<=13.4"` afterwards. On a node, the header of `nvidia-smi` shows the
 version of its driver.
+
+With these libraries, the complete test suite passed on the nodes with OpenMM 8.4, 8.5 and 8.6. We recommend
+OpenMM 8.6, because it runs the dynamics of lysozyme 8 % faster than the older versions.
 
 ## Running with the queueing system
 
@@ -325,9 +329,13 @@ Every replica reports the same pH, or `comm.size` is 1
 : `select=N` and the length of `ladder` are different. `NODES` is read from the allocation, so change the ladder
   or `select`.
 
+`CUDA_ERROR_UNSUPPORTED_PTX_VERSION`
+: The CUDA libraries are newer than the driver. Pin `cuda-version` as described above.
+
 `OpenMM finds no GPU, so the replicas run on the CPU`, or `CUDA` is missing from the platform list
-: On the login node this is normal, because it has no GPU. In a job, the OpenMM from conda was built for a CUDA
-  version that the driver does not support. Pin `cuda-version` as described above.
+: On the login node this is normal, because it has no GPU. In a job, the reason can be a build of OpenMM without
+  CUDA, which conda sometimes chooses. `conda list cuda-nvrtc` then shows no package. Ask for another version of
+  Python or OpenMM, for example with `mamba install "python=3.14" "openmm=8.6.1"`.
 
 `No such file or directory: '3LZT.pdb'`
 : The script did not run `cd "$PBS_O_WORKDIR"`. PBS starts every job in `$HOME`.
