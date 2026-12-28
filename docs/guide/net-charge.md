@@ -61,6 +61,17 @@ values are 1.1 units too high, and a run at pH 7 shows the protein as it is at p
 padding, the numbers are 30.4 molecules and 0.7 units. The offset decreases as the volume of the box grows, and
 twice the volume gives half the offset.
 
+```{figure} ../_static/box-offset.png
+:alt: Two panels. On the left, the mean potential against the distance from the protein, in a box with 1 nm of padding and in one with 3.5 nm. It is high inside the protein and below zero in the water, at -9.4 kJ/mol in the small box and at -3.2 in the large one. On the right, the offset of the pKa values against the padding. It falls from about 1.6 units at 0.8 nm to 0.3 units at 3.5 nm.
+:width: 100%
+:name: box-offset-figure
+
+Lysozyme in boxes of different size. Left: the mean potential in TIP3P, by the distance from the protein. It is
+high inside the protein, and its mean over the box is zero, so it is below zero in the water. The smaller the box,
+the lower it is. Right: the offset of the pKa values that follows from this. The points were measured in
+simulations, and the lines show the formula of this section.
+```
+
 **The analysis corrects for the offset.** A {class}`~protonica.reporters.ProtonationReporter` writes the offset
 of the box into every record. {class}`~protonica.analysis.TitrationCurves` and `protonica analyze` subtract it
 from the pH before they fit the curve, and they say so below the table. Each point has two pH values. The first
@@ -135,21 +146,12 @@ higher, which corresponds to 0.94 pKa units. The formula gives 4.0 kJ/mol. After
 therefore still differ by 0.24 units.
 
 **The size of the offset.** The offset can also be measured in the frames of a run. It is the mean potential of
-the water far from the protein, which would be zero in a box that contains only water. A potential of −5.7
-kJ/mol for a unit charge raises all pKa values by one unit. The table compares it with the formula, in kJ/mol:
-
-| Padding | TIP3P, measured | TIP3P, formula | OPC, measured | OPC, formula |
-|---|---|---|---|---|
-| 0.8 nm | −10.4 | −8.9 | −11.3 | −12.0 |
-| 1.0 nm | −9.4 | −8.0 | −10.1 | −10.7 |
-| 1.5 nm | −7.3 | −6.2 | −7.6 | −8.3 |
-| 2.5 nm | −4.8 | −4.0 | −5.1 | −5.4 |
-| 3.5 nm | −3.2 | −2.7 | −3.4 | −3.6 |
-
-The statistical errors are about 0.1 kJ/mol. The formula gives 15 % too little in TIP3P and 7 % too much in OPC.
-For lysozyme with 1 nm of padding, the corrected pKa values are therefore still too high by about 0.2 units in
-TIP3P, and too low by about 0.1 units in OPC. A larger box reduces this error. We have tested this for one
-protein only, so the correction does not include it.
+the water far from the protein, which would be zero in a box that contains only water. The
+[figure above](box-offset-figure) compares the measured values with the formula. The measured offset is nearly
+the same in both water models. With 1 nm of padding, it is 1.39 pKa units in TIP3P and 1.42 in OPC, and the
+formula gives 1.14 and 1.54. After the correction, the pKa values of lysozyme are therefore still too high by
+0.25 units in TIP3P, and too low by 0.12 units in OPC. A larger box reduces this error. We have tested this for
+one protein only, so the correction does not include it.
 
 **Small compounds.** The effect of the size was also measured for two model compounds, between boxes of 2.3 nm,
 as in the calibration, and boxes of 6 nm. In the larger box, the reference energy of cysteine is 1.6 kJ/mol
