@@ -918,6 +918,8 @@ def test_claim_time_is_taken_from_file_system(tmp_path, monkeypatch):
 
 
 def test_task_progress_reports_speed_and_time_left(quick, monkeypatch):
+    for name in ("PBS_JOBID", "SLURM_JOB_ID", "LSB_JOBID", "JOB_ID"):
+        monkeypatch.delenv(name, raising=False)                      # the tests may run in a job themselves
     clock = [1000.0]
     monkeypatch.setattr(campaigns.time, "monotonic", lambda: clock[0])
     claim = claims.Claim(quick._folder(quick.tasks[0]))
