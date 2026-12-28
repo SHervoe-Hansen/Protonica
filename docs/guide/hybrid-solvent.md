@@ -55,8 +55,24 @@ simulation.run(5_000_000)                               # 10 ns of dynamics, 20,
 ```
 
 On a GPU this takes about twenty minutes. The protonated fraction should be within a few percent of 0.5, and
-about a third to a half of the attempts should be accepted. For a protein, `examples/protein_ph_remd/` contains
-a complete script. It titrates lysozyme with {doc}`pH replica exchange <replica-exchange>`.
+about a third to a half of the attempts should be accepted.
+
+For a protein, you can use the script in `examples/protein_ph_remd/`, which titrates lysozyme with
+{doc}`pH replica exchange <replica-exchange>`. It is written for the NCMC engine, so change four things:
+
+- Create the simulation with `engine=HybridGBEngine(), moveSet=MoveSet(pairProbability=0.25)`. In a quarter of the
+  sweeps, two neighboring sites then try to pass a proton to each other. This is the closest equivalent to the moves
+  of two sites in Amber.
+- Set `titrationInterval` to 250 steps and `frameInterval` to 50,000 steps.
+- Set `equilibrationTime` to about 100 ns, because this engine makes long runs affordable.
+- Begin the ladder at a lower pH. With this engine, the pKa values have no
+  {ref}`offset from the box <protein-box-offset>`, so the lowest pH has to be lower to reach the most acidic sites.
+
+Such a run followed the setup of Swails, York and Roitberg (*J. Chem. Theory Comput.* 2014, **10**, 1341), with
+twelve pH values from −3 to 8, 116 ns of equilibration and 150 ns of exchange. Its pKa values have an RMSE of
+1.1 compared with experiment. The authors obtained 0.9 with Amber. The largest errors are the same in both. Asp
+52 and Asp 119 are too acidic and His 15 is too basic, so these errors come from the force field and the GB
+model.
 
 Everything else stays the same. You use the same move set, the same reporter for the protonation states, the
 same methods `step()`, `titrate()` and `run()`, and the same statistics of the acceptance. The hybrid engine

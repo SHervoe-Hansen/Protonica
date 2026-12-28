@@ -1,16 +1,15 @@
 """
 Titrate a protein over a range of pH values with pH replica exchange.
 
-The protein is hen egg-white lysozyme (PDB 3LZT). The setup follows Swails, York and Roitberg, who
-used Amber (J. Chem. Theory Comput. 2014, 10, 1341). The seven Asp, the two Glu and His 15 titrate
-in TIP3P water with Na+ and Cl- ions, at twelve pH values from -3 to 8.
+The protein is hen egg-white lysozyme (PDB 3LZT). The seven Asp, the two Glu and His 15 titrate in
+TIP3P water with 0.1 M NaCl, at eight pH values.
 
 Each pH has one replica, which runs on its own MPI rank and its own GPU. After every titration
 sweep, the replicas at neighboring pH values try to swap their pH. A conformation that was reached
 at one pH therefore also contributes to the sampling at the others. Start one rank for each pH. Run
 the script through mpi4py, so that an error on one rank ends all of them::
 
-    mpirun -n 12 python -m mpi4py run_ph_remd.py
+    mpirun -n 8 python -m mpi4py run_ph_remd.py
 
 A job runs for the time that is set below (jobTime). To continue the run, submit the same script
 again in the same folder. It starts where the last job stopped, or from the files that were saved
@@ -21,9 +20,10 @@ job1_replica_0.pro. These commands analyze the run::
     protonica exchanges exchange.log                                # how well the replicas mixed
     protonica demux "job1_replica_*.xtc" --out-prefix job1_pH_      # one trajectory for each pH
 
-On one GH200 GPU per replica, the 20 hours of the first job are enough for 116 ns of equilibration
-and about 150 ns of exchange. The pKa values then have an RMSE of about 1.1 compared with
-experiment. Swails et al. obtained 0.9 with Amber. For a first test, use a tenth of both times.
+In a sweep, every site draws a new protonation state. If this is not the current one, a switch of 40
+ps is attempted. With ten sites, this happens about seven times in a sweep. On one GH200 GPU per
+replica, a sweep takes about 67 seconds, so the 12 hours of a job are enough for about 620 sweeps.
+For a first test, use a tenth of both times.
 """
 from os.path import exists
 from sys import exit
@@ -34,15 +34,14 @@ from openmm import *
 from openmm.app import *
 from openmm.unit import *
 from protonica import *
-from protonica.hybrid import HybridGBEngine
 
 # ============================ EDIT ME ============================
-ladder = [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8]            # pH values, one for each replica (and each MPI rank)
-titrated = ["ASP", "GLU", "HIS"]        # residue types that titrate (Swails et al. used the acids and His)
-jobTime = 20*hours                      # how long a job runs, some minutes less than its time limit in the queue
-equilibrationTime = 116*nanoseconds     # dynamics before the exchange, which has to fit into the first job
-titrationInterval = 250                 # steps between two titration sweeps, each with a round of swaps (0.5 ps)
-frameInterval = 50_000                  # steps between two frames of a trajectory (100 ps)
+ladder = [1, 2, 3, 4, 5, 6, 7, 8]       # pH values, one for each replica (and each MPI rank)
+titrated = ["ASP", "GLU", "HIS"]        # residue types that titrate
+jobTime = 12*hours                      # how long a job runs, some minutes less than its time limit in the queue
+equilibrationTime = 10*nanoseconds      # dynamics before the exchange, which has to fit into the first job
+titrationInterval = 5000                # steps between two titration sweeps, each with a round of swaps (10 ps)
+frameInterval = 5000                    # steps between two frames of a trajectory (10 ps)
 gpusPerNode = None                      # set to the GPUs per node to stop a run with more or fewer ranks on a node
 # =================================================================
 temperature = 298.15*kelvin
@@ -92,17 +91,11 @@ system = forcefield.createSystem(modeller.topology, nonbondedMethod=PME,
 system.addForce(MonteCarloBarostat(1.0*bar, temperature))
 integrator = LangevinMiddleIntegrator(temperature, 1.0/picosecond, timestep)
 
-# Create the simulation of this replica. The hybrid engine decides each move with Generalized Born
-# energies, as Amber does, and then lets the water relax. With moveSet=, two neighboring sites try
-# to pass a proton to each other in a quarter of the sweeps. This is the closest equivalent to the
-# moves of two sites in Amber.
-#
-# To use switches in explicit solvent instead, leave out engine= and moveSet=. These switches are
-# exact but take longer. A sweep then contains about 200 ps of switches, so raise titrationInterval
-# and lower frameInterval, for example to 5000 steps each.
+# Create the simulation of this replica. To change the protonation state of a site, the simulation
+# makes a switch of 40 ps. The charges of the site change step by step, while all atoms move,
+# including the water.
 sites = modeller.getTitrationSites()
 simulation = CpHSimulation(modeller.topology, system, integrator, sites, titrationInterval=titrationInterval,
-                           engine=HybridGBEngine(), moveSet=MoveSet(pairProbability=0.25),
                            platform=platform, platformProperties=properties)
 where = f"GPU {properties['DeviceIndex']}" if properties else "the CPU"
 print(f"[replica {rank:2d}] job {job}: {system.getNumParticles()} atoms, {len(sites)} titratable sites, "

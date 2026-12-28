@@ -2,17 +2,17 @@
 
 *A Protonica example ([more examples](../README.md)).*
 
-This example titrates hen egg-white lysozyme from pH −3 to 8 in one run with pH replica exchange. The setup
-follows Swails, York and Roitberg, who used Amber (*J. Chem. Theory Comput.* 2014, **10**, 1341):
+This example titrates hen egg-white lysozyme at eight pH values in one run with pH replica exchange:
 
 - The structure is PDB [3LZT](3LZT.pdb).
 - The seven Asp, the two Glu and His 15 titrate.
-- The solvent is TIP3P water with Na⁺ and Cl⁻ ions, in a truncated octahedron.
-- The titration uses the hybrid explicit/GB engine.
+- The force field is amber10. The solvent is TIP3P water with 0.1 M NaCl, in a truncated octahedron.
+- The titration uses the NCMC engine with its default settings. Each move is a switch of 40 ps in explicit
+  water.
 
-Twelve replicas run at the same time. Each of them has its own pH value and its own MPI rank with one GPU.
-Between the titration sweeps, replicas at neighboring pH values try to swap their pH. A conformation that was
-reached at one pH therefore also contributes to the sampling at the others.
+Eight replicas run at the same time. Each of them has its own pH value and its own MPI rank with one GPU. After
+every titration sweep, replicas at neighboring pH values try to swap their pH. A conformation that was reached
+at one pH therefore also contributes to the sampling at the others.
 
 This keeps the titration curves of coupled sites smooth, for example those of the catalytic pair Glu 35 and
 Asp 52. With an independent run at each pH, every run would stay in the conformation in which it started.
@@ -24,16 +24,16 @@ notes in the README of the repository). Start one rank for each pH value. Run th
 that an error on one rank ends all of them:
 
 ```bash
-mpirun -n 12 python -m mpi4py run_ph_remd.py
+mpirun -n 8 python -m mpi4py run_ph_remd.py
 ```
 
-For example, in a PBS job on twelve nodes with one GPU each:
+For example, in a PBS job on eight nodes with one GPU each:
 
 ```bash
-#PBS -l select=12:mpiprocs=1
-#PBS -l walltime=21:00:00
+#PBS -l select=8:mpiprocs=1
+#PBS -l walltime=13:00:00
 cd $PBS_O_WORKDIR
-mpirun -n 12 python -m mpi4py run_ph_remd.py
+mpirun -n 8 python -m mpi4py run_ph_remd.py
 ```
 
 If the nodes have several GPUs, the ranks on a node take its GPUs in turn (`replicaPlatform()`). If the launcher
@@ -44,22 +44,27 @@ also stops if there are fewer ranks than GPUs. The *Supercomputers* pages of the
 
 The settings that you may want to change are at the top of the script. They are the pH ladder, the residues that
 titrate, the duration of a job, and the length of the equilibration in the first job. A job stops by itself
-after `jobTime`, which is 20 hours. On GH200 GPUs, this is enough for 116 ns of equilibration and about 150 ns
-of exchange for every replica. The equilibration has to fit into the first job. For a first test, use a tenth of
-both times.
+after `jobTime`, which is 12 hours. On GH200 GPUs, this is enough for 10 ns of equilibration and about 620
+titration sweeps of every replica. One sweep takes about 67 seconds. The equilibration has to fit into the
+first job. For a first test, use a tenth of both times.
+
+In explicit water, a protein titrates as if the pH were lower than the value that you set. In this box, the
+difference is about 1.15 pH units. The page on the net charge in the user guide (`docs/guide/net-charge.md`)
+explains the reason. The ladder from 1 to 8 therefore covers the range from about −0.15 to 6.85. The
+analysis takes the difference into account, so the pKa values that it prints are corrected.
 
 **To continue a run**, submit the same script again in the same folder. It recognizes the run by its
 `exchange.log`, loads the restart files, and continues where the last job stopped. If that job was killed, the
 script continues from the files that were saved last, at most one hour before. The rounds after that point are
 run again. To start a new run, use another folder.
 
-The run writes the following files. `<rank>` goes from 0 to 11, and `<job>` is the number of the job, starting
+The run writes the following files. `<rank>` goes from 0 to 7, and `<job>` is the number of the job, starting
 at 1.
 
 | file | contents |
 |------|---------------|
 | `job<job>_replica_<rank>.pro` | The protonation states at every titration sweep. |
-| `job<job>_replica_<rank>.xtc` | A frame every `frameInterval` steps (100 ps). |
+| `job<job>_replica_<rank>.xtc` | A frame every `frameInterval` steps, which is one for each sweep. |
 | `job<job>_replica_<rank>.frames.pro` | The step, pH and protonation states of each frame. |
 | `exchange.log` | The pH of every replica after each round of swaps, for all jobs. |
 | `solvated.pdb` | The solvated system, which you need to load the trajectories. |
@@ -79,13 +84,13 @@ This command groups the records into one time series for each pH and fits a Hill
 a table of the pKa values and writes `hewl_titration.csv` and `hewl_pka.json`. If matplotlib is installed, it
 also draws `hewl_titration_curves.png`.
 
-To look at the structures at one pH, sort the frames of the twelve trajectories of a job by pH:
+To look at the structures at one pH, sort the frames of the eight trajectories of a job by pH:
 
 ```bash
 protonica demux "job1_replica_*.xtc" --out-prefix job1_pH_
 ```
 
-This writes one trajectory for each pH, from `job1_pH_-3.0.xtc` to `job1_pH_8.0.xtc`. Each trajectory has a
+This writes one trajectory for each pH, from `job1_pH_1.0.xtc` to `job1_pH_8.0.xtc`. Each trajectory has a
 frame log `job1_pH_<value>.frames.pro` with the protonation states of its frames. The frames are copied as they
 are, so nothing is lost by compressing them a second time. Load the trajectories with `solvated.pdb` as the
 topology.
@@ -102,22 +107,27 @@ replica made from one end of the ladder to the other and back. The page on repli
 
 ## What to expect
 
-With the default settings, the fitted pKa values have an RMSE of about 1.1 compared with experiment. Swails et
-al. obtained 0.9 with Amber. Every replica visits the whole pH ladder.
+The table shows the pKa values from one job, with 622 sweeps of every replica on eight GH200 GPUs:
 
-| site    | Protonica | Swails et al. | experiment |
-|---------|-----------|---------------|------------|
-| Glu 7   | 2.9       | 3.4           | 2.6        |
-| His 15  | 6.6       | 6.4           | 5.5        |
-| Asp 18  | 2.6       | 2.8           | 2.8        |
-| Glu 35  | 5.9       | 6.3           | 6.1        |
-| Asp 48  | 2.0       | 2.3           | 1.4        |
-| Asp 52  | 1.7       | 2.2           | 3.6        |
-| Asp 66  | 2.4       | 1.9           | 1.2        |
-| Asp 87  | 1.7       | 2.0           | 2.2        |
-| Asp 101 | 4.0       | 4.4           | 4.5        |
-| Asp 119 | 1.3       | 1.5           | 3.5        |
+| site    | Protonica | experiment |
+|---------|-----------|------------|
+| Glu 7   | 2.9 ± 0.2 | 2.6        |
+| His 15  | 3.9 ± 0.3 | 5.5        |
+| Asp 18  | 2.3 ± 0.1 | 2.8        |
+| Glu 35  | 6.6 ± 0.4 | 6.1        |
+| Asp 48  | 1.7 ± 0.4 | 1.4        |
+| Asp 52  | 4.8 ± 0.4 | 3.6        |
+| Asp 66  | 1.5 ± 0.3 | 1.2        |
+| Asp 87  | 2.0 ± 0.1 | 2.2        |
+| Asp 101 | 3.7 ± 0.1 | 4.5        |
+| Asp 119 | 3.5 ± 0.2 | 3.5        |
 
-The largest errors are those of Asp 52 and Asp 119, which are too acidic, and of His 15, which is too basic. The
-results of Amber have the same errors. They therefore come from the force field and the GB model and not from
-the sampling. The experimental values were measured by NMR (Webb et al., *Proteins* 2011, **79**, 685).
+The RMSE compared with experiment is 0.7 pKa units. The largest errors are those of His 15, which is too acidic,
+and of Asp 52, which is too basic. For His 15 we also calculated the free energy without any switches, with the
+protein held in its crystal structure. This gives a pKa of about 4 as well, so the error does not come from the
+titration, but probably from the force field. The experimental values were measured by NMR (Webb et al.,
+*Proteins* 2011, **79**, 685).
+
+The run is too short for converged values. Most of the acids titrate between pH 3 and 5, and only 8 to 9 % of
+the swaps are accepted there. Only one of the replicas therefore went over the whole ladder and back. For your
+own protein, continue the run with more jobs, and add pH values in the range in which most of its sites titrate.

@@ -7,7 +7,7 @@ combines a 72-core Grace CPU and one H100 GPU with 96 GB. The CPU is an aarch64 
 not work. `nvidia-smi` reports the GPU as `NVIDIA GH200 120GB`.
 
 Nodes are allocated whole. A pH replica exchange therefore has one replica per node, and the number of replicas
-is equal to the number of nodes. A job with twelve replicas needs twelve nodes.
+is equal to the number of nodes. A job with eight replicas needs eight nodes.
 
 Everything on this page was checked on the machine in November 2026 with a fresh installation. The job scripts
 are the ones that ran at that time, except for the launch line and the names of the settings of the driver,
@@ -114,9 +114,9 @@ gpusPerNode = 1                       # Miyabi-G: one GH200 per node
 The run then refuses to start if there are two ranks on a node, as with `mpiprocs=2`. Each rank uses device 0,
 the only GPU of its node.
 
-The `ladder` of the driver needs one value per rank, which is one per node. The twelve values of the example
-from −3 to 8 need `select=12`. With `select=24` you can cover the same range in steps of 0.48, with
-`[-3 + 11 * i / 23 for i in range(24)]`. The driver stops at once if the numbers do not match.
+The `ladder` of the driver needs one value per rank, which is one per node. The eight values of the example from
+1 to 8 need `select=8`. With `select=16` you can cover the same range in steps of 0.47, with
+`[1 + 7 * i / 15 for i in range(16)]`. The driver stops at once if the numbers do not match.
 
 (miyabi-launch-line)=
 ### The launch line
@@ -220,7 +220,7 @@ The file must not contain `ranks on this node` or `finds no GPU`. The run takes 
 # pH replica exchange with Protonica on Miyabi-G, one replica and one GH200 per node
 #PBS -q regular-g
 #PBS -W group_list=hpXXXXXX
-#PBS -l select=12:mpiprocs=1
+#PBS -l select=8:mpiprocs=1
 #PBS -l walltime=48:00:00
 #PBS -N phremd
 #PBS -j oe
@@ -246,10 +246,10 @@ nvidia-smi --query-gpu=index,name,driver_version --format=csv
 mpirun -n "$NODES" python -m mpi4py run_ph_remd.py
 ```
 
-This script was checked by submitting it unchanged to the debug queue, with another queue and time limit on the
+You can check the script by submitting it unchanged to the debug queue, with another queue and time limit on the
 command line: `qsub -q debug-g -l walltime=00:30:00 phremd.sh`. The `debug-g` queue allows this for up to 16
-nodes. All twelve replicas reported twelve different nodes, and the job was then canceled. The developers have
-used jobs with these directives for production in `regular-g`, with 12 and 24 nodes and up to 46 hours.
+nodes. In our test with twelve nodes, the twelve replicas reported twelve different nodes. The developers have
+used jobs with these directives for production in `regular-g`, with 8, 12 and 24 nodes and up to 46 hours.
 
 To continue a run, submit the same script again from the same directory. The driver finds the run by its
 `exchange.log`, continues it, and numbers its files (`job2_replica_0.pro` and so on). You can therefore also
@@ -292,12 +292,13 @@ submission directory.
 ### Speed
 
 Lysozyme in a 1 nm octahedron of TIP3P has about 16,000 atoms. With a step of 2 fs, plain MD runs at about 550
-ns/day per replica on one GH200. With the hybrid engine and a titration sweep every 0.5 ps, the speed is about
-240 ns/day. The defaults of the example (116 ns of equilibration and 150 ns of exchange per replica) therefore
-take about 20 hours.
+ns/day per replica on one GH200. In the example, a sweep contains about seven switches of 40 ps, and 10 ps of
+dynamics follow it. All replicas wait for the one with the most switches, so this takes about 67 seconds. The 12
+hours of a job are therefore enough for about 620 sweeps.
 
-A larger system shows where the time goes. A layer of an insulin fibril with 94,000 atoms and 22 titrating sites
-runs at 306 ns/day as plain MD. In pH-REMD it runs at 93 ns/day with 12 replicas and at 87 ns/day with 24
+With the hybrid engine and a sweep every 0.5 ps, the same system runs at about 240 ns/day. A larger system shows
+where the time goes. A layer of an insulin fibril with 94,000 atoms and 22 titrating sites runs at 306 ns/day as
+plain MD. In pH-REMD with the hybrid engine it runs at 93 ns/day with 12 replicas and at 87 ns/day with 24
 replicas. In each cycle of 0.5 ps, the MD takes 141 ms and the titration sweep about 130 ms. The rest is the
 time that the replicas wait at the swap for the one that accepted the most moves in this cycle. This wait grows
 slowly with the number of replicas (6 % from 12 to 24). You can reduce it with the `exchangeInterval` of
@@ -325,7 +326,7 @@ Every replica reports the same pH, or `comm.size` is 1
 : The job requested `mpiprocs=2`. `$PBS_NODEFILE` then lists each node twice, `NODES` is doubled, and PBS maps
   two ranks to each node. With one GPU per node, the request must be `select=N:mpiprocs=1`.
 
-`Launch one MPI rank per pH value: mpirun -n 12 python -m mpi4py run_ph_remd.py`
+`Launch one MPI rank per pH value: mpirun -n 8 python -m mpi4py run_ph_remd.py`
 : `select=N` and the length of `ladder` are different. `NODES` is read from the allocation, so change the ladder
   or `select`.
 

@@ -183,9 +183,8 @@ the model compounds with the result. The page on calibration in the user guide e
 2. Read *Coming from OpenMM* in the user guide to see what is different. *Running constant-pH MD* then explains
    the choices behind a run, from building a protein to reading the titration curves.
 3. For a protein, start from one of the examples. [`examples/anniversary_hewl/`](examples/anniversary_hewl/)
-   makes one run per pH with the NCMC engine. [`examples/protein_ph_remd/`](examples/protein_ph_remd/) titrates
-   lysozyme by pH replica exchange with the legacy hybrid engine. The page on replica exchange in the user guide
-   has the settings for NCMC.
+   makes one run per pH. [`examples/protein_ph_remd/`](examples/protein_ph_remd/) titrates lysozyme by pH replica
+   exchange on eight GPUs.
 4. The theory pages explain the acceptance criterion, the switches and the reference energies.
 
 The folder [`tools/`](tools/README.md) contains the scripts for maintaining the repository, and the script that

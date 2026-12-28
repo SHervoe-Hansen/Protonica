@@ -75,10 +75,10 @@ example driver `examples/protein_ph_remd/run_ph_remd.py` uses this function. If 
 `EDIT ME` block, it also refuses to run with fewer than eight ranks on a node. With such a check, the wrong
 launch line below gives an error after two seconds. Without it, the job would run on one GPU for a week.
 
-The pH ladder of the driver needs one value per rank, so its length is a multiple of eight. The example covers
-the range from −3 to 8. For two nodes, use `ladder = [-3 + 11 * i / 15 for i in range(16)]`, in which the values
-are 0.73 pH units apart. For four nodes, use the same expression with `/ 31` and `range(32)`, in which they are
-0.35 apart. The driver refuses to start if the numbers do not match.
+The pH ladder of the driver needs one value per rank, so its length is a multiple of eight. The eight values of
+the example from 1 to 8 need one node. For two nodes, use `ladder = [1 + 7 * i / 15 for i in range(16)]`, in
+which the values are 0.47 pH units apart. For four nodes, use the same expression with `/ 31` and `range(32)`,
+in which they are 0.23 apart. The driver refuses to start if the numbers do not match.
 
 ### The launch line
 
@@ -146,7 +146,7 @@ print('OpenMM', mm.__version__, [mm.Platform.getPlatform(i).getName()
 
 # Make a copy of the driver with sixteen pH values. It equilibrates for 0.1 ns and stops
 # after 3 minutes.
-sed -e 's/^ladder = .*/ladder = [-3 + 11 * i \/ 15 for i in range(16)]/' \
+sed -e 's/^ladder = .*/ladder = [1 + 7 * i \/ 15 for i in range(16)]/' \
     -e 's/^gpusPerNode = .*/gpusPerNode = 8/' \
     -e 's/^equilibrationTime = .*/equilibrationTime = 0.1*nanoseconds/' \
     -e 's/^jobTime = .*/jobTime = 3*minutes/' run_ph_remd.py > run_ph_remd_test.py
@@ -235,10 +235,11 @@ loaded modules and Python's error messages. If a job stops at once, you find the
 ### Speed
 
 Lysozyme in a 1 nm octahedron of TIP3P has about 16,000 atoms. With a step of 2 fs, plain MD runs at about 600
-ns/day per replica on one A100. With the hybrid engine and a titration sweep every 0.5 ps, the speed is about
-190 ns/day. The GB evaluations of a sweep take about 0.15 s, which is most of the time. The 20 hours of the
-first job of the example are therefore 116 ns of equilibration and about 120 ns of exchange per replica. This
-does not depend on the number of nodes, because every replica has its own GPU.
+ns/day per replica on one A100. The switches of the example run at nearly this speed. A sweep with its switches
+and 10 ps of dynamics should therefore take about as long as on {doc}`Miyabi-G <miyabi-g>`, which is 67 seconds.
+This does not depend on the number of nodes, because every replica has its own GPU. With the hybrid engine and a
+sweep every 0.5 ps, the same system runs at about 190 ns/day. The GB evaluations of a sweep take about 0.15 s,
+which is most of the time.
 
 If replicas share a GPU, they also share its speed. Two replicas on one GPU get about 280 ns/day each of plain
 MD, and eight replicas get an eighth each.

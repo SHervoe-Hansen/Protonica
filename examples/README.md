@@ -17,7 +17,7 @@ Each of these examples is a single calculation that shows the main steps of a co
 | example                                                  | system                                                      |
 |----------------------------------------------------------|-------------------------------------------------------------|
 | [`model_compound_titration/`](model_compound_titration/) | capped model compound (`ASP` `CYS` `GLU` `HIS` `LYS` `TYR`) at its pKa |
-| [`protein_ph_remd/`](protein_ph_remd/)                   | lysozyme from pH −3 to 8 with pH replica exchange (hybrid engine) |
+| [`protein_ph_remd/`](protein_ph_remd/)                   | lysozyme from pH 1 to 8 with pH replica exchange            |
 
 ## Anniversary systems
 

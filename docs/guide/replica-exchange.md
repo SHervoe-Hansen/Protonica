@@ -63,10 +63,8 @@ The switches decide how long this run takes. A sweep makes a switch of 40 ps for
 {ref}`somewhat more than half of the sites <what-a-sweep-costs>`. With ten sites, the 1000 sweeps of this run
 are about 250 ns of switches, in addition to the 10 ns of dynamics.
 
-`examples/protein_ph_remd/run_ph_remd.py` is a complete script for lysozyme. It uses the legacy
-{doc}`hybrid engine <hybrid-solvent>`, whose attempts cost only a small part of a switch, and its intervals are
-chosen for this engine. It makes a sweep and a round of swaps every 250 steps, for 150 ns. The comments in the
-script explain what to change for NCMC switches.
+`examples/protein_ph_remd/run_ph_remd.py` is a complete script for lysozyme on eight GPUs. It prepares the
+structure on one rank for all of them, and a new job continues where the last one stopped.
 
 `remd.run(n)` works like `run(n)` of the simulation, with the swaps added. It runs `n` steps of dynamics and
 makes a titration sweep whenever the step count reaches a multiple of the `titrationInterval` of the simulation.
@@ -122,13 +120,13 @@ series for each pH. It then fits the titration curves:
 protonica analyze "replica_*.pro" --out-prefix my_protein
 ```
 
-The example script runs lysozyme in this way with the hybrid engine, following Swails, York and Roitberg (*J.
-Chem. Theory Comput.* 2014, **10**, 1341). It reaches an RMSE of about 1.1 pKa units against experiment. The
-authors reached 0.9 with Amber.
+The example script runs lysozyme in this way. With one job of 12 hours on eight GPUs, the pKa values have an
+RMSE of 0.7 units compared with experiment. The README of the example contains the values.
 
-The swap acceptance decreases if the spacing of the ladder or the number of titrating sites increases. If the
-acceptance of a pair in `remd.acceptance` drops toward zero, the ladder is too coarse at this point, and the
-replicas on the two sides no longer mix.
+The swap acceptance decreases if the spacing of the ladder or the number of titrating sites increases. In the
+example, it is lowest between pH 3 and 5, where most of the acids titrate, with 8 to 9 %. If the acceptance of a
+pair in `remd.acceptance` drops toward zero, the ladder is too coarse at this point, and the replicas on the two
+sides no longer mix. Add pH values there.
 
 Each replica draws its random numbers from the seed of its own simulation. The swaps use the seed that rank 0
 passes to `PHReplicaExchange` as `seed=`. A simulation without a seed draws its own, so the replicas are

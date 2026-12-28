@@ -178,14 +178,20 @@ def _commands(text):
 
 
 @pytest.mark.slow
-def test_replica_exchange_script_runs_and_restarts(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("engine", [
+    "engine=NCMCEngine(perturbationSteps=2, propagationSteps=2), ",
+    "engine=HybridGBEngine(relaxationSteps=2), moveSet=MoveSet(pairProbability=0.25), "        # as the page on this engine says
+], ids=["ncmc", "hybrid"])
+def test_replica_exchange_script_runs_and_restarts(tmp_path, monkeypatch, capsys, engine):
     script = _shortened(_REMD, tmp_path, {
-        "ladder = [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8]": "ladder = [3, 4]",
-        "equilibrationTime = 116*nanoseconds": "equilibrationTime = 0.01*picoseconds",
-        "titrationInterval = 250 ": "titrationInterval = 2 ",
-        "frameInterval = 50_000 ": "frameInterval = 4 ",
+        "ladder = [1, 2, 3, 4, 5, 6, 7, 8] ": "ladder = [3, 4] ",
+        "jobTime = 12*hours ": "jobTime = 20*hours ",
+        "equilibrationTime = 10*nanoseconds ": "equilibrationTime = 0.01*picoseconds ",
+        "titrationInterval = 5000 ": "titrationInterval = 2 ",
+        "frameInterval = 5000 ": "frameInterval = 4 ",
         "gpusPerNode = None ": "gpusPerNode = 2 ",
-        "HybridGBEngine(),": "HybridGBEngine(relaxationSteps=2),",
+        "from protonica import *\n": "from protonica import *\nfrom protonica.hybrid import HybridGBEngine\n",
+        "platform=platform, platformProperties=properties)": f"{engine}platform=platform, platformProperties=properties)",
         "minimizeEnergy()": "minimizeEnergy(maxIterations=50)"})
     monkeypatch.chdir(tmp_path)
     readings = {}
@@ -244,9 +250,9 @@ def test_replica_exchange_script_refuses_wrong_launch(tmp_path, monkeypatch):
     script = _shortened(_REMD, tmp_path, after)
     raised = _run_on_ranks(script, 2, monkeypatch)
     assert [str(raised[rank]) for rank in range(2)] == 2 * [
-        "Launch one MPI rank per pH value: mpirun -n 12 python -m mpi4py run_ph_remd.py"]
+        "Launch one MPI rank per pH value: mpirun -n 8 python -m mpi4py run_ph_remd.py"]
     script = _shortened(_REMD, tmp_path, {
-        "ladder = [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8]": "ladder = [3, 4]",
+        "ladder = [1, 2, 3, 4, 5, 6, 7, 8] ": "ladder = [3, 4] ",
         "gpusPerNode = None ": "gpusPerNode = 1 ", **after})
     raised = _run_on_ranks(script, 2, monkeypatch)
     assert [str(raised[rank]) for rank in range(2)] == 2 * [
