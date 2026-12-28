@@ -369,9 +369,14 @@ def crooksTest(simulation: "CpHSimulation", protonatedState: int, deprotonatedSt
     follow one another, alternately forward and reverse. Their scatter therefore does not include
     motions that take longer than this equilibration, such as a side chain that turns once in some
     nanoseconds. For such a system, run the test in several jobs that start from different
-    structures, and combine the results with :meth:`CrooksTest.load`. At the end, the simulation is
-    restored to its previous state. With the default settings and a switch of 40 ps, the test takes
-    20 ns of dynamics. This is half an hour on a recent GPU for a model compound.
+    structures, and combine the results with :meth:`CrooksTest.load`. With the default settings and
+    a switch of 40 ps, the test takes 20 ns of dynamics. This is half an hour on a recent GPU for a
+    model compound.
+
+    At the end, the simulation is restored to its previous state. A second call therefore starts
+    from the same configuration and with the same velocities, so its results are not independent of
+    those of the first call. To get more switches, use more ``chains``, or run some dynamics before
+    the next call.
 
     Parameters
     ----------

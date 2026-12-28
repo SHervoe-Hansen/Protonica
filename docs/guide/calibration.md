@@ -16,8 +16,8 @@ and do transfer. The reference free energies do not.
 
 ## The idea
 
-The calibration determines the value of $\Delta G_\text{ref}$ with which the model compound is 50 % protonated at
-`pH = pKa`.
+The calibration determines the value of $\Delta G_\text{ref}$ with which the model compound is 50 % protonated
+at `pH = pKa`.
 
 A proton that leaves stays in its place as a dummy atom, so a protonation or deprotonation is only a change of
 parameters. In amber10 these are the charges. In ff19SB, the Lennard-Jones and bonded parameters of a few atoms
@@ -51,12 +51,19 @@ protocol = "production"                         # same schedule as the amber10 t
 | `protocol` | One task | Time on a GH200 | Use it for |
 |---|---|---|---|
 | `"quick"` | 8 windows of 0.1 ns | a minute | a check that everything runs |
-| `"standard"` | 24 windows of 1 ns | half an hour | a value to a few tenths of a kJ/mol |
-| `"production"` | 24 windows of 100 ns | a day and a half | a table to publish, to 0.02 kJ/mol |
+| `"standard"` | 24 windows of 1 ns | half an hour | a value to about 0.5 kJ/mol, or 0.1 pKa units |
+| `"production"` | 24 windows of 100 ns | a day and a half | a table to publish, to a few hundredths of a kJ/mol |
 
-These times are for a capped residue in TIP3P. In OPC, which has four sites, they are a fifth longer. For the
-chain ends they are twice as long, because their compounds have twice as many atoms. As soon as a task has
+These times are for a capped residue in TIP3P. In OPC, which has four sites, they are a tenth longer. For the
+chain ends they are nearly twice as long, because their boxes contain twice as many atoms. As soon as a task has
 begun, `--plan` and `--status` show the times for your GPU.
+
+**The errors that a calibration reports are too small.** They do not include slow changes of the compound, such
+as a turn of its backbone, which a window of 1 ns hardly samples. We repeated both bundled tables with the
+`"standard"` schedule. The seven values of amber10 differ from the table by 0.44 kJ/mol (root mean square), and
+the thirteen values of ff19SB by 0.62 kJ/mol. The largest difference is 1.5 kJ/mol, for tyrosine in ff19SB. This
+is two to three times as much as the reported errors, which are 0.2 to 0.3 kJ/mol. If a value is important,
+repeat its calibration or use longer windows.
 
 You can also change single fields of a schedule ({class}`~protonica.calibration.CalibrationProtocol`), for
 example with `protocol = {preset = "production", numWindows = 32}`.
@@ -81,7 +88,7 @@ last process writes the table to `my_ff/reference_energies.json`.
 
 If you use `--validate` in the script, the titrations follow in the same way, with one task for each compound. A
 process ends when it finds no unfinished task, even if other processes still work on the last ones. Submit the
-script once more for the titrations. With `"production"`, each titration is about 300 ns long and takes five
+script once more for the titrations. With `"production"`, each titration is about 300 ns long and takes four
 hours on a GH200.
 
 A job script contains the second line and the directives of your scheduler. With SLURM, an array of eight jobs
@@ -422,7 +429,7 @@ geometry come from the OPC file.
 The bundled tables were made with scripts that `protonica calibrate` has replaced. For amber10 in TIP3P, the
 schedule was the one that is called `"production"` here. For ff19SB in OPC the windows were shorter, with 69 ns
 for the residues and 42 ns for the chain ends, and the calibration took 960 GPU hours. The following file
-describes a similar calibration with the longer windows. Its 29 tasks take 1700 hours on GH200 GPUs:
+describes a similar calibration with the longer windows. Its 29 tasks take about 1600 hours on GH200 GPUs:
 
 ```toml
 # ff19sb_opc.toml

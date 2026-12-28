@@ -31,8 +31,8 @@ class CalibrationProtocol:
     The schedule for calculating a charging free energy and for the titration that validates it.
 
     The defaults are those of ``"standard"``. This schedule has 24 windows of 1 ns and gives a value
-    to within a few tenths of a kJ/mol. :meth:`preset` returns a longer or a shorter schedule and
-    can change single fields.
+    to within about 0.5 kJ/mol. :meth:`preset` returns a longer or a shorter schedule and can change
+    single fields.
 
     Attributes
     ----------
@@ -102,11 +102,12 @@ class CalibrationProtocol:
         Return one of the three schedules by its name, with ``changes`` to single fields.
 
         * ``"quick"`` has 8 windows of 0.1 ns. It only checks that everything runs.
-        * ``"standard"`` has 24 windows of 1 ns and gives a value to within a few tenths of a
-          kJ/mol. These are the defaults of the class.
-        * ``"production"`` has 24 windows of 100 ns and gives a value to within 0.02 kJ/mol. This is
-          the schedule of the amber10 table that comes with Protonica, with 2.4 microseconds for
-          each protonation state.
+        * ``"standard"`` has 24 windows of 1 ns and gives a value to within about 0.5 kJ/mol. The
+          reported error is smaller, because it does not include slow changes of the compound.
+          These are the defaults of the class.
+        * ``"production"`` has 24 windows of 100 ns and gives a value to within a few hundredths of
+          a kJ/mol. This is the schedule of the amber10 table that comes with Protonica, with 2.4
+          microseconds for each protonation state.
 
         A validation has 100, 500 and 10,000 titration sweeps in these three schedules. The times
         are for steps of 2 fs.

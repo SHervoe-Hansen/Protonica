@@ -45,8 +45,11 @@ works.plot("crooks.png")
 
 You can use any simulation with an NCMC engine, including that of a protein. Its box must have relaxed at
 constant pressure. Otherwise the free energy belongs to a different density than that of the table. The test
-makes no moves, so the pH and the reference energies do not matter. At the end, the simulation is restored to
-the state that it had before.
+makes no moves, so the pH and the reference energies do not matter.
+
+At the end, the simulation is restored to the state that it had before. A second call would therefore start from
+the same configuration. To get more switches, use more chains (`chains=`), or run some dynamics between two
+calls.
 
 The test takes 20 ns of dynamics, which is half an hour on a GH200 for a model compound. The following report is
 for a system whose free energy is known exactly. It is a charge that changes in a harmonic well next to a fixed
