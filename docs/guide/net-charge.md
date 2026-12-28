@@ -117,17 +117,46 @@ protein and 4.5 % in the box of a compound, which is 2.4 nm wide.
 The offset cancels in the difference between the pKa values of two sites in one box. It also cancels for one
 site in two boxes with the same composition, for example with a mutant or with another salt concentration.
 
-The formula is only the leading term. It leaves out the charges of the protein, the orientation of the water at
-its surface, and the size of the box. The effect of the size was measured for two compounds, between boxes of
-2.3 nm, as in the calibration, and boxes of 6 nm. In the larger box, the reference energy of cysteine is 1.6
-kJ/mol higher than the formula predicts, and that of lysine is 0.6 kJ/mol lower. This corresponds to 0.3 and 0.1
-pKa units. The errors of the pKa values do not include this effect.
-
 The formula comes from Rocklin, Mobley, Dill and Hünenberger ([*J. Chem. Phys.* 2013, **139**,
 184103](https://doi.org/10.1063/1.4826261)), who call it the correction for discrete solvent. Huang, Chen,
 Wallace and Shen ([*J. Chem. Theory Comput.* 2016, **12**,
 5411](https://pmc.ncbi.nlm.nih.gov/articles/PMC5713900)) apply it to constant-pH simulations in explicit water.
 With 1 nm of padding, it lowers the pKa values of the acids of lysozyme by 0.9 and that of its histidine by 0.8.
+
+### How accurate the correction is
+
+The formula is only the leading term. It leaves out the charges of the protein, the orientation of the water at
+its surface, and the size of the box. To see how much this is, we placed lysozyme into truncated octahedra with
+0.8 to 3.5 nm of padding and held it in its shape.
+
+**All sites move together.** In amber10 and TIP3P, we calculated the free energy of the deprotonation of an acid
+(Asp 101) and of a base (His 15) with 1.0 and with 2.5 nm of padding. In the smaller box, both are 5.4 kJ/mol
+higher, which corresponds to 0.94 pKa units. The formula gives 4.0 kJ/mol. After the correction, the two boxes
+therefore still differ by 0.24 units.
+
+**The size of the offset.** The offset can also be measured in the frames of a run. It is the mean potential of
+the water far from the protein, which would be zero in a box that contains only water. A potential of −5.7
+kJ/mol for a unit charge raises all pKa values by one unit. The table compares it with the formula, in kJ/mol:
+
+| Padding | TIP3P, measured | TIP3P, formula | OPC, measured | OPC, formula |
+|---|---|---|---|---|
+| 0.8 nm | −10.4 | −8.9 | −11.3 | −12.0 |
+| 1.0 nm | −9.4 | −8.0 | −10.1 | −10.7 |
+| 1.5 nm | −7.3 | −6.2 | −7.6 | −8.3 |
+| 2.5 nm | −4.8 | −4.0 | −5.1 | −5.4 |
+| 3.5 nm | −3.2 | −2.7 | −3.4 | −3.6 |
+
+The statistical errors are about 0.1 kJ/mol. The formula gives 15 % too little in TIP3P and 7 % too much in OPC.
+For lysozyme with 1 nm of padding, the corrected pKa values are therefore still too high by about 0.2 units in
+TIP3P, and too low by about 0.1 units in OPC. A larger box reduces this error. We have tested this for one
+protein only, so the correction does not include it.
+
+**Small compounds.** The effect of the size was also measured for two model compounds, between boxes of 2.3 nm,
+as in the calibration, and boxes of 6 nm. In the larger box, the reference energy of cysteine is 1.6 kJ/mol
+higher than the formula predicts, and that of lysine is 0.6 kJ/mol lower. This corresponds to 0.3 and 0.1 pKa
+units.
+
+The errors that the analysis prints for the pKa values do not include any of these effects.
 
 ## A co-ion
 
