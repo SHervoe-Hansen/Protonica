@@ -20,7 +20,8 @@ aspartate already has, and nothing is run.
 
 One nanosecond of dynamics therefore takes nearly eight million steps in total. This is about twenty minutes on
 a fast GPU and some hours on a few CPU cores. If you first want to see that everything runs, remove a zero from
-the number of steps in the last two `run()` calls.
+the number of steps in the last two `run()` calls. The script then takes about half an hour on a few CPU cores,
+but its result says little.
 
 ## A titration curve
 

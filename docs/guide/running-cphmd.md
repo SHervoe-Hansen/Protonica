@@ -158,7 +158,12 @@ and Apple GPUs cannot. A script that does not name a platform then runs on the C
 script that names OpenCL stops with an error that explains what to do.
 
 For the replicas of a pH replica exchange, {func}`~protonica.replica_exchange.replicaPlatform` returns the
-platform and its properties. The CPU platform has no setting for the precision.
+platform and its properties.
+
+The CPU platform has no setting for the precision. It uses all processors of the machine. On a shared computer,
+set the environment variable `OPENMM_CPU_THREADS` to the number of processors that you may use. Set it before
+Python starts, because OpenMM reads it when it is imported. The property `Threads` alone is not enough, because
+the part of OpenMM that calculates the long-range forces does not read it.
 
 {meth}`~protonica.modeller.CpHModeller.addTitratableHydrogens` selects the residues that titrate. By default
 these are all aspartates, glutamates, histidines, lysines, cysteines and tyrosines for which the force field has

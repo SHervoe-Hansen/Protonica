@@ -39,7 +39,7 @@ The [OpenMM page on PyPI](https://pypi.org/project/openmm/) lists the other opti
 ## Which versions go together
 
 Every version of OpenMM from 8.4 on works with every version of Python from 3.11 on for which it is built. The
-test suite passed with each of these combinations in December 2026, on Linux:
+test suite passed with each of these combinations in December 2026, on Linux with x86 and with ARM processors:
 
 | | Python 3.11 | 3.12 | 3.13 | 3.14 | 3.15 |
 |---|---|---|---|---|---|
