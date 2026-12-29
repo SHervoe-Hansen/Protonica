@@ -509,7 +509,8 @@ Check three things, in this order:
 
    - `UNDER-SAMPLED` means fewer than 30 transitions.
    - `STILL DRIFTING` means that the first and the second half of the records, or two replicates, differ by more
-     than three times the error of the difference.
+     than three times the error of the difference. This also happens by chance, for about one equilibrated series
+     in fifty. In a protein with many sites, one or two of these notes are therefore normal.
    - `equilibrated within error` means that neither of these was found. This is no proof, because a slow drift
      can hide in the error.
 

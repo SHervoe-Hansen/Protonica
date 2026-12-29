@@ -163,7 +163,7 @@ def test_cuda_switch_obeys_crooks_theorem():
     simulation = buildSolvatedModelCompound(
         app.PDBFile(os.path.join(_ROOT, "protonica", "data", "pdbs", "ACE-CYS-NME.pdb")), CpHForceField(_XML), extraForcefieldFiles=["tip3p.xml"],
         pressure=1.0 * u.bar, equilibrationSteps=25000, engine=NCMCEngine(perturbationSteps=100), platform=CUDA)
-    works = crooksTest(simulation, 0, 1, chains=4, numSamples=10, sampleInterval=1000, equilibrationSteps=10000)
+    works = crooksTest(simulation, 0, 1, chains=8, numSamples=5, sampleInterval=1000, equilibrationSteps=10000)
     works.printReport()
     assert works.numFailed == 0 and works.obeyed is not False and abs(works.deltaG + 382.0) < 6.0
 

@@ -167,12 +167,22 @@ class CrooksTest:
     @property
     def obeyed(self) -> Optional[bool]:
         """
-        ``True`` if the slope is 1 within three standard errors.
+        ``True`` if the slope is 1 within its error.
+
+        The error is estimated from the scatter between the chains. If there are only a few of them,
+        the error is itself uncertain, so the limit depends on their number. It is 3.3 standard
+        errors with 16 chains in each direction, 3.6 with 8 and 4.9 with 4. A correct switch then
+        fails in less than one test in 200. With fewer than four chains, the error comes from pieces
+        of the chains, and the limit is three standard errors.
 
         The value is ``None`` if the work values of the two directions do not overlap enough to
         decide this. A correct switch can be too short for the test.
         """
-        return None if math.isnan(self.slope) or math.isnan(self.slopeSD) else bool(abs(self.slope - 1.0) <= 3.0 * self.slopeSD)
+        if math.isnan(self.slope) or math.isnan(self.slopeSD):
+            return None
+        chains = len(self.forward), len(self.reverse)
+        limit = _allowedErrors(sum(chains) - 2) if min(chains) >= _ENOUGH_CHAINS else 3.0
+        return bool(abs(self.slope - 1.0) <= limit * self.slopeSD)
 
     def acceptedPerNanosecond(self, titrationInterval: Optional[int] = None, timestep: Any = None, numSites: Optional[int] = None) -> float:
         """
@@ -224,7 +234,7 @@ class CrooksTest:
                   "radius came too close to a charge.", file=file)
         if min(chains) < _ENOUGH_CHAINS:
             print(f"  The error comes from only {min(chains)} chain{'s' * (min(chains) > 1)} and can be too "
-                  "small, because it does not include motions that are slower than a chain. Use eight chains.", file=file)
+                  "small, because it does not include motions that are slower than a chain. Use at least eight chains.", file=file)
 
     def _failures(self) -> str:
         return (f"{self.numFailed} of {sum(map(len, (*self.forward, *self.reverse)))} switches became unstable, "
@@ -350,8 +360,8 @@ class CrooksTest:
         return figure
 
 
-def crooksTest(simulation: "CpHSimulation", protonatedState: int, deprotonatedState: int, *, siteIndex: int = 0, chains: int = 8,
-               numSamples: int = 25, sampleInterval: int = 5000, equilibrationSteps: int = 50_000,
+def crooksTest(simulation: "CpHSimulation", protonatedState: int, deprotonatedState: int, *, siteIndex: int = 0, chains: int = 16,
+               numSamples: int = 12, sampleInterval: int = 5000, equilibrationSteps: int = 50_000,
                progress: Optional[Callable[[int, int], None]] = None) -> CrooksTest:
     """
     Test the switch of a simulation by running it between two protonation states in both directions.
@@ -370,7 +380,7 @@ def crooksTest(simulation: "CpHSimulation", protonatedState: int, deprotonatedSt
     motions that take longer than this equilibration, such as a side chain that turns once in some
     nanoseconds. For such a system, run the test in several jobs that start from different
     structures, and combine the results with :meth:`CrooksTest.load`. With the default settings and
-    a switch of 40 ps, the test takes 20 ns of dynamics. This is half an hour on a recent GPU for a
+    a switch of 40 ps, the test takes 22 ns of dynamics. This is 20 minutes on a recent GPU for a
     model compound.
 
     At the end, the simulation is restored to its previous state. A second call therefore starts
@@ -388,10 +398,10 @@ def crooksTest(simulation: "CpHSimulation", protonatedState: int, deprotonatedSt
         :func:`channelEdges` returns the states of a channel.
     siteIndex : int, default=0
         The index of the titration site.
-    chains : int, default=8
+    chains : int, default=16
         The number of chains in each direction. The error is calculated from the scatter between
         them.
-    numSamples : int, default=25
+    numSamples : int, default=12
         The number of switches in each chain.
     sampleInterval : int, default=5000
         The number of steps of dynamics before each switch.
@@ -427,7 +437,7 @@ def crooksTest(simulation: "CpHSimulation", protonatedState: int, deprotonatedSt
 
 
 def scanSwitch(makeSimulation: Callable[["NCMCEngine"], "CpHSimulation"], engines: Mapping[str, "NCMCEngine"], protonatedState: int,
-               deprotonatedState: int, *, siteIndex: int = 0, chains: int = 8, numSamples: int = 25, sampleInterval: int = 5000,
+               deprotonatedState: int, *, siteIndex: int = 0, chains: int = 16, numSamples: int = 12, sampleInterval: int = 5000,
                equilibrationSteps: int = 50_000, titrationInterval: Optional[int] = None, numSites: Optional[int] = None,
                progress: Optional[Callable[[int, int], None]] = None, verbose: bool = True) -> Dict[str, CrooksTest]:
     """
@@ -616,6 +626,23 @@ def _sound(chains: Sequence[np.ndarray]) -> np.ndarray:
     """Return the work values of all chains together, without those that are not finite."""
     works = np.concatenate(chains) if chains else np.zeros(0)
     return works[np.isfinite(works)]
+
+
+def _allowedErrors(degreesOfFreedom: float) -> float:
+    """
+    Return how many standard errors a result may be away from the right value.
+
+    If a standard error is known exactly, 99.7 % of all right results are within three of them. An
+    error that was estimated from a few numbers is itself uncertain and often too small. A limit of
+    three errors then rejects too many right results. This function returns the limit that includes
+    99.7 % of them again. It is a quantile of Student's t distribution. The limit is 4.9 for 6
+    degrees of freedom and 3.6 for 14, and it approaches 3 for many.
+
+    The quantile is calculated with the expansion of Fisher and Cornish (Technometrics 1960, 2,
+    209), so that SciPy is not needed. The expansion is valid from three degrees of freedom on.
+    """
+    nu = float(degreesOfFreedom)
+    return 3.0 + 7.5 / nu + 17.25 / nu**2 + 30.1875 / nu**3 + 38.6016 / nu**4
 
 
 def _pieces(chains: Sequence[np.ndarray]) -> List[np.ndarray]:

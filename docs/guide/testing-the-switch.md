@@ -51,7 +51,7 @@ At the end, the simulation is restored to the state that it had before. A second
 the same configuration. To get more switches, use more chains (`chains=`), or run some dynamics between two
 calls.
 
-The test takes 20 ns of dynamics, which is half an hour on a GH200 for a model compound. The following report is
+The test takes 22 ns of dynamics, which is 20 minutes on a GH200 for a model compound. The following report is
 for a system whose free energy is known exactly. It is a charge that changes in a harmonic well next to a fixed
 charge ($-120.94$ kJ/mol):
 
@@ -70,9 +70,10 @@ charge ($-120.94$ kJ/mol):
 The work values of both directions, compared with the theorem. The line has a slope of 1. It is not fitted, so the points have to lie on it.
 ```
 
-**The slope** has to be 1 within its error. It is calculated with a logistic regression of the direction on the
-work, and not with a line through the points of the figure. A fit to histograms gives 0.7 to 0.9 even if the
-work values obey the theorem.
+**The slope** has to be 1 within its error. The report says so, and it takes into account that an error from a
+few chains is itself uncertain (`works.obeyed`). The slope is calculated with a logistic regression of the
+direction on the work, and not with a line through the points of the figure. A fit to histograms gives 0.7 to
+0.9 even if the work values obey the theorem.
 
 **The free energy** has to agree with the result of {func}`~protonica.calibration.chargingFreeEnergyMBAR` for
 the same two states. This function never runs a switch. For a channel with one pair of states, its result is the
@@ -97,7 +98,7 @@ A slope of 1 is necessary, but it is not sufficient. Each switch of the test is 
 show what a run does after it has accepted a switch. If you use a propagator of your own, also check that a
 switch that runs backwards leads back to its starting point ({doc}`../theory/ncmc-detailed-balance`).
 
-The error is calculated from the scatter between chains. By default there are eight chains in each direction.
+The error is calculated from the scatter between chains. By default there are 16 chains in each direction.
 They follow one another in one trajectory, and each of them starts with 0.1 ns of equilibration. The error
 therefore does not include slower motions, such as a side chain that turns once in some nanoseconds or a metal
 ion that changes its shell. If your system has such motions, run the test in several jobs that start from

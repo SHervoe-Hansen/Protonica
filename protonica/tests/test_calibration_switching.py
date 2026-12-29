@@ -12,6 +12,7 @@ from openmm import Platform
 from openmm import unit as u
 
 from protonica.calibration import CalibrationProtocol, CrooksTest, chargingFreeEnergyMBAR, crooksTest, scanSwitch
+from protonica.calibration._switching import _allowedErrors
 from protonica.cphsimulation import CpHSimulation
 from protonica.integrator import createCpHMDIntegrator
 from protonica.ncmc import NCMCEngine, NCMCMove
@@ -128,10 +129,42 @@ def test_error_of_few_chains_includes_chain_spread(capsys):
 
 def test_report_flags_slope_off_by_more_than_error(capsys):
     found = CrooksTest(*_works(2, 7.5, each=50), 298.15)
-    for off, said in ((0.5, "1, as expected"), (2.5, "differs from 1 by more than its error, use more switches"), (3.5, "NOT 1")):
+    for off, said in ((0.5, "1, as expected"), (2.5, "differs from 1 by more than its error, use more switches"),
+                      (3.5, "differs from 1 by more than its error, use more switches"), (3.8, "NOT 1")):
         found.slope = 1.0 - off * found.slopeSD
         found.printReport()
         assert f"± {found.slopeSD:.2f}   {said}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("degreesOfFreedom, within", [(3, 0.03), (4, 0.01), (6, 2e-3), (14, 1e-4), (30, 1e-4), (1e6, 1e-4)])
+def test_limit_is_quantile_of_student_distribution(degreesOfFreedom, within):
+    student = pytest.importorskip("scipy.stats").t
+    outside = 0.5 * math.erfc(3.0 / math.sqrt(2.0))                  # 0.13 % on each side, as for three known standard errors
+    assert _allowedErrors(degreesOfFreedom) == pytest.approx(student.isf(outside, degreesOfFreedom), rel=within)
+
+
+@pytest.mark.parametrize("chains, limit", [((1, 1), 3.0), ((3, 3), 3.0), ((3, 16), 3.0), ((4, 4), 4.90), ((4, 16), 3.47), ((8, 8), 3.64), ((16, 16), 3.27)])
+def test_limit_of_slope_depends_on_number_of_chains(chains, limit):
+    there, back = _works(2, 7.5, chains=16, each=50)
+    found = CrooksTest(there[:chains[0]], back[:chains[1]], 298.15)
+    for off, obeyed in ((limit - 0.03, True), (limit + 0.03, False)):
+        for sign in (-1.0, 1.0):
+            found.slope = 1.0 + sign * off * found.slopeSD
+            assert found.obeyed is obeyed
+
+
+def test_correct_switch_is_rarely_called_wrong():
+    # With a limit of three errors, 1.2 % of these tests would call the switch wrong.
+    seeds = np.random.default_rng(11).integers(2**31, size=400)
+    assert [CrooksTest(*_works(int(seed), 9.0, chains=4, each=10), 298.15).obeyed for seed in seeds].count(False) <= 2
+
+
+def test_wrong_slope_is_found_with_default_numbers():
+    # Both distributions are so wide that the slope is 0.5.
+    generator, width = np.random.default_rng(12), math.sqrt(2.0 * 2.0 * 7.5 * _RT)
+    found = [CrooksTest([generator.normal(-372.5, width, 12) for _ in range(16)], [generator.normal(387.5, width, 12) for _ in range(16)], 298.15) for _ in range(40)]
+    assert np.mean([one.slope for one in found]) == pytest.approx(0.5, abs=0.03)
+    assert [one.obeyed for one in found].count(False) >= 38
 
 
 def test_accepted_per_ns_accounts_for_simulation_time():
