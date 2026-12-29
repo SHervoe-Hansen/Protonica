@@ -158,14 +158,27 @@ def test_cuda_campaign_command_calibrates_and_validates(tmp_path, capsys):
 
 def test_cuda_switch_obeys_crooks_theorem():
     """Check the switch in both directions at constant pressure, 10 ps long. The slope is 1 within
-    an error of some tenths."""
+    an error of some tenths.
+
+    The backbone and the side chain are held, because the free energy depends on the conformation. A
+    test as short as this one could otherwise call a correct switch wrong."""
     from protonica.calibration import crooksTest
     simulation = buildSolvatedModelCompound(
         app.PDBFile(os.path.join(_ROOT, "protonica", "data", "pdbs", "ACE-CYS-NME.pdb")), CpHForceField(_XML), extraForcefieldFiles=["tip3p.xml"],
-        pressure=1.0 * u.bar, equilibrationSteps=25000, engine=NCMCEngine(perturbationSteps=100), platform=CUDA)
+        pressure=1.0 * u.bar, engine=NCMCEngine(perturbationSteps=100), platform=CUDA)
+    before, residue, after = [{atom.name: atom.index for atom in one.atoms()} for one in list(simulation.topology.residues())[:3]]
+    hold = mm.CustomTorsionForce("100*(1 - cos(theta - target))")
+    hold.addPerTorsionParameter("target")
+    for atoms, target in (((before["C"], residue["N"], residue["CA"], residue["C"]), -75), ((residue["N"], residue["CA"], residue["C"], after["N"]), 145),
+                          ((residue["N"], residue["CA"], residue["CB"], residue["SG"]), -65)):
+        hold.addTorsion(*atoms, [math.radians(target)])
+    simulation.system.addForce(hold)
+    simulation.context.reinitialize(preserveState=True)
+    simulation.step(25000)
     works = crooksTest(simulation, 0, 1, chains=8, numSamples=5, sampleInterval=1000, equilibrationSteps=10000)
     works.printReport()
-    assert works.numFailed == 0 and works.obeyed is not False and abs(works.deltaG + 382.0) < 6.0
+    # In this conformation, the free energy is -383.6 kJ/mol. In the trans rotamer it is -377.1.
+    assert works.numFailed == 0 and works.obeyed is not False and abs(works.deltaG + 383.6) < 4.0
 
 
 def test_cuda_failed_switch_is_counted():

@@ -231,10 +231,9 @@ frames.
 The `freeze` setting does not affect what is sampled. $\Delta G_\text{ref}$ is a thermodynamic quantity. It
 comes from BAR calculations with alchemical $\lambda$ windows on a model compound, and not from a switch (see
 {doc}`calibration`). It therefore does not depend on this setting, and you do not need a new calibration for
-another choice. The setting only changes the efficiency of the switch. It affects how far from reversible the
-switch runs, and therefore how much work it dissipates and how often it is accepted. You can confirm a
-calibration in the same way with every setting. Titrate the model compound at `pH = pKa` and check that it is
-50 % protonated.
+another choice. The setting only changes the efficiency of the switch. It affects how much work the switch
+dissipates, and therefore how often it is accepted. You can confirm a calibration in the same way with every
+setting. Titrate the model compound at `pH = pKa` and check that it is 50 % protonated.
 
 Holding atoms fixed protects the *proposal* of a move, and not the switch itself. The nonequilibrium
 construction is exact no matter which atoms are fixed. A proton transfer, however, needs some of them fixed. The
@@ -296,7 +295,7 @@ The length is the product of the two numbers, which have different effects:
 With `propagationSteps=0` the switch is instantaneous, and nothing relaxes.
 
 To find out what a longer switch would gain in your own system, see {doc}`testing-the-switch`. That page also
-shows how to test whether a switch meets the assumptions of the acceptance criterion.
+shows how to test a switch with Crooks' theorem.
 
 The acceptance rate of {meth}`~protonica.cphsimulation.CpHSimulation.getTitrationStatistics` is the first number
 to look at. {ref}`The guide to a run <what-a-sweep-costs>` describes which values to expect. Sometimes the rate

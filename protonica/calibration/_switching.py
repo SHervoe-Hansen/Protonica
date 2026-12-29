@@ -1,9 +1,8 @@
 """
 Test nonequilibrium switches and compare their efficiency.
 
-The function :func:`crooksTest` checks whether a switch fulfills the assumptions of the acceptance
-criterion. The function :func:`scanSwitch` compares several switches, to find the most efficient
-one.
+The function :func:`crooksTest` tests a switch with Crooks' theorem. The function :func:`scanSwitch`
+compares several switches, to find the most efficient one.
 """
 import contextlib
 import glob
@@ -48,10 +47,12 @@ class CrooksTest:
 
     ``RT ln(P_forward(W) / P_reverse(-W)) = W - deltaG``
 
-    The acceptance criterion is based on this relation. If the left side is plotted against ``W``,
-    it has to be a line of slope 1. Another slope means that a switch does not start from
-    equilibrium, or that it is not reversible. The populations of a run are then wrong, whatever its
-    reference energies are.
+    If the left side is plotted against ``W``, it has to be a line of slope 1. Another slope has one
+    of two reasons. Either the switch is not time-reversible, and the populations of a run are then
+    wrong, whatever its reference energies are. Or the switches of the test did not start from
+    equilibrium, for example because the molecule had different conformations in the two directions.
+    In this case the switch can be right, because the acceptance of a move does not need a start
+    from equilibrium.
 
     A slope of 1 is necessary, but it is not sufficient. Each switch of the test is taken back, so
     the test does not show what a run does after it has accepted a switch.
@@ -141,8 +142,8 @@ class CrooksTest:
         If there are only a few chains, this error is a rough guess. The jackknife is then repeated
         with about ten pieces of the chains, and the larger of the two errors is used.
 
-        The work values of one chain are not independent, because its water and its rotamers take
-        nanoseconds to change.
+        The work values of one chain are not independent, because a rotamer can last longer than the
+        chain.
         """
         errors = [np.full(5, math.nan)]
         if min(len(self.forward), len(self.reverse)) >= 2:
@@ -171,9 +172,10 @@ class CrooksTest:
 
         The error is estimated from the scatter between the chains. If there are only a few of them,
         the error is itself uncertain, so the limit depends on their number. It is 3.3 standard
-        errors with 16 chains in each direction, 3.6 with 8 and 4.9 with 4. A correct switch then
-        fails in less than one test in 200. With fewer than four chains, the error comes from pieces
-        of the chains, and the limit is three standard errors.
+        errors with 16 chains in each direction, 3.6 with 8 and 4.9 with 4. If the switches start
+        from equilibrium, a correct switch then fails in less than one test in 200. With fewer than
+        four chains, the error comes from pieces of the chains, and the limit is three standard
+        errors.
 
         The value is ``None`` if the work values of the two directions do not overlap enough to
         decide this. A correct switch can be too short for the test.
@@ -218,9 +220,9 @@ class CrooksTest:
         print(f"\n━━━ Crooks' theorem, {sum(map(len, self.forward))} forward and {sum(map(len, self.reverse))} "
               "reverse switches ━━━", file=file)
         verdict = (("the work values of the two directions hardly overlap, use a longer switch or more switches" if self.obeyed is None else
-                      ("NOT 1, because the switch does not start from equilibrium or is not reversible" if not self.obeyed else
+                      ("NOT 1, because the switch is not time-reversible or did not start from equilibrium" if not self.obeyed else
                          ("differs from 1 by more than its error, use more switches" if abs(self.slope - 1.0) > 2.0 * self.slopeSD else
-                            ("1, as expected" if self.slopeSD <= 0.15 else
+                            ("1 within its error" if self.slopeSD <= 0.15 else
                                "1 within a large error, use more switches")))))
         slope = "--" if self.obeyed is None else f"{self.slope:.2f} ± {self.slopeSD:.2f}"
         if math.isfinite(self.deltaG):
@@ -252,8 +254,9 @@ class CrooksTest:
         Read the work values from one file, or combine those from several files.
 
         Several files can come from several jobs that have tested the same switch. Each job then
-        counts as one chain, because its own chains followed one another. The jobs can start from
-        different structures of one molecule, each in its own box.
+        counts as one chain, because its own chains followed one another. Each job can have its own
+        box. However, all jobs have to sample the same conformations of the molecule. Otherwise the
+        slope is smaller than 1, although the switch is right.
 
         Parameters
         ----------
@@ -366,22 +369,20 @@ def crooksTest(simulation: "CpHSimulation", protonatedState: int, deprotonatedSt
     """
     Test the switch of a simulation by running it between two protonation states in both directions.
 
-    The acceptance criterion assumes that the switch is reversible and that it starts from
-    equilibrium. If this is true, the work values obey Crooks' theorem (:class:`CrooksTest`). The
-    slope is then 1, and the free energy is the one that :func:`chargingFreeEnergyMBAR` gives for
-    the same two states. Use this test for a new switch or a new force field. It is also useful for
-    a system in which something other than the solvent has to follow the charge, such as a side
-    chain or a metal ion. The test makes no moves, so the pH and the reference energies do not
-    matter.
+    The acceptance criterion needs a switch that is time-reversible. If the switches also start from
+    equilibrium, their work values obey Crooks' theorem (:class:`CrooksTest`). The slope is then 1,
+    and the free energy is the one that :func:`chargingFreeEnergyMBAR` gives for the same two
+    states. Use this test for a new switch or a new force field. The test makes no moves, so the pH
+    and the reference energies do not matter.
 
     Each chain starts with new velocities and runs ``equilibrationSteps`` in the state in which the
     switch starts. After that, it runs one switch after every ``sampleInterval`` steps. The chains
-    follow one another, alternately forward and reverse. Their scatter therefore does not include
-    motions that take longer than this equilibration, such as a side chain that turns once in some
-    nanoseconds. For such a system, run the test in several jobs that start from different
-    structures, and combine the results with :meth:`CrooksTest.load`. With the default settings and
-    a switch of 40 ps, the test takes 22 ns of dynamics. This is 20 minutes on a recent GPU for a
-    model compound.
+    follow one another, alternately forward and reverse, so each of them starts from a conformation
+    of the other state. If the molecule changes its conformation more slowly than the equilibration
+    takes, the slope can differ from 1 although the switch is right. Use a model compound for this
+    reason, and hold its backbone and its side chain with a restraint. The guide shows this for a
+    cysteine. With the default settings and a switch of 40 ps, the test takes 22 ns of dynamics.
+    This is 20 minutes on a recent GPU for a model compound.
 
     At the end, the simulation is restored to its previous state. A second call therefore starts
     from the same configuration and with the same velocities, so its results are not independent of
@@ -402,14 +403,15 @@ def crooksTest(simulation: "CpHSimulation", protonatedState: int, deprotonatedSt
         The number of chains in each direction. The error is calculated from the scatter between
         them.
     numSamples : int, default=12
-        The number of switches in each chain.
+        The number of switches in each chain. With the default settings, the error of the slope is
+        about 0.1. Four times as many switches halve it.
     sampleInterval : int, default=5000
         The number of steps of dynamics before each switch.
     equilibrationSteps : int, default=50000
         The number of steps of dynamics at the start of each chain. After these steps, the solvent
-        and everything else that follows the charge has to be in equilibrium with the state. If the
-        slope is below or above 1, and a longer equilibration brings it back to 1, the equilibration
-        was too short.
+        and everything else that follows the charge has to be in equilibrium with the state. If a
+        longer equilibration brings a wrong slope back to 1, the switch is right, and the
+        equilibration was too short.
     progress : callable, optional
         A function that is called as ``progress(done, total)`` after each switch, for example
         ``lambda done, total: print(done, "of", total, flush=True)``.

@@ -51,14 +51,14 @@ def test_switch_breaking_crooks_theorem_is_detected(capsys):
     found = CrooksTest(*_works(1, 7.5, wider=0.5, each=100), 298.15)
     assert not found.obeyed and abs(found.slope - 1.0) > 0.3
     found.printReport()
-    assert "NOT 1, because the switch does not start from equilibrium" in capsys.readouterr().out
+    assert "NOT 1, because the switch is not time-reversible or did not start from equilibrium" in capsys.readouterr().out
 
 
 def test_crooks_report_is_printed(capsys):
     found = CrooksTest(*_works(2, 7.5, each=50), 298.15 * u.kelvin, 40.0 * u.picosecond)
     found.printReport()
     printed = capsys.readouterr().out
-    assert "400 forward and 400 reverse switches" in printed and "1, as expected" in printed and "The error comes from only" not in printed
+    assert "400 forward and 400 reverse switches" in printed and "1 within its error" in printed and "The error comes from only" not in printed
     assert f"{found.deltaG:.2f} ± {found.deltaGSD:.2f} kJ/mol" in printed
     CrooksTest(*_works(2, 7.5, each=4), 298.15).printReport()
     assert "1 within a large error, use more switches" in capsys.readouterr().out
@@ -129,7 +129,7 @@ def test_error_of_few_chains_includes_chain_spread(capsys):
 
 def test_report_flags_slope_off_by_more_than_error(capsys):
     found = CrooksTest(*_works(2, 7.5, each=50), 298.15)
-    for off, said in ((0.5, "1, as expected"), (2.5, "differs from 1 by more than its error, use more switches"),
+    for off, said in ((0.5, "1 within its error"), (2.5, "differs from 1 by more than its error, use more switches"),
                       (3.5, "differs from 1 by more than its error, use more switches"), (3.8, "NOT 1")):
         found.slope = 1.0 - off * found.slopeSD
         found.printReport()

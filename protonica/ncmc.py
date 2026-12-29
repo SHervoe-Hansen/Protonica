@@ -816,8 +816,8 @@ class NCMCEngine:
 
         The choice does not affect what is sampled. It never requires a new calibration either,
         because the reference energies come from alchemical free energy calculations on a model
-        compound and not from a switch. However, it changes how far from reversible the switch is,
-        and therefore the dissipated work and how often a switch is accepted.
+        compound and not from a switch. However, it changes how much work a switch dissipates, and
+        therefore how often it is accepted.
 
         The dynamics between the moves always move every atom. After an accepted move, the atoms
         that are not held fixed stay where the switch has moved them, although the clock of the

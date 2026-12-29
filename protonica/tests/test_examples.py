@@ -293,6 +293,38 @@ def test_replica_readme_commands_match_script():
     assert len(readme) == 3 and sorted(readme) == sorted(script)
 
 
+@pytest.mark.slow
+def test_crooks_example_of_guide_runs(tmp_path, monkeypatch, capsys):
+    # Only the size of the box and the numbers of steps are reduced.
+    code = re.search(r"```python\n(.*?)```", _text("docs", "guide", "testing-the-switch.md"), re.S)[1]
+    for whole, reduced in {
+            "import DATA_DIR, CpHForceField": "import DATA_DIR, CpHForceField, NCMCEngine",
+            "pressure=1.0*bar)": "pressure=1.0*bar, padding=0.9, nonbondedCutoff=0.7,\n    engine=NCMCEngine(perturbationSteps=2, propagationSteps=2))",
+            "step(50000)": "step(1000)",
+            "crooksTest(simulation, protonated, deprotonated)":
+                "crooksTest(simulation, protonated, deprotonated, chains=2, numSamples=2, sampleInterval=2, equilibrationSteps=2)"}.items():
+        assert code.count(whole) == 1, whole
+        code = code.replace(whole, reduced)
+    monkeypatch.chdir(tmp_path)
+    names = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        exec(code, names)
+    assert "Crooks' theorem, 4 forward and 4 reverse switches" in capsys.readouterr().out
+    # The restraint holds the right angles near their targets.
+    simulation, hold = names["simulation"], names["hold"]
+    atoms = list(simulation.topology.atoms())
+    x = simulation.context.getState(getPositions=True).getPositions(asNumpy=True)._value
+    held = {}
+    for k in range(hold.getNumTorsions()):
+        *four, (target,) = hold.getTorsionParameters(k)
+        a, b, c = np.diff(x[four], axis=0)
+        angle = math.atan2(np.linalg.norm(b) * a.dot(np.cross(b, c)), np.cross(a, b).dot(np.cross(b, c)))
+        held[" ".join(atoms[i].name for i in four)] = round(math.degrees(target))
+        assert abs(math.degrees(math.remainder(angle - target, 2 * math.pi))) < 45.0
+    assert held == {"C N CA C": -75, "N CA C N": 145, "N CA CB SG": -65}
+
+
 @pytest.mark.parametrize("page", ["miyabi-g.md", "squid.md"])
 def test_machine_page_edits_match_replica_script(page):
     # The test jobs on these pages shorten the script with sed, which gives no message if a line is

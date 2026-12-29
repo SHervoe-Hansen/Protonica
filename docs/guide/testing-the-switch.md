@@ -1,17 +1,19 @@
 # Testing the switch
 
 A change of a protonation state is a nonequilibrium switch, and the work of this switch decides whether the
-change is accepted ({doc}`../theory/ncmc-switching`). The acceptance criterion assumes that each switch starts
-from equilibrium and that it is reversible. If one of these assumptions is not true, the populations of a run
+change is accepted ({doc}`../theory/ncmc-switching`). This is exact if the switch is time-reversible. A switch
+that starts from the end point with reversed velocities then runs back on the same path. A fast switch can be
+time-reversible too, although it dissipates work. If a switch is not time-reversible, the populations of a run
 are wrong, and nothing in the run shows it.
 
-The default switch was tested in this way for the residues of amber10 in TIP3P water. Repeat the test if you
-change something that it depends on:
+The default switch was tested in the way that is described here ({ref}`the results <the-default-switch>`).
+Repeat the test if you change something that it depends on:
 
-- You use an engine or an integrator with other settings.
-- You use a force field of your own.
-- Your site is next to something that follows the charge more slowly than water does. This can be a metal ion or
-  a side chain that has to turn.
+- You use an engine, an integrator or constraints with other settings.
+- You use a force field or a residue of your own.
+
+Make this test with a model compound, even if you want to titrate a protein. The switch is the same, and the
+slow motions of a protein would disturb the test.
 
 ## Crooks' theorem
 
@@ -26,6 +28,8 @@ so the left side, plotted against the work, is a line of slope 1. It crosses zer
 between the two states. {func}`~protonica.calibration.crooksTest` makes this test for two states of a site:
 
 ```python
+from math import radians
+from openmm import CustomTorsionForce
 from openmm.app import PDBFile
 from openmm.unit import bar
 from protonica import DATA_DIR, CpHForceField
@@ -34,8 +38,22 @@ from protonica.calibration import (buildSolvatedModelCompound, channelEdges,
 
 simulation = buildSolvatedModelCompound(
     PDBFile(str(DATA_DIR / "pdbs" / "ACE-CYS-NME.pdb")),
-    CpHForceField("amber10-constph.xml", "tip3p.xml"),
-    pressure=1.0*bar, equilibrationSteps=50000)      # relax the box first
+    CpHForceField("amber10-constph.xml", "tip3p.xml"), pressure=1.0*bar)
+
+# Hold the backbone and the side chain in a common conformation.
+before, residue, after = [{atom.name: atom.index for atom in one.atoms()}
+                          for one in list(simulation.topology.residues())[:3]]
+hold = CustomTorsionForce("100*(1 - cos(theta - target))")    # in kJ/mol
+hold.addPerTorsionParameter("target")
+for atoms, target in (
+        ((before["C"], residue["N"], residue["CA"], residue["C"]), -75),    # phi
+        ((residue["N"], residue["CA"], residue["C"], after["N"]), 145),     # psi
+        ((residue["N"], residue["CA"], residue["CB"], residue["SG"]), -65)):  # chi1
+    hold.addTorsion(*atoms, [radians(target)])
+simulation.system.addForce(hold)
+simulation.context.reinitialize(preserveState=True)
+simulation.step(50000)             # relax the box and the compound
+
 edges, side = channelEdges(simulation.titrationSites[0], "default")
 protonated, deprotonated = edges[0]
 works = crooksTest(simulation, protonated, deprotonated)
@@ -43,9 +61,13 @@ works.printReport()
 works.plot("crooks.png")
 ```
 
-You can use any simulation with an NCMC engine, including that of a protein. Its box must have relaxed at
-constant pressure. Otherwise the free energy belongs to a different density than that of the table. The test
-makes no moves, so the pH and the reference energies do not matter.
+To test your own engine, pass it to `buildSolvatedModelCompound` with `engine=`, and use the time step and the
+constraints of your run (`timestep=`, `constraints=`). For another residue, change the name of the structure and
+the angles of the side chain. An aspartate, for example, has the angles N-CA-CB-CG and CA-CB-CG-OD1. The values
+that we used for all residues are in the {ref}`last section <the-default-switch>`.
+
+The box must have relaxed at constant pressure. Otherwise the free energy belongs to a different density than
+that of the table. The test makes no moves, so the pH and the reference energies do not matter.
 
 At the end, the simulation is restored to the state that it had before. A second call would therefore start from
 the same configuration. To get more switches, use more chains (`chains=`), or run some dynamics between two
@@ -57,7 +79,7 @@ charge ($-120.94$ kJ/mol):
 
 ```text
 ━━━ Crooks' theorem, 1600 forward and 1600 reverse switches ━━━
-  slope                   1.03 ± 0.03   1, as expected
+  slope                   1.03 ± 0.03   1 within its error
   free energy          -120.92 ± 0.12 kJ/mol
   dissipated              8.15 forward, 10.77 reverse (kJ/mol)
   accepted                17.0 ± 0.5 % where both states are equally likely
@@ -70,17 +92,51 @@ charge ($-120.94$ kJ/mol):
 The work values of both directions, compared with the theorem. The line has a slope of 1. It is not fitted, so the points have to lie on it.
 ```
 
-**The slope** has to be 1 within its error. The report says so, and it takes into account that an error from a
-few chains is itself uncertain (`works.obeyed`). The slope is calculated with a logistic regression of the
-direction on the work, and not with a line through the points of the figure. A fit to histograms gives 0.7 to
-0.9 even if the work values obey the theorem.
+**The slope** has to be 1 within its error. It is calculated with a logistic regression of the direction on the
+work, and not with a line through the points of the figure. A fit to histograms gives 0.7 to 0.9 even if the
+work values obey the theorem.
+
+**The error** comes from the scatter between the chains. By default there are 16 chains in each direction, and
+the error is about 0.1. The report says that the slope is not 1 if the difference is larger than can be expected
+from so few chains (`works.obeyed`). The default settings find a switch with a slope of 0.6 in 95 % of all
+tests, but one with a slope of 0.8 only in 20 %. With four times as many switches (`numSamples=48`), the second
+number is 85 %.
 
 **The free energy** has to agree with the result of {func}`~protonica.calibration.chargingFreeEnergyMBAR` for
-the same two states. This function never runs a switch. For a channel with one pair of states, its result is the
+the same simulation and the same two states. This function never runs a switch. In the example, the result
+belongs to one conformation. Without the restraint, and for a channel with one pair of states, it is the
 reference energy of the table.
 
-The next figure shows the same switch when it starts too early, one step after the charge was changed. The free
-energy is wrong by 15 kJ/mol, and its error does not show this. The slope does:
+A slope of 1 is necessary, but it is not sufficient. Each switch of the test is taken back, so the test cannot
+show what a run does after it has accepted a switch. If you use a propagator of your own, also check that a
+short switch of up to 0.5 ps leads back to its starting point when it runs backwards
+({doc}`../theory/ncmc-detailed-balance`). A long switch does not lead back even if it is right, because the
+rounding errors grow ({doc}`../theory/finite-precision`).
+
+## If the slope is not 1
+
+There are two possible reasons, and only one of them is a fault of the switch.
+
+**The switches did not start from equilibrium.** The theorem needs this, but the acceptance of a move does not.
+Each chain begins with 0.1 ns of dynamics after the state has changed. This is enough for the water, but not
+always for the molecule. The free energy of the deprotonation depends on the conformation. For the capped
+cysteine, it differs by 3 to 7 kJ/mol between the rotamers of the side chain and the regions of the backbone,
+and each of them lasts for 0.1 ns or longer. If the two directions visit different conformations, the slope can
+be far from 1. Without the restraint, nine runs with 100 to 250 switches in each direction gave slopes between
+0.63 and 1.55. With the restraint, ten runs with 100 switches gave slopes between 0.83 and 1.27, and one common
+slope for all ten is 1.07 ± 0.04.
+
+If you do not know the slow motions of your compound, raise `equilibrationSteps`. A slope that then returns to 1
+shows that something needs this long to follow the charge. The switch is right, but a run has to be long
+compared with this time.
+
+**The switch is not time-reversible.** The slope then stays wrong, however long the equilibration is. The reason
+can be a propagator of your own, which must also preserve the volume of phase space, or constraints that are
+solved too loosely.
+
+The next figure shows an extreme example of the first case. The switch is the same as in the figure above, but
+it starts one step after the charge was changed. The free energy is wrong by 15 kJ/mol, and its error does not
+show this. The slope does:
 
 ```{figure} ../_static/crooks-too-early.png
 :alt: The same picture with points on a line that is much flatter than slope 1
@@ -89,21 +145,16 @@ energy is wrong by 15 kJ/mol, and its error does not show this. The slope does:
 Switches that do not start from equilibrium.
 ```
 
-If the slope is not 1, first raise `equilibrationSteps`. If the slope then returns to 1, something in your
-system needs this long to follow the charge. The switch itself is right, but a run has to be long compared with
-this time. If the slope stays wrong, the switch itself is probably not reversible. The reason can be a
-propagator of your own, or constraints that are solved too loosely.
+## Several jobs
 
-A slope of 1 is necessary, but it is not sufficient. Each switch of the test is taken back, so the test cannot
-show what a run does after it has accepted a switch. If you use a propagator of your own, also check that a
-switch that runs backwards leads back to its starting point ({doc}`../theory/ncmc-detailed-balance`).
+The chains of one call follow one another in one trajectory, so their scatter does not include slower motions.
+For a better error, run the test in several jobs with the same restraint. Each job writes its work values with
+`works.save("crooks_1.npz")`. `CrooksTest.load("crooks_*.npz")` then combines them and treats each job as one
+chain.
 
-The error is calculated from the scatter between chains. By default there are 16 chains in each direction.
-They follow one another in one trajectory, and each of them starts with 0.1 ns of equilibration. The error
-therefore does not include slower motions, such as a side chain that turns once in some nanoseconds or a metal
-ion that changes its shell. If your system has such motions, run the test in several jobs that start from
-different structures. Each job writes its work values with `works.save("crooks_1.npz")`.
-`CrooksTest.load("crooks_*.npz")` then combines them and treats each job as one chain.
+Combine only jobs that have the same conformation. The free energy depends on the conformation, so the slope of
+the combined work values is too small, even if each job alone gives 1. For the cysteine, the runs in two
+rotamers gave 1.11 ± 0.06 and 1.02 ± 0.07, but together they gave 0.57 ± 0.08.
 
 ## How long a switch should be
 
@@ -155,3 +206,29 @@ pass them: `scanSwitch(..., titrationInterval=1000, numSites=18)`.
 If a switch dissipates almost nothing, all of its work values are similar and say little about the slope. In
 this case, look at the error of the slope. If the time step is too long, a switch can become unstable. Both
 functions count such a switch as rejected and report how many there were. A real run ends at the first of them.
+
+(the-default-switch)=
+## The default switch
+
+The default switch of 40 ps passes the test for the six titratable residues of both force fields. Each residue
+was capped and held at $\phi = -75°$, $\psi = 145°$ and in a common rotamer of its side chain (Lovell et al.,
+*Proteins* **40**, 389, 2000). Each slope comes from at least 400 switches in each direction, in four or more
+independent runs on a GH200:
+
+| Residue | Side chain | amber10 in TIP3P | ff19SB in OPC |
+|---|---|---|---|
+| Aspartate | −65°, −15° | 1.01 ± 0.09 | 1.12 ± 0.08 |
+| Cysteine | −65° | 1.11 ± 0.06 | 1.01 ± 0.05 |
+| Glutamate | −65°, 180°, −10° | 1.07 ± 0.07 | 0.96 ± 0.06 |
+| Histidine | −65°, −70° | 0.98 ± 0.08 | 0.89 ± 0.05 |
+| Lysine | −65°, 180°, 180°, 180° | 1.01 ± 0.08 | 1.00 ± 0.07 |
+| Tyrosine | −65°, −85° | 1.06 ± 0.09 | 0.99 ± 0.08 |
+
+The angles of the side chain start with N-CA-CB-CG (N-CA-CB-SG for cysteine) and follow the chain. The last atom
+is OD1 for aspartate, OE1 for glutamate, ND1 for histidine, NZ for lysine and CD1 for tyrosine. The histidine
+loses the proton at NE2. The acids have one proton with four possible positions, and they lose it from the first
+of them (state 1).
+
+One common slope for all 50 runs is 1.02 ± 0.02. OPC water moves more slowly than TIP3P water, so the same
+switch dissipates about twice as much work in ff19SB. Where both states are equally likely, 30 to 45 % of its
+switches were accepted. In amber10, it was 48 to 60 %.
