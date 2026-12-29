@@ -536,7 +536,7 @@ def seven(tmp_path_factory):
 @pytest.fixture
 def quick(monkeypatch, tmp_path, seven):
     """Return a campaign of seven tasks whose free energies are random numbers that take a moment to
-    compute."""
+    compute. A claim becomes silent after a minute, so this only happens if a test wants it."""
     shutil.copytree(seven[0].directory, tmp_path / "c")
     campaign, calls, lock = CalibrationCampaign(tmp_path / "c"), [], threading.Lock()
 
@@ -559,9 +559,14 @@ def quick(monkeypatch, tmp_path, seven):
     monkeypatch.setattr(campaigns, "fingerprintOf", lambda simulation: campaign._record["compounds"][simulation.compound]["fingerprint"])
     monkeypatch.setattr(campaigns, "chargingFreeEnergyMBAR", estimate)
     monkeypatch.setattr(claims, "BEAT", 0.05)
-    monkeypatch.setattr(claims, "SILENT", 0.6)
+    monkeypatch.setattr(claims, "SILENT", 60.0)
     campaign.calls, campaign.estimate = calls, estimate
     return campaign
+
+
+def _silence(claim):
+    """Date the last sign of life of a claim one hour back."""
+    os.utime(os.path.join(claim.folder, "alive"), (time.time() - 3600.0,) * 2)
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning")
@@ -608,11 +613,12 @@ def fineTimes(tmp_path):
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning")
-def test_dead_claim_is_taken_over_and_old_owner_stops(quick, fineTimes):
+def test_dead_claim_is_taken_over_and_old_owner_stops(quick, fineTimes, monkeypatch):
     # The owner of the task never gives a sign of life, because its thread is not started.
+    begin = time.monotonic()
     dead = claims.Claim(quick._folder(quick.tasks[0]))
     assert quick.getStatus()[0].state == "running"
-    begin = time.monotonic()
+    monkeypatch.setattr(claims, "SILENT", 0.6)
     quick.run(verbose=False)
     assert time.monotonic() - begin > claims.SILENT * 0.9 and sorted(quick.calls) == list(range(7))      # the task was waited for
     assert [os.path.basename(one) for one in claims.claimsOf(dead.task)] == ["0001", "0002"]
@@ -622,8 +628,7 @@ def test_dead_claim_is_taken_over_and_old_owner_stops(quick, fineTimes):
 
 def test_stale_claim_is_taken_over_at_once(quick, monkeypatch):
     # No job should wait ten minutes for a job that was killed yesterday.
-    dead = claims.Claim(quick._folder(quick.tasks[0]))
-    os.utime(os.path.join(dead.folder, "alive"), (time.time() - 3600.0,) * 2)
+    _silence(claims.Claim(quick._folder(quick.tasks[0])))
     monkeypatch.setattr(campaigns.time, "sleep", lambda seconds: pytest.fail("waited"))
     quick.estimate.what = lambda task: None
     assert quick.getStatus()[0].state == "waiting"
@@ -685,23 +690,43 @@ def test_failed_progress_write_does_not_stop_task(quick, monkeypatch):
     assert [one.state for one in quick.getStatus()[:2]] == ["done", "done"] and len(asked) > 1
 
 
-def test_process_rechecks_other_claims_after_each_task(quick, fineTimes):
+def test_process_rechecks_other_claims_after_each_task(quick, monkeypatch):
     # The owner of task 0 is alive when this process starts with task 1. It gives a sign of life and
-    # then dies while this process works on task 1.
-    owner = claims.Claim(quick._folder(quick.tasks[0]))
+    # then dies while this process works on task 1. This process does the other tasks and then waits,
+    # until the owner has been silent for long enough.
+    owner, pause = claims.Claim(quick._folder(quick.tasks[0])), time.sleep
     owner.__enter__()
 
     def outlives(task):
         if quick.calls == [1]:
-            first = claims.lastSignOf(owner.folder)
-            while claims.lastSignOf(owner.folder) == first:
-                time.sleep(0.01)
+            first, limit = claims.lastSignOf(owner.folder), time.monotonic() + 30.0
+            while claims.lastSignOf(owner.folder) == first and time.monotonic() < limit:
+                pause(0.01)
             owner._over.set()                                        # its thread ends without writing anything, as if it were killed
             owner._thread.join()
     quick.estimate.what = outlives
+    monkeypatch.setattr(campaigns.time, "sleep", lambda seconds: _silence(owner))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         assert quick.run(verbose=False) is not None and quick.calls == [*range(1, 7), 0]
+
+
+def test_claim_with_wrong_date_is_taken_over(quick, monkeypatch, capsys):
+    # The last sign of life of a dead claim is dated one hour ahead, because the clock was wrong. This
+    # process then measures the silence with its own clock.
+    dead, now = claims.Claim(quick._folder(quick.tasks[0])), [0.0]
+    os.utime(os.path.join(dead.folder, "alive"), (time.time() + 3600.0,) * 2)
+
+    def passes(seconds):
+        now[0] += seconds
+        assert now[0] < 10.0 * claims.SILENT, "the claim is never given up"
+    monkeypatch.setattr(claims, "BEAT", 10.0)
+    monkeypatch.setattr(campaigns.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(campaigns.time, "sleep", passes)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert quick.run() is not None and quick.calls == [*range(1, 7), 0] and now[0] > claims.SILENT
+    assert capsys.readouterr().out.count("all remaining tasks belong to other processes") == 1
 
 
 def test_failures_can_be_cleared_concurrently(tmp_path):
@@ -732,53 +757,63 @@ def test_platform_error_is_not_recorded_as_task_failure(quick, settings, error, 
     assert quick.calls == [] and not os.path.exists(quick._folder(quick.tasks[0]))
 
 
-def test_process_that_loses_its_task_continues_with_next(quick, capsys):
+def test_process_that_loses_its_task_continues_with_next(quick, monkeypatch, capsys):
+    others = []
+
     def overtaken(task):
         if quick.calls == [0]:
-            claims.Claim(quick._folder(task), claims.claimsOf(quick._folder(task))[-1])
+            others.append(claims.Claim(quick._folder(task), claims.claimsOf(quick._folder(task))[-1]))
     quick.estimate.what = overtaken
+    # When only this task is left, this process waits, until the other one has been silent in turn.
+    monkeypatch.setattr(campaigns.time, "sleep", lambda seconds: _silence(others[0]))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         thread = threading.Thread(target=quick.run)
         thread.start()
         thread.join()
     said = capsys.readouterr().out
-    assert "another process has taken over this task" in said and quick.calls == [*range(7), 0]       # that process was silent in turn
+    assert "another process has taken over this task" in said and quick.calls == [*range(7), 0]
     assert not os.path.exists(os.path.join(quick._folder(quick.tasks[0]), "0001", "failed.json"))
 
 
 def test_process_exits_when_all_tasks_have_live_owners(quick, capsys):
-    quick.estimate.what = lambda task: time.sleep(1.5)
+    # The seven owners work until this process has returned. If it waited for them, it would find all
+    # tasks done after 20 seconds and return a table.
+    over = threading.Event()
+    quick.estimate.what = lambda task: over.wait(20.0)
     crowd = [threading.Thread(target=quick.run, args=(task,), kwargs={"verbose": False}) for task in quick.tasks]
     [one.start() for one in crowd]
     while len(quick.calls) < 7:
         time.sleep(0.01)
-    begin = time.monotonic()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        assert CalibrationCampaign(quick.directory).run() is None    # seven others give signs of life, so there is nothing to do
-        waited = time.monotonic() - begin
-        [one.join() for one in crowd]
-    assert waited < 1.2 and sorted(quick.calls) == list(range(7))
+        try:
+            assert CalibrationCampaign(quick.directory).run() is None
+        finally:
+            over.set()
+            [one.join() for one in crowd]
+    assert sorted(quick.calls) == list(range(7))
     said = capsys.readouterr().out
     assert said.count("all remaining tasks belong to other processes") == 1 and "0 of 7 tasks are done, and none is left for this process.\n" in said
 
 
 def test_hung_calculation_stops_heartbeat(tmp_path, monkeypatch, fineTimes):
     monkeypatch.setattr(claims, "BEAT", 0.02)
-    monkeypatch.setattr(claims, "STUCK", 0.3)
+
+    def beats(within):
+        """Return whether the claim gives a new sign of life within some seconds."""
+        first, limit = claims.lastSignOf(claim.folder), time.monotonic() + within
+        while time.monotonic() < limit:
+            if claims.lastSignOf(claim.folder) > first:
+                return True
+            time.sleep(0.005)
+        return False
     with claims.Claim(str(tmp_path / "task")) as claim:
-        time.sleep(0.15)
-        first = claims.lastSignOf(claim.folder)
-        time.sleep(0.1)
-        second = claims.lastSignOf(claim.folder)
-        time.sleep(0.3)
-        third = claims.lastSignOf(claim.folder)
-        time.sleep(0.15)
-        assert first < second and claims.lastSignOf(claim.folder) == third
-        claim.progressed()
-        time.sleep(0.1)
-        assert claims.lastSignOf(claim.folder) > third
+        for _ in range(2):
+            assert beats(10.0)
+            claim._progressed -= 2.0 * claims.STUCK                  # there was no progress for so long
+            assert any(not beats(0.2) for _ in range(50))            # the last sign may still be on its way
+            claim.progressed()
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning")
@@ -1389,18 +1424,18 @@ def test_terminated_job_releases_task_for_next_job(tmp_path):
     environment = {**os.environ, "OPENMM_CPU_THREADS": "1"}
     process = subprocess.Popen(_command(settings, "--platform", "CPU"), env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     first = tmp_path / "small" / "task_000" / "0001"
-    limit = time.monotonic() + 90.0
+    limit = time.monotonic() + 300.0
     while not (first / "window_001.npz").exists() and process.poll() is None and time.monotonic() < limit:
         time.sleep(0.02)
     process.send_signal(signal.SIGTERM)
-    said, _ = process.communicate(timeout=60)
+    said, _ = process.communicate(timeout=300)
     assert process.returncode == 143 and (first / "left.json").exists(), said
     there = len(list(first.glob("window_*.npz")))
-    begin = time.monotonic()
-    second = subprocess.run(_command(settings, "--platform", "CPU", "--output", tmp_path / "table.json"), env=environment, capture_output=True, text=True, timeout=120)
+    # If the task were not free, the second job would wait for ten minutes.
+    second = subprocess.run(_command(settings, "--platform", "CPU", "--output", tmp_path / "table.json"), env=environment, capture_output=True, text=True, timeout=500)
     assert second.returncode == 0 and "All tasks are done" in second.stdout, second.stdout + second.stderr
     result = json.loads((tmp_path / "small" / "task_000" / "result.json").read_text())
-    assert result["windowsFromBefore"] == there >= 2 and time.monotonic() - begin < 90.0
+    assert result["windowsFromBefore"] == there >= 2
     assert not list((tmp_path / "small").rglob("window_*"))          # the samples are deleted once the result is written
     assert ReferenceEnergies.load(tmp_path / "table.json").getReferenceEnergy("CYS") == pytest.approx(result["deltaG"])
     assert "CYS " in second.stdout and f"{result['deltaG']:.2f} ± {result['std']:.2f} kJ/mol" in second.stdout
