@@ -110,7 +110,9 @@ def buildSolvatedModelCompound(
     minimize : bool, default=True
         Whether to minimize the energy after the system has been built.
     minimizeIterations : int, default=0
-        ``maxIterations`` for the minimizer. ``0`` minimizes until convergence.
+        ``maxIterations`` for the minimizer. ``0`` minimizes until convergence. Do not set a small
+        limit with OpenMM 8.4. Its minimizer can then stop without an error and leave the structure
+        as it was.
     pressure : openmm.unit.Quantity or float, optional
         The pressure (a bare number is in bar) of a ``MonteCarloBarostat``, which is added to the
         System before the Context is built. With ``None`` (the default) the box keeps the density

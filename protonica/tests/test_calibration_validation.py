@@ -281,10 +281,11 @@ def test_channel_validation_exposes_deviation_and_note():
 @pytest.mark.slow
 def test_a_compound_is_titrated_in_explicit_water():
     # This run is too short for a pKa. It checks that everything works together, with the engine and
-    # the moves of a real run. After only 50 iterations of the minimizer, the forces on the compound
-    # can still be so large that the run fails for some random numbers.
+    # the moves of a real run. The energy is minimized until it converges, as in a real run. With only
+    # a few iterations, the minimizer of OpenMM 8.4 can give up without an error and put the atoms back
+    # where they were. Two hydrogens of the histidine are then too close, and the run fails.
     from protonica.ncmc import NCMCEngine
     found = validateReferenceEnergies({"HIS": _COMPOUNDS["HIS"]}, _FILES, None, CalibrationProtocol(validationIterations=6, validationMDSteps=4),
-                                      solvation={**_BOX, "minimize": True, "minimizeIterations": 200,
+                                      solvation={**_BOX, "minimize": True, "minimizeIterations": 0,
                                                  "engine": NCMCEngine(perturbationSteps=5, propagationSteps=2)}, verbose=False, **_CPU)
     assert [one.channel for one in found] == ["HD1", "HE2"] and all(one.numSamples <= 6 for one in found)
