@@ -23,7 +23,8 @@ solvent. It needs Python 3.11 or newer and OpenMM 8.4 or newer. It contains:
 
 The following is still missing or not known yet:
 
-- ff19SB has been calibrated and checked with model compounds, but no protein has been titrated with it so far.
+- ff19SB has been calibrated and checked with model compounds, but only one protein has been titrated with it so
+  far. This is lysozyme, in the example for pH replica exchange.
 - To titrate a ligand or another molecule of your own, you have to write its protonation states and charges into
   the XML file of the force field yourself.
 - The box of a run becomes charged when protons are bound or released. A co-ion that keeps the box neutral is

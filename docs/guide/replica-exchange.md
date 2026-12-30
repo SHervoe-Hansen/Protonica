@@ -121,7 +121,8 @@ protonica analyze "replica_*.pro" --out-prefix my_protein
 ```
 
 The example script runs lysozyme in this way. With one job of 12 hours on eight GPUs, the pKa values have an
-RMSE of 0.7 units compared with experiment. The README of the example contains the values.
+RMSE of 0.7 units compared with experiment. The README of the example contains the values, and also those of a
+run with ff19SB.
 
 The swap acceptance decreases if the spacing of the ladder or the number of titrating sites increases. In the
 example, it is lowest between pH 3 and 5 of the ladder, where most of the acids titrate, with 8 to 9 %. If the

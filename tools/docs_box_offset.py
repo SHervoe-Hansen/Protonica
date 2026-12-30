@@ -2,8 +2,9 @@
 Draw the figure of the guide that shows the offset of a protein's box.
 
 The figure is docs/_static/box-offset.png. Its numbers come from simulations of lysozyme in truncated
-octahedra with 0.8 to 3.5 nm of padding (50 ns each, with the protein held in its shape), in amber10
-with TIP3P and in ff19SB with OPC. Run the script with::
+octahedra with 0.8 to 3.5 nm of padding, in amber10 with TIP3P and in ff19SB with OPC. The protein was
+held in its shape. The potential comes from 50 ns for each box, and each free energy of a
+deprotonation from 24 windows with 150 ns in total. Run the script with::
 
     PYTHONPATH=. python tools/docs_box_offset.py
 """
@@ -38,6 +39,12 @@ BOXES = {
     "opc": ((0.8, 137.8, 29.123, 33.262, -11.26, 0.12), (1.0, 154.1, 29.572, 33.265, -10.06, 0.12), (1.5, 200.1, 30.415, 33.267, -7.63, 0.12),
             (2.5, 310.4, 31.425, 33.265, -5.07, 0.11), (3.5, 459.6, 32.024, 33.265, -3.36, 0.09)),
 }
+# The free energy of the deprotonation of Asp 101 and His 15 (proton HE2) in the same boxes, in kJ/mol.
+# The estimator gives errors of 0.08 to 0.15 for these values. Their scatter about the lines is 0.1 to 0.3.
+ENERGIES = {
+    "tip3p": {"Asp 101": (-145.65, -146.50, -148.64, -151.88, -153.01), "His 15": (-75.97, -77.21, -79.37, -82.61, -84.19)},
+    "opc": {"Asp 101": (-89.89, -91.03, -93.05, -96.00, -97.43), "His 15": (-80.43, -82.03, -83.71, -86.88, -88.39)},
+}
 TABLES = {"tip3p": "amber10_tip3p/charge_accumulation.json", "opc": "ff19sb_opc/charge_accumulation.json"}
 
 NAVY, BLUE, LIGHT_BLUE, ORANGE = "#123f75", "#257de0", "#4a90e6", "#d9730d"
@@ -45,20 +52,34 @@ INK, GRAY, FAINT = "#191919", "#666666", "#dcdcdc"
 
 
 def offsets(water, paddings=None):
-    """Return the offset by the formula, the measured offset and its error, in pH units.
+    """Return the offset by the formula and the one that follows from the mean potential of the water,
+    in pH units.
 
     Both are relative to the boxes of the calibration, which contain almost only water. The potential
     of the water in these boxes is calculated with the formula. If ``paddings`` are given, return
     only the offset by the formula, for boxes with these paddings (nm)."""
     perWater, calibration = WATER_POTENTIALS[water], ReferenceEnergies.load(TABLES[water]).waterDensity
-    padding, volume, n, bulk, found, error = np.array(BOXES[water]).T
+    padding, volume, n, bulk, found, _ = np.array(BOXES[water]).T
     if paddings is not None:
         # The width of a box grows in proportion to the padding, and the protein takes the place of
         # the same number of water molecules in every box.
         width = np.polynomial.Polynomial.fit(padding, np.cbrt(volume), 1)
         n = bulk.mean() - np.mean((bulk - n) * volume) / width(paddings)**3
         return perWater * (calibration - n) / RT_LN10
-    return perWater * (calibration - n) / RT_LN10, (-found - perWater * (bulk - calibration)) / RT_LN10, error / RT_LN10
+    return perWater * (calibration - n) / RT_LN10, (-found - perWater * (bulk - calibration)) / RT_LN10
+
+
+def offsetsFromEnergies(water, site):
+    """Return the offset that follows from the free energies of a site, in pH units, and the slope of
+    the free energies against 1/V in kJ/mol nm^3.
+
+    The free energy in an infinite box is the end of the line through the free energies. The offset is
+    relative to the boxes of the calibration, as in :func:`offsets`."""
+    _, volume, _, bulk, _, _ = np.array(BOXES[water]).T
+    energies = np.array(ENERGIES[water][site])
+    slope, infinite = np.polyfit(1.0 / volume, energies, 1)
+    calibration = WATER_POTENTIALS[water] * (bulk.mean() - ReferenceEnergies.load(TABLES[water]).waterDensity)
+    return (energies - infinite - calibration) / RT_LN10, slope
 
 
 def draw():
@@ -87,16 +108,19 @@ def draw():
     for water, color, name in (("tip3p", BLUE, "amber10 in TIP3P"), ("opc", ORANGE, "ff19SB in OPC")):
         line = np.linspace(0.75, 3.6, 200)
         right.plot(line, offsets(water, line), color=color, linewidth=1.8)
-        _, measured, _ = offsets(water)
-        right.plot([box[0] for box in BOXES[water]], measured, "o", markersize=7.5, color=color, markeredgecolor="white", markeredgewidth=0.9, label=name)
+        right.plot([], [], "s", markersize=7.5, color=color, label=name)
+        for site, marker, aside in (("Asp 101", "o", -0.045), ("His 15", "^", 0.045)):         # side by side, because the values are nearly the same
+            right.plot([box[0] + aside for box in BOXES[water]], offsetsFromEnergies(water, site)[0], marker, markersize=7.5, color=color,
+                       markeredgecolor="white", markeredgewidth=0.9)
     right.text(0.66, 0.03, "with a co-ion, it should be zero", ha="left", va="bottom", fontsize=8, color=GRAY)
     right.set(xlim=(0.6, 3.7), ylim=(-0.12, 2.0), yticks=(0.0, 0.5, 1.0, 1.5, 2.0))
     right.set_xlabel("padding (nm)", fontsize=8, color=INK)
     right.set_ylabel("all pKa values are too high by", fontsize=8, color=INK)
     right.set_title("The offset of the pKa values", loc="left", fontsize=9, fontweight="bold", color=INK)
-    right.plot([], [], "o", markersize=7.5, color=GRAY, markeredgecolor="white", markeredgewidth=0.9, label="measured")
+    right.plot([], [], "o", markersize=7.5, color=GRAY, markeredgecolor="white", markeredgewidth=0.9, label="measured for Asp 101")
+    right.plot([], [], "^", markersize=7.5, color=GRAY, markeredgecolor="white", markeredgewidth=0.9, label="measured for His 15")
     right.plot([], [], color=GRAY, linewidth=1.8, label="formula")
-    right.legend(loc="upper right", frameon=False, fontsize=8, labelcolor=INK, handletextpad=0.5, handlelength=1.4, borderaxespad=0.3)
+    right.legend(loc="upper right", frameon=True, facecolor="white", edgecolor="none", framealpha=1.0, fontsize=8, labelcolor=INK, handletextpad=0.5, handlelength=1.4, borderaxespad=0.3)
 
     for panel in (left, right):
         panel.grid(color=FAINT, linewidth=0.8)
@@ -109,6 +133,9 @@ def draw():
 
 if __name__ == "__main__":
     for water, boxes in BOXES.items():
-        for box, formula, measured, error in zip(boxes, *offsets(water)):
-            print(f"{water}, {box[0]:g} nm of padding: formula {formula:.2f}, measured {measured:.2f} ± {error:.2f}")
+        found = {site: offsetsFromEnergies(water, site) for site in ENERGIES[water]}
+        for k, (box, formula, potential) in enumerate(zip(boxes, *offsets(water))):
+            print(f"{water}, {box[0]:g} nm of padding: formula {formula:.2f}, potential {potential:.2f}, "
+                  + ", ".join(f"{site} {offset[k]:.2f}" for site, (offset, _) in found.items()))
+        print(f"{water}: slope against 1/V " + ", ".join(f"{site} {slope:.0f}" for site, (_, slope) in found.items()) + " kJ/mol nm^3")
     draw().savefig(STATIC / "box-offset.png", dpi=150, facecolor="white")

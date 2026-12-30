@@ -15,8 +15,13 @@ model:
 ff19SB is the newer of the two. Its authors made it for OPC water, and its chain ends can titrate. The examples
 use amber10 with TIP3P, and the constant-pH residues of Amber were made for this combination. The
 {doc}`hybrid engine <hybrid-solvent>` needs amber10. This force field is also the faster of the two, because a
-TIP3P water has three particles and an OPC water has four. ff19SB has been calibrated and checked with model
-compounds, but no protein has been titrated with it so far.
+TIP3P water has three particles and an OPC water has four.
+
+ff19SB has been calibrated and checked with model compounds, but only one protein has been titrated with it so
+far. This is lysozyme, in the example for {doc}`pH replica exchange <replica-exchange>`. Compared with
+experiment, its pKa values have an RMSE of 1.0 unit with ff19SB and of 0.7 units with amber10. Both runs were
+short, and the correction for the box leaves a different error in each water. The runs therefore do not show
+which force field is better.
 
 Arginine does not titrate with either of them. Its pKa is near 14, so it is charged at every pH at which
 proteins are studied.
@@ -109,7 +114,7 @@ were also compared with the released ones, which come from ACE-X-NME in a smalle
 Two effects have not been measured. The first is how much the values of the termini depend on the neighboring
 residue ({doc}`../theory/ff19sb-parameters`). The second is how strongly the CMAP map, which switches with the
 state, ties aspartate, glutamate and cysteine to the conformation of their own backbone. The effect of the box
-of a protein is known, and the analysis corrects for it ({ref}`protein-box-offset`).
+of a protein is known to about 0.2 units in OPC, and the analysis corrects for it ({ref}`protein-box-offset`).
 
 ## Which combinations are possible
 

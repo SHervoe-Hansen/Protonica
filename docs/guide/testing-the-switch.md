@@ -232,3 +232,8 @@ of them (state 1).
 One common slope for all 50 runs is 1.02 ± 0.02. OPC water moves more slowly than TIP3P water, so the same
 switch dissipates about twice as much work in ff19SB. Where both states are equally likely, 30 to 45 % of its
 switches were accepted. In amber10, it was 48 to 60 %.
+
+The residues of amber10 were also tested without the restraint, with 1600 switches of each residue in each
+direction. The common slope is then 0.95 ± 0.03. It is slightly below 1, probably because of the slow
+conformations. The free energies agree with those of the calibration to within 0.5 kJ/mol, which is less than
+0.1 pKa units. The calibration never runs a switch, so this is an independent test of both.

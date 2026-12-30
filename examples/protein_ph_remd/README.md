@@ -107,28 +107,58 @@ replica made from one end of the ladder to the other and back. The page on repli
 
 ## What to expect
 
-The table shows the pKa values from one job, with 622 sweeps of every replica on eight GH200 GPUs:
+The table shows the pKa values from one job on eight GH200 GPUs, with 622 sweeps of every replica. The column
+for ff19SB comes from the same script with another force field (see below), in one job of 16 hours with 889
+sweeps.
 
-| site    | Protonica | experiment |
-|---------|-----------|------------|
-| Glu 7   | 2.9 ± 0.2 | 2.6        |
-| His 15  | 3.9 ± 0.3 | 5.5        |
-| Asp 18  | 2.3 ± 0.1 | 2.8        |
-| Glu 35  | 6.6 ± 0.4 | 6.1        |
-| Asp 48  | 1.7 ± 0.4 | 1.4        |
-| Asp 52  | 4.8 ± 0.4 | 3.6        |
-| Asp 66  | 1.5 ± 0.3 | 1.2        |
-| Asp 87  | 2.0 ± 0.1 | 2.2        |
-| Asp 101 | 3.7 ± 0.1 | 4.5        |
-| Asp 119 | 3.5 ± 0.2 | 3.5        |
+| site    | amber10 in TIP3P | ff19SB in OPC | experiment |
+|---------|------------------|---------------|------------|
+| Glu 7   | 2.9 ± 0.2        | 3.3 ± 0.2     | 2.6        |
+| His 15  | 3.9 ± 0.3        | 4.2 ± 0.1     | 5.5        |
+| Asp 18  | 2.3 ± 0.1        | 2.4 ± 0.2     | 2.8        |
+| Glu 35  | 6.6 ± 0.4        | 4.8 ± 0.6     | 6.1        |
+| Asp 48  | 1.7 ± 0.4        | 1.5 ± 0.3     | 1.4        |
+| Asp 52  | 4.8 ± 0.4        | 5.3 ± 0.3     | 3.6        |
+| Asp 66  | 1.5 ± 0.3        | −0.2 ± 0.4    | 1.2        |
+| Asp 87  | 2.0 ± 0.1        | 2.3 ± 0.5     | 2.2        |
+| Asp 101 | 3.7 ± 0.1        | 4.9 ± 0.6     | 4.5        |
+| Asp 119 | 3.5 ± 0.2        | 3.4 ± 0.2     | 3.5        |
 
-The RMSE compared with experiment is 0.7 pKa units. The largest errors are those of His 15, which is too acidic,
-and of Asp 52, which is too basic. For His 15 we also calculated the free energy without any switches, with the
-protein held in its crystal structure. This gives a pKa of about 4 as well, so the switches are not the reason.
-It can be the force field, or the run may be too short for this residue. The experimental values were measured
-by NMR (Webb et al., *Proteins* 2011, **79**, 685).
+The experimental values were measured by NMR (Webb et al., *Proteins* 2011, **79**, 685). Compared with them,
+the RMSE is 0.7 pKa units with amber10 and 1.0 with ff19SB. In both force fields, His 15 is too acidic and Asp
+52 is too basic. For His 15 in amber10 we also calculated the free energy without any switches, with the protein
+held in its crystal structure. This gives a pKa of about 4 as well, so the switches are not the reason. It can
+be the force field, or the run may be too short for this residue.
 
-The run is too short for converged values. Most of the acids titrate in the replicas between pH 3 and 5 of the
-ladder, and only 8 to 9 % of the swaps are accepted there. Only one of the replicas therefore went over the
-whole ladder and back. For your own protein, continue the run with more jobs, and add pH values in the range in
-which most of its sites titrate.
+Both runs are too short for converged values. With amber10, most of the acids titrate in the replicas between pH
+3 and 5 of the ladder, and only 8 to 9 % of the swaps are accepted there. Only one of the replicas therefore
+went over the whole ladder and back. With ff19SB, none of them did.
+
+In both runs, some sites rarely changed their state. With amber10, Glu 35, Asp 48 and Asp 66 changed it 12 to 25
+times in all replicas together. With ff19SB, Glu 35, Asp 48, Asp 52, Asp 66 and Asp 101 changed it 8 to 24
+times. The pKa values of these sites are uncertain by more than the errors in the table.
+
+The table also contains the error of the correction for the box. With 1 nm of padding, the values are still too
+high by 0.35 to 0.45 units in TIP3P and too low by 0.18 units in OPC (see `docs/guide/net-charge.md`). With the
+measured offsets, the RMSE is 0.8 to 0.9 with amber10 and 1.0 with ff19SB. The runs therefore do not show which
+force field is better for lysozyme.
+
+For your own protein, continue the run with more jobs, and add pH values in the range in which most of its sites
+titrate.
+
+## With ff19SB
+
+To run the example with ff19SB, change two lines of the script. The first one names the files of the force
+field, and the second one the water:
+
+```python
+forcefield = CpHForceField("ff19SB-constph.xml", "amber19/opc.xml")
+...
+    modeller.addSolvent(forcefield, model="opc", padding=1.0*nanometers, boxShape="octahedron",
+                        ionicStrength=0.1*molar)
+```
+
+Fewer switches are accepted in OPC water than in TIP3P (3.7 % instead of 6.5 % in these runs), so give the run
+more time. For the run in the table, `jobTime` was 16 hours. The time limit in the queue has to be longer as
+well. The offset of the box is 1.54 pH units with ff19SB. The ladder from 1 to 8 therefore covers the range from
+about −0.5 to 6.5.

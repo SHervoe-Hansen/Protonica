@@ -97,5 +97,5 @@ to make.
 
 The `examples/` folder has two complete scripts for lysozyme. One makes a separate run at each pH
 (`examples/anniversary_hewl/`), and the other uses {doc}`pH replica exchange <guide/replica-exchange>`
-(`examples/protein_ph_remd/`). In the box of a protein, the pKa values are too high by a known amount, and the
-analysis corrects them for it (see {ref}`protein-box-offset`).
+(`examples/protein_ph_remd/`). In the box of a protein, the pKa values are too high, and the analysis corrects
+most of this error (see {ref}`protein-box-offset`).

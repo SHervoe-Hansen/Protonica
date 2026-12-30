@@ -62,14 +62,16 @@ cube with 1.2 nm of padding, the numbers are 30.4 molecules and 0.7 units. The o
 the box grows. In a box with twice the volume, about 40 % of it is left.
 
 ```{figure} ../_static/box-offset.png
-:alt: Two panels. On the left, the mean potential against the distance from the protein, in a box with 1 nm of padding and in one with 3.5 nm. It is high inside the protein and below zero in the water, at -9.4 kJ/mol in the small box and at -3.2 in the large one. On the right, the offset of the pKa values against the padding. It falls from about 1.6 units at 0.8 nm to 0.3 units at 3.5 nm.
+:alt: Two panels. On the left, the mean potential against the distance from the protein, in a box with 1 nm of padding and in one with 3.5 nm. It is high inside the protein and below zero in the water, at -9.4 kJ/mol in the small box and at -3.2 in the large one. On the right, the offset of the pKa values against the padding, for an acid and a base in two force fields. All of them fall from about 1.7 units at 0.8 nm to 0.3 units at 3.5 nm. The line of the formula is below the points in TIP3P and slightly above them in OPC.
 :width: 100%
 :name: box-offset-figure
 
 Lysozyme in boxes of different size. Left: the mean potential in TIP3P, by the distance from the protein. It is
 high inside the protein, and its mean over the box is zero, so it is below zero in the water. The smaller the
-box, the lower it is. Right: the offset of the pKa values that follows from this. The points were measured in
-simulations, and the lines show the formula of this section. Both are relative to the boxes of the calibration.
+box, the lower it is. Right: the offset of the pKa values that follows from this. The points come from the free
+energies of an acid (Asp 101) and a base (His 15), and the lines show the formula of this section. Both are
+relative to the boxes of the calibration. The points of the two residues are drawn side by side, and their
+statistical errors are about as large as the symbols.
 ```
 
 **The analysis corrects for the offset.** A {class}`~protonica.reporters.ProtonationReporter` writes the offset
@@ -138,26 +140,33 @@ With 1 nm of padding, it lowers the pKa values of the acids of lysozyme by 0.9 a
 
 The formula is only the leading term. It leaves out the charges of the protein, the orientation of the water at
 its surface, and the size of the box. To see how much this is, we placed lysozyme into truncated octahedra with
-0.8 to 3.5 nm of padding and held it in its shape.
+0.8 to 3.5 nm of padding and held it in its shape. In each of these five boxes, we calculated the free energy of
+the deprotonation of an acid (Asp 101) and of a base (His 15), once in amber10 with TIP3P and once in ff19SB
+with OPC.
 
-**An acid and a base move together.** In amber10 and TIP3P, we calculated the free energy of the deprotonation
-of an acid (Asp 101) and of a base (His 15) with 1.0 and with 2.5 nm of padding. In the smaller box, both are
-5.4 kJ/mol higher, which corresponds to 0.94 pKa units. The formula gives 4.0 kJ/mol. After the correction, the
-two boxes therefore still differ by 0.24 units.
+**An acid and a base move together.** The smaller the box, the more both deprotonations cost. Between 3.5 and
+0.8 nm of padding, the free energy rises by 7.4 kJ/mol for the acid and by 8.2 kJ/mol for the base in TIP3P. In
+OPC, it rises by 7.5 and 8.0 kJ/mol. All of these free energies lie on straight lines against $1/V$ to within
+0.3 kJ/mol, where $V$ is the volume of the box. Where a line reaches $1/V = 0$, it gives the free energy in an
+infinite box. The [figure above](box-offset-figure) shows the offsets that follow from this.
 
-**The size of the offset.** The offset can also be measured in the frames of a run. It is the mean potential of
-the water far from the protein, which would be zero in a box that contains only water. The
-[figure above](box-offset-figure) compares it with the formula. The boxes of the calibration have a small offset
-of their own. It was not measured but calculated with the formula, and it is subtracted from all values.
+**The size of the offset.** With 1 nm of padding, the pKa values in TIP3P are too high by 1.49 units for the
+acid and by 1.59 units for the base, and the formula gives 1.14. After the correction, they are therefore still
+too high by 0.35 to 0.45 units. In OPC, both are too high by 1.36 units, and the formula gives 1.54. After the
+correction, they are too low by 0.18 units. The statistical errors of these offsets are 0.04 to 0.08 units. A
+larger box reduces what the correction leaves. In the five boxes, this is 0.1 to 0.5 units in TIP3P and at most
+0.2 units in OPC. We have tested only one protein, so the correction does not include these errors.
 
-The measured offset is nearly the same in both water models. With 1 nm of padding, it is 1.39 pKa units in TIP3P
-and 1.42 in OPC, and the formula gives 1.14 and 1.54. After the correction, the pKa values of lysozyme are
-therefore still too high by 0.25 units in TIP3P. In OPC they are too low by 0.12 units, which is not more than
-the uncertainty of the small boxes. The free energies above suggest that the error in TIP3P is somewhat larger,
-because the measured potential explains only 0.10 of the 0.24 units between the two boxes.
+**The cause of the offset.** The offset can also be measured in the frames of a run. It is the mean potential
+of the water far from the protein, which would be zero in a box that contains only water. With 1 nm of padding,
+this gives 1.39 units in TIP3P and 1.42 units in OPC. In OPC, this agrees with the free energies within the
+errors. In TIP3P, it is lower by 0.1 units for the acid and by 0.2 units for the base. The potential of the
+water therefore explains most of the offset.
 
-A larger box reduces all of these errors. We have tested only one protein, so the correction does not include
-them.
+The boxes of the calibration have a small offset of their own, 0.25 units in TIP3P and 0.34 units in OPC. It was
+not measured but calculated with the formula, and it is subtracted from all offsets on this page. For two small
+compounds, the formula is wrong by 0.1 and 0.3 units (see below). The errors that remain after the correction
+are uncertain by about as much, and they can differ between acids and bases.
 
 **Small compounds.** The effect of the size was also measured for two model compounds, between boxes of 2.3 nm,
 as in the calibration, and boxes of 6 nm. In the larger box, the reference energy of cysteine is 1.6 kJ/mol

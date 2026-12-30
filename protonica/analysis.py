@@ -1118,7 +1118,7 @@ class TitrationCurves:
                   f"  samples the protein at {shown}.", file=file)
         elif self._shifted:
             print(f"\n  Corrected for the simulation box, in which a run at pH x samples the protein at {shown}. The errors do not\n"
-                  f"  include the error of the correction, which is about 0.1 to 0.3.", file=file)
+                  f"  include the error of the correction, which is about 0.1 to 0.5.", file=file)
 
     def printFractions(self, file=None) -> None:
         """Print the protonated fraction of every site at every pH.

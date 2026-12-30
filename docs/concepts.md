@@ -91,8 +91,8 @@ energy that belongs to the force field and the water of the run, and enough samp
   box. A run shows how often each state occurs. It does not show how fast a proton comes and goes, or on which
   path.
 - **The charge of the proton.** The box gains or loses a charge with every proton, and no ion compensates for
-  it. In the box of a protein, this shifts all pKa values by a known amount, and the analysis corrects them for
-  it ({ref}`protein-box-offset`).
+  it. In the box of a protein, this raises all pKa values by about the same amount. The analysis corrects them
+  for it, and an error of 0.1 to 0.5 units remains ({ref}`protein-box-offset`).
 - **Errors of the force field, and motions that are too slow for the run.** The pKa of a residue in a protein
-  can be wrong by one unit. If it depends on a slow motion, you need long runs or
+  can be wrong by more than one unit. If it depends on a slow motion, you need long runs or
   {doc}`replica exchange <guide/replica-exchange>`.
