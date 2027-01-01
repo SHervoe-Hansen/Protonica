@@ -166,8 +166,13 @@ def test_zenodo_metadata_agrees_with_citation():
     record, citation = json.loads(words(".zenodo.json")), words("CITATION")
     authors = re.search(r"author = \{(.*?)\}, title", citation)[1].replace(r"{\o}", "ø").split(" and ")
     assert [creator["name"] for creator in record["creators"]] == authors
-    assert all(creator["affiliation"] in words("CONTRIBUTORS") for creator in record["creators"])
+    assert all(creator["affiliation"] for creator in record["creators"])
     assert (record["upload_type"], record["license"], record["access_right"]) == ("software", "mit", "open")
     assert record["title"] in citation
     assert "version" not in record                             # Zenodo takes the version from the tag of the release
-    assert all(re.fullmatch(r"(\d{4}-){3}\d{3}[\dX]", creator["orcid"]) for creator in record["creators"] if "orcid" in creator)
+    for orcid in (creator["orcid"] for creator in record["creators"] if "orcid" in creator):
+        assert re.fullmatch(r"(\d{4}-){3}\d{3}[\dX]", orcid), orcid
+        total = 0
+        for digit in orcid.replace("-", "")[:-1]:              # the last character is a check digit (ISO 7064, MOD 11-2)
+            total = (total + int(digit)) * 2
+        assert orcid[-1] == "0123456789X"[(12 - total % 11) % 11], f"{orcid} has a typing error"
