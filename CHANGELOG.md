@@ -3,6 +3,10 @@
 Until version 1.0, names, defaults and file formats may change from one release to the next. The changes that
 you have to make in your scripts are listed first under each version.
 
+## 0.10.0 (not released yet)
+
+No changes yet.
+
 ## 0.9.0 (January 2027)
 
 This is the first public release. Protonica runs constant-pH molecular dynamics with OpenMM, in explicit
