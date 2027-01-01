@@ -1,186 +1,125 @@
 """
-run_ph_remd.py -- titrate a protein over a range of pH with pH replica exchange.
+Titrate a protein over a range of pH values with pH replica exchange.
 
-Hen egg-white lysozyme (PDB 3LZT), set up as Swails, York and Roitberg did for Amber
-(J. Chem. Theory Comput. 2014, 10, 1341): its seven Asp, two Glu and His 15 titrate, in TIP3P with
-Na+/Cl-, at twelve pH values from -3 to 8. One replica runs per MPI rank, one rank per GPU; between
-titration sweeps, replicas at neighbouring pH try to swap their pH, so a conformation reached at one
-pH carries its sampling to the others. Launch it with one rank per pH value:
+The protein is hen egg-white lysozyme (PDB 3LZT). The seven Asp, the two Glu and His 15 titrate in
+TIP3P water with 0.1 M NaCl, at eight pH values.
 
-    mpirun -n 12 python run_ph_remd.py
+Each pH has one replica, which runs on its own MPI rank and its own GPU. After every titration
+sweep, the replicas at neighboring pH values try to swap their pH. A conformation that was reached
+at one pH therefore also contributes to the sampling at the others. Start one rank for each pH. Run
+the script through mpi4py, so that an error on one rank ends all of them::
 
-and afterwards turn the replica logs into titration curves and pKa:
+    mpirun -n 8 python -m mpi4py run_ph_remd.py
 
-    python -m protonica.analysis "protonation_data_replica_*.pro" --out-prefix hewl
+A job runs for the time that is set below (jobTime). To continue the run, submit the same script
+again in the same folder. It starts where the last job stopped, or from the files that were saved
+last if that job was killed. The output files of a job have its number in their names, for example
+job1_replica_0.pro. These commands analyze the run::
 
-Each replica also writes a trajectory, in which the pH changes with every accepted swap. Sort the
-frames into one trajectory for each pH (to be loaded with solvated.pdb, which the run writes), and see
-how well the replicas moved along the ladder, with:
+    protonica analyze "job*_replica_*.pro" --out-prefix hewl        # titration curves and pKa values
+    protonica exchanges exchange.log                                # how well the replicas mixed
+    protonica demux "job1_replica_*.xtc" --out-prefix job1_pH_      # one trajectory for each pH
 
-    python -m protonica.demux "trajectory_replica_*.xtc"
-    python -m protonica.replica_exchange exchange.log
-
-On one GH200 per replica, the defaults below (116 ns of equilibration, 150 ns of exchange) take about
-20 hours, and give an RMSE of about 1.1 pKa against experiment, close to the paper's 0.9 with Amber.
-For a first try, cut EQUILIBRATION_NS and PRODUCTION_NS by a factor of ten.
+In a sweep, every site draws a new protonation state. If this is not the current one, a switch of 40
+ps is attempted. With ten sites, this happens about seven times in a sweep. On one GH200 GPU per
+replica, a sweep takes about 67 seconds, so the 12 hours of a job are enough for about 620 sweeps.
+For a first test, use a tenth of both times.
 """
+from os.path import exists
+from sys import exit
+from time import monotonic
+
+from mpi4py import MPI
+from openmm import *
+from openmm.app import *
+from openmm.unit import *
+from protonica import *
 
 # ============================ EDIT ME ============================
-PH_LADDER = [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8]   # one replica (and MPI rank) per value
-TITRATE = {"ASP", "GLU", "HIS"}       # residue types to titrate (Swails et al.: the acids and His)
-ENGINE = "hybrid"                     # "hybrid" (Amber's explicit/GB scheme) or "ncmc"
-EQUILIBRATION_NS = 116.0              # MD in the starting protonation states, per replica
-PRODUCTION_NS = 150.0                 # constant-pH MD with pH exchanges, per replica
-MD_STEPS_PER_SWEEP = 250              # 0.5 ps of MD between titration sweeps (and swap rounds)
-FRAME_EVERY_PS = 100.0                # trajectory frames during production (None: no trajectory)
-SALT_M = 0.1                          # NaCl added on top of the neutralizing ions
-GPUS_PER_NODE = None                  # GPUs per node: set it to refuse any other number of ranks per node
+ladder = [1, 2, 3, 4, 5, 6, 7, 8]       # pH values, one for each replica (and each MPI rank)
+titrated = ["ASP", "GLU", "HIS"]        # residue types that titrate
+jobTime = 12*hours                      # how long a job runs, some minutes less than its time limit in the queue
+equilibrationTime = 10*nanoseconds      # dynamics before the exchange, which has to fit into the first job
+titrationInterval = 5000                # steps between two titration sweeps, each with a round of swaps (10 ps)
+frameInterval = 5000                    # steps between two frames of a trajectory (10 ps)
+gpusPerNode = None                      # set to the GPUs per node to stop a run with more or fewer ranks on a node
 # =================================================================
-
-import os
-import sys
-
-import openmm as mm
-from openmm import app
-from openmm import unit as u
-
-# Make the Protonica package importable straight from a source checkout (no `pip install` needed).
-_HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(os.path.dirname(_HERE)))
-
-from mpi4py import MPI                                            # noqa: E402
-
-from protonica import DATA_DIR                                    # noqa: E402
-from protonica.cphforcefield import CpHForceField                 # noqa: E402
-from protonica.cphsimulation import CpHSimulation                 # noqa: E402
-from protonica.hybrid import HybridGBOptions                      # noqa: E402
-from protonica.integrator import createCpHMDIntegrator            # noqa: E402
-from protonica.moves import Scheduler                             # noqa: E402
-from protonica.protonationbuilder import ProtonationBuilder, TITRATABLE_NAME_MAP  # noqa: E402
-from protonica.replica_exchange import PHReplicaExchange          # noqa: E402
-from protonica.reporters import FrameLogReporter                  # noqa: E402
+temperature = 298.15*kelvin
+timestep = 2.0*femtoseconds
+started = monotonic()
 
 comm = MPI.COMM_WORLD
-if comm.size != len(PH_LADDER):
-    sys.exit(f"Launch one MPI rank per pH value: mpirun -n {len(PH_LADDER)} python run_ph_remd.py")
 rank = comm.rank
-# One GPU per replica: the ranks sharing a node take its GPUs in the order of their node-local rank
-# (without this every rank would run on GPU 0). If the launcher already confined each rank to one GPU
-# through CUDA_VISIBLE_DEVICES, as Slurm's --gpus-per-task does, that GPU is device 0 as the rank sees it.
-node = comm.Split_type(MPI.COMM_TYPE_SHARED)
-if GPUS_PER_NODE is not None and node.size != GPUS_PER_NODE:
-    sys.exit(f"{node.size} ranks on this node ({MPI.Get_processor_name()}), but GPUS_PER_NODE = "
-             f"{GPUS_PER_NODE}: start {GPUS_PER_NODE} ranks per node")
-visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-device = "0" if visible is not None and "," not in visible else str(node.rank)
-temperature = 298.15 * u.kelvin
-_DATA = str(DATA_DIR)
+if comm.size != len(ladder):
+    exit(f"Launch one MPI rank per pH value: mpirun -n {len(ladder)} python -m mpi4py run_ph_remd.py")
+ranksHere = comm.Split_type(MPI.COMM_TYPE_SHARED).size
+if gpusPerNode not in (None, ranksHere):
+    exit(f"{ranksHere} ranks on this node ({MPI.Get_processor_name()}), but gpusPerNode = {gpusPerNode}. Start "
+         f"{gpusPerNode} ranks per node")
+platform, properties = replicaPlatform()                    # the ranks on a node take its GPUs in turn
 
+# An exchange.log in this folder means that there is a run to continue. Every job writes its own
+# files, with its number in their names.
+continued, job = exists("exchange.log"), 1
+while exists(f"job{job}_replica_0.pro"):
+    job += 1
+continued, job = comm.bcast((continued, job))
 
-def log(message):
-    print(f"[replica {rank:2d}] {message}", flush=True)
+# Prepare the structure on rank 0 and send it to the other ranks. The replicas have to be copies of
+# one system, but the ions are placed at random, so every rank would build a different one. Later
+# jobs read the structure that the first job wrote.
+forcefield = CpHForceField("amber10-constph.xml", "tip3p.xml", "ions_jc_tip3p.xml")
+modeller = None
+if rank == 0 and not continued:
+    pdb = PDBFile("3LZT.pdb")
+    modeller = CpHModeller(pdb.topology, pdb.positions)
+    modeller.delete([r for r in modeller.topology.residues() if r.name in ("HOH", "NO3", "ACT")])
+    modeller.addTitratableHydrogens(forcefield, residues=titrated, pH=5.0)      # at pH 5, all three types start charged
+    modeller.addSolvent(forcefield, model="tip3p", padding=1.0*nanometers, boxShape="octahedron",
+                        ionicStrength=0.1*molar)
+    PDBFile.writeFile(modeller.topology, modeller.positions, "solvated.pdb", keepIds=True)
+elif rank == 0:
+    pdb = PDBFile("solvated.pdb")
+    modeller = CpHModeller(pdb.topology, pdb.positions)
+    modeller.addTitratableHydrogens(forcefield, residues=titrated, pH=5.0)      # finds the sites and adds nothing
+modeller = comm.bcast(modeller)
 
+# Build the system. The reference energies were calibrated with PME and a cutoff of 1 nm, at 1 bar
+# and 298.15 K, so do not change these settings.
+system = forcefield.createSystem(modeller.topology, nonbondedMethod=PME,
+                                 nonbondedCutoff=1.0*nanometers, constraints=HBonds)
+system.addForce(MonteCarloBarostat(1.0*bar, temperature))
+integrator = LangevinMiddleIntegrator(temperature, 1.0/picosecond, timestep)
 
-# ---- The protein and its titratable sites ---------------------------------
-# Strip the crystallographic waters and ions; each alternate location keeps its first conformer.
-pdb = app.PDBFile(os.path.join(_HERE, "3LZT.pdb"))
-modeller = app.Modeller(pdb.topology, pdb.positions)
-modeller.delete([r for r in modeller.topology.residues() if r.name in ("HOH", "NO3", "ACT")])
+# Create the simulation of this replica. To change the protonation state of a site, the simulation
+# makes a switch of 40 ps. The charges of the site change step by step, while all atoms move,
+# including the water.
+sites = modeller.getTitrationSites()
+simulation = CpHSimulation(modeller.topology, system, integrator, sites, titrationInterval=titrationInterval,
+                           platform=platform, platformProperties=properties)
+where = f"GPU {properties['DeviceIndex']}" if properties else "the CPU"
+print(f"[replica {rank:2d}] job {job}: {system.getNumParticles()} atoms, {len(sites)} titratable sites, "
+      f"seed {simulation.seed}, {where} of {MPI.Get_processor_name()}", flush=True)
 
-forcefield = CpHForceField(os.path.join(_DATA, "amber10-constph.xml"))
-forcefield.loadFile("tip3p.xml")
-forcefield.loadFile(os.path.join(_DATA, "ions_jc_tip3p.xml"))   # Joung-Cheatham ions, as Amber
-
-builder = ProtonationBuilder(modeller, forcefield,
-                             hydrodef_xml=os.path.join(_DATA, "carboxylprotons.xml"))
-# findTitratableResidues lists every residue that could titrate; keep the types asked for. Each is
-# renamed to its constant-pH form (ASP -> AS4, GLU -> GL4, HIS -> HIP) and given its titratable protons.
-wanted = {TITRATABLE_NAME_MAP[name] for name in TITRATE}
-titratable = [index for index, name in builder.findTitratableResidues()
-              if TITRATABLE_NAME_MAP.get(name, name) in wanted]
-sites = builder.initializeTitrationSites(titratable)
-
-# ---- Solvate and build the System -----------------------------------------
-# A 1 nm water buffer in a truncated octahedron, neutralized, plus SALT_M of NaCl. PME electrostatics
-# with a 1 nm cutoff and a barostat at 1 bar: the conditions the shipped reference energies were
-# calibrated in, which a production run has to share for them to hold.
-solvated = app.Modeller(builder.getTopology(), builder.getPositions())
-solvated.addSolvent(forcefield, model="tip3p", padding=1.0 * u.nanometers, boxShape="octahedron",
-                    ionicStrength=SALT_M * u.molar, neutralize=True)
-system = forcefield.createSystem(solvated.topology, nonbondedMethod=app.PME,
-                                 nonbondedCutoff=1.0 * u.nanometers,
-                                 constraints=app.HBonds, rigidWater=True)
-system.addForce(mm.MonteCarloBarostat(1.0 * u.bar, temperature, 25))
-if FRAME_EVERY_PS:
-    # The frames of all replicas are later sorted into one trajectory per pH, so the copies of the
-    # system the ranks built must have the same atoms. Where the ions start differs between them;
-    # their number, and that of the waters, should not.
-    if len(set(comm.allgather(solvated.topology.getNumAtoms()))) != 1:
-        sys.exit("The replicas were built with different numbers of atoms; start the run again.")
-    if rank == 0:                                   # the structure to load the trajectories with
-        app.PDBFile.writeFile(solvated.topology, solvated.positions, "solvated.pdb")
-
-# ---- The constant-pH simulation, one per replica ---------------------------
-integrator = createCpHMDIntegrator(langevin_temperature=temperature,
-                                   langevin_friction_coefficient=1.0 / u.picoseconds,
-                                   langevin_stepsize=2.0 * u.femtoseconds)
-try:
-    platform = mm.Platform.getPlatformByName("CUDA")
-    properties, where = {"Precision": "mixed", "DeviceIndex": device}, f"GPU {device}"
-except Exception:                                   # no GPU: correct, but far too slow for production
-    platform, properties, where = mm.Platform.getPlatformByName("CPU"), {}, "the CPU"
-    log("CUDA is not available; running on the CPU platform")
-if ENGINE == "hybrid":
-    # Each move decided in Generalized Born (Amber's igb=2, saltcon 0.1 M), applied instantly, then
-    # 200 steps of solvent relaxation around the fixed protein.
-    engine_options = dict(hybrid=HybridGBOptions())
+restart = f"replica_{rank}.chk"
+if continued:
+    simulation.loadCheckpoint(restart)
 else:
-    # Nonequilibrium switches with the whole system relaxing, single-site moves only.
-    engine_options = dict(freeze=None, scheduler=Scheduler(pair_probability=0.0))
-sim = CpHSimulation(solvated.topology, system, integrator, sites, platform=platform,
-                    platform_properties=properties, **engine_options)
-sim.context.setPositions(solvated.positions)
-log(f"{system.getNumParticles()} atoms, {len(sites)} titratable sites, engine {ENGINE}, "
-    f"{where} of {MPI.Get_processor_name()}")
+    simulation.context.setPositions(modeller.positions)
+    simulation.minimizeEnergy()
+    simulation.context.setVelocitiesToTemperature(temperature)
+    simulation.step(round(equilibrationTime/timestep))      # only dynamics, because step() never titrates
+    simulation.saveCheckpoint(restart)
 
-# ---- Equilibrate in Amber's default states ---------------------------------
-# Carboxylates deprotonated, histidine doubly protonated, as the paper started.
-default_states = []
-for site in sites:
-    counts = [state.proton_count for state in site.protonation_states]
-    default_states.append(counts.index(max(counts) if site.residue_name == "HIP" else min(counts)))
-sim.protonation.setStateVector(default_states)
-sim.minimizeEnergy()
-sim.context.setVelocitiesToTemperature(temperature)
-steps_per_ns = 500_000
-sim.step(int(EQUILIBRATION_NS * steps_per_ns))
-log(f"equilibrated {EQUILIBRATION_NS:g} ns")
+# Start the exchange. Replica r starts at ladder[r], or continues at its last pH. Each replica
+# writes its protonation states and a trajectory. The FrameLogReporter also writes the pH and the
+# protonation states of every frame, which "protonica demux" needs to sort the frames.
+remd = PHReplicaExchange(simulation, ladder, exchangeLog="exchange.log", resume=continued)
+name = f"job{job}_replica_{rank}"
+simulation.reporters.append(ProtonationReporter(f"{name}.pro", titrationInterval, sync=False))
+simulation.reporters.append(FrameLogReporter(XTCReporter(f"{name}.xtc", frameInterval), f"{name}.frames.pro"))
 
-# ---- Constant-pH MD with pH replica exchange --------------------------------
-# Replica r starts at PH_LADDER[r]; after every sweep, replicas at neighbouring pH try to swap. Each
-# replica's log follows its own trajectory and records, sweep by sweep, the pH it ran at. Rank 0
-# writes which replica held which pH after every round of swaps to exchange.log.
-remd = PHReplicaExchange(sim, PH_LADDER, exchange_log="exchange.log", overwrite=True)
-sim.openProtonationLog(f"protonation_data_replica_{rank}.pro", system_name="HEWL_3LZT",
-                       ionic_strength_M=SALT_M, overwrite=True, sync=False)
-# The trajectory goes through a FrameLogReporter, which notes the step, pH and protonation states of
-# every frame in a frame log beside it: an XTC file has no place for them, and protonica.demux needs
-# the pH to sort the frames. It is attached here, once the replica has its pH.
-frame_log = None
-if FRAME_EVERY_PS:
-    trajectory = app.XTCReporter(f"trajectory_replica_{rank}.xtc",
-                                 round(FRAME_EVERY_PS * steps_per_ns / 1000))
-    frame_log = FrameLogReporter(trajectory, f"trajectory_replica_{rank}.frames.pro")
-    sim.reporters.append(frame_log)
-sweeps = int(PRODUCTION_NS * steps_per_ns / MD_STEPS_PER_SWEEP)
-remd.run(sweeps, MD_STEPS_PER_SWEEP)
-sim.closeProtonationLog()
-if frame_log is not None:
-    frame_log.close()
-remd.close()
-
-log(f"done; ends at pH {remd.pH:g}; titration acceptance {sim.acceptance_rate:.3f}")
-if rank == 0:
-    pairs = ", ".join(f"{a:g}/{b:g}: {acc:.2f}"
-                      for a, b, acc in zip(remd.ladder, remd.ladder[1:], remd.acceptance))
-    log(f"swap acceptance by neighbour pair  {pairs}")
+timeLeft = jobTime - (monotonic() - started)*seconds
+remd.runForClockTime(max(timeLeft, 0*seconds), checkpointFile=restart, checkpointInterval=1*hours)
+print(f"[replica {rank:2d}] job {job} ends at step {simulation.currentStep}, at pH {remd.pH:g}, with "
+      f"{simulation.getTitrationStatistics()}", flush=True)

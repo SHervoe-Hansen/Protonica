@@ -1,4 +1,4 @@
-# Read the Docs build configuration.
+# Build configuration for Read the Docs.
 # https://docs.readthedocs.io/en/stable/config-file/v2.html
 version: 2
 
@@ -14,7 +14,7 @@ python:
 sphinx:
   configuration: docs/conf.py
 
-# Only HTML for now (PDF needs a LaTeX toolchain). Uncomment to also build PDF/ePub:
+# Only HTML is built at the moment, because PDF needs LaTeX. Uncomment these lines to build PDF and ePub as well:
 # formats:
 #   - pdf
 #   - epub

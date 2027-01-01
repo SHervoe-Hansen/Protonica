@@ -1,0 +1,27 @@
+How to cite Protonica
+=====================
+
+There is no paper about Protonica yet. Until it is published, please cite the software:
+
+    S. Hervø-Hansen, N. Matubayasi and Y. Sun. Protonica: constant-pH molecular
+    dynamics for OpenMM. Version VERSION, YEAR.
+    https://github.com/SHervoe-Hansen/Protonica
+
+VERSION is the version that `protonica --version` prints, and YEAR is the year of its
+release. In BibTeX:
+
+    @software{Protonica,
+      author  = {Herv{\o}-Hansen, Stefan and Matubayasi, Nobuyuki and Sun, Yuming},
+      title   = {{Protonica}: constant-{pH} molecular dynamics for {OpenMM}},
+      version = {VERSION},
+      year    = {YEAR},
+      url     = {https://github.com/SHervoe-Hansen/Protonica}
+    }
+
+Please also cite OpenMM, which runs the dynamics:
+
+    P. Eastman et al. OpenMM 8: Molecular Dynamics Simulation with Machine Learning
+    Potentials. J. Phys. Chem. B 2024, 128, 109-116.
+    https://doi.org/10.1021/acs.jpcb.3c06662
+
+The documentation cites the original papers of the methods where it describes them.

@@ -1,0 +1,944 @@
+"""
+Tests of ``ReferenceEnergies``, the table of reference energies, when made in memory, read from a
+file and written back.
+
+A table holds values for the titratable protons of a residue, either one default for all of them or
+one for each. It also records what it was calibrated for. Energies are given as quantities or as
+numbers in kJ/mol and are returned as numbers in kJ/mol. The files are those in
+``protonica/data/reference_energies``. Reading one and writing it back changes nothing.
+"""
+import copy
+import io
+import json
+import math
+import os
+import subprocess
+import sys
+import warnings
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from openmm import unit as u
+
+from protonica import DATA_DIR
+from protonica.referenceenergies import ReferenceEnergies
+from protonica.tests._one_water import underALatticeSum
+from protonica.tests._site_changes import changeAtoms
+
+BUNDLED = sorted(str(path.relative_to(DATA_DIR / "reference_energies")).replace(os.sep, "/")
+                 for path in (DATA_DIR / "reference_energies").glob("*/*.json"))
+
+# The exact output for this table of the writer in the calibration module,
+# protonica.calibration.writeReferenceEnergies, at commit 3d61ab6. The class must write the same
+# characters.
+AS_THE_WRITER_WROTE_IT = """{
+  "metadata": {
+    "model": "charge_accumulation",
+    "model_description": "by hand",
+    "forcefield": "other",
+    "water_model": "tip3p",
+    "units": "kJ/mol",
+    "quantity": {
+      "symbol": "Delta G_ref(A-,i)",
+      "name": "reference deprotonation free energy (per titratable proton)",
+      "definition": "G_ref(A-) - G_ref(AH): free energy of the deprotonated model compound relative to the protonated form.",
+      "sign_convention": "A positive value means that deprotonation is unfavorable (AH is more stable than A-)."
+    },
+    "conditions": {
+      "temperature": 300.0,
+      "ionic_strength": 0.15,
+      "water_density": 32.3,
+      "units": {
+        "temperature": "K",
+        "ionic_strength": "mol/L",
+        "water_density": "nm^-3"
+      }
+    }
+  },
+  "residues": {
+    "CYS": {
+      "default": 1.5
+    },
+    "HIP": {
+      "HD1": 2.0,
+      "HE2": -3.25
+    }
+  }
+}
+"""
+
+
+def _table():
+    return ReferenceEnergies({"AS4": -160.8, "HIP": {"HD1": -79.9, "HE2": -66.6},
+                              "LIG": {"default": 3.0, "H7": 4.0}},
+                             forcefield="amber10", waterModel="tip3p", model="charge_accumulation")
+
+
+def _written(table):
+    out = io.StringIO()
+    table.save(out)
+    return out.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Files
+# ---------------------------------------------------------------------------
+
+def test_bundled_tables_exist():
+    assert "amber10_tip3p/charge_accumulation.json" in BUNDLED
+
+
+@pytest.mark.parametrize("name", BUNDLED)
+def test_bundled_table_round_trips_byte_for_byte(name, tmp_path):
+    raw = (DATA_DIR / "reference_energies" / name).read_text(encoding="utf-8")
+    table = ReferenceEnergies.load(name)
+    assert _written(table) == raw
+    path = tmp_path / "copy.json"
+    table.save(path)                                    # a path as well as an open file
+    assert path.read_text(encoding="utf-8") == raw
+    assert _written(ReferenceEnergies.load(str(path))) == raw
+    with open(path, encoding="utf-8") as handle:
+        assert _written(ReferenceEnergies.load(handle)) == raw
+    # the labels of the table are those of the file and of its folder name
+    parsed = json.loads(raw)
+    assert name.split("/")[0] == f"{table.forcefield}_{table.waterModel}"
+    assert table.model == parsed["metadata"]["model"] == name.split("/")[1][:-len(".json")]
+    assert table.description == parsed["metadata"]["model_description"]
+    assert table.temperature == parsed["metadata"]["conditions"]["temperature"]
+    assert table.ionicStrength == parsed["metadata"]["conditions"]["ionic_strength"]
+    assert table.asDict() == parsed
+
+
+def test_bundled_tables_have_expected_energies():
+    table = ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json")
+    assert table.getReferenceEnergy("AS4") == -160.82745406463746
+    assert table.getReferenceEnergy("HIP", proton="HD1") == -79.87398524343416
+    assert table.getReferenceEnergy("HIP", proton="HE2") == -66.58570105426483
+    assert (table.forcefield, table.waterModel, table.model) == ("amber10", "tip3p", "charge_accumulation")
+    assert (table.temperature, table.ionicStrength) == (298.15, 0.0)
+    hybrid = ReferenceEnergies.load("amber10_tip3p/hybrid_obc1.json")
+    assert hybrid.model == "hybrid_obc1" and hybrid.ionicStrength == 0.1
+    assert hybrid.asDict()["metadata"]["gb"]["carboxylate_radius_nm"] == 0.13
+
+
+def test_local_file_takes_precedence_over_bundled_table(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "amber10_tip3p").mkdir()
+    ReferenceEnergies({"AS4": 1.0}).save(tmp_path / "amber10_tip3p" / "charge_accumulation.json")
+    assert ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json").getReferenceEnergy("AS4") == 1.0
+    assert ReferenceEnergies.load(os.path.join("amber10_tip3p", "hybrid_obc1.json")).model == "hybrid_obc1"
+
+
+def test_unknown_table_name_is_refused_and_lists_bundled(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(FileNotFoundError) as refusal:
+        ReferenceEnergies.load("amber10_opc/charge_accumulation.json")
+    assert "amber10_opc/charge_accumulation.json" in str(refusal.value)
+    assert all(name in str(refusal.value) for name in BUNDLED)
+    assert str(tmp_path / "amber10_opc" / "charge_accumulation.json") in str(refusal.value)   # where "here" is
+    # an absolute path is used as it is, and nowhere else is searched
+    with pytest.raises(FileNotFoundError):
+        ReferenceEnergies.load(str(tmp_path / "amber10_tip3p" / "charge_accumulation.json"))
+    with pytest.raises(TypeError, match=r"a path or an open file, not from a dict \(use ReferenceEnergies\.fromDict\(\) for a mapping\)\.$"):
+        ReferenceEnergies.load({"metadata": {"units": "kJ/mol"}, "residues": {}})
+    with pytest.raises(TypeError, match=r"a path or an open file, not from a int\.$"):
+        ReferenceEnergies.load(3)
+    with pytest.raises(TypeError, match="a path or an open file, not to a int"):
+        ReferenceEnergies().save(3)
+
+
+def test_new_table_is_written_in_expected_format(tmp_path):
+    from openmm import unit
+    table = ReferenceEnergies({"CYS": {"default": 1.5}, "HIP": {"HD1": 2, "HE2": -3.25}},
+                              forcefield="other", waterModel="tip3p", model="charge_accumulation",
+                              temperature=300.0 * unit.kelvin, ionicStrength=150.0 * unit.millimolar,
+                              waterDensity=32.3, description="by hand")
+    assert _written(table) == AS_THE_WRITER_WROTE_IT
+    path = tmp_path / "written.json"
+    table.save(path)
+    assert path.read_text(encoding="utf-8") == AS_THE_WRITER_WROTE_IT
+    # the written file is read back as the same table
+    again = ReferenceEnergies.load(str(path))
+    assert again.asDict() == table.asDict() and _written(again) == AS_THE_WRITER_WROTE_IT
+
+
+def test_blank_table_round_trips():
+    blank = ReferenceEnergies()
+    assert blank.asDict()["residues"] == {}
+    assert (blank.forcefield, blank.waterModel, blank.model) == (None, None, None)
+    assert (blank.temperature, blank.ionicStrength, blank.description) == (None, None, "")
+    assert blank.asDict()["metadata"]["units"] == "kJ/mol"
+    again = ReferenceEnergies.load(io.StringIO(_written(blank)))
+    assert again.asDict() == blank.asDict()
+    assert repr(blank) == "ReferenceEnergies(forcefield=None, waterModel=None, model=None, residues=[])"
+    assert repr(_table()) == ("ReferenceEnergies(forcefield='amber10', waterModel='tip3p', "
+                              "model='charge_accumulation', residues=['AS4', 'HIP', 'LIG'])")
+
+
+@pytest.mark.parametrize("payload, message", [
+    ([1, 2], "is not a table of reference energies, because it must contain"),
+    ({"residues": {}}, "is not a table of reference energies, because it must contain"),
+    ({"metadata": {"units": "kJ/mol"}}, "is not a table of reference energies, because it must contain"),
+    ({"metadata": {"units": "kJ/mol"}, "residues": []}, "is not a table of reference energies, because it must contain"),
+    ({"metadata": {"units": "kJ/mol"}, "residues": {}, "notes": "x"}, "contains 'notes'"),
+    ({"metadata": {"units": "kcal/mol"}, "residues": {}}, "have the unit 'kcal/mol', but the acceptance needs 'kJ/mol'"),
+    ({"metadata": {}, "residues": {}}, "have the unit None"),
+    ({"metadata": {"units": "kJ/mol"}, "residues": {"AS4": 1.5}}, "the entry of residue 'AS4' must map"),
+    ({"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": "1.5"}}}, "AS4:default must be a finite number"),
+    ({"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": True}}}, "AS4:default must be a finite number"),
+    ({"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": float("nan")}}}, "AS4:default must be a finite number"),
+    ({"metadata": {"units": "kJ/mol"}, "residues": {"AS4": {"default": None}}}, "AS4:default must be a finite number"),
+])
+def test_file_with_wrong_schema_is_refused(payload, message):
+    source = io.StringIO(json.dumps(payload))
+    source.name = "broken.json"
+    with pytest.raises(ValueError) as refusal:
+        ReferenceEnergies.load(source)
+    assert message in str(refusal.value) and "broken.json" in str(refusal.value)
+    # The same content as a mapping is also refused, and the message calls it a mapping.
+    if isinstance(payload, dict):
+        with pytest.raises(ValueError) as refusal:
+            ReferenceEnergies.fromDict(payload)
+        assert message in str(refusal.value) and "the mapping" in str(refusal.value)
+
+
+@pytest.mark.parametrize("conditions, message", [
+    ({"temperature": 25.0, "units": {"temperature": "C"}}, "The temperature in {} has the unit 'C', but it must have the unit 'K'."),
+    ({"ionic_strength": 100.0, "units": {"ionic_strength": "mmol/L"}},
+     "The ionic strength in {} has the unit 'mmol/L', but it must have the unit 'mol/L'."),
+    ({"temperature": "298.15"}, "The temperature in {} must be a finite number, not '298.15'."),
+    ({"ionic_strength": True}, "The ionic strength in {} must be a finite number, not True."),
+    ({"temperature": float("nan")}, "The temperature in {} must be a finite number, not nan."),
+    ({"water_density": 0.0}, "The water density in {} must be above zero, not 0.0."),
+    ({"ionic_strength": -1}, "The ionic strength in {} must be zero or more, not -1."),
+])
+def test_invalid_file_conditions_are_refused(conditions, message, tmp_path):
+    # A simulation compares the temperature with its own, so 25 "C" must not be read as 25 K.
+    payload = {"metadata": {"units": "kJ/mol", "conditions": conditions}, "residues": {"AS4": {"default": 1.5}}}
+    path = tmp_path / "mine.json"
+    path.write_text(json.dumps(payload))
+    for made, shown in ((lambda: ReferenceEnergies.load(path), str(path)),
+                        (lambda: ReferenceEnergies.fromDict(payload), "the mapping")):
+        with pytest.raises(ValueError) as refusal:
+            made()
+        assert str(refusal.value) == message.format(shown)
+
+
+@pytest.mark.parametrize("conditions", [
+    None, {}, {"temperature": None, "ionic_strength": None}, {"temperature": 310, "units": "K"},
+    {"temperature": 310.0, "ionic_strength": 0, "units": {"temperature": "K", "ionic_strength": "mol/L"}}])
+def test_file_conditions_and_units_are_optional(conditions):
+    payload = {"metadata": {"units": "kJ/mol", "conditions": conditions}, "residues": {}}
+    table = ReferenceEnergies.load(io.StringIO(json.dumps(payload)))
+    assert table.temperature == (conditions or {}).get("temperature")
+    assert table.ionicStrength == (conditions or {}).get("ionic_strength")
+
+
+def test_invalid_json_is_refused_with_file_name(tmp_path):
+    path = tmp_path / "broken.json"
+    path.write_text('{"metadata": {"units": "kJ/mol"')
+    source = io.StringIO("")
+    source.name = "empty.json"
+    for given, shown in ((path, str(path)), (source, "empty.json"), (io.StringIO("AS4 1.5"), "the file")):
+        with pytest.raises(ValueError) as refusal:
+            ReferenceEnergies.load(given)
+        assert str(refusal.value).startswith(f"{shown} is not a table of reference energies, because it is not a JSON file (")
+
+
+def test_file_records_and_order_are_kept():
+    payload = {"metadata": {"units": "kJ/mol", "note": "mine", "gb": {"saltcon_M": 0.1}, "forcefield": "x"},
+               "residues": {"TYR": {"default": 1}, "AS4": {"HD21": 2.5, "default": 3.5}}}
+    table = ReferenceEnergies.load(io.StringIO(json.dumps(payload)))
+    assert list(table.asDict()["metadata"]) == ["units", "note", "gb", "forcefield"]
+    assert list(table.asDict()["residues"]) == ["TYR", "AS4"]
+    assert list(table.asDict()["residues"]["AS4"]) == ["HD21", "default"]
+    assert table.forcefield == "x" and table.waterModel is None and table.temperature is None
+    assert table.getReferenceEnergy("TYR") == 1.0 and isinstance(table.getReferenceEnergy("TYR"), float)
+    assert json.loads(_written(table)) == payload
+
+
+# ---------------------------------------------------------------------------
+# Energies
+# ---------------------------------------------------------------------------
+
+def test_proton_value_falls_back_to_residue_default():
+    table = _table()
+    assert table.getReferenceEnergy("AS4") == -160.8
+    assert table.getReferenceEnergy("AS4", proton="HD21") == -160.8       # uses the default
+    assert table.getReferenceEnergy("HIP", proton="HD1") == -79.9
+    assert table.getReferenceEnergy("LIG", proton="H7") == 4.0            # its own value comes before the default
+    assert table.getReferenceEnergy("LIG", proton="H8") == 3.0
+    assert table.getReferenceEnergy("LIG") == 3.0
+    with pytest.raises(KeyError, match=r"has no default reference energy \(it has values for HD1, HE2\), so the name of the proton"):
+        table.getReferenceEnergy("HIP")
+    with pytest.raises(KeyError, match="no reference energy for proton 'HD2' and no default"):
+        table.getReferenceEnergy("HIP", proton="HD2")
+    with pytest.raises(KeyError, match=r"no reference energy for residue 'ASP' \(it has AS4, HIP, LIG\)"):
+        table.getReferenceEnergy("ASP")                                   # a residue is looked up by the key of its site
+
+
+def test_energy_can_be_set_per_residue_or_proton():
+    table = ReferenceEnergies()
+    table.setReferenceEnergy("AS4", -1.5)
+    table.setReferenceEnergy("HIP", 2.5, proton="HD1")
+    table.setReferenceEnergy("HIP", 3.5, "HE2")
+    assert table.asDict()["residues"] == {"AS4": {"default": -1.5}, "HIP": {"HD1": 2.5, "HE2": 3.5}}
+    table.setReferenceEnergy("AS4", 7)                                    # an existing value is replaced
+    table.setReferenceEnergy("AS4", 8.0, proton="HD21")                   # and a value for one proton is added
+    assert table.asDict()["residues"]["AS4"] == {"default": 7.0, "HD21": 8.0}
+    assert table.getReferenceEnergy("AS4", proton="HD21") == 8.0
+    assert table.getReferenceEnergy("AS4", proton="HD11") == 7.0
+
+
+def test_energies_are_stored_as_numbers_in_kj_per_mol():
+    from openmm import unit
+    table = ReferenceEnergies({"AS4": 1.0 * unit.kilocalorie_per_mole,
+                               "HIP": {"HD1": 2.0 * unit.kilojoule_per_mole, "HE2": 3}})
+    assert table.getReferenceEnergy("AS4") == pytest.approx(4.184)
+    assert table.getReferenceEnergy("HIP", "HD1") == 2.0
+    assert table.getReferenceEnergy("HIP", "HE2") == 3.0 and isinstance(table.getReferenceEnergy("HIP", "HE2"), float)
+    table.setReferenceEnergy("LYS", -2.0 * unit.kilocalorie_per_mole)
+    assert table.getReferenceEnergy("LYS") == pytest.approx(-8.368)
+    assert not hasattr(table.getReferenceEnergy("LYS"), "unit")
+    conditions = ReferenceEnergies(temperature=300.0 * unit.kelvin, ionicStrength=100.0 * unit.millimolar)
+    assert conditions.temperature == 300.0 and conditions.ionicStrength == pytest.approx(0.1)
+    assert ReferenceEnergies(temperature=310, ionicStrength=0.15).asDict()["metadata"]["conditions"] == {
+        "temperature": 310.0, "ionic_strength": 0.15, "water_density": None,
+        "units": {"temperature": "K", "ionic_strength": "mol/L", "water_density": "nm^-3"}}
+
+
+@pytest.mark.parametrize("energy, error, message", [
+    ("1.5", TypeError, "energy must be an openmm.unit quantity or a number"),
+    (True, TypeError, "energy must be an openmm.unit quantity or a number"),
+    (None, TypeError, r"energy is missing\. Give"),
+    (float("nan"), ValueError, "energy must be finite"),
+    (float("inf"), ValueError, "energy must be finite"),
+])
+def test_non_finite_energy_is_refused(energy, error, message):
+    table = _table()
+    before = table.asDict()
+    with pytest.raises(error, match=message):
+        table.setReferenceEnergy("AS4", energy)
+    with pytest.raises(error, match=message):
+        ReferenceEnergies({"AS4": energy})
+    with pytest.raises(error, match=message):
+        ReferenceEnergies({"AS4": {"HD21": energy}})
+    assert table.asDict() == before
+
+
+def test_energy_with_wrong_unit_is_refused():
+    from openmm import unit
+    with pytest.raises(TypeError, match="energy must be a quantity compatible with kilojoule_per_mole"):
+        _table().setReferenceEnergy("AS4", 1.0 * unit.kilojoule)          # not per mole
+    with pytest.raises(TypeError, match="temperature must be a quantity compatible with kelvin"):
+        ReferenceEnergies(temperature=1.0 * unit.nanometer)
+    with pytest.raises(TypeError, match="ionicStrength must be a quantity compatible with molar"):
+        ReferenceEnergies(ionicStrength=1.0 * unit.kelvin)
+
+
+@pytest.mark.parametrize("call", [
+    lambda table: table.setReferenceEnergy("", 1.0),
+    lambda table: table.setReferenceEnergy(3, 1.0),
+    lambda table: table.setReferenceEnergy("AS4", 1.0, proton=""),
+    lambda table: table.setReferenceEnergy("AS4", 1.0, proton=2),
+    lambda table: table.getReferenceEnergy(None),
+    lambda table: table.getReferenceEnergy("AS4", proton=1),
+    lambda table: ReferenceEnergies({3: 1.0}),
+    lambda table: ReferenceEnergies({"AS4": {"": 1.0}}),
+])
+def test_non_string_residue_or_proton_is_refused(call):
+    table = _table()
+    before = table.asDict()
+    with pytest.raises(TypeError, match="must be given by name"):
+        call(table)
+    assert table.asDict() == before
+
+
+def test_residue_default_can_be_given_explicitly():
+    spelt = ReferenceEnergies({"AS4": {"default": 1.5}, "GL4": {}})
+    assert spelt.asDict()["residues"] == {"AS4": {"default": 1.5}, "GL4": {}}
+    assert spelt.getReferenceEnergy("AS4") == ReferenceEnergies({"AS4": 1.5}).getReferenceEnergy("AS4") == 1.5
+    with pytest.raises(KeyError, match=r"'GL4' has no default reference energy \(it has values for no proton\)"):
+        spelt.getReferenceEnergy("GL4")
+    with pytest.raises(TypeError, match="energies must map residues to energies, got list"):
+        ReferenceEnergies([("AS4", 1.5)])
+
+
+# ---------------------------------------------------------------------------
+# The labels of a table
+# ---------------------------------------------------------------------------
+
+def test_labels_must_be_strings_or_none():
+    for keyword in ("forcefield", "waterModel", "model", "description"):
+        with pytest.raises(TypeError, match=f"{keyword} must be a string or None, got int"):
+            ReferenceEnergies(**{keyword: 3})
+    table = ReferenceEnergies(forcefield="ff19sb", waterModel="opc", model="charge_accumulation",
+                              description="how")
+    assert (table.forcefield, table.waterModel, table.model, table.description) == (
+        "ff19sb", "opc", "charge_accumulation", "how")
+    for name in ("forcefield", "waterModel", "model", "description", "temperature", "ionicStrength"):
+        with pytest.raises(AttributeError):
+            setattr(table, name, "other")                                 # read-only
+
+
+def test_extra_metadata_is_kept_and_reserved_keys_refused():
+    gb = {"model": "OBC1", "saltcon_M": 0.1, "carboxylate_radius_nm": 0.13}
+    table = ReferenceEnergies({"AS4": 1.0}, model="hybrid_obc1", metadata={"gb": gb, "note": "x"})
+    metadata = table.asDict()["metadata"]
+    assert metadata["gb"] == gb and metadata["note"] == "x" and metadata["model"] == "hybrid_obc1"
+    assert list(metadata)[-2:] == ["gb", "note"]                         # after the records that come from keyword arguments
+    gb["saltcon_M"] = 0.5                                                 # the table keeps a copy
+    assert table.asDict()["metadata"]["gb"]["saltcon_M"] == 0.1
+    for record in ("model", "model_description", "forcefield", "water_model", "units", "conditions"):
+        with pytest.raises(ValueError, match=f"metadata cannot contain '{record}'"):
+            ReferenceEnergies(metadata={record: "x"})
+    with pytest.raises(TypeError, match="metadata must be a mapping of further records, got str"):
+        ReferenceEnergies(metadata="gb")
+
+
+@pytest.mark.parametrize("record", [np.float32(1.0), {"solvent_dielectric": np.int64(80)}, {1.0, 2.0},
+                                    [298.15 * u.kelvin], {("a", "b"): 1.0}])
+def test_unserializable_metadata_is_refused_at_construction(record):
+    # The error comes here and not when the table is saved, which can be at the end of a
+    # calibration.
+    for made in (lambda: ReferenceEnergies({"AS4": 1.0}, metadata={"note": "x", "mine": record}),
+                 lambda: ReferenceEnergies.fromDict({"metadata": {"units": "kJ/mol", "mine": record},
+                                                     "residues": {}})):
+        with pytest.raises(TypeError, match="The metadata of a table cannot contain this 'mine', because a table is written as JSON"):
+            made()
+
+
+def test_failed_save_keeps_existing_file(tmp_path):
+    # Opening a file for writing empties it, so the whole text is produced before the file is
+    # opened.
+    path = tmp_path / "mine.json"
+    _table().save(path)
+    before = path.read_text(encoding="utf-8")
+    broken = _table()
+    broken._metadata["mine"] = {1.0, 2.0}                                 # bypasses the check of the constructor
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        broken.save(path)
+    assert path.read_text(encoding="utf-8") == before
+    handle = io.StringIO()
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        broken.save(handle)
+    assert handle.getvalue() == ""
+
+
+def test_returned_dicts_and_copies_are_independent():
+    table = _table()
+    handed = table.asDict()
+    handed["residues"]["AS4"]["default"] = 0.0
+    handed["residues"]["NEW"] = {"default": 1.0}
+    handed["metadata"]["conditions"]["temperature"] = 1.0
+    handed["metadata"]["forcefield"] = "changed"
+    assert table.getReferenceEnergy("AS4") == -160.8 and "NEW" not in table.asDict()["residues"]
+    assert table.temperature is None and table.forcefield == "amber10"
+    for twin in (copy.deepcopy(table), copy.copy(table), table.copy()):
+        assert twin == table
+        twin.setReferenceEnergy("AS4", 5.0)
+        assert table.getReferenceEnergy("AS4") == -160.8 and twin.getReferenceEnergy("AS4") == 5.0
+    # the table also keeps no reference to the mapping it was made from
+    given = {"AS4": {"default": 1.0}}
+    made = ReferenceEnergies(given)
+    given["AS4"]["default"] = 2.0
+    assert made.getReferenceEnergy("AS4") == 1.0
+
+
+def test_file_layout_is_read_by_fromdict_not_constructor():
+    # asDict() and fromDict() are inverses. fromDict() accepts what json.load() returns for a file,
+    # with every metadata record in its order.
+    table = _table()
+    again = ReferenceEnergies.fromDict(table.asDict())
+    assert again == table and again is not table and _written(again) == _written(table)
+    for name in BUNDLED:
+        with open(DATA_DIR / "reference_energies" / name, encoding="utf-8") as handle:
+            text = handle.read()
+        assert _written(ReferenceEnergies.fromDict(json.loads(text))) == text
+        assert ReferenceEnergies.fromDict(json.loads(text)) == ReferenceEnergies.load(name)
+    # the mapping is not kept
+    given = table.asDict()
+    made = ReferenceEnergies.fromDict(given)
+    given["residues"]["AS4"]["default"] = 0.0
+    given["metadata"]["forcefield"] = "changed"
+    assert made == table
+    with pytest.raises(TypeError, match="A table is created from a mapping.*not from a list"):
+        ReferenceEnergies.fromDict([("AS4", 1.5)])
+    # The constructor takes residues. If it were given the two blocks of a file, it would silently
+    # treat them as two residues when the blocks are empty. The error message names the method that
+    # makes such a table.
+    for blocks, named in [(table.asDict(), "'metadata' and 'residues'"),
+                          ({"metadata": {}, "residues": {}}, "'metadata' and 'residues'"),
+                          ({"residues": {}}, "'residues'"), ({"metadata": {"units": "kJ/mol"}}, "'metadata'")]:
+        with pytest.raises(ValueError, match=rf"this mapping contains {named}\. If it is the content of a file,.*use "
+                                             rf"ReferenceEnergies\.fromDict\(\)"):
+            ReferenceEnergies(blocks)
+
+
+def test_equality_compares_energies_and_metadata():
+    table = _table()
+    assert table == _table() and not (table != _table())
+    other = _table()
+    other.setReferenceEnergy("HIP", -66.5, proton="HE2")
+    assert table != other
+    more = _table()
+    more.setReferenceEnergy("NEW", 1.0)
+    assert table != more
+    for keywords in ({"forcefield": "ff19sb"}, {"waterModel": "opc"}, {"model": "hybrid_obc1"},
+                     {"temperature": 300.0}, {"metadata": {"note": "x"}}):
+        labels = {"forcefield": "amber10", "waterModel": "tip3p", "model": "charge_accumulation", **keywords}
+        assert ReferenceEnergies(table.asDict()["residues"], **labels) != table, keywords
+    assert ReferenceEnergies(table.asDict()["residues"], forcefield="amber10", waterModel="tip3p",
+                             model="charge_accumulation") == table
+    assert table != table.asDict() and table != "amber10" and table is not None
+    with pytest.raises(TypeError, match="unhashable"):
+        hash(table)                                                       # a table is mutable
+    # a copy is equal but independent
+    twin = table.copy()
+    assert twin == table and twin is not table
+    twin.setReferenceEnergy("AS4", 5.0)
+    assert twin != table and table.getReferenceEnergy("AS4") == -160.8
+
+
+def test_update_converts_values_to_own_water_density(tmp_path):
+    from protonica.calibration import ChannelCalibration
+    bundled = ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json")
+    own = ReferenceEnergies({"SEP": {"HA": 10.0, "HB": 20.0}, "CYS": -300.0}, forcefield="mine", waterModel="tip3p", model="charge_accumulation", temperature=298.15,
+                            waterDensity=bundled.waterDensity - 2.0, description="by hand")
+    own._calibrations = {"SEP": {"HA": ChannelCalibration(10.0, 0.1), "HB": ChannelCalibration(21.0, 0.2, 0.4, 20.0)}}
+    table, before = bundled.copy(), own.copy()
+    table.update(own)
+    # Each additional water molecule per nm^3 lowers the deprotonation free energy by 2.2235 kJ/mol.
+    # The boxes of ``own`` contained two molecules per nm^3 less than those of the bundled table.
+    assert table.getReferenceEnergy("SEP", "HA") == pytest.approx(10.0 - 4.447) and table.getReferenceEnergy("SEP", "HB") == pytest.approx(20.0 - 4.447)
+    assert table.getReferenceEnergy("CYS") == pytest.approx(-300.0 - 4.447) and table.getReferenceEnergy("LYS") == bundled.getReferenceEnergy("LYS")
+    measured = table.getChannelCalibration("SEP", "HB")
+    assert (measured.deltaG, measured.std, measured.deltaGRefined, measured.fractionProtonated) == (pytest.approx(21.0 - 4.447), 0.2, pytest.approx(20.0 - 4.447), 0.4)
+    assert table.getChannelCalibration("SEP", "HA").deltaGRefined is None
+    assert own == before and own.getChannelCalibration("SEP", "HB").deltaG == 21.0 and table.waterDensity == bundled.waterDensity
+    table.save(tmp_path / "both.json")
+    record, = ReferenceEnergies.load(tmp_path / "both.json").asDict()["metadata"]["updates"]
+    assert record == {"residues": ["SEP", "CYS"], "forcefield": "mine", "description": "by hand", "water_density": bundled.waterDensity - 2.0,
+                      "added_kJ_per_mol": pytest.approx(-4.447)}
+    # The sign is that of the box offset, so runs at either density are corrected to the same pKa.
+    from protonica.calibration._tables import _atOneDensity
+    assert _atOneDensity([(own.waterDensity, "tip3p"), (own.waterDensity + 4.0, "tip3p")])[1][0] == pytest.approx(-4.447)
+
+
+def test_update_refuses_incompatible_table():
+    table = ReferenceEnergies({"CYS": -380.0}, waterModel="tip3p", model="charge_accumulation", temperature=298.15, waterDensity=32.0)
+    for name, other in (("waterModel is tip3p in this one and opc", {"waterModel": "opc"}), ("model is charge_accumulation in", {"model": "hybrid_obc1"}),
+                        ("temperature is 298.15 in this one and 310.0", {"temperature": 310.0})):
+        with pytest.raises(ValueError, match=f"cannot be used in one run, because {name}"):
+            table.update(ReferenceEnergies({"SEP": 1.0}, **other))
+    table.update(ReferenceEnergies({"SEP": 1.0}, temperature=300.0, waterDensity=32.0))      # as a run at 300 K takes this table
+    table = ReferenceEnergies({"CYS": -380.0}, waterModel="tip3p", model="charge_accumulation", temperature=298.15, waterDensity=32.0)
+    with pytest.raises(TypeError, match=r"update\(\) needs a table, not a str\. ReferenceEnergies\.load\(\) reads one"):
+        table.update("other.json")
+    assert table.getResidues() == ["CYS"]
+    with pytest.warns(UserWarning, match=r"Only one of the two tables contains the water.*by up to 0\.8 if its boxes had not relaxed at constant "
+                                         r"pressure \(pressure=None\)\.$") as caught:
+        table.update(ReferenceEnergies({"SEP": 1.0}))
+    assert table.getReferenceEnergy("SEP") == 1.0 and caught[0].filename == __file__
+    with pytest.warns(UserWarning, match="the pKa values of runs with it are not corrected for their box"):
+        ReferenceEnergies({"SEP": 1.0}).update(table)
+    # The values of the hybrid engine do not depend on the water in the box and record nothing about
+    # it.
+    hybrid = ReferenceEnergies.load("amber10_tip3p/hybrid_obc1.json")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        hybrid.update(ReferenceEnergies({"SEP": 1.0}, model=hybrid.model))
+    assert hybrid.getReferenceEnergy("SEP") == 1.0
+    # The energies of the hybrid engine depend on its settings, but not on how long it relaxes the
+    # water.
+    gb = hybrid.asDict()["metadata"]["gb"]
+    hybrid.update(ReferenceEnergies({"SEP": 2.0}, model=hybrid.model, metadata={"gb": {**gb, "relaxation_steps": 7, "box_salt_M": 0.3}}))
+    for name, value in (("saltcon_M", 1.0), ("solute_dielectric", 2.0), ("carboxylate_radius_nm", 0.2)):
+        with pytest.raises(ValueError, match=f"cannot be used in one run, because {name} of the Generalized Born model is .* in this one and {value} in the other"):
+            hybrid.update(ReferenceEnergies({"SEP": 3.0}, model=hybrid.model, metadata={"gb": {**gb, name: value}}))
+    assert hybrid.getReferenceEnergy("SEP") == 2.0
+
+
+def test_update_of_blank_table_takes_over_labels():
+    # A blank table names no water density, so runs with it are not corrected for their box.
+    bundled, blank = ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json"), ReferenceEnergies()
+    blank.update(bundled)
+    assert (blank.forcefield, blank.waterModel, blank.model, blank.temperature, blank.waterDensity) == (
+        "amber10", "tip3p", "charge_accumulation", 298.15, bundled.waterDensity) and blank.asDict()["residues"] == bundled.asDict()["residues"]
+    named = ReferenceEnergies(forcefield="mine", waterDensity=bundled.waterDensity + 1.0)                       # its own labels are kept
+    named.update(bundled)
+    assert named.forcefield == "mine" and named.waterModel == "tip3p" and named.waterDensity == bundled.waterDensity + 1.0
+    assert named.getReferenceEnergy("CYS") == pytest.approx(bundled.getReferenceEnergy("CYS") - 2.2235)
+    assert bundled == ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json")
+
+
+def test_residues_and_channels_are_listed():
+    table = _table()
+    assert table.getResidues() == ["AS4", "HIP", "LIG"]
+    assert table.getChannels("AS4") == ["default"] and table.getChannels("HIP") == ["HD1", "HE2"]
+    assert table.getChannels("LIG") == ["default", "H7"]                  # in the order they were given
+    table.setReferenceEnergy("TYR", 1.0)
+    table.setReferenceEnergy("AS4", 2.0, proton="HD21")
+    assert table.getResidues() == ["AS4", "HIP", "LIG", "TYR"] and table.getChannels("AS4") == ["default", "HD21"]
+    table.getResidues().append("NEW")                                     # these are new lists
+    table.getChannels("HIP").append("HX")
+    assert table.getResidues() == ["AS4", "HIP", "LIG", "TYR"] and table.getChannels("HIP") == ["HD1", "HE2"]
+    assert ReferenceEnergies().getResidues() == []
+    assert ReferenceEnergies({"TYR": 1.0, "AS4": 2.0}).getResidues() == ["TYR", "AS4"]   # not sorted by name
+    with pytest.raises(KeyError, match=r"no reference energy for residue 'ASP' \(it has AS4, HIP, LIG, TYR\)"):
+        table.getChannels("ASP")
+    with pytest.raises(TypeError, match="must be given by name"):
+        table.getChannels(None)
+
+
+def _calibrated_table():
+    """Return a table as the calibration returns it, with the measurements for each channel."""
+    from protonica.calibration import ChannelCalibration
+    measured = {"CYS": {"default": ChannelCalibration(1.0, 0.1, 0.55, 1.5, 8.5)},
+                "HIP": {"HD1": ChannelCalibration(2.0, 0.2), "HE2": ChannelCalibration(3.0, 0.3)}}
+    table = ReferenceEnergies({residue: {key: channel.value for key, channel in channels.items()}
+                               for residue, channels in measured.items()})
+    table._calibrations = measured
+    return table, measured
+
+
+def test_channel_calibration_is_read_by_residue_and_proton():
+    table, measured = _calibrated_table()
+    assert table.getReferenceEnergy("CYS") == 1.5            # the table holds the refined value
+    assert table.getChannelCalibration("CYS") is measured["CYS"]["default"]
+    # looked up like a value, so the default of the residue applies to a proton without a channel
+    assert table.getChannelCalibration("CYS", proton="HG") is measured["CYS"]["default"]
+    assert table.getChannelCalibration("HIP", proton="HE2") is measured["HIP"]["HE2"]
+    for residue, proton, named in (("HIP", None, "HIP:default"), ("HIP", "HZ1", "HIP:HZ1"), ("AS4", None, "AS4:default")):
+        with pytest.raises(KeyError, match=rf"no calibration record for {named} \(it has CYS:default, HIP:HD1, HIP:HE2\)"):
+            table.getChannelCalibration(residue, proton)
+    with pytest.raises(TypeError, match="A residue must be given by name"):
+        table.getChannelCalibration(3)
+
+
+def test_channel_calibration_is_not_changed_or_saved():
+    table, measured = _calibrated_table()
+    table.setReferenceEnergy("CYS", 7.0)
+    assert table.getChannelCalibration("CYS").value == 1.5 and table.getReferenceEnergy("CYS") == 7.0
+    # A copy has its own calibration record. A file does not store the record, so a table that is
+    # read has none.
+    copied = table.copy()
+    assert copied.getChannelCalibration("CYS") == measured["CYS"]["default"]
+    assert copied.getChannelCalibration("CYS") is not measured["CYS"]["default"]
+    assert set(table.asDict()) == {"metadata", "residues"}
+    again = ReferenceEnergies.load(io.StringIO(_written(table)))
+    assert again == table                                    # the record is not compared either
+    for other in (again, ReferenceEnergies({"CYS": 7.0}), ReferenceEnergies.fromDict(table.asDict())):
+        with pytest.raises(KeyError, match=r"no calibration record for CYS:default \(it has none, because it was created by hand or read from a "
+                                           r"file, which does not contain them"):
+            other.getChannelCalibration("CYS")
+
+
+def test_the_module_is_imported_without_openmm():
+    code = ("import sys; import protonica.referenceenergies as m; "
+            "t = m.ReferenceEnergies.load('amber10_tip3p/charge_accumulation.json'); "
+            "t.setReferenceEnergy('AS4', 1.0); assert t.getReferenceEnergy('AS4') == 1.0; "
+            "assert 'openmm' not in sys.modules, 'openmm was imported'")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(str(DATA_DIR))))
+    done = subprocess.run([sys.executable, "-B", "-c", code], cwd=root, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+# ---------------------------------------------------------------------------
+# Recognizing the water model of a system from one of its molecules
+# ---------------------------------------------------------------------------
+
+def _waters(files, count=2, name="HOH"):
+    """Return the topology and System of ``count`` water molecules built with the force field of
+    ``files``."""
+    from openmm import Vec3, app, unit
+    forcefield = app.ForceField(*files)
+    topology = app.Topology()
+    chain = topology.addChain()
+    positions = []
+    for i in range(count):
+        residue = topology.addResidue(name, chain)
+        oxygen = topology.addAtom("O", app.element.oxygen, residue)
+        for hydrogen in ("H1", "H2"):
+            topology.addBond(oxygen, topology.addAtom(hydrogen, app.element.hydrogen, residue))
+        positions += [Vec3(i, 0, 0), Vec3(i + 0.09572, 0, 0), Vec3(i - 0.024, 0.0927, 0)]
+    modeller = app.Modeller(topology, positions * unit.nanometer)
+    modeller.addExtraParticles(forcefield)                   # the extra sites of a four-point or five-point water
+    return modeller.topology, forcefield.createSystem(modeller.topology)
+
+
+# all files of OpenMM that provide one of the eight models, alone and with the ions of Amber
+_WATER_FILES = {
+    "tip3p": ["tip3p.xml", "amber14/tip3p.xml", "amber19/tip3p.xml"],
+    "tip3pfb": ["tip3pfb.xml", "amber14/tip3pfb.xml", "amber19/tip3pfb.xml"],
+    "spce": ["spce.xml", "amber14/spce.xml", "amber19/spce.xml"],
+    "opc3": ["opc3.xml", "amber14/opc3.xml", "amber19/opc3.xml"],
+    "tip4pew": ["tip4pew.xml", "amber14/tip4pew.xml", "amber19/tip4pew.xml"],
+    "tip4pfb": ["tip4pfb.xml", "amber14/tip4pfb.xml", "amber19/tip4pfb.xml"],
+    "opc": ["opc.xml", "amber14/opc.xml", "amber19/opc.xml"],
+    "tip5p": ["tip5p.xml"],
+}
+
+
+def test_water_model_table_lists_eight_openmm_models():
+    from protonica.referenceenergies import WATER_MODELS
+    assert sorted(WATER_MODELS) == sorted(_WATER_FILES)
+    assert {name: row[0] for name, row in WATER_MODELS.items()} == {
+        "tip3p": 3, "tip3pfb": 3, "spce": 3, "opc3": 3, "tip4pew": 4, "tip4pfb": 4, "opc": 4, "tip5p": 5}
+
+
+@pytest.mark.parametrize("model, file", [(model, file) for model, files in _WATER_FILES.items()
+                                         for file in files])
+def test_installed_openmm_water_models_are_recognized(model, file):
+    # The table of water models is checked against OpenMM's files. If a release of OpenMM changes a
+    # model, it is found here and not in a run that takes the table of another model.
+    from protonica.referenceenergies import waterModelOf
+    topology, system = _waters([file])
+    assert waterModelOf(topology, system) == (model, model)
+
+
+@pytest.mark.parametrize("file, particles", [
+    ("charmm36/water.xml", 3), ("charmm36/spce.xml", 3), ("charmm36/tip4pew.xml", 4),
+    ("charmm36/tip5p.xml", 5), ("charmm36/tip4p2005.xml", 4), ("swm4ndp.xml", 5),
+])
+def test_unknown_water_is_described_and_not_guessed(file, particles):
+    # The CHARMM water files keep the Lennard-Jones terms of the oxygen outside the NonbondedForce,
+    # so their values there match no model. A polarizable water matches none either.
+    from protonica.referenceenergies import waterModelOf
+    name, found = waterModelOf(*_waters([file]))
+    assert name is None
+    assert found.startswith(f"a water of {particles} particles with hydrogen charges of ")
+    assert found.endswith("which is not one of tip3p, tip3pfb, spce, opc3, tip4pew, tip4pfb, opc, tip5p")
+
+
+def test_water_model_is_read_from_first_water_residue():
+    from openmm import app
+    from protonica.referenceenergies import waterModelOf
+    topology, system = _waters(["spce.xml"], name="HOH")
+    for residue in topology.residues():
+        residue.name = "WAT"                                 # the residue name in an Amber topology
+    assert waterModelOf(topology, system) == ("spce", "spce")
+    # A solute before the water is skipped, because only residues with a water name are read.
+    solute = app.Topology()
+    chain = solute.addChain()
+    solute.addAtom("NA", app.element.sodium, solute.addResidue("NA", chain))
+    assert waterModelOf(solute, system) == (None, "no water (no residue of a water's name in the topology)")
+
+
+def test_water_model_match_respects_tolerance():
+    # tip3pfb and spce are the two closest models. Their hydrogen charges differ by 1e-3.
+    from openmm import NonbondedForce
+    from protonica.referenceenergies import waterModelOf
+    topology, system = _waters(["spce.xml"])
+    nonbonded = next(force for force in system.getForces() if isinstance(force, NonbondedForce))
+    first = list(next(topology.residues()).atoms())
+
+    def scaled(index, charge=1.0, sigma=1.0, epsilon=1.0):
+        q, s, e = nonbonded.getParticleParameters(first[index].index)
+        nonbonded.setParticleParameters(first[index].index, q * charge, s * sigma, e * epsilon)
+
+    scaled(1, charge=1 + 5e-5), scaled(0, sigma=1 - 5e-5, epsilon=1 + 5e-5)
+    assert waterModelOf(topology, system)[0] == "spce"
+    for change in (dict(index=1, charge=1 + 3e-4), dict(index=0, sigma=1 + 3e-4), dict(index=0, epsilon=1 + 3e-4)):
+        scaled(**change)
+        assert waterModelOf(topology, system)[0] is None, change
+        scaled(change.pop("index"), **{name: 1 / factor for name, factor in change.items()})
+        assert waterModelOf(topology, system)[0] == "spce"
+    # scaling only one of the two hydrogens is not enough
+    scaled(2, charge=0.9)
+    name, found = waterModelOf(topology, system)
+    assert name is None and "0.4238" in found and "0.38142" in found
+
+
+def test_missing_water_model_is_explained():
+    from openmm import System, app
+    from protonica.referenceenergies import waterModelOf
+    topology, system = _waters(["tip3p.xml"], count=3)
+    assert waterModelOf(topology, System()) == (None, "the water is in a System without a NonbondedForce")
+    # the last water residue has one atom more than the first
+    last = list(topology.residues())[-1]
+    extra = topology.addAtom("M", None, last)
+    assert waterModelOf(topology, system) == (
+        None, "water residues that do not all have 3 atoms like the first one")
+    # the first water residue does not consist of an oxygen and two hydrogens by element
+    odd = app.Topology()
+    residue = odd.addResidue("HOH", odd.addChain())
+    for name in ("O", "H1", "H2"):
+        odd.addAtom(name, app.element.oxygen if name == "O" else None, residue)
+    assert waterModelOf(odd, system) == (
+        None, "a water residue (HOH) with 1 oxygen and 0 hydrogen atoms by element")
+    assert extra.residue is last
+
+
+def test_water_with_wrong_particle_count_matches_no_model():
+    from openmm import NonbondedForce
+    from protonica.referenceenergies import WATER_MODELS, waterModelOf
+    topology, system = _waters(["tip4pew.xml"])              # four particles per molecule
+    nonbonded = next(force for force in system.getForces() if isinstance(force, NonbondedForce))
+    _particles, charge, sigma, epsilon = WATER_MODELS["tip3p"]
+    for atom in next(topology.residues()).atoms():
+        if atom.element is not None:
+            nonbonded.setParticleParameters(atom.index, *((-2 * charge, sigma, epsilon)
+                                                           if atom.element.symbol == "O" else (charge, 1.0, 0.0)))
+    name, found = waterModelOf(topology, system)
+    assert name is None and found.startswith("a water of 4 particles with hydrogen charges of 0.417 and 0.417 e")
+
+
+# ---------------------------------------------------------------------------
+# Force field of the titration sites, and the table found for a simulation
+# ---------------------------------------------------------------------------
+
+_AMBER10, _FF19SB = "amber10-constph.xml", "ff19SB-constph.xml"
+
+
+def _site(key, sources, proton="H", family=None):
+    """Return a site with two states read from ``sources``, whose ``proton`` has a charge only in
+    the first."""
+    from protonica.titration_data import Atom, NonBondedParams, ProtonationState, TitrationSite
+    states = [ProtonationState(atoms=[Atom(proton, 0, NonBondedParams(charge, 0.1, 0.0))], protonCount=count,
+                               source=source)
+              for (charge, count), source in zip(((0.4, 1), (0.0, 0)), sources)]
+    return TitrationSite(residueIndex=0, residueName=key, protonationStates=states, family=family)
+
+
+def test_lookup_functions_are_public():
+    import protonica.referenceenergies as module
+    assert module.__all__ == ["ReferenceEnergies", "findReferenceEnergies", "forceFieldOf", "waterModelOf"]
+
+
+def test_table_records_water_density(tmp_path):
+    from openmm import unit
+    for given in (32.3, 32.3 / unit.nanometer**3, 0.0323 / unit.angstrom**3):
+        table = ReferenceEnergies({"AS4": -160.0}, waterDensity=given)
+        assert table.waterDensity == pytest.approx(32.3)
+        table.save(str(tmp_path / "table.json"))
+        assert ReferenceEnergies.load(str(tmp_path / "table.json")).waterDensity == pytest.approx(32.3)
+    assert ReferenceEnergies().waterDensity is None
+    with pytest.raises(TypeError, match="waterDensity must be a quantity compatible with nanometer"):
+        ReferenceEnergies(waterDensity=32.3 * unit.nanometer)
+    assert ReferenceEnergies(ionicStrength=0.0).ionicStrength == 0.0
+    for given, said in (({"waterDensity": math.nan}, "water density must be a finite number, not nan"),
+                        ({"waterDensity": 0}, "water density must be above zero, not 0"),
+                        ({"waterDensity": -32.3}, r"water density must be above zero, not -32\.3"),
+                        ({"temperature": 0.0}, "temperature must be above zero"),
+                        ({"temperature": math.inf}, "temperature must be a finite number"),
+                        ({"ionicStrength": -0.1}, r"ionic strength must be zero or more, not -0\.1")):
+        with pytest.raises(ValueError, match=said):
+            ReferenceEnergies(**given)
+    # The bundled tables of the NCMC engine record the water density. The table of the hybrid engine
+    # does not depend on it.
+    assert ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json").waterDensity == 32.3
+    assert ReferenceEnergies.load("ff19sb_opc/charge_accumulation.json").waterDensity == 32.6
+    assert ReferenceEnergies.load("amber10_tip3p/hybrid_obc1.json").waterDensity is None
+
+
+@pytest.mark.parametrize("model, file, packed", [
+    ("tip3p", "tip3p.xml", "tip3p"), ("tip3pfb", "amber14/tip3pfb.xml", "tip3p"), ("spce", "amber14/spce.xml", "spce"),
+    ("opc3", "amber19/opc3.xml", "tip3p"), ("tip4pew", "amber14/tip4pew.xml", "tip4pew"), ("tip4pfb", "amber14/tip4pfb.xml", "tip4pew"),
+    ("opc", "amber19/opc.xml", "tip4pew"), ("tip5p", "tip5p.xml", "tip5p"),
+])
+def test_water_potential_matches_charge_second_moment(model, file, packed):
+    # sum(q r^2) / (6 eps0) for a molecule as the force field defines it, with 138.935 kJ/mol nm = 1
+    # / (4 pi eps0).
+    import openmm as mm
+    from openmm import app, unit
+    from protonica.referenceenergies import WATER_DENSITIES, WATER_MODELS, WATER_POTENTIALS, waterModelOf
+    assert list(WATER_POTENTIALS) == list(WATER_DENSITIES) == list(WATER_MODELS)
+    assert 0.97 < 18.015 * WATER_DENSITIES[model] / 602.214 < 1.01                          # g/cm^3
+    forcefield = app.ForceField(file)
+    modeller = app.Modeller(app.Topology(), [] * unit.nanometer)
+    modeller.addSolvent(forcefield, model=packed, boxSize=mm.Vec3(1.9, 1.9, 1.9) * unit.nanometer)
+    system = forcefield.createSystem(modeller.topology, nonbondedMethod=app.PME, nonbondedCutoff=0.9 * unit.nanometer)
+    assert waterModelOf(modeller.topology, system)[0] == model
+    context = mm.Context(system, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName("Reference"))
+    context.setPositions(modeller.positions)
+    context.applyConstraints(1e-7)
+    context.computeVirtualSites()
+    positions = context.getState(getPositions=True).getPositions(asNumpy=True).value_in_unit(unit.nanometer)
+    nonbonded = next(force for force in system.getForces() if isinstance(force, mm.NonbondedForce))
+    atoms = [atom.index for atom in next(modeller.topology.residues()).atoms()]
+    moment = sum(nonbonded.getParticleParameters(atom)[0]._value * float(((positions[atom] - positions[atoms[0]]) ** 2).sum())
+                 for atom in atoms)
+    assert WATER_POTENTIALS[model] == pytest.approx(moment * 138.935456 * 4.0 * math.pi / 6.0, rel=2e-4, abs=1e-4)
+
+
+def test_force_field_of_sites_is_identified():
+    from protonica.referenceenergies import forceFieldOf
+    assert forceFieldOf([_site("CYS", [_AMBER10] * 2)]) == ("amber10", "amber10")
+    assert forceFieldOf([_site("CYS", [_FF19SB] * 2), _site("LYS", [_FF19SB] * 2)]) == ("ff19sb", "ff19sb")
+    assert forceFieldOf(iter([_site("CYS", [_AMBER10] * 2)])) == ("amber10", "amber10")       # any iterable
+
+
+@pytest.mark.parametrize("sites, found", [
+    (lambda: [], "no titration site"),
+    (lambda: [_site("CYS", [None, None]), _site("LYS", [_AMBER10, None]), _site("CYS", [None, None])],
+     "states without a record of the file they were read from (CYS, LYS)"),
+    (lambda: [_site("CYS", [_AMBER10] * 2), _site("ONE", [None] * 2, family="MINE")],
+     "states without a record of the file they were read from (MINE)"),
+    (lambda: [_site("CYS", ["/data/mine.xml"] * 2)],
+     "states read from /data/mine.xml, which is not a bundled constant-pH force field"),
+    (lambda: [_site("CYS", ["/data/amber10-constph.xml"] * 2)],                       # a path is not a bundled name
+     "states read from /data/amber10-constph.xml, which is not a bundled constant-pH force field"),
+    (lambda: [_site("CYS", ["<open file>"] * 2)],
+     "states read from <open file>, which is not a bundled constant-pH force field"),
+    (lambda: [_site("CYS", [_FF19SB] * 2), _site("LYS", [_AMBER10] * 2)],
+     "states read from 2 files (amber10-constph.xml, ff19SB-constph.xml)"),
+    (lambda: [_site("CYS", [_AMBER10, "/data/mine.xml"])],
+     "states read from 2 files (/data/mine.xml, amber10-constph.xml)"),
+    (lambda: [_site("CYS", [_AMBER10 + " (Lennard-Jones parameters of SH from another file)"] * 2)],
+     "states read from amber10-constph.xml (Lennard-Jones parameters of SH from another file), which were "
+     "changed or extended by something else"),
+    (lambda: [_site("CYS", ["/data/mine.xml (Lennard-Jones parameters of SH from another file)"] * 2)],
+     "states read from /data/mine.xml (Lennard-Jones parameters of SH from another file), which is not a "
+     "bundled constant-pH force field"),
+])
+def test_mixed_or_custom_sites_have_no_force_field(sites, found):
+    from protonica.referenceenergies import forceFieldOf
+    assert forceFieldOf(sites()) == (None, found)
+
+
+def test_table_is_found_from_sites_water_and_engine():
+    from protonica.hybrid import HybridGBEngine
+    from protonica.ncmc import NCMCEngine
+    from protonica.referenceenergies import findReferenceEnergies
+    topology, system = _waters(["tip3p.xml"])
+    underALatticeSum(system)
+    sites = [_site("CYS", [_AMBER10] * 2, proton="HG"), _site("HIP", [_AMBER10] * 2, proton="HD1")]
+    found = findReferenceEnergies(sites, topology, system, NCMCEngine())
+    assert found == ReferenceEnergies.load("amber10_tip3p/charge_accumulation.json")
+    again = findReferenceEnergies(iter(sites), topology, system, NCMCEngine())
+    assert again == found and again is not found                 # a separate table for the caller
+    hybrid = findReferenceEnergies(sites, topology, system, HybridGBEngine())
+    assert hybrid == ReferenceEnergies.load("amber10_tip3p/hybrid_obc1.json")
+    # without sites there is nothing to look up, so the result is an empty table whatever the other
+    # arguments are
+    assert findReferenceEnergies([], None, None, None) == ReferenceEnergies()
+
+
+def test_table_lacking_a_proton_is_refused():
+    # A move reads the value of the proton, or else the default of its residue. Histidine has a
+    # value for each of its two protons and no default.
+    from protonica.ncmc import NCMCEngine
+    from protonica.referenceenergies import findReferenceEnergies
+    topology, system = _waters(["tip3p.xml"])
+    underALatticeSum(system)
+
+    def find(*sites):
+        return findReferenceEnergies(list(sites), topology, system, NCMCEngine())
+    find(_site("CYS", [_AMBER10] * 2, proton="HX"))             # the default of CYS applies to any proton
+    find(_site("HIP", [_AMBER10] * 2, proton="HE2"))
+    with pytest.raises(ValueError, match=r"^The bundled table amber10_tip3p/charge_accumulation\.json has no reference energy for HIP:HX, DG:H1, "
+                                         r"which titrate in this simulation\. It has values for AS4, CYS, GL4, HIP, LYS, TYR\. Exclude these "
+                                         r"residues from the titration, or pass a table that contains them as referenceEnergies=\.$"):
+        find(_site("HIP", [_AMBER10] * 2, proton="HX"), _site("CYS", [_AMBER10] * 2, proton="HG"),
+             _site("DG", [_AMBER10] * 2, proton="H1"), _site("DG", [_AMBER10] * 2, proton="H1"))
+    # a site is looked up by its family if it has one, not by its residue name
+    with pytest.raises(ValueError, match="has no reference energy for NTERM:H, which"):
+        find(_site("CYS", [_AMBER10] * 2, family="NTERM"))
+    find(_site("NCYS", [_AMBER10] * 2, family="CYS"))
+    # an atom with the same charge in every state is not a titratable proton and needs no value
+    site = _site("DG", [_AMBER10] * 2, proton="H1")
+    changeAtoms(site, lambda _state, _place, atom: replace(atom, nonbondedParams=replace(atom.nonbondedParams, charge=0.4)))
+    find(site)
+

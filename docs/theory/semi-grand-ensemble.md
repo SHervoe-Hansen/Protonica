@@ -1,41 +1,41 @@
 # The semi-grand ensemble of protons
 
-In a classical force field the chemical bonds are harmonic, so bonds neither form nor break during a
-simulation. Every titratable group is therefore locked into whichever protonation state it was assigned
-at the outset. Because a titratable group held near its $\mathrm{p}K_a$ populates both its protonated and
-its deprotonated form, reproducing an experimental pH requires more than a single fixed assignment.
-What is required instead is an ensemble in which protons are free to leave and rejoin the solute,
-exchanged with a reservoir held at a fixed chemical potential.
+In a classical force field the chemical bonds are harmonic, so bonds neither form nor break during a simulation.
+Every titratable group therefore keeps the protonation state that it was given at the start. Near its
+$\mathrm{p}K_a$, however, a titratable group populates both its protonated and its deprotonated form. A single
+fixed assignment is then not enough to reproduce an experiment at a given pH. We need an ensemble in which
+protons can leave the solute and join it again, in exchange with a reservoir at a fixed chemical potential.
 
 ## From the grand canonical ensemble
 
-Consider a system of three species, each able to exchange with a reservoir: the solute (coordinates
-$\psi$, number $N_s$), the solvent (coordinates $\mathbf{X}$, number $N_w$), and the protons
+Consider a system of three species, each of which can exchange with a reservoir. These are the solute
+(coordinates $\psi$, number $N_s$), the solvent (coordinates $\mathbf{X}$, number $N_w$), and the protons
 (coordinates $\mathbf{R}$, number $N_{\mathrm{H}^+}$). The grand canonical partition function is
 
 $$
-\Omega(\mu_s,\mu_w,\mu_{\mathrm{H}^+},V,T) = \sum_{N_s,N_w,N_{\mathrm{H}^+}} \int d\psi \int d\mathbf{X}
-\int d\mathbf{R}\; \frac{1}{N_s!\,N_w!\,N_{\mathrm{H}^+}!}\,
-e^{-\beta U(\psi,\mathbf{X},\mathbf{R}) + \beta\mu_s N_s + \beta\mu_w N_w + \beta\mu_{\mathrm{H}^+} N_{\mathrm{H}^+}},
+\begin{aligned}
+\Omega(\mu_s,\mu_w,\mu_{\mathrm{H}^+},V,T) = {} & \sum_{N_s,N_w,N_{\mathrm{H}^+}} \frac{1}{N_s!\,N_w!\,N_{\mathrm{H}^+}!}
+\int d\psi \int d\mathbf{X} \int d\mathbf{R} \\
+& \times e^{-\beta U(\psi,\mathbf{X},\mathbf{R}) + \beta\mu_s N_s + \beta\mu_w N_w + \beta\mu_{\mathrm{H}^+} N_{\mathrm{H}^+}},
+\end{aligned}
 $$
 
-in which $\beta = 1/k_\mathrm{B}T$ is the inverse temperature, a convention kept throughout the theory
-section. This ensemble allows the number of every species to fluctuate and carries the protons as
-explicit particles. Neither feature is convenient for a molecular simulation. The solute and solvent counts
-should remain fixed, and explicit protons would have to form and break covalent bonds, which the force
-field cannot represent.
+where $\beta = 1/k_\mathrm{B}T$ is the inverse temperature, as in all pages of the theory section. In this
+ensemble the number of every species fluctuates, and the protons are explicit particles. Neither property is
+convenient for a molecular simulation. The numbers of solute and solvent molecules should stay fixed. Explicit
+protons would have to form and break covalent bonds, which the force field cannot represent.
 
 ## The protonation state vector
 
-We therefore fix the solute and solvent numbers and retain only the proton chemical potential as a free
-variable. This defines the semi-grand canonical ensemble,
+We therefore fix the numbers of solute and solvent molecules and keep only the proton chemical potential as a
+free variable. This defines the semi-grand canonical ensemble,
 
 $$
 \Xi(\mu_{\mathrm{H}^+}; N_s, N_w, V, T) = \sum_{N_{\mathrm{H}^+}} \int d\psi\,d\mathbf{X}\,d\mathbf{R}\;
 \frac{1}{N_{\mathrm{H}^+}!}\, e^{-\beta U(\psi,\mathbf{X},\mathbf{R}) + \beta\mu_{\mathrm{H}^+} N_{\mathrm{H}^+}}.
 $$
 
-The explicit protons are removed by replacing their coordinates with site occupancies. We introduce the
+The explicit protons are removed by replacing their coordinates with the occupancies of sites. We introduce the
 protonation state vector
 
 $$
@@ -43,74 +43,77 @@ $$
 N_{\mathrm{H}^+} = \sum_{i=1}^{N_\text{sites}} n_i,
 $$
 
-in which $n_i = 1$ marks site $i$ as protonated and $n_i = 0$ as deprotonated, with the number of
-titratable sites $N_\text{sites}$ held fixed. Because each entry records whether a site is occupied by a
-proton, $\mathbf{n}$ is within this ensemble equivalent to an occupancy vector, and the two names are
-used interchangeably in the literature. Each vector $\mathbf{n}$ labels a region
-$\Omega_\mathbf{n}$ of proton configuration space, namely the proton coordinates consistent with that
-pattern of occupancies. These regions are disjoint ($\Omega_\mathbf{n} \cap \Omega_{\mathbf{n}'} =
-\varnothing$ for $\mathbf{n} \neq \mathbf{n}'$) and complete, in the sense that their union is the whole
-space. Consequently every proton configuration maps to exactly one protonation state, and no proton
-exists outside this mapping.
+where $n_i = 1$ means that site $i$ is protonated and $n_i = 0$ means that it is deprotonated. The number of
+titratable sites $N_\text{sites}$ is fixed. Each entry records whether a site is occupied by a proton, so within
+this ensemble $\mathbf{n}$ is equivalent to an occupancy vector. The literature uses both names for it.
 
-A *site* in this construction is a single proton-binding position, which is what makes $n_i$ binary, and
-a titratable residue need not present exactly one. Histidine presents two, its $\delta$ and
-$\varepsilon$ ring nitrogens, which carry different reference $\mathrm{p}K_a$ values and therefore enter
-as two independent entries, with the doubly protonated form having both set to one. A carboxylate
-presents a single binding position, although the force field may place its one bound proton in any of
-several equivalent positions. The moves of {doc}`move selection <move-selection>` gather the binding
-positions of a residue back together and propose changes residue by residue, calling that second
-multiplicity the microstate degeneracy, but the index $i$ in every acceptance expression of the
-following pages runs over binding positions, one $\mathrm{p}K_a$ and one reference free energy apiece.
+Each vector $\mathbf{n}$ labels a region $\Omega_\mathbf{n}$ of the proton configuration space. The region
+contains the proton coordinates that are consistent with this pattern of occupancies. The regions are disjoint
+($\Omega_\mathbf{n} \cap \Omega_{\mathbf{n}'} = \varnothing$ for $\mathbf{n} \neq \mathbf{n}'$). They are also
+complete, which means that their union is the whole space. Every proton configuration therefore belongs to
+exactly one protonation state, and no proton exists outside this mapping.
 
-The total number of titratable sites is fixed while their protonated and deprotonated composition
-fluctuates, so this is properly a *semi-grand* ensemble, denoted $(\Delta\mu, V, T)$. The conjugate
-variable is not an absolute chemical potential but the difference between the two site forms,
-$\Delta\mu = \mu_\mathrm{AH} - \mu_{\mathrm{A}^-}$, which the final section identifies with the proton
-chemical potential $\mu_{\mathrm{H}^+}$ already appearing above.
+In this construction, a *site* is a single position that can bind a proton, which is why $n_i$ is binary. A
+titratable residue can have more than one site. Histidine has two, the $\delta$ and $\varepsilon$ nitrogens of
+its ring. They have different reference $\mathrm{p}K_a$ values and therefore enter as two independent entries.
+In the doubly protonated form, both entries are one. A carboxylate has a single binding position, although the
+force field can place its one bound proton in several ways.
+
+The moves that are described under {doc}`move selection <move-selection>` combine the binding positions of a
+residue again and propose changes residue by residue. That page also treats the several placements of one
+proton, which it calls the microstate degeneracy. In every acceptance expression of the following pages,
+however, the index $i$ runs over binding positions, and each position has one $\mathrm{p}K_a$ and one reference
+free energy.
+
+The total number of titratable sites is fixed, while the numbers of protonated and deprotonated sites fluctuate.
+The ensemble is therefore a *semi-grand* ensemble, denoted $(\Delta\mu, V, T)$. The conjugate variable is not an
+absolute chemical potential but the difference between the two forms of a site,
+$\Delta\mu = \mu_\mathrm{AH} - \mu_{\mathrm{A}^-}$. The last section of this page shows that this difference is
+the proton chemical potential $\mu_{\mathrm{H}^+}$ that appears above.
 
 ## Integrating out the proton coordinates
 
-Because the regions partition the space, the integral over proton coordinates splits into a sum over
-protonation states,
+The regions partition the space, so the integral over the proton coordinates splits into a sum over protonation
+states,
 
 $$
 \int d\mathbf{R} = \sum_{\mathbf{n}} \int_{\Omega_\mathbf{n}} d\mathbf{R},
 $$
 
-and we define an effective, constrained free energy $U(\psi,\mathbf{X},\mathbf{n})$, a potential of mean
-force over the proton coordinates, by integrating the proton degrees of freedom out of each region,
+and we can integrate the proton degrees of freedom out of each region. This defines an effective, constrained
+free energy $U(\psi,\mathbf{X},\mathbf{n})$, which is a potential of mean force over the proton coordinates,
 
 $$
 e^{-\beta U(\psi,\mathbf{X},\mathbf{n})} \equiv \int_{\Omega_\mathbf{n}} d\mathbf{R}\;
 \frac{1}{N_{\mathrm{H}^+}!}\, e^{-\beta U(\psi,\mathbf{X},\mathbf{R})}.
 $$
 
-The indistinguishability factor $1/N_{\mathrm{H}^+}!$ is absorbed into this definition. Protons remain
-fundamentally indistinguishable even once confined to discrete sites, and the factorial corrects for
-swapping them between occupied sites.
+The factor $1/N_{\mathrm{H}^+}!$ for indistinguishable particles is absorbed into this definition. Protons
+remain indistinguishable even when they are confined to discrete sites, and the factorial corrects for
+exchanging them between occupied sites.
 
-The momentum integrations underlying these configurational integrals contribute thermal de Broglie
-factors, but these factors are identical for every protonation state. The titratable protons are
-represented as dummy atoms of fixed mass with state-invariant bonded terms, so masses and bonded
-contributions do not change upon (de)protonation. Because they are state-invariant, these kinetic
-prefactors cancel exactly in every ratio and are dropped throughout. This is also the reason the
-reference free energy of the following pages carries no kinetic contribution.
+The integrals over the momenta contribute thermal de Broglie factors to these configurational integrals. The
+factors are the same for every protonation state, because they depend only on the masses and the constraints. A
+titratable proton keeps both when it becomes a dummy atom. The kinetic prefactors therefore cancel exactly in
+every ratio, and we leave them out everywhere. For the same reason, the reference free energy of the following
+pages has no kinetic contribution. Only the potential energy $U$ changes with the state. This concerns the
+charges, and in a force field such as `ff19sb` also some Lennard-Jones and bonded parameters.
 
-Substituting back, and using $N_{\mathrm{H}^+} = \sum_i n_i$ to factor the chemical-potential weight
-over sites, the semi-grand partition function becomes a sum over protonation states alone,
+We now insert this definition into the partition function and use $N_{\mathrm{H}^+} = \sum_i n_i$ to factor the
+weight of the chemical potential over the sites. The semi-grand partition function becomes a sum over
+protonation states alone,
 
 $$
 \Xi = \sum_{\mathbf{n}} \int d\psi\,d\mathbf{X}\; e^{-\beta U(\psi,\mathbf{X},\mathbf{n})}
 \prod_{i} e^{\beta\mu_{\mathrm{H}^+} n_i}.
 $$
 
-The product over sites is exact rather than a mean-field factorization. It is simply
-$e^{\beta\mu_{\mathrm{H}^+}\sum_i n_i}$, which is linear in the occupancies, so every site-site coupling
-is retained in the effective free energy $U(\psi,\mathbf{X},\mathbf{n})$.
+The product over the sites is exact and not a mean-field factorization. It is equal to
+$e^{\beta\mu_{\mathrm{H}^+}\sum_i n_i}$, whose exponent is linear in the occupancies. Every coupling between
+sites is therefore still contained in the effective free energy $U(\psi,\mathbf{X},\mathbf{n})$.
 
-The explicit proton coordinates are now absent. A protonation state is the protonation state vector
-$\mathbf{n}$, and the associated probability density is
+The explicit proton coordinates have now disappeared. A protonation state is given by the protonation state
+vector $\mathbf{n}$, and the probability density is
 
 $$
 P(\psi,\mathbf{X},\mathbf{n}) = \frac{1}{\Xi}\, e^{-\beta U(\psi,\mathbf{X},\mathbf{n})}
@@ -119,40 +122,42 @@ $$
 
 ## The proton chemical potential and constant pH
 
-It remains to identify the semi-grand variable $\Delta\mu$ with a measurable quantity. The dissociation
+We still have to relate the semi-grand variable $\Delta\mu$ to a measurable quantity. The dissociation
 
 $$
 \mathrm{AH} \rightleftharpoons \mathrm{A}^- + \mathrm{H}^+
 $$
 
-is the ordinary acid-base equilibrium of the titratable group. At equilibrium the chemical potentials of
-the two site forms and the released proton therefore balance,
-$\mu_\mathrm{AH} = \mu_{\mathrm{A}^-} + \mu_{\mathrm{H}^+}$. The change in chemical potential upon
-protonation is consequently exactly the proton chemical potential,
+is the ordinary acid-base equilibrium of the titratable group. At equilibrium, the chemical potentials of the
+two forms of the site and of the released proton balance,
+$\mu_\mathrm{AH} = \mu_{\mathrm{A}^-} + \mu_{\mathrm{H}^+}$. The change in chemical potential upon protonation
+is therefore exactly the proton chemical potential,
 
 $$
 \Delta\mu = \mu_\mathrm{AH} - \mu_{\mathrm{A}^-} = \mu_{\mathrm{H}^+}.
 $$
 
-The proton chemical potential is in turn set by the solution pH. Writing the proton activity as
-$\mathrm{pH} = -\log_{10} a_{\mathrm{H}^+}$,
+The proton chemical potential, in turn, is set by the pH of the solution. With the definition
+$\mathrm{pH} = -\log_{10} a_{\mathrm{H}^+}$, where $a_{\mathrm{H}^+}$ is the proton activity, it is
 
 $$
 \mu_{\mathrm{H}^+} = \mu^\circ_{\mathrm{H}^+} - k_\mathrm{B}T \ln 10\; \mathrm{pH},
 $$
 
-so that choosing a pH fixes the single thermodynamic variable of the ensemble. This is what makes it a
-*constant-pH* ensemble. The distribution over protonation states is controlled entirely by the solution
-pH through $\mu_{\mathrm{H}^+}$, and a simulation that samples the ensemble at a fixed pH is by
-construction constant-pH molecular dynamics. Each fixed $\mathbf{n}$ is an ordinary $NVT$ ensemble with
-its own conformational distribution, and the simulation moves between these ensembles as the occupancies
-change. The {doc}`acceptance criterion <acceptance-criterion>` derives the rule that generates those
-moves, and in doing so replaces the standard-state $\mu^\circ_{\mathrm{H}^+}$ with the experimentally
-anchored $\mathrm{p}K_a$.
+so the choice of a pH fixes the single thermodynamic variable of the ensemble. This makes it a *constant-pH*
+ensemble. The distribution over the protonation states is controlled entirely by the pH of the solution, through
+$\mu_{\mathrm{H}^+}$. A simulation that samples the ensemble at a fixed pH is therefore constant-pH molecular
+dynamics by construction.
+
+For each fixed $\mathbf{n}$, the system is an ordinary $NVT$ ensemble with its own distribution of
+conformations. The simulation moves between these ensembles when the occupancies change. The page on the
+{doc}`acceptance criterion <acceptance-criterion>` derives the rule for these moves. It also replaces the
+standard-state chemical potential $\mu^\circ_{\mathrm{H}^+}$ with the $\mathrm{p}K_a$, which is known from
+experiment.
 
 ```{seealso}
-The protonation state vector $\mathbf{n}$ is realized site by site as the
-{class}`~protonica.titration_data.TitrationSite` objects (each $n_i$ an occupancy of one site), and the
-sampling of $\mathbf{n}$ at fixed $\mu_{\mathrm{H}^+}$ is driven by {mod}`protonica.titration`. The rule
-that sets the state populations is derived in the {doc}`acceptance criterion <acceptance-criterion>`.
+In the code, the protonation state vector $\mathbf{n}$ is represented by the
+{class}`~protonica.titration_data.TitrationSite` objects, and each $n_i$ is the occupancy of one site. The
+module {mod}`protonica.titration` samples $\mathbf{n}$ at fixed $\mu_{\mathrm{H}^+}$. The rule that sets the
+populations of the states is derived in the {doc}`acceptance criterion <acceptance-criterion>`.
 ```

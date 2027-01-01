@@ -9,20 +9,22 @@
       "symbol": "Delta G_ref(A-,i)",
       "name": "reference deprotonation free energy (per titratable proton)",
       "definition": "G_ref(A-) - G_ref(AH): free energy of the deprotonated model compound relative to the protonated form.",
-      "sign_convention": "Positive => deprotonation disfavored (AH more stable than A-).",
-      "standard_state": "The zero of each value is the PROTONATED model compound (AH) of that proton's reference system in bulk solution. Sites with more than one titratable proton reference every channel to the fully protonated form -- e.g. both HIP->HID (removing HE2) and HIP->HIE (removing HD1) are measured from HIP.",
-      "role": "Configurational/environmental term only; the proton standard chemical potential mu_H+^o is carried by the separate experimental pKa term. Enters the acceptance criterion as sum_i nu_i * ( kT ln10 (pH - pKa_ref_i) + Delta G_ref(A-,i) ), with nu_i = n'_i - n_i, paired 1:1 with data/pKa.json."
+      "sign_convention": "A positive value means that deprotonation is unfavorable (AH is more stable than A-).",
+      "standard_state": "The zero of each value is the protonated model compound (AH) of this proton in bulk solution. For sites with more than one titratable proton, every channel refers to the fully protonated form. For example, HIP->HID (removing HE2) and HIP->HIE (removing HD1) are both measured from HIP.",
+      "role": "This is only the configurational and environmental term. The standard chemical potential of the proton, mu_H+^o, is part of the separate experimental pKa. The value enters the acceptance criterion as sum_i nu_i * ( kT ln10 (pH - pKa_ref_i) + Delta G_ref(A-,i) ), with nu_i = n'_i - n_i. Each value belongs to one entry of data/pKa.json."
     },
     "conditions": {
       "temperature": 298.15,
       "ionic_strength": 0.0,
+      "water_density": 32.3,
       "units": {
         "temperature": "K",
-        "ionic_strength": "mol/L"
+        "ionic_strength": "mol/L",
+        "water_density": "nm^-3"
       }
     },
     "calibration": {
-      "method": "lambda-window MBAR charging free energy (estimator); degenerate microstates Boltzmann-combined into the macrostate reference energy",
+      "method": "charging free energy from MBAR over lambda windows, with degenerate microstates combined into the reference energy of the macrostate by a Boltzmann average",
       "software": "Protonica dev/calibration/run_calibration.py",
       "versions": {
         "python": "3.14.6",
@@ -127,7 +129,7 @@
       "microstates": {
         "AS4": {
           "default": {
-            "combination": "degeneracy-free Boltzmann average: dG_ref = kT ln mean_i exp(dG_ref_i / kT) (pairs with the uniform-macrostate proposal kernel; physical macrostate dG = this + kT ln N), delta-method error propagation",
+            "combination": "Boltzmann average without degeneracy, dG_ref = kT ln mean_i exp(dG_ref_i / kT). This matches the uniform proposal of the macrostates. The physical dG of the macrostate is this value + kT ln N. The error is propagated with the delta method.",
             "microstates": [
               {
                 "state_index": 1,
@@ -216,7 +218,7 @@
         },
         "GL4": {
           "default": {
-            "combination": "degeneracy-free Boltzmann average: dG_ref = kT ln mean_i exp(dG_ref_i / kT) (pairs with the uniform-macrostate proposal kernel; physical macrostate dG = this + kT ln N), delta-method error propagation",
+            "combination": "Boltzmann average without degeneracy, dG_ref = kT ln mean_i exp(dG_ref_i / kT). This matches the uniform proposal of the macrostates. The physical dG of the macrostate is this value + kT ln N. The error is propagated with the delta method.",
             "microstates": [
               {
                 "state_index": 1,

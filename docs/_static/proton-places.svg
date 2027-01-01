@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 428" role="img" aria-labelledby="proton-places-title proton-places-desc"
+     style="max-width: 100%; height: auto" fill="currentColor" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="proton-places-title">The protonation states of aspartate and histidine, with the protons that are present in each state</title>
+  <desc id="proton-places-desc">Two rows of drawings. The upper row shows the carboxyl group of aspartate in its five states. There are four positions for a proton. Each of the oxygens OD2 and OD1 has a syn position, which points toward the other oxygen, and an anti position, which points away from it. In state 0, none of the four protons has a charge. The charged proton is at OD2 syn in state 1, at OD2 anti in state 2, at OD1 syn in state 3 and at OD1 anti in state 4. The lower row shows the ring of histidine in its three states. In state 0 (HIP), the protons on both nitrogens have a charge. In state 1 (HID) only the proton on ND1 has one, and in state 2 (HIE) only the proton on NE2.</desc>
+  <text x="8.0" y="18.0" font-size="14" text-anchor="start" font-weight="700">Aspartate, <tspan font-family="ui-monospace, Menlo, Consolas, monospace">AS4</tspan></text>
+  <text x="8.0" y="35.0" font-size="12.5" text-anchor="start" opacity="0.85">Four positions for one proton, as in glutamate.</text>
+  <line x1="76.0" y1="141.9" x2="76.0" y2="112.0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="76.0" y1="112.0" x2="58.3" y2="102.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="73.7" y1="105.2" x2="60.6" y2="98.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="3 3"/>
+  <line x1="76.0" y1="112.0" x2="93.7" y2="102.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="78.3" y1="105.2" x2="91.4" y2="98.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="3 3"/>
+  <text x="44.0" y="99.1" font-size="11.5" text-anchor="middle">OD1</text>
+  <text x="108.0" y="99.1" font-size="11.5" text-anchor="middle">OD2</text>
+  <text x="76.0" y="155.3" font-size="11.5" text-anchor="middle">CB</text>
+  <line x1="106.9" y1="82.8" x2="106.2" y2="73.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="105.5" cy="66.7" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <line x1="117.5" y1="102.6" x2="124.5" y2="108.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="130.1" cy="112.9" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <line x1="45.1" y1="82.8" x2="45.8" y2="73.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="46.5" cy="66.7" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <line x1="34.5" y1="102.6" x2="27.5" y2="108.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="21.9" cy="112.9" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <text x="76.0" y="89.7" font-size="17" text-anchor="middle">−</text>
+  <text x="76.0" y="182.0" font-size="13" text-anchor="middle"><tspan font-weight="700">0</tspan> ASP</text>
+  <text x="76.0" y="198.0" font-size="12" text-anchor="middle" opacity="0.85">no proton</text>
+  <line x1="228.0" y1="141.9" x2="228.0" y2="112.0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="228.0" y1="112.0" x2="210.3" y2="102.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="225.7" y1="105.2" x2="212.6" y2="98.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  <line x1="228.0" y1="112.0" x2="245.7" y2="102.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <text x="196.0" y="99.1" font-size="11.5" text-anchor="middle">OD1</text>
+  <text x="260.0" y="99.1" font-size="11.5" text-anchor="middle">OD2</text>
+  <text x="228.0" y="155.3" font-size="11.5" text-anchor="middle">CB</text>
+  <line x1="258.9" y1="82.8" x2="258.2" y2="73.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="257.5" cy="66.7" r="7.2" fill="#0e8577"/>
+  <text x="257.5" y="70.3" font-size="10" font-weight="700" text-anchor="middle" fill="#ffffff">H</text>
+  <line x1="269.5" y1="102.6" x2="276.5" y2="108.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="282.1" cy="112.9" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <line x1="197.1" y1="82.8" x2="197.8" y2="73.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="198.5" cy="66.7" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <line x1="186.5" y1="102.6" x2="179.5" y2="108.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="173.9" cy="112.9" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <text x="228.0" y="182.0" font-size="13" text-anchor="middle"><tspan font-weight="700">1</tspan> ASH</text>
+  <text x="228.0" y="198.0" font-size="12" text-anchor="middle" opacity="0.85">on OD2, syn</text>
+  <line x1="380.0" y1="141.9" x2="380.0" y2="112.0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="380.0" y1="112.0" x2="362.3" y2="102.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="377.7" y1="105.2" x2="364.6" y2="98.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  <line x1="380.0" y1="112.0" x2="397.7" y2="102.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <text x="348.0" y="99.1" font-size="11.5" text-anchor="middle">OD1</text>
+  <text x="412.0" y="99.1" font-size="11.5" text-anchor="middle">OD2</text>
+  <text x="380.0" y="155.3" font-size="11.5" text-anchor="middle">CB</text>
+  <line x1="410.9" y1="82.8" x2="410.2" y2="73.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="409.5" cy="66.7" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <line x1="421.5" y1="102.6" x2="428.5" y2="108.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="434.1" cy="112.9" r="7.2" fill="#0e8577"/>
+  <text x="434.1" y="116.5" font-size="10" font-weight="700" text-anchor="middle" fill="#ffffff">H</text>
+  <line x1="349.1" y1="82.8" x2="349.8" y2="73.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="350.5" cy="66.7" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <line x1="338.5" y1="102.6" x2="331.5" y2="108.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="325.9" cy="112.9" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <text x="380.0" y="182.0" font-size="13" text-anchor="middle"><tspan font-weight="700">2</tspan> ASH</text>
+  <text x="380.0" y="198.0" font-size="12" text-anchor="middle" opacity="0.85">on OD2, anti</text>
+  <line x1="532.0" y1="141.9" x2="532.0" y2="112.0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="532.0" y1="112.0" x2="514.3" y2="102.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="532.0" y1="112.0" x2="549.7" y2="102.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="534.3" y1="105.2" x2="547.4" y2="98.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  <text x="500.0" y="99.1" font-size="11.5" text-anchor="middle">OD1</text>
+  <text x="564.0" y="99.1" font-size="11.5" text-anchor="middle">OD2</text>
+  <text x="532.0" y="155.3" font-size="11.5" text-anchor="middle">CB</text>
+  <line x1="562.9" y1="82.8" x2="562.2" y2="73.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="561.5" cy="66.7" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <line x1="573.5" y1="102.6" x2="580.5" y2="108.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="586.1" cy="112.9" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <line x1="501.1" y1="82.8" x2="501.8" y2="73.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="502.5" cy="66.7" r="7.2" fill="#0e8577"/>
+  <text x="502.5" y="70.3" font-size="10" font-weight="700" text-anchor="middle" fill="#ffffff">H</text>
+  <line x1="490.5" y1="102.6" x2="483.5" y2="108.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="477.9" cy="112.9" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <text x="532.0" y="182.0" font-size="13" text-anchor="middle"><tspan font-weight="700">3</tspan> ASH</text>
+  <text x="532.0" y="198.0" font-size="12" text-anchor="middle" opacity="0.85">on OD1, syn</text>
+  <line x1="684.0" y1="141.9" x2="684.0" y2="112.0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="684.0" y1="112.0" x2="666.3" y2="102.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="684.0" y1="112.0" x2="701.7" y2="102.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="686.3" y1="105.2" x2="699.4" y2="98.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  <text x="652.0" y="99.1" font-size="11.5" text-anchor="middle">OD1</text>
+  <text x="716.0" y="99.1" font-size="11.5" text-anchor="middle">OD2</text>
+  <text x="684.0" y="155.3" font-size="11.5" text-anchor="middle">CB</text>
+  <line x1="714.9" y1="82.8" x2="714.2" y2="73.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="713.5" cy="66.7" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <line x1="725.5" y1="102.6" x2="732.5" y2="108.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="738.1" cy="112.9" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <line x1="653.1" y1="82.8" x2="653.8" y2="73.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="654.5" cy="66.7" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <line x1="642.5" y1="102.6" x2="635.5" y2="108.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="629.9" cy="112.9" r="7.2" fill="#0e8577"/>
+  <text x="629.9" y="116.5" font-size="10" font-weight="700" text-anchor="middle" fill="#ffffff">H</text>
+  <text x="684.0" y="182.0" font-size="13" text-anchor="middle"><tspan font-weight="700">4</tspan> ASH</text>
+  <text x="684.0" y="198.0" font-size="12" text-anchor="middle" opacity="0.85">on OD1, anti</text>
+  <text x="8.0" y="236.0" font-size="14" text-anchor="start" font-weight="700">Histidine, <tspan font-family="ui-monospace, Menlo, Consolas, monospace">HIP</tspan></text>
+  <text x="8.0" y="253.0" font-size="12.5" text-anchor="start" opacity="0.85">Two protons, or one on one of the nitrogens.</text>
+  <line x1="76.0" y1="352.4" x2="94.4" y2="339.0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="101.7" y1="321.5" x2="93.9" y2="297.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="93.9" y1="297.4" x2="72.7" y2="297.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="89.2" y1="301.8" x2="72.7" y2="301.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  <line x1="54.9" y1="307.3" x2="47.1" y2="331.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="76.0" y1="352.4" x2="47.1" y2="331.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="74.8" y1="346.1" x2="53.5" y2="330.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  <line x1="76.0" y1="352.4" x2="76.0" y2="375.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <text x="76.0" y="387.8" font-size="11.5" text-anchor="middle">CB</text>
+  <text x="104.9" y="335.5" font-size="11.5" text-anchor="middle">ND1</text>
+  <text x="58.1" y="301.5" font-size="11.5" text-anchor="middle">NE2</text>
+  <line x1="115.3" y1="334.8" x2="124.0" y2="337.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="130.9" cy="339.8" r="7.2" fill="#0e8577"/>
+  <text x="130.9" y="343.4" font-size="10" font-weight="700" text-anchor="middle" fill="#ffffff">H</text>
+  <line x1="51.7" y1="288.6" x2="46.3" y2="281.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="42.1" cy="275.3" r="7.2" fill="#0e8577"/>
+  <text x="42.1" y="278.9" font-size="10" font-weight="700" text-anchor="middle" fill="#ffffff">H</text>
+  <text x="76.0" y="327.8" font-size="16" text-anchor="middle">+</text>
+  <text x="76.0" y="408.0" font-size="13" text-anchor="middle"><tspan font-weight="700">0</tspan> HIP</text>
+  <text x="76.0" y="424.0" font-size="12" text-anchor="middle" opacity="0.85">both protons</text>
+  <line x1="228.0" y1="352.4" x2="246.4" y2="339.0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="253.7" y1="321.5" x2="245.9" y2="297.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="245.9" y1="297.4" x2="224.7" y2="297.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="241.2" y1="301.8" x2="224.7" y2="301.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  <line x1="206.9" y1="307.3" x2="199.1" y2="331.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="228.0" y1="352.4" x2="199.1" y2="331.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="226.8" y1="346.1" x2="205.5" y2="330.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  <line x1="228.0" y1="352.4" x2="228.0" y2="375.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <text x="228.0" y="387.8" font-size="11.5" text-anchor="middle">CB</text>
+  <text x="256.9" y="335.5" font-size="11.5" text-anchor="middle">ND1</text>
+  <text x="210.1" y="301.5" font-size="11.5" text-anchor="middle">NE2</text>
+  <line x1="267.3" y1="334.8" x2="276.0" y2="337.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="282.9" cy="339.8" r="7.2" fill="#0e8577"/>
+  <text x="282.9" y="343.4" font-size="10" font-weight="700" text-anchor="middle" fill="#ffffff">H</text>
+  <line x1="203.7" y1="288.6" x2="198.3" y2="281.1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="194.1" cy="275.3" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <text x="228.0" y="408.0" font-size="13" text-anchor="middle"><tspan font-weight="700">1</tspan> HID</text>
+  <text x="228.0" y="424.0" font-size="12" text-anchor="middle" opacity="0.85">on ND1</text>
+  <line x1="380.0" y1="352.4" x2="398.4" y2="339.0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="405.7" y1="321.5" x2="397.9" y2="297.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="401.5" y1="322.9" x2="395.1" y2="303.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  <line x1="397.9" y1="297.4" x2="376.7" y2="297.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="358.9" y1="307.3" x2="351.1" y2="331.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="380.0" y1="352.4" x2="351.1" y2="331.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="378.8" y1="346.1" x2="357.5" y2="330.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+  <line x1="380.0" y1="352.4" x2="380.0" y2="375.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <text x="380.0" y="387.8" font-size="11.5" text-anchor="middle">CB</text>
+  <text x="408.9" y="335.5" font-size="11.5" text-anchor="middle">ND1</text>
+  <text x="362.1" y="301.5" font-size="11.5" text-anchor="middle">NE2</text>
+  <line x1="419.3" y1="334.8" x2="428.0" y2="337.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" opacity="0.6"/>
+  <circle cx="434.9" cy="339.8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <line x1="355.7" y1="288.6" x2="350.3" y2="281.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="346.1" cy="275.3" r="7.2" fill="#0e8577"/>
+  <text x="346.1" y="278.9" font-size="10" font-weight="700" text-anchor="middle" fill="#ffffff">H</text>
+  <text x="380.0" y="408.0" font-size="13" text-anchor="middle"><tspan font-weight="700">2</tspan> HIE</text>
+  <text x="380.0" y="424.0" font-size="12" text-anchor="middle" opacity="0.85">on NE2</text>
+  <circle cx="486" cy="306" r="7.2" fill="#0e8577"/>
+  <text x="486" y="309.6" font-size="10" font-weight="700" text-anchor="middle" fill="#ffffff">H</text>
+  <text x="504.0" y="310.0" font-size="12.5" text-anchor="start">a proton of this state</text>
+  <circle cx="486" cy="334" r="6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.2 2.2" opacity="0.7"/>
+  <text x="504.0" y="338.0" font-size="12.5" text-anchor="start">a proton that this state lacks, whose atom</text>
+  <text x="504.0" y="354.0" font-size="12.5" text-anchor="start">is present but has no charge</text>
+</svg>

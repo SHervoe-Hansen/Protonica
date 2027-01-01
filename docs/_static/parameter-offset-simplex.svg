@@ -1,76 +1,64 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 320" width="780" height="320"
-     role="img" aria-labelledby="figtitle figdesc"
-     font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
-  <title id="figtitle">Protonation states as the vertices of a simplex in global-parameter space</title>
-  <desc id="figdesc">Left: a two-state site uses one global parameter, so its states are the two ends of
-  a line segment and a switch walks the segment. Right: a three-state histidine uses two global
-  parameters, so its states are the vertices of a triangle and every switch walks one edge.</desc>
-
-  <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6"
-            orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#6b7684"/>
-    </marker>
-  </defs>
-
-  <style>
-    .panel { font-size: 15px; font-weight: 600; fill: #6b7684; }
-    .lbl   { font-size: 13px; fill: #6b7684; }
-    .sub   { font-size: 9px; }
-    .coord { font-size: 12px; fill: #6b7684; font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
-    .ref   { font-size: 13px; font-weight: 600; fill: #12A594; }
-    .stA   { font-size: 13px; font-weight: 600; fill: #5C79D6; }
-    .stB   { font-size: 13px; font-weight: 600; fill: #E86A44; }
-    .edge  { stroke: #6b7684; stroke-width: 2; fill: none; }
-  </style>
-
-  <!-- ================= Panel A: two states, one global ================= -->
-  <text class="panel" x="30" y="34">Two states (Cys, Tyr, Lys): one global</text>
-  <text class="lbl"   x="30" y="56">a 1-simplex, the switch walks the segment</text>
-
-  <line class="edge" x1="90" y1="210" x2="290" y2="210"/>
-
-  <path class="edge" d="M 90 176 Q 190 150 290 176" marker-end="url(#arrow)"/>
-  <text class="lbl" x="190" y="146" text-anchor="middle">switch</text>
-
-  <circle cx="90"  cy="210" r="8.5" fill="#12A594"/>
-  <circle cx="290" cy="210" r="8.5" fill="#5C79D6"/>
-
-  <text class="ref"   x="90"  y="242" text-anchor="middle">protonated</text>
-  <text class="coord" x="90"  y="260" text-anchor="middle">&#955; = 0</text>
-  <text class="lbl"   x="90"  y="278" text-anchor="middle">state 0, reference</text>
-
-  <text class="stA"   x="290" y="242" text-anchor="middle">deprotonated</text>
-  <text class="coord" x="290" y="260" text-anchor="middle">&#955; = 1</text>
-  <text class="lbl"   x="290" y="278" text-anchor="middle">state 1</text>
-
-  <!-- ================= divider ================= -->
-  <line x1="390" y1="24" x2="390" y2="300" stroke="#6b7684" stroke-width="1" opacity=".25"/>
-
-  <!-- ================= Panel B: three states, two globals ================= -->
-  <text class="panel" x="430" y="34">Three states (His): two globals</text>
-  <text class="lbl"   x="430" y="56">a 2-simplex, every switch walks one edge</text>
-
-  <!-- triangle -->
-  <path class="edge" d="M 500 250 L 700 250 L 500 120 Z"/>
-
-  <circle cx="500" cy="250" r="8.5" fill="#12A594"/>
-  <circle cx="700" cy="250" r="8.5" fill="#5C79D6"/>
-  <circle cx="500" cy="120" r="8.5" fill="#E86A44"/>
-
-  <!-- vertex labels -->
-  <text class="ref"   x="500" y="278" text-anchor="middle">HIP</text>
-  <text class="coord" x="500" y="296" text-anchor="middle">(0, 0)</text>
-  <text class="lbl"   x="500" y="314" text-anchor="middle">reference</text>
-
-  <text class="stA"   x="716" y="278" text-anchor="middle">HID</text>
-  <text class="coord" x="716" y="296" text-anchor="middle">(1, 0)</text>
-
-  <text class="stB"   x="484" y="118" text-anchor="end">HIE</text>
-  <text class="coord" x="484" y="136" text-anchor="end">(0, 1)</text>
-
-  <!-- edge annotations -->
-  <text class="lbl" x="600" y="270" text-anchor="middle">ramp &#955;<tspan class="sub" dy="3">HID</tspan></text>
-  <text class="lbl" x="512" y="192" text-anchor="start">ramp &#955;<tspan class="sub" dy="3">HIE</tspan></text>
-  <text class="lbl" x="602" y="166" text-anchor="start">cross-fade both</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 318" role="img" aria-labelledby="simplex-title simplex-desc"
+     style="max-width: 100%; height: auto" fill="currentColor" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="simplex-title">The protonation states of a site are the vertices of a simplex</title>
+  <desc id="simplex-desc">Three types of sites. Cysteine, lysine and tyrosine have two states and one global parameter, which is drawn as a line. Histidine has three states and two global parameters, which is drawn as a triangle. Aspartate and glutamate have five states and four global parameters. Their five vertices are all connected with each other. The edges at state 0 are solid and change one global parameter. The other edges are dashed and change two global parameters in opposite directions.</desc>
+  <text x="120" y="20" font-size="15" text-anchor="middle" font-weight="600">Cys, Lys, Tyr</text>
+  <text x="120" y="40" font-size="13" text-anchor="middle">2 states, 1 global</text>
+  <text x="375" y="20" font-size="15" text-anchor="middle" font-weight="600">His</text>
+  <text x="375" y="40" font-size="13" text-anchor="middle">3 states, 2 globals</text>
+  <text x="610" y="20" font-size="15" text-anchor="middle" font-weight="600">Asp, Glu</text>
+  <text x="610" y="40" font-size="13" text-anchor="middle">5 states, 4 globals</text>
+  <g stroke="currentColor" fill="none" opacity="0.7">
+  <line x1="63.0" y1="150.0" x2="177.0" y2="150.0" stroke-width="2"/>
+  <line x1="323.0" y1="210.0" x2="447.0" y2="210.0" stroke-width="2"/>
+  <line x1="310.0" y1="197.0" x2="310.0" y2="98.0" stroke-width="2"/>
+  <line x1="450.0" y1="201.7" x2="320.0" y2="93.3" stroke-dasharray="5 4" stroke-width="1.5"/>
+  <line x1="620.5" y1="79.6" x2="683.2" y2="125.2" stroke-width="2"/>
+  <line x1="614.0" y1="84.4" x2="657.7" y2="218.8" stroke-width="2"/>
+  <line x1="606.0" y1="84.4" x2="562.3" y2="218.8" stroke-width="2"/>
+  <line x1="599.5" y1="79.6" x2="536.8" y2="125.2" stroke-width="2"/>
+  <line x1="689.7" y1="145.2" x2="665.7" y2="218.8" stroke-dasharray="5 4" stroke-width="1.5"/>
+  <line x1="683.2" y1="140.4" x2="568.8" y2="223.6" stroke-dasharray="5 4" stroke-width="1.5"/>
+  <line x1="680.7" y1="132.8" x2="539.3" y2="132.8" stroke-dasharray="5 4" stroke-width="1.5"/>
+  <line x1="648.7" y1="231.2" x2="571.3" y2="231.2" stroke-dasharray="5 4" stroke-width="1.5"/>
+  <line x1="651.2" y1="223.6" x2="536.8" y2="140.4" stroke-dasharray="5 4" stroke-width="1.5"/>
+  <line x1="554.3" y1="218.8" x2="530.3" y2="145.2" stroke-dasharray="5 4" stroke-width="1.5"/>
+  </g>
+  <circle cx="50" cy="150" r="12" fill="#0e8577" stroke="none"/>
+  <text x="50" y="154.5" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">0</text>
+  <circle cx="190" cy="150" r="12" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <text x="190" y="154.5" font-size="13" text-anchor="middle" font-weight="600">1</text>
+  <circle cx="310" cy="210" r="12" fill="#0e8577" stroke="none"/>
+  <text x="310" y="214.5" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">0</text>
+  <circle cx="460" cy="210" r="12" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <text x="460" y="214.5" font-size="13" text-anchor="middle" font-weight="600">1</text>
+  <circle cx="310" cy="85" r="12" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <text x="310" y="89.5" font-size="13" text-anchor="middle" font-weight="600">2</text>
+  <circle cx="610" cy="72" r="12" fill="#0e8577" stroke="none"/>
+  <text x="610" y="76.5" font-size="13" font-weight="600" text-anchor="middle" fill="#ffffff">0</text>
+  <circle cx="693.693" cy="132.807" r="12" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <text x="693.693" y="137.307" font-size="13" text-anchor="middle" font-weight="600">1</text>
+  <circle cx="661.725" cy="231.193" r="12" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <text x="661.725" y="235.693" font-size="13" text-anchor="middle" font-weight="600">2</text>
+  <circle cx="558.275" cy="231.193" r="12" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <text x="558.275" y="235.693" font-size="13" text-anchor="middle" font-weight="600">3</text>
+  <circle cx="526.307" cy="132.807" r="12" fill="none" stroke="currentColor" stroke-width="1.8"/>
+  <text x="526.307" y="137.307" font-size="13" text-anchor="middle" font-weight="600">4</text>
+  <text x="50" y="184" font-size="13" text-anchor="middle">protonated</text>
+  <text x="50" y="202" font-size="12.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">(0)</text>
+  <text x="190" y="184" font-size="13" text-anchor="middle">deprotonated</text>
+  <text x="190" y="202" font-size="12.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">(1)</text>
+  <text x="310" y="242" font-size="13" text-anchor="middle" font-weight="600">HIP</text>
+  <text x="310" y="259" font-size="12.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">(0, 0)</text>
+  <text x="460" y="242" font-size="13" text-anchor="middle" font-weight="600">HID</text>
+  <text x="460" y="259" font-size="12.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">(1, 0)</text>
+  <text x="328" y="80" font-size="13" text-anchor="start" font-weight="600">HIE</text>
+  <text x="328" y="97" font-size="12.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">(0, 1)</text>
+  <text x="631" y="64" font-size="13" text-anchor="start">deprotonated</text>
+  <text x="631" y="81" font-size="12.5" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">(0, 0, 0, 0)</text>
+  <text x="610" y="261" font-size="13" text-anchor="middle">1 to 4: protonated,</text>
+  <text x="610" y="278" font-size="13" text-anchor="middle">syn or anti, on either oxygen</text>
+  <g stroke="currentColor" fill="none" opacity="0.7"><line x1="146" y1="304" x2="180" y2="304" stroke-width="2"/><line x1="434" y1="304" x2="468" y2="304" stroke-width="1.5" stroke-dasharray="5 4"/></g>
+  <text x="188" y="308.5" font-size="13" text-anchor="start">changes one global from 0 to 1</text>
+  <text x="476" y="308.5" font-size="13" text-anchor="start">changes two globals in opposite directions</text>
 </svg>

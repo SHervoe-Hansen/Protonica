@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 296" role="img" aria-labelledby="ph-remd-title ph-remd-desc"
+     style="max-width: 100%; height: auto" fill="currentColor" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="ph-remd-title">pH replica exchange, in which replicas exchange their pH and keep their coordinates</title>
+  <desc id="ph-remd-desc">Four replicas at pH 3, 4, 5 and 6 over six rounds. Between two rounds, each replica runs at one pH. In every round, neighboring pairs try to swap their pH. The pairs (0,1) and (2,3) alternate with the pair (1,2). The lines cross if a swap is accepted and stay horizontal if it is rejected. One replica, drawn with a thick line, goes from pH 3 up to pH 6 and back to pH 4. The row of pH 5 is shaded. Its records come from all four replicas and give one point of every titration curve.</desc>
+  <defs><marker id="ph-remd-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1 L9 5 L0 9 z" fill="currentColor"/></marker></defs>
+  <rect x="78" y="71" width="520" height="30" rx="4" fill="#0e8577" stroke="none" fill-opacity="0.16"/>
+  <text x="158" y="240" font-size="12.5" text-anchor="middle" opacity="0.85">1</text>
+  <text x="230" y="240" font-size="12.5" text-anchor="middle" opacity="0.85">2</text>
+  <text x="302" y="240" font-size="12.5" text-anchor="middle" opacity="0.85">3</text>
+  <text x="374" y="240" font-size="12.5" text-anchor="middle" opacity="0.85">4</text>
+  <text x="446" y="240" font-size="12.5" text-anchor="middle" opacity="0.85">5</text>
+  <text x="518" y="240" font-size="12.5" text-anchor="middle" opacity="0.85">6</text>
+  <path d="M86 144 H143 L173 202 H431 L461 144 H503 L533 86 H590" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" opacity="0.6"/>
+  <path d="M86 86 H215 L245 144 H431 L461 202 H590" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" opacity="0.6"/>
+  <path d="M86 28 H287 L317 86 H431 L461 28 H590" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" opacity="0.6"/>
+  <path d="M86 202 H143 L173 144 H215 L245 86 H287 L317 28 H431 L461 86 H503 L533 144 H590" fill="none" stroke="#0e8577" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+  <line x1="158" y1="79" x2="158" y2="35" stroke="currentColor" stroke-width="1.4" stroke-dasharray="3 4" opacity="0.8"/>
+  <line x1="302" y1="195" x2="302" y2="151" stroke="currentColor" stroke-width="1.4" stroke-dasharray="3 4" opacity="0.8"/>
+  <line x1="374" y1="137" x2="374" y2="93" stroke="currentColor" stroke-width="1.4" stroke-dasharray="3 4" opacity="0.8"/>
+  <text x="68" y="207" font-size="14" text-anchor="end" font-weight="600">pH 3</text>
+  <text x="68" y="149" font-size="14" text-anchor="end" font-weight="600">pH 4</text>
+  <text x="68" y="91" font-size="14" text-anchor="end" font-weight="600">pH 5</text>
+  <text x="68" y="33" font-size="14" text-anchor="end" font-weight="600">pH 6</text>
+  <text x="68" y="240" font-size="12.5" text-anchor="end" opacity="0.85">round</text>
+  <text x="612" y="82" font-size="12.5" text-anchor="start">all records at pH 5 give</text>
+  <text x="612" y="99" font-size="12.5" text-anchor="start">one point of each curve</text>
+  <text x="612" y="143" font-size="12.5" text-anchor="start" font-weight="600">one replica, with</text>
+  <text x="612" y="160" font-size="12.5" text-anchor="start" font-weight="600">its coordinates</text>
+  <path d="M150 280 H166 L190 264 H206 M150 264 H166 L190 280 H206" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" opacity="0.6"/>
+  <text x="216" y="276.5" font-size="12.5" text-anchor="start">swap accepted</text>
+  <path d="M350 280 H406 M350 264 H406" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" opacity="0.6"/>
+  <line x1="378" y1="266" x2="378" y2="278" stroke="currentColor" stroke-width="1.4" stroke-dasharray="3 4" opacity="0.8"/>
+  <text x="416" y="276.5" font-size="12.5" text-anchor="start">swap rejected</text>
+</svg>
