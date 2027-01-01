@@ -30,16 +30,13 @@ bash Miniforge3-Linux-aarch64.sh -b -p /work/hpXXXXXX/$USER/miniforge3
 /work/hpXXXXXX/$USER/miniforge3/bin/conda init bash    # then open a new shell
 ```
 
-The repository is private at the time of writing. Clone it over SSH with a key that is registered with your
-GitHub account. An HTTPS clone asks for a username and fails on the login node.
-
 Then build the environment as described in {doc}`../installation` and add `mpi4py`. It has to be compiled
 against HPC-X, the Open MPI that launches the jobs below. The `mpicc` of HPC-X is on the path of every shell,
 interactive or batch, because Miyabi loads the modules `nvidia/25.9` and `nv-hpcx/25.9` by default. It is a
 wrapper for NVIDIA's compiler `nvc`, so you need `OMPI_CC=gcc` for Python's compiler flags:
 
 ```bash
-git clone git@github.com:SHervoe-Hansen/Protonica.git
+git clone https://github.com/SHervoe-Hansen/Protonica.git
 cd Protonica
 mamba env create -f environment.yml   # OpenMM from conda-forge, built for CUDA
 conda activate protonica

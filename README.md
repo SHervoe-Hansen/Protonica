@@ -7,6 +7,7 @@
 </picture>
 
 [![Tests](https://github.com/SHervoe-Hansen/Protonica/actions/workflows/tests.yml/badge.svg)](https://github.com/SHervoe-Hansen/Protonica/actions/workflows/tests.yml)
+[![Documentation](https://readthedocs.org/projects/protonica/badge/?version=latest)](https://protonica.readthedocs.io)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-5C79D6.svg)](https://www.python.org)
 [![OpenMM 8.4+](https://img.shields.io/badge/OpenMM-8.4%2B-12A594.svg)](https://openmm.org)
 [![constant-pH MD](https://img.shields.io/badge/constant--pH-MD-E86A44.svg)](#what-it-does)
@@ -192,8 +193,8 @@ makes the constant-pH ff19SB from OpenMM's ff19SB file. It is not part of the in
 
 ## Documentation
 
-The documentation is built with [Sphinx](https://www.sphinx-doc.org) and the Furo theme. You can build it on
-your own computer:
+The documentation is at [protonica.readthedocs.io](https://protonica.readthedocs.io). You can also build it on
+your own computer, with [Sphinx](https://www.sphinx-doc.org) and the Furo theme:
 
 ```bash
 pip install -r docs/requirements.txt
@@ -208,8 +209,6 @@ It contains:
 - the theory of the semi-grand ensemble, the acceptance criterion, NCMC switching, move selection and the
   calibration of $\Delta G_\mathrm{ref}$
 - an API reference, which is generated from the source and ordered by task
-
-Hosting on Read the Docs is configured in `.readthedocs.yaml`.
 
 ## Examples
 

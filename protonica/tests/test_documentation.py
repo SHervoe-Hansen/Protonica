@@ -10,6 +10,7 @@ import ast
 import importlib
 import inspect
 import io
+import json
 import os
 import pkgutil
 import re
@@ -154,3 +155,19 @@ def test_validation_table_matches_the_guide():
                                  titrated("HIP", "HE2", 7.1, 6.98, 0.12, 52, 0.04)], printed)
     with open(os.path.join(_DOCS, "guide", "calibration.md"), encoding="utf-8") as handle:
         assert f"```text\n{printed.getvalue()}```" in handle.read()
+
+
+def test_zenodo_metadata_agrees_with_citation():
+    # Zenodo reads this file when a release is published on GitHub. If the file is not valid, the
+    # release is not archived.
+    def words(name):
+        with open(os.path.join(_DOCS, "..", name), encoding="utf-8") as handle:
+            return " ".join(handle.read().split())
+    record, citation = json.loads(words(".zenodo.json")), words("CITATION")
+    authors = re.search(r"author = \{(.*?)\}, title", citation)[1].replace(r"{\o}", "ø").split(" and ")
+    assert [creator["name"] for creator in record["creators"]] == authors
+    assert all(creator["affiliation"] in words("CONTRIBUTORS") for creator in record["creators"])
+    assert (record["upload_type"], record["license"], record["access_right"]) == ("software", "mit", "open")
+    assert record["title"] in citation
+    assert "version" not in record                             # Zenodo takes the version from the tag of the release
+    assert all(re.fullmatch(r"(\d{4}-){3}\d{3}[\dX]", creator["orcid"]) for creator in record["creators"] if "orcid" in creator)

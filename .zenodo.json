@@ -1,0 +1,28 @@
+{
+  "title": "Protonica: constant-pH molecular dynamics for OpenMM",
+  "upload_type": "software",
+  "description": "<p>Protonica runs constant-pH molecular dynamics with OpenMM. In an ordinary simulation, every acid and base keeps the protonation state that it was given at the start. With Protonica you set the pH of the solution, and the residues bind and release protons during the run, in explicit solvent. From simulations at several pH values you get titration curves and pKa values.</p><p>The changes of state are nonequilibrium switches (NCMC), which sample the ensemble in explicit solvent exactly. Two force fields with calibrated reference energies are included, amber10 in TIP3P water and ff19SB in OPC water. Protonica also contains pH replica exchange, the analysis of the titration, and tools for the calibration of other force fields and residues.</p>",
+  "creators": [
+    {"name": "Hervø-Hansen, Stefan", "affiliation": "The University of Osaka"},
+    {"name": "Matubayasi, Nobuyuki", "affiliation": "The University of Osaka"},
+    {"name": "Sun, Yuming", "affiliation": "Independent researcher"}
+  ],
+  "license": "mit",
+  "access_right": "open",
+  "language": "eng",
+  "keywords": [
+    "molecular dynamics",
+    "constant pH",
+    "pKa",
+    "protonation states",
+    "titration",
+    "nonequilibrium candidate Monte Carlo",
+    "replica exchange",
+    "OpenMM",
+    "proteins"
+  ],
+  "related_identifiers": [
+    {"identifier": "https://protonica.readthedocs.io", "relation": "isDocumentedBy", "resource_type": "publication-softwaredocumentation"},
+    {"identifier": "10.1021/acs.jpcb.3c06662", "relation": "cites", "resource_type": "publication-article"}
+  ]
+}

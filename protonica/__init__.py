@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 #: The version of Protonica.
-__version__ = "0.9.0.dev0"
+__version__ = "0.9.0"
 
 #: Absolute path of the data directory. It contains the constant-pH force fields, the PDB files of
 #: the model compounds, the experimental reference pKa values and the calibrated reference energies.

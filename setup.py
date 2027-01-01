@@ -51,7 +51,7 @@ setup(
     author="Stefan Hervø-Hansen",
     author_email="stefan@cheng.es.osaka-u.ac.jp",
     url=_url,
-    project_urls={"Issues": f"{_url}/issues", "Changelog": f"{_url}/blob/main/CHANGELOG.md"},
+    project_urls={"Documentation": "https://protonica.readthedocs.io", "Issues": f"{_url}/issues", "Changelog": f"{_url}/blob/main/CHANGELOG.md"},
     license="MIT",
     packages=find_packages(include=["protonica", "protonica.*"],
                            exclude=["protonica.tests", "protonica.tests.*"]),
