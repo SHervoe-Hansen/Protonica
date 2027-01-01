@@ -5,16 +5,17 @@ There is no paper about Protonica yet. Until it is published, please cite the so
 
     S. Hervø-Hansen, N. Matubayasi and Y. Sun. Protonica: constant-pH molecular
     dynamics for OpenMM. Version VERSION, YEAR.
-    https://github.com/SHervoe-Hansen/Protonica
+    https://doi.org/10.5281/zenodo.25865862
 
 VERSION is the version that `protonica --version` prints, and YEAR is the year of its
-release. In BibTeX:
+release. The DOI covers all versions and always leads to the newest one. In BibTeX:
 
     @software{Protonica,
       author  = {Herv{\o}-Hansen, Stefan and Matubayasi, Nobuyuki and Sun, Yuming},
       title   = {{Protonica}: constant-{pH} molecular dynamics for {OpenMM}},
       version = {VERSION},
       year    = {YEAR},
+      doi     = {10.5281/zenodo.25865862},
       url     = {https://github.com/SHervoe-Hansen/Protonica}
     }
 

@@ -8,6 +8,7 @@
 
 [![Tests](https://github.com/SHervoe-Hansen/Protonica/actions/workflows/tests.yml/badge.svg)](https://github.com/SHervoe-Hansen/Protonica/actions/workflows/tests.yml)
 [![Documentation](https://readthedocs.org/projects/protonica/badge/?version=latest)](https://protonica.readthedocs.io)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25865862.svg)](https://doi.org/10.5281/zenodo.25865862)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-5C79D6.svg)](https://www.python.org)
 [![OpenMM 8.4+](https://img.shields.io/badge/OpenMM-8.4%2B-12A594.svg)](https://openmm.org)
 [![constant-pH MD](https://img.shields.io/badge/constant--pH-MD-E86A44.svg)](#what-it-does)
@@ -229,7 +230,9 @@ each version and what is still missing.
 ## Citing
 
 There is no paper about Protonica yet. Until there is one, please cite the software and OpenMM.
-[`CITATION`](CITATION) has the text for both and a BibTeX entry.
+[`CITATION`](CITATION) has the text for both and a BibTeX entry. The DOI of Protonica is
+[10.5281/zenodo.25865862](https://doi.org/10.5281/zenodo.25865862). It covers all versions and always
+leads to the newest one.
 
 ## License
 
